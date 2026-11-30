@@ -1,10 +1,12 @@
-// legion_issue.go serves GET /api/v1/issues/{key}/legion, one issue's Legion state from what the
-// sampler recorded (dispatch://INFRA-4869): whether the issue's project names a daemon, the
-// issue's phase, the claims of its roles, its slot, its place in the daemon's waiting line, what
-// holds it and what it waits on from a person, the newest read of the project's daemon, and the
-// revision of the issue's runs. readLegionIssue computes that body from the key alone, so the
-// `legion_issue` live view of the issue answers through the same function and sends the GET body
-// byte for byte, the hub's rule for every kind (live_frames.go).
+// legion_issue.go serves GET /api/v1/issues/{key}/legion, and the legion member GET
+// /api/v2/issues/{key} answers with include=legion, one issue's Legion state from what the Legion
+// intake recorded (dispatch://INFRA-4869): whether the issue's project names a daemon, the issue's
+// phase, the claims of its roles, its slot, its place in the daemon's waiting line, what holds it
+// and what it waits on from a person, the newest read of the project's daemon, and the revision of
+// the issue's runs. readLegionIssue computes that body from the key alone, so the `legion_issue`
+// live view of the issue answers through the same function and sends the GET body byte for byte,
+// the hub's rule for every kind (live_frames.go), and the /api/v2 member is that body too, its
+// runs' revision the one the live view carries.
 //
 // Like the board (legion_board.go) it reads what Dispatch holds and never calls the daemon, and it
 // reads an issue's observations through the board's own per-issue rule (legion.IssueState), so a
@@ -19,18 +21,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// legionIssueResponse is GET /api/v1/issues/{key}/legion: the issue, the project its row names,
-// whether that project names a Legion daemon, the issue's state as that daemon recorded it, the
-// newest read of the daemon, and the revision of the issue's runs.
+// legionIssueResponse is GET /api/v1/issues/{key}/legion, and the legion member of GET
+// /api/v2/issues/{key} (include=legion): the issue, the project its row names, whether that
+// project names a Legion daemon, the issue's state as that daemon recorded it, the newest read of
+// the daemon, and the revision of the issue's runs.
 // Mirrors packages/contracts/src/dispatch-api.ts's LegionIssueResponse exactly.
 type legionIssueResponse struct {
 	Issue string `json:"issue"`
@@ -39,8 +44,9 @@ type legionIssueResponse struct {
 	Project string `json:"project"`
 	// Configured is whether the project names a daemon, a legion_settings row. Where it is false
 	// State and Read are null whatever rows an earlier daemon left in legion_current,
-	// legion_observations and legion_reads: DELETE /api/v1/projects/{key}/legion/daemon leaves
-	// them (legion.DeleteSettings), and they are no daemon's state now.
+	// legion_observations and legion_reads: DELETE /api/v1/projects/{key}/legion/daemon and
+	// DELETE /api/v2/projects/{key}/legion/daemon leave them (legion.DeleteSettings), and they are
+	// no daemon's state now.
 	Configured bool `json:"configured"`
 	// State is null where the daemon does not record the issue: it has no `phase` row, or its
 	// newest `phase` row is `null`, which covers every issue of a project whose daemon no read has
@@ -85,15 +91,10 @@ type legionIssueState struct {
 	// daemon stored them, and [] where it names none: never null, so a page reads the list and
 	// needs no second rule for its absence.
 	BlockedBy []string `json:"blocked_by"`
-	// WaitingOn is what the issue waits on from a person, the daemon's object exactly as the
-	// sampler stored it, null where it waits on nothing. It stays bytes, as legion.IssueState holds
-	// it, so a field a later daemon adds reaches the page. rawFieldSchemas names the fields the
-	// daemon writes today (its WaitingOnView), which give the generated type its members, and the
-	// card of the board takes three of them (legionBoardWaitOf). The emitter leaves a field that
-	// table names out of `required` unless its tag says otherwise, since absent is one of the
-	// three states of a request's raw field; this one is always written, null or an object, so its
-	// tag says so.
-	WaitingOn json.RawMessage `json:"waiting_on" required:"true"`
+	// WaitingOn is what the issue waits on from a person, the daemon's stored waitingOn under the
+	// API's names (legionIssueWaitOf), null where it waits on nothing and where that object does
+	// not decode or names no kind.
+	WaitingOn *legionIssueWaitingOn `json:"waiting_on"`
 }
 
 // legionIssueWaitingLine is where an issue stands in the daemon's waiting line: Place counts from
@@ -101,6 +102,26 @@ type legionIssueState struct {
 type legionIssueWaitingLine struct {
 	Place  int `json:"place"`
 	Length int `json:"length"`
+}
+
+// legionIssueWaitingOn is what a root in `awaiting_person` waits on from a person: the daemon's
+// waitingOn (packages/daemon/internal/api/state.go's WaitingOnView) under the API's names. Kind is
+// `ask`, with Ask, the id of the oldest question of the issue's tree still with a person; or
+// `gate`, with ArtifactID and GateVersion, a document of the issue and its version no person has
+// reviewed; or a kind a later daemon names. Since is when the wait began, AnsweredAt when it was
+// answered, and AnsweredBy how, not always by a person. Each member but Kind is absent
+// where the daemon wrote none. A member the daemon writes that this type does not name is not
+// passed on, so a later daemon's member reaches a page only once Dispatch names it here, and a
+// page that links from one of these values checks it first (dispatch://INFRA-4870's "The wait's
+// link"): the daemon chooses them.
+type legionIssueWaitingOn struct {
+	Kind        string     `json:"kind"`
+	Ask         string     `json:"ask,omitempty"`
+	ArtifactID  string     `json:"artifact_id,omitempty"`
+	GateVersion *int       `json:"gate_version,omitempty"`
+	Since       *time.Time `json:"since,omitempty"`
+	AnsweredAt  *time.Time `json:"answered_at,omitempty"`
+	AnsweredBy  string     `json:"answered_by,omitempty"`
 }
 
 // legionIssueRead is the newest read of a project's daemon: when it was made, whether it succeeded,
@@ -120,14 +141,15 @@ func (s *server) getLegionIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	answer, err := s.readLegionIssue(r.Context(), r.PathValue("key"))
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// readLegionIssue is GET /api/v1/issues/{key}/legion's body for key, computed from the key alone,
-// so the route and the live view of one issue answer one body through one function. Every read it
+// readLegionIssue is GET /api/v1/issues/{key}/legion's body for key, and the legion member GET
+// /api/v2/issues/{key} answers with include=legion (getIssueV2), computed from the key alone, so
+// the routes and the live view of one issue answer one body through one function. Every read it
 // makes is one read-only, repeatable-read transaction, as the board's readSampled is, so
 // `configured`, the state and the read answer one moment:
 //
@@ -135,7 +157,8 @@ func (s *server) getLegionIssue(w http.ResponseWriter, r *http.Request) {
 //     code and the words writeHandlerError answers pgx.ErrNoRows with, which is GET
 //     /api/v1/issues/{key}'s refusal of that key (readIssue), so a mistyped key never reads as an
 //     issue the daemon does not record. It is an *apiError, so a live view, which writes no HTTP
-//     answer, is refused in the same code and words (viewReads.refusal);
+//     answer, is refused in the same code and words (viewReads.refusal). GET /api/v2/issues/{key}
+//     reads the issue before it asks for this body, so it refuses such a key ISSUE_NOT_FOUND first;
 //   - the project's Legion setting. A project with none is the `configured` false body, never an
 //     error: this function does not return legion.ErrNoSettings, which the hub would refuse with;
 //   - only where the setting exists, the newest read of its daemon (readDaemonRead, the statement
@@ -151,7 +174,7 @@ func (s *server) readLegionIssue(ctx context.Context, key string) (legionIssueRe
 	answer := legionIssueResponse{Issue: key}
 	if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&answer.Project); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return legionIssueResponse{}, errorf(http.StatusNotFound, "NOT_FOUND", "not found")
+			return legionIssueResponse{}, errorf(apicode.NotFound, "not found")
 		}
 		return legionIssueResponse{}, err
 	}
@@ -195,10 +218,46 @@ func legionIssueStateOf(key string, current legion.IssueCurrent) *legionIssueSta
 	state := &legionIssueState{
 		Phase: current.State.Phase, PhaseSince: current.State.PhaseSince.UTC(), PhaseStartSeen: current.PhaseStartSeen,
 		Roles: current.State.Roles(), Slot: current.State.Slot,
-		BlockedBy: current.Admission.BlockersOf(key), WaitingOn: current.State.WaitingOn,
+		BlockedBy: current.Admission.BlockersOf(key), WaitingOn: legionIssueWaitOf(key, current.State.WaitingOn),
 	}
 	if place, length, ok := current.Admission.Place(key); ok {
 		state.WaitingLine = &legionIssueWaitingLine{Place: place, Length: length}
 	}
 	return state
+}
+
+// legionIssueWaitOf is the answer's wait of key from the daemon's stored waitingOn, nil where the
+// issue waits on nothing. The object is decoded through the daemon's own names (its WaitingOnView)
+// into the answer's seven members. One where any of the seven does not decode, such as a
+// gateVersion that is no integer or a since that is no time, or that names no kind, is nil, and
+// logs one warning that names key and holds no value of the object, since the daemon chooses
+// those values. The board's card reads three of the members (legionBoardWaitOf), so such an
+// object can still give a card its wait. A negative gateVersion is passed on as stored: the page
+// checks a version before it links one.
+func legionIssueWaitOf(key string, stored json.RawMessage) *legionIssueWaitingOn {
+	if stored == nil {
+		return nil
+	}
+	// The daemon's names, in the order and with the types of legionIssueWaitingOn's members, so
+	// the one converts to the other.
+	var daemon struct {
+		Kind        string     `json:"kind"`
+		Ask         string     `json:"ask"`
+		ArtifactID  string     `json:"artifactId"`
+		GateVersion *int       `json:"gateVersion"`
+		Since       *time.Time `json:"since"`
+		AnsweredAt  *time.Time `json:"answeredAt"`
+		AnsweredBy  string     `json:"answeredBy"`
+	}
+	reason := "does not decode"
+	if err := json.Unmarshal(stored, &daemon); err == nil {
+		if daemon.Kind != "" {
+			wait := legionIssueWaitingOn(daemon)
+			return &wait
+		}
+		reason = "names no kind"
+	}
+	slog.Warn("dispatch: an issue's Legion read answers waiting_on null for a stored waitingOn it cannot read",
+		"issue", key, "reason", reason)
+	return nil
 }

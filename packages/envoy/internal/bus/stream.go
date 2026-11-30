@@ -71,6 +71,21 @@ const (
 	// WebhookRedeliveryBucket holds the cursor and records of Dispatch's sweep of the GitHub App
 	// webhook's failed deliveries (internal/dispatch/redeliver).
 	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
+	// ListenerStateBucket is for a machine's delivery lease (ListenerLeaseKey), the clean-hand-back
+	// marks of its stopping pods (ListenerHandBackPrefix) and its delivery ledger
+	// (ListenerLedgerPrefix). No listener of this build opens it yet; the listener of
+	// dispatch://INFRA-557 and dispatch://INFRA-6344 will, so that every listener pod of a machine
+	// shares that state. Like LastSeenBucket it is in no ListenerBuckets list: its grant is
+	// narrower than KVWrite (natsgrant.ListenerState).
+	ListenerStateBucket = "envoy_listener"
+	// LastSeenBucket is for each session's last-seen record (LastSeenPrefix). No listener of this
+	// build opens it yet; the listener of dispatch://INFRA-557 and dispatch://INFRA-6344 will, so
+	// that every listener pod of the fleet gives one last_seen for a lapsed session. It is a bucket
+	// of its own because that listener gives the two buckets different ages: a last-seen record
+	// must outlive the session's last-seen window, 4 hours at that listener's default session
+	// settings, while the lease records expire much sooner. Like ListenerStateBucket it is in no
+	// ListenerBuckets list: its grant is narrower than KVWrite (natsgrant.LastSeen).
+	LastSeenBucket = "envoy_last_seen"
 	// PrivateProjectsBucket holds one key per private project, its value the repositories
 	// Dispatch names for it, and a key exists exactly while its project is private: Dispatch writes
 	// it and the listeners read it to hold each session to its token's projects
@@ -96,6 +111,85 @@ func ListenerBuckets() []string {
 	return []string{InterestBucket, RoleClaimBucket, SessionBucket, KnownSessionBucket, LegionAgentBucket, CIStateBucket, DPoPProofBucket}
 }
 
+// LastSeenPrefix begins each session's last-seen record in LastSeenBucket. The listener's grant
+// (natsgrant.LastSeen) allows a read and a write of these keys for every session, whichever
+// machine registered it, because the listener of dispatch://INFRA-557 and dispatch://INFRA-6344
+// will read them across machines: a role claim (RoleClaimBucket, one bucket for the whole fleet)
+// names its holder session and no machine, so that listener will read a lapsed holder's record on
+// whichever machine the role is asked about, not only on the one the holder registered through.
+// A key scoped to the writing machine would leave such a read with no record to find.
+const LastSeenPrefix = "seen."
+
+// ListenerLeaseKey is the key for machine machineID's delivery lease in ListenerStateBucket. By a
+// key write, the listener's grant (natsgrant.ListenerState) allows a write of this key and of no
+// other machine's lease key. The machine's token in it is its durable's name in the bucket's
+// spelling (listenerStateToken).
+func ListenerLeaseKey(machineID string) string {
+	return "lease." + listenerStateToken(ListenerDurable(machineID))
+}
+
+// ListenerLedgerPrefix begins each key for the delivery ledger in ListenerStateBucket of the
+// listeners that bind durable (ListenerDurable), durable spelled as one token of the bucket's keys
+// (listenerStateToken). By a key write, the listener's grant (natsgrant.ListenerState) allows a
+// write of its own machine's ledger keys and of no other machine's.
+func ListenerLedgerPrefix(durable string) string {
+	return "delivery." + listenerStateToken(durable) + "."
+}
+
+// ListenerHandBackPrefix begins each clean-hand-back mark in ListenerStateBucket of the listeners
+// that bind durable (ListenerDurable): the key `handback.<durable>.<revision>` is for a mark that
+// vouches for the lease record released at that revision. No listener of this build writes or
+// reads one yet. In the listener of dispatch://INFRA-557 and dispatch://INFRA-6344, a pod that
+// stops gracefully will write that mark, and the pod that takes the record will read it before it
+// shortens its settle hold. By a key write, the listener's grant (natsgrant.ListenerState) allows
+// a write of its own machine's marks and of no other machine's, and the MaxAge that listener gives
+// the bucket removes a mark nobody reads. A mark is keyed by the revision it vouches for, not by
+// the machine alone, so a mark that names the revision a stopping pod released says nothing about
+// the record another pod wrote when it took the lease. durable is spelled in the key as
+// listenerStateToken spells it.
+func ListenerHandBackPrefix(durable string) string {
+	return "handback." + listenerStateToken(durable) + "."
+}
+
+// listenerStateToken is durable, a listener's durable name (ListenerDurable), as one token of a
+// key of ListenerStateBucket. nats.go takes a key only in its alphabet, `-`, `/`, `_`, `=`, `.`, a
+// letter or a digit (nats.go@v1.55.0 kv.go validKeyRe), and a `.` there separates two tokens of the
+// key, so every byte outside that alphabet, and a `.`, is written as `/` and its two upper-case hex
+// digits: the `%` that starts each escape in a dotted machine id's durable
+// (listener-host%2Eexample%2Einternal) is `/25`, so that machine's lease key is
+// `lease.listener-host/252Eexample/252Einternal`. Every other byte stays as it is, so a durable
+// that holds only `-`, `_`, `=`, letters and digits, such as listener-example-host, is its own
+// token. A durable never holds a `/`, which listenerName escapes, so no two durables give one
+// token, and each machine's grant (natsgrant.ListenerState) names its own keys alone.
+func listenerStateToken(durable string) string {
+	keySafe := func(c byte) bool {
+		return c == '-' || c == '/' || c == '_' || c == '=' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+	}
+	escape := false
+	for i := range len(durable) {
+		if !keySafe(durable[i]) {
+			escape = true
+			break
+		}
+	}
+	if !escape {
+		return durable
+	}
+	const hex = "0123456789ABCDEF"
+	var b strings.Builder
+	b.Grow(3 * len(durable))
+	for i := range len(durable) {
+		if c := durable[i]; keySafe(c) {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('/')
+			b.WriteByte(hex[c>>4])
+			b.WriteByte(hex[c&0x0f])
+		}
+	}
+	return b.String()
+}
+
 // NotificationTopicPrefix begins every notification topic: the subjects the stream carries, the
 // role lanes and the exception lanes.
 const NotificationTopicPrefix = "notifications."
@@ -103,6 +197,15 @@ const NotificationTopicPrefix = "notifications."
 // ExceptionTopicPrefix begins a delivery's exception lane: a failed or refused delivery is reported
 // on ExceptionTopicPrefix followed by its original topic.
 const ExceptionTopicPrefix = NotificationTopicPrefix + "envoy.exceptions."
+
+// DispatchTopicPrefix begins Dispatch's lane: every topic Dispatch publishes an issue's, a
+// document's or a project's events on, and its own announcements. Only Dispatch's NATS user may
+// publish directly under it, since the Legion daemon trusts an event there as Dispatch's
+// (packages/envoy/natsgrant, listenerGrant's publish deny, which a hub's users and the auth
+// service's answers both carry). A session on a host user it shares with the host's listener can
+// still have a message stored under it, by a stream update that adds a subject transform, until
+// the host's sessions connect through the auth service (dispatch://INFRA-840).
+const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 
 // LegionWakeTopic is the one topic the listener reports a wake of a released Legion issue pod
 // on: a message published to a role topic with no live holder, a message sent to the agent
@@ -121,17 +224,92 @@ const DispatchDeliveryDurable = "delivery-events"
 // run's job events (internal/dispatch/delivery).
 const DispatchJobDurable = "delivery-jobs"
 
+// DispatchLegionStateDurable is the stream's durable consumer Dispatch's Legion state intake binds,
+// over every Legion daemon's state lane, notifications.legion.*.state
+// (internal/dispatch/legion, intake.go).
+const DispatchLegionStateDurable = "legion-state-events"
+
 // ListenerDurable is the durable consumer of the stream that the listener of machine machineID
-// binds. A space in the machine id is a hyphen in the name.
+// binds: listener-<machineID> in the listener's spelling (listenerName).
 func ListenerDurable(machineID string) string {
-	return "listener-" + strings.ReplaceAll(machineID, " ", "-")
+	return listenerName("listener-", machineID)
 }
 
 // ListenerQueue is the queue group the listener of machine machineID subscribes the role lanes in,
-// so NATS hands each role message to one of the machine's listeners while a rolling deploy runs two.
-// A space in the machine id is a hyphen in the name.
+// so NATS hands each role message to one of the machine's listeners while a rolling deploy runs two:
+// envoy-listener-<machineID> in the listener's spelling (listenerName).
 func ListenerQueue(machineID string) string {
-	return "envoy-listener-" + strings.ReplaceAll(machineID, " ", "-")
+	return listenerName("envoy-listener-", machineID)
+}
+
+// ListenerSpelling is machineID in the listener's spelling (listenerName) with no prefix: the token
+// ListenerDurable and ListenerQueue carry after theirs. An edge listener's inbox prefix and its
+// receipt family carry it too (natsgrant.EdgeInboxPrefix, natsgrant.EdgeRelayReplyPrefix), so a
+// dotted id, such as a fully qualified host name, is one subject token there as well. An id that
+// holds none of the characters listenerName escapes stays as it is.
+func ListenerSpelling(machineID string) string {
+	return listenerName("", machineID)
+}
+
+// listenerNameRefused are the characters NATS refuses in a consumer name: nats-server refuses a
+// space, a tab, a carriage return, a line feed, a form feed, '.', '*', '>', '\' and '/'
+// (server/jetstream.go isValidAssetName), and nats.go refuses '.' and a space (jsm.go
+// checkConsumerName). A dot is also the separator of the subject tokens that carry the durable's
+// name ($JS.API.CONSUMER.CREATE.<stream>.<durable>, $JS.ACK.<stream>.<durable>.>).
+const listenerNameRefused = " \t\r\n\f.*>\\/"
+
+// machineIDEscape starts each escape in a listener name (listenerName).
+const machineIDEscape = '%'
+
+// maxConsumerNameBytes is the longest consumer name nats-server takes (server/jetstream_api.go
+// JSMaxNameLen).
+const maxConsumerNameBytes = 255
+
+// listenerName is prefix then machineID, with each ordinary space as a hyphen, as the listener has
+// always named its durable and queue group, and each other character NATS refuses in a consumer
+// name (listenerNameRefused) as machineIDEscape and that byte in two upper-case hex digits: a dot is
+// "%2E". Every other byte stays as it is, so the names of a machine id NATS takes do not change.
+// The escape makes a name NATS takes of an id with a dot, such as a fully qualified host name. An
+// id that holds machineIDEscape is refused (CheckListenerMachineID), so no two ids a listener
+// starts with give one name, except a space and a hyphen, which the listener has always spelled
+// alike.
+func listenerName(prefix, machineID string) string {
+	if !strings.ContainsAny(machineID, listenerNameRefused) {
+		return prefix + machineID
+	}
+	const hex = "0123456789ABCDEF"
+	var b strings.Builder
+	b.Grow(len(prefix) + 3*len(machineID))
+	b.WriteString(prefix)
+	for i := range len(machineID) {
+		switch c := machineID[i]; {
+		case c == ' ':
+			b.WriteByte('-')
+		case strings.IndexByte(listenerNameRefused, c) >= 0:
+			b.WriteByte(machineIDEscape)
+			b.WriteByte(hex[c>>4])
+			b.WriteByte(hex[c&0x0f])
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+// CheckListenerMachineID refuses a machine id whose listener names (ListenerDurable,
+// ListenerQueue) can be the names of another id, or that NATS refuses. An id that holds
+// machineIDEscape can spell the escape of a dot in another id, and then the two ids share one
+// durable and one queue group. An id whose durable is over NATS's 255-byte limit for a consumer
+// name names no durable. The error does not name the setting: the caller adds the name of the
+// setting it read the id from.
+func CheckListenerMachineID(machineID string) error {
+	if strings.ContainsRune(machineID, machineIDEscape) {
+		return fmt.Errorf("holds %q, which starts an escape in the listener's NATS names, so another machine id can give the same names", machineIDEscape)
+	}
+	if n := len(ListenerDurable(machineID)); n > maxConsumerNameBytes {
+		return fmt.Errorf("makes the durable name listener-<id> %d bytes long, over NATS's %d-byte limit for a consumer name", n, maxConsumerNameBytes)
+	}
+	return nil
 }
 
 // RoleLaneQueue is the queue group every listener subscribes the role lanes in, whatever its
@@ -155,7 +333,8 @@ func DeliverSubject(sessionID string) string {
 }
 
 // RelayReplyPrefix begins the receipt family of the edge listeners: an edge machine's relay frame
-// receipts are this prefix and its machine id, then a nuid, the session id and a token
+// receipts are this prefix and its machine id in the listener's spelling (ListenerSpelling), then a
+// nuid, the session id and a token
 // (relayreply.<machine>.<nuid>.<session id>.<token>; natsgrant.EdgeRelayReplyPrefix).
 // Its grant subscribes only its own machine's and publishes every machine's, since the listener
 // serving a session's relay socket answers on the family of the machine holding the session's
@@ -167,8 +346,9 @@ func DeliverSubject(sessionID string) string {
 const RelayReplyPrefix = NotificationTopicPrefix + "envoy.relayreply."
 
 // SessionReplySubject is the reply subject of one request made of session sessionID,
-// <inbox>.<session id>.<token>: inbox a reply inbox of the requester's own (nats.NewInbox), then
-// the session's id, then a token of 128 random bits (crypto/rand.Text, 26 base32 characters).
+// <inbox>.<session id>.<token>: inbox a reply inbox of the requester's own (nats.NewInbox), or an
+// edge listener's receipt family and a nuid (RelayReplyPrefix), then the session's id, then a
+// token of 128 random bits (crypto/rand.Text, 26 base32 characters).
 // Every request a session answers carries one - the relay's frames (cmd/listener's
 // sessionRelays), the listener's connection probe and Dispatch's agent stream replay
 // (internal/dispatch/agentstream). The id is there so that a grant can admit a session's own
@@ -230,9 +410,9 @@ const ConnectionProbeHeader = "Envoy-Probe"
 // (StreamSubjects).
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 
-// KeptRoleSubjectPrefix begins the kept lane of every role (KeptRoleSubject): what a reader of all
-// of them filters the stream's subjects on and reads each role's own token back out of
-// (Client.KeptRoleLanes).
+// KeptRoleSubjectPrefix begins the kept lane of every role (KeptRoleSubject): the listener's
+// kept-role sweep walks every role's copies through KeptRoleSubject(">") and reads each copy's role
+// back out of its subject after this prefix (cmd/listener/role_keep_sweep.go, walkKeptCopies).
 const KeptRoleSubjectPrefix = KeptTopicPrefix + "role."
 
 // KeptRoleSubject is the kept lane of role: the role messages the listener could not deliver, each
@@ -270,12 +450,13 @@ const streamDuplicateWindow = contracts.DeliveryDuplicateWindow
 // own kept and resume lanes (listenerOwnStreamLanes, streamCarriedSubjects).
 var streamSubjects = []string{
 	"notifications.agent.>",
-	"notifications.dispatch.>",
+	DispatchTopicPrefix + ">",
 	"notifications.github.>",
 	"notifications.slack.>",
-	// The Go Legion daemon's notices for the project's controller
-	// (notifications.legion.<project>.controller); its workflow notices go to each owning
-	// architect's role topic.
+	// The Go Legion daemon's state lane (notifications.legion.<token>.state) and, from a daemon of
+	// an earlier release, its controller notices (notifications.legion.<project>.controller; a
+	// current daemon sends them to the controller's role topic); its workflow notices go to each
+	// owning architect's role topic.
 	"notifications.legion.>",
 	"notifications.ghostwispr.>",
 	"notifications.whatsapp.>",
@@ -355,8 +536,9 @@ var privateStreamSubjects = []string{
 	// message sent to one session (contracts.AgentSubject, and contracts.LegacyAgentSubject in
 	// the old form).
 	contracts.AgentTopicPrefix + ">",
-	// The Legion daemon's notices for one project's controller (daemon notify.ControllerTopic),
-	// which only the session holding that project's controller role may register
+	// The Legion daemon's state lane (notifications.legion.<token>.state), which no session may
+	// register, and, from a daemon of an earlier release, its notices for one project's
+	// controller, which only the session holding that project's controller role may register
 	// (ControllerNoticeRole), and no other session may.
 	contracts.LegionNoticeTopicPrefix + ">",
 	// A failed delivery's report, carrying the undelivered message's payload and the session it
@@ -1059,7 +1241,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	// every other wait of it, naming the write that was in flight. The update bounds itself
 	// (updateStream).
 	written := func(step string, write func() error) error {
-		_, answered, err := Bounded(ctx, func() (struct{}, error) { return struct{}{}, write() })
+		_, answered, err := Bounded(ctx, nil, func() (struct{}, error) { return struct{}{}, write() })
 		if !answered {
 			return fmt.Errorf("%s %s: no answer when the wait ended: %w", step, Stream, context.Cause(ctx))
 		}
@@ -1305,7 +1487,7 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 			return result, nil
 		}
 		result.sent = update
-		_, answered, err := Bounded(ctx, func() (*nats.StreamInfo, error) { return js.UpdateStream(&update) })
+		_, answered, err := Bounded(ctx, nil, func() (*nats.StreamInfo, error) { return js.UpdateStream(&update) })
 		switch {
 		case !answered:
 			return result, fmt.Errorf("the update drew no answer when the wait ended: %w", context.Cause(ctx))

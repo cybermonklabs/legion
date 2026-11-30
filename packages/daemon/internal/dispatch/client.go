@@ -20,14 +20,14 @@ import (
 
 const requestTimeout = 10 * time.Second
 
-// dispatchServer is how a request's error names Dispatch when its address does not parse
-// (redact.RequestError).
+// unstampedUserAgent is the User-Agent of a client given no release (Release).
+const unstampedUserAgent = "legion-daemon/(devel)"
+
 const dispatchServer = "Dispatch"
 
-// HTTPClient calls Dispatch's native /api/v1 routes, presenting the daemon's credential through the
-// transport it was made with (New). Every write names as its actor the session actor answers.
 type HTTPClient struct {
 	baseURL    string
+	userAgent  string
 	timeout    time.Duration
 	httpClient *http.Client
 	// session is the session every write names as its actor (WritesAs). It is empty for a client
@@ -35,7 +35,6 @@ type HTTPClient struct {
 	session string
 }
 
-// Option sets one thing of the client New makes.
 type Option func(*HTTPClient)
 
 // WritesAs makes every write of the client name session as its actor, on an issue of any project.
@@ -45,13 +44,22 @@ func WritesAs(session string) Option {
 	return func(c *HTTPClient) { c.session = session }
 }
 
-// New creates a client for one Dispatch server whose every request goes through transport, which
-// presents the daemon's credential: BearerTransport for the bearer dispatch_token_file names, or,
-// under dispatch_token_broker, the daemon's own broker token (cipherclient.NewTokenTransport). The
-// client sets no Authorization of its own. Each option sets one thing of the client (WritesAs).
+// Release makes every request of the client name release, the build the daemon runs, in its
+// User-Agent (`legion-daemon/<release>`), so Dispatch's access log tells the daemon's calls from
+// other clients. An empty release names none, and the client keeps `legion-daemon/(devel)`,
+// as a client made without this option does.
+func Release(release string) Option {
+	return func(c *HTTPClient) {
+		if release != "" {
+			c.userAgent = "legion-daemon/" + release
+		}
+	}
+}
+
 func New(baseURL string, transport http.RoundTripper, options ...Option) *HTTPClient {
 	c := &HTTPClient{
 		baseURL:    strings.TrimRight(baseURL, "/"),
+		userAgent:  unstampedUserAgent,
 		timeout:    requestTimeout,
 		httpClient: &http.Client{Transport: transport},
 	}
@@ -96,9 +104,9 @@ func firstRequest(r *http.Request) *http.Request {
 	return r
 }
 
-// ListIssues reads GET /api/v1/issues?project=<project>. Dispatch accepts one status filter, so
-// the client filters the complete ordered list itself. This retains Dispatch's rank order for any
-// requested status subset.
+// ListIssues reads GET /api/v1/issues?project=<project>: every issue of the project, in the order
+// Dispatch lists them (by lifecycle status, then rank). It keeps those whose status is one of
+// statuses, every issue where statuses is empty, and keeps that order.
 func (c *HTTPClient) ListIssues(ctx context.Context, project string, statuses []string) ([]IssueSummary, error) {
 	query := url.Values{}
 	query.Set("project", project)
@@ -119,27 +127,35 @@ func (c *HTTPClient) ListIssues(ctx context.Context, project string, statuses []
 				continue
 			}
 		}
-		issues = append(issues, IssueSummary{
-			Key:          issue.Key,
-			Title:        issue.Title,
-			Status:       issue.Status,
-			Parent:       issue.Parent,
-			Rank:         issue.Rank,
-			Priority:     issue.Priority,
-			Resolved:     resolvedPriority(issue.ResolvedPriority, issue.PriorityFrom),
-			HandedOver:   CarriesLegionLabel(issue.Labels),
-			Labels:       issue.Labels,
-			LastSeq:      issue.LastSeq,
-			ResolvedRepo: deref(issue.ResolvedRepo),
-			BlockedBy:    issue.BlockedBy,
-			ClaimedBy:    issue.Claim.holder(),
-			ClaimUnread:  issue.Claim.unread(),
-		})
+		issues = append(issues, issue.summary())
 	}
 	return issues, nil
 }
 
-// GetIssue reads GET /api/v1/issues/{key}.
+// ParkedLabelled reads GET /api/v1/issues?project=<project>&label=legion&status=<each of
+// ParkedStatuses>: the issues of project that carry LegionLabel and stand in a parked status, in
+// Dispatch's order, each as the listing answers it. A person's approval queues a handover only of
+// an issue among them (intake.DispatchArtifact.MayQueueHandover). A listing row carries no
+// document, ask or child of its issue, where the issue's detail (GetIssue) carries each version of
+// each of its documents, so this read does not grow with one issue's history. Dispatch matches the
+// label without case, as CarriesLegionLabel does.
+func (c *HTTPClient) ParkedLabelled(ctx context.Context, project string) ([]IssueSummary, error) {
+	query := url.Values{}
+	query.Set("project", project)
+	query.Set("label", LegionLabel)
+	query["status"] = ParkedStatuses
+
+	var response []issueSummaryResponse
+	if err := c.request(ctx, http.MethodGet, "/api/v1/issues?"+query.Encode(), nil, &response); err != nil {
+		return nil, err
+	}
+	issues := make([]IssueSummary, len(response))
+	for i, issue := range response {
+		issues[i] = issue.summary()
+	}
+	return issues, nil
+}
+
 func (c *HTTPClient) GetIssue(ctx context.Context, key string) (Issue, error) {
 	var response issueResponse
 	if err := c.request(ctx, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key), nil, &response); err != nil {
@@ -258,10 +274,11 @@ func (c *HTTPClient) PutDesignGates(ctx context.Context, key string, gates []Des
 
 // PutRoleHolders publishes the session of each Legion role of the issue through PUT
 // /api/v1/issues/{key}/role-holders, as the daemon's own session: the route takes a Legion
-// daemon's session alone. The write replaces the issue's whole set, appends no event and notifies
-// nobody. The list is always sent, empty for an issue where no session holds a role: Dispatch
-// refuses a body that names no list, and the empty list is the publication that removes every
-// holder. Dispatch answers 400 INVALID_ROLE_HOLDER for a set it will not take and 404
+// daemon's session alone. The write replaces the issue's whole set. A change to its (role,
+// session) pairs appends quiet issue.role_holders_changed; a publication of the same pairs appends
+// no event and notifies nobody. The list is always sent, empty for an issue where no session holds
+// a role: Dispatch refuses a body that names no list, and the empty list is the publication that
+// removes every holder. Dispatch answers 400 INVALID_ROLE_HOLDER for a set it will not take and 404
 // ISSUE_NOT_FOUND for an issue it does not know; a Dispatch older than the route answers its
 // router's 404 (NoRoute), which the outbox's row waits on until the server release that has it.
 func (c *HTTPClient) PutRoleHolders(ctx context.Context, key string, holders []RoleHolder) error {
@@ -452,13 +469,6 @@ func (c *HTTPClient) EventsAfter(ctx context.Context, key string, after int64) (
 	}
 }
 
-// EventLogError is the error for an event of an issue's Dispatch event log that the daemon cannot
-// read. EventsAfter gives it for an event of a page that it cannot read: an event that does not
-// decode, or whose seq is not above the sequence read before it. The intake's walk of the log
-// (walkIssueEvents in internal/intake) gives it for an event that it cannot decode. Event is the
-// event's place in the log read, counted from 1. Seq is the event's sequence where the event
-// decoded, and 0 where it did not. Err names the cause and, from EventsAfter, the issue; Error
-// returns its text.
 type EventLogError struct {
 	Event int
 	Seq   int64
@@ -559,8 +569,9 @@ func (c *HTTPClient) messageBody(ctx context.Context, key, id string) (string, e
 }
 
 // Approval reads GET /api/v1/artifacts/{id} and returns the document's derived approval state,
-// the issue carrying it, and what the document is on that issue: its primary flag and its role,
-// which is how a design-gate step finds the document it binds to.
+// with Dispatch's hash-gate verdict on its latest version where it sends one, the issue carrying
+// it, and what the document is on that issue: its primary flag and its role, which is how a
+// design-gate step finds the document it binds to, and its slug.
 func (c *HTTPClient) Approval(ctx context.Context, artifactID string) (Approval, error) {
 	var response artifactResponse
 	if err := c.request(ctx, http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(artifactID), nil, &response); err != nil {
@@ -581,6 +592,9 @@ func (c *HTTPClient) Approval(ctx context.Context, artifactID string) (Approval,
 		Reason:        response.Approval.Reason,
 		Primary:       response.Primary,
 		Role:          response.Role,
+		Slug:          response.Slug,
+		CurrentSHA256: response.Approval.CurrentSHA256,
+		DigestOwed:    response.Approval.DigestOwed,
 	}
 	if response.Approval.At != nil {
 		at, err := time.Parse(time.RFC3339Nano, *response.Approval.At)
@@ -766,9 +780,6 @@ func (c *HTTPClient) ApprovedVersionBefore(ctx context.Context, artifactID strin
 	return approved, nil
 }
 
-// documentNotFound is Dispatch's 404 ARTIFACT_NOT_FOUND, err, as the reads of one document answer
-// it: ErrDocumentNotFound wrapped around Dispatch's own refusal, so errors.Is finds it and the
-// message keeps what Dispatch said.
 func documentNotFound(err error) error {
 	return fmt.Errorf("%w: %w", ErrDocumentNotFound, err)
 }
@@ -811,6 +822,7 @@ func (c *HTTPClient) request(ctx context.Context, method, path string, body, int
 		return fmt.Errorf("create Dispatch %s %s: %w", method, path, redact.RequestError(dispatchServer, route, err))
 	}
 	request.Header.Set("Accept", "application/json")
+	request.Header.Set("User-Agent", c.userAgent)
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
@@ -864,9 +876,6 @@ func TransportRefusal(err error) bool {
 		errors.Is(err, http.ErrSchemeMismatch)
 }
 
-// transportFailure wraps err as a TransientError unless it is a refusal of the transport no wait
-// fixes (TransportRefusal): TransientError says Dispatch gave no answer a later attempt may get,
-// which no refusal of the transport is.
 func transportFailure(err error) error {
 	if TransportRefusal(err) {
 		return err
@@ -885,8 +894,6 @@ func DaemonSession(key string) string {
 	return "legion-daemon:" + project
 }
 
-// actor is the actor a write on key names: the session the client writes as (WritesAs), or, for a
-// client made with no option, the session of the key's project (DaemonSession).
 func (c *HTTPClient) actor(key string) actor {
 	if c.session != "" {
 		return actor{Kind: "session", ID: c.session}

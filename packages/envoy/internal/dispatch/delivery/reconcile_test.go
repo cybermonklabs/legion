@@ -1281,6 +1281,139 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 	}
 }
 
+// A leased reconcile pass reads a stored pull request whose first page of commits is past
+// githubapp's generic 1 MiB response limit -- 100 commits of 20,000-character messages, about
+// 2 MB -- and records succeeded: the pull request's attribution inputs are stored with the
+// session trailers of both pages.
+func TestALeasedReconcilePassReadsACommitsPagePastOneMiB(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	seedUnreadAttribution(t, ctx, pool, 20)
+	fake := newFakeGitHub(t)
+	firstPage := make([]string, 100)
+	for i := range firstPage {
+		firstPage[i] = "feat: a long step\n\n" + strings.Repeat("x", 20_000)
+	}
+	firstPage[0] += "\n\nOmp-Session: ses-first"
+	answerGitHub(t, fake, map[string]http.HandlerFunc{
+		"GET /repos/acme/widgets/pulls/20": storedPullRequestAnswer(t, 20),
+		"GET /repos/acme/widgets/pulls/20/commits": func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("page") == "1" {
+				encodeCommitPage(t, w, firstPage)
+				return
+			}
+			encodeCommitPage(t, w, []string{"fix: the last step\n\nOmp-Session: ses-last"})
+		},
+	})
+	pass, reads := leasedReconciles(t, ctx, pool, NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed()))
+
+	pass()
+
+	if got := reads.take(); len(got) != 1 || got[0].read != githubreads.DeliveryReconcile || !got[0].succeeded || got[0].cause != "" {
+		t.Fatalf("the pass recorded %+v, want one succeeded %s attempt with no cause", got, githubreads.DeliveryReconcile)
+	}
+	pr := readStoredPullRequest(t, ctx, pool, 20)
+	if pr.Attribution == nil || !reflect.DeepEqual(pr.Sessions, []string{"ses-first", "ses-last"}) {
+		t.Fatalf("#20 after the pass: inputs = %+v, sessions = %v; want its inputs stored with the trailers of both pages", pr.Attribution, pr.Sessions)
+	}
+}
+
+// A leased reconcile pass gives up a stored pull request whose page of commits is past
+// commitPageLimit and reads the next one: its attempt records failed, with the client's
+// *ResponseTooLargeError for that page as its cause, it stores the inputs of the other pull
+// request, and it leaves the large one's unread for a later pass. The pass itself succeeds, with
+// no last_error: a pass that stopped on the large pull request, in place of skipping it, would
+// record that failure there (recordRead).
+func TestALeasedReconcilePassSkipsAPullRequestWhoseCommitsPageIsPastItsLimit(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	seedUnreadAttribution(t, ctx, pool, 22)
+	seedUnreadAttribution(t, ctx, pool, 23)
+	fake := newFakeGitHub(t)
+	answerGitHub(t, fake, map[string]http.HandlerFunc{
+		"GET /repos/acme/widgets/pulls/22": storedPullRequestAnswer(t, 22),
+		"GET /repos/acme/widgets/pulls/22/commits": func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(w, strings.Repeat("x", commitPageLimit+1))
+		},
+		"GET /repos/acme/widgets/pulls/23": storedPullRequestAnswer(t, 23),
+		"GET /repos/acme/widgets/pulls/23/commits": func(w http.ResponseWriter, _ *http.Request) {
+			encodeCommitPage(t, w, []string{"fix: a step\n\nOmp-Session: ses-23"})
+		},
+	})
+	pass, reads := leasedReconciles(t, ctx, pool, NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed()))
+
+	pass()
+
+	got := reads.take()
+	if len(got) != 1 || got[0].read != githubreads.DeliveryReconcile || got[0].succeeded {
+		t.Fatalf("the pass recorded %+v, want one failed %s attempt", got, githubreads.DeliveryReconcile)
+	}
+	for _, text := range []string{"/repos/acme/widgets/pulls/22/commits", fmt.Sprintf("exceeds the %d-byte limit", commitPageLimit)} {
+		if !strings.Contains(got[0].cause, text) {
+			t.Fatalf("the recorded cause %q does not name %q", got[0].cause, text)
+		}
+	}
+	if large := readStoredPullRequest(t, ctx, pool, 22); large.Attribution != nil {
+		t.Fatalf("#22, whose page is past the limit, has inputs %+v; want them unread", large.Attribution)
+	}
+	if read := readStoredPullRequest(t, ctx, pool, 23); read.Attribution == nil || !reflect.DeepEqual(read.Sessions, []string{"ses-23"}) {
+		t.Fatalf("#23 after the pass: inputs = %+v, sessions = %v; want its inputs stored with its trailer", read.Attribution, read.Sessions)
+	}
+	if settings, err := GetSettings(ctx, pool); err != nil || settings.LastError != nil || settings.LastReconcileAt == nil {
+		t.Fatalf("the settings after the pass = %+v, %v; want a successful pass with no last_error: the pass skips #22, it does not stop on it", settings, err)
+	}
+}
+
+// seedUnreadAttribution stores acme/widgets' merged pull request number complete, before its
+// attribution inputs were read, so the next pass's backfill reads them
+// (ListUnreadAttributionPullRequests).
+func seedUnreadAttribution(t *testing.T, ctx context.Context, pool *store.Pool, number int) {
+	t.Helper()
+	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
+	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+		Repo: "acme/widgets", Number: number, Title: "feat: unread", URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
+		Author: "octocat", CreatedAt: &merged, MergedAt: &merged,
+	}); err != nil {
+		t.Fatalf("store #%d: %v", number, err)
+	}
+}
+
+// storedPullRequestAnswer is GitHub's answer for seedUnreadAttribution's pull request number:
+// neither its title, its body nor its branch names an issue.
+func storedPullRequestAnswer(t *testing.T, number int) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{
+			"number": number, "title": "feat: unread", "html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
+			"user": map[string]any{"login": "octocat"}, "labels": []any{},
+			"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T01:00:00Z",
+			"merge_commit_sha": "abc", "additions": 1, "deletions": 1, "body": "",
+			"head": map[string]any{"ref": "feature"},
+		})
+	}
+}
+
+// encodeCommitPage answers one page of a pull request's commits, one commit for each message.
+func encodeCommitPage(t *testing.T, w http.ResponseWriter, messages []string) {
+	t.Helper()
+	commits := make([]map[string]any, len(messages))
+	for i, message := range messages {
+		commits[i] = map[string]any{"commit": map[string]any{"message": message}}
+	}
+	mustEncode(t, w, commits)
+}
+
+// readStoredPullRequest reads acme/widgets' stored pull request number.
+func readStoredPullRequest(t *testing.T, ctx context.Context, pool *store.Pool, number int) DeliveryPullRequest {
+	t.Helper()
+	pr, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where repo = $1 and number = $2`, "acme/widgets", number))
+	if err != nil {
+		t.Fatalf("read #%d: %v", number, err)
+	}
+	return pr
+}
+
 // seedUnreadHead stores the head of acme/widgets' open pull request number, which no read of
 // GitHub has reached, so the next pass re-reads it first (ListStalePullRequestHeads).
 func seedUnreadHead(t *testing.T, ctx context.Context, pool *store.Pool, number int) {

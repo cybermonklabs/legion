@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -415,7 +416,7 @@ func registerTheReleaseBefore(t *testing.T, database *store.Store) string {
 		insert into server_processes (instance, commit, schema_version, schema_creatable, heartbeat_at, owner_lock_protocol)
 		values (gen_random_uuid(), 'the-release-before', $1, $2, now() + interval '1 hour', $3)
 		returning instance::text
-	`, baseSchemaVersion, baseSchemaCreatable, store.OwnerLockProtocol).Scan(&instance); err != nil {
+	`, pmdoctest.MarkdownAnswersSchemaVersion, pmdoctest.MarkdownAnswersSchemaCreatable, store.OwnerLockProtocol).Scan(&instance); err != nil {
 		t.Fatalf("register a live process of the release before: %v", err)
 	}
 	return instance

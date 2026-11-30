@@ -355,7 +355,7 @@ var pointerLineLead = regexp.MustCompile(`^(see|see (the )?decisions (in|at)|(th
 // section of it.
 //
 // kept for one release: decisions-step
-func isPointerLine(node *pmdoc.Node, documents map[string]bool, serverURL string) bool {
+func isPointerLine(node *pmdoc.Node, documents map[string]bool, origins text.Origins) bool {
 	if node.Type != "paragraph" || len(documents) == 0 {
 		return false
 	}
@@ -363,12 +363,12 @@ func isPointerLine(node *pmdoc.Node, documents map[string]bool, serverURL string
 	if err != nil {
 		return false
 	}
-	cited := text.Extract(markdown, serverURL)
+	cited := text.Extract(markdown, origins)
 	if len(cited) != 1 || cited[0].Kind != "artifact" || !documents[text.TargetID(cited[0])] {
 		return false
 	}
 	words := strings.Fields(strings.TrimSuffix(strings.TrimSpace(markdown), "."))
-	if len(words) == 0 || len(text.Extract(words[len(words)-1], serverURL)) != 1 {
+	if len(words) == 0 || len(text.Extract(words[len(words)-1], origins)) != 1 {
 		return false
 	}
 	return pointerLineLead.MatchString(strings.ToLower(strings.Join(words[:len(words)-1], " ")))

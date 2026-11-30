@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"runtime/debug"
 	"sort"
@@ -32,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 import "github.com/sjawhar/envoy/internal/clock"
@@ -74,15 +76,31 @@ const (
 	peerWriteQueueBytes = 128 << 20
 )
 
+// DefaultSettle is the settle delay of a service whose Deps.Settle names none (zero or less): how
+// long a room's settlement waits after its last flushed edit (Deps.Settle).
+const DefaultSettle = 2 * time.Second
+
 // Deps configures the live document service. MaxLiveRooms and MaxDocConnections are its room and
 // connection caps (cmd/dispatch's DISPATCH_MAX_LIVE_ROOMS and DISPATCH_MAX_DOC_CONNECTIONS); zero
 // is the default, 1,000 each.
 type Deps struct {
-	Store             *store.Store
-	Persistence       VersionedStore
-	Events            *events.Broker
-	Identity          identity.Identity
-	ServerURL         string
+	Store       *store.Store
+	Persistence VersionedStore
+	Events      *events.Broker
+	Identity    identity.Identity
+	// Origins is the web origins whose dashboard URLs the service reads as references
+	// (text.ServerOrigins): the canonical one (DISPATCH_SERVER_URL) first, then each other address
+	// the server serves (DISPATCH_SERVED_ORIGINS) and each it served before
+	// (DISPATCH_FORMER_ORIGINS). A dashboard URL of any of them that a text writes is read as the
+	// reference its page names. The zero value reads only `dispatch://` references.
+	Origins text.Origins
+	// Settle is the settle delay: the delay scheduleSettle arms a room's settlement with, after a
+	// flushed edit, for a failed settlement's retry (retrySettle) and for its other callers. Each
+	// arming replaces the timer armed before it, so a burst of edits settles once, Settle after the
+	// last. The unrecorded-mark sweep (sweepUnrecordedMarks) and settleAfter arm that timer with
+	// delays of their own: the time left to a mark's TTL, and the delay settleAfter's caller hands
+	// it (SettleNow's 0). Zero or less means DefaultSettle, 2 s. The timer runs on Clock, so with a
+	// fake Clock a settlement runs only once the test moves the fake past its delay.
 	Settle            time.Duration
 	MarkWait          time.Duration
 	UnrecordedMarkTTL time.Duration
@@ -94,9 +112,39 @@ type Deps struct {
 	// EditNoticeQuiet is how long a document stays quiet after a person's last settled version
 	// before its edit notice goes (recordEditNotice, RunEditNotices); zero means 30 s.
 	EditNoticeQuiet time.Duration
-	// Clock is the clock Shutdown's drain budget (ShutdownDrainBudget) runs on; nil means the real
-	// clock. A test hands a clocktest fake and moves it past the moments it means, so how long a
-	// loaded machine takes between them does not spend the budget.
+	// ShutdownDrainDeadline is the end a test gives the drain Shutdown spends on document work, in
+	// place of ShutdownDrainBudget (9 s) after it began; the zero value is production's. Only a
+	// test sets another: its give-up, for a row whose settlement at shutdown waits on a step of the
+	// row's own. It is a wall-clock moment (clock.Deadline), so Shutdown measures and arms
+	// it on the wall clock whatever Clock is.
+	ShutdownDrainDeadline clock.Deadline
+	// PeerWriteDeadline is the end a test gives ygo's deadline on each write to a document socket
+	// (Server.PeerWriteTimeout), in place of the fork's ten seconds from the write's start; the
+	// zero value is production's, and a deployment leaves it zero. ygo counts the deadline from
+	// each write, so a moment becomes the span from New to it (socketWriteTimeout), which ends
+	// every later write's deadline no sooner than that moment. A test hands its give-up, so a page
+	// a loaded machine is slow to read for keeps its socket until the test would give up on it.
+	PeerWriteDeadline clock.Deadline
+	// CloseFrameDeadline is the end a test gives ygo's deadline on the close frame sent to a socket
+	// whose request context was cancelled with a cause (Server.CloseFrameTimeout), the
+	// admission-revoked close among them (schemaAdmission.cancel), in place of the fork's one
+	// second; the zero value is production's, and a deployment leaves it zero. It becomes a span
+	// as PeerWriteDeadline does. A test hands its give-up, so a close that waits behind a message
+	// a loaded machine is slow to send, or that the machine is slow to write, still goes out,
+	// where the second would end the socket with no close frame.
+	CloseFrameDeadline clock.Deadline
+	// Clock is the clock a room query's wait, its flush answer's timeout and an answer's send
+	// bound run on (roomQueries), a published write's loss check (publishedLossTimeout,
+	// recordPublishedLoss), VerifyMark's wait for a mark (MarkWait, markTimerOn), a cold read's
+	// fold (coldReadTimeout), the compaction queue's waits (compactionQueue), an issue's
+	// settlement budget at its close (SettleIssueDocuments), Shutdown's drain budget
+	// (ShutdownDrainBudget) and each room's settlement timer (scheduleSettleAfterLocked); nil
+	// means the real clock. A test hands a clocktest fake and moves it past the wait; with a fake,
+	// every settlement waits until the test moves the fake past its delay. It is also, when set,
+	// the clock the reference excerpt reconciliation reads the moment it stamps and judges a
+	// document's retry at (excerptMoment): nil, as production leaves it, hands those statements no
+	// moment, so the database's own now() does both; a Clock that is set, clock.Real() included,
+	// puts them on that clock.
 	Clock clock.Clock
 	// BuildCommit is the commit this process's binary was built from (cmd/dispatch's buildCommit),
 	// the empty string for an unstamped build. The block-index tick keys its build's event cursor
@@ -115,6 +163,11 @@ type Deps struct {
 	// update after a close it never hears of gives a margin past any run, so whether the update is
 	// stored is not decided by how long a loaded machine takes between the close and the update.
 	CloseMargin time.Duration
+	// Logger is where the service writes its lines; nil means each line goes to the handler
+	// slog.Default() has when the line is written. It also reaches the store New builds (not a
+	// Persistence the caller hands, which keeps its builder's), the ygo server's lines
+	// (Server.Logger) and the lease lines of the service's duty loops.
+	Logger *slog.Logger
 }
 
 // VersionedStore is Dispatch's transactional extension of ygo's durable room
@@ -164,19 +217,30 @@ type VersionedStore interface {
 
 // Service owns live Yjs documents and their durable Dispatch versions.
 type Service struct {
-	srv               *roomServer
-	store             *store.Store
-	persistence       VersionedStore
-	events            *events.Broker
-	identity          identity.Identity
-	serverURL         string
+	srv         *roomServer
+	store       *store.Store
+	persistence VersionedStore
+	events      *events.Broker
+	identity    identity.Identity
+	origins     text.Origins
+	// formGate is the form gate of The Spec that each carry of an approval asks (SetFormGate),
+	// nil until api.NewSpecForm sets it: a carry with no gate writes nothing (writeCarriedReview).
+	formGate          atomic.Pointer[FormGate]
 	settle            time.Duration
 	markWait          time.Duration
 	unrecordedMarkTTL time.Duration
 	// editNoticeQuiet is Deps.EditNoticeQuiet, with its default applied.
 	editNoticeQuiet time.Duration
-	// clock is Deps.Clock, the real clock when that is nil: the clock of Shutdown's drain budget.
+	// shutdownDrain is Deps.ShutdownDrainDeadline.
+	shutdownDrain clock.Deadline
+	// clock is Deps.Clock, the real clock when that is nil: what every bound and timer Deps.Clock
+	// names runs on, each room's settlement timer among them (scheduleSettleAfterLocked), so on a
+	// fake every settlement waits until the test moves the fake past its delay.
 	clock clock.Clock
+	// excerptClock is Deps.Clock as the caller set it, nil in production: the clock the reference
+	// excerpt reconciliation reads the moment it hands its statements off (excerptMoment), where
+	// nil hands them none and the database's now() alone stamps and judges its retries.
+	excerptClock clock.Clock
 	// buildCommit is Deps.BuildCommit.
 	buildCommit string
 	// markingRule is the block index's marking rule this build applies, refs.BlockIndexMarkingRule
@@ -221,6 +285,11 @@ type Service struct {
 	// afterSettleLock runs after settleRoom has taken the document's advisory lock and before
 	// it touches the room. Nil outside tests; tests use it to fail the room in that window.
 	afterSettleLock func(room string)
+	// afterSettleTransaction runs once a settlement's transaction has ended, committed or rolled
+	// back, and before settleRoomWithin returns, while the settlement still counts as under way
+	// (roomState.settling). Nil outside tests; tests use it to hold a settlement past its commit,
+	// where it holds no lock any more, and see what waits for it to return.
+	afterSettleTransaction func(room string)
 	// beforeAwarenessWatch is given a room's awareness before the relay registers its own
 	// observer on it (awarenessRelay.watchRoomAwareness). Nil outside tests; tests use it to put
 	// an observer of their own ahead of the relay's, since ygo fires a room's update observers in
@@ -465,9 +534,10 @@ type Service struct {
 	// between the mutation's read of it and its write, where a peer's update can land: Apply runs
 	// the mutation outside the document's lock and takes the lock for each transaction alone.
 	inServiceTransaction func(txn *crdt.Transaction)
-	// markTimer arms the wait VerifyMark gives a browser's update, markWait long: a wall timer
-	// (wallMarkTimer), set in New. Tests replace it, as they replace now, to read the duration it
-	// was armed with and to fire it themselves.
+	// markTimer arms the wait VerifyMark gives a browser's update, markWait long, set in New
+	// (markTimerOn): a wall timer (wallMarkTimer) where Deps.Clock is nil, else a timer on that
+	// clock. Tests replace it, as they replace now, to read the duration it was armed with and to
+	// fire it themselves.
 	markTimer func(time.Duration) (<-chan time.Time, func() bool)
 	// now is the clock the unrecorded-mark sweep ages marks by (sweepUnrecordedMarks), and the
 	// block-index tick times its object pass by (objectPassInterval).
@@ -491,8 +561,8 @@ type Service struct {
 	roomGenerations atomic.Uint64
 	timerMu         sync.Mutex
 	// timers reserve their ID before creating an immediate timer, whose callback
-	// can run before time.AfterFunc returns the *time.Timer to its caller.
-	timers     map[uint64]*time.Timer
+	// can run before the clock's AfterFunc returns the Timer to its caller.
+	timers     map[uint64]clock.Timer
 	suppressMu sync.Mutex
 	suppressed map[string][]*suppressSlot
 	// serviceOrigins holds the transaction origins of the service's own in-flight Server.Apply
@@ -606,10 +676,39 @@ type Service struct {
 	// hostname names this process on each document socket's upgrade (ProcessHeader), read once
 	// when the service is built; empty when the host would not say, and then no header is sent.
 	hostname string
+	// logger is Deps.Logger as New was handed it, nil included: every line of the service goes
+	// through log, which reads the default at the line when it is nil, and whatever writes later
+	// on the service's behalf keeps this and never log's answer.
+	logger *slog.Logger
 }
 
-// artifactOwner is a document's owner as lockArtifactOwner reads it. Retired is whether the
-// document is retired (artifacts.retired_at, RetireDocument), read in the statement after the
+// log is the logger a line of the service is written to (logTo of Deps.Logger). A nil service is
+// a ledger's that queueWrites made, which belongs to no service, and writes where the default
+// points.
+func (s *Service) log() *slog.Logger {
+	if s == nil {
+		return logTo(nil)
+	}
+	return logTo(s.logger)
+}
+
+// logTo is the logger a line of this package is written to: logger, or the default logger as it
+// is now when logger is nil, so a caller that hands no logger writes exactly where slog.Info would.
+// It answers the logger rather than writing the line itself, so each line still names its own
+// call site as its source. A type or closure that writes later keeps the logger it was handed and
+// calls logTo at each line, never keeping logTo's answer, which would hold the default as it was
+// when kept.
+func logTo(logger *slog.Logger) *slog.Logger {
+	if logger == nil {
+		return slog.Default()
+	}
+	return logger
+}
+
+// artifactOwner is what a write to a document reads of it: its issue (nil for a project's own
+// document), its project, and, where lockArtifactOwner loaded it, its slug, name, whether it is
+// its issue's spec (Primary) and whether it is retired (Retired); another reader may set the owner
+// fields alone. Retired (artifacts.retired_at, RetireDocument) is read in the statement after the
 // owner's lock, which the retirement takes too: a writer that holds the lock reads a retirement
 // that committed before it, and no retirement commits until the writer's transaction ends.
 type artifactOwner struct {
@@ -618,6 +717,7 @@ type artifactOwner struct {
 	Slug     string
 	Name     string
 	Retired  bool
+	Primary  bool
 }
 
 // lockArtifactOwner loads an artifact's owner, then takes that owner's lock (store.LockOwner): the
@@ -631,9 +731,9 @@ type artifactOwner struct {
 func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artifactOwner, bool, error) {
 	var owner artifactOwner
 	if err := tx.QueryRow(ctx, `
-		select issue_key, coalesce(project_key, ''), slug, name
+		select issue_key, coalesce(project_key, ''), slug, name, is_primary
 		from artifacts where id = $1
-	`, artifactID).Scan(&owner.IssueKey, &owner.Project, &owner.Slug, &owner.Name); err != nil {
+	`, artifactID).Scan(&owner.IssueKey, &owner.Project, &owner.Slug, &owner.Name, &owner.Primary); err != nil {
 		return artifactOwner{}, false, fmt.Errorf("load document owner: %w", err)
 	}
 	if owner.IssueKey == nil {
@@ -805,6 +905,32 @@ func (s *Service) discardSuppressedSlot(room string, slot *suppressSlot) {
 	}
 }
 
+// consumeSuppressedPersistence takes the suppression slot of the writer whose update this is, and
+// reports whether the room's persistence leaves update to that writer. Slots are queued in the order
+// their writers prepare them, and updates reach the room's worker in the order ygo hands them on,
+// and the two need not agree: a published write and a settlement's repair each prepare a slot
+// before their transaction, and the document's lock can take the second one's first. So an update
+// takes its own slot wherever it stands in the queue: the one a repair's commit recorded it on
+// (recordSuppressedCommit), or the one a published write or a catch-up finished with it
+// (finishSuppressedPersistence), both set before ygo hands the update on. It waits for that
+// slot's writer to finish, which holds off the worker's removal of the update's class
+// (finishUpdateClass) until then.
+//
+// Paired with the first slot instead, an update that met another writer's slot there went by as
+// no slot's and left its own slot queued. A repair's update lost its class while the repair's
+// writer had still to store it (storeRepair, errUnclassifiedRepair), which fails the room. A
+// published write's or a catch-up's lost nothing, its class being stored, but its slot stayed at
+// the head, where a later repair's update met it and lost its class the same way.
+//
+// An update that is no writer's - a browser's - waits until the writer of the first slot queued
+// has finished that slot, and then goes by as no slot's. That holds back a browser's update that
+// ygo hands on ahead of the first writer's own update: it is stored only once that writer is done,
+// a repair's writer once its transaction has committed (finishSlots), a published write's once its
+// update is in the room (onLoadDocument), never while the writer is still in its write. A browser
+// update whose bytes match a repair's - a deletion leaves an update that carries no struct, only
+// its own deletes, so a browser's deletion of the items a repair deleted leaves the repair's bytes
+// - takes that repair's slot, and is stored all the same, its own class not being stored
+// (StoreUpdateContext).
 func (s *Service) consumeSuppressedPersistence(room string, update []byte) bool {
 	for {
 		s.suppressMu.Lock()
@@ -814,26 +940,36 @@ func (s *Service) consumeSuppressedPersistence(room string, update []byte) bool 
 			return false
 		}
 		slot := slots[0]
+		for _, candidate := range slots {
+			if bytes.Equal(candidate.committed, update) || bytes.Equal(candidate.update, update) {
+				slot = candidate
+				break
+			}
+		}
 		ready := slot.ready
 		s.suppressMu.Unlock()
 
 		<-ready
 
 		s.suppressMu.Lock()
-		slots = s.suppressed[room]
-		if len(slots) == 0 || slots[0] != slot {
+		at := -1
+		for index, queued := range s.suppressed[room] {
+			if queued == slot {
+				at = index
+				break
+			}
+		}
+		if at < 0 {
 			s.suppressMu.Unlock()
 			continue
 		}
 		if slot.canceled {
-			// A discarded repair's slot is consumed by that repair's own update alone. ygo runs the
-			// observers of two transactions in either order (renderedReplica), so another writer's
-			// update can reach the worker ahead of the repair's, and it is stored as any other.
+			// A discarded repair's slot is consumed by that repair's own update alone.
 			if !bytes.Equal(slot.committed, update) {
 				s.suppressMu.Unlock()
 				return false
 			}
-			s.consumeHeadSlotLocked(room)
+			s.consumeSlotLocked(room, at)
 			discarded := slot.discarded
 			s.suppressMu.Unlock()
 			return discarded
@@ -842,22 +978,28 @@ func (s *Service) consumeSuppressedPersistence(room string, update []byte) bool 
 			s.suppressMu.Unlock()
 			return false
 		}
-		s.consumeHeadSlotLocked(room)
+		s.consumeSlotLocked(room, at)
 		s.suppressMu.Unlock()
 		return true
 	}
 }
 
-// consumeHeadSlotLocked marks room's first suppression slot consumed and removes it. The caller
-// holds suppressMu.
-func (s *Service) consumeHeadSlotLocked(room string) {
+// consumeSlotLocked marks room's suppression slot at index at consumed and takes it out of the
+// queue in place: the head by reslicing, as the worker takes most slots, any other by moving the
+// slots after it down. The caller holds suppressMu.
+func (s *Service) consumeSlotLocked(room string, at int) {
 	slots := s.suppressed[room]
-	slots[0].consumed = true
-	if len(slots) == 1 {
+	slots[at].consumed = true
+	switch {
+	case len(slots) == 1:
 		delete(s.suppressed, room)
-		return
+	case at == 0:
+		s.suppressed[room] = slots[1:]
+	default:
+		copy(slots[at:], slots[at+1:])
+		slots[len(slots)-1] = nil
+		s.suppressed[room] = slots[:len(slots)-1]
 	}
-	s.suppressed[room] = slots[1:]
 }
 
 func (s *Service) cancelSuppressedPersistence(room string, slot *suppressSlot) {
@@ -905,12 +1047,25 @@ func (s *Service) purgeSuppressedPersistence(room string) {
 // cost in production is one nil check per service.
 var newServiceHook func(*Service)
 
+// shutdownStartedHook is nil outside this package's own tests, where the leak check installs it
+// beside newServiceHook. Shutdown calls it first, before anything else it does: the service's own
+// report that a shutdown of it began, which tells the leak check a service a test shut down from
+// one no test ever did. The cost in production is one nil check per shutdown.
+var shutdownStartedHook func(*Service)
+
+// shutdownServiceHook is nil outside this package's own tests, where the leak check installs it
+// beside newServiceHook. Shutdown calls it last, once everything else it does has returned: the
+// service's own report that its shutdown finished, which tells the leak check a service whose
+// shutdown finished from one whose shutdown is still running. The cost in production is one nil
+// check per shutdown.
+var shutdownServiceHook func(*Service)
+
 // New constructs the ygo server used by Dispatch's document API and websocket
 // endpoint.
 func New(deps Deps) *Service {
 	settle := deps.Settle
 	if settle <= 0 {
-		settle = 2 * time.Second
+		settle = DefaultSettle
 	}
 	markWait := deps.MarkWait
 	if markWait <= 0 {
@@ -942,14 +1097,13 @@ func New(deps Deps) *Service {
 	// The Go memory limit is the process's, set before New runs (GOMEMLIMIT, or the runtime's
 	// default of none), so the budget is read once here.
 	readBudget := readBudgetFor(debug.SetMemoryLimit(-1))
-	slog.Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
-		"max_live_rooms", roomCap, "max_doc_connections", connectionCap)
 	processID := uuid.NewString()
 	persist := deps.Persistence
 	if persist == nil {
 		pg := NewPgVersioned(deps.Store)
 		pg.processID = processID
 		pg.closeMargin = cmp.Or(deps.CloseMargin, closeMargin)
+		pg.logger = deps.Logger
 		persist = pg
 	}
 	service := &Service{
@@ -958,38 +1112,43 @@ func New(deps Deps) *Service {
 		processID:         processID,
 		events:            deps.Events,
 		identity:          deps.Identity,
-		serverURL:         strings.TrimSuffix(deps.ServerURL, "/"),
+		origins:           deps.Origins,
 		settle:            settle,
 		markWait:          markWait,
 		now:               time.Now,
-		markTimer:         wallMarkTimer,
-		timers:            make(map[uint64]*time.Timer),
+		markTimer:         markTimerOn(deps.Clock),
+		timers:            make(map[uint64]clock.Timer),
 		unrecordedMarkTTL: unrecordedMarkTTL,
 		editNoticeQuiet:   editNoticeQuiet,
 		clock:             serviceClock,
+		excerptClock:      deps.Clock,
+		shutdownDrain:     deps.ShutdownDrainDeadline,
 		buildCommit:       deps.BuildCommit,
 		markingRule:       refs.BlockIndexMarkingRule,
 		reads:             newDocumentReads(readBudget),
 		roomCap:           roomCap,
 		connectionCap:     connectionCap,
 		maxPendingItems:   maxUpdateItems,
+		logger:            deps.Logger,
 	}
+	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
+		"max_live_rooms", roomCap, "max_doc_connections", connectionCap)
 	service.catchUps = newRoomCatchUps(service)
 	service.roomSyncSender = newRoomSyncSender(service)
 	service.awarenessRelay = newAwarenessRelay(service)
 	service.roomQueries = newRoomQueries(service)
 	switch hostname, err := os.Hostname(); {
 	case err != nil:
-		slog.Warn("dispatch: read the host name the document sockets name their process by", "error", err)
+		service.log().Warn("dispatch: read the host name the document sockets name their process by", "error", err)
 	case strings.ContainsFunc(hostname, func(r rune) bool { return r <= ' ' || r == 0x7f }):
-		slog.Warn("dispatch: the host name holds bytes a header cannot carry; document sockets name no process", "hostname", hostname)
+		service.log().Warn("dispatch: the host name holds bytes a header cannot carry; document sockets name no process", "hostname", hostname)
 	default:
 		service.hostname = hostname
 	}
 	if deps.TestHooks {
 		service.hooks = newTestHooks()
 	}
-	service.compactions = startCompactionQueue(service.compactionStep)
+	service.compactions = startCompactionQueue(serviceClock, service.compactionStep)
 	// The store tells the queue of every append it commits and every load it reads; a store that
 	// wraps a PgVersioned - a test's, to fail or hold one of its calls - tells it through the one
 	// it wraps.
@@ -998,6 +1157,9 @@ func New(deps Deps) *Service {
 	adapter := &servicePersistenceAdapter{store: persist, service: service}
 	srv := websocket.NewServerWithPersistence(adapter)
 	srv.HocuspocusFraming = true
+	// ygo's server writes its lines - a connection's lifecycle, a failed write, a slow peer - where
+	// the service writes its own, and falls back to the default at each line as log does.
+	srv.Logger = deps.Logger
 	// Transactional server-side edits suppress one automatic ygo write and append it inside the API
 	// transaction, so ygo hands the room's persistence each update on its own, one call per update,
 	// and each update is stored as a row of its own. The calls are grouped at the store instead: an
@@ -1012,6 +1174,11 @@ func New(deps Deps) *Service {
 	// queue: the room has already applied the update (reearth/ygo#268, in the pinned fork).
 	srv.MaxPendingItems = service.maxPendingItems
 	srv.PeerWriteQueueBytes = peerWriteQueueBytes
+	// ygo's deadlines on each write to a socket and on the close frame a cancelled socket is sent:
+	// the fork's own ten seconds and one second, unless a test hands an end of its own
+	// (Deps.PeerWriteDeadline, Deps.CloseFrameDeadline).
+	srv.PeerWriteTimeout = socketWriteTimeout(deps.PeerWriteDeadline)
+	srv.CloseFrameTimeout = socketWriteTimeout(deps.CloseFrameDeadline)
 	// A room whose last peer leaves, or that only Server.Apply touches, stays resident until it has
 	// been idle for roomIdleTimeout: ygo stamps a room idle when its last peer leaves, and when an
 	// Apply on a room no peer is in returns (reearth/ygo#269). Idle eviction refuses a room any
@@ -1077,6 +1244,20 @@ func New(deps Deps) *Service {
 	}
 
 	return service
+}
+
+// socketWriteTimeout is the span ygo arms on a write to a document socket under end, a Deps
+// deadline in place of one of ygo's own (Deps.PeerWriteDeadline, Deps.CloseFrameDeadline): zero,
+// which ygo reads as its own default, for the zero value; for a moment, the span from now to it on
+// the real clock, which ygo's socket deadlines run on, so every write after New ends no sooner
+// than that moment; and for no end the longest span a duration holds, since ygo reads zero or
+// less as its default and has no value for none.
+func socketWriteTimeout(end clock.Deadline) time.Duration {
+	span, bounded := end.Within(clock.Real(), 0)
+	if !bounded {
+		return math.MaxInt64
+	}
+	return span
 }
 
 // RoomFigures is what the document rooms of one Service hold and what their work costs, as the
@@ -1207,7 +1388,9 @@ func poolFigures(stat *pgxpool.Stat) PoolFigures {
 // a room's writer records, whenever Shutdown's scan found the room, not just the ones it already
 // held. A settlement it cuts short, and the close of its room's editors that follows it, get what
 // is left of the caller's deadline, so a caller's deadline has to exceed it. The budget runs on
-// Deps.Clock, the real clock in production.
+// Deps.Clock, the real clock in production. Deps.ShutdownDrainDeadline, which only a test process
+// sets, ends the drain at that wall-clock moment instead, measured and armed on the wall clock
+// whatever Deps.Clock is, as socketWriteTimeout arms the socket deadlines.
 const ShutdownDrainBudget = 9 * time.Second
 
 // Shutdown stops queued settlements and runs one worker per loaded room inside the drain budget:
@@ -1239,6 +1422,15 @@ const ShutdownDrainBudget = 9 * time.Second
 // ctx, and is cancelled once ctx ends; either way Shutdown returns only after the queue's worker
 // has, so nothing of it outlives the store's pools, which its caller closes next.
 func (s *Service) Shutdown(ctx context.Context) error {
+	if shutdownStartedHook != nil {
+		shutdownStartedHook(s)
+	}
+	// Registered first, so it runs after every other deferred step of the shutdown.
+	defer func() {
+		if shutdownServiceHook != nil {
+			shutdownServiceHook(s)
+		}
+	}()
 	// Last, whichever way Shutdown returns: closing a room may yet have something to send. The
 	// awareness relay sends what it still holds - the removals the rooms' closes made, and what
 	// ygo's shutdown drained from the rooms' relay lanes - through the sender, so it closes first.
@@ -1270,7 +1462,13 @@ func (s *Service) Shutdown(ctx context.Context) error {
 		return true
 	})
 	s.stopAllSettleTimers()
-	drainCtx, cancelDrain := s.clock.WithTimeout(ctx, ShutdownDrainBudget)
+	// The budget runs on Deps.Clock; a deadline a test handed is a wall-clock moment, so it is
+	// measured and armed on the wall clock (ShutdownDrainBudget).
+	drainClock := s.clock
+	if !s.shutdownDrain.IsZero() {
+		drainClock = clock.Real()
+	}
+	drainCtx, cancelDrain := s.shutdownDrain.WithTimeout(drainClock, ctx, ShutdownDrainBudget)
 	defer cancelDrain()
 	rooms := make([]string, 0, len(loaded))
 	for _, room := range loaded {
@@ -1292,13 +1490,13 @@ func (s *Service) Shutdown(ctx context.Context) error {
 			defer workers.Done()
 			settles := false
 			if err := s.waitForDurableAppends(drainCtx, room.name); err != nil {
-				slog.Warn("dispatch: stop document settlement before durable append drain", "room", room.name, "error", err)
+				s.log().Warn("dispatch: stop document settlement before durable append drain", "room", room.name, "error", err)
 				mu.Lock()
 				drainErr = err
 				mu.Unlock()
 			} else if owes, err := settlementPending(drainCtx, s.store.Pool, room.name); err != nil {
 				// Nothing says the settlement can be skipped, so it runs.
-				slog.Warn("dispatch: read whether the document owes a settlement before shutdown", "room", room.name, "error", err)
+				s.log().Warn("dispatch: read whether the document owes a settlement before shutdown", "room", room.name, "error", err)
 				settles = true
 			} else {
 				// A document whose updates have all been settled would spend the budget
@@ -1313,7 +1511,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 			}
 			if room.connected {
 				if err := s.srv.closeRoom(ctx, room.name, true); err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {
-					slog.Warn("dispatch: close document peers before shutdown", "room", room.name, "error", err)
+					s.log().Warn("dispatch: close document peers before shutdown", "room", room.name, "error", err)
 				}
 			}
 		}()
@@ -1380,16 +1578,16 @@ func (s *Service) roomsOwingSettlement(ctx context.Context, rooms []string) (map
 func (s *Service) reportShutdownSettlements(ctx context.Context, owed map[string]bool, rooms []string, budgetEnded bool) {
 	left, err := s.roomsOwingSettlement(ctx, rooms)
 	if err != nil {
-		slog.Warn("dispatch: read the documents left owing a settlement at shutdown", "error", err)
+		s.log().Warn("dispatch: read the documents left owing a settlement at shutdown", "error", err)
 		return
 	}
 	for _, room := range rooms {
 		switch {
 		case left[room]:
-			slog.Warn("dispatch: document settlement left to resume after shutdown",
+			s.log().Warn("dispatch: document settlement left to resume after shutdown",
 				"room", room, "shutdown_budget_ended", budgetEnded)
 		case owed[room]:
-			slog.Info("dispatch: document settled before shutdown", "room", room)
+			s.log().Info("dispatch: document settled before shutdown", "room", room)
 		}
 	}
 }
@@ -1518,9 +1716,11 @@ func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay
 	// and its rooms reachable that long, an hour under a test's settle delay, which the package's
 	// leak check reports (service_leak_test.go). While the timer is armed both resolve: the
 	// service's owner holds the service, and the service keeps an armed room's state
-	// (unusedLocked).
+	// (unusedLocked). The timer runs on the service's clock (Deps.Clock), the real clock in
+	// production, so a test whose service runs on a fake fires the settlement by moving the fake
+	// past delay, and reads the deadline it was armed for (Armed).
 	owner, record := weak.Make(s), weak.Make(state)
-	timer := time.AfterFunc(delay, func() {
+	timer := s.clock.AfterFunc(delay, func() {
 		s := owner.Value()
 		if s == nil {
 			return
@@ -1551,7 +1751,7 @@ func (s *Service) registerSettleTimer(timerID uint64) {
 	s.timerMu.Unlock()
 }
 
-func (s *Service) attachSettleTimer(timerID uint64, timer *time.Timer) {
+func (s *Service) attachSettleTimer(timerID uint64, timer clock.Timer) {
 	s.timerMu.Lock()
 	if _, found := s.timers[timerID]; found {
 		s.timers[timerID] = timer
@@ -1566,7 +1766,7 @@ func (s *Service) unregisterSettleTimer(timerID uint64) {
 }
 
 // stopSettleTimer stops an armed settlement timer and releases the settleWG count it held.
-func (s *Service) stopSettleTimer(timer *time.Timer) bool {
+func (s *Service) stopSettleTimer(timer clock.Timer) bool {
 	if !s.takeSettleTimer(timer) {
 		return false
 	}
@@ -1589,7 +1789,7 @@ func (s *Service) takeOverSettlementLocked(state *roomState) bool {
 // takeSettleTimer stops an armed settlement timer and hands its caller the settleWG count the timer
 // held, for a settlement the caller runs in the timer's place, so Shutdown joins it as it would the
 // timer's own. The caller releases the count once that settlement has returned.
-func (s *Service) takeSettleTimer(timer *time.Timer) bool {
+func (s *Service) takeSettleTimer(timer clock.Timer) bool {
 	if timer == nil {
 		return false
 	}
@@ -1610,7 +1810,7 @@ func (s *Service) takeSettleTimer(timer *time.Timer) bool {
 
 func (s *Service) stopAllSettleTimers() {
 	s.timerMu.Lock()
-	timers := make([]*time.Timer, 0, len(s.timers))
+	timers := make([]clock.Timer, 0, len(s.timers))
 	for _, timer := range s.timers {
 		if timer != nil {
 			timers = append(timers, timer)
@@ -1626,7 +1826,7 @@ func (s *Service) stopAllSettleTimers() {
 // with its callback not yet returned (the callback leaves the register as it returns), and not
 // stopped. A state that never armed one has none: the register's nil entries are other rooms'
 // timers between their registration and attachSettleTimer.
-func (s *Service) isSettleTimerArmed(timer *time.Timer) bool {
+func (s *Service) isSettleTimerArmed(timer clock.Timer) bool {
 	if timer == nil {
 		return false
 	}
@@ -1728,9 +1928,9 @@ func (s *Service) retrySettleLocked(room string, state *roomState, generation ui
 		// that close arranged - a reload, the document's next load or the resumption - and is not
 		// counted below; one that did not is followed by no load that arms it, so it is armed again
 		// below.
-		slog.Info("dispatch: document settlement wrote nothing into a replaced room", "room", room, "error", err)
+		s.log().Info("dispatch: document settlement wrote nothing into a replaced room", "room", room, "error", err)
 	default:
-		slog.Error("dispatch: settle document", "room", room, "error", err)
+		s.log().Error("dispatch: settle document", "room", room, "error", err)
 	}
 	if !counted {
 		return
@@ -1992,9 +2192,9 @@ func (s *Service) followUpSettlement(room string, outcome settleOutcome) {
 	case settleRetry:
 		s.retrySettle(room, outcome.generation, outcome.err)
 	case settleOutOfBudget:
-		slog.Warn("dispatch: document settlement stopped at the shutdown budget", "room", room, "error", outcome.err)
+		s.log().Warn("dispatch: document settlement stopped at the shutdown budget", "room", room, "error", outcome.err)
 	case settleRefusedInShutdown:
-		slog.Warn("dispatch: skip shutdown document settlement that has to write into its room", "room", room, "error", outcome.err)
+		s.log().Warn("dispatch: skip shutdown document settlement that has to write into its room", "room", room, "error", outcome.err)
 	case settleEnded, settleRoomFailed, settleReloaded:
 	}
 }
@@ -2071,12 +2271,12 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 // still serving leaves a line naming what became of its room.
 func (s *Service) reloadReplacedRoom(ctx context.Context, room string, state *roomState, generation uint64, live *crdt.Doc, refusal error) {
 	if s.shuttingDown(room) {
-		slog.Warn("dispatch: skip shutdown document settlement from a room whose stored history was replaced; the next process settles it",
+		s.log().Warn("dispatch: skip shutdown document settlement from a room whose stored history was replaced; the next process settles it",
 			"room", room, "error", refusal)
 		return
 	}
 	leftOpen := func(reason string) {
-		slog.Info("dispatch: left open a document room its settlement found on a replaced stored history",
+		s.log().Info("dispatch: left open a document room its settlement found on a replaced stored history",
 			"room", room, "reason", reason, "error", refusal)
 	}
 	state.mu.Lock()
@@ -2117,10 +2317,10 @@ func (s *Service) reloadReplacedRoom(ctx context.Context, room string, state *ro
 	case errors.Is(err, websocket.ErrRoomInUse):
 		leftOpen("another caller is inside the room, which ygo closes no room under; the settlement is armed again")
 	case err != nil:
-		slog.Warn("dispatch: close a document room its settlement found on a replaced stored history; the settlement is armed again",
+		s.log().Warn("dispatch: close a document room its settlement found on a replaced stored history; the settlement is armed again",
 			"room", room, "error", err)
 	case closed:
-		slog.Info("dispatch: closed a document room its settlement found on a replaced stored history; settling it again from the store",
+		s.log().Info("dispatch: closed a document room its settlement found on a replaced stored history; settling it again from the store",
 			"room", room, "error", refusal)
 	default:
 		leftOpen("the room it read was retired or replaced before the close reached it; the settlement is armed again")
@@ -2646,12 +2846,13 @@ func (s *Service) issueOpenChanged(ctx context.Context, issueKey string) {
 		// refuses its browsers' appends taken later than closeMargin after the close
 		// (refuseClosedIssueAppend).
 		if ctx.Err() == nil {
-			slog.Error("dispatch: read the open state of an issue's documents", "issue", issueKey, "error", err)
+			s.log().Error("dispatch: read the open state of an issue's documents", "issue", issueKey, "error", err)
 		}
 		return
 	}
 	for _, state := range states {
 		s.setRoomIssueOpen(ctx, state.room, state.open, true)
+		s.hooks.countNotifiedIssueClose(state.room)
 	}
 }
 
@@ -2684,7 +2885,7 @@ func (s *Service) documentRemoved(ctx context.Context, artifactID string) {
 		// reads it again is the lane's pass after the next LISTEN (recheckRemovedRooms),
 		// which this process makes on a reconnect. Until one of those, the error is what
 		// anyone looking at this process has to go on.
-		slog.Error("dispatch: close the editor room of a removed document", "artifact", artifactID, "error", err)
+		s.log().Error("dispatch: close the editor room of a removed document", "artifact", artifactID, "error", err)
 	}
 }
 
@@ -2716,7 +2917,7 @@ func (s *Service) recheckResidentIssues(ctx context.Context) {
 	states, err := s.readRoomIssueStates(ctx, residentIssuesStatement, rooms)
 	if err != nil {
 		if ctx.Err() == nil {
-			slog.Error("dispatch: read the open state of the resident documents' issues", "rooms", len(rooms), "error", err)
+			s.log().Error("dispatch: read the open state of the resident documents' issues", "rooms", len(rooms), "error", err)
 		}
 		return
 	}
@@ -2768,7 +2969,7 @@ func (s *Service) recheckRemovedRooms(ctx context.Context) {
 		// Every room stays as it is until the next LISTEN reads again, as a failed read of
 		// the resident rooms' issues leaves them (recheckResidentIssues).
 		if ctx.Err() == nil {
-			slog.Error("dispatch: read which of the resident documents still exist", "rooms", len(rooms), "error", err)
+			s.log().Error("dispatch: read which of the resident documents still exist", "rooms", len(rooms), "error", err)
 		}
 		return
 	}
@@ -2789,15 +2990,14 @@ func (s *Service) recheckRemovedRooms(ctx context.Context) {
 	}
 }
 
-// refuseClosedIssueAppend is a browser's append the gate refused because the document's issue is
-// closed and the room took the update later than closeMargin after the close (ErrIssueClosed); an
-// update the room took before then is stored (observedBeforeClose), and never reaches
-// here. The issue closed without this process hearing it - its listener redialing, which outlasts
-// the margin - and the room is closed for its issue here, as the notification would close it
-// (setRoomIssueOpen), so it stops taking edits and its browsers reconnect read-only. That runs on
-// a goroutine of its own: this is ygo's persistence worker, which the close waits for. The close
-// runs whatever the room's record holds: that flag is no proof that a close was ever made, for
-// the reason setRoomIssueOpen gives (notified).
+// refuseClosedIssueAppend answers an append the gate refused because the document's issue is
+// closed (ErrIssueClosed): a browser update the room took later than closeMargin after the close
+// (an update the room took before then is stored, observedBeforeClose), or a commit's parked
+// bytes, which carry no observed time (storeParked). It starts the close of the room for its
+// issue, as the notification would close it (setRoomIssueOpen), once per instance
+// (issueCloseStarted), on a goroutine of its own: the caller can be ygo's persistence worker,
+// which the close waits for. The close runs whatever the room's record holds: that flag is no proof
+// that a close was ever made, for the reason setRoomIssueOpen gives (notified).
 //
 // It closes the room that still holds instance, the room instance whose append was refused, and
 // no other: one try at that close holds the room's close gate for its check that the room holds
@@ -2845,7 +3045,7 @@ func (s *Service) refuseClosedIssueAppend(room string, instance *roomInstance) {
 	closed := state.closed
 	s.unlockState(room, state)
 	if !closed {
-		slog.Info("dispatch: closing a document room whose issue closed before this process heard of it", "room", room)
+		s.log().Info("dispatch: closing a document room whose issue closed before this process heard of it", "room", room)
 	}
 	// Shutdown joins the close, as it does a failed room's eviction (failRoomLocked); one that
 	// begins after Shutdown stopped accepting work runs unjoined, since the room still must close.
@@ -2959,7 +3159,7 @@ func (s *Service) closeRefusedAppendRoom(ctx context.Context, room string, insta
 		},
 		func(err error) error { return err })
 	if err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {
-		slog.Warn("dispatch: close a document room of an issue that closed or reopened; its browsers keep the admission they had",
+		s.log().Warn("dispatch: close a document room of an issue that closed or reopened; its browsers keep the admission they had",
 			"room", room, "error", err)
 	}
 	if recorded {
@@ -3005,7 +3205,7 @@ func (s *Service) closeRoomOnReplacedHistory(room string, instance *roomInstance
 					ErrRoomBehindHead, room, err))
 			}
 		case closed:
-			slog.Info("dispatch: closed a document room whose browser's update was stored on a history replaced under it", "room", room)
+			s.log().Info("dispatch: closed a document room whose browser's update was stored on a history replaced under it", "room", room)
 		}
 	}()
 }
@@ -3059,8 +3259,9 @@ func (s *Service) closeRoomOnReplacedHistory(room string, instance *roomInstance
 // a closed issue's: it goes by the issue row its transaction locks, not by this flag
 // (settleRoomWithin, issueClosed). A recheck reads only rooms that hold a record and closes only
 // those whose record holds the other state, so a LISTEN that stands again closes no room the
-// issue's state already matches. Its ctx is the room-sync lane's or a close's own, holding no
-// transaction, so the rooms are recorded and closed one at a time.
+// issue's state already matches; the test hooks count each close a recheck makes
+// (RoomCounters.RecheckedIssueCloses). Its ctx is the room-sync lane's or a close's own, holding
+// no transaction, so the rooms are recorded and closed one at a time.
 func (s *Service) setRoomIssueOpen(ctx context.Context, room string, open, notified bool) {
 	// The row is read before the record's lock is taken, and not under it: no user of that lock
 	// may wait on a database round trip, and a reading taken after the record's would leave a
@@ -3120,6 +3321,9 @@ func (s *Service) setRoomIssueOpen(ctx context.Context, room string, open, notif
 		s.persistClosedLastActor(ctx, room, snapshot)
 	}
 	s.closeRoomForIssue(ctx, room)
+	if !notified {
+		s.hooks.countRecheckedIssueClose(room)
+	}
 }
 
 // closeSnapshot is what a close for a closed issue reads before it writes the record's latest
@@ -3192,7 +3396,7 @@ func (s *Service) readCloseRowFacts(ctx context.Context, room string) settlement
 	defer cancel()
 	row, err := readSettlementRowFacts(readCtx, s.store.Pool, room)
 	if err != nil {
-		slog.Error("dispatch: read a closing document's pending settlement for its latest edit source", "room", room, "error", err)
+		s.log().Error("dispatch: read a closing document's pending settlement for its latest edit source", "room", room, "error", err)
 		return settlementRowFacts{}
 	}
 	return row
@@ -3218,7 +3422,7 @@ func (s *Service) persistClosedLastActor(ctx context.Context, room string, snaps
 	if snapshot.lastActor != nil {
 		written, err := s.persistLastActor(ctx, room, snapshot)
 		if err != nil {
-			slog.Error("dispatch: record closing document's latest edit source", "room", room, "error", err)
+			s.log().Error("dispatch: record closing document's latest edit source", "room", room, "error", err)
 		} else {
 			persisted = written
 		}
@@ -3233,7 +3437,7 @@ func (s *Service) persistClosedLastActor(ctx context.Context, room string, snaps
 // keep the admission they connected with until one does.
 func (s *Service) closeRoomForIssue(ctx context.Context, room string) {
 	if err := s.srv.closeRoom(ctx, room, true); err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {
-		slog.Warn("dispatch: close a document room of an issue that closed or reopened; its browsers keep the admission they had",
+		s.log().Warn("dispatch: close a document room of an issue that closed or reopened; its browsers keep the admission they had",
 			"room", room, "error", err)
 	}
 }
@@ -3251,7 +3455,7 @@ func (s *Service) closeRoomForIssue(ctx context.Context, room string) {
 func (s *Service) restoreLastActor(ctx context.Context, room string, creditSeq uint64) {
 	owed, lastActor, err := readOwedSettlement(ctx, s.store.Pool, room)
 	if err != nil {
-		slog.Error("dispatch: restore a reopened document's latest edit source", "room", room, "error", err)
+		s.log().Error("dispatch: restore a reopened document's latest edit source", "room", room, "error", err)
 		return
 	}
 	if !owed || lastActor == nil {
@@ -3400,10 +3604,15 @@ func (s *Service) failRoom(room string, cause error) {
 	s.failRoomLocked(room, state, cause)
 }
 
+// failRoomLocked fails room: it drops the room's settlement and starts the room's eviction
+// (evictFailed), which closes the room's sockets. It logs the failure and its cause once,
+// whichever of its callers made it; some of them log a cause of their own first, as livewrite.go
+// and the settlement retry above do.
 func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 	if state.failed != nil {
 		return
 	}
+	s.log().Warn("dispatch: a document room failed", "room", room, "error", cause)
 	state.failed = cause
 	s.hooks.countRoomFailure(room)
 	state.failedDone = make(chan struct{})
@@ -3431,7 +3640,9 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 		if s.beforeFailedEviction != nil {
 			s.beforeFailedEviction(room)
 		}
-		_ = s.evictFailed(room, state)
+		if err := s.evictFailed(room, state); err != nil {
+			s.log().Warn("dispatch: a failed document room's eviction failed", "room", room, "error", err)
+		}
 		close(done)
 	}()
 }
@@ -3464,7 +3675,7 @@ func (s *Service) awaitRoomRecovery(ctx context.Context, room string) error {
 		// A room that stays failed is otherwise visible only in its callers' 503s, which
 		// reach no server log at all: the refusal is what the server knows about the
 		// failure, so it names the room and the cause it refused for.
-		slog.Warn("dispatch: refuse a transaction's operation on a failed document room",
+		s.log().Warn("dispatch: refuse a transaction's operation on a failed document room",
 			"room", room, "error", failure)
 		return fmt.Errorf("%w: %w", ErrServiceUnavailable, failure)
 	}

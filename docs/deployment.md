@@ -251,8 +251,8 @@ that execs `legion gh` by its absolute path), and every command under a `GH_HOST
 and send nothing.
 A read that names only owners the bundle holds no directory for runs, rather than being refused,
 with the token of `GH_CONFIG_DIR`, the directory a command naming no owner runs with
-(`selectors.dir`): a call `ghWritesNothing` admits, or `gh api graphql` in the one form
-`ghGraphQLQueryRead` reads for certain (`api graphql` typed first, its query given with
+(`selectors.dir` in `internal/ghroute`): a call `writesNothing` admits, or `gh api graphql` in the
+one form `graphQLQueryRead` reads for certain (`api graphql` typed first, its query given with
 `-f query=…` and holding the words `mutation` and `subscription` nowhere, in any case and inside a
 string or a comment too, its other fields given with `-f` or with `-F` values that read no file
 and none of them with a key that holds `query`, no `-H` naming a method override or
@@ -301,6 +301,7 @@ In a pod every role runs as one user, so this keeps out another user and not ano
 It reads the help from gh again when one of these changes: the gh binary, the file the `LEGION_GH_PATH` path's links end at (its path, device, inode, size, modification time, change time or mode); `config.yml` or `hosts.yml` in `GH_CONFIG_DIR` (gh lists its aliases in its help, and prints no help when either file does not parse); gh's extensions directory; or one of those variables.
 Where the links end at a file not named `gh`, such as the `mise` binary a mise shim links to, which picks the gh it runs on each run, it keeps nothing and reads every help from gh.
 The leak guard's own visibility reads and `gh api rate_limit` read no help at all.
+`legion gh` adds `--interval 60` to a `gh run watch` that gives no interval or a last one under 60 seconds, so a watch polls GitHub at most once a minute; it passes every other argument as given, and prints one line on standard error saying so.
 Under a set `GH_TOKEN` or `GITHUB_TOKEN`, `legion gh` runs these calls and refuses every other one:
 the leak guard's own two visibility reads, each exactly for the repository `PUBLIC_LEAK_CHECK_VISIBILITY_READ` names, with that token;
 the shared check's own visibility read, which `legion gh` answers itself with the guard's read;
@@ -321,14 +322,31 @@ checkout`) authenticates through the helper gh names after it, `legion gh auth g
 which answers as `legion git-credential` does, with `credential.useHttpPath` on for `github.com`;
 and with gh's update check, prompts and telemetry off and its editor a program that fails
 (`/bin/false`), whatever the caller names. Its environment is built from an allowlist of the
-caller's (`ghChildEnviron` and `ghChildKeeps`, `packages/daemon/cmd/legion/gh.go`): the paths,
+caller's (`ghChildEnviron` and `ghChildKeeps`, `packages/daemon/cmd/legion/gh_child.go`): the paths,
 the terminal, the locale, the proxy variables, gh's state directories, `GH_REPO`, how gh prints,
 git's identity, and Legion's wrapper variables, each kept for a read gh or go-gh makes of it. No
 trust store, editor, browser or pager variable of the caller's reaches gh: a proxy sees only the
 TLS tunnel gh opens through it, and cannot read the token. A deployment whose proxy inspects TLS
 with a CA of its own must install that CA in the system's trust store, which gh, git and curl read
 by default; naming it in `SSL_CERT_FILE` or `SSL_CERT_DIR` reaches a pane, but not the gh `legion
-gh` runs, and gh's requests then fail certificate verification. The git gh runs reads no global
+gh` runs, and gh's requests then fail certificate verification. Inside an `agent-secrets` command,
+whose `HTTPS_PROXY` and `https_proxy` name the secrets broker's airlock proxy in place of any proxy
+the caller had there, what gh keeps depends on whose token it sends (`leakguard.TokenChildKeeps`
+says why). With its directory's token, Legion's installation token in a pod, gh keeps no proxy
+variable that names the airlock and no `ALL_PROXY`, so it connects to GitHub directly; the
+guard's curl read and `legion git-credential`'s fork read do the same. With the caller's own
+`GH_TOKEN` or `GITHUB_TOKEN`, which under `agent-secrets GH_TOKEN` is the airlock's placeholder,
+gh keeps the airlock's proxy, which alone puts the real token in its place: that read works where
+the machine's trust store holds the airlock's roots and fails verifying the airlock where it does
+not. The airlock is known by its URL's user, `agent-secrets` (`cipheraddr.NamesAirlockProxy`), a
+convention and no proof: any proxy URL with that user is left out the same way. Two limits
+follow. A deployment whose only route to GitHub is a proxy has none for a read with a directory's
+token inside such a command, for one of two causes: `agent-secrets` replaced a proxy named in
+`HTTPS_PROXY` or `https_proxy` with the airlock's, and the guard itself leaves out a proxy named
+in `ALL_PROXY` or `all_proxy`, which `agent-secrets` does not touch. Such a read fails to connect.
+And where the machine's trust store does hold the airlock's roots, a read with a directory's token
+still leaves the airlock out, which would read that token, rather than take the route that works.
+The git gh runs reads no global
 or system configuration file (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`), takes of
 the caller's `GIT_CONFIG_*` pairs only those the runtime sets, and gets `http.sslVerify=true` and
 submodule recursion off (`submodule.recurse=false`, `fetch.recurseSubmodules=false`,
@@ -775,12 +793,18 @@ When `dispatch_token_file` holds one of the deployment's shared agent tokens
 project from it. Whatever the bearer, the acting session is the one the request body names
 (`bearerSessionActor`, `packages/envoy/internal/dispatch/api/server.go`). Dispatch takes any other
 bearer as a service token or a personal token (`optionalActor`, the same file), and every pane's
-session then carries that token's service or owner as well. `dispatch whoami` in a pane tells the
-two apart: for a shared agent token it answers
+session then carries that token's service or owner as well. A personal token acts for its owner,
+so Dispatch refuses it the routes only the daemon writes (a step record, its rating and its
+experiment, a plan, an issue's role holders) whatever session the body names (`isIssueDaemon`,
+`packages/envoy/internal/dispatch/api/issue_role_holders.go`): a daemon whose
+`dispatch_token_file` holds one records no step. `dispatch whoami` in a pane tells a shared token
+from the other bearers: for a shared agent token it answers
 `Session <id> runs under the shared token: no owner, …`
 (`packages/envoy-client/src/dispatch-commands/session.ts`). A pod's side of this is in `docs/kubernetes.md`,
-"Anatomy of a Sandbox pod". A person's own session on the same box uses a personal token instead,
-minted from Dispatch's Settings → Agent tokens
+"Anatomy of a Sandbox pod". A person's own session on the same box trades the person's sign-in
+(`agent-secrets login`), or, on a machine with no identity of its own, a Dispatch sign-in the
+person approved for chosen scopes (`dispatch login --device --scope`); a personal token minted
+from Dispatch's Settings → Agent tokens serves only where neither does
 (`docs/site/src/content/docs/dispatch/for-agents.md`).
 
 The agent-secrets helper holds a credential of its own: the machine login a person approves for
@@ -1113,11 +1137,15 @@ provider_keys:
   does.
   `docs/kubernetes.md` ("Operator configuration") has what the block does under `runtime:
   kubernetes`, where an arm's newly declared overlay file replaces every live issue pod.
-- **An arm's `plan`** says how the issues drawn into it are done: `owner`, whose issues take the
-  plan their owner gives with `register_plan`, or `default`, whose issues run the project's
-  `default_steps` and take no plan from their owner: once the daemon records such an issue, its
-  owner's `register_plan` and `stop_task` are answered `409 PLAN_NOT_TAKEN`, and a plan its owner
-  gave before is passed over at its first step and told in a `plan-not-taken` notice.
+- **An arm's `plan`** says how the issues drawn into it are done, `owner` or `default`.
+  An issue of `owner` takes the plan its owner gives with `register_plan`.
+  An issue of `default` runs the project's `default_steps`.
+  Legion takes from its owner only a version that changes nothing but the text of its running
+  task `default`.
+  Once the daemon records such an issue, every other `register_plan` and every `stop_task` of its
+  owner are answered `409 PLAN_NOT_TAKEN`.
+  A plan its owner gave before is passed over at its first step and told in a `plan-not-taken`
+  notice.
   The draw records the arm's `plan` beside the arm, and the issue keeps it for its whole life,
   whatever the file says later.
   An experiment that names `plan` in one arm names it in every arm and is `unit: issue`, and at
@@ -1150,8 +1178,8 @@ provider_keys:
 - **`provider_keys`** values of the form `file:/abs/path` are read once at boot, as the daemon,
   into the same daemon-held 0600 files a secretsd key lands in. The file is read by the rules every
   other secret file the daemon reads follows: one that cannot be read, is not a regular file, holds
-  nothing, or is readable by its group or others refuses the boot, naming the variable and the
-  file. Kubernetes refuses the form: a file on the daemon's disk reaches no pod.
+  nothing, or is readable by its group or others refuses the boot, naming the entry and the file.
+  Kubernetes refuses the form: a file on the daemon's disk reaches no pod.
   Under tmux the loader, and so `legion config check`, refuses with the reason `pane_env` gives a
   key named for a variable that places the session a resume reads, one the runtime tells a Claude
   Code pane or a resumed Oh My Pi pane after the operator's variables, a launch secret's pointer,
@@ -1163,6 +1191,12 @@ provider_keys:
   a digit), as every provider's variable is: one with a lowercase letter refuses the load as
   `provider_keys entry <n>: its key (the variable OMP reads) must be an upper-case environment
   variable name …`, so rename it, and the `models.yml` or overlay that reads it, to upper case.
+  The daemon treats a variable as token-shaped if it contains a run of 8 or more hex digits, or a run of 10 or more letters or digits that contains a digit or spans at least 16 bytes.
+  Both checks ignore case.
+  For a token-shaped variable, the loader uses `the variable of entry <n>` or `provider_keys entry <n>` instead of the variable name.
+  At boot, refusals to read a key from a file or secretsd, refusals to write the key's file, and human-tier warnings use `provider_keys entry <n>` for a token-shaped variable and `provider_keys.<VAR>` otherwise.
+  Entry numbers start at 1.
+  A write or removal error uses `[the variable name]` for a token-shaped filename in the provider keys directory.
 - **`controller: daemon`** works under tmux too: the daemon launches the controller in a pane of
   its own window, `controller`, working in `<state_dir>/controller`, told `LEGION_CONTROLLER=1` and
   an empty `LEGION_SLACK_CHANNELS`, and supervises it like a root architect. It needs
@@ -1194,11 +1228,11 @@ issue a jj workspace of it at `<state_dir>/workspaces/<owner>/<repo>/<issue, low
 bookmark `legion/<ISSUE>`. The first provision of a repository clones it with the implement App's
 installation token, handed to git through a one-shot 0600 credential helper under the state
 directory. Every launch first makes sure its issue's workspace is there: a claim resumed,
-relaunched or recovered, as well as a new one, is provisioned when its directory is missing or its
-checkout never finished (it holds no sparse pattern, read with `jj sparse list
---ignore-working-copy`; a workspace an agent narrowed keeps its patterns), checking out
-`legion/<ISSUE>` when GitHub has it. A launch waits for a provision or removal of the same issue
-that is under way.
+relaunched or recovered, as well as a new one, is provisioned when its directory is missing, when
+its checkout never finished (it holds no sparse pattern, read with `jj sparse list
+--ignore-working-copy`; a workspace an agent narrowed keeps its patterns), or when its checkout
+finished and the checkout marker below is still on it, checking out `legion/<ISSUE>` when GitHub
+has it. A launch waits for a provision or removal of the same issue that is under way.
 
 Provisions of different issues run side by side. Everything a provision does to the shared clone
 runs under the clone's one store lock: a fetch of the default branch and the issue's branch alone,
@@ -1206,17 +1240,37 @@ the workspace's registration with no files (`jj workspace add --sparse-patterns 
 bookmark, and the clone's git configuration. The checkout of the working copy (`jj sparse reset`
 in the new workspace) writes only that workspace and runs with the lock released; at most 16
 checkouts run at once, and a provision waiting on its repository's store lock holds no place
-among them. A workspace whose checkout never finished is checked out by its next provision, which
-its next launch runs. A removal takes the issue's turn and holds the store lock only for its jj
-commands on the clone and the move of the workspace aside to `<dir>.removing`; the directory is
-deleted after the lock is released, and a `<dir>.removing` a crash left is cleared by the issue's
-next removal.
+among them. Right after `jj workspace add` registers a fresh workspace, before any later step of
+the provision, `Provision` writes `.jj/legion-checkout` without following a link, and removes it
+once a `jj sparse reset` succeeds. A daemon stopped between the checkout's end and that removal
+leaves the marker on a whole workspace; the next launch provisions that workspace before its pane
+starts, and the provision removes the marker and nothing else, so no pane works beside a marker.
+A workspace whose provision failed or was cut short anywhere between that add and its checkout's
+end holds no sparse pattern and keeps that marker; no pane starts before `Provision` returns, so
+its next provision takes the workspace away under the store lock (deleting `legion/<KEY>` where
+the stopped provision set it on the working-copy commit, renaming the directory aside to
+`<dir>.removing`, forgetting the workspace in the shared clone and removing its git worktree
+entry — logged as `workspace-reset` on Kubernetes), adds it again from nothing
+(`workspace-registration`), and, with the lock released, deletes `<dir>.removing` without
+following a link (`workspace-delete`) before checking out (`jj sparse reset`). A workspace with no
+sparse patterns and no marker (one whose patterns an agent cleared, or one an earlier release
+registered) keeps its untracked files and gets no marker. A removal takes the issue's turn and
+holds the store lock only for its jj commands on the clone and the move of the workspace aside to
+`<dir>.removing`; the directory is deleted after the lock is released. A `<dir>.removing` a crash
+left (from a removal, or a provision stopped after its `workspace-reset` renamed the directory
+aside) is deleted by the issue's next provision or removal before either takes the lock.
 
 A store may be made before the daemon's first boot, with the same jj the daemon uses, as the
 daemon's user: a colocated `jj git clone https://github.com/<owner>/<repo>` into the clone path,
 then `jj -R <clone> --ignore-working-copy config set --repo git.abandon-unreachable-commits false`.
 A directory there without `.jj` is removed and cloned again; one without `.git` is not a store.
 Boot rewrites every store's credential helper to `legion git-credential`.
+
+When Dispatch moves an admitted issue onto another repository, the daemon corrects its record
+([An issue's repository](kubernetes.md#operator-configuration)) and replaces nothing here, because
+a pane runs in no pod: each pane goes on in the workspace of the repository the issue left until
+its next launch, which provisions the new repository's workspace, as above. Whatever that pane
+never pushed stays in the old workspace directory.
 
 ## Moving a project onto tmux
 

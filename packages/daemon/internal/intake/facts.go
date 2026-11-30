@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -75,7 +76,8 @@ type DispatchIssue struct {
 	DaemonActor  bool
 	// ResolvedRepo is the repository (owner/name) Dispatch resolves the issue to at the event: its
 	// own, else its nearest ancestor's, else its project's default; empty when it resolves to none.
-	// The workflow takes it when it first records the issue, and never after.
+	// The workflow takes it when it first records the issue, and a recorded issue's record follows
+	// it onto another repository (workflow.Engine.ApplyRepositoryChange).
 	ResolvedRepo string
 	// Blockers is the keys of the issues the event says this issue waits on, in Dispatch's own
 	// order. An event retained from a Dispatch that did not yet send them carries none, as an issue
@@ -96,6 +98,31 @@ type DispatchIssue struct {
 	// installs the App is taken at that preparation with no wait and no restart. Empty for every
 	// other fact, the decode's own among them: only a preparation sets it.
 	RepositoryRefusal string
+	// RepositoryRefusalKind is what refused the repository RepositoryRefusal names a reason for,
+	// set beside it by the same preparation, so a reader that acts on the kind reads it here and
+	// never parses the name again: GitHub's answer for a repository name, or a name that is no
+	// <owner>/<name>, which asks GitHub nothing. RefusedNothing for every fact RepositoryRefusal is
+	// empty on.
+	RepositoryRefusalKind RepositoryRefusalKind
+	// RepositoryRead is what GitHub answered this event's preparation for the repository a
+	// recorded issue's resolution moves it onto: GitHub's own spelling of the repository and its
+	// default branch, read at that preparation, with both role Apps answered installed on it (the
+	// daemon's prepareRecorded). The correction writes it (workflow.Engine.ApplyRepositoryChange)
+	// and never a read the daemon kept from an earlier preparation, so an App uninstalled since,
+	// or a default branch renamed since, is what the record follows. Nil for every other fact, the
+	// decode's own among them, and for a preparation whose reads GitHub did not answer or refused:
+	// only a preparation sets it.
+	RepositoryRead *ghbranch.Repository
+	// PreparedAgainst is the repository the issue's record held when this fact was prepared (the
+	// daemon's prepareRecorded, from the record that preparation read), kept in memory with the
+	// fact and never stored. The record's correction is written only while the record still holds
+	// it; workflow.Engine.ApplyRepositoryChange says why. Empty for every fact no preparation of a
+	// recorded issue made, the decode's own among them, an event prepared while its issue had no
+	// record, and an event prepared while its record held no repository (record.Issue.Unfilled),
+	// which the preparation stamps empty: such a fact carries no RepositoryRead, so where it moves
+	// the record its correction writes nothing and asks a follow of the issue instead
+	// (ApplyRepositoryChange says why).
+	PreparedAgainst string
 	// Ancestry is the keys of the issue's Dispatch parent chain, from its parent upward to the top,
 	// stopping only at a repeated key or back at the issue: the chain release_children's own walk
 	// reads. It is read from Dispatch when the fact is prepared, outside the fact lock, for a
@@ -151,6 +178,22 @@ type DispatchIssue struct {
 	// value, "" included, keeps today's `triage` wake of the controller.
 	LabelSetter string
 }
+
+// RepositoryRefusalKind is what refused a repository (DispatchIssue.RepositoryRefusal), which is
+// what a person can do about it: install an App on the repository, or set another one.
+type RepositoryRefusalKind uint8
+
+const (
+	// RefusedNothing is no refusal.
+	RefusedNothing RepositoryRefusalKind = iota
+	// RefusedByGitHub is GitHub's answer for a repository name: a role App not installed on it,
+	// or no such repository, which one answer covers. Installing the App, or setting another
+	// repository, answers it.
+	RefusedByGitHub
+	// RefusedName is a name that is no <owner>/<name> at all, which asks GitHub nothing and which
+	// no App can be installed on: only setting a repository answers it.
+	RefusedName
+)
 
 // LabelledTriageRoot says whether the fact shows a root (no Dispatch parent) in triage that
 // carries the label: the one kind of issue whose label's setter the prepare stage and the boot
@@ -231,6 +274,37 @@ type Handover struct {
 	Issue      string
 	Tree       string
 	Generation uint64
+	// ResolvedRepo is the repository (owner/name) Dispatch resolved the issue to at the read the
+	// outbox made of it just before it applied this fact (its status executor), carried here so
+	// that this door follows Dispatch's resolution as every other one does (the engine's
+	// ApplyRepositoryChange): it raises a generation with no Dispatch event and no PATCH, so a
+	// root handed over while its repository changed in Dispatch would otherwise come back on the
+	// repository the record holds. It is empty where that read answered no repository and where
+	// nothing read one: the absence of a resolution is no statement by Dispatch about which
+	// repository the issue is on, so admission corrects nothing and the record stands, as a
+	// retained event's missing repository leaves it (workflow.SettleRetainedRepository).
+	ResolvedRepo string
+	// Seq is the sequence Dispatch had run to at that read (dispatch.Issue.LastSeq), zero where
+	// nothing read one. A record that took a later event (record.Issue.LastDispatchSeq above it)
+	// holds a newer statement by Dispatch of the issue's repository than this read, so admission
+	// corrects nothing from it, as the daemon's follow pass leaves a record a later event carried
+	// past its listing: the outbox reads GitHub between its Dispatch read and this fact's apply,
+	// and a person's change of the repository applied in that time would otherwise be undone.
+	Seq int64
+	// RepositoryRead, RepositoryRefusal and RepositoryRefusalKind are what the outbox's
+	// preparation of the fact read of GitHub for ResolvedRepo where it names another repository
+	// than the record holds (the daemon's prepareHandover), as an event's preparation carries them
+	// (DispatchIssue.RepositoryRead, RepositoryRefusal, RepositoryRefusalKind): the read the
+	// correction is written from, or GitHub's refusal it waits with. All empty where nothing was
+	// read, and the correction then writes nothing.
+	RepositoryRead        *ghbranch.Repository
+	RepositoryRefusal     string
+	RepositoryRefusalKind RepositoryRefusalKind
+	// PreparedAgainst is the repository the issue's record held at the outbox's preparation of
+	// the fact (the daemon's prepareHandover), as an event's preparation carries it
+	// (DispatchIssue.PreparedAgainst), kept in memory and never stored: admission's correction is
+	// written only while the record still holds it. Empty where nothing prepared the fact.
+	PreparedAgainst string
 }
 
 func (f Handover) namedIssue() (string, bool) { return f.Issue, true }
@@ -268,34 +342,21 @@ func (ChildAdoption) namedIssue() (string, bool) { return "", false }
 
 func (f DispatchIssue) namedIssue() (string, bool) { return f.Key, true }
 
-// MergeHoldsChanged is an event that changes the daemon's own project's merge holds document
-// (record.MergeHoldsDocument), which Dispatch publishes on
-// notifications.dispatch.document.<Project>.merge-holds-md.<type>: its creation, a new version,
-// its rename or its removal (the decoder's mergeHoldsChangeTypes), as when the controller created
-// it, added a hold, changed one or lifted one. Event is the Dispatch event's id, which ApplyFact
-// records the fact under, so a delivery of the same event again applies nothing. The workflow
-// tells the architect of each issue in accepting and the merger of each issue in merging
-// (workflow's mergeHoldsChanged): a role that a hold stops waits on nothing else, since a
-// Dispatch document event does not wake a released pod.
-type MergeHoldsChanged struct {
-	Project string
-	Event   string
-}
-
-func (MergeHoldsChanged) namedIssue() (string, bool) { return "", false }
-
-// DispatchArtifactKind identifies the three Dispatch artifact observations that affect a gate.
+// DispatchArtifactKind identifies the four Dispatch artifact observations that affect a gate.
 type DispatchArtifactKind string
 
 const (
 	DispatchArtifactApproved         DispatchArtifactKind = "approved"
 	DispatchArtifactChangesRequested DispatchArtifactKind = "changes_requested"
 	DispatchArtifactVersion          DispatchArtifactKind = "version"
+	// DispatchArtifactDigest is Dispatch's verdict on a version (artifact.digest): whether the
+	// approval of the document stands for that version (DispatchArtifact.Verdict).
+	DispatchArtifactDigest DispatchArtifactKind = "digest"
 )
 
-// DispatchArtifact records one review or version event for a registered design document, from a
-// live event or from the daemon's own read of Dispatch's approval (the gate seed). Every source
-// applies alike: a key per review, not the source, keeps the architect from hearing one changes
+// DispatchArtifact records one review, version or digest event for a registered design document,
+// from a live event or from the daemon's own read of Dispatch's approval (the gate seed). Every
+// source applies alike: a key per review, not the source, keeps the architect from hearing one changes
 // request twice (the workflow's tellChanges). Mark places the event in the issue's Dispatch event log: the event's
 // sequence and Dispatch's time of it, from the event itself, or, for a review, from the read's
 // latest review (dispatch.Approval's Seq and At), whichever of them that read gave. A version the
@@ -305,7 +366,7 @@ const (
 // wait on its gate, and answers none. Actor is the event's actor: for a review, the person who
 // reviewed, named on the notice the review sends, since that notice goes to the controller when
 // nobody in its tree can hear it (the daemon's parkDecision); the gate seed's read names the
-// reviewer that read found (dispatch.Approval.LatestReviewer).
+// reviewer that read found (ReadApproval).
 type DispatchArtifact struct {
 	Key                 string
 	ArtifactID          string
@@ -323,11 +384,13 @@ type DispatchArtifact struct {
 	Actor dispatch.Actor
 	// Issue is Dispatch's view of the issue the review is on, read when the fact is prepared by
 	// the daemon's workflowRuntime.prepareArtifact, for a person's approval that is not a carried
-	// one (CarriedApproval), outside the fact lock; nil for every other fact, a seed's or the boot
-	// catch-up's among them. MayQueueHandover reads its parent, label, status and primary document,
-	// for the preparation to decide whether to read the issue's event log and for the workflow to
-	// decide whether the approval queues the root: a nil view queues nothing and is never an
-	// error, since nothing but that decision reads it.
+	// one (CarriedApproval), outside the fact lock: the issue's row in the listing of its project's
+	// parked labelled issues (dispatch.Client.ParkedLabelled). It is nil for an issue that listing
+	// holds no row of, which is not parked or carries no label, and for every other fact, a seed's
+	// or the boot catch-up's among them. MayQueueHandover reads its parent, label, status and
+	// primary document, for the preparation to decide whether to read the issue's event log and
+	// for the workflow to decide whether the approval queues the root: a nil view queues nothing
+	// and is never an error, since nothing but that decision reads it.
 	Issue *dispatch.Issue
 	// StatusChangedSeq is the sequence of the first issue event of the issue's Dispatch event log
 	// after the approval (Mark.Seq) that carries another status than the issue event before it
@@ -335,9 +398,109 @@ type DispatchArtifact struct {
 	// (NeedsEventLog). It is 0 when no later event changed the status, and for every fact
 	// nothing read the log for.
 	StatusChangedSeq int64
+	// The hash-gate fields (R1 of dispatch://INFRA-6065): each nil or zero where the event or the
+	// read sent none, which is a Dispatch that gives no verdict and keeps today's rules.
+	// DigestOwed is an artifact.version's or a read's digest_owed, whether Dispatch still owes the
+	// digest of the version. Verdict is a digest's approval_current, or a read's verdict at its
+	// latest version: whether the approval stands for that version. VerdictMark is a read's mark of
+	// that verdict; a digest's verdict takes the event's Mark. Latest is a read's latest_version.
+	// ContentSHA256 is the version's digest an artifact.version or an artifact.digest names,
+	// CurrentSHA256 the latest version's a read names, and ApprovedSHA256 the approved version's an
+	// artifact.digest names. A digest's approved_version is read for nothing: the version approved
+	// stays the one of the approval the gate applied.
+	DigestOwed     *bool
+	Verdict        *bool
+	VerdictMark    record.EventMark
+	Latest         int
+	ContentSHA256  string
+	CurrentSHA256  string
+	ApprovedSHA256 string
 }
 
 func (f DispatchArtifact) namedIssue() (string, bool) { return f.Key, true }
+
+// IsRead says whether the fact is a read of Dispatch's approval (the gate seed's) rather than a
+// live event: a read carries Dispatch's latest version (Latest), and a live event none.
+func (f DispatchArtifact) IsRead() bool { return f.Latest > 0 }
+
+// ApprovalRead is what a read of a document's approval on Dispatch records (ReadApproval): the
+// review the read shows, what it found of Dispatch's hash gate, and its verdict at the latest
+// version.
+type ApprovalRead struct {
+	// Kind is the review the read shows: an approval (DispatchArtifactApproved), a changes request
+	// of the latest version (DispatchArtifactChangesRequested), or neither (DispatchArtifactVersion).
+	// Version is the version of that approval or changes request, and the latest version for
+	// neither. Mark is where Dispatch recorded the review, Actor who gave it and Reason a changes
+	// request's reason, each zero for neither.
+	Kind    DispatchArtifactKind
+	Version int
+	Mark    record.EventMark
+	Actor   dispatch.Actor
+	Reason  string
+	// DigestOwed and CurrentSHA256 are the read's digest_owed and current_sha256, nil and "" from
+	// a Dispatch that sends no digest_owed. Verdict is the read's verdict at its latest version
+	// where Dispatch owes no digest, nil otherwise, and VerdictMark its mark.
+	DigestOwed    *bool
+	CurrentSHA256 string
+	Verdict       *bool
+	VerdictMark   record.EventMark
+}
+
+// ReadApproval is what a read of approval records, the one rule of both readers of a gated
+// document's approval, register_gate (api's gateRegister) and the gate seed (the outbox's
+// seedGateDocument), so the two record the same of one Dispatch body. since is the issue's last_seq
+// the reader read before the approval, readAt the read's own time, and carried says the read is of
+// a carried copy's document, an old root's.
+//
+// The review is approval.version where Dispatch shows an approval: in hash mode (Dispatch sends
+// digest_owed) wherever state is approved, of whatever version, with its reviewer (approval.By),
+// since a read records approval.version as the approved version and never records the latest
+// version as approved (R3 of dispatch://INFRA-6065, "A read"), also while a digest is owed; in
+// version mode only an approval of the latest version (dispatch.Approval.Stands), as before.
+// Otherwise it is a changes request of the latest version, with its reason, else none, at the
+// latest version. The review is marked where Dispatch recorded it (approval.Seq, approval.At).
+//
+// Where Dispatch sends digest_owed false, the read gives its verdict at its latest version: whether
+// the approval stands (dispatch.Approval.Stands), marked at a sequence floor and the read's own
+// time, each raised to the review's where Dispatch's runs ahead, so no review the read shows is
+// marked after the verdict, and every event the read does not show, a review whose transaction
+// began before the read and committed after it among them, has a later sequence and is ordered
+// after the verdict. The floor is since, or the review's sequence where it is higher; a carried
+// copy's read takes the review's sequence alone, a place in the old root's event log, since its
+// since is the copy's and no place in that log. A read that owes the digest, and one of a Dispatch
+// that sends no digest_owed, give no verdict: nil and the zero mark.
+func ReadApproval(approval dispatch.Approval, since int64, readAt time.Time, carried bool) ApprovalRead {
+	read := ApprovalRead{Kind: DispatchArtifactVersion, Version: approval.LatestVersion}
+	review := record.EventMark{Seq: approval.Seq, At: approval.At}
+	changes, reason := approval.ChangesRequestedLatest()
+	hash := approval.DigestOwed != nil
+	switch {
+	case approval.State == "approved" && approval.Version != nil && (hash || approval.Stands()):
+		read.Kind, read.Version, read.Mark, read.Actor = DispatchArtifactApproved, *approval.Version, review, approval.By
+	case changes != 0:
+		read.Kind, read.Version, read.Mark, read.Actor, read.Reason = DispatchArtifactChangesRequested, changes, review, approval.By, reason
+	}
+	if !hash {
+		return read
+	}
+	read.DigestOwed = approval.DigestOwed
+	if approval.CurrentSHA256 != nil {
+		read.CurrentSHA256 = *approval.CurrentSHA256
+	}
+	if *approval.DigestOwed {
+		return read
+	}
+	floor := max(since, approval.Seq)
+	if carried {
+		floor = approval.Seq
+	}
+	stands := approval.Stands()
+	read.Verdict, read.VerdictMark = &stands, record.EventMark{Seq: floor, At: readAt}
+	if approval.At.After(readAt) {
+		read.VerdictMark.At = approval.At
+	}
+	return read
+}
 
 // CarriedApprovalReasonPrefix opens the reason of a carried approval: the review Dispatch writes
 // in a person's name at a later version that holds nothing they have not agreed to - one whose
@@ -372,18 +535,18 @@ func (a DispatchArtifact) PersonApproval() bool {
 }
 
 // MayQueueHandover says whether the review is a person's approval (PersonApproval) of the primary
-// document of a root that Dispatch's view (Issue) shows parked: no parent, the legion label, status
-// backlog or icebox. Such an approval queues the root as the person's handover unless the root's
-// tree is live or its status changed after the approval (StatusChangedSeq), which the workflow
-// decides. The daemon reads the issue's event log for it when it prepares the fact (NeedsEventLog),
-// and the workflow decides from it, so the read side and the deciding side test one predicate.
+// document of a root that Dispatch's view (Issue) shows parked: no parent, the legion label, a
+// status of dispatch.ParkedStatuses. Such an approval queues the root as the person's handover
+// unless the root's tree is live or its status changed after the approval (StatusChangedSeq), which
+// the workflow decides. The daemon reads the issue's event log for it when it prepares the fact
+// (NeedsEventLog), and the workflow decides from it, so the read side and the deciding side test
+// one predicate.
 func (a DispatchArtifact) MayQueueHandover() bool {
 	if a.Issue == nil || !a.PersonApproval() {
 		return false
 	}
 	view := a.Issue
-	parked := view.Status == "backlog" || view.Status == "icebox"
-	return view.Parent == nil && view.HandedOver && parked && view.PrimaryArtifactID == a.ArtifactID
+	return view.Parent == nil && view.HandedOver && dispatch.Parked(view.Status) && view.PrimaryArtifactID == a.ArtifactID
 }
 
 // GateAboveDispatch is the gate seed of a generation (Generation) finding the document at a version
@@ -694,10 +857,9 @@ func (ControllerTick) namedIssue() (string, bool) { return "", false }
 
 // EntrySweep is the daemon's periodic convergence of the phase entries, applied as a synthetic
 // fact every entrySweepInterval by the workflow runtime's own ticker (internal/daemon's
-// tickEntrySweep) and never decoded from an event. Admission is the only handler that acts on
-// it: it reads the project's issues, its slots and its line facts as its promote path does and
-// sends every role whose claim is behind the entry its phases row names that entry's work
-// (admit.Admission.convergeEntries).
+// tickEntrySweep) and never decoded from an event. Admission sends each role that is behind
+// the entry its phases row names that entry's work (admit.Admission.convergeEntries).
+// Workflow also ends a deferred technical review's wait after its deadline.
 //
 // It carries nothing, because the difference it closes is one the record already holds and the
 // handler reads the whole project. What it is for is the running: an admission pass runs on the
@@ -708,6 +870,18 @@ func (ControllerTick) namedIssue() (string, bool) { return "", false }
 type EntrySweep struct{}
 
 func (EntrySweep) namedIssue() (string, bool) { return "", false }
+
+// LingerDeadline is the moment a root's linger the admission block reads runs out, applied as a
+// synthetic fact by the daemon's one timer for it (internal/daemon's wakeAtLingerDeadlines) and
+// never decoded from an event: the block changes at that deadline with no write at all (admit's
+// queueAdmissionBlock), and an admission pass runs only on a fact, so this is the fact that runs
+// one there. Admission is the only handler that acts on it, and does nothing but end its pass with
+// the block judged, which admit's block rule (Admission.Apply) always does for this fact, and
+// written where it moved, which queues that change's state event. It carries nothing: the pass
+// reads the whole project and the clock.
+type LingerDeadline struct{}
+
+func (LingerDeadline) namedIssue() (string, bool) { return "", false }
 
 // ProjectResumed is the resume of the daemon's project's pause, applied as a synthetic fact once
 // the resume has committed and never decoded from an event (internal/daemon's
@@ -1332,9 +1506,10 @@ func (f SignOff) namedIssue() (string, bool) { return f.Issue, true }
 
 // GateRegistered records a design document and its current version, with what register_gate read
 // of Dispatch's approval of it, so a person's review given before the architect registered is
-// applied at registration. ApprovedVersion is the version Dispatch showed approved, set only when
-// that approval is of Dispatch's latest version, and 0 otherwise: the gate opens at registration,
-// keeping that approval's place in the issue's Dispatch event log (ApprovedMark).
+// applied at registration, as ReadApproval records it. ApprovedVersion is the version Dispatch
+// showed approved: from a Dispatch that sends no digest_owed only an approval of its latest
+// version, and from one that sends it any approval it shows, of whatever version, and 0 otherwise,
+// with that approval's place in the issue's Dispatch event log (ApprovedMark).
 // ChangesRequestedVersion is the version of a changes request Dispatch showed on its latest
 // version, with its reason and the review's place in the issue's Dispatch event log
 // (ChangesRequestedMark), and 0 otherwise: the gate closes with the architect told.
@@ -1345,10 +1520,9 @@ func (f SignOff) namedIssue() (string, bool) { return f.Issue, true }
 // RequestAsk is the approval request the read found open (dispatch.Approval.AskID, "" when none
 // was), and RequestWaitsOnAgent says it waited on the agent (a reply or a newer version since it
 // was handed to the person): the registration writes that request's mirror row as the read found
-// it, at Since. ReviewedBy is who gave the review either version names
-// (dispatch.Approval.LatestReviewer), zero with neither: the notice the registration sends names
-// that person, since it goes to the controller when nobody in the tree can hear it (the daemon's
-// parkDecision).
+// it, at Since. ReviewedBy is who gave the review either version names (ReadApproval), zero with
+// neither: the notice the registration sends names that person, since it goes to the controller
+// when nobody in the tree can hear it (the daemon's parkDecision).
 //
 // Basis is the ancestor's approval the registration rests the step on, or, while its Pending is
 // set, the ancestor's open approval request the step waits on (dispatch://INFRA-3320, R1), as
@@ -1384,6 +1558,13 @@ type GateRegistered struct {
 	ReviewedBy              dispatch.Actor
 	Basis                   *record.GateBasis
 	ViewOf                  string
+	// DigestOwed, Verdict, VerdictMark and CurrentSHA256 are what the read found of Dispatch's
+	// hash-gate verdict (R1 of dispatch://INFRA-6065), as DispatchArtifact's fields of the same
+	// names say: each nil or zero where the read found none.
+	DigestOwed    *bool
+	Verdict       *bool
+	VerdictMark   record.EventMark
+	CurrentSHA256 string
 	// By and Generation are the architect's register_gate (api's gateRegister): its claim and the
 	// root's generation its route read, which the workflow judges again under the fact lock
 	// (ArchitectRequest). A registration the workflow makes itself carries neither.
@@ -1399,8 +1580,8 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // check refuses never reaches the workflow. Generation is the issue's generation the route read,
 // and 0 for an issue the daemon has not recorded, whose plan waits at generation 0 until the
 // issue's first step takes the newest plan its owner gave, or, where the issue's experiment's
-// group takes no plan from its owner, passes it over. GivenBy is the claim of the architect whose
-// grant gave it, which is how the first step tells its owner's plan from an earlier owner's.
+// group runs the project's default steps, passes it over. GivenBy is the claim of the architect
+// whose grant gave it, which is how the first step tells its owner's plan from an earlier owner's.
 //
 // The workflow judges the giver and the generation again in the fact's own transaction, since
 // the route read them before the fact lock: a giver that owns the issue no longer is refused
@@ -1410,10 +1591,11 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // issue's first step will run, as taken and writes nothing, but where that version names another
 // giver, whom it adds (record.Store.AddPlanGiver); it stores the plan (workflow's planGiven) where
 // its task has not started, and applies the rules of a later version. It answers PLAN_REFUSED
-// (RunningTaskChanged, or StartedBeforePlans for an issue that ran before Legion took plans),
+// (plan.RunningChange, or StartedBeforePlans for an issue that ran before Legion took plans),
 // PLAN_VERSION_OLD, PLAN_DOCUMENT_CHANGED, TASK_DONE (FinishedTask, ChangeOfTask),
-// PLAN_STALE_GENERATION, ISSUE_OUTSIDE_TREE, PLAN_NOT_TAKEN (an issue whose experiment's group
-// takes no plan from its owner) and TREE_LINGERING, and it leaves each of those refusals unspent
+// PLAN_STALE_GENERATION, ISSUE_OUTSIDE_TREE, PLAN_NOT_TAKEN (a plan of an issue whose experiment's
+// group runs the project's default steps, but a version that changes nothing but the text of its
+// running task default) and TREE_LINGERING, and it leaves each of those refusals unspent
 // (Result.Unspent) and writes nothing. The route names one registration by the issue, the
 // generation, the document and the version, and no id decides whether a give is one already taken
 // (ApplyFact runs the handlers for every PlanGiven, factApplies): the workflow decides it against
@@ -1434,8 +1616,8 @@ func (f PlanGiven) namedIssue() (string, bool) { return f.Issue, true }
 // read. The workflow judges the stop again in the fact's own transaction: an architect that owns
 // the issue no longer is refused ISSUE_OUTSIDE_TREE (IssueOutsideTree), and a stop of a run the
 // issue has left TASK_STALE_GENERATION (TaskStaleGeneration), each left unspent. It then answers
-// TaskNotStopped for every task of an issue whose experiment's group takes no plan from its owner,
-// whatever state the task stands in, and for any other issue stops the task or answers
+// TaskNotStopped for every task of an issue whose experiment's group runs the project's default
+// steps, whatever state the task stands in, and for any other issue stops the task or answers
 // TaskNotFound or TaskDone; a stop of a task already stopped changes nothing and is no refusal.
 // Each request is its own fact, so a task the owner stops, starts again with a later
 // version and stops once more is stopped twice.
@@ -1674,6 +1856,35 @@ type SessionStoreFault struct {
 
 func (f SessionStoreFault) namedIssue() (string, bool) { return f.Issue, true }
 
+// ClaimWriteRefused is a claim write the store refused for good (supervise's refusedWrite and
+// SortClaimWriteFailure): the store, the server or the driver judged the row the daemon's memory
+// held, so the daemon put the claim back to the row the store holds and asks the agent for its
+// state. It is told to the issue's architect and to the controller once for each claim, generation,
+// SQLSTATE and constraint, which the event id names (the daemon's
+// workflowRuntime.claimWriteRefused), so a second refusal with the same key tells nobody, also
+// after a restart.
+//
+// Tree is the claim's tree, which says whether the claim is the tree root's own architect
+// (claim.IsTreeArchitect). Store is the store call refused, Stored the state the claim's row last
+// held, Refused the state memory held at the refusal, and Generation the refused claim's.
+// SQLState is the server's code, and empty for a refusal the store made itself: one made in Go
+// before it sent a statement, whose rule word (supervise.RowRefusedError.Rule) stands in
+// Constraint where a server's refusal names its constraint, and a retirement it refused because
+// the claim's row holds another delivery, whose rule word is supervise.RuleOtherDelivery.
+type ClaimWriteRefused struct {
+	Issue      string
+	Role       claim.Role
+	Tree       string
+	Store      string
+	Stored     supervise.ClaimState
+	Refused    supervise.ClaimState
+	Generation uint64
+	SQLState   string
+	Constraint string
+}
+
+func (f ClaimWriteRefused) namedIssue() (string, bool) { return f.Issue, true }
+
 // MemoryGuardKill is one process an issue pod's memory guard ended with SIGKILL because the pod
 // was near its memory limit, or, in a microVM pod, one that the pod's own kernel stopped because
 // the pod ran out of memory (the report's Cause, shimwire.MemoryKillCauseKernel, or
@@ -1815,10 +2026,14 @@ type CatchUpApplied struct {
 
 func (f CatchUpApplied) namedIssue() (string, bool) { return f.Issue, true }
 
-// LingerExpired records the generation whose post-close linger elapsed.
+// LingerExpired records the generation whose post-close linger elapsed. RetrosEnded, set, is
+// instead the hour after the last retro after a close of the tree ended (at RetrosEnded) having
+// passed (record.LingerClose.RetrosEnded): while the linger runs, the stop of the root architect a
+// retro's wake brought back, and past it, the close of what the linger's end left to those retros.
 type LingerExpired struct {
-	Issue      string
-	Generation uint64
+	Issue       string
+	Generation  uint64
+	RetrosEnded *time.Time
 }
 
 func (f LingerExpired) namedIssue() (string, bool) { return f.Issue, true }
@@ -1851,13 +2066,19 @@ func (CutoverMergerRepair) namedIssue() (string, bool) { return "", false }
 // agent asks for its next look, which a pending on a look that is not the check's last carries
 // and no other report does (the route holds it to that: CHECK_WAKE_REQUIRED,
 // CHECK_WAKE_UNEXPECTED); the engine clamps it and writes the check's one wake row for it.
+// OpenedAt is the check instance the report names (record.ProductionCheck.OpenedAt), the
+// report's checkOpenedAt that the route matched to the open check, so a report of a check that a
+// later merge of the same issue replaced before the fact applied is not recorded on the check
+// that replaced it. The route always sets it; a zero OpenedAt is not fenced
+// (record.ProductionCheck.NamedBy).
 type CheckReport struct {
-	Issue   string
-	Claim   claim.Token
-	Look    int
-	Verdict string
-	Summary string
-	WakeAt  *time.Time
+	Issue    string
+	Claim    claim.Token
+	Look     int
+	OpenedAt time.Time
+	Verdict  string
+	Summary  string
+	WakeAt   *time.Time
 }
 
 func (f CheckReport) namedIssue() (string, bool) { return f.Issue, true }
@@ -1912,6 +2133,32 @@ type CheckBound struct {
 
 func (f CheckBound) namedIssue() (string, bool) { return f.Issue, true }
 
+// RetroReport is the report of the retro Legion runs after issue Issue's close: the `legion`
+// tool's `handoff_complete` on a `done` issue, from the claim that serves the retro, carrying a
+// plan rating and its reason and no verdict and no commit (api/handoff.go). Generation is the
+// run the route read the claim as serving, so a report of a retro that a later run replaced is
+// refused rather than recorded against the newer one. The workflow ends the retro's row as passed
+// and writes the rating onto the retro's step record, and writes no status (workflow's
+// retroReported).
+type RetroReport struct {
+	Issue      string
+	Claim      claim.Token
+	Generation uint64
+	PlanRating record.PlanRating
+}
+
+func (f RetroReport) namedIssue() (string, bool) { return f.Issue, true }
+
+// RetroBoundEnded is the bound of issue Issue's retro after its close coming due (the retro_bound
+// row at the run's bound_at): the retro of run Generation, if it is still open, ends as stopped
+// with no rating. Generation names the run, so a row of an earlier run ends nothing.
+type RetroBoundEnded struct {
+	Issue      string
+	Generation uint64
+}
+
+func (f RetroBoundEnded) namedIssue() (string, bool) { return f.Issue, true }
+
 // ListenerWake is one report the Envoy listener publishes on notifications.legion.wake, the one
 // subject whose consumer every daemon runs: the listener alone sees a message published to a
 // role topic with no live holder and a message sent to the agent subject of a session that is
@@ -1961,12 +2208,20 @@ func (f PodBackstopDue) namedIssue() (string, bool) { return f.Issue, true }
 // and its session's report explaining none of that quiet. The sweep applies it from the live
 // claims, never from an event, and its handler decides in the fact's own transaction
 // (internal/daemon's tellSilentPhaseWorkers says why, workerSilentEventID what its id is).
+//
+// Waiting marks the wait notice: a fact the sweep mints for a claim of an issue the daemon
+// records as waiting on another issue (record.Issue.ReleasedForWaitAt) once its last step is
+// older than workflow.WaitSilenceBound. Its handler writes the architect's one `worker-silent`
+// notice of that silence and no start row, and it has an id of its own
+// (internal/daemon's workerSilentWaitEventID). A fact without it is the repair, which writes the
+// start row and the notice, and which its handler leaves unspent while that record stands.
 type WorkerSilent struct {
 	Issue      string
 	Role       claim.Role
 	Generation uint64
 	LastStep   time.Time
 	Bound      time.Duration
+	Waiting    bool
 }
 
 func (f WorkerSilent) namedIssue() (string, bool) { return f.Issue, true }
@@ -2010,7 +2265,7 @@ type Result struct {
 }
 
 // Refusal is a committed API response or JetStream log record, never a transaction failure.
-// Reasons is set on a refused plan alone (PlanRefused): one reason for each cause, each naming
+// Reasons is set on a refused plan alone (PlanRefused): the reasons of its causes, each naming
 // its task where it has one, which the route writes beside the code; every other refusal is its
 // code and its sentence, and carries none.
 type Refusal struct {
@@ -2020,22 +2275,18 @@ type Refusal struct {
 	Reasons []plan.Refusal
 }
 
-// PlanRefused is the 409 PLAN_REFUSED refusal of a plan the owner gave, with one reason for each
-// cause: register_plan answers it for a plan that plan.Supported or plan.Validate refuses, and
-// the workflow for a version that changes or removes a running task (RunningTaskChanged). The
-// message holds every reason in its order, so a reader of the sentence alone reads every cause.
+// PlanRefused is the 409 PLAN_REFUSED refusal of a plan the owner gave, with its reasons:
+// register_plan answers it for a plan that plan.FromBlocks cannot read, or that plan.Supported or
+// plan.Validate refuses, each naming the first plan.MostReasons causes of each kind and counting
+// the rest, and the workflow for a version that removes a running task or changes more of it than
+// its text (plan.RunningChange). The message holds every reason given, in its order, so a reader
+// of the sentence alone reads every reason the list holds.
 func PlanRefused(reasons []plan.Refusal) *Refusal {
 	texts := make([]string, len(reasons))
 	for i, reason := range reasons {
 		texts[i] = reason.Reason
 	}
 	return &Refusal{Status: 409, Code: "PLAN_REFUSED", Message: "Legion refused this plan and recorded nothing: " + strings.Join(texts, " "), Reasons: reasons}
-}
-
-// RunningTaskChanged is the reason a later version of the plan is refused when it changes or
-// removes task, which is running: the owner stops it first.
-func RunningTaskChanged(task string) plan.Refusal {
-	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s is running: stop it with stop_task before you change it.", task)}
 }
 
 // PlanVersionOld is the 409 PLAN_VERSION_OLD refusal of version given of issue's plan document,
@@ -2054,8 +2305,8 @@ func PlanDocumentChanged(issue, artifact string) *Refusal {
 
 // GroupClause is the one text of a group: the sentence that names the variant of the experiment
 // issue was drawn into (group, the issue's row of the experiment that sets how it is done),
-// whose issues run the project's default steps, the one group of this release that takes no plan
-// from an issue's owner (workflow's takesNoPlan). The refusals of register_plan and stop_task
+// whose issues run the project's default steps, the one group of this release that sets how an
+// issue is done (workflow's takesNoPlan). The refusals of register_plan and stop_task
 // (PlanNotTaken, TaskNotStopped) and the plan-not-taken notice of the issue's first step each
 // call it, and no other text states a group.
 func GroupClause(issue string, group record.Assignment) string {
@@ -2065,23 +2316,26 @@ func GroupClause(issue string, group record.Assignment) string {
 // PlanNotTaken is the 409 PLAN_NOT_TAKEN answer to a plan given for issue, whose group (its row
 // of the experiment that sets how it is done) names the arm's `plan` `default`: the experiment
 // decides how the issue is done, so Legion takes no plan from its owner, and a plan it stored and
-// did not carry out would be dropped in silence. It is no refusal of a plan's content, so it
-// carries no reasons and its code is not PLAN_REFUSED. The same registration sent again gets this
-// same answer: the workflow judges every PlanGiven whatever its id's mark (factApplies), and the
-// group never changes. The refusal is left unspent (Result.Unspent), which only a release before
-// reads.
+// did not carry out would be dropped in silence. The one version it takes is one that changes
+// nothing but the text of the issue's running task default (workflow's versionRefusal), which
+// keeps the task on the default steps where it stands, and the sentence names it. It is no
+// refusal of a plan's content, so it carries no reasons and its code is not PLAN_REFUSED. The same
+// registration sent again gets this same answer: the workflow judges every PlanGiven whatever its
+// id's mark (factApplies), and the group never changes. The refusal is left unspent
+// (Result.Unspent), which only a release before reads.
 func PlanNotTaken(issue string, group record.Assignment) *Refusal {
 	return &Refusal{Status: 409, Code: "PLAN_NOT_TAKEN", Message: GroupClause(issue, group) +
-		" Legion takes no plan from its owner for this issue. This plan changed nothing."}
+		" Legion takes no plan from its owner for this issue, only a version that changes nothing but the text of its running task default." +
+		" This plan changed nothing."}
 }
 
 // TaskNotStopped is the 409 PLAN_NOT_TAKEN refusal of stop_task for a task of issue, whose group
 // names the arm's `plan` `default`: the experiment decides how the issue is done, so Legion takes
-// no stop of one of its tasks from its owner either, and the code is the one register_plan
-// answers for the same issue.
+// no stop of one of its tasks from its owner, and the code is the one register_plan answers for
+// the same issue.
 func TaskNotStopped(issue string, group record.Assignment) *Refusal {
 	return &Refusal{Status: 409, Code: "PLAN_NOT_TAKEN", Message: GroupClause(issue, group) +
-		" Legion takes no plan from its owner for this issue, so its owner stops none of its tasks. This stop changed nothing."}
+		" Legion takes no stop of its tasks from its owner. This stop changed nothing."}
 }
 
 // StartedBeforePlans is the reason a plan is refused for issue, which the daemon recorded with no
@@ -2343,6 +2597,29 @@ func PlanRatingUnexpected(what string) *Refusal {
 		"%s names planRating or planReason, and only the completion that ends the retro rates the plan; send it again without both, and nothing was recorded", what)}
 }
 
+// LookIDRule is the rule each refusal of a report's look names: the look id, as the check's opening
+// time, comes from the task of the look the report is of, the one text that gives it (workflow's
+// checkTask). The completion route's refusals give it (api's checkReport and answerCompletion),
+// and so do the engine's refusals of a report that a later merge or a new look overtook
+// (workflow's checkReported), so an agent reads the same words from either.
+const LookIDRule = "A report gives check_opened_at and look_id from the task of its look."
+
+// LookIDLineOpen and LookIDLineClose are the text of a look-id line (LookIDLine) right before and
+// right after the look's id. The operator claim view finds each such line by them and withholds
+// the id between them (api's withheldTask), whatever look id the task's delivery holds.
+const (
+	LookIDLineOpen  = "This look has the look id `"
+	LookIDLineClose = "`"
+)
+
+// LookIDLine is the line of a look's task that gives the look's id, id, and says that the report
+// gives check_opened_at and look_id from the task: LookIDLineOpen, the id, LookIDLineClose and
+// that sentence. It is the one form of that line, which workflow's checkTask writes on a line of
+// its own.
+func LookIDLine(id string) string {
+	return LookIDLineOpen + id + LookIDLineClose + ". Your report gives check_opened_at and look_id from this task."
+}
+
 // ApplyFact is the only transaction path for facts, whether they arrived through JetStream, the
 // API, or supervision. It records the event before running handlers, skips duplicates before any
 // handler runs, remembers the first refusal while completing every handler, and rolls all writes
@@ -2387,10 +2664,19 @@ func PlanRatingUnexpected(what string) *Refusal {
 // Dispatch, Envoy, the API and supervision passes here, so the rule is given to facts here once;
 // the boot's Dispatch listing, which admission applies outside ApplyFact, takes it in admission's
 // Reconcile.
+//
+// The handlers that read before the fact's transaction (Reader) read next, on the fact as the store
+// keeps it. They read before the fact takes its pool's turn, so a read that waits holds no turn,
+// no connection and no fact lock. The context they answer carries what they read into the turn
+// and the transaction. A fact that joins a transaction already open on ctx is read by none.
 func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
 	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
+	joins := store.CommitScoped(ctx)
+	if !joins {
+		ctx = readFact(ctx, pool, fact, handlers)
+	}
 	turn := func() {}
-	if turns, ok := pool.(factTurns); ok && !store.CommitScoped(ctx) {
+	if turns, ok := pool.(factTurns); ok && !joins {
 		release, err := turns.FactTurn(ctx)
 		if err != nil {
 			return Result{}, fmt.Errorf("wait for the pool's turn to apply fact %s/%s: %w", source, eventID, err)
@@ -2545,9 +2831,14 @@ func Applied(ctx context.Context, pool store.TxPool, source string, eventIDs []s
 // settleObserved is the fact ApplyFact applies in fact's place, under the fact lock, and whether it
 // applies one: an Observed issue fact's view, as a plain observation, while the workflow records no
 // issue of its key, and once one is recorded the event it was prepared in place of (Delivered),
-// carrying the view's Ancestry and Reread, which the preparation read for the view alone,
-// or nothing when it was prepared in place of none. Every other fact applies as it is, so no
-// handler sees Observed or Delivered.
+// carrying the view's Ancestry and Reread, which the preparation read for the view alone, the
+// repository the record held at that preparation (PreparedAgainst), and what that preparation read
+// of GitHub for the view's repository (RepositoryRead, RepositoryRefusal and its kind) where the
+// event resolves the issue to that same repository, which a recorded issue's correction is written
+// from (workflow.Engine.ApplyRepositoryChange): the daemon's own status write resolves the issue as
+// the view does, so its correction would otherwise read as unread. A view prepared in place of no
+// event applies nothing. Every other fact applies as it is, so no handler sees Observed or
+// Delivered.
 //
 // A view older than an issue fact of the issue the daemon has already applied (the copy's applied
 // sequence, record.Store.DispatchIssueApplied, which blockers.Mirror raises for every applied issue
@@ -2581,7 +2872,11 @@ func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, erro
 		return nil, false, nil
 	default:
 		delivered := *issue.Delivered
-		delivered.Ancestry, delivered.Reread = issue.Ancestry, issue.Reread
+		delivered.Ancestry, delivered.Reread, delivered.PreparedAgainst = issue.Ancestry, issue.Reread, issue.PreparedAgainst
+		if strings.EqualFold(delivered.ResolvedRepo, issue.ResolvedRepo) {
+			delivered.RepositoryRead, delivered.RepositoryRefusal, delivered.RepositoryRefusalKind =
+				issue.RepositoryRead, issue.RepositoryRefusal, issue.RepositoryRefusalKind
+		}
 		return delivered, true, nil
 	}
 }

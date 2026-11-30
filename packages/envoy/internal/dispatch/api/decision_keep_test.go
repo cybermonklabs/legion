@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -225,7 +226,7 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 	// A credential that holds no person scope keeps nothing: the route is the person scope's.
 	expectRefusal(t, "a session's Keep", sessionRequest(t, handler, http.MethodPost,
 		"/api/v1/artifacts/"+choices.id+"/blocks/d1/keep", map[string]any{"text_sha256": reworded.TextSHA256}),
-		http.StatusForbidden, codeScopeRequired)
+		http.StatusForbidden, apicode.OAuthScopeRequired.V1Name())
 
 	// bob keeps the decision as it reads now: the node holds one kept_by, to bob, alice's retracted.
 	keep("bob", reworded.TextSHA256)

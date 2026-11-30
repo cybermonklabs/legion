@@ -14,7 +14,7 @@
  */
 
 import { Editor, editorViewCtx, marksCtx, nodesCtx, remarkStringifyOptionsCtx } from '@milkdown/core';
-import { schema as commonmarkSchema } from '@milkdown/preset-commonmark';
+import { schema as commonmarkSchema, linkSchema } from '@milkdown/preset-commonmark';
 import { type BlockIdGenerator, blockIdSchemas, mintBlockId, withBlockIds } from './editor/schema/block-ids';
 import { withoutLeafMarks } from './editor/schema/leaf-marks';
 import {
@@ -43,6 +43,7 @@ import remarkInlineLinks from 'remark-inline-links';
 import { remarkSoftBreakAsLine, remarkSoftBreakAsSpace } from './dispatch-soft-breaks.js';
 import { remarkHoistNestedLinks } from './nested-links.js';
 import { remarkKeepAddressesWhole } from './whole-addresses.js';
+import { remarkWithoutEmptyTexts } from './without-empty-texts.js';
 import { remarkContainerDirectives } from './lib-remark-directive-plugin.js';
 import { remarkHtmlBlockParagraphs, remarkStrictHtmlFlow } from './html-blocks.js';
 import { remarkReadOnlyDirectives } from './read-only-directives.js';
@@ -87,8 +88,6 @@ export interface HeadlessProofOptions {
   blockId?: BlockIdGenerator;
   /** Typed block schema fetched from the document service before construction. */
   blockSchema?: BlockSchema;
-  /** Draws each typed block's DOM (its node spec's `toDOM`) for a host that serializes the
-   *  parsed document, as the live entry's option of the same name does. */
   renderBlock?: HostBlockRenderer;
   /** Read-only parse, for display: a container directive the block schema refuses is drawn as
    *  its literal fence lines around its formatted content, as is an accepted typed block whose
@@ -104,6 +103,56 @@ export interface HeadlessProofOptions {
    *  accepts what the document service accepts (`relaxAskContentCheck`). A general read-only
    *  mode, so later read-only rules hang on it too. */
   readOnly?: boolean;
+}
+
+/**
+ * The marks Milkdown's parser state has opened, over every parse in this process: one for each
+ * `openMark` call a runner makes, counted on each parser state the first runner call hands it,
+ * where this module builds the specs its schema holds, with no patch of Milkdown. A runner that
+ * closed a mark by its type and opened again every mark of that type around it would open about
+ * the square of a nesting's depth here (`dispatchAskSchema`'s runner, ./dispatch-marks). A parse
+ * is synchronous, so a test that reads the count around one reads that parse's opens
+ * (tests/dispatch-marks.test.ts).
+ */
+let markOpens = 0;
+
+export function milkdownMarkOpens(): number {
+  return markOpens;
+}
+
+const markCountingStates = new WeakSet<object>();
+
+/** Makes `state`'s `openMark` count each call, the first time a runner is handed it: ParserState
+ *  holds `openMark` as a property of its own, so the wrapper replaces it on that one state. */
+function countMarkOpens(state: unknown): void {
+  if (typeof state !== 'object' || state === null || markCountingStates.has(state)) return;
+  markCountingStates.add(state);
+  const parserState = state as { openMark: (...args: unknown[]) => unknown };
+  const openMark = parserState.openMark;
+  parserState.openMark = (...args: unknown[]) => {
+    markOpens++;
+    return openMark(...args);
+  };
+}
+
+type MarkdownParsedSpec = {
+  readonly parseMarkdown?: { readonly runner: (...args: never[]) => void };
+};
+
+function withCountedRunner<Spec extends MarkdownParsedSpec>(spec: Spec): Spec {
+  const parse = spec.parseMarkdown;
+  if (parse === undefined) return spec;
+  const { runner } = parse;
+  return {
+    ...spec,
+    parseMarkdown: {
+      ...parse,
+      runner(this: unknown, ...args: Parameters<typeof runner>) {
+        countMarkOpens(args[0]);
+        return runner.apply(this, args);
+      },
+    },
+  };
 }
 
 export async function createHeadlessProof(options: HeadlessProofOptions = {}): Promise<HeadlessProofEditor> {
@@ -129,6 +178,12 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
   } as never);
 
   const plugins = [
+    // First, as the live editor uses it (./lib.ts), so `link` is the first mark the schema ranks.
+    // ProseMirror nests a text's marks in the order the schema ranks them, so with `link` first a
+    // link whose words hold emphasis, strong, code or strikethrough is one link mark around them,
+    // drawn as one anchor, rather than an anchor for each run. Go's markdown writer ranks `link` 0
+    // too (`renderMarkRank` in packages/envoy/internal/dispatch/pmdoc/marks.go).
+    ...linkSchema,
     ...commonmarkSchema,
     ...gfmSchema,
     // Frontmatter must be registered after commonmark so `---` parses as YAML.
@@ -141,7 +196,10 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
     ...dispatchMarkPlugins,
   ].flat();
 
-  for (const plugin of plugins) {
+  // Each plugin runs once, at its first place, as the live editor's `use` keeps a plugin used
+  // twice: the preset's own `linkSchema` in `commonmarkSchema` registers nothing new, and `link`
+  // keeps rank 0.
+  for (const plugin of new Set(plugins)) {
     const runner = plugin(ctx);
     if (typeof runner === 'function') {
       // Schema plugins are async but typically complete synchronously.
@@ -150,9 +208,13 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
   }
 
   configureDispatchLinks(ctx);
-  const nodes = Object.fromEntries(ctx.get(nodesCtx) as never);
-  const marks = Object.fromEntries(ctx.get(marksCtx) as never);
-  const schema = new Schema({ nodes, marks });
+  const nodes = Object.fromEntries(
+    (ctx.get(nodesCtx) as [string, MarkdownParsedSpec][]).map(([name, spec]) => [name, withCountedRunner(spec)]),
+  );
+  const marks = Object.fromEntries(
+    (ctx.get(marksCtx) as [string, MarkdownParsedSpec][]).map(([name, spec]) => [name, withCountedRunner(spec)]),
+  );
+  const schema = new Schema({ nodes: nodes as never, marks: marks as never });
   // An ask or a decision a live document holds off its content rule is built, not refused
   // (./ask-content.ts).
   relaxAskContentCheck(schema);
@@ -231,7 +293,10 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
         proofMark: proofMarkHandler,
         dispatchMark: dispatchMarkHandler,
       },
-    } as RemarkStringifyOptions);
+    } as RemarkStringifyOptions)
+    // After remark-stringify, whose writer it wraps, so a link that opens a marked run is written
+    // back as the same words (./without-empty-texts.ts).
+    .use(remarkWithoutEmptyTexts);
   const serializer = SerializerState.create(schema as never, serializeProcessor as never) as unknown as (
     doc: ProseMirrorNode,
   ) => string;

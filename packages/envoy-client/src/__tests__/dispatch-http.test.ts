@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import {
   type ArchitectureSource,
   DISPATCH_ASKS_HEADER,
@@ -10,14 +10,20 @@ import {
 } from "@legion/contracts";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { version as envoyClientVersion } from "../../package.json" with { type: "json" };
+import { type KeyedLayerOptions, keyedLayer } from "../../test/keyed-layer";
+import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential, type RequestCredential } from "../bearer";
 import {
   CREDENTIAL_ECHOED,
   DISPATCH_WRITE_RETRY,
   DispatchClient,
   DispatchCredentialEchoError,
+  DispatchEmptyPathError,
   DispatchGatewayError,
   DispatchNoRouteError,
+  DispatchServiceError,
+  type DispatchWriteRetry,
   DispatchWriteUnsettledError,
   type SearchOptions,
 } from "../dispatch-http";
@@ -35,7 +41,10 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function fakeFetch(responses: readonly Response[]) {
+/** A stand-in of Dispatch that gives `responses` in order, behind Dispatch's keyed layer: each 2xx
+ *  it gives a write, and each answer `layer` says the layer judged, names the write's key back
+ *  (`keyedLayer`), as Dispatch's own answers do. */
+function fakeFetch(responses: readonly Response[], layer: KeyedLayerOptions = {}) {
   const requests: RecordedRequest[] = [];
   const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     requests.push({ url: String(input), init: init ?? {} });
@@ -43,8 +52,46 @@ function fakeFetch(responses: readonly Response[]) {
     if (!response) throw new Error("unexpected request");
     return response;
   };
-  return { fetchImpl: fetchImpl as typeof fetch, requests };
+  return { fetchImpl: keyedLayer(fetchImpl, layer) as typeof fetch, requests };
 }
+
+/**
+ * The write retry's own clock and timer, on which the client waits out `Retry-After` and paces a
+ * write's asking: a wait moves `at` instead of sleeping, and is recorded in `waits`. The schedule
+ * is the write's default (1, 2, 4 and 8 s, none starting past 30 s), which a read's wait-out does
+ * not read.
+ */
+function fakeClock() {
+  const state = { at: 0, waits: [] as number[] };
+  const writeRetry: DispatchWriteRetry = {
+    ...DISPATCH_WRITE_RETRY,
+    now: () => state.at,
+    pause: async (ms) => {
+      state.waits.push(ms);
+      state.at += ms;
+    },
+  };
+  return { state, writeRetry };
+}
+
+/** Dispatch's refusal `code`, with `retryAfter` as its Retry-After and `key` carried back as its
+ *  keyed layer carries a write's key, where given. */
+function refusal(status: number, code: string, retryAfter?: string, key?: string): Response {
+  return new Response(JSON.stringify({ error: "busy", code }), {
+    status,
+    headers: {
+      "Content-Type": "application/json",
+      ...(retryAfter === undefined ? {} : { "Retry-After": retryAfter }),
+      ...(key === undefined ? {} : { "Idempotency-Key": key }),
+    },
+  });
+}
+
+/** Each request's Idempotency-Key, undefined for one that carries none. */
+const keysOf = (requests: readonly RecordedRequest[]) =>
+  requests.map(
+    (request) => (request.init.headers as Record<string, string | undefined>)["Idempotency-Key"]
+  );
 
 function requestBody(request: RecordedRequest): unknown {
   return JSON.parse(request.init.body as string);
@@ -403,9 +450,35 @@ describe("DispatchClient", () => {
   });
 
   test("maps project document and reference routes to authenticated API requests", async () => {
-    const { fetchImpl, requests } = fakeFetch(
-      Array.from({ length: 14 }, () => jsonResponse({ ok: true }))
-    );
+    const read = () => jsonResponse({ ok: true });
+    const { fetchImpl, requests } = fakeFetch([
+      read(),
+      jsonResponse(
+        routeAnswer("POST /api/v1/projects/{key}/artifacts", {
+          artifact: { project: "CORE", name: "runbook.md", slug: "runbook-md" },
+        })
+      ),
+      read(),
+      read(),
+      jsonResponse(
+        routeAnswer("POST /api/v1/artifacts/{id}/asks", {
+          artifact_id: "artifact-1",
+          question: "The runbook is ready for readers. How should we publish it?",
+          urgency: "med",
+        })
+      ),
+      read(),
+      jsonResponse(
+        routeAnswer("POST /api/v1/artifacts/{id}/comments", {
+          artifact_id: "artifact-1",
+          body: "Looks good.",
+        })
+      ),
+      jsonResponse(
+        routeAnswer("POST /api/v1/artifacts/{id}/comments", { artifact_id: "artifact-1" })
+      ),
+      ...Array.from({ length: 6 }, read),
+    ]);
     const client = new DispatchClient(
       "http://dispatch.test",
       bearerCredential("secret"),
@@ -498,9 +571,88 @@ describe("DispatchClient", () => {
       ["/api/v1/artifacts/artifact-1/versions/2", null],
     ]);
   });
-  test("maps dispatch operations to authenticated JSON and multipart API requests", async () => {
+  // A live text read sent again through `#send`'s wait-out path keeps `Dispatch-Asks: 1` on every
+  // presentation and returns the `asks` member from the answer that lands.
+  test("keeps Dispatch-Asks and reads asks across a waited-out refusal", async () => {
+    const asks = [
+      { block_id: "q1", state: "answered" as const, answered_by: "alice", answer: "Ship." },
+    ];
     const { fetchImpl, requests } = fakeFetch([
-      ...Array.from({ length: 15 }, () => jsonResponse({ ok: true })),
+      new Response(JSON.stringify({ code: "OVERLOADED", error: "busy" }), {
+        status: 429,
+        headers: { "Content-Type": "application/json", "Retry-After": "1" },
+      }),
+      jsonResponse({ markdown: ":::ask{#q1}\nShip?\n:::\n", token: "t", version: 2, asks }),
+      new Response(JSON.stringify({ code: "OVERLOADED", error: "busy" }), {
+        status: 429,
+        headers: { "Content-Type": "application/json", "Retry-After": "1" },
+      }),
+      jsonResponse({
+        markdown: ":::ask{#q1}\nShip?\n:::\n",
+        token: "t",
+        version: 2,
+        blocks: [],
+        asks,
+      }),
+    ]);
+    const client = new DispatchClient(
+      "http://dispatch.test/",
+      bearerCredential("secret"),
+      fetchImpl,
+      { writeRetry: { ...DISPATCH_WRITE_RETRY, pause: async () => {} } }
+    );
+
+    const live = await client.docRead("artifact-1");
+    const withBlocks = await client.docReadWithBlocks("artifact-1");
+
+    expect("asks" in live ? live.asks : undefined).toEqual(asks);
+    expect(withBlocks.asks).toEqual(asks);
+    expect(
+      requests.map((request) => [
+        new URL(request.url).pathname + new URL(request.url).search,
+        new Headers(request.init.headers).get(DISPATCH_ASKS_HEADER),
+      ])
+    ).toEqual([
+      ["/api/v1/artifacts/artifact-1/text", "1"],
+      ["/api/v1/artifacts/artifact-1/text", "1"],
+      ["/api/v1/artifacts/artifact-1/text?blocks=true", "1"],
+      ["/api/v1/artifacts/artifact-1/text?blocks=true", "1"],
+    ]);
+  });
+  test("maps dispatch operations to authenticated JSON and multipart API requests", async () => {
+    const read = () => jsonResponse({ ok: true });
+    const { fetchImpl, requests } = fakeFetch([
+      jsonResponse(routeAnswer("POST /api/v1/issues", { key: "DSP-1", title: "Issue" }, 200)),
+      read(),
+      read(),
+      jsonResponse(
+        routeAnswer("POST /api/v1/issues/{key}/asks", {
+          issue_key: "DSP-1",
+          question: "Choose",
+          urgency: "med",
+        })
+      ),
+      jsonResponse(
+        routeAnswer("POST /api/v1/issues/{key}/comments", { issue_key: "DSP-1", body: "Review" })
+      ),
+      jsonResponse(
+        routeAnswer("POST /api/v1/issues/{key}/comments", { issue_key: "DSP-1", body: "Use this" })
+      ),
+      jsonResponse(
+        routeAnswer("POST /api/v1/issues/{key}/messages", { issue_key: "DSP-1", body: "Update" })
+      ),
+      jsonResponse(
+        routeAnswer("POST /api/v1/issues/{key}/artifacts", {
+          artifact: { issue_key: "DSP-1", name: "spec.md", slug: "spec-md" },
+        })
+      ),
+      read(),
+      read(),
+      read(),
+      jsonResponse(routeAnswer("POST /api/v1/artifacts/{id}/edits", { applied: 0 })),
+      jsonResponse(routeAnswer("POST /api/v1/artifacts/{id}/versions", {})),
+      read(),
+      read(),
       jsonResponse({ last_seq: 4 }),
       jsonResponse([]),
     ]);
@@ -582,7 +734,7 @@ describe("DispatchClient", () => {
       const headers = request.init.headers as Record<string, string>;
       expect(headers.Authorization).toBe("Bearer secret");
       expect(headers.Accept).toBe("application/json");
-      // Every write carries a key of its own; no read carries one.
+      // Every POST here carries a key of its own; no read carries one.
       if (request.init.method === "GET") expect(headers["Idempotency-Key"]).toBeUndefined();
       else expect(headers["Idempotency-Key"]).toBeString();
     }
@@ -821,6 +973,95 @@ describe("DispatchClient", () => {
     expect(error.message).not.toContain("user:");
     expect(error.message).not.toContain("token=abc");
     expect(error.message).not.toContain("/login");
+  });
+
+  // fetch sends a DPoP proof on to another origin a redirect names (it drops `Authorization`
+  // alone), and Dispatch answers no API route with a redirect, so no request of the client follows
+  // one: the 302 is the answer, a refusal naming it, and the origin it names is asked nothing.
+  test("a read a redirect to another origin answers is not followed there, so its credential's proof never leaves", async () => {
+    const elsewhere: string[] = [];
+    const other = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(request) {
+        elsewhere.push(`${request.method} ${request.headers.get("DPoP") ?? "no proof"}`);
+        return jsonResponse({ key: "DSP-1", title: "Elsewhere", status: "todo" });
+      },
+    });
+    const dispatch = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () =>
+        new Response(null, {
+          status: 302,
+          headers: { Location: `http://127.0.0.1:${other.port}/api/v1/issues/DSP-1` },
+        }),
+    });
+    const credential: RequestCredential = {
+      ...bearerCredential("secret"),
+      headers: async () => ({ Authorization: "DPoP secret", DPoP: "PROOF" }),
+    };
+    try {
+      const client = new DispatchClient(`http://127.0.0.1:${dispatch.port}`, credential, fetch);
+      const refusal = await client.getIssue("DSP-1").then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      expect(refusal).toBeInstanceOf(DispatchGatewayError);
+      expect((refusal as DispatchGatewayError).status).toBe(302);
+      expect(elsewhere).toEqual([]);
+    } finally {
+      dispatch.stop(true);
+      other.stop(true);
+    }
+  });
+
+  // The refusal says where the redirect points, for a read and a write alike, so an operator who
+  // wrote `http://` for an `https://` Dispatch fixes the URL from the line: the scheme and the host
+  // of the target, never its path, its query, its fragment or its user, any of which can carry a
+  // secret; a relative Location names Dispatch's own origin.
+  test("a refused redirect names the origin it points at, and nothing else of its target", async () => {
+    // A target that carries a user and a secret, built from its parts; the secret is made for
+    // this run, so no line of the test holds a credential.
+    const hidden = crypto.randomUUID();
+    const withUser = new URL("https://dispatch.example.com/api/v1/issues/DSP-1");
+    withUser.username = "user";
+    withUser.password = hidden;
+    for (const [location, origin] of [
+      [
+        "https://sso.example.com:8443/start?session=s3cr3t-query#frag",
+        "https://sso.example.com:8443",
+      ],
+      [withUser.href, "https://dispatch.example.com"],
+      ["/login?next=%2Fapi", "http://dispatch.test"],
+    ] as const) {
+      const fetchImpl = (async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        new Response(null, { status: 302, headers: { Location: location } })) as typeof fetch;
+      const client = new DispatchClient(
+        "http://dispatch.test",
+        bearerCredential("secret"),
+        fetchImpl,
+        {
+          sleep: async () => undefined,
+        }
+      );
+      for (const call of [
+        () => client.getIssue("DSP-1"),
+        () => client.comment("DSP-1", { body: "Review", actor }),
+      ]) {
+        const refusal = await call().then(
+          () => undefined,
+          (error: unknown) => error
+        );
+        const message = refusal instanceof Error ? refusal.message : String(refusal);
+        expect(message, location).toContain(
+          `answered 302 (a redirect to ${origin}, which this client does not follow) with `
+        );
+        for (const part of ["/start", "s3cr3t-query", "frag", hidden, "user:", "next="]) {
+          expect(message, location).not.toContain(part);
+        }
+      }
+    }
   });
 
   // Red team 7 and 4 (the review of 4dad905e68): a read's 2xx that is not JSON is a
@@ -1104,6 +1345,34 @@ describe("DispatchClient", () => {
     ]);
   });
 
+  // Each send of a wait-out presents the credential afresh, with a proof of its own, so a 2xx is
+  // checked against every presentation the call made: here the first send's, which Dispatch
+  // refused with `429 OVERLOADED` before it ran, and whose proof the second send's answer echoes.
+  test("readRoute refuses a 2xx that echoes the proof of a send the same call waited out", async () => {
+    const token = fixtureSecret("live");
+    const proofs = [fixtureSecret("proofa"), fixtureSecret("proofb")];
+    let presentations = 0;
+    const credential: RequestCredential = {
+      scheme: "DPoP",
+      headers: () => ({ Authorization: `DPoP ${token}`, DPoP: proofs[presentations++] ?? "" }),
+      secret: () => token,
+    };
+    const { fetchImpl, requests } = fakeFetch([
+      refusal(429, "OVERLOADED", "1"),
+      jsonResponse({ echoed: proofs[0] }),
+    ]);
+    const { state, writeRetry } = fakeClock();
+    const client = new DispatchClient("http://dispatch.test", credential, fetchImpl, {
+      writeRetry,
+    });
+
+    await expect(client.readRoute("/api/v1/echo")).rejects.toBeInstanceOf(
+      DispatchCredentialEchoError
+    );
+    expect(requests.map(({ init }) => new Headers(init.headers).get("DPoP"))).toEqual(proofs);
+    expect(state.waits).toHaveLength(1);
+  });
+
   // The excerpt and the reason phrase are text a gateway chose, and a misconfigured one can echo
   // the request back, headers included. Two kinds of credential are redacted before either is
   // quoted: the client's own bearer wherever it appears (trimmed, as fetch sends it), and the
@@ -1216,20 +1485,28 @@ describe("DispatchClient", () => {
     const user = "user-7f2a";
     const secret = "pw-4c7e19";
     const configured = `https://${user}:${secret}@host.example`;
-    const { fetchImpl, requests } = fakeFetch([
-      new Response("<html><body><h1>502 Bad Gateway</h1></body></html>", {
-        status: 502,
-        statusText: "Bad Gateway",
-        headers: { "Content-Type": "text/html" },
-      }),
-      jsonResponse([]),
-      jsonResponse({ issues: [], total: 0, limit: 2, offset: 0 }),
-      jsonResponse({ code: "KEY_COMMITTED", error: "the write was made" }, 409),
-      jsonResponse(
-        { code: "NOT_FOUND", error: "no route for POST /api/v1/artifacts/a-1/versions/2/reviews" },
-        404
-      ),
-    ]);
+    // Dispatch's keyed layer names the write's key back on its KEY_COMMITTED, as on every answer
+    // it gives a keyed write, and a landing needs it.
+    const { fetchImpl, requests } = fakeFetch(
+      [
+        new Response("<html><body><h1>502 Bad Gateway</h1></body></html>", {
+          status: 502,
+          statusText: "Bad Gateway",
+          headers: { "Content-Type": "text/html" },
+        }),
+        jsonResponse([]),
+        jsonResponse({ issues: [], total: 0, limit: 2, offset: 0 }),
+        jsonResponse({ code: "KEY_COMMITTED", error: "the write was made" }, 409),
+        jsonResponse(
+          {
+            code: "NOT_FOUND",
+            error: "no route for POST /api/v1/artifacts/a-1/versions/2/reviews",
+          },
+          404
+        ),
+      ],
+      { judged: (response) => response.ok || response.status === 409 }
+    );
     const client = new DispatchClient(configured, bearerCredential("bearer-1"), fetchImpl, {
       writeRetry: { ...DISPATCH_WRITE_RETRY, pausesMs: [], withinMs: 0 },
       retryNoRoute: false,
@@ -1952,6 +2229,800 @@ describe("syncArchitectureSources against a server older than the every-source s
   });
 });
 
+// Dispatch answers 429 OVERLOADED or EDIT_QUEUE_FULL before a request runs, and 503 DATABASE_BUSY
+// or REQUEST_TIMEOUT when a bound of its own ended a call before the database answered it or a read
+// passed its deadline, each with Retry-After. A GET waits each of the four out (plus jitter) and
+// asks again, at most twice and never past the client's deadline; a PUT, a DELETE and `sendRoute`'s
+// write, which carry no key, wait out the two 429s alone. A keyed write (POST, PATCH) is asked again
+// by its own loop under its one key (`#sendWrite`, whose table, write-outcome.ts, reads a 429 as
+// `try-later` and a 5xx as `may-have-run`), on its own pacing or the longer Retry-After.
+describe("DispatchClient waits out Retry-After", () => {
+  function retryClient(
+    fetchImpl: typeof fetch,
+    writeRetry: DispatchWriteRetry,
+    deadlineMs?: number
+  ): DispatchClient {
+    return new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl, {
+      writeRetry,
+      deadlineMs,
+    });
+  }
+
+  const posted = { id: "message-1", issue_key: "DSP-1" };
+
+  /** The 201 Dispatch answers a write with; its keyed layer (`keyedLayer`) names the key back. */
+  const created = (): Response => jsonResponse(posted, 201);
+
+  /** A connection reset once the request went out: the attempt may have reached Dispatch. */
+  function reset(): Response {
+    throw Object.assign(new TypeError("The socket connection was closed"), {
+      code: "ECONNRESET",
+    });
+  }
+
+  /**
+   * A Dispatch whose every answer to the write is made from the key the request carries and the
+   * request's signal (an answer that throws is a failed fetch), behind its keyed layer
+   * (`keyedLayer`), which names the key back on each 2xx. `requests` holds the write's sends alone,
+   * and `probes` every read of `/healthz`, which the client makes none of: every Dispatch that
+   * carries `b1c42d1d7d` runs the keyed layer on every write route, so a write is asked again under
+   * its key without asking first. A probe is answered that the keyed layer does not run, so a
+   * client that asked and heeded it would not send the write again either.
+   */
+  function keyedDispatch(
+    answers: readonly ((
+      key: string,
+      signal: AbortSignal | null | undefined
+    ) => Response | Promise<Response>)[]
+  ) {
+    const requests: RecordedRequest[] = [];
+    const probes: string[] = [];
+    const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      if (String(input).endsWith("/healthz")) {
+        probes.push(String(input));
+        return jsonResponse({ idempotency_keys: false });
+      }
+      requests.push({ url: String(input), init: init ?? {} });
+      const answer = answers[requests.length - 1];
+      if (answer === undefined) throw new Error("unexpected request");
+      return answer(
+        (init?.headers as Record<string, string> | undefined)?.["Idempotency-Key"] ?? "",
+        init?.signal
+      );
+    };
+    return { fetchImpl: keyedLayer(fetchImpl) as typeof fetch, requests, probes };
+  }
+
+  /** What `call` threw, which must be `DispatchWriteUnsettledError`. */
+  async function unsettled(call: Promise<unknown>): Promise<DispatchWriteUnsettledError> {
+    const error = await call.then(
+      () => undefined,
+      (caught: unknown) => caught
+    );
+    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+    return error as DispatchWriteUnsettledError;
+  }
+
+  test.each([
+    ["PUT", "OVERLOADED"],
+    ["PUT", "EDIT_QUEUE_FULL"],
+    ["DELETE", "OVERLOADED"],
+    ["DELETE", "EDIT_QUEUE_FULL"],
+  ] as const)("a %s answered 429 %s is sent again after its Retry-After", async (method, code) => {
+    const { fetchImpl, requests } = fakeFetch([
+      refusal(429, code, "2"),
+      new Response(null, { status: 204 }),
+    ]);
+    const { state, writeRetry } = fakeClock();
+    const client = retryClient(fetchImpl, writeRetry);
+
+    await (method === "PUT"
+      ? client.followAsk("ask-1", "session-1", actor)
+      : client.unfollowAsk("ask-1", "session-1", actor));
+
+    expect(requests.map((request) => request.init.method)).toEqual([method, method]);
+    expect(keysOf(requests)).toEqual([undefined, undefined]);
+    expect(state.waits).toHaveLength(1);
+    expect(state.waits[0]).toBeGreaterThanOrEqual(2_000);
+    expect(state.waits[0]).toBeLessThanOrEqual(2_250);
+  });
+
+  // A PUT or a DELETE carries no key, and a 503 can come after an earlier statement of a write
+  // committed, so it is not sent again: it ends as a write that may have taken effect, its one
+  // attempt carrying no key, with Dispatch's refusal as its last.
+  test.each([
+    ["PUT", "DATABASE_BUSY"],
+    ["DELETE", "REQUEST_TIMEOUT"],
+  ] as const)("a %s answered 503 %s is not sent again and ends unsettled", async (method, code) => {
+    const { fetchImpl, requests } = fakeFetch([refusal(503, code, "1")]);
+    const { state, writeRetry } = fakeClock();
+    const client = retryClient(fetchImpl, writeRetry);
+
+    const error = await unsettled(
+      method === "PUT"
+        ? client.followAsk("ask-1", "session-1", actor)
+        : client.unfollowAsk("ask-1", "session-1", actor)
+    );
+    expect(error.attempts).toBe(1);
+    expect(error.key).toBeUndefined();
+    expect(error.last).toBeInstanceOf(DispatchServiceError);
+    expect(error.last).toMatchObject({ code, status: 503, message: "busy" });
+    expect(requests).toHaveLength(1);
+    expect(state.waits).toEqual([]);
+  });
+
+  // A write's 429 is `try-later` in its table: nothing of the write ran, so it is asked again
+  // under its one key, after the longer of its schedule's pause (1 s first) and the Retry-After.
+  test.each(["OVERLOADED", "EDIT_QUEUE_FULL"])(
+    "a POST answered 429 %s is sent again under its key after its Retry-After",
+    async (code) => {
+      const { fetchImpl, requests } = fakeFetch([refusal(429, code, "3"), jsonResponse(posted)]);
+      const { state, writeRetry } = fakeClock();
+      const client = retryClient(fetchImpl, writeRetry);
+
+      await expect(client.message("DSP-1", { body: "Shipped.", actor })).resolves.toMatchObject(
+        posted
+      );
+
+      expect(requests.map((request) => request.init.method)).toEqual(["POST", "POST"]);
+      expect(requests.map(requestBody)).toEqual([
+        { body: "Shipped.", actor },
+        { body: "Shipped.", actor },
+      ]);
+      const keys = keysOf(requests);
+      expect(keys[0]).toBeString();
+      expect(keys).toEqual([keys[0], keys[0]]);
+      expect(state.waits).toEqual([3_000]);
+    }
+  );
+
+  // One call is one intent, so every send of it carries the one key, the caller's own where it
+  // named one. The refusal was answered before Dispatch's keyed layer claimed that key, so the
+  // repeat runs the write once rather than replaying an answer.
+  test("repeats a write under the key its caller named", async () => {
+    const uploaded = routeAnswer("POST /api/v1/projects/{key}/artifacts", {
+      artifact: { id: "doc-1" },
+    });
+    const { fetchImpl, requests } = fakeFetch([
+      refusal(429, "EDIT_QUEUE_FULL", "1"),
+      jsonResponse(uploaded),
+    ]);
+    const { writeRetry } = fakeClock();
+    const client = retryClient(fetchImpl, writeRetry);
+    const callerKey = "askgate-doc.3f7a91";
+
+    await expect(
+      client.projectArtifact(
+        "DSP",
+        { name: "choices.md", content: "# Choices", actor },
+        callerKey
+      )
+    ).resolves.toMatchObject(uploaded);
+
+    expect(keysOf(requests)).toEqual([callerKey, callerKey]);
+  });
+
+  // Dispatch sends each of these to a write before the write's COMMIT: admission's 429 OVERLOADED
+  // before its keyed layer runs (no key back), the writer gate's 429 EDIT_QUEUE_FULL and a busy
+  // bound's 503 DATABASE_BUSY from inside that layer (the key back), a busy bound's 503 before it
+  // (no key back), and 503 REQUEST_TIMEOUT, which it sends only to a read, read as any 5xx. The
+  // write is asked again under its one key after the Retry-After and returns the 2xx, whether that
+  // answer was the first (`nothing-sent`) or came after an attempt that may have landed
+  // (`may-have-landed`: a connection reset once the request went out). It asks no `/healthz` first,
+  // whatever the failure: every Dispatch that carries `b1c42d1d7d` runs the keyed layer on every
+  // write route, so Dispatch runs the one write and answers a repeat from the key.
+  test.each([
+    [429, "OVERLOADED", false, "nothing-sent"],
+    [429, "OVERLOADED", false, "may-have-landed"],
+    [429, "EDIT_QUEUE_FULL", true, "nothing-sent"],
+    [429, "EDIT_QUEUE_FULL", true, "may-have-landed"],
+    [503, "DATABASE_BUSY", true, "nothing-sent"],
+    [503, "DATABASE_BUSY", true, "may-have-landed"],
+    [503, "DATABASE_BUSY", false, "nothing-sent"],
+    [503, "DATABASE_BUSY", false, "may-have-landed"],
+    [503, "REQUEST_TIMEOUT", true, "nothing-sent"],
+    [503, "REQUEST_TIMEOUT", true, "may-have-landed"],
+  ] as const)(
+    "a POST answered %d %s (key back: %p) from %s is asked again under its key and returns the 2xx",
+    async (status, code, echoed, from) => {
+      const { fetchImpl, requests, probes } = keyedDispatch([
+        ...(from === "may-have-landed" ? [reset] : []),
+        (key) => refusal(status, code, "5", echoed ? key : undefined),
+        created,
+      ]);
+      const { state, writeRetry } = fakeClock();
+      const client = retryClient(fetchImpl, writeRetry);
+
+      await expect(client.message("DSP-1", { body: "Shipped.", actor })).resolves.toMatchObject(
+        posted
+      );
+
+      const keys = keysOf(requests);
+      expect(keys).toHaveLength(from === "nothing-sent" ? 2 : 3);
+      expect(keys[0]).toBeString();
+      expect(new Set(keys).size).toBe(1);
+      expect(probes).toEqual([]);
+      expect(state.waits.at(-1)).toBe(5_000);
+    }
+  );
+
+  // A write's 503 can come after an earlier statement of it committed, its key's claim among them,
+  // so its table reads it as `may-have-run` (`may-have-landed`). It is asked again under the key its
+  // first send carried, with no `/healthz` read first - Dispatch answers the repeat from what the key
+  // holds - after the longer of its schedule's pause and the Retry-After, and with no ask left the
+  // write ends unsettled, carrying that key.
+  test.each(["DATABASE_BUSY", "REQUEST_TIMEOUT"])(
+    "a POST answered 503 %s is asked again under its first send's key with no /healthz read, then ends unsettled",
+    async (code) => {
+      const { fetchImpl, requests, probes } = keyedDispatch(
+        Array.from({ length: 5 }, () => () => refusal(503, code, "1"))
+      );
+      const { state, writeRetry } = fakeClock();
+      const client = retryClient(fetchImpl, writeRetry);
+
+      const error = await unsettled(client.message("DSP-1", { body: "Shipped.", actor }));
+
+      const keys = keysOf(requests);
+      expect(keys).toHaveLength(5);
+      expect(keys[0]).toBeString();
+      expect(keys).toEqual(Array.from({ length: 5 }, () => keys[0]));
+      expect(probes).toEqual([]);
+      expect(error.key).toBe(keys[0] ?? "");
+      expect(error.attempts).toBe(5);
+      expect(error.last).toMatchObject({ name: "DispatchServiceError", code, status: 503 });
+      expect(state.waits).toEqual([1_000, 2_000, 4_000, 8_000]);
+    }
+  );
+
+  // Dispatch answers `500 COMMIT_OUTCOME_UNKNOWN` when it sent the write's COMMIT and heard nothing
+  // back, so the write may have landed. Its table reads it as `may-have-run`, which moves the write
+  // to `may-have-landed`, so it is never asked again as if nothing ran: every repeat goes under the
+  // key its first send carried, with no `/healthz` read first, and Dispatch answers it from what the
+  // key holds; and with no ask left the write ends `DispatchWriteUnsettledError`, carrying that key.
+  test("a POST answered 500 COMMIT_OUTCOME_UNKNOWN is never asked again as if nothing ran", async () => {
+    const unknown = (key?: string) => refusal(500, "COMMIT_OUTCOME_UNKNOWN", undefined, key);
+
+    for (const echoed of [false, true]) {
+      const keyed = keyedDispatch(
+        Array.from({ length: 5 }, () => (key: string) => unknown(echoed ? key : undefined))
+      );
+      const keyedClock = fakeClock();
+      const keyedEnd = await unsettled(
+        retryClient(keyed.fetchImpl, keyedClock.writeRetry).message("DSP-1", {
+          body: "Shipped.",
+          actor,
+        })
+      );
+      const keys = keysOf(keyed.requests);
+      expect(keys).toHaveLength(5);
+      expect(keys[0]).toBeString();
+      expect(keys).toEqual(Array.from({ length: 5 }, () => keys[0]));
+      expect(keyed.probes).toEqual([]);
+      expect(keyedEnd.key).toBe(keys[0] ?? "");
+      expect(keyedEnd.attempts).toBe(5);
+      expect(keyedEnd.last).toMatchObject({ code: "COMMIT_OUTCOME_UNKNOWN", status: 500 });
+      expect(keyedClock.state.waits).toEqual([1_000, 2_000, 4_000, 8_000]);
+    }
+  });
+
+  test("answers any other refusal at once", async () => {
+    const page = new Response("<html><body>429 Too Many Requests</body></html>", {
+      status: 429,
+      headers: { "Content-Type": "text/html", "Retry-After": "1" },
+    });
+    for (const answer of [
+      refusal(429, "RATE_LIMITED", "1"),
+      refusal(503, "SERVICE_UNAVAILABLE", "1"),
+      page,
+    ]) {
+      const { fetchImpl, requests } = fakeFetch([answer]);
+      const { state, writeRetry } = fakeClock();
+      const client = retryClient(fetchImpl, writeRetry);
+
+      await expect(client.getIssue("DSP-1")).rejects.toMatchObject({ status: answer.status });
+      expect(requests).toHaveLength(1);
+      expect(state.waits).toEqual([]);
+    }
+  });
+
+  // The deadline is the client's (`deadlineMs`), on the monotonic clock, which the fake clock does
+  // not move, so these rows give the client a short one rather than moving the clock.
+  test("starts no retry whose wait would pass the deadline", async () => {
+    const late = fakeFetch([refusal(503, "DATABASE_BUSY", "1")]);
+    const lateClock = fakeClock();
+    const lateClient = retryClient(late.fetchImpl, lateClock.writeRetry, 1_000);
+
+    await expect(lateClient.getIssue("DSP-1")).rejects.toMatchObject({
+      code: "DATABASE_BUSY",
+      status: 503,
+      message:
+        "busy; Dispatch refused 1 attempt with 503 DATABASE_BUSY, and waiting the 1 s it asks " +
+        "for (Retry-After) would pass the client's deadline, so wait 1 s and try again",
+    });
+    expect(late.requests).toHaveLength(1);
+    expect(lateClock.state.waits).toEqual([]);
+
+    // The first 1 s wait fits in a 10 s deadline; the 30 s the second asks for would not.
+    const { fetchImpl, requests } = fakeFetch([
+      refusal(429, "OVERLOADED", "1"),
+      refusal(429, "OVERLOADED", "30"),
+    ]);
+    const { state, writeRetry } = fakeClock();
+    const client = retryClient(fetchImpl, writeRetry, 10_000);
+
+    await expect(client.getIssue("DSP-1")).rejects.toMatchObject({
+      code: "OVERLOADED",
+      status: 429,
+      message:
+        "busy; Dispatch refused 2 attempts with 429 OVERLOADED, and waiting the 30 s it asks " +
+        "for (Retry-After) would pass the client's deadline, so wait 30 s and try again",
+    });
+    expect(requests).toHaveLength(2);
+    expect(state.waits).toHaveLength(1);
+  });
+
+  // The send after a wait needs time before the deadline too, so no wait is taken that ends less
+  // than 1 s before it: the 1 s Retry-After, with its jitter, ends inside a 2 s deadline, but would
+  // leave the send after it less than that second.
+  test("starts no retry whose wait would leave the send after it less than 1 s", async () => {
+    const { fetchImpl, requests } = fakeFetch([refusal(503, "DATABASE_BUSY", "1")]);
+    const { state, writeRetry } = fakeClock();
+    const client = retryClient(fetchImpl, writeRetry, 2_000);
+
+    const error = await client.getIssue("DSP-1").catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(DispatchServiceError);
+    expect(error).toMatchObject({
+      code: "DATABASE_BUSY",
+      status: 503,
+      message:
+        "busy; Dispatch refused 1 attempt with 503 DATABASE_BUSY, and waiting the 1 s it asks " +
+        "for (Retry-After) would pass the client's deadline, so wait 1 s and try again",
+    });
+    expect(requests).toHaveLength(1);
+    expect(state.waits).toEqual([]);
+  });
+
+  // An answer that names no Retry-After, or one that reads as no wait, is waited the client's own
+  // 1 s, so the advice at the deadline names that wait and not a Retry-After.
+  test.each([
+    ["no Retry-After", undefined],
+    ["a Retry-After of 0", "0"],
+    ["an unreadable Retry-After", "soon"],
+  ])("the advice at the deadline after %s names no Retry-After", async (_, retryAfter) => {
+    const { fetchImpl, requests } = fakeFetch([refusal(503, "DATABASE_BUSY", retryAfter)]);
+    const { state, writeRetry } = fakeClock();
+    const client = retryClient(fetchImpl, writeRetry, 1_000);
+
+    const error = await client.getIssue("DSP-1").catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(DispatchServiceError);
+    expect(error).toMatchObject({
+      code: "DATABASE_BUSY",
+      status: 503,
+      retryAfterMs: null,
+      message:
+        "busy; Dispatch refused 1 attempt with 503 DATABASE_BUSY, and waiting 1 s, as it asked " +
+        "for no wait the client could use, would pass the client's deadline, so wait 1 s and " +
+        "try again",
+    });
+    expect(requests).toHaveLength(1);
+    expect(state.waits).toEqual([]);
+  });
+
+  // A maker that bounds the client with a timed signal and no `deadlineMs` (codex-hook.ts,
+  // codex-server.ts) leaves the client's deadline 60 s off while that signal ends sooner, so the
+  // signal can end a wait the deadline allowed. Nothing went out after the refusal, so a timeout
+  // that ends the wait is that refusal, with the advice it gets at the deadline; a stop that is no
+  // timeout is the call's own ending, as it came.
+  test("a wait the maker's timed signal ends is the refusal in hand; a stop that is no timeout is the stop", async () => {
+    async function waitEndedBy(reason: DOMException) {
+      const controller = new AbortController();
+      const waiting = Promise.withResolvers<void>();
+      const pauses: number[] = [];
+      const { fetchImpl, requests } = fakeFetch([refusal(429, "OVERLOADED", "2")]);
+      const client = new DispatchClient(
+        "http://dispatch.test",
+        bearerCredential("secret"),
+        fetchImpl,
+        {
+          signal: controller.signal,
+          writeRetry: {
+            ...DISPATCH_WRITE_RETRY,
+            // Waits until `signal` aborts, then rejects with its reason, as the real pause does.
+            pause: (ms, signal) => {
+              pauses.push(ms);
+              const { promise, reject } = Promise.withResolvers<void>();
+              signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+              waiting.resolve();
+              return promise;
+            },
+          },
+        }
+      );
+      const call = client.getIssue("DSP-1").catch((caught: unknown) => caught);
+      await waiting.promise;
+      controller.abort(reason);
+      return { error: await call, requests, pauses };
+    }
+
+    const timedOut = await waitEndedBy(
+      new DOMException("The operation timed out.", "TimeoutError")
+    );
+    expect(timedOut.pauses).toHaveLength(1);
+    expect(timedOut.error).toBeInstanceOf(DispatchServiceError);
+    expect(timedOut.error).toMatchObject({
+      code: "OVERLOADED",
+      status: 429,
+      retryAfterMs: 2_000,
+      message:
+        "busy; Dispatch refused 1 attempt with 429 OVERLOADED, and waiting the 2 s it asks " +
+        "for (Retry-After) would pass the client's deadline, so wait 2 s and try again",
+    });
+    expect(timedOut.requests).toHaveLength(1);
+
+    const abort = new DOMException("The operation was aborted.", "AbortError");
+    const stopped = await waitEndedBy(abort);
+    expect(stopped.pauses).toHaveLength(1);
+    expect(stopped.error).not.toBeInstanceOf(DispatchServiceError);
+    expect(stopped.error).toBe(abort);
+    expect(stopped.requests).toHaveLength(1);
+  });
+
+  // A write's asking has a bound of its own: no retry starts past `withinMs` (30 s) from its first
+  // attempt. The first 30 s wait ends on that bound; the second would end past it, so it never
+  // starts, and the write ends with the refusal as Dispatch wrote it, since nothing of it ran.
+  test("a write starts no retry past its own bound, and ends with Dispatch's refusal", async () => {
+    const { fetchImpl, requests } = fakeFetch([
+      refusal(429, "OVERLOADED", "30"),
+      refusal(429, "OVERLOADED", "30"),
+    ]);
+    const { state, writeRetry } = fakeClock();
+    const client = retryClient(fetchImpl, writeRetry);
+
+    await expect(client.message("DSP-1", { body: "Shipped.", actor })).rejects.toMatchObject({
+      name: "DispatchServiceError",
+      code: "OVERLOADED",
+      status: 429,
+      message: "busy",
+    });
+    expect(requests).toHaveLength(2);
+    expect(state.waits).toEqual([30_000]);
+  });
+
+  test("gives up after two retries, its advice naming the wait and the attempts", async () => {
+    // No Retry-After, and one that is not whole seconds, both wait the default 1 s.
+    const { fetchImpl, requests } = fakeFetch([
+      refusal(429, "OVERLOADED"),
+      refusal(429, "OVERLOADED", "soon"),
+      refusal(429, "OVERLOADED"),
+    ]);
+    const { state, writeRetry } = fakeClock();
+    const client = retryClient(fetchImpl, writeRetry);
+
+    await expect(client.getIssue("DSP-1")).rejects.toMatchObject({
+      name: "DispatchServiceError",
+      code: "OVERLOADED",
+      status: 429,
+      message:
+        "busy; Dispatch refused 3 attempts with 429 OVERLOADED, waiting between them, and the " +
+        "last asked for no wait the client could use, so wait 1 s and try again",
+    });
+    expect(requests).toHaveLength(3);
+    expect(state.waits).toHaveLength(2);
+    for (const wait of state.waits) {
+      expect(wait).toBeGreaterThanOrEqual(1_000);
+      expect(wait).toBeLessThanOrEqual(1_250);
+    }
+  });
+
+  // A write keeps its own schedule (1, 2, 4 and 8 s apart, five attempts) under its one key, a
+  // Retry-After that is missing or not whole seconds leaving the schedule's pause as it is, and
+  // with no ask left it ends with the refusal as Dispatch wrote it, since nothing of it ran.
+  test("a write refused on every attempt asks five times under its key, then ends with the refusal", async () => {
+    const { fetchImpl, requests } = fakeFetch([
+      refusal(429, "EDIT_QUEUE_FULL"),
+      refusal(429, "EDIT_QUEUE_FULL", "soon"),
+      refusal(429, "EDIT_QUEUE_FULL"),
+      refusal(429, "EDIT_QUEUE_FULL", "soon"),
+      refusal(429, "EDIT_QUEUE_FULL"),
+    ]);
+    const { state, writeRetry } = fakeClock();
+    const client = retryClient(fetchImpl, writeRetry);
+
+    await expect(
+      client.docEdit("artifact-1", { ops: [{ op: "delete", find: "same" }], actor })
+    ).rejects.toMatchObject({
+      name: "DispatchServiceError",
+      code: "EDIT_QUEUE_FULL",
+      status: 429,
+      message: "busy",
+    });
+    const keys = keysOf(requests);
+    expect(keys).toHaveLength(5);
+    expect(keys[0]).toBeString();
+    expect(new Set(keys).size).toBe(1);
+    expect(state.waits).toEqual([1_000, 2_000, 4_000, 8_000]);
+  });
+
+  // An attempt cut off for silence may still be running in Dispatch, so the repeat carries the key
+  // that attempt carried: Dispatch answers it `409 KEY_IN_FLIGHT` and the call collects that run's
+  // answer (dispatch-keyed-writes.test.ts), where a new key could run the write a second time. The
+  // 429 after it was answered before the keyed layer ran, so it carries no key back, and the
+  // client asks again under the same key with no `/healthz` read first; the 201 the keyed layer
+  // answers carries it.
+  test("repeats a write cut off for silence under the key its first attempt carried", async () => {
+    // An answer that never comes: the request waits until its signal aborts, then fails with its
+    // reason, as fetch does, which is how `#attempt`'s silence cut ends it. A silence cut is no
+    // answer at all, and the client still asks no `/healthz` before it asks again under the key.
+    const hang = (_key: string, signal: AbortSignal | null | undefined): Promise<Response> => {
+      const { promise, reject } = Promise.withResolvers<Response>();
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      return promise;
+    };
+    const { fetchImpl, requests, probes } = keyedDispatch([
+      hang,
+      () => refusal(429, "OVERLOADED", "1"),
+      created,
+    ]);
+    const { state, writeRetry } = fakeClock();
+    // One ask under the key on the schedule, and a silence bound short enough to cut the first
+    // attempt at once: that bound runs on a real timer, unlike the waits, which only move the fake
+    // clock.
+    const client = retryClient(fetchImpl, {
+      ...writeRetry,
+      pausesMs: [1_000],
+      withinMs: 30_000,
+      silenceMs: 20,
+    });
+
+    await expect(client.message("DSP-1", { body: "Shipped.", actor })).resolves.toMatchObject(
+      posted
+    );
+
+    const keys = keysOf(requests);
+    expect(keys).toHaveLength(3);
+    expect(keys[0]).toBeString();
+    expect(keys).toEqual([keys[0], keys[0], keys[0]]);
+    expect(probes).toEqual([]);
+    // The schedule's 1 s after the cut, then the in-flight pause of 3 s, longer than the 429's
+    // Retry-After, since Dispatch may still be running the cut attempt.
+    expect(state.waits).toEqual([1_000, 3_000]);
+  });
+
+  // A GET reads, so each of the four answers Dispatch asks a client to wait out is waited out and
+  // the GET sent again, whether a named read sends it (`getIssue`) or `dispatch api` does
+  // (`readRoute`); the answer to the second send is the call's.
+  test.each([
+    [429, "OVERLOADED"],
+    [429, "EDIT_QUEUE_FULL"],
+    [503, "DATABASE_BUSY"],
+    [503, "REQUEST_TIMEOUT"],
+  ] as const)("a GET answered %d %s gets its answer on the second send", async (status, code) => {
+    const issue = { key: "DSP-1", title: "Issue" };
+    for (const read of [
+      (client: DispatchClient) => client.getIssue("DSP-1"),
+      async (client: DispatchClient) => {
+        const answer = await client.readRoute("/api/v1/issues/DSP-1");
+        return "payload" in answer ? answer.payload : answer;
+      },
+    ]) {
+      const { fetchImpl, requests } = fakeFetch([refusal(status, code, "2"), jsonResponse(issue)]);
+      const { state, writeRetry } = fakeClock();
+
+      await expect(read(retryClient(fetchImpl, writeRetry))).resolves.toEqual(issue);
+
+      expect(
+        requests.map((request) => [request.init.method, new URL(request.url).pathname])
+      ).toEqual([
+        ["GET", "/api/v1/issues/DSP-1"],
+        ["GET", "/api/v1/issues/DSP-1"],
+      ]);
+      expect(state.waits).toHaveLength(1);
+      expect(state.waits[0]).toBeGreaterThanOrEqual(2_000);
+      expect(state.waits[0]).toBeLessThanOrEqual(2_250);
+    }
+  });
+
+  // `dispatch api --method POST` or `PATCH` sends a write with no key (`sendRoute`). Dispatch
+  // answers its two 429s before the request runs, so the write is sent again after the
+  // Retry-After, with the same body and still no key, and the 2xx that follows is the call's.
+  test.each([
+    ["POST", "OVERLOADED"],
+    ["POST", "EDIT_QUEUE_FULL"],
+    ["PATCH", "OVERLOADED"],
+    ["PATCH", "EDIT_QUEUE_FULL"],
+  ] as const)(
+    "sendRoute's %s answered 429 %s is sent again with its body and no key",
+    async (method, code) => {
+      const written = { id: "comment-1", body: "Shipped." };
+      const body = JSON.stringify({ body: "Shipped.", actor });
+      const { fetchImpl, requests } = fakeFetch([
+        refusal(429, code, "2"),
+        jsonResponse(written, 201),
+      ]);
+      const { state, writeRetry } = fakeClock();
+      const client = retryClient(fetchImpl, writeRetry);
+
+      await expect(client.sendRoute(method, "/api/v1/comments/comment-1", body)).resolves.toEqual({
+        payload: written,
+      });
+
+      expect(requests.map((request) => request.init.method)).toEqual([method, method]);
+      expect(requests.map((request) => request.init.body)).toEqual([body, body]);
+      expect(keysOf(requests)).toEqual([undefined, undefined]);
+      expect(state.waits).toHaveLength(1);
+      expect(state.waits[0]).toBeGreaterThanOrEqual(2_000);
+      expect(state.waits[0]).toBeLessThanOrEqual(2_250);
+    }
+  );
+
+  // A 503 DATABASE_BUSY can come after an earlier statement of the write committed, and
+  // `sendRoute`'s write has no key to ask again under, so it is sent once and ends as a write
+  // that may have taken effect, with no wait.
+  test.each(["POST", "PATCH"] as const)(
+    "sendRoute's %s answered 503 DATABASE_BUSY is not sent again and ends unsettled",
+    async (method) => {
+      const { fetchImpl, requests } = fakeFetch([refusal(503, "DATABASE_BUSY", "1")]);
+      const { state, writeRetry } = fakeClock();
+      const client = retryClient(fetchImpl, writeRetry);
+
+      const error = await unsettled(
+        client.sendRoute(method, "/api/v1/comments/comment-1", JSON.stringify({ actor }))
+      );
+      expect(error.attempts).toBe(1);
+      expect(error.key).toBeUndefined();
+      expect(error.last).toMatchObject({ code: "DATABASE_BUSY", status: 503 });
+      expect(requests).toHaveLength(1);
+      expect(keysOf(requests)).toEqual([undefined]);
+      expect(state.waits).toEqual([]);
+    }
+  );
+
+  // A write's 429 was answered before anything ran, so it is waited out and the write sent again;
+  // a 503 to that resend can come after an earlier statement of the write committed, so the write
+  // ends there as one that may have taken effect: one attempt, since the refused send counts as
+  // none, no key, and the 503 as its last.
+  test.each([
+    ["a PUT", (client: DispatchClient) => client.followAsk("ask-1", "session-1", actor)],
+    [
+      "sendRoute's POST",
+      (client: DispatchClient) =>
+        client.sendRoute("POST", "/api/v1/comments/comment-1", JSON.stringify({ actor })),
+    ],
+  ] as const)(
+    "%s answered 429 OVERLOADED, then 503 DATABASE_BUSY, ends unsettled after one wait",
+    async (_, call) => {
+      const { fetchImpl, requests } = fakeFetch([
+        refusal(429, "OVERLOADED", "1"),
+        refusal(503, "DATABASE_BUSY", "1"),
+      ]);
+      const { state, writeRetry } = fakeClock();
+
+      const error = await unsettled(call(retryClient(fetchImpl, writeRetry)));
+      expect(error.attempts).toBe(1);
+      expect(error.key).toBeUndefined();
+      expect(error.last).toBeInstanceOf(DispatchServiceError);
+      expect(error.last).toMatchObject({ code: "DATABASE_BUSY", status: 503, message: "busy" });
+      expect(requests).toHaveLength(2);
+      expect(keysOf(requests)).toEqual([undefined, undefined]);
+      expect(state.waits).toHaveLength(1);
+    }
+  );
+
+  // A Retry-After may be an HTTP date. One names whole seconds, so a date made five seconds ahead
+  // of `before` is between four and five seconds ahead of it, and the client reads it at some
+  // moment between `before` and `after`: the wait is the time left to that date then, plus at
+  // most 250 ms of jitter.
+  test("waits a Retry-After given as an HTTP date until that date, plus at most 250 ms", async () => {
+    const issue = { key: "DSP-1", title: "Issue" };
+    const before = Date.now();
+    const date = new Date(before + 5_000).toUTCString();
+    const at = Date.parse(date);
+    const { fetchImpl, requests } = fakeFetch([
+      refusal(429, "OVERLOADED", date),
+      jsonResponse(issue),
+    ]);
+    const { state, writeRetry } = fakeClock();
+
+    await expect(retryClient(fetchImpl, writeRetry).getIssue("DSP-1")).resolves.toMatchObject(
+      issue
+    );
+    const after = Date.now();
+
+    expect(at - before).toBeGreaterThan(4_000);
+    expect(requests).toHaveLength(2);
+    expect(state.waits).toHaveLength(1);
+    expect(state.waits[0]).toBeGreaterThanOrEqual(at - after);
+    expect(state.waits[0]).toBeLessThanOrEqual(at - before + 250);
+  });
+
+  // A Retry-After that asks for no wait at all is read as Dispatch's own default of 1 s.
+  test.each([
+    ["0", () => "0"],
+    ["an HTTP date already past", () => new Date(Date.now() - 60_000).toUTCString()],
+  ])("a Retry-After of %s waits 1 s", async (_, retryAfter) => {
+    const issue = { key: "DSP-1", title: "Issue" };
+    const { fetchImpl, requests } = fakeFetch([
+      refusal(503, "DATABASE_BUSY", retryAfter()),
+      jsonResponse(issue),
+    ]);
+    const { state, writeRetry } = fakeClock();
+
+    await expect(retryClient(fetchImpl, writeRetry).getIssue("DSP-1")).resolves.toMatchObject(
+      issue
+    );
+
+    expect(requests).toHaveLength(2);
+    expect(state.waits).toHaveLength(1);
+    expect(state.waits[0]).toBeGreaterThanOrEqual(1_000);
+    expect(state.waits[0]).toBeLessThanOrEqual(1_250);
+  });
+
+  // The refusal thrown after the third is that answer's own: its code and status, and the wait its
+  // Retry-After names, or none where it names none, whatever the answers before it asked.
+  test.each([
+    ["2", 2_000],
+    [undefined, null],
+  ] as const)(
+    "the refusal thrown after the third carries the third's code, status and Retry-After (%p)",
+    async (retryAfter, retryAfterMs) => {
+      const { fetchImpl, requests } = fakeFetch([
+        refusal(503, "DATABASE_BUSY", "1"),
+        refusal(429, "OVERLOADED", "1"),
+        refusal(429, "EDIT_QUEUE_FULL", retryAfter),
+      ]);
+      const { state, writeRetry } = fakeClock();
+
+      const error = await retryClient(fetchImpl, writeRetry)
+        .getIssue("DSP-1")
+        .catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(DispatchServiceError);
+      expect(error).toMatchObject({
+        code: "EDIT_QUEUE_FULL",
+        status: 429,
+        fromDispatch: true,
+        retryAfterMs,
+      });
+      expect((error as DispatchServiceError).message).toStartWith(
+        "busy; Dispatch refused 3 attempts with 429 EDIT_QUEUE_FULL"
+      );
+      expect(requests).toHaveLength(3);
+      expect(state.waits).toHaveLength(2);
+    }
+  );
+
+  // A Retry-After given as an HTTP date names whole seconds, so it can be less than a second
+  // ahead, and the advice rounds that wait up to 1 s, never down to 0 s. The clock stands still
+  // 300 ms short of a whole second (`setSystemTime`), so the third's date, that second, is 300 ms
+  // ahead when the client reads it.
+  test("the advice after the third names a wait under a second as 1 s, never 0 s", async () => {
+    const at = Date.UTC(2026, 10, 29, 12, 0, 1);
+    setSystemTime(new Date(at - 300));
+    try {
+      const { fetchImpl, requests } = fakeFetch([
+        refusal(429, "OVERLOADED", "1"),
+        refusal(429, "OVERLOADED", "1"),
+        refusal(429, "OVERLOADED", new Date(at).toUTCString()),
+      ]);
+      const { writeRetry } = fakeClock();
+
+      await expect(retryClient(fetchImpl, writeRetry).getIssue("DSP-1")).rejects.toMatchObject({
+        code: "OVERLOADED",
+        status: 429,
+        retryAfterMs: 300,
+        message:
+          "busy; Dispatch refused 3 attempts with 429 OVERLOADED, waiting out its Retry-After " +
+          "between them, so wait 1 s (Retry-After) and try again",
+      });
+      expect(requests).toHaveLength(3);
+    } finally {
+      setSystemTime();
+    }
+  });
+});
+
 // While a release rolls out, an older Dispatch process answers a route only the newer build serves
 // with no route. No handler ran, so the client sends the request again, and the next attempt may
 // reach the newer process.
@@ -2031,7 +3102,7 @@ describe("a request a Dispatch process answers with no route", () => {
   test("sends a POST again with the same body", async () => {
     const { fetchImpl, requests } = fakeFetch([
       noRoute("POST", "/api/v1/projects"),
-      jsonResponse({ key: "CORE", name: "Core" }, 201),
+      jsonResponse(routeAnswer("POST /api/v1/projects", { key: "CORE", name: "Core" }), 201),
     ]);
     const client = new DispatchClient(
       "http://dispatch.test",
@@ -2226,5 +3297,234 @@ describe("a broker token Dispatch says is not live", () => {
       expect(stales).toHaveLength(1);
       expect(requests).toHaveLength(1);
     }
+  });
+
+  // The two ways one call sends its request again meet in each path's own loop: a token that is
+  // not live is traded afresh once a call, and an answer to wait out is asked again after its
+  // `Retry-After`. A write's are its table's (`dead-token`, then `try-later` on the write's
+  // pacing): every send carries the call's one key whichever of the two repeated it, and a token
+  // that is not live again after the wait is the call's answer.
+  test("a write that meets a dead token and an overload keeps one Idempotency-Key", async () => {
+    const { state, writeRetry } = fakeClock();
+
+    const sent = fakeFetch([
+      notLive(),
+      refusal(429, "OVERLOADED", "1"),
+      jsonResponse({ id: "message-1" }, 201),
+    ]);
+    const traded = brokered(["dead", "fresh"]);
+    await new DispatchClient("http://dispatch.test", traded.credential, sent.fetchImpl, {
+      writeRetry,
+    }).message("DSP-1", { body: "Shipped.", actor });
+    expect(traded.stales).toEqual([undefined]);
+    expect(presented(sent.requests)).toEqual(["DPoP dead", "DPoP fresh", "DPoP fresh"]);
+    const keys = keysOf(sent.requests);
+    expect(keys[0]).toBeString();
+    expect(keys).toEqual([keys[0], keys[0], keys[0]]);
+    expect(state.waits).toHaveLength(1);
+
+    const refused = fakeFetch([refusal(429, "OVERLOADED", "1"), notLive(), notLive()]);
+    const dead = brokered(["dead", "also-dead"]);
+    await expect(
+      new DispatchClient("http://dispatch.test", dead.credential, refused.fetchImpl, {
+        writeRetry,
+      }).message("DSP-1", { body: "Shipped.", actor })
+    ).rejects.toMatchObject({ status: 401, code: "BROKER_TOKEN_NOT_ACTIVE" });
+    expect(dead.stales).toHaveLength(1);
+    expect(presented(refused.requests)).toEqual(["DPoP dead", "DPoP dead", "DPoP also-dead"]);
+    const refusedKeys = keysOf(refused.requests);
+    expect(refusedKeys[0]).toBeString();
+    expect(refusedKeys).toEqual([refusedKeys[0], refusedKeys[0], refusedKeys[0]]);
+  });
+
+  // A read's are `#send`'s: the credential is told once a `#send`, whichever of its sends drew the
+  // dead token, and the wait-out counts its attempts apart from that resend.
+  test("a read that meets a dead token and an overload tells the credential once", async () => {
+    const { state, writeRetry } = fakeClock();
+    const issue = { key: "DSP-1", title: "Issue" };
+
+    const sent = fakeFetch([notLive(), refusal(429, "OVERLOADED", "1"), jsonResponse(issue)]);
+    const traded = brokered(["dead", "fresh"]);
+    await expect(
+      new DispatchClient("http://dispatch.test", traded.credential, sent.fetchImpl, {
+        writeRetry,
+      }).getIssue("DSP-1")
+    ).resolves.toMatchObject(issue);
+    expect(traded.stales).toEqual([undefined]);
+    expect(presented(sent.requests)).toEqual(["DPoP dead", "DPoP fresh", "DPoP fresh"]);
+    expect(state.waits).toHaveLength(1);
+
+    const refused = fakeFetch([refusal(429, "OVERLOADED", "1"), notLive(), notLive()]);
+    const dead = brokered(["dead", "also-dead"]);
+    await expect(
+      new DispatchClient("http://dispatch.test", dead.credential, refused.fetchImpl, {
+        writeRetry,
+      }).getIssue("DSP-1")
+    ).rejects.toMatchObject({ status: 401, code: "BROKER_TOKEN_NOT_ACTIVE" });
+    expect(dead.stales).toHaveLength(1);
+    expect(presented(refused.requests)).toEqual(["DPoP dead", "DPoP dead", "DPoP also-dead"]);
+    expect(state.waits).toHaveLength(2);
+  });
+});
+
+describe("the User-Agent", () => {
+  const userAgentOf = (request: RecordedRequest) =>
+    new Headers(request.init.headers).get("user-agent");
+
+  test("every request names the program the client was made for, over any the credential presents", async () => {
+    // A credential that presents a User-Agent of its own, in two letter cases, beside its
+    // Authorization: neither reaches Dispatch, alone or joined to the client's.
+    const credential: RequestCredential = {
+      scheme: "Bearer",
+      headers: () => ({
+        Authorization: "Bearer secret",
+        "User-Agent": "credential/1",
+        "user-agent": "credential/2",
+      }),
+      secret: () => "secret",
+    };
+    // A read, then a write whose first attempt fails in transport, so the write asks again under
+    // its key, with nothing asked first, and Dispatch's answer carries the key back as it does for
+    // every keyed write.
+    const requests: RecordedRequest[] = [];
+    let posts = 0;
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push({ url: String(input), init: init ?? {} });
+      if (init?.method !== "POST") return jsonResponse([]);
+      posts += 1;
+      if (posts === 1) throw new TypeError("fetch failed");
+      const answer = jsonResponse({ id: "message-1" }, 201);
+      answer.headers.set("Idempotency-Key", new Headers(init.headers).get("idempotency-key") ?? "");
+      return answer;
+    }) as typeof fetch;
+    const client = new DispatchClient("http://user-agent.test", credential, fetchImpl, {
+      writeRetry: { ...DISPATCH_WRITE_RETRY, pause: async () => {} },
+      userAgent: "example-program/1.2.3",
+    });
+
+    await client.listAllIssues({});
+    await client.message("DSP-1", { body: "Shipped.", actor });
+
+    // The resend names the program as the first attempt does.
+    expect(
+      requests.map((request) => [new URL(request.url).pathname, userAgentOf(request)])
+    ).toEqual([
+      ["/api/v1/issues", "example-program/1.2.3"],
+      ["/api/v1/issues/DSP-1/messages", "example-program/1.2.3"],
+      ["/api/v1/issues/DSP-1/messages", "example-program/1.2.3"],
+    ]);
+    // The credential's other headers still go out where it presents.
+    expect(
+      requests.map((request) => new Headers(request.init.headers).get("authorization"))
+    ).toEqual(["Bearer secret", "Bearer secret", "Bearer secret"]);
+  });
+
+  test("a client made with no program named sends dispatch-client and envoy-client's version", async () => {
+    const { fetchImpl, requests } = fakeFetch([jsonResponse([])]);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+
+    await client.listAllIssues({});
+
+    expect(requests.map(userAgentOf)).toEqual([`dispatch-client/${envoyClientVersion}`]);
+  });
+});
+
+// Every URL of the client is built in one place, which refuses a path value that is empty: sent,
+// `POST /api/v1/comments//resolve` is answered by Dispatch's router with a 307 to another path.
+describe("a path value that is empty", () => {
+  test("is refused before any request, naming its place in the route", async () => {
+    const asked: string[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      asked.push(String(input));
+      return jsonResponse({});
+    }) as typeof fetch;
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+    for (const [call, place] of [
+      [() => client.resolveComment("", actor), "/api/v1/comments/{empty}/resolve"],
+      [
+        () => client.retractResult("", { actor, reason: "Wrong commit." }),
+        "/api/v1/results/{empty}/retract",
+      ],
+    ] as const) {
+      const refusal = await call().then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      expect(refusal, place).toBeInstanceOf(DispatchEmptyPathError);
+      expect((refusal as Error).message, place).toContain(place);
+    }
+    expect(asked).toEqual([]);
+  });
+
+  // A value of only white space names nothing either, and `.` or `..` is a step of the path, which
+  // the URL parser drops: sent, `POST /api/v1/comments/./resolve` asks `POST
+  // /api/v1/comments/resolve` and `GET /api/v1/agents/../answers` asks `GET /api/v1/answers`.
+  test("a value of only white space, . or .. is refused the same way", async () => {
+    const asked: string[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      asked.push(String(input));
+      return jsonResponse({});
+    }) as typeof fetch;
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+    for (const [call, place] of [
+      [() => client.resolveComment(".", actor), '/api/v1/comments/{"."}/resolve'],
+      [
+        () => client.retractResult("..", { actor, reason: "Wrong commit." }),
+        '/api/v1/results/{".."}/retract',
+      ],
+      [() => client.sessionAnswers(" \t"), '/api/v1/agents/{" \\t"}/answers'],
+    ] as const) {
+      const refusal = await call().then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      expect(refusal, place).toBeInstanceOf(DispatchEmptyPathError);
+      expect((refusal as Error).message, place).toContain(place);
+    }
+    expect(asked).toEqual([]);
+  });
+
+  // Only dots and slashes name no step either (`./` is what "./$X" gives with an empty X), and
+  // Go's white space is Dispatch's blank: U+0085, which JavaScript's `trim` keeps, Dispatch trims.
+  test("a value of only dots and slashes, or of Go's white space, is refused the same way", async () => {
+    const asked: string[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      asked.push(String(input));
+      return jsonResponse({});
+    }) as typeof fetch;
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+    for (const [call, place] of [
+      [() => client.resolveComment("./", actor), '/api/v1/comments/{"./"}/resolve'],
+      [
+        () => client.retractResult("../", { actor, reason: "Wrong commit." }),
+        '/api/v1/results/{"../"}/retract',
+      ],
+      [() => client.sessionAnswers(".//"), '/api/v1/agents/{".//"}/answers'],
+      [() => client.sessionAnswers("\u0085"), '/api/v1/agents/{"\u0085"}/answers'],
+    ] as const) {
+      const refusal = await call().then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      expect(refusal, place).toBeInstanceOf(DispatchEmptyPathError);
+      expect((refusal as Error).message, place).toContain(place);
+    }
+    expect(asked).toEqual([]);
   });
 });

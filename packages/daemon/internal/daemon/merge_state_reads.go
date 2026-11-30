@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
+
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -18,9 +20,9 @@ import (
 // the head. A few seconds is the usual wait, so five reads half a minute apart cover it with room
 // over.
 //
-// Two ladders climb. A fact of one pull request - a review round waiting on GitHub, a head move of
-// an issue in implementing through merging - climbs with reads of that pull request alone
-// (climbMergeState, one GET /pulls/{number} each). A push to a base climbs with reads of every pull
+// Two ladders climb. A read of one pull request, for a review round or a head move on an active
+// issue, climbs with reads of that pull request alone (climbMergeState, one GET /pulls/{number}
+// each). A push to a base climbs with reads of every pull
 // request on that base the push owes a read, in one batch: GraphQL queries that ask for those pull
 // requests alone, by number, baseReadChunk to a query (climbBase, readBase), which every base of
 // an installation makes one at a time, paced and held by that installation's gate (queryGate).
@@ -68,10 +70,9 @@ const (
 // queueMergeState is what the workflow asks for when a fact of one pull request owes a read of
 // GitHub's merge state for an issue's open pull request (workflow's askMergeState, the engine's
 // Config.ReadMergeState): a review round the fact leaves waiting on GitHub's answer for the head,
-// or ended by an approval the fact did not move on (a CI settlement, which moves no issue), and,
-// by the gate classify.MergeStateReadOwed, a fact that moves the head of an issue in
-// implementing through merging, which can turn the head conflicting with its base
-// (dispatch://INFRA-4374 R0). A push to a base asks for its pull requests' reads all at once
+// or ended by an approval the fact did not move on, a recorded technical review on a confirmed
+// conflicting head, or a head move on an active issue. A push to a base asks for its reads all
+// at once
 // instead (queueBaseMergeStates). The daemon's start asks for it too, for each issue whose start
 // read GitHub answered `unknown` (readIssuesAtStart). It queues a ladder of reads for issue that
 // starts with a climb (queueMergeStateFollow, with no pull request to follow). It only records the
@@ -367,6 +368,7 @@ var errUnapplied = errors.New("the record did not take GitHub's answer")
 // answers is GitHub's state for the head it read, and the push the record took is itself a fact
 // that asks for a read of the head it left (workflow's askMergeState).
 func (w *workflowRuntime) readMergeState(ctx context.Context, issue string) (record.MergeState, bool, *record.PullRequest, error) {
+	ctx = githubrate.WithCaller(ctx, callerMergeStateReads)
 	_, recorded, err := issueRecord(ctx, w.pool, w.records, issue)
 	if err != nil {
 		return record.MergeStateUnread, false, nil, err

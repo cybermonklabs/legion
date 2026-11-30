@@ -110,10 +110,6 @@ function guardBrokenAskTextInput(
   return true;
 }
 
-/**
- * Whether deleting the selection, with the transactions plugins append to that, throws: applied
- * to the state without dispatching it, so nothing changes either way.
- */
 function deletionThrows(view: EditorView): boolean {
   try {
     view.state.apply(view.state.tr.deleteSelection());

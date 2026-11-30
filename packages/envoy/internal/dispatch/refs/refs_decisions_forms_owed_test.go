@@ -54,7 +54,7 @@ func drainOwedFrom(t *testing.T, tx pgx.Tx, queue OwedQueue, kind, id string) {
 	if err != nil || len(listed) != 1 || listed[0].Kind != kind || listed[0].ID != id || listed[0].Queue != queue {
 		t.Fatalf("list what %s owes = %#v (%v), want the %s alone, of that queue", queue.Table(), listed, err, kind)
 	}
-	if indexed, err := ReindexOwed(ctx, tx, listed[0], refsGrammarServer); err != nil || !indexed {
+	if indexed, err := ReindexOwed(ctx, tx, listed[0], testOrigins); err != nil || !indexed {
 		t.Fatalf("re-index the %s = %v (%v), want it indexed", kind, indexed, err)
 	}
 }
@@ -204,7 +204,7 @@ func TestACompleteIndexOfASourceOwedInBothDecisionsQueuesClearsBothDebts(t *test
 	}
 
 	oweAsOlderBuildsLeaveIt()
-	indexItemAsAWriteDoes(t, tx, ItemComment, comment, body, refsGrammarServer, time.Now())
+	indexItemAsAWriteDoes(t, tx, ItemComment, comment, body, testOrigins, time.Now())
 	restored("a write of this build")
 
 	oweAsOlderBuildsLeaveIt()

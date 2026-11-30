@@ -33,6 +33,10 @@ const bootProbeDialDelay = 3 * time.Second
 const bootProbeDeadline = `msg="dispatch: register this server process" ` +
 	`error="probe the database: context deadline exceeded"`
 
+// registryRefusalLine is what a process logs when a live server process refuses its signing keys
+// and it waits for that process's heartbeat to lapse (processes.Register).
+const registryRefusalLine = "a live server process refuses this one's signing keys; waiting for its heartbeat to lapse"
+
 // The boot's one probe of the database outlasts the bound /healthz's probe reads within, and it
 // leaves that pool warm for the first /healthz a prober makes. Why that read is the one that is
 // always cold, and why the warm bound is no bound for it, is on store.Pool.HealthyWithin; the
@@ -59,7 +63,8 @@ func TestTheBootProbeOutlastsTheWarmProbesBoundAndLeavesTheFirstHealthzWarm(t *t
 	migrated := storetest.Open(t)
 	dsn, err := url.Parse(migrated.Pool.Config().ConnString())
 	if err != nil {
-		t.Fatalf("parse the test database URL: %v", err)
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("the test database URL does not parse")
 	}
 	dsn.Host = slowPostgres(t, dsn.Host, bootProbeDialDelay)
 
@@ -109,7 +114,7 @@ func TestAProcessStoppedWhileWaitingForAdmissionExitsCleanly(t *testing.T) {
 	peer.waitHealthy(t)
 
 	waiting := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{SigningKey: "a-key-the-peer-does-not-share"})
-	waiting.WaitForOutput(t, "a live server process refuses this one's signing keys; waiting for its heartbeat to lapse")
+	waiting.WaitForOutput(t, registryRefusalLine)
 	waiting.Terminate(t)
 	waiting.WaitExit(t, "SIGTERM")
 

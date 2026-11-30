@@ -40,10 +40,10 @@
 #    workflow-level group does not stand in for this one and does not weaken it: it coalesces runs
 #    before they start a job, so a waiting build is replaced by a newer push that still holds the
 #    commit and the replaced commit loses an image and a version number of its own, never its
-#    change (that file's header, above its `concurrency:` block, is the one copy of why); a run
-#    that reached release_publish has already built and pushed its image, and a run
-#    release-push.sh restart started is a workflow_dispatch in a group of its own, which no push
-#    replaces.
+#    change (.github/ci-notes/release-envoy-listener.md#why-only-the-newest-waiting-push-builds-and-why-a-dispatch-is-never-replaced
+#    is the one copy of why); a run that reached release_publish has already built and pushed its
+#    image, and a run release-push.sh restart started is a workflow_dispatch in a group of its own,
+#    which no push replaces.
 # 5. A job's `if:` that calls `always()` tests `needs.<X>.result` for every X whose
 #    `needs.<X>.outputs` it reads; one that calls no `always()` belongs to a job with no skippable
 #    ancestor — no job upstream of it through `needs`, at any distance, carrying an `if:` of its
@@ -80,8 +80,9 @@
 #    `needs.<names job>.result == 'success'`. Else a finding of the names job publishes anyway.
 #    An `if:` that joins packages with `||`, such as the setup-node step that serves every npm
 #    publish, is no step of one package and is not read. A names job also brings in, through its
-#    steps and the local composite actions they use at any depth, only the remote actions on
-#    CREDENTIALED_USES, so no third-party action runs beside the term list.
+#    steps and the local composite actions they use at any depth (read as the paragraph below
+#    says), only the remote actions on CREDENTIALED_USES, so no third-party action runs beside the
+#    term list; a local action this check cannot read is refused.
 #
 # "Runs dependency code" is a tripwire over named patterns, not a proof that no other code runs: a
 # step runs dependency code when its `uses:` starts with one of DEPENDENCY_USES, when the shell its
@@ -110,15 +111,18 @@
 # The
 # classification is of a command a step runs, never of a word a comment or another command's
 # argument holds: a script named only that way is no exemption. A step whose `uses:` is a local
-# action and no DEPENDENCY_USES entry is read through that action's action.yml: a composite
-# action's steps are read as a job's steps are (each `run:` under its own `shell:`), and any other
-# kind of action, or one this check cannot read, runs dependency code. Command position is found
+# action and no DEPENDENCY_USES entry is read through that action's action.yml: a composite action's
+# steps are read as a job's steps are (each `run:` under its own `shell:`), and any other kind of
+# action, or one this check cannot read, runs dependency code. Each step's walk reads each local
+# action folder once, so a cycle ends and nesting costs one read per action; a folder or an action
+# file outside the checkout, resolved as the runner resolves it (`..` removed as text, then every
+# symbolic link followed), is one this check cannot read and never reads. Command position is found
 # by `.github/scripts/shell_commands.py#commands_of`, whose docstring gives the rules it reads a
 # `run:` by, as bash does: comments, quotes, line joins, substitutions, redirections, the
 # assignments and keywords before a command, and an interpreter, `-c` or `eval` looked through. A
-# variable in command position (`"$tool" build`), a command behind `xargs` or `nohup`, or a
-# program not on the list passes here; the job-level tripwire (`release-push.sh no-credential`)
-# and review hold the rest.
+# variable in command position (`"$tool" build`), a command behind `xargs` or `nohup`, or a program
+# not on the list passes here; the job-level tripwire (`release-push.sh no-credential`) and review
+# hold the rest.
 #
 # What this check is for, so it is held to the right bar: it pins the release workflows' shape
 # against drift — a later well-meant edit that puts dependency code, a cache or a credential in the
@@ -145,6 +149,7 @@ cd "$(dirname "$0")/../.."
 
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 <<'PY'
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -178,6 +183,8 @@ RELEASE = Path(".github/workflows/release.yaml")
 LISTENER = Path(".github/workflows/release-envoy-listener.yaml")
 INFRA = Path(".github/workflows/release-envoy-infra.yaml")
 NOTES_NAMES = Path(".github/workflows/release-notes-names.yaml")
+# The repository's checkout, where the script cds before Python runs.
+CHECKOUT = Path.cwd().resolve()
 
 # What makes a job credentialed: one of these scopes, or the deploy key's name anywhere in it, by
 # dot or by index (`secrets.DEPLOY_KEY`, `secrets['DEPLOY_KEY']`, `secrets["DEPLOY_KEY"]`), in any
@@ -349,33 +356,55 @@ NO_SCOPE = Mapping()
 NO_SCOPE.lines = {}
 
 
-def local_action_code(uses: str, seen: tuple) -> str | None:
+def resolved(path: Path) -> Path | None:
+    """path as GitHub's runner opens it: `..` removed as text first, as .NET's Path.GetFullPath
+    does, then every symbolic link followed; None where that fails (a loop, a missing path, a NUL
+    byte, or a chain of links too long for Python 3.12's recursive realpath)."""
+    try:
+        return Path(os.path.realpath(os.path.normpath(path), strict=True))
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
+def local_action_code(uses: str, seen: set[Path]) -> str | None:
     """How a local action runs dependency code, read off its action.yml in the checkout: each step
     of a composite action as dependency_code reads a job's step, under no job or workflow default;
     any other kind of action, or one this check cannot read, as dependency code itself."""
-    if uses in seen:
-        return None
-    steps, unread = composite_steps(uses)
+    steps, unread = composite_steps(uses, seen)
     if unread:
         return unread
     found = []
     for index, step in enumerate(steps):
         if isinstance(step, Mapping):
-            if what := dependency_code(step, NO_SCOPE, NO_SCOPE, seen + (uses,)):
+            if what := dependency_code(step, NO_SCOPE, NO_SCOPE, seen):
                 found.append(f"{describe(step, index)} {what}")
     return "; ".join(found) or None
 
 
-def composite_steps(uses: str) -> tuple[list, str | None]:
+def composite_steps(uses: str, seen: set[Path]) -> tuple[list, str | None]:
     """A local action's steps, read off its action.yml in the checkout, or none and why it cannot
-    be read as a composite action's (no action.yml, YAML that does not parse, another kind of
-    action). The one reader local_action_code and action_uses share."""
-    directory = Path(uses)
+    be read as a composite action's (a folder that does not resolve; a folder or an action file
+    outside the checkout (resolved), which it never opens; no action.yml; YAML that does not parse;
+    another kind of action). The one reader local_action_code and action_uses share: seen holds the
+    folders the step's walk has visited, and one visited before gives no steps and no reason."""
+    directory = resolved(CHECKOUT / uses)
+    if directory is None:
+        return [], "has no action.yml in the checkout for this check to read"
+    if not directory.is_relative_to(CHECKOUT):
+        return [], "is outside the repository's checkout"
+    if directory in seen:
+        return [], None
+    seen.add(directory)
     files = [directory / name for name in ("action.yml", "action.yaml") if (directory / name).is_file()]
     if not files:
         return [], "has no action.yml in the checkout for this check to read"
+    action_file = resolved(files[0])
+    if action_file is None:
+        return [], "has no action.yml in the checkout for this check to read"
+    if not action_file.is_relative_to(CHECKOUT):
+        return [], f"has an {files[0].name} outside the repository's checkout"
     try:
-        action = yaml.load(files[0].read_text(), Loader=LineLoader)
+        action = yaml.load(action_file.read_text(), Loader=LineLoader)
     except yaml.YAMLError:
         return [], f"has a {files[0].name} that is not valid YAML"
     runs = action.get("runs") if isinstance(action, Mapping) else None
@@ -385,25 +414,23 @@ def composite_steps(uses: str) -> tuple[list, str | None]:
     return list(runs.get("steps") or []), None
 
 
-def action_uses(uses: str, seen: tuple = ()) -> list[str]:
+def action_uses(uses: str, seen: set[Path]) -> list[str]:
     """The remote actions a step's `uses:` brings into its job: itself, or, for a local composite
     action, every remote `uses:` of its steps at any depth. A local action this check cannot read
     brings one entry that names it and why, which no allow-list holds."""
     if not uses.startswith("./"):
         return [uses]
-    if uses in seen:
-        return []
-    steps, unread = composite_steps(uses)
+    steps, unread = composite_steps(uses, seen)
     if unread:
         return [f"{uses} ({unread})"]
     found = []
     for step in steps:
         if isinstance(step, Mapping) and isinstance(step.get("uses"), str):
-            found += action_uses(step["uses"], seen + (uses,))
+            found += action_uses(step["uses"], seen)
     return found
 
 
-def dependency_code(step: Mapping, job: Mapping, workflow: Mapping, seen: tuple = ()) -> str | None:
+def dependency_code(step: Mapping, job: Mapping, workflow: Mapping, seen: set[Path]) -> str | None:
     """How the step runs dependency code (`runs 'bun'`, `uses 'actions/setup-go@…'`, `runs its body
     under shell 'python', not bash or sh`, `uses './.github/actions/x', whose step …`), or None."""
     found = []
@@ -539,7 +566,7 @@ def check_job(
     dependency = [
         (index, step, found)
         for index, step in enumerate(steps)
-        if (found := dependency_code(step, job, workflow))
+        if (found := dependency_code(step, job, workflow, set()))
     ]
 
     # 3. Every checkout leaves no token behind, whatever the job holds.
@@ -630,7 +657,7 @@ def check_job(
             uses = step.get("uses")
             if not isinstance(uses, str):
                 continue
-            for remote in action_uses(uses):
+            for remote in action_uses(uses, set()):
                 if remote.split("@", 1)[0].lower() in CREDENTIALED_USES:
                     continue
                 brought = "" if remote == uses else f", which brings in '{remote}',"

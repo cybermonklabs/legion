@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { type Envelope, legacyDispatchIssueSubject } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { decode } from "@toon-format/toon";
+import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import {
   type DispatchDelivery,
@@ -386,10 +387,10 @@ describe("renderInbound dispatch events", () => {
     const replies: Array<{ readonly path: string; readonly body: unknown }> = [];
     const server = Bun.serve({
       port: 0,
-      fetch: async (request) => {
+      fetch: keyedLayer(async (request: Request) => {
         replies.push({ path: new URL(request.url).pathname, body: await request.json() });
         return Response.json({});
-      },
+      }),
     });
     const { created_at: _createdAt, ...malformedPayload } = targetedComment;
 
@@ -436,10 +437,10 @@ describe("renderInbound dispatch events", () => {
     const paths: string[] = [];
     const server = Bun.serve({
       port: 0,
-      fetch: (request) => {
+      fetch: keyedLayer((request: Request) => {
         paths.push(new URL(request.url).pathname);
         return Response.json({});
-      },
+      }),
     });
     const message = JSON.parse(targetedDispatchPayload) as {
       event: { payload: { id: string } };
@@ -479,10 +480,10 @@ describe("renderInbound dispatch events", () => {
     const paths: string[] = [];
     const server = Bun.serve({
       port: 0,
-      fetch: (request) => {
+      fetch: keyedLayer((request: Request) => {
         paths.push(new URL(request.url).pathname);
         return Response.json({});
-      },
+      }),
     });
     const deliveries: DispatchDelivery[] = [
       {
@@ -535,24 +536,25 @@ describe("renderInbound dispatch events", () => {
   test("posts a delivery reply as one keyed write, asked again under its key", async () => {
     const keys: Array<string | null> = [];
     let answers = 0;
+    // The stand-in names the key back on every answer, its refusals too, as Dispatch's keyed layer
+    // does. The client asks again under the same key whatever the answer carries, and reads the
+    // echo only to settle: a 2xx or a refusal that names no key back settles nothing.
     const server = Bun.serve({
       port: 0,
-      fetch: (request) => {
-        const key = request.headers.get("Idempotency-Key");
-        keys.push(key);
-        answers += 1;
-        // The stand-in sends the key back as Dispatch's keyed layer does. The client asks again
-        // under the same key whatever the answer carries, and reads the echo only to settle a
-        // fresh 4xx refusal that echoes exactly its key.
-        const headers: Record<string, string> = key === null ? {} : { "Idempotency-Key": key };
-        if (answers === 1)
-          return Response.json({ code: "UNAVAILABLE", error: "down" }, { status: 503, headers });
-        if (answers === 2) return Response.json({ reply: { id: "reply-1" } }, { headers });
-        return Response.json(
-          { code: "ATTEMPT_ANSWERED", error: "already answered" },
-          { status: 409, headers }
-        );
-      },
+      fetch: keyedLayer(
+        (request: Request) => {
+          keys.push(request.headers.get("Idempotency-Key"));
+          answers += 1;
+          if (answers === 1)
+            return Response.json({ code: "UNAVAILABLE", error: "down" }, { status: 503 });
+          if (answers === 2) return Response.json({ reply: { id: "reply-1" } });
+          return Response.json(
+            { code: "ATTEMPT_ANSWERED", error: "already answered" },
+            { status: 409 }
+          );
+        },
+        { judged: () => true }
+      ),
     });
     const delivery: DispatchDelivery = {
       resource: "message",
@@ -1018,7 +1020,7 @@ describe("renderInbound dispatch events", () => {
     ).toMatchObject({
       skip: false,
       content:
-        "Now following ask ask-1 on DSP-1 (added by alice): its answer and replies reach you directly; dispatch follow --ask ask-1 --action unfollow to stop.",
+        "Now following ask ask-1 on DSP-1 (added by alice): its answer and replies reach you directly; dispatch unfollow --ask ask-1 to stop following it.",
     });
     expect(
       renderInbound(
@@ -1039,6 +1041,61 @@ describe("renderInbound dispatch events", () => {
           "ask.follower_removed",
           { ask_id: "ask-1", session_id: "ses_someone_else", by: human },
           human
+        ),
+        reader
+      )
+    ).toMatchObject({ skip: true, content: "" });
+  });
+
+  test("renders thread.follower_added and thread.follower_removed as short notices for the named session only, each with the command that undoes it", () => {
+    const human = { kind: "user", id: "alice" };
+    const thread = "5a660655-04ad-4ce0-8a9b-93dd03c412b7";
+    expect(
+      renderInbound(
+        dispatchEvent(
+          "thread.follower_added",
+          { comment_id: thread, session_id: reader, by: human },
+          human
+        ),
+        reader
+      )
+    ).toMatchObject({
+      skip: false,
+      content: `Now following the thread of comment ${thread} on DSP-1 (added by alice): its replies reach you directly; dispatch unfollow --comment ${thread} to stop following it.`,
+    });
+    // Another session that removes this one names itself as the one who did it.
+    expect(
+      renderInbound(
+        dispatchEvent(
+          "thread.follower_removed",
+          { comment_id: thread, session_id: reader, by: actor },
+          actor
+        ),
+        reader
+      )
+    ).toMatchObject({
+      skip: false,
+      content: `No longer following the thread of comment ${thread} on DSP-1 (removed by session-1): its replies no longer reach you as its follower; a reply that mentions you still does, every reply does while you hold the issue's claim (until you release it with dispatch claim --release), and every reply does while the issue's route names you; dispatch follow --comment ${thread} to rejoin.`,
+    });
+    // Every other session the event reaches, such as a subscriber of the issue, sees nothing.
+    expect(
+      renderInbound(
+        dispatchEvent(
+          "thread.follower_added",
+          { comment_id: thread, session_id: "ses_someone_else", by: human },
+          human
+        ),
+        reader
+      )
+    ).toMatchObject({ skip: true, content: "" });
+    // The session's own leave is its own write: nothing comes back to it.
+    const self = { kind: "session", id: reader };
+    expect(
+      renderInbound(
+        dispatchEvent(
+          "thread.follower_removed",
+          { comment_id: thread, session_id: reader, by: self },
+          self
         ),
         reader
       )

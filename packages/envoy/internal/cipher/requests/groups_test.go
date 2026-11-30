@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -43,12 +43,12 @@ const groupOwner = "owner@example.com"
 // TEAM_TOKEN, agent tier with no requesters tag, which a member's session gets at once; and two
 // secrets whose requesters name the group, LISTED_TOKEN, shared at agent tier, which a member's
 // session gets at once, and OWNER_KEY, groupOwner's at human tier, which groupOwner approves.
-func groupSecrets() []secrets.LocalSecret {
+func groupSecrets() []memory.Secret {
 	listed := policytest.Secret("LISTED_TOKEN", policy.OwnerShared, policy.TierAgent, "listed-v1")
 	listed.Tags[policy.TagRequesters] = approversForm
 	owned := policytest.Secret("OWNER_KEY", groupOwner, policy.TierHuman, "owner-v1")
 	owned.Tags[policy.TagRequesters] = approversForm
-	return []secrets.LocalSecret{
+	return []memory.Secret{
 		policytest.Secret("TEAM_KEY", approversForm, policy.TierHuman, "team-v1"),
 		policytest.Secret("TEAM_TOKEN", approversForm, policy.TierAgent, "token-v1"),
 		listed,
@@ -61,7 +61,7 @@ func groupSecrets() []secrets.LocalSecret {
 // session of groupMember's and one of groupAsker's, and the store its policy is read from.
 type groupFixture struct {
 	m                   *Machine
-	local               *secrets.Local
+	local               *memory.Store
 	directory           *groupstest.Directory
 	member, asker       string
 	memberKey, askerKey *ecdsa.PrivateKey
@@ -70,7 +70,7 @@ type groupFixture struct {
 func newGroupFixture(t *testing.T) *groupFixture {
 	t.Helper()
 	st := storetest.Open(t)
-	local := secrets.NewLocal(groupSecrets()...)
+	local := memory.New(groupSecrets()...)
 	directory := groupstest.New()
 	directory.Set(approversGroup, groupMember, secondMember)
 	loader := policytest.Loader(local)
@@ -82,7 +82,7 @@ func newGroupFixture(t *testing.T) *groupFixture {
 	m := &Machine{
 		Store:      st,
 		Policy:     current,
-		Secrets:    policytest.Store(local),
+		Secrets:    local,
 		PendingTTL: 12 * time.Hour,
 		Audience:   testAudience,
 		Skew:       time.Minute,
@@ -126,7 +126,8 @@ func (f *groupFixture) approvedTeamKey(t *testing.T) (recordID, grantID string) 
 // stale group, are refused as not live, with the plain refusal: the typed lapse of a
 // group-approved record is the chain check's to answer and log, never this one's.
 func TestStillAllowedAdmitsAGroupMemberAndRefusesANonMember(t *testing.T) {
-	local := secrets.NewLocal(groupSecrets()...)
+	t.Parallel()
+	local := memory.New(groupSecrets()...)
 	directory := groupstest.New()
 	directory.Set(approversGroup, groupMember)
 	loader := policytest.Loader(local)
@@ -138,7 +139,7 @@ func TestStillAllowedAdmitsAGroupMemberAndRefusesANonMember(t *testing.T) {
 	set := current.Get()
 	source := set.Secrets["TEAM_KEY"].Source
 	asker := policy.Requester{Operator: groupAsker}
-	if err := stillAllowed(set, "TEAM_KEY", source, policy.Approval, groupMember, nil, asker); err != nil {
+	if err := stillAllowed(set, sourceRule{}, "TEAM_KEY", source, policy.Approval, groupMember, nil, asker); err != nil {
 		t.Fatalf("stillAllowed(approved by a member) = %v, want nil", err)
 	}
 	for _, c := range []struct {
@@ -151,7 +152,7 @@ func TestStillAllowedAdmitsAGroupMemberAndRefusesANonMember(t *testing.T) {
 		if c.stale {
 			directory.MarkStale(approversGroup)
 		}
-		err := stillAllowed(set, "TEAM_KEY", source, policy.Approval, c.decider, nil, asker)
+		err := stillAllowed(set, sourceRule{}, "TEAM_KEY", source, policy.Approval, c.decider, nil, asker)
 		var lapsed record.ApproverNotAdmittedError
 		if !errors.Is(err, ErrGrantNotLive) || errors.As(err, &lapsed) {
 			t.Fatalf("%s: stillAllowed = %v; want ErrGrantNotLive and no lapse of the record's group", c.name, err)
@@ -162,6 +163,7 @@ func TestStillAllowedAdmitsAGroupMemberAndRefusesANonMember(t *testing.T) {
 // TestMaySettleAdmitsAGroupMember: a person settles a name the policy routes to a group while the
 // set's group reader lists them, and not when it does not, nor once the group is stale.
 func TestMaySettleAdmitsAGroupMember(t *testing.T) {
+	t.Parallel()
 	directory := groupstest.New()
 	directory.Set(approversGroup, groupMember)
 	member, outsider := bySession(store.BrowserSessionRef{Login: groupMember}), bySession(store.BrowserSessionRef{Login: groupOutsider})
@@ -177,6 +179,7 @@ func TestMaySettleAdmitsAGroupMember(t *testing.T) {
 // TestPendingForApproverListsAGroupRequestForEachMember: a request waiting on the group is listed
 // for each of its two members, and for neither a person outside it nor the asker.
 func TestPendingForApproverListsAGroupRequestForEachMember(t *testing.T) {
+	t.Parallel()
 	f := newGroupFixture(t)
 	req := f.ask(t, f.asker, f.askerKey, "TEAM_KEY")
 	if req.State != "pending" || req.RecordID == nil {
@@ -208,6 +211,7 @@ func TestPendingForApproverListsAGroupRequestForEachMember(t *testing.T) {
 // TestAMemberListsAndRevokesAGroupOwnedGrant: a grant one member approved is on another member's
 // list, and that member's revoke ends it; the grant and the request name the deciding member.
 func TestAMemberListsAndRevokesAGroupOwnedGrant(t *testing.T) {
+	t.Parallel()
 	f := newGroupFixture(t)
 	_, grantID := f.approvedTeamKey(t)
 	grants, err := f.m.GrantsForApprover(context.Background(), secondMember)
@@ -232,6 +236,7 @@ func TestAMemberListsAndRevokesAGroupOwnedGrant(t *testing.T) {
 // TestAnOutsiderNeitherListsNorRevokesAGroupOwnedGrant: a person outside the group finds the
 // group's grant on no list of their own, and their revoke is ErrNotApprover and ends nothing.
 func TestAnOutsiderNeitherListsNorRevokesAGroupOwnedGrant(t *testing.T) {
+	t.Parallel()
 	f := newGroupFixture(t)
 	_, grantID := f.approvedTeamKey(t)
 	grants, err := f.m.GrantsForApprover(context.Background(), groupOutsider)
@@ -277,6 +282,7 @@ func (f *groupFixture) staleUnderTheSamePolicy(t *testing.T) {
 // automatic grant of the group's agent-tier secret releases while the group is fresh, and is
 // refused at its next release once the group is stale, the policy's version unchanged.
 func TestAnAutomaticGrantOfAStaleGroupIsRefusedAtItsNextReleaseUnderAnUnchangedPolicy(t *testing.T) {
+	t.Parallel()
 	f := newGroupFixture(t)
 	grantID := f.automaticTeamToken(t)
 	f.staleUnderTheSamePolicy(t)
@@ -288,6 +294,7 @@ func TestAnAutomaticGrantOfAStaleGroupIsRefusedAtItsNextReleaseUnderAnUnchangedP
 // TestAnAutomaticGrantOfAStaleGroupIsNotReusedUnderAnUnchangedPolicy: in the same state, the
 // member's ask for the same name gets no grant back, and waits for the group's approval.
 func TestAnAutomaticGrantOfAStaleGroupIsNotReusedUnderAnUnchangedPolicy(t *testing.T) {
+	t.Parallel()
 	f := newGroupFixture(t)
 	grantID := f.automaticTeamToken(t)
 	f.staleUnderTheSamePolicy(t)
@@ -305,6 +312,7 @@ func TestAnAutomaticGrantOfAStaleGroupIsNotReusedUnderAnUnchangedPolicy(t *testi
 // lapsed grant once the group is stale: refused as no longer live, the group's refusal beneath,
 // and no broken-chain line written.
 func TestAnApprovedGrantOfAStaleGroupIsRefusedWithNoChainAlarm(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.captureRecords, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := captureRecords(t)
 	f := newGroupFixture(t)
 	_, grantID := f.approvedTeamKey(t)
@@ -352,6 +360,7 @@ func requireLines(t *testing.T, capture *logtest.Recorder, mark, chainMark int, 
 // naming the grant, its record, its secret, the decider, the group and where; a fresh group's
 // refusal writes exactly one broken-chain line beside it, and a stale group's none.
 func TestALapsedGroupApprovalWritesOneLogLine(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.captureRecords, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := captureRecords(t)
 	f := newGroupFixture(t)
 	ctx := context.Background()
@@ -413,6 +422,7 @@ func (f *groupFixture) grantRevoked(t *testing.T, grantID string) bool {
 // ask that would reuse it; a new ask is denied as the group unread; and the grant releases again
 // once a read lists the person.
 func TestAStaleRequestersGroupPausesItsGrants(t *testing.T) {
+	t.Parallel()
 	f := newGroupFixture(t)
 	ctx := context.Background()
 	req := f.ask(t, f.member, f.memberKey, "LISTED_TOKEN")
@@ -444,6 +454,7 @@ func TestAStaleRequestersGroupPausesItsGrants(t *testing.T) {
 // secret whose requesters name the group is refused while the group is stale, and the request
 // stays pending, not denied; once the group is read the same approval grants it.
 func TestAnApprovalWaitsWhileItsRequestersGroupIsUnread(t *testing.T) {
+	t.Parallel()
 	f := newGroupFixture(t)
 	ctx := context.Background()
 	req := f.ask(t, f.member, f.memberKey, "OWNER_KEY")
@@ -467,6 +478,7 @@ func TestAnApprovalWaitsWhileItsRequestersGroupIsUnread(t *testing.T) {
 // listed may still revoke a grant the group approved, since a revoke only takes power away; a
 // person outside it, and a login spelled as the group itself, may not.
 func TestAMemberRevokesTheGroupsGrantWhileItIsStale(t *testing.T) {
+	t.Parallel()
 	f := newGroupFixture(t)
 	ctx := context.Background()
 	_, grantID := f.approvedTeamKey(t)
@@ -491,6 +503,7 @@ func TestAMemberRevokesTheGroupsGrantWhileItIsStale(t *testing.T) {
 // member's Inbox list by state, and a member dismisses it: it leaves the second member's list too.
 // A person outside the group, and a login spelled as the group, are refused.
 func TestAMemberDismissesAnExpiredGroupRequest(t *testing.T) {
+	t.Parallel()
 	f := newGroupFixture(t)
 	ctx := context.Background()
 	req := f.ask(t, f.asker, f.askerKey, "TEAM_KEY")
@@ -526,9 +539,10 @@ func TestAMemberDismissesAnExpiredGroupRequest(t *testing.T) {
 // as those members may revoke it; a person outside the group does not list it, and once a fresh
 // read drops a member the grant leaves that member's list.
 func TestAJudgedGroupGrantStaysOnAMembersListWhileTheGroupIsStale(t *testing.T) {
+	t.Parallel()
 	f := newGroupFixture(t)
 	ctx := context.Background()
-	policytest.JudgeTags(t, f.m.Secrets.(secrets.AWS).Client.(*secrets.Local), f.m.Policy, "TEAM_KEY", 900, "")
+	policytest.JudgeTags(t, f.m.Secrets.(*memory.Store), f.m.Policy, "TEAM_KEY", 900, "")
 	f.m.Chain = NewChainVerifier(f.m.Store, testAudience, time.Minute, f.m.Policy)
 	f.m.Chain.Groups = f.directory
 	f.m.Judge = func(PendingRequest) {}
@@ -562,7 +576,7 @@ func TestAJudgedGroupGrantStaysOnAMembersListWhileTheGroupIsStale(t *testing.T) 
 
 // retag stores secret, the store's form of the policy's secret name, and rereads name, as an
 // owner's retag and the reread after it do.
-func (f *groupFixture) retag(t *testing.T, name string, secret secrets.LocalSecret) {
+func (f *groupFixture) retag(t *testing.T, name string, secret memory.Secret) {
 	t.Helper()
 	f.local.Put(secret)
 	if _, err := f.m.Policy.RefreshOne(context.Background(), name); err != nil {
@@ -578,6 +592,7 @@ func (f *groupFixture) retag(t *testing.T, name string, secret secrets.LocalSecr
 // the one that can fail, since the reuse path is where a lapsed line was once written from the
 // policy's approver rather than the record's.
 func TestTheLapseLineFollowsTheRecordsGroup(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (requests.captureRecords, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := captureRecords(t)
 	f := newGroupFixture(t)
 	ctx := context.Background()

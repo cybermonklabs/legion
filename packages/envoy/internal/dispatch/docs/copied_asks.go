@@ -241,8 +241,9 @@ const projectCopiesLock = `select pg_advisory_xact_lock($1, hashtext($2))`
 // with a namespace of its own by each family of locks that uses it: the copy locks, the owner
 // locks (store.LockOwner, "OWNR"), the owner lock gate (store.OwnerLockGateNamespace, "OWNG"),
 // duty's leases (duty.leaseNamespace, "LOOP"), a conditional edit's admission
-// (conditionalEditQueueLockNamespace), the test hooks (the api package's testHookLockNamespace,
-// "HOOK", taken only under DISPATCH_TEST_HOOKS) and the boot's repository rename pass
+// (conditionalEditQueueLockNamespace), the test hooks (the api package's
+// testHookLockNamespace, "HOOK", taken only under DISPATCH_TEST_HOOKS), a person's marks (the
+// api package's personMarksLockNamespace, "MARK") and the boot's repository rename pass
 // (store.repoRenameLockNamespace, "RNAM"), and with the hashtext of a name by the
 // issue-dependency locks (api's lockProjectIssueDependencies and the deployment's own,
 // lockDeploymentIssueDependencies); no two of those first keys are equal.
@@ -272,8 +273,10 @@ const copiedAsksLockNamespace int32 = 0x434F5059
 // internal/dispatch/duty's (duty.leaseNamespace), under which a
 // background loop holds the lease that keeps one process at a time running its periodic pass, the
 // test hooks' (the api package's testHookLockNamespace, under DISPATCH_TEST_HOOKS alone), under
-// which each process marks itself as one a hook call must reach, a conditional edit's admission's
-// (conditionalEditQueueLockNamespace), the issue dependencies' (api's
+// which each process marks itself as one a hook call must reach, a person's marks' (the api
+// package's personMarksLockNamespace), under which one person's writes of several mark rows take
+// turns, a conditional edit's admission's (conditionalEditQueueLockNamespace), the issue
+// dependencies' (api's
 // lockProjectIssueDependencies, hashtext('dispatch-issue-dependencies')), the one dependency lock
 // that is no project's, which every dependency write takes last (api's
 // lockDeploymentIssueDependencies, hashtext('dispatch-issue-dependencies-deployment')), and the
@@ -410,9 +413,9 @@ func owedCopiesOf(ctx context.Context, tx pgx.Tx, documents ...documentAsks) ([]
 // colliding keys take the same id twice in a row, harmless because an advisory lock is re-entrant
 // within one session), and returns, sorted and once each, every other document of each document's
 // owner whose latest version holds the block of one of that document's asks with no ask of its own
-// under that block's id (copiesOf). A document's latest version is read for the block's opener
-// (`:::ask{<id> …}`, the id as pmdoc.TypedBlockIDAttribute writes it), so one that quotes the
-// opener elsewhere, in code, is settled for nothing.
+// under that block's id (copiesOf). A document's latest version is read for the block's opener as
+// copyOpenerArgs spells it, from askOpenerMark on. One that quotes the opener elsewhere, in
+// code, is settled for nothing.
 // The caller has taken no pending row and appended no event. A copy's settlement waits on the row
 // this marks holding its own owner lock and room lock, which the caller never takes, and deletes
 // its own row before it appends an event, so the two can wait on each other in only one direction.
@@ -466,22 +469,21 @@ func ProjectsInLockOrder(ctx context.Context, tx pgx.Tx, projects []string) ([]s
 }
 
 // copiesOf reads the other documents of document's owner holding the block of one of its asks with
-// no ask of their own under that block's id (owedCopiesQuery).
+// no ask of their own under that block's id (owedCopiesQuery), with the block ids and their
+// opener's patterns paired as copyOpenerArgs pairs them.
 func copiesOf(ctx context.Context, tx pgx.Tx, document documentAsks) ([]string, error) {
-	var blockIDs, patterns []string
+	var blockIDs []string
 	for _, ask := range document.asks {
-		if ask.BlockID == nil {
-			continue
+		if ask.BlockID != nil {
+			blockIDs = append(blockIDs, *ask.BlockID)
 		}
-		opener := `%ask{` + likeLiteral(pmdoc.TypedBlockIDAttribute(*ask.BlockID))
-		blockIDs = append(blockIDs, *ask.BlockID, *ask.BlockID)
-		patterns = append(patterns, opener+` %`, opener+`}%`)
 	}
 	if len(blockIDs) == 0 {
 		return nil, nil
 	}
+	ids, patterns := copyOpenerArgs(blockIDs...)
 	query, ownerKey := owedCopiesQuery(document.owner)
-	rows, err := tx.Query(ctx, query, blockIDs, document.artifactID, ownerKey, patterns)
+	rows, err := tx.Query(ctx, query, ids, document.artifactID, ownerKey, patterns)
 	if err != nil {
 		return nil, fmt.Errorf("find copies of asks: %w", err)
 	}
@@ -490,6 +492,26 @@ func copiesOf(ctx context.Context, tx pgx.Tx, document documentAsks) ([]string, 
 		return nil, fmt.Errorf("read copies of asks: %w", err)
 	}
 	return copies, nil
+}
+
+// copyOpenerArgs is what owedCopiesQuery binds for the openers of the ask blocks under blockIDs,
+// as the two lists it pairs by position: the LIKE patterns of each block's opener, and the block's
+// id once for each of them. A markdown holding the opener of a block matches
+// one of its two patterns: askOpenerMark, then the id as pmdoc.TypedBlockIDAttribute writes it
+// (likeLiteral), then the space before the block's next attribute or the brace that closes them,
+// so an id never matches the opener of a longer id it begins.
+func copyOpenerArgs(blockIDs ...string) (ids, patterns []string) {
+	ends := [...]string{` %`, `}%`}
+	ids = make([]string, 0, len(ends)*len(blockIDs))
+	patterns = make([]string, 0, len(ends)*len(blockIDs))
+	for _, blockID := range blockIDs {
+		opener := `%` + askOpenerMark + likeLiteral(pmdoc.TypedBlockIDAttribute(blockID))
+		for _, end := range ends {
+			ids = append(ids, blockID)
+			patterns = append(patterns, opener+end)
+		}
+	}
+	return ids, patterns
 }
 
 // documentOwner reads the owner of the document artifactID without locking it: the owner this

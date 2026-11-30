@@ -16,13 +16,17 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/testparallel"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/registry"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -52,15 +56,17 @@ const testMainEnv = "LEGION_CMD_TEST_MAIN"
 const testCurlEnv = "LEGION_CMD_TEST_CURL"
 
 // cmdTestParallelism is how many of this package's tests run at once when the command line names
-// no -parallel. Every test calls t.Parallel but those that change something the whole process
-// shares, hold code to a wall-clock bound that tests beside them could use up, or rewrite a
-// fixture parallel tests read (each says which in a `Not parallel:` comment); those run first, one
-// at a time. The tests wait far more than they compute — on the git, jj and gh they start, on this
-// binary run again as `legion`, and on the wall-clock bounds some of them prove — so one at a time
-// the package kept about half of one of CI's four CPUs busy, and go test's default of GOMAXPROCS
-// would leave most of that idle. A -parallel on the command line still wins only because TestMain
-// sets this default before testBinaryDeadline parses the command line (flag.Parse): the set must
-// stay above that call, or this default would replace a -parallel the command line names.
+// no -parallel. Every test calls t.Parallel as its first statement but those that change something
+// the whole process shares, hold code to a wall-clock bound that tests beside them could use up,
+// or rewrite a fixture parallel tests read (each says which in a `Not parallel:` comment on its
+// first line); those run first, one at a time. TestEveryTestCallsParallelOrSaysWhyNot fails a test
+// that does neither. The tests wait far more than they compute — on the git, jj and gh they
+// start, on this binary run again as `legion`, and on the wall-clock bounds some of them prove —
+// so one at a time the package kept about half of one of CI's four CPUs busy, and go test's
+// default of GOMAXPROCS would leave most of that idle. A -parallel on the command line still wins
+// only because TestMain sets this default before testwait.BinaryDeadline parses the command line
+// (flag.Parse): the set must stay above that call, or this default would replace a -parallel the
+// command line names.
 const cmdTestParallelism = 8
 
 // testJJWordBoundEnv names, to this package's test binary run as `legion` (TestMain), the bound
@@ -74,11 +80,11 @@ const testJJWordBoundEnv = "LEGION_TEST_JJ_WORD_BOUND"
 const testJJArgMaxEnv = "LEGION_TEST_JJ_ARG_MAX"
 
 func TestMain(m *testing.M) {
-	// An operator's NATS nkey seed, or either seed's _FILE pointer, reaches no test here and no
-	// run of this binary as `legion`: a test that means to hand one over sets it itself. They are
-	// cleared before anything else, so the snapshot below records NATS_NKEY_SEED_FILE as absent
-	// (environment_test.go).
-	for _, name := range []string{"NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE", "NATS_DAEMON_NKEY_SEED", "NATS_DAEMON_NKEY_SEED_FILE"} {
+	// An operator's NATS nkey seed, either seed's _FILE pointer, or the daemon's service token's
+	// file (NATS_DAEMON_SERVICE_TOKEN_FILE) reaches no test here and no run of this binary as
+	// `legion`: a test that means to hand one over sets it itself. They are cleared before anything
+	// else, so the snapshot below records NATS_NKEY_SEED_FILE as absent (environment_test.go).
+	for _, name := range []string{"NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE", "NATS_DAEMON_NKEY_SEED", "NATS_DAEMON_NKEY_SEED_FILE", "NATS_DAEMON_SERVICE_TOKEN_FILE"} {
 		os.Unsetenv(name)
 	}
 	// No guard of this binary reads through the system's curl (leakguardtest.NoCurl); a run as
@@ -89,7 +95,7 @@ func TestMain(m *testing.M) {
 		// public_leak_check.py its stand-in carries as the one the read rule was proven against
 		// (ghCheckAt). Only this test binary reads the variable; the legion binary has none.
 		if proven := os.Getenv(testProvenCheckEnv); proven != "" {
-			ghReadsProvenCheck.sha256 = proven
+			ghProvenCheckSHA256 = proven
 		}
 		// A test's stand-in curl for the guard's curl reads, which reach no network. Only this
 		// test binary reads the variable; the legion binary has none, and its guards run the
@@ -123,8 +129,11 @@ func TestMain(m *testing.M) {
 		ghChildTestEnviron = testGhChildEnviron(os.Environ())
 		main()
 	}
-	// The package's default -parallel (cmdTestParallelism), set before testBinaryDeadline below
-	// parses the command line, so a -parallel there still replaces it.
+	// A test server's Close leaves alone the connections of every request this process sends on
+	// http.DefaultTransport (sharedTransport). A run as `legion`, above, keeps the default as it is.
+	http.DefaultTransport = sharedTransport{http.DefaultTransport}
+	// The package's default -parallel (cmdTestParallelism), set before testwait.BinaryDeadline
+	// below parses the command line, so a -parallel there still replaces it.
 	if err := flag.Set("test.parallel", strconv.Itoa(cmdTestParallelism)); err != nil {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)
@@ -136,10 +145,11 @@ func TestMain(m *testing.M) {
 	// The tests run real git and jj, in-process and as children (fixtureenv.MustGuard).
 	// LEGION_GH_PATH is kept: it names the real gh a capture test runs, a binary and no credential.
 	fixtureenv.MustGuard("LEGION_GH_PATH")
-	// The bounds legion sets on a program it starts, at what is left of this binary's deadline,
-	// here and in every run of it as `legion` (boundByTheDeadline). After MustGuard, which takes
-	// LEGION_* variables out of the environment.
-	if deadline, ok := testBinaryDeadline(); ok {
+	// The bounds legion sets on a program it starts, at what is left of this binary's deadline
+	// (testwait.BinaryDeadline), here and in every run of it as `legion`, and in the `legion` it
+	// builds (boundByTheDeadline). After MustGuard, which takes LEGION_* variables out of the
+	// environment.
+	if deadline, ok := testwait.BinaryDeadline(); ok {
 		if err := boundByTheDeadline(deadline); err != nil {
 			fmt.Fprintln(os.Stderr, "TestMain:", err)
 			os.Exit(1)
@@ -200,6 +210,67 @@ func TestAProcessStartedAsLegionStartsNoCopy(t *testing.T) {
 		t.Fatalf("with %s=1: %v, want a refusal that names it", testMainEnv, err)
 	}
 }
+
+// Every test of this package calls t.Parallel() as its first statement or says why not
+// (cmdTestParallelism, testparallel.Require).
+func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
+	t.Parallel()
+	testparallel.Require(t, ".")
+}
+
+// A request on http.DefaultTransport keeps its connection when another server of this process
+// closes. These tests run legion's commands in this process, in parallel beside many test servers,
+// and some commands send on http.DefaultTransport: Dispatch clients made with no base transport
+// (dispatch.BearerTransport), githubrest's process-wide client and the broker trade of `legion
+// controller start` (cipherclient.HTTPClient). httptest.Server.Close also closes the idle
+// connections of http.DefaultTransport (net/http/httptest's Server.Close), and a request that is
+// about to reuse one of them then fails with "http: CloseIdleConnections called". That instant is
+// too short for a test to meet at will, so this test holds what the failure needs: after another
+// server's Close, the next request goes out on the connection the first one left open, not on a
+// new one. Each answer is a 204, which has no body, so the connection is idle again before the
+// request returns. TestMain's sharedTransport is what keeps the connection open.
+func TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var from []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		from = append(from, r.RemoteAddr)
+		mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	get := func() {
+		t.Helper()
+		response, err := http.DefaultClient.Get(server.URL)
+		if err != nil {
+			t.Fatalf("GET %s: %v", server.URL, err)
+		}
+		_ = response.Body.Close()
+	}
+
+	get()
+	// Another test's server, as that test ends.
+	httptest.NewServer(http.NotFoundHandler()).Close()
+	get()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(from) != 2 || from[0] != from[1] {
+		t.Fatalf("the two requests came from %v, want both from one connection: another server's Close closed the connection", from)
+	}
+}
+
+// sharedTransport is http.DefaultTransport in this package's tests (TestMain): the default
+// transport under a type whose one method is RoundTrip. httptest.Server.Close closes the idle
+// connections of http.DefaultTransport only when it has a CloseIdleConnections method
+// (net/http/httptest's Server.Close), so no test server's Close reaches a request on the default
+// transport (TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen). It is no
+// *http.Transport: code that reads http.DefaultTransport as one after TestMain sets it panics.
+// internal/workspace's bucketClient and k8s.io/apimachinery's util/net read it so in a package
+// variable's initializer, which Go runs before TestMain. cloud.google.com/go/auth reads it so
+// when it loads a GDCH or an X.509 workload credential, which no test here does.
+type sharedTransport struct{ http.RoundTripper }
 
 // runWithoutTheOperatorsJJConfig runs the package's tests with a jj configuration directory of
 // their own, and a directory for the one `legion` the command-line tests build (legionBuild), and
@@ -786,7 +857,7 @@ func TestStateAddressDialsLoopbackForAWildcardBind(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "legion.yaml")
-	body := "project: demo\nbind: 0.0.0.0\nport: 13370\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\nstate_dir: " + dir + "\n"
+	body := "project: DEMO\nbind: 0.0.0.0\nport: 13370\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\nstate_dir: " + dir + "\n"
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatalf("write the config: %v", err)
 	}
@@ -904,6 +975,17 @@ func projectLines(key string) string {
 
 func deploysIgnoredLine(key string) string {
 	return "projects." + key + ".deploys is set and ignored: the daemon no longer wakes a production check from a deploy run, so the workflows this key names configure nothing; remove it from the deployment's legion.yaml\n"
+}
+
+// watchedWorkflowsCheckLine is the line `legion config check` prints for a project whose
+// `watched_workflows` names entries, each entry quoted with the events it resolved to, and no
+// line for a project that names none.
+func watchedWorkflowsCheckLine(key string, entries ...string) string {
+	quoted := make([]string, len(entries))
+	for i, entry := range entries {
+		quoted[i] = fmt.Sprintf("%q", entry)
+	}
+	return "projects." + key + ".watched_workflows: [" + strings.Join(quoted, ", ") + "] — the project's controller hears each workflow's completed runs on its repository's default branch, of the events after its @, and no run a pull request names\n"
 }
 
 // demoProjectLines are the two lines of the one DEMO project workflowConfig and
@@ -1080,6 +1162,27 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 	}
 }
 
+// `legion config check` prints a project's `watched_workflows` after its other two lines, each
+// entry with the events it resolved to, `schedule` for the one that names none, and prints no
+// such line for a project that names none, so a file without the key prints what it printed
+// before.
+func TestConfigCheckPrintsEachProjectsWatchedWorkflows(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (legionState).
+	legionState(t)
+	config := projectsConfig(t, "projects:\n  DEMO:\n    watched_workflows:\n"+
+		"      - acme/widgets/x.yaml@schedule,push\n      - acme/widgets/y.yml\n  OTHER: {}\n")
+
+	var out, errb bytes.Buffer
+	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+
+	want := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines +
+		watchedWorkflowsCheckLine("DEMO", "acme/widgets/x.yaml@schedule,push", "acme/widgets/y.yml@schedule") +
+		projectLines("OTHER") + tmuxCapabilityGaps + tmuxPauseUnavailable
+	if code != 0 || out.String() != want || errb.Len() != 0 {
+		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
+	}
+}
+
 // `legion config check` validates the file the way boot does, says so, and exits: no App
 // key command runs, no store is opened (the configured Postgres is unreachable), and no team is
 // taken.
@@ -1213,9 +1316,10 @@ func TestConfigCheckNamesTheBrokenKey(t *testing.T) {
 // production-check line and the capability gaps, and the warning says what the refusal would
 // have said: the key, that nothing counts fix attempts, that no CI verdict sends work back on its
 // own — what a settlement names is told to the roles that work the issue
-// (dispatch://INFRA-714/spec R1) — that the architect decides when to stop, and review_round_cap,
-// the one cap left that blocks a pull request. The refused keys of TestConfigCheckNamesTheBrokenKey (worker_cap,
-// resync_interval_seconds) are the control that the two kinds stay apart.
+// (dispatch://INFRA-714/spec R1) — that the architect decides when to stop, and that
+// review_round_cap, the one cap left on an issue's review rounds, moves nothing. The refused keys
+// of TestConfigCheckNamesTheBrokenKey (worker_cap, resync_interval_seconds) are the control that
+// the two kinds stay apart.
 func TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState).
 	legionState(t)
@@ -1224,7 +1328,7 @@ func TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-	warning := "setting max_fix_attempts changes nothing: nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml, where review_round_cap is the one cap left that blocks a pull request (dispatch://INFRA-956 R4)\n"
+	warning := "setting max_fix_attempts changes nothing: nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml. review_round_cap is the one cap left on an issue's review rounds, and it moves nothing: after that many counted review rounds (recordRound in internal/workflow/review.go counts them, less the conflict rounds) the daemon posts a message on the issue and sends the architect a pr-blocked notice, once for each value the cap holds, and the work goes on (dispatch://INFRA-956 R4)\n"
 	if want := "Config OK: project=DEMO design-gate-steps=spec\n" + warning + demoProjectLines + tmuxCapabilityGaps + tmuxPauseUnavailable; code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
@@ -1398,7 +1502,7 @@ func TestConfigCheckReadsTheLaunchSecretsAsBootDoes(t *testing.T) {
 			config, marker := workflowConfig(t, 13370, tc.key+": ./secret\n")
 			path := filepath.Join(filepath.Dir(config), "secret")
 			if tc.mode != 0 {
-				if err := os.WriteFile(path, []byte(tc.contents), tc.mode); err != nil {
+				if err := execfile.Write(path, []byte(tc.contents), tc.mode); err != nil {
 					t.Fatal(err)
 				}
 				if err := os.Chmod(path, tc.mode); err != nil {
@@ -1462,7 +1566,7 @@ func TestConfigCheckReadsTheDaemonNATSSeedAsBootDoes(t *testing.T) {
 			config, marker := workflowConfig(t, 13370, "nats_daemon_nkey_seed_file: ./nats-daemon-seed\n")
 			path := filepath.Join(filepath.Dir(config), "nats-daemon-seed")
 			if tc.mode != 0 {
-				if err := os.WriteFile(path, []byte(tc.contents), tc.mode); err != nil {
+				if err := execfile.Write(path, []byte(tc.contents), tc.mode); err != nil {
 					t.Fatal(err)
 				}
 				if err := os.Chmod(path, tc.mode); err != nil {
@@ -1483,6 +1587,76 @@ func TestConfigCheckReadsTheDaemonNATSSeedAsBootDoes(t *testing.T) {
 					t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 				}
 			} else if want := "legion config check: " + tc.refusal(path); code != 1 || out.Len() != 0 || !strings.HasPrefix(errb.String(), want) {
+				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 1 and stderr starting %q", code, out.String(), errb.String(), want)
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Fatalf("the private_key_command ran (marker stat: %v)", err)
+			}
+		})
+	}
+}
+
+// `legion config check` reads the daemon's own service token as boot does: with
+// nats_daemon_service_token_file, or NATS_DAEMON_SERVICE_TOKEN_FILE in its place, its OK line names
+// the account the token names (`nats-daemon-service-account=`), beside the pane seed's user, which
+// the pane seed's settings still give beside the token; with nats_daemon_nkey_seed_file beside the
+// key, it refuses naming both settings, in boot's words, whatever either file holds. The token,
+// written as the kubelet writes a projected token (whole, by a rename), is never printed, nor any
+// seed.
+func TestConfigCheckNamesTheAccountOfTheDaemonsServiceToken(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (legionState, workflowConfig, t.Setenv).
+	legionState(t)
+	paneSeed, paneUser := testnkeys.User(t)
+	daemonSeed := testnkeys.UserSeed(t)
+	const account = "system:serviceaccount:legion-example:legion-daemon"
+	token := testnkeys.ServiceToken(account, time.Now().Add(time.Hour))
+	for _, tc := range []struct {
+		name string
+		// extra is the legion.yaml lines beside workflowConfig's; variable, whether
+		// NATS_DAEMON_SERVICE_TOKEN_FILE names the token's file; refusal, what the check writes to
+		// stderr after its name, "" for the OK line.
+		extra    string
+		variable bool
+		refusal  string
+	}{
+		{name: "the key", extra: "nats_daemon_service_token_file: ./nats-token\n"},
+		{name: "the variable", variable: true},
+		{name: "the key beside nats_daemon_nkey_seed_file",
+			extra:   "nats_daemon_service_token_file: ./nats-token\nnats_daemon_nkey_seed_file: ./nats-daemon-seed\n",
+			refusal: "nats_daemon_service_token_file and nats_daemon_nkey_seed_file are both set; the daemon's own NATS connection presents one credential, so set one\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config, marker := workflowConfig(t, 13370, tc.extra)
+			dir := filepath.Dir(config)
+			tokenPath := filepath.Join(dir, "nats-token")
+			if err := os.WriteFile(tokenPath+".next", []byte(token+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(tokenPath+".next", tokenPath); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "nats-daemon-seed"), []byte(daemonSeed+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("NATS_NKEY_SEED", paneSeed)
+			if tc.variable {
+				t.Setenv("NATS_DAEMON_SERVICE_TOKEN_FILE", tokenPath)
+			}
+
+			var out, errb bytes.Buffer
+			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+
+			printed := out.String() + errb.String()
+			for name, credential := range map[string]string{"the service token": token, "the pane seed": paneSeed, "the daemon seed": daemonSeed} {
+				if strings.Contains(printed, credential) {
+					t.Fatalf("the check printed %s: stdout %q stderr %q", name, out.String(), errb.String())
+				}
+			}
+			if tc.refusal == "" {
+				if want := "Config OK: project=DEMO design-gate-steps=spec nats-nkey-user=" + paneUser + " nats-daemon-service-account=" + account + "\n" + demoProjectLines + tmuxCapabilityGaps + tmuxPauseUnavailable; code != 0 || out.String() != want || errb.Len() != 0 {
+					t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
+				}
+			} else if want := "legion config check: " + tc.refusal; code != 1 || out.Len() != 0 || !strings.HasPrefix(errb.String(), want) {
 				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 1 and stderr starting %q", code, out.String(), errb.String(), want)
 			}
 			if _, err := os.Stat(marker); !os.IsNotExist(err) {
@@ -1642,6 +1816,7 @@ func TestConfigCheckReportsTheConfigurationsCapabilityGaps(t *testing.T) {
 // (TestConfigCheckReportsTheConfigurationsCapabilityGaps): its controller runs as
 // runtime.kubernetes.pod.service_account.
 func TestConfigCheckNamesTheControllersOwnServiceAccount(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (legionState).
 	legionState(t)
 	const secretsGap = "capability secrets is open: runtime.kubernetes.agent_secrets is not configured; to record a decision, add to legion.yaml: capabilities.decided.secrets: \"<reason>\"\n"
 	const pluginsGap = "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
@@ -1746,10 +1921,10 @@ func TestConfigCheckRefusesARequestItCannotRender(t *testing.T) {
 // `legion config check`'s plugins line names the pair runtime.kubernetes.plugins sets, "from
 // legion.yaml", or, absent that, this binary's linked pair, "from the binary"; absent both, the
 // gap (TestConfigCheckReportsTheConfigurationsCapabilityGaps's pluginsGap). A source in URL form is
-// printed as the state shows it: a made-up user name, password and signature in a private
-// tarball URL's userinfo and query are not. When worker_backends runs any role on Claude Code, the
-// line gains one sentence naming those roles, whose plugin is the worker image's and never an
-// install.
+// printed as the state shows it (api.PluginSourceOf, read from the rule, never written out here),
+// and a made-up user name, password and signature in a private tarball URL's userinfo and query
+// are not printed. When worker_backends runs any role on Claude Code, the line gains one sentence
+// naming those roles, whose plugin is the worker image's and never an install.
 func TestConfigCheckNamesTheResolvedPluginPair(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState); it sets the package variables piEnvoyVersion and piLegionVersion.
 	legionState(t)
@@ -1758,12 +1933,13 @@ func TestConfigCheckNamesTheResolvedPluginPair(t *testing.T) {
 	const claudeRoles = "worker_backends: {implementer: claude, tester: claude}\n"
 	// Built from its parts, so that no source line holds a URL with a password.
 	const pluginCredential = "madeUpPluginUser0123:madeUpPluginPassword0123"
-	const privateURL = "https://" + pluginCredential + "@cache.example/pi-legion.tgz?X-Amz-Signature=madeUpSignature0123"
+	const pluginSignature = "madeUpSignature0123"
+	const privateURL = "https://" + pluginCredential + "@cache.example/pi-legion.tgz?X-Amz-Signature=" + pluginSignature
 	for _, tc := range []struct{ name, extra, legion, envoy, want string }{
 		{"the file's own pair", "    plugins: {pi_legion: 9.7.0, pi_envoy: 9.6.1}\n", "", "",
 			"plugins: @sjawhar/pi-legion 9.7.0 @sjawhar/pi-envoy 9.6.1 (from legion.yaml)\n"},
 		{"a private tarball URL, printed without its credential", "    plugins: {pi_legion: \"" + privateURL + "\", pi_envoy: 9.6.1}\n", "", "",
-			"plugins: @sjawhar/pi-legion https://[a URL with credentials]/pi-legion.tgz @sjawhar/pi-envoy 9.6.1 (from legion.yaml)\n"},
+			"plugins: @sjawhar/pi-legion " + api.PluginSourceOf(privateURL) + " @sjawhar/pi-envoy 9.6.1 (from legion.yaml)\n"},
 		{"the binary's linked pair, the file setting none", "", "9.7.0", "9.6.1",
 			"plugins: @sjawhar/pi-legion 9.7.0 @sjawhar/pi-envoy 9.6.1 (from the binary)\n"},
 		{"the file's pair wins over the binary's", "    plugins: {pi_legion: 9.7.1, pi_envoy: 9.6.2}\n", "9.7.0", "9.6.1",
@@ -1787,6 +1963,12 @@ func TestConfigCheckNamesTheResolvedPluginPair(t *testing.T) {
 			want := demoCheckConfigOK + secretsGap + defaultCacheLine + tc.want
 			if code != 0 || out.String() != want || errb.Len() != 0 {
 				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
+			}
+			pluginUser, pluginPassword, _ := strings.Cut(pluginCredential, ":")
+			for _, credential := range []string{pluginUser, pluginPassword, pluginSignature} {
+				if strings.Contains(out.String(), credential) {
+					t.Errorf("legion config check printed %q, which holds %q", out.String(), credential)
+				}
 			}
 		})
 	}
@@ -1938,6 +2120,7 @@ func TestStopRunsNoPrivateKeyCommand(t *testing.T) {
 // by its line alone, since a name of no key's shape is no typo of a key. A password holding a "'",
 // which ends a URL for the URL rule, is the case no rule on the text could cut.
 func TestStopPrintsTheLoadersRefusalWithoutURLUserinfo(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (legionState).
 	for name, credential := range map[string]string{
 		"a password and a user name":        "madeUpStopUser0123:madeUpStopPassword0123",
 		"a password holding a single quote": "madeUpStopUser0123:madeUpStop'Password0123",
@@ -1949,7 +2132,7 @@ func TestStopPrintsTheLoadersRefusalWithoutURLUserinfo(t *testing.T) {
 			var out, errb bytes.Buffer
 			code := run(context.Background(), []string{"legion", "stop", "--config", config}, &out, &errb)
 			if want := "legion stop: unknown key at line "; code != 1 || !strings.HasPrefix(errb.String(), want) ||
-				!strings.HasSuffix(errb.String(), ", whose name has no key's shape (lower-case letters, digits and _, from a letter, 40 at most, with no run of 8 hex digits and no run of 10 letters and digits that holds a digit)\n") {
+				!strings.HasSuffix(errb.String(), ", whose name has no key's shape (lower-case letters, digits and _, from a letter, 40 at most, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits)\n") {
 				t.Fatalf("legion stop = %d, stderr %q, want 1 and the unknown key named by its line", code, errb.String())
 			}
 			for i := 0; i+10 <= len(credential); i++ {
@@ -1965,6 +2148,7 @@ func TestStopPrintsTheLoadersRefusalWithoutURLUserinfo(t *testing.T) {
 // (printRefusal), and a URL pasted where a key goes, a made-up user name and password in its
 // userinfo, is named by its line alone: `legion state --config` here.
 func TestOperatorCommandsPrintTheLoadersRefusalWithoutURLUserinfo(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (legionState).
 	const credential = "madeUpStateUser0123:madeUpStatePassword0123"
 	legionState(t)
 	config, _ := workflowConfig(t, 13370, "\"https://"+credential+"@cache.example\": 1\n")
@@ -2683,10 +2867,12 @@ func TestPlainStateCountsTheMemoryBlocksArmsWithNoExperimentsKey(t *testing.T) {
 	}
 }
 
-// `legion state` in a pane names the daemon LEGION_DAEMON_URL names without its userinfo
-// (redact.URL), a made-up password holding a "'" included, in its first line when the daemon
-// answers and in its refusal when the daemon cannot be reached.
+// `legion state` in a pane names the daemon LEGION_DAEMON_URL names without its userinfo, a made-up
+// password holding a "'" included, as the URL rule writes it (redact.URL and redact.RequestError,
+// read from the rule, never written out here), in its first line when the daemon answers and in
+// its refusal when the daemon cannot be reached.
 func TestStateNamesTheDaemonWithoutLEGIONDAEMONURLsUserinfo(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	const credential = "madeUpStateUser0123:madeUpState'Password0123"
 	served := `{"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"admission":{"cap":2,"active":[],"waiting":[]},"issues":{}}`
@@ -2703,16 +2889,18 @@ func TestStateNamesTheDaemonWithoutLEGIONDAEMONURLsUserinfo(t *testing.T) {
 			}
 		}
 	}
+	answering := strings.Replace(server.URL, "http://", "http://"+credential+"@", 1)
+	const unreachable = "http://" + credential + "@127.0.0.1:1"
 	for name, tc := range map[string]struct {
 		url, want string
 		code      int
 	}{
-		"a daemon that answers":         {server.URL, "legion LEGION on http://[a URL with credentials] — ", 0},
-		"a daemon that does not answer": {"http://127.0.0.1:1", "legion state: read http://[a URL with credentials]/legion/v1/state: ", 1},
+		"a daemon that answers":         {answering, "legion LEGION on " + redact.URL(answering) + " — ", 0},
+		"a daemon that does not answer": {unreachable, "legion state: read " + redact.URL(unreachable+"/legion/v1/state") + ": ", 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Chdir(t.TempDir())
-			t.Setenv("LEGION_DAEMON_URL", strings.Replace(tc.url, "http://", "http://"+credential+"@", 1))
+			t.Setenv("LEGION_DAEMON_URL", tc.url)
 			t.Setenv("LEGION_ISSUE", "")
 			var out, errb bytes.Buffer
 			code := run(context.Background(), []string{"legion", "state"}, &out, &errb)
@@ -2727,8 +2915,10 @@ func TestStateNamesTheDaemonWithoutLEGIONDAEMONURLsUserinfo(t *testing.T) {
 // A LEGION_DAEMON_URL whose password holds a "/" parses as a host with a port that is the
 // password's head, which url.Parse's error quotes (`invalid port ":<head>"`): `legion state` refuses
 // it in plain words, and `legion claims list`, an operator command, names an unreachable daemon
-// through redact.URL, holding no part of a made-up token written as the user.
+// through redact.URL (read from the rule, never written out here), holding no part of a made-up
+// token written as the user.
 func TestTheOperatorCommandsNameLEGIONDAEMONURLWithoutItsCredential(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	t.Run("an address that does not parse", func(t *testing.T) {
 		const head = "madeUpStateHead0123"
 		t.Chdir(t.TempDir())
@@ -2748,10 +2938,11 @@ func TestTheOperatorCommandsNameLEGIONDAEMONURLWithoutItsCredential(t *testing.T
 		if err := os.WriteFile(bearer, []byte("operator-bearer\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv("LEGION_DAEMON_URL", "http://"+token+"@127.0.0.1:1")
+		daemonURL := "http://" + token + "@127.0.0.1:1"
+		t.Setenv("LEGION_DAEMON_URL", daemonURL)
 		var out, errb bytes.Buffer
 		code := run(context.Background(), []string{"legion", "claims", "list", "--operator-token-file", bearer}, &out, &errb)
-		if code != 1 || !strings.Contains(errb.String(), "http://[a URL with credentials]/legion/v1/") || strings.Contains(errb.String(), token[:10]) {
+		if code != 1 || !strings.Contains(errb.String(), redact.URL(daemonURL+claimsRoute)) || strings.Contains(errb.String(), token[:10]) {
 			t.Fatalf("legion claims list = %d, stderr %q; want 1, the daemon named by the mark, and no part of the token", code, errb.String())
 		}
 	})
@@ -2765,10 +2956,11 @@ func TestTheOperatorCommandsNameLEGIONDAEMONURLWithoutItsCredential(t *testing.T
 			t.Fatal(err)
 		}
 		userinfo := "legion:" + head + "@"
-		t.Setenv("LEGION_DAEMON_URL", "http://"+userinfo+tail)
+		daemonURL := "http://" + userinfo + tail
+		t.Setenv("LEGION_DAEMON_URL", daemonURL)
 		var out, errb bytes.Buffer
 		code := run(context.Background(), []string{"legion", "claims", "list", "--operator-token-file", bearer}, &out, &errb)
-		if code != 1 || !strings.Contains(errb.String(), "http://[a URL with credentials]/legion/v1/") ||
+		if code != 1 || !strings.Contains(errb.String(), redact.URL(daemonURL+claimsRoute)) ||
 			strings.Contains(errb.String(), head[:10]) || strings.Contains(errb.String(), tail[:10]) {
 			t.Fatalf("legion claims list = %d, stderr %q; want 1, the daemon named by the mark, and no part of the password", code, errb.String())
 		}
@@ -2817,10 +3009,11 @@ func TestTheOperatorCommandsNameLEGIONDAEMONURLWithoutItsCredential(t *testing.T
 				t.Fatal(err)
 			}
 			userinfo := "legion:" + secret + "@"
-			t.Setenv("LEGION_DAEMON_URL", strings.Replace(served.URL, "://", "://"+userinfo, 1))
+			daemonURL := strings.Replace(served.URL, "://", "://"+userinfo, 1)
+			t.Setenv("LEGION_DAEMON_URL", daemonURL)
 			var out, errb bytes.Buffer
 			code := run(context.Background(), append(append([]string{"legion", "claims"}, args...), "--operator-token-file", bearer), &out, &errb)
-			if code != 1 || !strings.Contains(errb.String(), "read the answer http://[a URL with credentials]/legion/v1/operator/claims served") ||
+			if code != 1 || !strings.Contains(errb.String(), "read the answer "+redact.URL(daemonURL+claimsRoute)+" served") ||
 				strings.Contains(errb.String(), secret[:10]) {
 				t.Fatalf("legion %s = %d, stderr %q; want 1, the list named by the mark, and no part of the password", name, code, errb.String())
 			}

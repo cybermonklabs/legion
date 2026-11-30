@@ -21,10 +21,18 @@ on:
         description: Run every job on a branch too, as a run on main does.
         type: boolean
         default: false
+      # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
+      two-builds-previous:
+        description: >-
+          A commit or tag in this ref's history: run the dispatch-two-builds job alone, with it as
+          the previous build. release-envoy-listener.yaml names the release before each one it tags.
+        type: string
+        required: false
+  workflow_call:
 
 # why: .github/ci-notes/ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.sha }}
+  group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.sha }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
 
 # why: .github/ci-notes/ci.md#why-the-routers-permissions-block-holds-those-two-scopes
@@ -42,6 +50,7 @@ env:
       "tooling-checks": "tooling_checks",
       "daemon-go": "daemon_go_tests",
       "plugin-pack": "plugin_pack",
+      "step-models-chain": "step_models_chain",
       "private-names-port": "private_names_port",
       "docs": "docs",
       "contracts": "contracts",
@@ -77,13 +86,15 @@ env:
       "envoy-smoke": "envoy_smoke",
       "envoy-e2e-local": "envoy_e2e_local",
       "envoy-session-stall": "envoy_session_stall",
+      "envoy-refill": "envoy_refill",
       "ci-filters": "ci_filters",
       "ci-images": "ci_images",
       "tool-fallback": "tool_fallback",
       "tool-fallback-arm": "tool_fallback",
       "proof-sdk-offline": "proof_sdk_offline",
       "worker-image": "worker_image",
-      "browser-image": "browser_image"
+      "browser-image": "browser_image",
+      "merge-window-image": "merge_window_image"
     }
   CI_OK_PULL_REQUEST_ONLY: '["dispatch-browser-pr", "worker-image"]'
   # why: .github/ci-notes/ci.md#the-jobs-that-run-on-every-change
@@ -97,6 +108,7 @@ env:
   CI_OK_EXEMPT: |
     [
       "cancel-started",
+      "changelog-fragments",
       "ci-ok",
       "dispatch-references",
       "pr-title"
@@ -108,11 +120,12 @@ jobs:
     if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
-    # Above the sum of its steps' own timeouts, 38 minutes: the filter generation's 9
+    # Above the sum of its steps' own timeouts, 39 minutes: the filter generation's 9
     # (ci-filters-generate.sh stops this tree's run at 300 s and kills it 15 s later, and bounds the
     # base's fetch at 65 s and its install at 125 s, so it ends within 505 s), 3 each for the two
     # cache restores, the checkout, the Go install, Bun's setup and install, the merge base, the
-    # upload and the paths filter, and 1 each for the ref and the scope.
+    # upload and the paths filter, and 1 each for the ref, the scope and the statement of what
+    # decided each slow suite.
     timeout-minutes: 40
     outputs:
       # why, for each output below with a `lane:` term: .github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request
@@ -125,6 +138,8 @@ jobs:
       daemon_go_tests: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:daemon_go_tests')) && steps.filter.outputs.daemon_go_tests || 'false' }}
       # why: .github/ci-notes/ci.md#why-the-plugin-pack-has-an-output-of-its-own
       plugin_pack: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.plugin_pack }}
+      # why: .github/ci-notes/ci.md#why-the-step-models-chain-is-a-job-of-its-own
+      step_models_chain: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:step_models_chain')) && steps.filter.outputs.step_models_chain || 'false' }}
       # why: .github/ci-notes/ci.md#why-the-private-name-port-harness-has-an-output-of-its-own
       private_names_port: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.private_names_port }}
       # why: .github/ci-notes/ci.md#why-the-session-message-wait-suite-has-an-output-of-its-own
@@ -134,12 +149,13 @@ jobs:
       # read their own; `all` on a run that selects every job and when the filters fell open.
       # why: .github/ci-notes/ci.md#one-list-for-the-test-jobs-step-gates
       matched_filters: ${{ steps.scope.outputs.every_job && 'all' || steps.generate.outputs.every_filter == 'true' && 'all' || steps.filter.outputs.changes }}
-      # Selected like any other job now that no run of this workflow is a push to main.
-      # docs-pages.yaml still builds and deploys main's site, on a push trigger of its own.
+      # why: .github/ci-notes/ci.md#why-the-docs-output-is-selected-like-any-other
       docs: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.docs }}
       worker_image: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.worker_image }}
       # why: .github/ci-notes/ci.md#why-the-browser-images-build-carries-no-full-ci-term
       browser_image: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.browser_image }}
+      # why: .github/ci-notes/ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
+      merge_window_image: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.merge_window_image }}
       contracts: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.contracts }}
       test_fixtures: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.test_fixtures }}
       conflicts_script: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.conflicts_script }}
@@ -156,7 +172,7 @@ jobs:
       # why: .github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane
       dispatch_browser: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:dispatch_browser')) && steps.filter.outputs.dispatch_browser || 'false' }}
       # why: .github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane
-      dispatch_browser_pr: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.dispatch_browser_pr }}
+      dispatch_browser_pr: ${{ steps.scope.outputs.every_job && 'true' || !(github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:dispatch_browser')) && steps.filter.outputs.dispatch_browser == 'true') && steps.filter.outputs.dispatch_browser_pr || 'false' }}
       # why: .github/ci-notes/ci.md#the-reference-rows-preview-job
       dispatch_references: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.dispatch_references }}
       claude_envoy: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.claude_envoy }}
@@ -177,9 +193,9 @@ jobs:
       dispatch_memory: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:dispatch_memory')) && steps.filter.outputs.dispatch_memory || 'false' }}
       dispatch_multiprocess: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:dispatch_multiprocess')) && steps.filter.outputs.dispatch_multiprocess || 'false' }}
       # why: .github/ci-notes/ci.md#the-two-build-job-builds-the-previous-release-and-runs-both-halves-against
-      dispatch_two_builds: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:dispatch_two_builds')) && steps.filter.outputs.dispatch_two_builds || 'false' }}
+      dispatch_two_builds: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.two_builds_alone && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:dispatch_two_builds')) && steps.filter.outputs.dispatch_two_builds || 'false' }}
       # why: .github/ci-notes/ci.md#the-two-build-jobs-go-step-alone-behind-a-gate-of-its-own
-      dispatch_two_builds_go: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.dispatch_two_builds_go }}
+      dispatch_two_builds_go: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.two_builds_alone && 'true' || steps.filter.outputs.dispatch_two_builds_go }}
       listener_server_change: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.listener_server_change }}
       broker_multiprocess: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.broker_multiprocess }}
       # The Lean model's own job, which is minutes rather than tens of them: no `full-ci` term,
@@ -188,6 +204,7 @@ jobs:
       envoy_smoke: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:envoy_smoke')) && steps.filter.outputs.envoy_smoke || 'false' }}
       envoy_e2e_local: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.envoy_e2e_local }}
       envoy_session_stall: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.envoy_session_stall }}
+      envoy_refill: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.envoy_refill }}
       go_notices: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.go_notices }}
       ci_filters: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.ci_filters }}
       ci_images: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.ci_images }}
@@ -205,15 +222,24 @@ jobs:
         timeout-minutes: 1
         run: if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job
+      # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
       - name: Read whether this run selects every job
         id: scope
         timeout-minutes: 1
         env:
           IS_MAIN: ${{ steps.ref.outputs.is_main }}
           EVERY_JOB: ${{ inputs.every-job }}
+          TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
         run: |
-          [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && { [ "$IS_MAIN" = true ] || [ "$EVERY_JOB" = true ] || [[ $GITHUB_REF != refs/heads/* ]]; } && v=true || v=
+          [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=
+          if [ -n "$t" ] && [[ $IS_MAIN == true || $EVERY_JOB == true ]]; then
+            echo "::error::two-builds-previous runs the two-build job alone: dispatch a tag or a branch, not main, and without every-job" >&2
+            exit 1
+          fi
+          [ -z "$t" ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && { [ "$IS_MAIN" = true ] || [ "$EVERY_JOB" = true ] || [[ $GITHUB_REF != refs/heads/* ]]; } && v=true || v=
           echo "every_job=$v" >> "$GITHUB_OUTPUT"
+          echo "two_builds_alone=$t" >> "$GITHUB_OUTPUT"
+          [ -z "$t" ] || echo "two-builds-previous names $TWO_BUILDS_PREVIOUS, so this run selects the two-build job alone"
       # Main's objects, one commit deep, as a push to main left them: the checkout then fetches only
       # what this run's commit adds to them.
       # why: .github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores
@@ -243,7 +269,7 @@ jobs:
       # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
       - name: Find the commit this run's change is measured against
         id: base
-        if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job) }}
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job) }}
         timeout-minutes: 3
         run: |
           sha=$(.github/scripts/edited-migrations-base.sh)
@@ -275,12 +301,23 @@ jobs:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         timeout-minutes: 3
-        if: ${{ !steps.scope.outputs.every_job }}
+        if: ${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone }}
         with:
           predicate-quantifier: some-with-excludes
           filters: ${{ runner.temp }}/ci-filters.yaml
           base: ${{ github.event_name == 'workflow_dispatch' && 'main' || '' }}
           ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || '' }}
+      # why: .github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite
+      - name: Say what decided each slow suite on this run
+        if: ${{ !steps.scope.outputs.two_builds_alone }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          EVERY_JOB: ${{ steps.scope.outputs.every_job }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          FILTER: ${{ toJSON(steps.filter.outputs) }}
+          FILTERS_FILE: ${{ runner.temp }}/ci-filters.yaml
+        run: .github/scripts/lane-verdicts.py
 
   # Reads the whole tree, so it runs on every non-draft run, also when `changes` failed.
   lint:
@@ -440,6 +477,22 @@ jobs:
       checks: write
     uses: ./.github/workflows/ci-job-plugin-pack.yaml
     with:
+      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
+      job: plugin-pack
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+
+  # why: .github/ci-notes/ci.md#why-the-step-models-chain-is-a-job-of-its-own
+  step-models-chain:
+    needs: changes
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.step_models_chain == 'true') }}
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    uses: ./.github/workflows/ci-job-plugin-pack.yaml
+    with:
+      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
+      job: step-models-chain
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   # why: .github/ci-notes/ci.md#the-private-names-port-job-and-the-closure-it-took-off-the-test-filter
@@ -637,7 +690,7 @@ jobs:
   # why: .github/ci-notes/ci.md#the-reference-rows-preview-job
   dispatch-references:
     needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.dispatch_references == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    if: github.event_name == 'pull_request' && needs.changes.outputs.dispatch_references == 'true' && needs.changes.outputs.dispatch_browser != 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions:
       contents: read
       actions: read
@@ -699,6 +752,7 @@ jobs:
   # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests
   envoy-infra-go:
     needs: changes
+    # why: .github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries
     if: needs.changes.outputs.envoy_infra_go == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions:
       contents: read
@@ -820,6 +874,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       dispatch_two_builds_go: ${{ needs.changes.outputs.dispatch_two_builds_go }}
+      previous: ${{ inputs.two-builds-previous }}
 
   # why: .github/ci-notes/ci.md#the-server-change-soak
   listener-server-change:
@@ -879,6 +934,8 @@ jobs:
       checks: write
     uses: ./.github/workflows/ci-job-envoy-e2e-local.yaml
     with:
+      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
+      job: envoy-e2e-local
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   # why: .github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
@@ -891,6 +948,20 @@ jobs:
       checks: write
     uses: ./.github/workflows/ci-job-envoy-session-stall.yaml
     with:
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+
+  # why: .github/ci-notes/ci.md#what-the-refill-live-proof-shows
+  envoy-refill:
+    needs: changes
+    if: needs.changes.outputs.envoy_refill == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    uses: ./.github/workflows/ci-job-envoy-e2e-local.yaml
+    with:
+      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
+      job: envoy-refill
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   # why: .github/ci-notes/ci.md#what-the-ci-filters-job-holds-every-filter-and-every-workflow-file-to
@@ -950,6 +1021,18 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
+  # why: .github/ci-notes/ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
+  merge-window-image:
+    needs: changes
+    if: needs.changes.outputs.merge_window_image == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    uses: ./.github/workflows/ci-job-merge-window-image.yaml
+    with:
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+
   # why: .github/ci-notes/ci.md#the-pr-title-job-what-it-checks-and-why-it-posts-nothing
   pr-title:
     # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
@@ -975,8 +1058,7 @@ jobs:
           echo "::error::pr-title is failure on attempt $RUN_ATTEMPT of this merge-group run, whatever the pull request's text says: a merge group is tested once, the queue builds a new group rather than re-running one, and this attempt checks a tree the queue is no longer waiting on."
           exit 1
 
-      # The job reads nothing of the tree but find-pr-payload.sh, check-pr-text.sh and the
-      # check-private-names.sh that one runs, so the .github cone is the whole checkout it needs.
+      # why: .github/ci-notes/ci.md#what-the-pr-title-job-checks-out
       - if: github.event_name != 'workflow_dispatch'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -993,6 +1075,24 @@ jobs:
           payload=$("$GITHUB_WORKSPACE/.github/scripts/find-pr-payload.sh")
           GITHUB_EVENT_PATH="$payload" "$GITHUB_WORKSPACE/.github/scripts/check-pr-text.sh"
 
+  # why: .github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting
+  changelog-fragments:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Warn about added changelog fragments
+        run: |
+          base=$(.github/scripts/edited-migrations-base.sh)
+          .github/scripts/check-changelog-fragments.py "$base" HEAD
+
   # why: .github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top
   cancel-started:
     if: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' }}
@@ -1004,8 +1104,7 @@ jobs:
     permissions:
       actions: write
     steps:
-      # The job reads nothing of the tree but .github/scripts/cancel-started-act.sh and the
-      # merge-group-cancels.sh it runs, so the .github cone is the whole checkout it needs.
+      # why: .github/ci-notes/ci.md#what-the-cancel-started-job-checks-out
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
@@ -1032,6 +1131,7 @@ jobs:
       - tooling-checks
       - daemon-go
       - plugin-pack
+      - step-models-chain
       - private-names-port
       - docs
       - contracts
@@ -1067,10 +1167,12 @@ jobs:
       - envoy-smoke
       - envoy-e2e-local
       - envoy-session-stall
+      - envoy-refill
       - ci-filters
       - proof-sdk-offline
       - worker-image
       - browser-image
+      - merge-window-image
     if: ${{ always() }}
     # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
     runs-on: ubuntu-24.04-arm
@@ -1093,7 +1195,7 @@ jobs:
       - name: Refuse a draft pull request
         if: ${{ github.event.pull_request.draft }}
         run: |
-          echo "::error::ci-ok is failure because this pull request is a draft: every other job of this run skipped, so nothing in it has been tested. Mark the pull request ready for review: that starts a run which selects by the same diff and concludes a real verdict over it."
+          echo "::error::ci-ok is failure because this pull request is a draft: the jobs required by ci-ok did not run. Mark the pull request ready for review: that starts a run which selects by the same diff and concludes a real verdict over it."
           exit 1
 
       # why: .github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step
@@ -1123,9 +1225,6 @@ jobs:
       # why: .github/ci-notes/ci.md#why-a-failing-verdict-of-a-group-behind-the-front-waits-for-the-front
       - name: Hold a failing verdict until this group is the front of the queue
         if: ${{ !cancelled() && steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1' }}
-        # The age's 170 minutes, which a run created moments before this step could hold for
-        # nearly whole, and the last pause and read's ladder (30 s, then three attempts and their
-        # pauses, two minutes).
         timeout-minutes: 175
         env:
           STEP_TIMEOUT_MINUTES: 175 # this step's timeout-minutes, for gh-read.sh's wait
@@ -1134,12 +1233,7 @@ jobs:
           BASE_REF: ${{ github.event.merge_group.base_ref }}
           HEAD_SHA: ${{ github.event.merge_group.head_sha }}
           HEAD_REF: ${{ github.event.merge_group.head_ref }}
-          # 170 minutes from the run's creation: main's merge_queue rule assumes a check failed
-          # 180 minutes into the group, and the last pause, the last read's ladder and the job's
-          # end fit in the 10 left.
           CI_OK_HOLD_AGE_SECONDS: 10200
-          # The longest merge-group run of 2026-11-22, 55.5 minutes (44966798236): taken off the
-          # age when the run's creation cannot be read and the hold counts from its own start.
           CI_OK_HOLD_RUN_SECONDS: 3330
         run: .github/scripts/ci-ok-hold.sh
 

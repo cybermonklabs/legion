@@ -1,6 +1,7 @@
-// Package pmdoctest swaps the block schema for Dispatch tests in more than one package. It is an
-// ordinary package rather than a _test.go file because api and docs cannot import one another's
-// test helpers, and keeping it out of pmdoc keeps package testing out of the server binary.
+// Package pmdoctest swaps the block schema for Dispatch tests in more than one package, and holds
+// the schema numbers of the earlier releases that they register. It is an ordinary package rather
+// than a _test.go file because api and docs cannot import one another's test helpers, and keeping
+// it out of pmdoc keeps package testing out of the server binary.
 package pmdoctest
 
 import (
@@ -9,6 +10,30 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+// ReleaseBeforeSchemaVersion and ReleaseBeforeSchemaCreatable are the schema numbers a process of
+// the release before registers (processes.Register): the version its pmdoc/schema/blocks.json
+// reads, one below this build's, and the highest version it creates. A test registers a process
+// with them so that the fleet guard (docs' anotherBuildServes) is driven at the real boundary, a
+// process one version below this build's. A renumber of this build's block schema moves them with
+// the bump.
+const (
+	ReleaseBeforeSchemaVersion   = 12
+	ReleaseBeforeSchemaCreatable = 11
+)
+
+// MarkdownAnswersSchemaVersion and MarkdownAnswersSchemaCreatable are the schema numbers a process
+// of the last release whose build still reads an ask's answer from its markdown registers: main's
+// release before slice 2 (legion/INFRA-5570), version 11, creating 8, one below the `decision`
+// type's since (docs' answersLeftTheMarkdown). A test that drives the ask roll-window guard (docs'
+// anotherBuildServes) with a build that counts as a second build registers these;
+// ReleaseBeforeSchemaVersion and ReleaseBeforeSchemaCreatable are the release just before this
+// build (slice 2's, version 12), which reads every answer from the server and does not count. They
+// do not move with a later bump of this build's schema, since the `decision` type keeps its since.
+const (
+	MarkdownAnswersSchemaVersion   = 11
+	MarkdownAnswersSchemaCreatable = 8
 )
 
 // UseBlockSchema makes schema the block schema for the rest of t, as if the server had been built

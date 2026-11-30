@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -74,7 +73,7 @@ type RefsFormsTick struct {
 func (s *Service) RunRefsFormsReconciliation(ctx context.Context, leases duty.Leases) {
 	ctx = store.WithTransactionTracking(ctx)
 	drains := newFormsDrains()
-	duty.RunLeasedAfterEachPass(ctx, leases, RefsFormsLease, BlockIndexReconcileInterval, func(ctx context.Context, _ time.Duration) time.Duration {
+	duty.RunLeasedAfterEachPassTo(ctx, s.logger, leases, RefsFormsLease, BlockIndexReconcileInterval, func(ctx context.Context, _ time.Duration) time.Duration {
 		return s.refsFormsTick(ctx, drains)
 	})
 }
@@ -141,11 +140,11 @@ func (s *Service) formsDrainPass(ctx context.Context, drain *formsDrain) bool {
 		return false
 	}
 	if err != nil {
-		slog.Error("dispatch: refs forms reconciliation", "queue", drain.queue.Table(), "error", err)
+		s.log().Error("dispatch: refs forms reconciliation", "queue", drain.queue.Table(), "error", err)
 	}
 	if tick.Texts > 0 || tick.Documents > 0 || tick.Gone > 0 || tick.LiveAhead != drain.logged.LiveAhead ||
 		tick.Unindexed != drain.logged.Unindexed || tick.OwedTexts != drain.logged.OwedTexts {
-		slog.Info("dispatch: refs forms index", "queue", drain.queue.Table(), "texts", tick.Texts,
+		s.log().Info("dispatch: refs forms index", "queue", drain.queue.Table(), "texts", tick.Texts,
 			"documents", tick.Documents, "gone", tick.Gone, "live_ahead", tick.LiveAhead,
 			"unindexed", tick.Unindexed, "owed_texts", tick.OwedTexts)
 		drain.logged = tick
@@ -154,7 +153,7 @@ func (s *Service) formsDrainPass(ctx context.Context, drain *formsDrain) bool {
 	// kept for one release: decisions-ref-repair
 	if drain.oneShot && err == nil && tick.OwedTexts == 0 && !tick.Full {
 		drain.done = true
-		slog.Info("dispatch: refs forms index found its bootstrap queue empty, which only its migration writes, and reads it no more",
+		s.log().Info("dispatch: refs forms index found its bootstrap queue empty, which only its migration writes, and reads it no more",
 			"queue", drain.queue.Table())
 	}
 	return tick.Full
@@ -197,12 +196,12 @@ rows:
 	for index, source := range owed {
 		switch source.Kind {
 		case "comment", "ask", "message":
-			indexed, err := refs.ReindexOwed(ctx, s.store.Pool, source, s.serverURL)
+			indexed, err := refs.ReindexOwed(ctx, s.store.Pool, source, s.origins)
 			switch {
 			case ctx.Err() != nil:
 				return tick, ctx.Err()
 			case err != nil:
-				slog.Error("dispatch: refs forms index skipped text it could not index",
+				s.log().Error("dispatch: refs forms index skipped text it could not index",
 					"queue", queue.Table(), "kind", source.Kind, "id", source.ID, "error", err)
 			case indexed:
 				tick.Texts++
@@ -213,7 +212,7 @@ rows:
 			case ctx.Err() != nil:
 				return tick, ctx.Err()
 			case err != nil:
-				slog.Error("dispatch: refs forms index skipped a document it could not index",
+				s.log().Error("dispatch: refs forms index skipped a document it could not index",
 					"queue", queue.Table(), "artifact", source.ID, "error", err)
 			case s.stillLiveAhead(liveAhead.documents, document):
 				tick.LiveAhead++
@@ -231,17 +230,17 @@ rows:
 				case errors.Is(err, ErrDocNewerContent):
 					// Another build wrote an element this build does not know, during a release;
 					// a build that reads it indexes the document, which stays owed until then.
-					slog.Warn("dispatch: refs forms index skipped a document holding an element this build cannot read",
+					s.log().Warn("dispatch: refs forms index skipped a document holding an element this build cannot read",
 						"queue", queue.Table(), "artifact", source.ID, "error", err)
 				case err != nil:
-					slog.Error("dispatch: refs forms index skipped a document it could not index",
+					s.log().Error("dispatch: refs forms index skipped a document it could not index",
 						"queue", queue.Table(), "artifact", source.ID, "error", err)
 				default:
 					drained.count(&tick)
 				}
 			}
 		default:
-			slog.Error("dispatch: refs forms index skipped a row of a kind it does not drain",
+			s.log().Error("dispatch: refs forms index skipped a row of a kind it does not drain",
 				"queue", queue.Table(), "kind", source.Kind, "id", source.ID)
 		}
 		tick.Cursor = source

@@ -19,6 +19,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
@@ -532,7 +533,7 @@ func TestPublishHandlerRefusesATopicOutsideNotifications(t *testing.T) {
 // the core subscriber holding the subject never sends.
 func TestPublishHandlerReturnsWithinDeadline(t *testing.T) {
 	t.Parallel()
-	const topic = "notifications.github.acme.unbound"
+	const topic = "notifications.team.acme-unbound"
 	clock := &listenerAcknowledgementClock{}
 	client := setupPublishTestClient(t, bus.WithPublishAcknowledgementClock(clock))
 	info, err := client.JS().StreamInfo(bus.Stream)
@@ -883,42 +884,42 @@ func TestPublishHandler_SourceFieldWithNATS(t *testing.T) {
 	}{
 		{
 			name:       "defaults to agent when source omitted",
-			body:       `{"topic":"notifications.github.acme.widgets.source","message":"hello"}`,
+			body:       `{"topic":"notifications.team.acme-widgets.source","message":"hello"}`,
 			wantSource: "agent",
 		},
 		{
 			name:       "defaults to agent when source empty",
-			body:       `{"source":"","topic":"notifications.github.acme.widgets.source","message":"hello"}`,
+			body:       `{"source":"","topic":"notifications.team.acme-widgets.source","message":"hello"}`,
 			wantSource: "agent",
 		},
 		{
 			name:       "accepts human source",
-			body:       `{"source":"human","topic":"notifications.github.acme.widgets.pr","message":"{}"}`,
+			body:       `{"source":"human","topic":"notifications.team.acme-widgets.pr","message":"{}"}`,
 			wantSource: "human",
 		},
 		{
 			name:       "accepts envoy source",
-			body:       `{"source":"envoy","topic":"notifications.github.acme.widgets.pr","message":"{}"}`,
+			body:       `{"source":"envoy","topic":"notifications.team.acme-widgets.pr","message":"{}"}`,
 			wantSource: "envoy",
 		},
 		{
 			name:       "accepts slack source",
-			body:       `{"source":"slack","topic":"notifications.github.acme.widgets.pr","message":"{}"}`,
+			body:       `{"source":"slack","topic":"notifications.team.acme-widgets.pr","message":"{}"}`,
 			wantSource: "slack",
 		},
 		{
 			name:       "accepts whatsapp source",
-			body:       `{"source":"whatsapp","topic":"notifications.github.acme.widgets.pr","message":"{}"}`,
+			body:       `{"source":"whatsapp","topic":"notifications.team.acme-widgets.pr","message":"{}"}`,
 			wantSource: "whatsapp",
 		},
 		{
 			name:       "accepts ghostwispr source",
-			body:       `{"source":"ghostwispr","topic":"notifications.github.acme.widgets.pr","message":"{}"}`,
+			body:       `{"source":"ghostwispr","topic":"notifications.team.acme-widgets.pr","message":"{}"}`,
 			wantSource: "ghostwispr",
 		},
 		{
 			name:       "accepts github source",
-			body:       `{"source":"github","topic":"notifications.github.acme.widgets.pr","message":"{}"}`,
+			body:       `{"source":"github","topic":"notifications.team.acme-widgets.pr","message":"{}"}`,
 			wantSource: "github",
 		},
 	}
@@ -966,7 +967,7 @@ func TestSendHandler_RejectsUnknownTarget(t *testing.T) {
 	if err := json.NewDecoder(rr.Body).Decode(&response); err != nil {
 		t.Fatalf("decode error response: %v", err)
 	}
-	const want = "no live session ses_missing; this listener does not know when it last registered"
+	const want = contracts.NoLiveSession + " ses_missing; this listener does not know when it last registered"
 	if response.Error != want {
 		t.Fatalf("error = %q, want %q", response.Error, want)
 	}
@@ -2195,7 +2196,7 @@ func TestIdempotencyKey_Publish(t *testing.T) {
 
 	// Test: same idempotency_key produces same DedupeKey
 	rr1 := httptest.NewRecorder()
-	req1 := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(`{"topic":"notifications.github.acme.widgets.publish","message":"hello","idempotency_key":"publish-xyz"}`))
+	req1 := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(`{"topic":"notifications.team.acme-widgets.publish","message":"hello","idempotency_key":"publish-xyz"}`))
 	req1.Header.Set("Content-Type", "application/json")
 	handler.ServeHTTP(rr1, req1)
 
@@ -2208,7 +2209,7 @@ func TestIdempotencyKey_Publish(t *testing.T) {
 	}
 
 	rr2 := httptest.NewRecorder()
-	req2 := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(`{"topic":"notifications.github.acme.widgets.publish","message":"hello","idempotency_key":"publish-xyz"}`))
+	req2 := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(`{"topic":"notifications.team.acme-widgets.publish","message":"hello","idempotency_key":"publish-xyz"}`))
 	req2.Header.Set("Content-Type", "application/json")
 	handler.ServeHTTP(rr2, req2)
 
@@ -2236,7 +2237,7 @@ func TestIdempotencyKey_BackwardsCompat(t *testing.T) {
 
 	// Test: no idempotency_key produces different DedupeKeys (existing behavior)
 	rr1 := httptest.NewRecorder()
-	req1 := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(`{"topic":"notifications.github.acme.widgets.backwards","message":"hello"}`))
+	req1 := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(`{"topic":"notifications.team.acme-widgets.backwards","message":"hello"}`))
 	req1.Header.Set("Content-Type", "application/json")
 	handler.ServeHTTP(rr1, req1)
 
@@ -2249,7 +2250,7 @@ func TestIdempotencyKey_BackwardsCompat(t *testing.T) {
 	}
 
 	rr2 := httptest.NewRecorder()
-	req2 := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(`{"topic":"notifications.github.acme.widgets.backwards","message":"hello"}`))
+	req2 := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(`{"topic":"notifications.team.acme-widgets.backwards","message":"hello"}`))
 	req2.Header.Set("Content-Type", "application/json")
 	handler.ServeHTTP(rr2, req2)
 
@@ -2619,7 +2620,9 @@ func TestRebuildingALostDurableConsumerReplacesItsSubscription(t *testing.T) {
 // TestBoundDurableConsumerIsNotStolen pins the rolling-deploy contract: a
 // second listener attaching to a consumer that is still push-bound by a live
 // listener must be rejected, not delete the consumer to steal the binding —
-// stealing resets the durable cursor and replays the full retention window.
+// stealing drops the durable's cursor, and the durable created in its place
+// starts at deliver policy new, so it skips every message the old one had not
+// acknowledged.
 func TestBoundDurableConsumerIsNotStolen(t *testing.T) {
 	t.Parallel()
 	first, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
@@ -2887,19 +2890,29 @@ func TestBindListenerDurablePassesARefusalThrough(t *testing.T) {
 // bus.ErrPublishDenied.
 func deniedGrantClient(t *testing.T, deny ...string) *bus.Client {
 	t.Helper()
+	return deniedGrantClientWith(t, nil, deny...)
+}
+
+// deniedGrantClientWith is deniedGrantClient with options of the caller's own on the listener's
+// client, such as the clock its publishes wait for their acknowledgement on
+// (bus.WithPublishAcknowledgementClock) or the logger its connection's reports are written to
+// (bus.WithLogger). The user's seed reaches the client through bus.WithEnvironment rather than the
+// process's environment, so a test that builds one can run beside other tests. Each client is
+// closed through the shared wait (bustest.Close) once the test is over.
+func deniedGrantClientWith(t *testing.T, options []bus.ConnectOption, deny ...string) *bus.Client {
+	t.Helper()
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyDenied(t, public, deny...)
 	owner, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("the admin creates the stream: %v", err)
 	}
-	t.Cleanup(owner.Close)
-	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := bus.Connect([]string{uri})
+	t.Cleanup(func() { bustest.Close(t, owner) })
+	client, err := bus.Connect([]string{uri}, append([]bus.ConnectOption{bus.WithEnvironment(testnats.SeedOnly(seed))}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the listener's client: %v", err)
 	}
-	t.Cleanup(client.Close)
+	t.Cleanup(func() { bustest.Close(t, client) })
 	return client
 }
 
@@ -2908,8 +2921,7 @@ func deniedGrantClient(t *testing.T, deny ...string) *bus.Client {
 // interval until the deadline: the grant refuses it again however often it is sent. It once ended
 // after 2m15s and 69 attempts with "listener durable bind exhausted".
 func TestBindListenerDurableEndsAtTheGrantsRefusal(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv in
-	// deniedGrantClient).
+	t.Parallel()
 	const consumer = "listener-bind-denied"
 	create := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + consumer
 	client := deniedGrantClient(t, create, create+".>", "$JS.API.CONSUMER.DURABLE.CREATE."+bus.Stream+"."+consumer)
@@ -2932,8 +2944,7 @@ func TestBindListenerDurableEndsAtTheGrantsRefusal(t *testing.T) {
 // A rebuild's wait for its durable ends at once when the grant refuses the durable's read, naming
 // the refusal, rather than reading it again every interval until the deadline.
 func TestAwaitDurableBoundEndsAtTheGrantsRefusal(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv in
-	// deniedGrantClient).
+	t.Parallel()
 	const consumer = "listener-await-denied"
 	info := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + consumer
 	client := deniedGrantClient(t, info)
@@ -3132,7 +3143,6 @@ func TestIsControlTopic(t *testing.T) {
 		want  bool
 	}{
 		{topic: "notifications.role.legion-controller", want: true},
-		{topic: contracts.LegacyAgentSubject("ses_control"), want: true},
 		{topic: "notifications.envoy.exceptions.notifications.role.legion-controller", want: false},
 		{topic: "notifications.github.sjawhar.legion.issue.42.comment", want: false},
 	}
@@ -3169,7 +3179,8 @@ func TestListenerDeliveryHandler_RoleReleasedByReplacementIsKeptForItsNextHolder
 		t.Fatalf("subscribe exception probe: %v", err)
 	}
 	t.Cleanup(func() { _ = probe.Unsubscribe() })
-	sub, err := harness.client.Conn.Subscribe(contracts.RoleTopicPrefix+">", harness.coreHandler)
+	handler, returned := returnedFor(harness.coreHandler, item.EventID)
+	sub, err := harness.client.Conn.Subscribe(contracts.RoleTopicPrefix+">", handler)
 	if err != nil {
 		t.Fatalf("subscribe core role handler: %v", err)
 	}
@@ -3185,6 +3196,8 @@ func TestListenerDeliveryHandler_RoleReleasedByReplacementIsKeptForItsNextHolder
 	if kept.Topic != controllerTopic {
 		t.Fatalf("the kept copy's topic is %q, want the role topic %s it was published on", kept.Topic, controllerTopic)
 	}
+	// The role lane's handler runs on the subscription's goroutine, and may publish after the keep.
+	testwait.Receive(t, "the role lane's handler to return for the released role's message", returned)
 	noException(t, probe)
 }
 
@@ -3208,7 +3221,8 @@ func TestListenerDeliveryHandler_ExpiredRoleKeepsTheClaimAndItsMessageIsKept(t *
 		t.Fatalf("subscribe exception probe: %v", err)
 	}
 	t.Cleanup(func() { _ = probe.Unsubscribe() })
-	sub, err := harness.client.Conn.Subscribe(contracts.RoleTopicPrefix+">", harness.coreHandler)
+	handler, returned := returnedFor(harness.coreHandler, item.EventID)
+	sub, err := harness.client.Conn.Subscribe(contracts.RoleTopicPrefix+">", handler)
 	if err != nil {
 		t.Fatalf("subscribe role handler: %v", err)
 	}
@@ -3221,6 +3235,8 @@ func TestListenerDeliveryHandler_ExpiredRoleKeepsTheClaimAndItsMessageIsKept(t *
 		t.Fatalf("publish role delivery: %v", err)
 	}
 	waitForKeptRoleMessage(t, harness.client, role, item.EventID)
+	// The role lane's handler runs on the subscription's goroutine, and may publish after the keep.
+	testwait.Receive(t, "the role lane's handler to return for the expired holder's message", returned)
 	noException(t, probe)
 	if holder, err := harness.registry.RoleHolder(role); err != nil || holder != "ses_expired" {
 		t.Fatalf("the claim after the kept delivery = %q, %v; want ses_expired's, left for the reaper", holder, err)
@@ -3542,15 +3558,16 @@ func TestListenerDeliveryHandler_RoleForwardFailureIsAlwaysDeliveryFailed(t *tes
 	}
 }
 
-// A control topic with no holder: an agent subject nobody has is still the no_holder exception,
-// while a role nobody holds is kept for the role's next holder and raises none.
-func TestListenerDeliveryHandler_NoHolderKeepsARoleAndExceptsAnAgent(t *testing.T) {
+// A role or agent topic with no holder raises no exception. An agent subject nobody has reports the
+// session's wake, at once since the harness sets no agent wait, and a role nobody holds is kept
+// for the role's next holder.
+func TestListenerDeliveryHandler_NoHolderKeepsARoleAndWakesAnAgent(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name  string
 		topic string
 		// role is the role a kept copy is read back under; empty for the agent subject, which
-		// keeps nothing.
+		// keeps nothing and reports a wake.
 		role string
 	}{
 		{name: "role", topic: contracts.RoleTopicPrefix + "unheld", role: "unheld"},
@@ -3565,17 +3582,26 @@ func TestListenerDeliveryHandler_NoHolderKeepsARoleAndExceptsAnAgent(t *testing.
 			item.Payload = `{"reason":"no_holder"}`
 			item.SourceSession = "ses_source_" + tc.name
 			exceptionTopic := "notifications.envoy.exceptions." + tc.topic
+			wakes := agentWakeProbe(t, harness)
 			probe, err := harness.client.Conn.SubscribeSync(exceptionTopic)
 			if err != nil {
 				t.Fatalf("subscribe exception probe: %v", err)
 			}
 			t.Cleanup(func() { _ = probe.Unsubscribe() })
+			// Each handler runs on its subscription's goroutine, and may publish after the keep or
+			// the wake the row waits for: the row waits for it to return for item as well.
+			role := strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix)
+			handler := harness.handler
+			if role {
+				handler = harness.coreHandler
+			}
+			handler, returned := returnedFor(handler, item.EventID)
 			var sub *natsgo.Subscription
-			if strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix) {
-				sub, err = harness.client.Conn.Subscribe(contracts.RoleTopicPrefix+">", harness.coreHandler)
+			if role {
+				sub, err = harness.client.Conn.Subscribe(contracts.RoleTopicPrefix+">", handler)
 			} else {
 				consumer := "listener-no-holder-" + id.New()
-				sub, err = startListenerSubscription(harness.client, consumer, harness.handler)
+				sub, err = startListenerSubscription(harness.client, consumer, handler)
 			}
 			if err != nil {
 				t.Fatalf("start listener subscription: %v", err)
@@ -3592,13 +3618,16 @@ func TestListenerDeliveryHandler_NoHolderKeepsARoleAndExceptsAnAgent(t *testing.
 
 			// Then
 			if tc.role == "" {
-				assertDeliveryException(t, probe, item, "no_holder")
+				awaitWake(t, wakes, wakeKindAgent, strings.TrimPrefix(tc.topic, contracts.AgentTopicPrefix))
+				testwait.Receive(t, "the durable's handler to return for the agent subject's message", returned)
+				noException(t, probe)
 				return
 			}
 			kept := waitForKeptRoleMessage(t, harness.client, tc.role, item.EventID)
 			if kept.Topic != tc.topic {
 				t.Fatalf("the kept copy's topic is %q, want the role topic %s it was published on", kept.Topic, tc.topic)
 			}
+			testwait.Receive(t, "the role lane's handler to return for the unheld role's message", returned)
 			noException(t, probe)
 		})
 	}
@@ -3857,17 +3886,28 @@ func TestListenerDeliveryHandler_FanoutRefusesUnreadableOrAmbiguousDeliveryMode(
 	}
 }
 
-// An entry the previous build wrote for a portless self-subscribed session is unreachable now:
-// no consumer of its own holds its messages and no subscription of its own takes them, so the
-// delivery fails (session.ErrNoSessionRecord) instead of counting as skipped, on a followed
-// topic and on the session's agent subject alike. Only a message a consumer holds is skipped.
-func TestListenerDeliveryHandler_RecordsPortlessSelfSubscribedDeliveryAsFailed(t *testing.T) {
+// An entry the previous build wrote for a portless self-subscribed session is unreachable on a
+// followed topic: no consumer of its own holds its messages and no subscription of its own takes
+// them, so the fan-out's delivery fails (session.ErrNoSessionRecord) instead of counting as
+// skipped. On the session's agent subject the same entry is a record, and a message there is the
+// session's own consumer's whatever that consumer holds now: the consumer the session's next
+// registration starts delivers it. So the agent subject counts it skipped, and reports no wake.
+// The control: the same message on the agent subject of a session with no record counts one
+// wake_reported, the series the rows above must not write.
+func TestListenerDeliveryHandler_PortlessSelfSubscribedEntryIsSkippedOnlyOnItsAgentSubject(t *testing.T) {
 	t.Parallel()
-	for _, topic := range []string{"notifications.github.owner.repo.issue.1", contracts.LegacyAgentSubject("ses_omp")} {
-		t.Run(topic, func(t *testing.T) {
+	for _, tc := range []struct {
+		topic string
+		// skipped is the skipped series' count, -1 for no series at all.
+		skipped int64
+	}{
+		{"notifications.github.owner.repo.issue.1", -1},
+		{contracts.LegacyAgentSubject("ses_omp"), 1},
+	} {
+		t.Run(tc.topic, func(t *testing.T) {
 			// Given
 			harness := newListenerDeliveryHarness(t)
-			item := listenerTestEnvelope(topic, "self-subscribed-unreachable")
+			item := listenerTestEnvelope(tc.topic, "self-subscribed-unreachable")
 			if _, err := harness.registry.Upsert(store.Interest{
 				SessionID: "ses_omp",
 				MachineID: "test-machine",
@@ -3883,14 +3923,22 @@ func TestListenerDeliveryHandler_RecordsPortlessSelfSubscribedDeliveryAsFailed(t
 
 			// Then
 			body := deliveredMetrics(t, harness)
-			if strings.Contains(body, `test_messages_delivered{delivery_status="skipped"}`) {
-				t.Fatalf("expected no skipped delivery metric, got %s", body)
+			if got := counterValue(t, body, deliveredSeries("skipped")); got != tc.skipped {
+				t.Fatalf("%s = %d, want %d; metrics %s", deliveredSeries("skipped"), got, tc.skipped, body)
 			}
-			if strings.Contains(body, `test_messages_delivered{delivery_status="delivered"}`) {
-				t.Fatalf("expected no delivered metric for an unreachable session, got %s", body)
+			if got := counterValue(t, body, deliveredSeries("wake_reported")); got != -1 {
+				t.Fatalf("%s = %d, want no series for a session on no consumer; metrics %s", deliveredSeries("wake_reported"), got, body)
 			}
 		})
 	}
+	t.Run("control: a session with no record", func(t *testing.T) {
+		harness := newListenerDeliveryHarness(t)
+		item := listenerTestEnvelope(contracts.LegacyAgentSubject("ses_no_record"), "no-record-wake")
+		harness.handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+		if body := deliveredMetrics(t, harness); counterValue(t, body, deliveredSeries("wake_reported")) != 1 {
+			t.Fatalf("%s is not 1 for a message to a session with no record; metrics %s", deliveredSeries("wake_reported"), body)
+		}
+	})
 }
 
 // A delivery that fails on a non-control topic raises no exception: only control topics get one.
@@ -3898,7 +3946,7 @@ func TestListenerDeliveryHandler_RecordsPortlessSelfSubscribedDeliveryAsFailed(t
 func TestListenerDeliveryHandler_FailedDeliveryOnNonControlTopic_NoException(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
-	// Use a non-control topic (not notifications.role.* or notifications.agent.*)
+	// Use a topic that is neither a control topic (notifications.role.*) nor an agent subject.
 	item := listenerTestEnvelope("notifications.github.owner.repo.issue.1", "dedupe-non-control")
 	// Register a subscriber for this topic, with no session record behind it.
 	if _, err := harness.registry.Upsert(store.Interest{
@@ -4031,18 +4079,24 @@ func newListenerDeliveryHarnessOn(t *testing.T, client *bus.Client, sessionOptio
 		roleDeadLetters:       met.NewCounter("test_role_dead_letters", "test"),
 		roleKeptExpiryNotices: met.NewCounter("test_role_kept_expiry_notices", "test"),
 		roleKeptUndecodable:   met.NewCounter("test_role_kept_undecodable", "test"),
+		roleKeptSweepWalked:   met.NewCounter("test_role_kept_sweep_walked", "test"),
+		roleKeptSweepHoldAge:  met.NewGauge("test_role_kept_sweep_hold_age", "test"),
 		publishDeadLetter:     client.PublishStoredAs,
 		publishExpiryNotice:   client.PublishKeptCopyExpiry,
 		keepPublish:           client.PublishStoredAck,
-		// The handler refuses a config without its deferral set or its kept-lane drain guards, as
-		// main.go's always has both; the harness's two handlers share these as main.go's do. The
+		// The handler refuses a config without its set of held-back agent messages or its
+		// kept-lane drain guards, as main.go's always has both; the harness's two handlers share
+		// these as main.go's do. The harness sets no agent wait, so its set is built for none. The
 		// clock is main.go's too, which a test that crosses a kept copy's hour replaces on its copy.
-		deferredUnplaceable: newUnplaceableDeferrals(),
+		deferredUnplaceable: newUnplaceableDeferrals(0),
 		roleKeepDrains:      newRoleKeepGuards(),
 		now:                 time.Now,
 		// The takeover copy's seams, which a row forces a fault through (setTakeoverFaults):
 		// this listener's own, shared by every copy of this configuration.
 		takeoverFaults: &takeoverFaultHooks{},
+		// The bound of an agent-subject hand-off, main.go's, for a test that puts a hand-off on
+		// a copy of this configuration; a test that runs a give-up out to its window shortens it.
+		handoffGiveUpWindow: legionHandoffGiveUpWindow,
 		// Whether the test's NATS user holds the session consumers' calls, asked of the server
 		// at each call: the harness opens no session delivery, whose answer main.go wires. A rig
 		// that opens one sets its answer instead (crashRig).
@@ -4091,14 +4145,12 @@ func wireTestRoleForwarder(t *testing.T, cfg listenerDeliveryHandlerConfig) list
 	return wireRoleForwarder(cfg)
 }
 
-// settled waits until every forward the forwarder holds has been reported, within 20 s: a test
-// reads what a forward did after it, since the forwarder publishes and reports off the handler.
+// settled waits until every forward the forwarder holds has been reported: a test reads what a
+// forward did after it, since the forwarder publishes and reports off the handler.
 func (f *roleForwarder) settled(t *testing.T) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	if !f.wait(ctx) {
-		t.Fatalf("%d role forwards were still outstanding after 20s", f.outstanding())
+	if !f.wait(testwait.Context(t)) {
+		t.Fatalf("%d role forwards were still outstanding when the shared wait gave up", f.outstanding())
 	}
 }
 
@@ -5421,23 +5473,15 @@ func TestTheDefaultSessionReapIntervalMeetsTheTwoMinuteAdoption(t *testing.T) {
 }
 
 // The role claim reaper runs on a period of its own, and its default is the five minutes the
-// fixed pass this change replaces ran at, which is also the age the session bucket ships with
-// (session.BucketMaxAge): a stalled session's key is expired by that age, and a holder whose
-// key is gone reads gone, so a pass more often than that frees a stalled holder's role sooner
-// than the fixed pass did - the harm this whole change exists to end. Two passes still fit well
-// inside the gone horizon, so a holder that really is gone loses its role promptly.
-//
-// The floor the bucket's age sets holds only while that age is below the gone horizon, as the
-// shipping age is: once dispatch://INFRA-887 raises it past the horizon, the session reaper
-// deletes a record at the horizon and the bucket expires none before it, so the floor is the
-// horizon's and a period as long as the raised age would keep a gone holder's role for hours.
-func TestTheDefaultRoleClaimReapIntervalIsFiveMinutesAndOutlastsTheSessionBucketsShippingAge(t *testing.T) {
+// deployment keeps for it. A session bucket an older build created keeps a record
+// five minutes until ENVOY_SESSION_MAX_AGE raises it, and there a holder whose key expired reads
+// gone, so a shorter pass would free a stalled holder's role sooner than a five-minute pass does.
+// Two passes still fit well inside the gone horizon, so a holder that really is gone loses its
+// role promptly.
+func TestTheDefaultRoleClaimReapIntervalIsFiveMinutesAndTwoPassesFitInsideTheGoneHorizon(t *testing.T) {
 	t.Parallel()
 	if defaultRoleClaimReapInterval != 5*time.Minute {
-		t.Fatalf("the default role claim reap interval is %s, want the 5m fixed pass this change replaced: the deployment keeps that period, and a change to it is a change to how long a gone holder keeps its role", defaultRoleClaimReapInterval)
-	}
-	if session.BucketMaxAge < session.GoneHorizon && defaultRoleClaimReapInterval < session.BucketMaxAge {
-		t.Fatalf("the default role claim reap interval is %s, want at least the %s the session bucket keeps a record for: a stalled holder reads gone when its key expires, and a shorter pass takes its role sooner than the five-minute pass this change replaced", defaultRoleClaimReapInterval, session.BucketMaxAge)
+		t.Fatalf("the default role claim reap interval is %s, want 5m: the deployment keeps that period, and a change to it is a change to how long a gone holder keeps its role", defaultRoleClaimReapInterval)
 	}
 	if got := 2 * defaultRoleClaimReapInterval; got > session.GoneHorizon {
 		t.Fatalf("two passes at the default role claim reap interval take %s, want them inside the %s gone horizon, so a gone holder's role is free well before an operator waits out another horizon", got, session.GoneHorizon)

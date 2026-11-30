@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -609,11 +610,30 @@ func (s *memStore) fail(method string, err error) {
 func (s *memStore) load(token claim.Token) Claim {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.loadLocked(token)
+}
+
+// loadLocked is load for a caller that holds mu.
+func (s *memStore) loadLocked(token claim.Token) Claim {
 	c := copyClaim(s.claims[token])
 	if d, ok := s.deliveries[token]; ok {
 		c.Pending = &d
 	}
 	return c
+}
+
+// ReadClaim is the store's read of one claim (Store.ReadClaim): the row and its delivery, as load
+// reads them, false for a token no row holds, and the error a test injected (fail("ReadClaim")).
+func (s *memStore) ReadClaim(_ context.Context, token claim.Token) (Claim, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.failures["ReadClaim"]; err != nil {
+		return Claim{}, false, err
+	}
+	if _, held := s.claims[token]; !held {
+		return Claim{}, false, nil
+	}
+	return s.loadLocked(token), true, nil
 }
 
 func (s *memStore) delivery(token claim.Token) (Delivery, bool) {
@@ -640,24 +660,37 @@ func (s *memStore) history() []Claim {
 	return append([]Claim(nil), s.puts...)
 }
 
-// testSpecs answers every launch with the same environment, or with the error it was told to, and
-// records the claim each launch was built for.
+// testSpecs answers every launch with the same environment, or with the error it was told to,
+// names the repository it was told every launch works (none, until names), and records the claim
+// each launch was built for.
 type testSpecs struct {
-	err    error
-	mu     sync.Mutex
-	claims []Claim
+	err        error
+	mu         sync.Mutex
+	claims     []Claim
+	repository ghrepo.Repository
 }
 
 func (s *testSpecs) SpawnSpec(_ context.Context, c Claim) (runtime.SpawnSpec, error) {
 	s.mu.Lock()
 	s.claims = append(s.claims, copyClaim(c))
+	repository := s.repository
 	s.mu.Unlock()
 	if s.err != nil {
 		return runtime.SpawnSpec{}, s.err
 	}
 	return runtime.SpawnSpec{
-		Env: map[string]string{"LEGION_ISSUE": c.Issue},
+		Env:        map[string]string{"LEGION_ISSUE": c.Issue},
+		Repository: repository,
 	}, nil
+}
+
+// names is a correction of the issue's repository: every launch built from here on names
+// repository, as the daemon's own spec builder names the repository the issue's record holds at
+// that launch.
+func (s *testSpecs) names(repository ghrepo.Repository) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.repository = repository
 }
 
 // last is the claim the latest launch was built for.

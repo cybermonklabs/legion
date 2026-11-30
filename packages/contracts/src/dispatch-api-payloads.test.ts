@@ -54,6 +54,7 @@ const PAYLOAD_TYPES = [
   "IssueEventPayload",
   "IssuePullRequestAttributionEventPayload",
   "IssueReleasedEventPayload",
+  "IssueRoleHoldersChangedEventPayload",
   "MessageAcceptedEventPayload",
   "MessageDeliveryEventPayload",
   "MessageEventPayload",
@@ -65,6 +66,7 @@ const PAYLOAD_TYPES = [
   "RepoProjectUpdatedEventPayload",
   "RoleUndeliveredEventPayload",
   "SubscriptionRemovedEventPayload",
+  "ThreadFollowerEventPayload",
   "ThreadLoginsPayload",
   "UserAgentStateUpdatedEventPayload",
   "UserStateUpdatedEventPayload",
@@ -108,14 +110,14 @@ const CONSTANT_LIST_TYPES = [
  * already describes it is a failure rather than a slow return to two spellings of one shape.
  *
  * Most rows the route table holds are named by the generated module rather than by a type here,
- * so what a schema yields is mostly what only the bus carries. Eleven are the exception, and what
+ * so what a schema yields is mostly what only the bus carries. Twelve are the exception, and what
  * makes them one is not a measurement taken once but `src/dispatch-api-owned.ts`, which holds
  * each of those names to the shape the document declares for it, in both directions and at
  * compile time, over the union `scripts/gen-api.ts` renders from the same list it filters the
- * aliases by. So a regeneration that moves one of the eleven reds the typecheck by that name, and
- * a twelfth is added by passing that assertion rather than by being written here.
+ * aliases by. So a regeneration that moves one of the twelve reds the typecheck by that name, and
+ * a thirteenth is added by passing that assertion rather than by being written here.
  */
-const SCHEMA_DERIVATIONS = 68;
+const SCHEMA_DERIVATIONS = 71;
 
 /** The payloads whose shape the Go route table holds, so the generated module is their one
  *  definition and the split declares none of them: a `project.*` event carries the project row a
@@ -155,8 +157,6 @@ function dispatchEventUnion(): string {
   return events.slice(opens, closes);
 }
 
-/** The payload set as the sources state it: every `DispatchEvent` member's payload, plus the
- *  five payloads no member carries. */
 const DERIVED_TYPES = [
   ...new Set([
     ...[...dispatchEventUnion().matchAll(/readonly payload: ([A-Za-z0-9_]+)/g)].map(
@@ -166,8 +166,6 @@ const DERIVED_TYPES = [
   ]),
 ].sort();
 
-/** Every type that is a closed list's alias, where a payload schema reads that list with
- *  `z.enum`, and every type that is in turn an alias of one of those. */
 function constantListAliases(): string[] {
   const lists = new Set(
     [...SOURCES.matchAll(/z\.enum\(([A-Z][A-Z0-9_]*)\)/g)].map((match) => match[1] as string)
@@ -208,8 +206,6 @@ describe("every event payload is z.output of its own schema", () => {
       expect(derived, `${name} is z.output of ${name}Schema or of Written${name}Schema`).not.toBe(
         null
       );
-      // A `Written` prefix says the payload is read two ways, so the plain name is the reading a
-      // consumer of the bus applies and must be exported beside it.
       if (derived?.[1] !== undefined) {
         expect(SOURCES, `${name}Schema is the bus reading of Written${name}Schema`).toMatch(
           new RegExp(`export const ${name}Schema[ =]`)

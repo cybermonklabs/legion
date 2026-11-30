@@ -67,6 +67,10 @@ const (
 	// names the cases): the 503 with Retry-After: 1 under storedCopyUnreadablePrefix, and not
 	// outcomeBusUnavailable: the bus answered.
 	outcomeStoredCopyUnreadable requestOutcome = "stored_copy_unreadable"
+	// outcomeLateFrameUnsettled records the 503 maybe_stored for a late role forward
+	// whose delivery the listener cannot confirm (errLateFrameUnsettled).
+	outcomeLateFrameUnsettled requestOutcome = "forward_unsettled"
+	outcomeForwardKeyConflict requestOutcome = "forward_key_conflict"
 	// outcomeSenderRateLimited is a send or publish of an agent session whose count under the
 	// operator's sender limit was empty (sender_limit.go), answered 429 before the route read a
 	// session, resolved a role, reported a wake or stored anything, so no other record holds the
@@ -155,6 +159,16 @@ func (rec *requestRecord) refuse(w http.ResponseWriter, status int, outcome requ
 	rec.write(status, outcome)
 }
 
+// refuseBody answers a body the route could not read (readAPIBody) and records it: too_large for a
+// body past apiBodyLimit, and invalid_request for a body that is not JSON.
+func (rec *requestRecord) refuseBody(w http.ResponseWriter, status int, message string) {
+	outcome := outcomeInvalidRequest
+	if status == http.StatusRequestEntityTooLarge {
+		outcome = outcomeTooLarge
+	}
+	rec.refuse(w, status, outcome, message)
+}
+
 // refuseWith writes a refusal whose body says more than writeJSONError's - a confirmed send's 403
 // naming the holder or its 504 naming who did not confirm (confirmed.go) - and records it under
 // outcome.
@@ -167,15 +181,18 @@ func (rec *requestRecord) refuseWith(w http.ResponseWriter, status int, outcome 
 // status it wrote implies: 413 is the caller's own oversized message, 400 the subject or key NATS
 // will not take however often it is sent, 403 the publish this listener's own grant denies, and
 // anything else the bus not answering. The status is read back from the write rather than
-// classified a second time here, so the pair cannot drift, with four exceptions that share their
+// classified a second time here, so the pair cannot drift, with five exceptions that share their
 // 503 with the bus not answering, so the error tells them apart: a full stream (bus.ErrStreamFull),
-// a stored copy that could not be read back (errStoredCopyUnread), a request that ended while an
-// earlier publish under its message id was still in process (earlierAttemptInProcess), and a
-// message the bus refused before it sent anything (notSent).
+// a stored copy that could not be read back (errStoredCopyUnread), a late frame whose withdrawal
+// could not be settled (errLateFrameUnsettled), a request that ended while an earlier publish
+// under its message id was still in process (earlierAttemptInProcess), and a message the bus
+// refused before it sent anything (notSent).
 func (rec *requestRecord) refuseBusUnavailable(w http.ResponseWriter, err error) {
 	status := writeBusUnavailable(w, err)
 	outcome := outcomeBusUnavailable
 	switch {
+	case errors.Is(err, errLateFrameUnsettled):
+		outcome = outcomeLateFrameUnsettled
 	case errors.Is(err, errStoredCopyUnread):
 		outcome = outcomeStoredCopyUnreadable
 	case errors.Is(err, bus.ErrStreamFull):
@@ -216,9 +233,10 @@ func (rec *requestRecord) refuseRoleHolder(w http.ResponseWriter, role string, r
 	rec.write(http.StatusNotFound, outcome)
 }
 
-// refuseRoleNoSourceSession answers a role send that names no source session, to a role with no
-// live holder, with the 404 refuseRoleHolder writes (roleHolderRefusal), whose error also says that
-// nothing was kept and why (noSourceSessionNotKept), and records it under
+// refuseRoleNoSourceSession answers a role send whose keep would tell nobody
+// (roleSend.keepTellsNobody: it names no source session and delivers no Dispatch post), to a role
+// with no live holder, with the 404 refuseRoleHolder writes (roleHolderRefusal), whose error also
+// says that nothing was kept and why (noSourceSessionNotKept), and records it under
 // outcomeRoleNoSourceSession, carrying a lapsed holder as refuseRoleHolder does.
 func (rec *requestRecord) refuseRoleNoSourceSession(w http.ResponseWriter, role string, result roles.Resolution) {
 	refusal := roleHolderRefusal(role, result)

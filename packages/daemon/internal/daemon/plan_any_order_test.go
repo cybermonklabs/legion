@@ -81,7 +81,8 @@ func (r *ownerStepsRig) implementAfterTheTestersFail() {
 	implementer := r.worker(claim.RoleImplementer)
 	told := implementer.take().Message
 	for _, want := range []string{
-		fmt.Sprintf("Handoff: test version %d (dispatch handoff-read --issue %s --phase test --version %d).", tested.HandoffVersion, r.key, tested.HandoffVersion),
+		fmt.Sprintf("Handoff: test version %d (dispatch handoff-read --issue %s --phase test --version %d);", tested.HandoffVersion, r.key, tested.HandoffVersion),
+		fmt.Sprintf("the newest version of that record: dispatch handoff-read --issue %s --phase test.", r.key),
 		"Tester's verdict: fail.",
 	} {
 		if !strings.Contains(told, want) {
@@ -260,7 +261,7 @@ func TestAnIssueOfTheReleaseBeforeGoesOn(t *testing.T) {
 }
 
 // approvedIntoRetro is the reviewer of the walk's issue taking its round in the session it was
-// resumed in and a person approving the pull request, and says whether the approval moved the
+// resumed in and approving the pull request (approve), and says whether the approval moved the
 // issue into its retro, the step after the review on the plan `implementer reviewer`. The error
 // names where the issue stands instead.
 func (r *inFlightRig) approvedIntoRetro() error {
@@ -268,7 +269,7 @@ func (r *inFlightRig) approvedIntoRetro() error {
 	reviewer := r.worker(claim.RoleReviewer)
 	reviewer.take()
 	reviewer.endTurn()
-	r.publishReview(r.number, "APPROVED")
+	r.approve(reviewer, r.number)
 	var stands string
 	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave reviewing at its reviewer's approval", func() bool {
 		stands = string(r.d.state().Issues[r.key].Phase)
@@ -309,14 +310,13 @@ func newReleaseBeforeRig(t *testing.T) *inFlightRig {
 	status := workflow.PhaseStatus(phase.Reviewing)
 	// Two titles of the in-flight run, which Dispatch takes as two issues of no near-copy title.
 	for place, title := range []string{inFlightTitles[3], inFlightTitles[7]} {
-		var created createdIssue
-		r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title}, http.StatusCreated, &created)
+		created, spec := r.approvedIssue(title)
 		r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &created)
 		issue := &inFlightIssue{walkIssue: walkIssue{key: created.Key, title: title, number: int(number) + 1 + place},
 			stands: phase.Reviewing, sessions: map[claim.Role]inFlightSession{}}
 		r.issues = append(r.issues, issue.walkIssue)
 		r.github.open("legion/"+issue.key, issue.number)
-		r.seedInFlight(issue, phase.Reviewing, status, created)
+		r.seedInFlight(issue, phase.Reviewing, status, created, spec)
 		r.seedPlanInReviewing(issue)
 		r.walks = append(r.walks, issue)
 	}

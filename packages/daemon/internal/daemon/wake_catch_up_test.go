@@ -775,6 +775,7 @@ func TestAReadyReleasesAPacedCatchUpWhoseMomentHasPassed(t *testing.T) {
 // A held row that a newer catch-up drops gives its place up, so the rows behind it move one turn
 // up, and each row left is made due at the moment the pacer lets it out.
 func TestHeldCatchUpsRejoinInIDOrderAndADeletedRowGivesUpItsPlace(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	clock := &waveClock{now: wakeOrigin}
 	pacing := testCatchUpPacing(t, pool, wakepace.New(testWakeRate, testWakeBurst, nil), clock)
@@ -804,7 +805,7 @@ func TestHeldCatchUpsRejoinInIDOrderAndADeletedRowGivesUpItsPlace(t *testing.T) 
 		}
 	}
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := records.DropCatchUps(ctx, tx, keys[1], clock.Now())
+		_, err := records.DropCatchUps(ctx, tx, keys[1])
 		return err
 	}); err != nil {
 		t.Fatal(err)

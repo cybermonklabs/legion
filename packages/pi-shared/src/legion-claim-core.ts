@@ -1,6 +1,7 @@
 import { outage } from "@legion/contracts/http-status";
 import type { LegionRegistration } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
+import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
 import {
   callReadyWithRetry,
   LegionDaemonApiError,
@@ -59,21 +60,54 @@ export interface LegionClaimHost {
    * session's own `claimFirstTurnBoundMs` (`src/claim-first-turn-bound.ts`), which every host
    * reads from its own environment and which holds the default. */
   readonly firstTurnBoundMs: number;
+  /** Tests only: told, on this process's own clock, the moment the deferred claim's bound is
+   *  armed, and which of its two paths then began the claim and when, so a test reads the
+   *  program's own record of when it acted rather than a clock of its own (`ClaimStep`,
+   *  `claimStepRecord` below). Unset in production. */
+  readonly recordClaimStep?: ((step: ClaimStep) => void) | undefined;
   /** The first wait before the role is claimed again after the listener answered the claim 503,
    * doubled at each retry up to `ROLE_CLAIM_RETRY_MAX_DELAY_MS`. Unset, `ROLE_CLAIM_RETRY_FIRST_DELAY_MS`;
    * a test sets it short. */
   readonly roleClaimRetryFirstDelayMs?: number;
-  /** Aborts when the host stops: a claim the listener answered 503 is not made again after it. */
+  /** Aborts when the host stops: the deferred claim's bound is cleared and no claim is made
+   *  from then on, a claim the listener answered 503 is not made again after it, a refused
+   *  `claims/register` is not said, and a failed `claims/ready` at the boot is neither said nor
+   *  sent again (`callReadyWithRetry`). A role regain from then on writes nothing: a regain that
+   *  starts after the abort sends no `claims/ready`, and a regain whose `claims/ready` answers
+   *  after it writes no line, whether that ready passed or failed. */
   readonly signal?: AbortSignal;
   /** Sets the one hook the Envoy heartbeat runs after it re-establishes this session as a role's
    * holder, with why it did (`reclaimed`, `reregistered`). */
   readonly onRoleRegained: (listener: (role: string, reason: string) => Promise<void>) => void;
-  /** Writes one line to the agent's log. */
+  /** Writes one line to the agent's log: every line of the boot's, the `claims/ready` retries'
+   *  included. */
   readonly log: (line: string) => void;
   /** What `stop` does, as a log line names it: `exiting so the daemon launches it again`. */
   readonly stopping: string;
   /** Ends the claim's agent, so the daemon launches it again. */
   readonly stop: () => void;
+}
+
+/** One step of the deferred claim, for `LegionClaimHost.recordClaimStep`: the bound armed, with
+ *  its delay and the `Date.now()` it was armed at; or which path began the claim, the bound's
+ *  timer or the first turn, and the `Date.now()` it began at. That second step is recorded before
+ *  `host.claimRole` is first called, so it says when the claim began, not that the name was
+ *  taken. */
+export type ClaimStep =
+  | { readonly armed: number; readonly boundMs: number }
+  | { readonly claimedBy: "bound" | "first-turn"; readonly at: number };
+
+/** Tests only: the environment variable that names the file `claimStepRecord` appends each
+ *  `ClaimStep` to, one JSON line each. Unset, as every deployment runs, nothing is written. */
+export const CLAIM_RECORD_FILE = "LEGION_CLAIM_RECORD_FILE";
+
+/** A `recordClaimStep` that appends each step to the file `env` names under `CLAIM_RECORD_FILE`
+ *  (`jsonLineRecord`), or undefined where it names none. A write it cannot make is dropped, so
+ *  the record changes nothing the boot does. */
+export function claimStepRecord(
+  env: Record<string, string | undefined>
+): ((step: ClaimStep) => void) | undefined {
+  return jsonLineRecord<ClaimStep>(env, CLAIM_RECORD_FILE);
 }
 
 /** What the boot answers: the claim step it left to run after it, for a caller that waits on it
@@ -118,7 +152,10 @@ export interface LegionClaimBoot {
  * rejects, as a request that never reached the daemon does unlogged: both leave the agent to the
  * daemon's registration deadline. A claim the listener refuses is logged and stops the agent in
  * exactly the same words, now after the daemon may have delivered a task: the relaunch re-sends a
- * delivery that is pending and unconfirmed, the path a death inside a turn already takes.
+ * delivery that is pending and unconfirmed, the path a death inside a turn already takes. A
+ * refusal of the registration, and a failure after a registration, once the host's `signal`
+ * aborted - the host stopping - is not logged, and a failure after a registration is not stopped
+ * on either: the host's stop ends the agent itself.
  */
 export async function bootLegionClaim(host: LegionClaimHost): Promise<LegionClaimBoot> {
   const { daemon } = host;
@@ -127,7 +164,10 @@ export async function bootLegionClaim(host: LegionClaimHost): Promise<LegionClai
     claim = await daemon.register(host.registration);
   } catch (error) {
     if (!(error instanceof LegionDaemonApiError)) throw error;
-    host.log(`claims/register registration failed (${error.status}): ${error.detail}`);
+    // A refusal the host's stop overtook says nothing: the stop ends the agent itself.
+    if (host.signal?.aborted !== true) {
+      host.log(`claims/register registration failed (${error.status}): ${error.detail}`);
+    }
     if (error.status < 400 || outage(error.status)) throw error;
     host.stop();
     return { claimed: Promise.resolve() };
@@ -155,20 +195,26 @@ export async function bootLegionClaim(host: LegionClaimHost): Promise<LegionClai
       secret: claim.secret,
       generation: claim.generation,
     };
-    await callReadyWithRetry("claims/ready", () => daemon.ready(ready));
+    await callReadyWithRetry("claims/ready", () => daemon.ready(ready), host);
     host.onRoleRegained(async (role, reason) => {
       if (role !== claim.claimToken) return;
+      // Once the host's stop began, a regain asks the daemon nothing and says nothing: the stop
+      // ends the agent itself. The stop is read again after the ready, which can answer after it.
+      const stopped = (): boolean => host.signal?.aborted === true;
+      if (stopped()) return;
       try {
-        await callReadyWithRetry("claims/ready after role regain", () => daemon.ready(ready));
+        await callReadyWithRetry("claims/ready after role regain", () => daemon.ready(ready), host);
+        if (stopped()) return;
         host.log(`re-ran claims/ready after role ${role} was ${reason}`);
       } catch (error) {
+        if (stopped()) return;
         host.log(
           `claims/ready after role ${role} was ${reason} failed; the daemon's queued task stays undelivered until the next regain or boot: ${messageFor(error)}`
         );
       }
     });
   } catch (error) {
-    stopAfterRegistration(host, claim.claimToken, error);
+    if (host.signal?.aborted !== true) stopAfterRegistration(host, claim.claimToken, error);
     return { claimed: Promise.resolve() };
   }
   return { claimed: claimRoleAtFirstTurn(host, claim.claimToken, claim.replaces, firstTurn) };
@@ -231,6 +277,10 @@ function listenForFirstTurn(host: LegionClaimHost): (claim: () => void) => void 
  * meanwhile: the role's messages wait for it, with the holder the claim would have replaced or on
  * the role's kept lane, or reach it already where the claim stands. The promise answers when the
  * step has run, either way, and never rejects.
+ *
+ * A host whose `signal` aborts - the host stopping - claims nothing from then on (R24 of
+ * dispatch://INFRA-3589): the abort clears the bound, and a first turn the host reports after it
+ * runs no claim. The promise answers at the abort, as a step that ran.
  */
 function claimRoleAtFirstTurn(
   host: LegionClaimHost,
@@ -240,13 +290,22 @@ function claimRoleAtFirstTurn(
 ): Promise<void> {
   const done = Promise.withResolvers<void>();
   let ran = false;
-  const claim = (): void => {
+  // The host's stop: the bound goes, and no claim runs after it.
+  const stop = (): void => {
     if (ran) return;
     ran = true;
     clearTimeout(bound);
+    done.resolve();
+  };
+  const claim = (by: "bound" | "first-turn"): void => {
+    if (ran) return;
+    ran = true;
+    clearTimeout(bound);
+    host.signal?.removeEventListener("abort", stop);
+    host.recordClaimStep?.({ claimedBy: by, at: Date.now() });
     void (async () => {
       try {
-        await claimRoleAgainOnBusy(() => host.claimRole(role, replaces), role, {
+        await claimRoleAgainOnBusy(() => host.claimRole(role, replaces), roleClaimWords(role), {
           log: host.log,
           firstDelayMs: host.roleClaimRetryFirstDelayMs,
           signal: host.signal,
@@ -257,9 +316,14 @@ function claimRoleAtFirstTurn(
       done.resolve();
     })();
   };
-  const bound = setTimeout(claim, host.firstTurnBoundMs);
+  // Recorded before the timer is armed, so the bound it fires at is no earlier than this record
+  // plus its delay.
+  host.recordClaimStep?.({ armed: Date.now(), boundMs: host.firstTurnBoundMs });
+  const bound = setTimeout(() => claim("bound"), host.firstTurnBoundMs);
   bound.unref?.();
-  firstTurn(claim);
+  if (host.signal?.aborted === true) stop();
+  else host.signal?.addEventListener("abort", stop, { once: true });
+  firstTurn(() => claim("first-turn"));
   return done.promise;
 }
 
@@ -268,23 +332,40 @@ const ROLE_CLAIM_RETRY_FIRST_DELAY_MS = 1_000;
 const ROLE_CLAIM_RETRY_MAX_DELAY_MS = 30_000;
 
 /**
- * Makes `claim`, a claim of Envoy role `role`, and makes it again while the listener answers it
- * 503 (`listenerAskedToClaimAgain`) and asks for the claim again: it wrote no claim - every try of
+ * What `claimRoleAgainOnBusy`'s log line calls the call it makes again: `what` was answered 503,
+ * and `again` is how the line says it is made again (`claiming it again`).
+ */
+export interface AgainOnBusyWords {
+  readonly what: string;
+  readonly again: string;
+}
+
+/** The words of a claim of Envoy role `role` (`AgainOnBusyWords`). */
+export function roleClaimWords(role: string): AgainOnBusyWords {
+  return { what: `claim of Envoy role ${role}`, again: "claiming it again" };
+}
+
+/**
+ * Makes `claim`, a claim of an Envoy role, and makes it again while the listener answers it 503
+ * (`listenerAskedToClaimAgain`) and asks for the claim again: it wrote no claim - every try of
  * its write met a conflict, or the takeover record a claim writes first did not store - or the
  * claim landed and stands, and only the handover of the session it names as replaced was not
  * judged or its record did not store (`claimStandsWithoutHandover`), which the listener's answer
- * says. The wait starts at `firstDelayMs` (`ROLE_CLAIM_RETRY_FIRST_DELAY_MS` unset) and doubles up
- * to `ROLE_CLAIM_RETRY_MAX_DELAY_MS`, with one `log` line per wait naming the attempt the listener
+ * says. The same holds for any call the listener answers 503 and asks for again, such as a
+ * subscription an edge listener refuses while it cannot read the project's repositories: `words`
+ * names the call in the log line (`roleClaimWords` for a role claim). The wait starts at
+ * `firstDelayMs` (`ROLE_CLAIM_RETRY_FIRST_DELAY_MS` unset) and doubles up to
+ * `ROLE_CLAIM_RETRY_MAX_DELAY_MS`, with one `log` line per wait naming the attempt the listener
  * answered and its answer, and the 503 itself beside it, so a caller can say which of the two it
- * waits on; the timer is unref'd, so it holds no process open. Any other failure is thrown at once,
- * for the caller to stop on. An aborted `signal` - the host stopping - ends the
- * waiting with the last 503 thrown and claims no more, so no claim after a stop makes a session the
- * host ended live again. With `maxAttempts`, the 503 of the last attempt is thrown, for a claim a
- * person is waiting on to fail where they see it.
+ * waits on; the timer is unref'd, so it holds no process open. Any other failure is thrown at
+ * once, for the caller to stop on. An aborted `signal` - the host stopping - ends the
+ * waiting with the last 503 thrown and makes no more calls, so no claim after a stop makes a
+ * session the host ended live again. With `maxAttempts`, the 503 of the last attempt is thrown,
+ * for a claim a person is waiting on to fail where they see it.
  */
 export async function claimRoleAgainOnBusy(
   claim: () => Promise<void>,
-  role: string,
+  words: AgainOnBusyWords,
   options: {
     readonly log: (line: string, error: unknown) => void;
     readonly firstDelayMs?: number | undefined;
@@ -302,7 +383,7 @@ export async function claimRoleAgainOnBusy(
       if (!listenerAskedToClaimAgain(error) || options.signal?.aborted) throw error;
       if (options.maxAttempts !== undefined && attempt >= options.maxAttempts) throw error;
       options.log(
-        `claim of Envoy role ${role} was answered 503 at attempt ${attempt}; claiming it again in ${wait} ms: ${messageFor(error)}`,
+        `${words.what} was answered 503 at attempt ${attempt}; ${words.again} in ${wait} ms: ${messageFor(error)}`,
         error
       );
       const waited = Promise.withResolvers<void>();

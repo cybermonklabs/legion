@@ -1,4 +1,6 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   askgateState,
   bytesDigest,
@@ -26,6 +28,7 @@ import {
   unhostedDispatch,
 } from "./dispatch-commands/host-session";
 import { printsJson } from "./dispatch-commands/issues";
+import { isJobResult, jobResultCommand, type ResultBound } from "./dispatch-commands/job-result";
 import { loginCommand } from "./dispatch-commands/login";
 import {
   documentBytesRefusal,
@@ -38,6 +41,7 @@ import {
   checkDispatchCall,
   dispatchServerUrls,
   dryRunAsksDispatch,
+  type ExecuteDispatchToolInput,
   executeDispatchTool,
 } from "./dispatch-execute";
 import { unstorableBytes } from "./dispatch-file-text";
@@ -64,6 +68,7 @@ import { followedAsk, followNoticeText } from "./dispatch-subscribe";
 import type { SectionOff } from "./envoy-config";
 import { messageFor } from "./errors";
 import { nearestAncestorNamed } from "./process-ancestry";
+import { printable } from "./runner-log";
 import { sessionDispatchSettings, sessionEnvoySettings } from "./session-settings";
 import { ToolInputError } from "./tool-input-errors";
 import { createEnvoyClient, EnvoyApiError } from "./transport";
@@ -84,6 +89,11 @@ export interface DispatchCliIo {
   readText(path: string): string;
   readonly cwd: string;
   readonly fetchImpl?: typeof fetch;
+  /** The `User-Agent` a Dispatch request of the call sends (`dispatchCommandUserAgent`). */
+  readonly userAgent?: string;
+  /** The one bound of a CI job's `dispatch result --project` (`ResultBound`, its default in
+   *  dispatch-commands/job-result.ts), which a test shortens to run it on the real clock. */
+  readonly resultBound?: ResultBound;
   /** How long a dry run waits on Dispatch for its step's answer (`DRY_RUN_DEADLINE_MS` unless
    *  set); a test sets a shorter one. */
   readonly dryRunDeadlineMs?: number;
@@ -93,6 +103,46 @@ export interface DispatchCliIo {
   /** Waits between two polls of `dispatch login --device`'s code; a timer by default, a seam for
    *  a test that answers the poll at once. */
   readonly sleep?: ((ms: number, signal?: AbortSignal) => Promise<void>) | undefined;
+}
+
+/** What the `dispatch` command names itself when no host plugin's bundle runs it: a checkout's
+ *  `bin/dispatch.ts`, which no release built. */
+export const DISPATCH_COMMAND_SOURCE_USER_AGENT = "dispatch/0.0.0-dev (source)";
+
+/** A `User-Agent` token's characters: printable ASCII with no space, so no manifest can make a
+ *  header value that fetch refuses and every call fails on. */
+const USER_AGENT_TOKEN = /^[\x21-\x7e]+$/;
+
+/**
+ * The `User-Agent` of the `dispatch` command whose module is at `moduleUrl` (its
+ * `import.meta.url`): `dispatch/<version> (<package>)` of the host plugin that ships it, read from
+ * the `package.json` at the plugin's root, the directory above the `dist/` the hosts' builds write
+ * the bundle into as `dist/dispatch.js`.
+ * Any other module, `bin/dispatch.ts` run from a checkout, or a bundle whose
+ * manifest gives no name and version, is `DISPATCH_COMMAND_SOURCE_USER_AGENT`. It never throws: no
+ * call is refused for how it names itself.
+ */
+export function dispatchCommandUserAgent(moduleUrl: string): string {
+  try {
+    const bundle = fileURLToPath(moduleUrl);
+    const dist = dirname(bundle);
+    if (basename(bundle) !== "dispatch.js" || basename(dist) !== "dist") {
+      return DISPATCH_COMMAND_SOURCE_USER_AGENT;
+    }
+    const manifest: unknown = JSON.parse(readFileSync(join(dist, "..", "package.json"), "utf8"));
+    if (typeof manifest !== "object" || manifest === null)
+      return DISPATCH_COMMAND_SOURCE_USER_AGENT;
+    const name: unknown = Reflect.get(manifest, "name");
+    const version: unknown = Reflect.get(manifest, "version");
+    return typeof name === "string" &&
+      typeof version === "string" &&
+      USER_AGENT_TOKEN.test(name) &&
+      USER_AGENT_TOKEN.test(version)
+      ? `dispatch/${version} (${name})`
+      : DISPATCH_COMMAND_SOURCE_USER_AGENT;
+  } catch {
+    return DISPATCH_COMMAND_SOURCE_USER_AGENT;
+  }
 }
 
 /** Claude Code reads back at most 30,000 characters of a command's output by default
@@ -238,6 +288,9 @@ export function fitOutput(
  * Code's rule. Recomputing the file from a shell's other variables would follow ones a launcher or
  * an outer session left there. Memory a long-lived host kept across calls lives in the session's
  * state directory.
+ *
+ * The one call that runs as no session is a CI job's `dispatch result --project`
+ * (`jobResultCommand`, dispatch-commands/job-result.ts), which reads none of the above.
  */
 /**
  * The host this command runs under. `DISPATCH_HOST` names it, else Claude Code's
@@ -345,6 +398,7 @@ async function runProxyCommand(
     cwd: io.cwd,
     config,
     sessionId,
+    userAgent: io.userAgent,
     stderr: (text) => io.stderr(text),
   });
 }
@@ -437,24 +491,26 @@ export async function runDispatchCli(
     return await runProxyCommand(argv.slice(1), env, rawEnv, io, ledgerHost);
   }
 
+  // A CI job's call prints into its runner's log, a refusal of its argv included: a problem can
+  // repeat a word of the argv, such as an unknown flag or a file it could not read, so each is
+  // printed as `printable` text (`jobResultCommand`).
+  const job = isJobResult(argv);
   let parsed: ParsedCommand;
   try {
     parsed = parseCommand(argv, io);
   } catch (error) {
-    return refuse(`dispatch: ${messageFor(error)}`, USAGE);
+    return refuse(`dispatch: ${job ? printable(messageFor(error)) : messageFor(error)}`, USAGE);
   }
   if (parsed.kind === "help") {
     print(parsed.tool === undefined ? commandsHelp() : commandHelp(parsed.tool));
     return OK;
   }
   if (parsed.kind === "refused") {
+    const problems = job ? parsed.problems.map(printable) : parsed.problems;
     return parsed.tool === undefined
-      ? refuse(
-          [`dispatch: ${parsed.problems.join("\n")}`, "Run dispatch --help."].join("\n"),
-          USAGE
-        )
+      ? refuse([`dispatch: ${problems.join("\n")}`, "Run dispatch --help."].join("\n"), USAGE)
       : refuse(
-          new ToolInputError(parsed.tool, parsed.problems, defined("aboutAFlag", parsed.aboutAFlag))
+          new ToolInputError(parsed.tool, problems, defined("aboutAFlag", parsed.aboutAFlag))
             .message,
           USAGE,
           parsed.tool
@@ -512,10 +568,15 @@ export async function runDispatchCli(
     command?.documentPathField === undefined ? undefined : parsed.args[command.documentPathField];
   let pathBytes: Uint8Array<ArrayBuffer> | undefined;
   if (typeof uploadPath === "string") {
-    const read = await documentFileRead(uploadedFile(io.cwd, uploadPath));
+    const uploadName = parsed.args.name;
+    const read = await documentFileRead(
+      uploadedFile(io.cwd, uploadPath, typeof uploadName === "string" ? uploadName : undefined)
+    );
     if (read.kind === "refused") return refuse(messageFor(read.refusal), REFUSED, parsed.tool);
     if (read.kind === "passed") pathBytes = read.bytes;
   }
+
+  if (job) return await jobResultCommand(parsed, env, io, print, refuse);
 
   // `dispatch api` also runs where no host is found (`commandHost`), as in a GitHub Actions job,
   // like `dispatch login`: it reads Dispatch from the environment alone (`unhostedDispatch`),
@@ -544,8 +605,11 @@ export async function runDispatchCli(
     if ("problem" in resolved) return refuse(resolved.problem, USAGE, parsed.tool);
     const { url, credential } = resolved.config;
     try {
-      const client = new DispatchClient(url, credential, io.fetchImpl ?? fetch);
+      const client = new DispatchClient(url, credential, io.fetchImpl ?? fetch, {
+        userAgent: io.userAgent,
+      });
       const result = await sendApiCall(args, env, client);
+      for (const warning of result.warnings ?? []) io.stderr(`${warning}\n`);
       if (result.body === undefined) print(result.text);
       else writeBody(result.body);
       return OK;
@@ -614,6 +678,7 @@ export async function runDispatchCli(
           return new DispatchClient(settings.url, settings.credential, io.fetchImpl ?? fetch, {
             signal: deadline,
             ...askOnceWithinDryRun(deadlineMs),
+            userAgent: io.userAgent,
           });
         },
       });
@@ -647,6 +712,25 @@ export async function runDispatchCli(
   for (const line of resolved.warnings) note(line);
   if ("problem" in resolved) return refuse(resolved.problem, USAGE, parsed.tool);
   const { config } = resolved;
+  // The fields the executeDispatchTool calls below share,
+  // named once so that a field added here reaches them. A function rather than a value, so the
+  // session's title file is read as a call is built: inside that call's try, which makes a
+  // file that cannot be read the call's refusal (and the record's ledger entry), and for the
+  // record only after its AskGate check and its session prune, which can return first or remove
+  // the session's directory.
+  const callFields = (): Pick<
+    ExecuteDispatchToolInput,
+    "cwd" | "host" | "sessionId" | "sessionTitle" | "config" | "env" | "fetchImpl" | "userAgent"
+  > => ({
+    cwd: io.cwd,
+    host,
+    sessionId,
+    sessionTitle: env.DISPATCH_SESSION_TITLE ?? readSessionTitle(dir),
+    config,
+    env,
+    ...(io.fetchImpl === undefined ? {} : { fetchImpl: io.fetchImpl }),
+    ...(io.userAgent === undefined ? {} : { userAgent: io.userAgent }),
+  });
 
   // A `dispatch result` record's dry run (`dryRunAsksDispatch`) prints the JSON, then the
   // pull-request body line the record would print, which Dispatch writes and records nothing
@@ -656,15 +740,9 @@ export async function runDispatchCli(
   if (parsed.dryRun) {
     try {
       const result = await executeDispatchTool({
+        ...callFields(),
         tool: parsed.tool,
         args: parsed.args,
-        cwd: io.cwd,
-        host,
-        sessionId,
-        sessionTitle: env.DISPATCH_SESSION_TITLE ?? readSessionTitle(dir),
-        config,
-        env,
-        ...(io.fetchImpl === undefined ? {} : { fetchImpl: io.fetchImpl }),
         dryRun: true,
       });
       print(`${JSON.stringify(parsed.args, null, 2)}\n\n${result.text}`);
@@ -682,7 +760,7 @@ export async function runDispatchCli(
   // this directory) posts a gated write only with one marker the gate minted for this exact argv,
   // whatever ran the CLI. A session no live process records needs none.
   let uploadBytes: Uint8Array | undefined;
-  if (gatedWrite(parsed.tool, parsed.args)) {
+  if (gatedWrite(parsed.tool, parsed.args, io.cwd)) {
     const notCalled = `dispatch ${commandName(parsed.tool)} was not called:`;
     try {
       const gate = askgateState(dir);
@@ -828,18 +906,12 @@ export async function runDispatchCli(
   let code: number;
   try {
     const result = await executeDispatchTool({
+      ...callFields(),
       tool,
       args,
-      cwd: io.cwd,
       // AskGate's bytes, where its check read the file, are the bytes it digested, so they are sent
       // in place of those read once the flags were read.
       ...defined("uploadBytes", uploadBytes ?? pathBytes),
-      host,
-      sessionId,
-      sessionTitle: env.DISPATCH_SESSION_TITLE ?? readSessionTitle(dir),
-      config,
-      env,
-      ...(io.fetchImpl === undefined ? {} : { fetchImpl: io.fetchImpl }),
       subscriptions,
     });
     text = result.text;
@@ -894,7 +966,10 @@ export async function runDispatchCli(
       // of the wrong shape or an ask id prefix matching no ask, only the call reaches.
       // Everything else here exits 1. That is Dispatch's own refusal or failure, a Dispatch the
       // command cannot reach, a trade at the secrets broker that fails, and a call that writes
-      // nothing whose answer Dispatch kept no copy of.
+      // nothing whose answer Dispatch kept no copy of. No argument of the command reaches the
+      // client's refusal of a path value that names nothing (`DispatchEmptyPathError`): each flag
+      // whose value goes into a URL path is a `path` field of IDENTIFIER_FIELDS
+      // (`dispatch-command.ts`), which the parse refuses first, naming the flag.
       code = error instanceof ToolInputError ? USAGE : REFUSED;
     }
   }

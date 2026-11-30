@@ -543,12 +543,12 @@ func TestRecordingAnIssueOnANewRepositoryHearsItInTheSamePass(t *testing.T) {
 
 // A launch of an issue whose record names a repository the cache set does not hold — a production
 // check's look on a done issue, whose repository no live record names any longer — prepares that
-// repository first and adds it to the cache set and the heard set (launchRepository, INFRA-4401
-// D8), so the pod it launches finds the repository's cache, with no restart. The launch works the
-// record's repository at the record's default branch. Control (dispatch://INFRA-4401 check a-go,
-// item 3b): with the launch's preparation deleted (repositoryOf's launch path), the repository is
-// neither cached nor heard. The done record is written through the bare store, so no read of the
-// live records it would ask for replaces the cache set the launch adds to.
+// repository first and adds it to the cache set and the heard set (issueLaunchRepository,
+// INFRA-4401 D8), so the pod it launches finds the repository's cache, with no restart. The launch
+// works the record's repository at the record's default branch. Control (dispatch://INFRA-4401
+// check a-go, item 3b): with the launch's preparation deleted (repositoryOf's launch path), the
+// repository is neither cached nor heard. The done record is written through the bare store, so
+// no read of the live records it would ask for replaces the cache set the launch adds to.
 func TestALaunchAddsItsRepositoryToTheCacheSetAndTheHeardSet(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -558,9 +558,9 @@ func TestALaunchAddsItsRepositoryToTheCacheSetAndTheHeardSet(t *testing.T) {
 	if slices.Contains(repositoryNames(w.cacheRepositories()), strangerNamed) || slices.Contains(githubFilterSubjects(t, stream), heard) {
 		t.Fatalf("%s cached or heard before the launch, want neither: no live record names it and the boot did not read its record", strangerNamed)
 	}
-	repo, branch, err := w.launchRepository(ctx, "LEGION-942")
+	repo, branch, err := launchedRepository(ctx, w, "LEGION-942")
 	if err != nil || repo.String() != strangerNamed || branch != "trunk" {
-		t.Fatalf("launchRepository = %s@%s, %v; want the record's %s@trunk", repo, branch, err, strangerNamed)
+		t.Fatalf("issueLaunchRepository = %s@%s, %v; want the record's %s@trunk", repo, branch, err, strangerNamed)
 	}
 	if reads := installs.reads("implement " + strangerNamed); reads != 1 {
 		t.Fatalf("the launch made %d reads of the implement App's installation on %s, want its preparation's one", reads, strangerNamed)
@@ -697,13 +697,9 @@ func (i *bootCountedInstallations) InstalledUnder(ctx context.Context, role appa
 	return i.InstalledOn(ctx, role, repo)
 }
 
-// The boot's listing asks GitHub nothing for a repository no record names. It runs inside the
-// boot's bounded reconcile (readinessAttempt(workflow.reconcile, bootTimeout, …)), where the
-// installation reads of tens of todo issues on such repositories, or two slow ones, used the
-// bound up, failed every read after it at once and then the boot attempt itself. The issue is
-// left unread instead, with the marker the recovery reads, and the refresher's recovery after the
-// boot reads the repository once and admits the issue on GitHub's answer, with nothing said on
-// it. A person's own todo issue on another such repository is read for by neither.
+// The reconcile's listing reads GitHub for no unrecorded repository. It leaves the issue
+// unread for the refresher, which reads the repository after boot and admits the issue only
+// on GitHub's answer. Neither reads GitHub for a person's own todo issue.
 func TestTheBootsListingAsksGitHubNothingForARepositoryNoRecordNamesAndItsRecoveryAdmitsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

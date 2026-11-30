@@ -10,11 +10,16 @@
 // content whatever its type, JSON included, so it is never parsed. A 2xx whose body holds a
 // credential the command presented is not printed: it is refused (`DispatchCredentialEchoError`).
 // The contract's rule refused a path that could leave `/api/v1` (`apiPathProblem`), and a body
-// with no method (`apiCallProblem`), before this runs. The request goes once
-// (`DispatchClient.readRoute` and `sendRoute`), and once more only after Dispatch answers that
-// the token it presented is not live (Dispatch authenticated nothing, so nothing ran), with no
-// redirect followed and no `Idempotency-Key`. A refusal is thrown as the client throws it,
-// Dispatch's own error among them, which the command prints and exits 1 on.
+// with no method (`apiCallProblem`), before this runs. The request goes through
+// `DispatchClient.readRoute` or `sendRoute`, with no redirect followed and no `Idempotency-Key`,
+// and is sent again only after an answer that says sending it again repeats nothing: once more
+// after Dispatch answers that the token it presented is not live (Dispatch authenticated
+// nothing, so nothing ran), and, once the answer's `Retry-After` passes, after a
+// `429 OVERLOADED` or `429 EDIT_QUEUE_FULL` (Dispatch answers both before the request runs) or a
+// GET's `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, three sends at most and no wait past the
+// client's deadline. A refusal is thrown as the client throws it, Dispatch's own error among
+// them, which the command prints and exits 1 on, and so is a write that may have taken effect,
+// which the client throws as a `DispatchWriteUnsettledError` (`#send` says which).
 //
 // A script and a job send it too: a broker token is bound to a key, so no script can send it as a
 // bearer. Where no host is found, as in a GitHub Actions job, the CLI reads Dispatch from the
@@ -28,6 +33,7 @@ import { type AskgateState, askgateState } from "../askgate-marker";
 import type { DispatchClient } from "../dispatch-http";
 import { SESSION_VARIABLES, sessionDirectory } from "../dispatch-session-directory";
 import { ToolInputError } from "../tool-input-errors";
+import { ReadCut } from "./as-of";
 import {
   type DispatchToolResult,
   defined,
@@ -74,10 +80,16 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "PATCH", pattern: "/api/v1/asks/{id}", commands: ["edit-ask"] },
   { method: "POST", pattern: "/api/v1/asks/{id}/resolve", commands: ["resolve-ask"] },
   { method: "PUT", pattern: "/api/v1/asks/{id}/followers/{session}", commands: ["follow"] },
-  { method: "DELETE", pattern: "/api/v1/asks/{id}/followers/{session}", commands: ["follow"] },
+  { method: "DELETE", pattern: "/api/v1/asks/{id}/followers/{session}", commands: ["unfollow"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/comments", commands: ["comment", "suggest"] },
   { method: "POST", pattern: "/api/v1/artifacts/{id}/comments", commands: ["comment", "suggest"] },
   { method: "POST", pattern: "/api/v1/comments/{id}/resolve", commands: ["resolve-comment"] },
+  { method: "PUT", pattern: "/api/v1/comments/{id}/followers/{session}", commands: ["follow"] },
+  {
+    method: "DELETE",
+    pattern: "/api/v1/comments/{id}/followers/{session}",
+    commands: ["unfollow"],
+  },
   // The author's corrections of its own comment and issue message.
   { method: "PATCH", pattern: "/api/v1/comments/{id}", commands: ["edit-comment"] },
   { method: "DELETE", pattern: "/api/v1/comments/{id}", commands: ["delete-comment"] },
@@ -108,6 +120,8 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/issues/{key}/results", commands: ["result"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/results/dry-run", commands: ["result"] },
   { method: "POST", pattern: "/api/v1/results/{id}/retract", commands: ["result"] },
+  // A CI job's result of a check of the spec files (`dispatch result --project`).
+  { method: "POST", pattern: "/api/v1/projects/{key}/results", commands: ["result"] },
   { method: "POST", pattern: "/api/v1/deploys", commands: ["deploy"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/handoffs/{phase}", commands: ["handoff-write"] },
   // The first two also carry the pictures of a comment, an ask or a message (`postWithPictures`,
@@ -237,6 +251,12 @@ function gatedWriteRefusal(
  * Dispatch's JSON, printed for `jq` as every command prints it, or any other 2xx's body as
  * `body`, the bytes that came (an attachment, a body that is not JSON, a bodiless 204's none),
  * which its details record by their Content-Type and their count alone.
+ *
+ * An answer at a cut, under a token that carries one or with `as_of` in the path, leaves fields
+ * out, and its body alone does not tell a field left out from a field that does not exist. So a
+ * read adds the `Left out at <cut>:` line that every read at a cut prints (`ReadCut.line`) to the
+ * result's warnings, which the CLI writes to stderr: stdout stays the body alone. An answer that
+ * names no cut adds no warning.
  */
 export async function sendApiCall(
   args: ToolArguments,
@@ -249,20 +269,29 @@ export async function sendApiCall(
     const refusal = gatedWriteRefusal(method, path, env);
     if (refusal !== undefined) throw refusal;
   }
+  const cuts: ReadCut[] = [];
   const answer =
     method === undefined
-      ? await client.readRoute(path)
+      ? await client.readRoute(path, {
+          answeredAt: (cut) => {
+            cuts.push(new ReadCut(cut));
+          },
+          absent: (pointers) => cuts[0]?.absent(pointers),
+        })
       : await client.sendRoute(method, path, optionalString(args, "body"));
+  const warnings = cuts.map((cut) => cut.line());
   const details = { path, ...defined("method", method) };
+  const warned = warnings.length === 0 ? {} : { warnings };
   if ("body" in answer) {
     const { body, type } = answer;
     return {
       text: `the answer's body as it came: ${body.byteLength} bytes (${type ?? "no Content-Type"})`,
       body,
       details: { ...details, ...defined("content_type", type), bytes: body.byteLength },
+      ...warned,
     };
   }
-  return { text: JSON.stringify(answer.payload, null, 2), details };
+  return { text: JSON.stringify(answer.payload, null, 2), details, ...warned };
 }
 
 /**

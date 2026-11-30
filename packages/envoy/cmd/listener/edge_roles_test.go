@@ -559,7 +559,7 @@ func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, move
 		// The send judges the holder it resolves on the record its resolution reads
 		// (roleHolderSessions.Holder, which reads the bucket for a holder past the live window) through
 		// edgeScope.holderConfirmed, so the guard reads the record and judges it the same way.
-		read, err := roleHolderSessions{rig.deps.sessions}.Holder(context.Background(), movedTo)
+		read, err := roleHolderSessions{rig.deps.sessions, rig.deps.clk()}.Holder(context.Background(), movedTo)
 		if err != nil {
 			t.Fatalf("UNKNOWN: the resolution's read of %s: %v", movedTo, err)
 		}
@@ -584,7 +584,8 @@ func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, move
 	ctx, cancel := context.WithDeadline(context.Background(), arrived.Add(publishDeliveryWindow))
 	defer cancel()
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-in-process")
-	sendToRole(ctx, recorder, scope, record, rig.deps, item, senderOf(httptest.NewRequest(http.MethodPost, "/v1/messages/publish", nil), item), nil, role, false, arrived, nil)
+	keep := false
+	sendToRole(ctx, recorder, scope, record, rig.deps, item, senderOf(httptest.NewRequest(http.MethodPost, "/v1/messages/publish", nil), item), listenerwire.PublishRequest{Keep: &keep}, role, arrived, nil)
 	body := strings.TrimSpace(recorder.Body.String())
 	t.Logf("the send to %s after %d forwards answered %d, Retry-After %q: %s", role, forwards.Load(), recorder.Code, recorder.Header().Get("Retry-After"), body)
 	var answer listenerwire.APIError

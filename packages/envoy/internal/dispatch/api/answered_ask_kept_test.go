@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -120,12 +121,12 @@ func TestAnAgentCannotDropAnAnsweredAsk(t *testing.T) {
 				versions := len(documentVersions(t, handler, issue.PrimaryArtifactID))
 				refused := sessionRequest(t, handler, http.MethodPost, path, body)
 				if refused.Code != http.StatusConflict {
-					t.Fatalf("the agent's %s was not refused: status=%d body=%s, want 409 %s", write.name, refused.Code, refused.Body.String(), codeAnsweredAskKept)
+					t.Fatalf("the agent's %s was not refused: status=%d body=%s, want 409 %s", write.name, refused.Code, refused.Body.String(), apicode.AnsweredAskKept.V1Name())
 				}
 				want := fmt.Sprintf("ask dispatch://%s/ask/%s, asking %q, is answered; ", issue.Key, askID, keptAskQuestion) +
 					fmt.Sprintf(write.refusal, "dispatch://"+issue.Key+"/spec#b-chosen")
-				if refusal := decodeBody[errorBody](t, refused); refusal.Code != codeAnsweredAskKept || refusal.Error != want {
-					t.Fatalf("the agent's %s was refused %#v, want %s saying\n%s", write.name, refusal, codeAnsweredAskKept, want)
+				if refusal := decodeBody[errorBody](t, refused); refusal.Code != apicode.AnsweredAskKept.V1Name() || refusal.Error != want {
+					t.Fatalf("the agent's %s was refused %#v, want %s saying\n%s", write.name, refusal, apicode.AnsweredAskKept.V1Name(), want)
 				}
 				if after := len(documentVersions(t, handler, issue.PrimaryArtifactID)); after != versions {
 					t.Fatalf("the agent's refused %s left the document %d versions, want the %d it had", write.name, after, versions)

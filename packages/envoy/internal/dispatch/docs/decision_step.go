@@ -210,16 +210,21 @@ func countDecisionStepOwed(ctx context.Context, q graphstore.Queryer) (DecisionS
 }
 
 // NewDecisionStep is the step of a process serving commit, the commit it registers
-// (processes.Instance.Commit), over database, logging through logger (slog.Default when nil).
+// (processes.Instance.Commit), over database, logging through logger: nil writes each line where
+// the default logger points as the line is written (logTo), as the document service's Deps.Logger
+// does, so the step keeps logger as it is handed and resolves it at each line.
 // kept for one release: decisions-step
 func NewDecisionStep(database *store.Store, commit string, logger *slog.Logger) *DecisionStep {
-	if logger == nil {
-		logger = slog.Default()
-	}
 	return &DecisionStep{
 		database: database, commit: commit, logger: logger, interval: BlockIndexReconcileInterval,
 		catchUpOwed: true, backfillUnknown: true, recount: true, horizon: events.NewHorizon(database.Pool),
 	}
+}
+
+// log is the logger a line of the step is written to (logTo of its logger).
+// kept for one release: decisions-step
+func (s *DecisionStep) log() *slog.Logger {
+	return logTo(s.logger)
 }
 
 // decisionStepLock is the session advisory lock the step's first two phases take ("DDECISNS"), a
@@ -284,7 +289,7 @@ func (c *stepConn) lock(ctx context.Context, key int64, wait bool) (bool, error)
 // release gives the connection back to the pool: at once where it holds no lock, and otherwise
 // through duty.FreeSessionLock, which returns it only once Postgres answers that the unlock freed
 // the lock and closes it otherwise, so a pooled connection that may still hold a lock of the step's
-// serves no later caller and keeps no other process's boot waiting.
+// serves no later caller and keeps no other process's boot waiting. Its lines go to logger (logTo).
 // kept for one release: decisions-step
 func (c *stepConn) release(logger *slog.Logger) {
 	if c.held == 0 {
@@ -295,10 +300,10 @@ func (c *stepConn) release(logger *slog.Logger) {
 	switch {
 	case err == nil:
 	case errors.Is(err, duty.ErrSessionClosed):
-		logger.Info("dispatch: the decisions step's connection was closed before its unlock; its session ended the lock",
+		logTo(logger).Info("dispatch: the decisions step's connection was closed before its unlock; its session ended the lock",
 			"key", c.held, "error", err)
 	default:
-		logger.Error("dispatch: the decisions step's lock was not released; its connection leaves the pool",
+		logTo(logger).Error("dispatch: the decisions step's lock was not released; its connection leaves the pool",
 			"key", c.held, "error", err)
 	}
 }
@@ -381,14 +386,14 @@ func (s *DecisionStep) Tick(ctx context.Context) error {
 	s.recount = true
 	if work.backfill {
 		if err := s.backfill(ctx); err != nil {
-			s.logger.Error("dispatch: decisions step backfill; the next tick tries again", "error", err)
+			s.log().Error("dispatch: decisions step backfill; the next tick tries again", "error", err)
 		}
 	}
 	// kept for one release: catch-up
 	if catchUp {
 		failed, err := s.catchUp(ctx)
 		if err != nil {
-			s.logger.Error("dispatch: decisions step catch-up; the next tick tries again", "error", err)
+			s.log().Error("dispatch: decisions step catch-up; the next tick tries again", "error", err)
 		}
 		s.catchUpOwed = work.other || failed || err != nil
 		// The restore's finder reads an ask's answer from its node, which an answer the catch-up
@@ -403,10 +408,10 @@ func (s *DecisionStep) Tick(ctx context.Context) error {
 		return err
 	}
 	if pass, err := s.RestoreAndConvert(ctx, "", true, false); err != nil {
-		s.logger.Error("dispatch: decisions step restore and conversion; the next tick tries again", "error", err)
+		s.log().Error("dispatch: decisions step restore and conversion; the next tick tries again", "error", err)
 	} else {
 		for _, failure := range pass.Failed {
-			s.logger.Error("dispatch: decisions step restore and conversion of an issue; the next tick tries again",
+			s.log().Error("dispatch: decisions step restore and conversion of an issue; the next tick tries again",
 				"issue", failure.Issue, "error", failure.Err)
 		}
 	}
@@ -444,7 +449,7 @@ func (s *DecisionStep) UseDocuments(documents *Service) {
 func (s *DecisionStep) Run(ctx context.Context) {
 	for {
 		if err := s.Tick(ctx); err != nil && ctx.Err() == nil {
-			s.logger.Warn("dispatch: decisions step tick; the next tick tries again", "error", err)
+			s.log().Warn("dispatch: decisions step tick; the next tick tries again", "error", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -586,7 +591,7 @@ func (s *DecisionStep) recountOwed(ctx context.Context, other bool) error {
 		return err
 	}
 	s.owed.Store(&owed)
-	s.logger.Info("dispatch: decisions step counted what it owes",
+	s.log().Info("dispatch: decisions step counted what it owes",
 		"owed", owed.Total, "decisions_documents", owed.DecisionsDocuments,
 		"answers_left_spec", owed.AnswersLeftSpec, "gated_steps_lists", owed.GatedStepsLists,
 		"commit", s.commit)
@@ -603,12 +608,12 @@ func (s *DecisionStep) backfill(ctx context.Context) error {
 	done, err := graphcensus.BackfillAsks(ctx, s.database)
 	for _, kind := range done.Kinds {
 		if kind.Rows > 0 {
-			s.logger.Info("dispatch: decisions step stated rows written before this release on the store",
+			s.log().Info("dispatch: decisions step stated rows written before this release on the store",
 				"kind", kind.Kind, "rows", kind.Rows, "tuples", kind.Tuples, "remaining", kind.Remaining)
 		}
 	}
 	if done.Moved != nil {
-		s.logger.Error("dispatch: decisions step left rows whose node the store holds in another project", "error", done.Moved)
+		s.log().Error("dispatch: decisions step left rows whose node the store holds in another project", "error", done.Moved)
 	}
 	if err != nil {
 		return fmt.Errorf("decisions step, the backfill: %w", err)

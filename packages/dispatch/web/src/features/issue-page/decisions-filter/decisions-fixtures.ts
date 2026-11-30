@@ -8,6 +8,7 @@ import type {
   IssueDecisions,
   IssueDetails,
 } from "../../../api/types";
+import { decision, KEY, type MadeDecision } from "../../decision-card/decision-fixture";
 import type { TreeNode } from "../issue-tree";
 import type { NodeType } from "../page-words";
 import type { DecisionsAsk } from "./decisions-parts";
@@ -22,9 +23,13 @@ import type { DecisionsAsk } from "./decisions-parts";
  * itself, named by the ask's own address, or a `decision` block whose `decided_by` names the
  * person, and an ask its own id, so a tie resolves through the page's own rule for addressing a
  * node (`tree-drafts.ts`'s `treeContext`) and not through a rule written here.
+ *
+ * The issue's key, a decision's address and one agent's decision as a case writes it are the
+ * decision card's own fixture (`decision-card/decision-fixture.ts`), which its tests read without
+ * importing this file (R22). This file builds on them and exports none of them: a test that wants
+ * one imports it from there.
  */
 
-export const KEY = "CORE-1";
 export const SPEC_SLUG = "spec";
 
 /** Who is reading, whose own words read as theirs (R34). */
@@ -90,6 +95,8 @@ export function issueDetails(): IssueDetails {
     plan_artifact_id: "",
     primary_artifact_id: SPEC_DOCUMENT.id,
     priority: null,
+    priority_from: null,
+    resolved_priority: null,
     progress: { children: null, tasks: null },
     project: "CORE",
     rank: "U",
@@ -224,34 +231,6 @@ export function shaped(ref: string, stale = false): DecisionLink {
       parent_version: null,
       ref,
     },
-  };
-}
-
-/** A decision as a case writes it: the read's `Decision`, and who decided it where the case names
- *  someone other than the decider `entryOf` gives it. */
-export type MadeDecision = Decision & { readonly decided_by?: DecisionEntry["decided_by"] };
-
-/** One agent's decision, a `decision` block of the spec, as the decisions read answers it: it
- *  waits for review unless the case says otherwise. A case that names a person in its
- *  `decided_by` makes it that person's decision, which the server answers as waiting for none,
- *  so that case says `waiting_review: false` as well. */
-export function decision(block: string, partial: Partial<MadeDecision> = {}): MadeDecision {
-  return {
-    asks: [],
-    block_id: block,
-    changed_at: "2026-11-10T12:00:00Z",
-    changed_version: 1,
-    heading: `The decision ${block}.`,
-    kept: null,
-    kind: "agent",
-    links: [],
-    ref: specRef(block),
-    replaced: false,
-    text: `:::decision{#${block}}\nThe decision ${block}.\n:::\n`,
-    text_sha256: `sha256:${block}`,
-    unsure: false,
-    waiting_review: true,
-    ...partial,
   };
 }
 

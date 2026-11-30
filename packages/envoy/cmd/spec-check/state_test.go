@@ -43,16 +43,23 @@ func TestScenarios(t *testing.T) {
 			expect(t, runBinary(t, binary, "", "state", "--scenario", dir), result{stdout: wantOf(t, dir)})
 		})
 	}
-	t.Run("control: carry with no tie counts c1's failing example at neither c2 nor m2", func(t *testing.T) {
+	// R9: the tie at the commit that a fault was planted on says which paths the fault may change,
+	// and a tie that is not known states no such limit. No result and no failing example counts at
+	// another commit (R8), so a tie carries nothing: with
+	// no tie at all, carry reads the states of its want.txt. The control is a tie that leaves the
+	// fault's path out, where the planted fault counts nowhere and each subject that it decided
+	// reads unknown.
+	t.Run("with no tie, carry reads its own states, and a tie without the fault's path reads unknown", func(t *testing.T) {
 		t.Parallel()
-		dir := copyScenario(t, "carry")
-		writeFile(t, filepath.Join(dir, "ties.json"), []byte("{}\n"))
-		got := runBinary(t, binary, "", "state", "--scenario", dir)
+		want := wantOf(t, fixture(t, "scenarios", "carry"))
+		none := copyScenario(t, "carry")
+		writeFile(t, filepath.Join(none, "ties.json"), []byte("{}\n"))
+		expect(t, runBinary(t, binary, "", "state", "--scenario", none), result{stdout: want})
+		narrow := copyScenario(t, "carry")
+		writeFile(t, filepath.Join(narrow, "ties.json"), []byte(`{"c2":{"a-restart-loses-no-message":["docs/x.md"]},"m2":{"a-restart-loses-no-message":["docs/x.md"]}}`+"\n"))
+		got := runBinary(t, binary, "", "state", "--scenario", narrow)
 		if got.code != 0 || got.stderr != "" {
 			t.Fatalf("exit %d, stderr %q: want exit 0 and nothing on stderr", got.code, got.stderr)
-		}
-		if got.stdout == wantOf(t, fixture(t, "scenarios", "carry")) {
-			t.Errorf("with no tie, the state is carry's want.txt")
 		}
 		unplaced := "  check a-restart-loses-no-message: unknown (no_failing_example)"
 		for _, subject := range []string{"c2, the head of listener-restart", "m2, the head of main"} {
@@ -197,7 +204,7 @@ func TestALoopThatOnlyAnOlderVersionOfTheApprovedSpecMadeIsTaken(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")
 	dir := copyScenario(t, "wait-cycle")
-	withSecondVersion(t, dir, "a-message-survives-a-restart", `parent="envoy-delivers-messages"`, `parent="a-message-survives-a-restart"`, 1)
+	withSecondVersion(t, dir, "a-message-survives-a-restart", "parent: envoy-delivers-messages\n", "parent: a-message-survives-a-restart\n", 1)
 	want, err := os.ReadFile(filepath.Join(dir, "want.txt"))
 	if err != nil {
 		t.Fatal(err)
@@ -216,10 +223,10 @@ func withSecondVersion(t *testing.T, dir, id, old, new string, changed int) {
 		second.Version = 2
 		n.Versions = append(n.Versions, second)
 		v := &n.Versions[changed-1]
-		if !strings.Contains(v.Block, old) {
+		if !strings.Contains(v.Document, old) {
 			t.Fatalf("version %d of %s does not hold %q", changed, id, old)
 		}
-		v.Block = strings.Replace(v.Block, old, new, 1)
+		v.Document = strings.Replace(v.Document, old, new, 1)
 		return nodes
 	})
 }
@@ -243,12 +250,12 @@ func TestAWaitReadsTheOwnChecksThatReadTheSubject(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		spec := filepath.Join(dir, "files", "m1", "spec.md")
+		spec := filepath.Join(dir, "files", "m1", "spec.yaml")
 		content, err := os.ReadFile(spec)
 		if err != nil {
 			t.Fatal(err)
 		}
-		writeFile(t, spec, append(append(content, '\n'), block...))
+		writeFile(t, spec, append(content, block...))
 	}
 	holds := "wait of u-b on a-message-survives-a-restart: holds (not met)"
 	for _, row := range []struct {
@@ -355,12 +362,12 @@ func TestAGraphCheckIsJudgedAtTheTransactionOfItsSubject(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			spec := filepath.Join(dir, "files", "m2", "spec.md")
+			spec := filepath.Join(dir, "files", "m2", "spec.yaml")
 			content, err := os.ReadFile(spec)
 			if err != nil {
 				t.Fatal(err)
 			}
-			writeFile(t, spec, append(append(content, '\n'), block...))
+			writeFile(t, spec, append(content, block...))
 			var results []any
 			readJSONFile(t, filepath.Join(dir, "results.json"), &results)
 			fault := map[string]any{"check": graph.ID, "check_version": 1, "kind": "failing_example", "outcome": "fail", "leg": "", "at": "2026-11-13T11:00:00Z", "seq": 20}
@@ -399,7 +406,7 @@ func addApproved(t *testing.T, dir, id string, node interface{ Print() (string, 
 		t.Fatal(err)
 	}
 	editApproved(t, filepath.Join(dir, "approved.json"), func(nodes []specgraph.ApprovedNode) []specgraph.ApprovedNode {
-		return append(nodes, specgraph.ApprovedNode{ID: id, Versions: []specgraph.ApprovedVersion{{Version: 1, At: scenarioApproval, Block: block}}})
+		return append(nodes, specgraph.ApprovedNode{ID: id, Versions: []specgraph.ApprovedVersion{{Version: 1, At: scenarioApproval, Document: block}}})
 	})
 }
 
@@ -421,10 +428,10 @@ func removeCheck(t *testing.T, dir, id string) {
 	t.Helper()
 	var block string
 	editApproved(t, filepath.Join(dir, "approved.json"), func(nodes []specgraph.ApprovedNode) []specgraph.ApprovedNode {
-		block = approvedNode(t, nodes, id).Versions[0].Block
+		block = approvedNode(t, nodes, id).Versions[0].Document
 		return slices.DeleteFunc(nodes, func(n specgraph.ApprovedNode) bool { return n.ID == id })
 	})
-	paths, err := filepath.Glob(filepath.Join(dir, "files", "*", "spec.md"))
+	paths, err := filepath.Glob(filepath.Join(dir, "files", "*", "spec.yaml"))
 	if err != nil || len(paths) == 0 {
 		t.Fatalf("no spec file under %s: %v", dir, err)
 	}
@@ -435,14 +442,16 @@ func removeCheck(t *testing.T, dir, id string) {
 		}
 		text := string(content)
 		switch {
-		case strings.Contains(text, block+"\n"):
-			text = strings.Replace(text, block+"\n", "", 1)
-		case strings.Contains(text, "\n"+block):
-			text = strings.Replace(text, "\n"+block, "", 1)
+		case text == block:
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		case strings.Contains(text, block):
+			text = strings.Replace(text, block, "", 1)
+			writeFile(t, path, []byte(text))
 		default:
-			t.Fatalf("%s does not hold the block of %s", path, id)
+			t.Fatalf("%s does not hold the document of %s", path, id)
 		}
-		writeFile(t, path, []byte(text))
 	}
 	var results []map[string]any
 	readJSONFile(t, filepath.Join(dir, "results.json"), &results)
@@ -478,11 +487,11 @@ func writeJSONFile(t *testing.T, path string, v any) {
 	writeFile(t, path, out)
 }
 
-// editSpecFiles replaces old by new in each files/<commit>/spec.md of dir, and fails when one of
+// editSpecFiles replaces old by new in each files/<commit>/spec.yaml of dir, and fails when one of
 // them does not hold old, so that no row passes on a change that changed nothing.
 func editSpecFiles(t *testing.T, dir, old, new string) {
 	t.Helper()
-	paths, err := filepath.Glob(filepath.Join(dir, "files", "*", "spec.md"))
+	paths, err := filepath.Glob(filepath.Join(dir, "files", "*", "spec.yaml"))
 	if err != nil || len(paths) == 0 {
 		t.Fatalf("no spec file under %s: %v", dir, err)
 	}

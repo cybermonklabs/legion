@@ -58,21 +58,6 @@ func setIssueStatus(t *testing.T, handler http.Handler, issueKey, status string)
 	}
 }
 
-// createWorkingIssue is createAdviceIssue with the issue moved into the workflow, which is where
-// a tree whose gate holds a READY back stands. An issue Dispatch still shows in `triage` is out
-// of the workflow, so its gates hold nothing back and the advice names none of them: a row that
-// left its issue there would pass whatever the record said.
-func createWorkingIssue(t *testing.T, handler http.Handler, project, title string, spec *string) struct {
-	Key               string           `json:"key"`
-	PrimaryArtifactID string           `json:"primary_artifact_id"`
-	Advice            *testWriteAdvice `json:"advice"`
-} {
-	t.Helper()
-	issue := createAdviceIssue(t, handler, project, title, spec)
-	setIssueStatus(t, handler, issue.Key, "in_progress")
-	return issue
-}
-
 // issueEventTypes is the issue's activity as a reader of it sees it, by event type, so a publish
 // that moved that feed can be told from one that left it where it was.
 func issueEventTypes(t *testing.T, handler http.Handler, issueKey string) []string {
@@ -303,7 +288,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	})
 
 	t.Run("a Verification document no gate records", func(t *testing.T) {
-		issue := createWorkingIssue(t, handler, "DGATE", "Approved verification", &spec)
+		issue := createAdviceIssue(t, handler, "DGATE", "Approved verification", &spec)
 		verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne check.\n")
 		approved := approveAdviceDocument(t, handler, verification.Artifact.ID)
 
@@ -312,7 +297,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	})
 
 	t.Run("a plan a plan review approved, which no gate records", func(t *testing.T) {
-		issue := createWorkingIssue(t, handler, "DGATE", "Approved plan", &spec)
+		issue := createAdviceIssue(t, handler, "DGATE", "Approved plan", &spec)
 		plan := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n\nOne task.\n")
 		recorded := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+plan.Artifact.ID+"/plan-reviews",
 			map[string]any{"actor": sessionActor(), "version": plan.Version.Number})
@@ -325,7 +310,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	})
 
 	t.Run("a child issue's primary document no gate records", func(t *testing.T) {
-		parent := createWorkingIssue(t, handler, "DGATE", "Parent of the child", &spec)
+		parent := createAdviceIssue(t, handler, "DGATE", "Parent of the child", &spec)
 		child := createDesignGateChild(t, handler, "DGATE", parent.Key, "Child with its own spec")
 		approved := approveAdviceDocument(t, handler, child.PrimaryArtifactID)
 
@@ -334,7 +319,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	})
 
 	t.Run("a live issue's gate names that issue and its step", func(t *testing.T) {
-		issue := createWorkingIssue(t, handler, "DGATE", "Gated spec", &spec)
+		issue := createAdviceIssue(t, handler, "DGATE", "Gated spec", &spec)
 		publishDesignGates(t, handler, issue.Key, []issueDesignGate{
 			{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID},
 		})
@@ -354,8 +339,8 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		createAdviceProject(t, handler, "GATEB")
 		publishGatedSteps(t, handler, "GATEA", []string{model.GatedStepSpec})
 		publishGatedSteps(t, handler, "GATEB", []string{model.GatedStepCriteria})
-		owner := createWorkingIssue(t, handler, "GATEA", "The issue the document belongs to", &spec)
-		other := createWorkingIssue(t, handler, "GATEB", "The issue handed that same document", &spec)
+		owner := createAdviceIssue(t, handler, "GATEA", "The issue the document belongs to", &spec)
+		other := createAdviceIssue(t, handler, "GATEB", "The issue handed that same document", &spec)
 		publishDesignGates(t, handler, owner.Key, []issueDesignGate{
 			{Step: model.GatedStepSpec, ArtifactID: owner.PrimaryArtifactID},
 		})
@@ -375,8 +360,8 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	})
 
 	t.Run("a done issue's gate beside a live one leaves the live one alone", func(t *testing.T) {
-		live := createWorkingIssue(t, handler, "DGATE", "The gate still open", &spec)
-		closed := createWorkingIssue(t, handler, "DGATE", "The gate that closed with its issue", &spec)
+		live := createAdviceIssue(t, handler, "DGATE", "The gate still open", &spec)
+		closed := createAdviceIssue(t, handler, "DGATE", "The gate that closed with its issue", &spec)
 		publishDesignGates(t, handler, live.Key, []issueDesignGate{
 			{Step: model.GatedStepSpec, ArtifactID: live.PrimaryArtifactID},
 		})
@@ -393,28 +378,23 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		}
 	})
 
-	t.Run("a gate on an issue parked out of the workflow names none", func(t *testing.T) {
-		// Nothing clears a parked issue's gate rows: the daemon suspends its claims and deletes
-		// none, its boot republishes them for as long as it stays parked, and only the
-		// re-admission that brings the tree back clears them. Every status that takes an issue
-		// out of the workflow reads the same way here, done among them.
-		for _, status := range model.IssueStatusesOutOfWorkflow {
+	t.Run("a gate on an issue parked out of the workflow is named", func(t *testing.T) {
+		// A gate is live while its issue is not done, so a parked tree's gate is named as a running
+		// tree's is.
+		for _, status := range []string{model.IssueStatusTriage, "icebox", "backlog"} {
 			t.Run(status, func(t *testing.T) {
-				live := createWorkingIssue(t, handler, "DGATE", "The gate still open", &spec)
-				parked := createWorkingIssue(t, handler, "DGATE", "The gate of a tree that runs nothing", &spec)
-				publishDesignGates(t, handler, live.Key, []issueDesignGate{
-					{Step: model.GatedStepSpec, ArtifactID: live.PrimaryArtifactID},
-				})
+				document := createAdviceIssue(t, handler, "DGATE", "The document's own issue", &spec)
+				parked := createAdviceIssue(t, handler, "DGATE", "The gate of a tree that runs nothing", &spec)
 				publishDesignGates(t, handler, parked.Key, []issueDesignGate{
-					{Step: model.GatedStepCriteria, ArtifactID: live.PrimaryArtifactID},
+					{Step: model.GatedStepSpec, ArtifactID: document.PrimaryArtifactID},
 				})
 				setIssueStatus(t, handler, parked.Key, status)
-				approved := approveAdviceDocument(t, handler, live.PrimaryArtifactID)
+				approved := approveAdviceDocument(t, handler, document.PrimaryArtifactID)
 
-				superseded := supersededByEdit(t, handler, live.PrimaryArtifactID, "A sentence only the open gate waits on.", approved)
-				want := []supersededApprovalGate{{Issue: live.Key, Step: model.GatedStepSpec}}
+				superseded := supersededByEdit(t, handler, document.PrimaryArtifactID, "A sentence the parked gate had not seen.", approved)
+				want := []supersededApprovalGate{{Issue: parked.Key, Step: model.GatedStepSpec}}
 				if !slices.Equal(superseded.DesignGates, want) {
-					t.Fatalf("design_gates = %#v, want %#v: a gate on an issue in %s holds no READY back",
+					t.Fatalf("design_gates = %#v, want %#v: a gate whose issue is in %s, not done, is live",
 						superseded.DesignGates, want, status)
 				}
 			})
@@ -422,8 +402,8 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	})
 
 	t.Run("a gate only a done issue records names none", func(t *testing.T) {
-		live := createWorkingIssue(t, handler, "DGATE", "The issue the document belongs to", &spec)
-		closed := createWorkingIssue(t, handler, "DGATE", "The only issue whose gate records it", &spec)
+		live := createAdviceIssue(t, handler, "DGATE", "The issue the document belongs to", &spec)
+		closed := createAdviceIssue(t, handler, "DGATE", "The only issue whose gate records it", &spec)
 		publishDesignGates(t, handler, closed.Key, []issueDesignGate{
 			{Step: model.GatedStepSpec, ArtifactID: live.PrimaryArtifactID},
 		})
@@ -435,7 +415,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	})
 
 	t.Run("a cleared record names none", func(t *testing.T) {
-		issue := createWorkingIssue(t, handler, "DGATE", "The gate the daemon withdrew", &spec)
+		issue := createAdviceIssue(t, handler, "DGATE", "The gate the daemon withdrew", &spec)
 		publishDesignGates(t, handler, issue.Key, []issueDesignGate{
 			{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID},
 		})
@@ -453,7 +433,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		// project's own list is what says so.
 		createAdviceProject(t, handler, "GATEONE")
 		publishGatedSteps(t, handler, "GATEONE", []string{model.GatedStepSpec})
-		issue := createWorkingIssue(t, handler, "GATEONE", "Gated on its spec alone", &spec)
+		issue := createAdviceIssue(t, handler, "GATEONE", "Gated on its spec alone", &spec)
 		publishDesignGates(t, handler, issue.Key, []issueDesignGate{
 			{Step: model.GatedStepCriteria, ArtifactID: issue.PrimaryArtifactID},
 			{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID},
@@ -475,7 +455,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		// what says so, and the issue read shows it beside each document.
 		createAdviceProject(t, handler, "GATEHOLD")
 		publishGatedSteps(t, handler, "GATEHOLD", []string{model.GatedStepSpec})
-		issue := createWorkingIssue(t, handler, "GATEHOLD", "Gated on its spec and its Verification document", &spec)
+		issue := createAdviceIssue(t, handler, "GATEHOLD", "Gated on its spec and its Verification document", &spec)
 		verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne check.\n")
 		gates := []issueDesignGate{
 			{Step: model.GatedStepCriteria, ArtifactID: verification.Artifact.ID, Holds: new(true)},
@@ -497,13 +477,46 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		}
 	})
 
+	t.Run("PATCH /api/v2/issues/{key}'s design_gates stores holds as the publish does", func(t *testing.T) {
+		// The /api/v2 write of the set takes each entry the publish takes, holds among its
+		// members: an entry's holds is stored as it was given and one that gives none as null, and
+		// the rows it stores decide the advice as the publish's rows do.
+		createAdviceProject(t, handler, "GATEPATCH")
+		publishGatedSteps(t, handler, "GATEPATCH", []string{model.GatedStepSpec})
+		issue := createAdviceIssue(t, handler, "GATEPATCH", "Gated through the /api/v2 write", &spec)
+		verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne check.\n")
+		response := dispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{
+			"design_gates": []map[string]any{
+				{"step": model.GatedStepCriteria, "artifact_id": verification.Artifact.ID, "holds": true},
+				{"step": model.GatedStepSpec, "artifact_id": issue.PrimaryArtifactID},
+			},
+		}, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("PATCH /api/v2/issues/%s with design_gates: status=%d body=%s", issue.Key, response.Code, response.Body.String())
+		}
+		stored := []issueDesignGate{
+			{Step: model.GatedStepCriteria, ArtifactID: verification.Artifact.ID, Holds: new(true)},
+			{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID},
+		}
+		if got := recordedDesignGates(t, handler, issue.Key); !reflect.DeepEqual(got, stored) {
+			t.Fatalf("%s records %s after the /api/v2 write, want %s", issue.Key, asJSON(t, got), asJSON(t, stored))
+		}
+		approved := approveAdviceDocument(t, handler, verification.Artifact.ID)
+		superseded := supersededByEdit(t, handler, verification.Artifact.ID, "One more check.", approved)
+		want := []supersededApprovalGate{{Issue: issue.Key, Step: model.GatedStepCriteria}}
+		if !slices.Equal(superseded.DesignGates, want) {
+			t.Fatalf("design_gates = %#v, want %#v: the /api/v2 write said the criteria row holds this tree",
+				superseded.DesignGates, want)
+		}
+	})
+
 	t.Run("a row the daemon says holds nothing names none though the list names its step", func(t *testing.T) {
 		// Where the daemon gave an answer, its answer is the rule, and the list is not asked: the
 		// list names this row's step, and the daemon that published the row says it holds nothing,
 		// as the daemon of a deployment that gates no step says of every row it keeps.
 		createAdviceProject(t, handler, "GATEFREE")
 		publishGatedSteps(t, handler, "GATEFREE", []string{model.GatedStepSpec})
-		issue := createWorkingIssue(t, handler, "GATEFREE", "Recorded by a daemon whose gate holds nothing here", &spec)
+		issue := createAdviceIssue(t, handler, "GATEFREE", "Recorded by a daemon whose gate holds nothing here", &spec)
 		publishDesignGates(t, handler, issue.Key, []issueDesignGate{
 			{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID, Holds: new(false)},
 		})
@@ -520,7 +533,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		// project's list, which names the spec and not criteria. So either side deploys first.
 		createAdviceProject(t, handler, "GATEOLD")
 		publishGatedSteps(t, handler, "GATEOLD", []string{model.GatedStepSpec})
-		issue := createWorkingIssue(t, handler, "GATEOLD", "Recorded by an older daemon", &spec)
+		issue := createAdviceIssue(t, handler, "GATEOLD", "Recorded by an older daemon", &spec)
 		verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne check.\n")
 		publishDesignGates(t, handler, issue.Key, []issueDesignGate{
 			{Step: model.GatedStepCriteria, ArtifactID: verification.Artifact.ID, Holds: new(true)},
@@ -560,7 +573,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		// The empty list is what a deployment with `gates.design: off` publishes, and it is also
 		// what a project reads as before its daemon has published anything at all.
 		createAdviceProject(t, handler, "GATENONE")
-		issue := createWorkingIssue(t, handler, "GATENONE", "Recorded by a daemon that gates nothing", &spec)
+		issue := createAdviceIssue(t, handler, "GATENONE", "Recorded by a daemon that gates nothing", &spec)
 		publishDesignGates(t, handler, issue.Key, []issueDesignGate{
 			{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID},
 		})
@@ -571,7 +584,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	})
 
 	t.Run("a gate read that never answers costs the gate list and never the write", func(t *testing.T) {
-		issue := createWorkingIssue(t, handler, "DGATE", "Locked-out gate read", &spec)
+		issue := createAdviceIssue(t, handler, "DGATE", "Locked-out gate read", &spec)
 		publishDesignGates(t, handler, issue.Key, []issueDesignGate{
 			{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID},
 		})
@@ -622,31 +635,42 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 // TestDesignGateRecordDecidesTheSupersededApprovalAdvice). So the contract a client is generated
 // from takes an entry with no holds, while each entry the route answers carries one: the entry of
 // the publish's body requires its step and its document and not holds, and the entry of the
-// answer requires all three.
+// answer requires all three. PATCH /api/v2/issues/{key} writes the same set as its design_gates
+// member, each entry the publish's own, so the /api/v2 document says the same of that member.
 func TestADesignGateEntryOfAPublishMayLeaveOutHolds(t *testing.T) {
 	t.Parallel()
-	_, document := readOpenAPI(t)
-	schema := func(name string) map[string]any {
-		t.Helper()
-		var read map[string]any
-		if err := json.Unmarshal(document.Components.Schemas[name], &read); err != nil {
-			t.Fatalf("read schema %s: %v", name, err)
+	for _, written := range []struct {
+		version        apiVersion
+		body, property string
+	}{
+		{apiV1, "IssueDesignGatesInput", "gates"},
+		{apiV2, "PatchIssueV2Input", "design_gates"},
+	} {
+		_, document := readOpenAPI(t, written.version)
+		schema := func(name string) map[string]any {
+			t.Helper()
+			var read map[string]any
+			if err := json.Unmarshal(document.Components.Schemas[name], &read); err != nil {
+				t.Fatalf("read the /api/v%d schema %s: %v", written.version, name, err)
+			}
+			return read
 		}
-		return read
-	}
-	properties, _ := schema("IssueDesignGatesInput")["properties"].(map[string]any)
-	gates, _ := properties["gates"].(map[string]any)
-	items, _ := gates["items"].(map[string]any)
-	ref, _ := items["$ref"].(string)
-	entry, found := strings.CutPrefix(ref, "#/components/schemas/")
-	if !found {
-		t.Fatalf("IssueDesignGatesInput.gates holds %v, want a list of one named schema", gates)
-	}
-	if got, want := openAPIRequiredOf(t, entry, schema(entry)), []string{"artifact_id", "step"}; !slices.Equal(got, want) {
-		t.Fatalf("an entry of the publish (%s) requires %v, want %v: the route takes an entry with no holds and stores it as null", entry, got, want)
-	}
-	if got, want := openAPIRequiredOf(t, "IssueDesignGate", schema("IssueDesignGate")), []string{"artifact_id", "holds", "step"}; !slices.Equal(got, want) {
-		t.Fatalf("an entry of the answer (IssueDesignGate) requires %v, want %v: every entry the route answers carries holds", got, want)
+		properties, _ := schema(written.body)["properties"].(map[string]any)
+		gates, _ := properties[written.property].(map[string]any)
+		items, _ := gates["items"].(map[string]any)
+		ref, _ := items["$ref"].(string)
+		entry, found := strings.CutPrefix(ref, "#/components/schemas/")
+		if !found {
+			t.Fatalf("/api/v%d %s.%s holds %v, want a list of one named schema", written.version, written.body, written.property, gates)
+		}
+		if got, want := openAPIRequiredOf(t, entry, schema(entry)), []string{"artifact_id", "step"}; !slices.Equal(got, want) {
+			t.Fatalf("an entry of the /api/v%d write (%s) requires %v, want %v: the route takes an entry with no holds and stores it as null",
+				written.version, entry, got, want)
+		}
+		if got, want := openAPIRequiredOf(t, "IssueDesignGate", schema("IssueDesignGate")), []string{"artifact_id", "holds", "step"}; !slices.Equal(got, want) {
+			t.Fatalf("an entry of the /api/v%d answer (IssueDesignGate) requires %v, want %v: every entry the route answers carries holds",
+				written.version, got, want)
+		}
 	}
 }
 
@@ -716,7 +740,7 @@ func TestADesignGateRowOfTheDecisionsStepIsIgnored(t *testing.T) {
 		t.Fatalf("store the project's list as the release before published it: %v", err)
 	}
 	spec := "# Design\n\nThe design, as approved.\n"
-	issue := createWorkingIssue(t, handler, "DROW", "Gated before the release", &spec)
+	issue := createAdviceIssue(t, handler, "DROW", "Gated before the release", &spec)
 	publishDesignGates(t, handler, issue.Key, []issueDesignGate{{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID}})
 	if _, err := database.Pool.Exec(ctx, `insert into design_gates (issue, step, artifact_id) values ($1, 'decisions', $2)`,
 		issue.Key, issue.PrimaryArtifactID); err != nil {

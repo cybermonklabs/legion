@@ -22,7 +22,6 @@ var thisChildsMigrations = []string{
 	"20261125163552_ask_followers_node_index.up.sql",
 	"20261125163553_graph_edges_asks.up.sql",
 	"20261125163554_graph_edges_asks_and_tuple_arm_filter.up.sql",
-	"20261125163555_graph_supertags_decision_reading.up.sql",
 	"20261126040000_refs_decisions_forms_owed.up.sql",
 	"20261126040100_refs_forms_decisions_relay_trigger.up.sql",
 	"20261126040200_block_refs_decisions_forms_insert_trigger.up.sql",
@@ -30,7 +29,8 @@ var thisChildsMigrations = []string{
 	"20261126040400_message_block_refs_decisions_forms_insert_trigger.up.sql",
 	"20261126040500_ask_block_refs_decisions_forms_insert_trigger.up.sql",
 	"20261126040600_refs_decisions_forms_seed.up.sql",
-	"20261126040700_graph_supertags_version_8.up.sql",
+	"20261129151022_graph_supertags_decision_reading.up.sql",
+	"20261130104028_graph_supertags_version_13.up.sql",
 }
 
 // TestTheTablesThisChildsMigrationsTouch prints, once each, the tables this child's migrations

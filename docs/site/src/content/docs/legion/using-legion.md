@@ -52,8 +52,8 @@ its work is done, folded into another issue or no longer needed.
 The controller never takes an issue on its own, whatever slots are free: Legion works what a person
 hands it, and the clear defects its own agents report. You can also ask the
 controller to hand an issue over for you, in a message or in Slack. An agent that finds a defect
-outside its own issue whose fix needs no choice of yours fixes it itself, in its own pull request
-or a separate pull request of its tree, in whichever repository the defect is. The controller
+outside its own issue whose fix needs no choice of yours fixes it itself, in a separate pull
+request of its tree, from `main`, in whichever repository the defect is. The controller
 files the defect labelled `legion` when the agent's token does not reach the repository, and it
 passes no defect on to a tree. When the problem needs a decision, a deploy
 window or work much larger than the agent's own, the agent asks you in a Dispatch ask whether to
@@ -135,10 +135,16 @@ template, and the later phases fill in their own lines:
 Legion's reviewer posts its review as the review App. A review from anyone with write access to the
 repository, submitted on GitHub while the issue is in `needs_review`, counts the same way:
 **Request changes** sends the work back to the implementer with your comments, and an approval of
-the head can end the round. A review from an account without write access decides nothing, since
-any GitHub account can review a public repository's pull request, and a plain comment moves
-nothing. Legion's handoffs are records on the Dispatch issue, never commits, so the pull request's
-file list shows only the change and the merge brings no handoff onto the default branch.
+the head can end the round once Legion's reviewer has completed its round at that head. Until then
+your approval waits: a review the reviewer submits after it decides the round instead, and the
+reviewer's completion at the approved head with no review of its own ends the round on your
+approval. A completion at another head leaves the round stuck until the reviewer reviews the head
+you approved. An agent can approve on a
+person's account, and nothing in the approval says so. A review from an account without write
+access decides nothing, since any GitHub account can review a public repository's pull request,
+and a plain comment moves nothing. Legion's handoffs are records on the Dispatch issue, never
+commits, so the pull request's file list shows only the change and the merge brings no handoff
+onto the default branch.
 
 ## Merge
 

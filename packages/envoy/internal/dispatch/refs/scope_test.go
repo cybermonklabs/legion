@@ -391,7 +391,7 @@ func TestQuestionMapReadsTheLatestVersionsQuestionBlocks(t *testing.T) {
 		"```\n"+copiedFrom("unclosed", source))
 	insertScopeVersion(t, tx, handbook, 1, ":::ask{#rule}\nWhich?\n:::\n")
 
-	issueAsk := func(id string) text.Ref { return text.Extract("dispatch://ACME-1/ask/"+id, "")[0] }
+	issueAsk := func(id string) text.Ref { return text.Extract("dispatch://ACME-1/ask/"+id, text.Origins{})[0] }
 	for doc, want := range map[string]map[string]text.Ref{
 		spec: {
 			"q1":        issueAsk(q1),
@@ -402,7 +402,7 @@ func TestQuestionMapReadsTheLatestVersionsQuestionBlocks(t *testing.T) {
 			"noteblock": issueAsk(source),
 		},
 		record:   nil,
-		handbook: {"rule": text.Extract("dispatch://ACME/artifact/handbook/ask/"+projectQuestion, "")[0]},
+		handbook: {"rule": text.Extract("dispatch://ACME/artifact/handbook/ask/"+projectQuestion, text.Origins{})[0]},
 	} {
 		got, err := QuestionMap(ctx, tx, model.Actor{}, doc)
 		if err != nil {
@@ -440,24 +440,136 @@ func TestQuestionMapReadsABlockIDWrittenQuoted(t *testing.T) {
 		t.Fatalf("question map of the spec: %v", err)
 	}
 	want := map[string]text.Ref{
-		"q1":  text.Extract("dispatch://ACME-1/ask/"+shortcut, "")[0],
-		"q 2": text.Extract("dispatch://ACME-1/ask/"+quoted, "")[0],
+		"q1":  text.Extract("dispatch://ACME-1/ask/"+shortcut, text.Origins{})[0],
+		"q 2": text.Extract("dispatch://ACME-1/ask/"+quoted, text.Origins{})[0],
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("question map of the spec = %#v; want %#v", got, want)
 	}
 }
 
-// queuedVersion is the Pending of a transaction that has queued a version of document artifact
-// holding markdown, and no other row.
-type queuedVersion struct{ artifact, markdown string }
+// queuedDocument is what one write has queued of one document and not written yet (Pending): the
+// markdown of the version it writes and the asks settlement makes for that version's new
+// question blocks. It answers for no other row.
+type queuedDocument struct {
+	id       string
+	markdown string
+	asks     []PendingBlockAsk
+}
 
-func (v queuedVersion) PendingIssue(string) bool                      { return false }
-func (v queuedVersion) PendingArtifact(string) (string, string, bool) { return "", "", false }
-func (v queuedVersion) PendingBlockAsks(string) []PendingBlockAsk     { return nil }
-func (v queuedVersion) PendingAsk(string) (PendingBlockAsk, bool)     { return PendingBlockAsk{}, false }
-func (v queuedVersion) PendingMarkdown(artifactID string) (string, bool) {
-	return v.markdown, artifactID == v.artifact
+func (q queuedDocument) PendingIssue(string) bool { return false }
+
+func (q queuedDocument) PendingArtifact(string) (string, string, bool) { return "", "", false }
+
+func (q queuedDocument) PendingMarkdown(artifactID string) (string, bool) {
+	if artifactID != q.id {
+		return "", false
+	}
+	return q.markdown, true
+}
+
+func (q queuedDocument) PendingBlockAsks(artifactID string) []PendingBlockAsk {
+	if artifactID != q.id {
+		return nil
+	}
+	return q.asks
+}
+
+func (q queuedDocument) PendingAsk(id string) (PendingBlockAsk, bool) {
+	for _, ask := range q.asks {
+		if ask.ID == id {
+			return ask, true
+		}
+	}
+	return PendingBlockAsk{}, false
+}
+
+// A write that indexes a text reads the question map of its document for no person
+// (Reader.Questions) while the version it writes, and the asks settlement makes for that
+// version's blocks, are only queued (Pending). That read sends no statement for a queued text that
+// declares no question block, one for the blocks of a stored document, and two for a document
+// whose row the same write creates and whose text copies a block, whose ask is read from the
+// document it was copied from. A queued ask wins over the stored ask of its block, and an ask
+// counts only for a block the queued text declares and only on a document whose row is stored. A
+// read that answered nothing for a document with no stored row would lose the copy's ask, the
+// `#id` a new document's own text writes.
+func TestAQueuedVersionsQuestionMapSendsOnlyWhatItNeeds(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, "ACME")
+	createReferenceIssue(t, tx, "ACME-1", "ACME")
+	spec := insertScopeDocument(t, tx, "ACME-1", "spec", true)
+	record := insertScopeDocument(t, tx, "ACME-1", "record", false)
+	stored := insertScopeBlockAsk(t, tx, "ACME-1", spec, "q1")
+	insertScopeBlockAsk(t, tx, "ACME-1", spec, "q2")
+	insertScopeBlockAsk(t, tx, "ACME-1", spec, "gone")
+	source := insertScopeBlockAsk(t, tx, "ACME-1", record, "decision")
+	insertScopeVersion(t, tx, spec, 1, ":::ask{#q1}\nWhich?\n:::\n\n:::ask{#q2}\nWhich?\n:::\n\n:::ask{#gone}\nWhich?\n:::\n")
+
+	const (
+		queuedQ2    = "00000000-0000-4000-8000-0000000000a2"
+		queuedQ3    = "00000000-0000-4000-8000-0000000000a3"
+		undeclared  = "00000000-0000-4000-8000-0000000000a4"
+		fresh       = "00000000-0000-4000-8000-0000000000a5"
+		newDocument = "00000000-0000-4000-8000-0000000000d1"
+	)
+	issueKey := "ACME-1"
+	issueAsk := func(id string) text.Ref { return text.Extract("dispatch://ACME-1/ask/"+id, text.Origins{})[0] }
+	for _, row := range []struct {
+		name       string
+		queued     queuedDocument
+		statements int
+		want       map[string]text.Ref
+	}{
+		{
+			name:   "a queued text with no question block",
+			queued: queuedDocument{id: spec, markdown: "# Spec\n\nNo question block here, though it names #q1.\n"},
+		},
+		{
+			name: "a queued text with question blocks of a stored document",
+			queued: queuedDocument{id: spec,
+				markdown: ":::ask{#q1}\nWhich?\n:::\n\n:::ask{#q2}\nWhich?\n:::\n\n:::ask{#q3}\nWhich?\n:::\n",
+				asks: []PendingBlockAsk{
+					{BlockID: "q2", ID: queuedQ2, IssueKey: &issueKey},
+					{BlockID: "q3", ID: queuedQ3, IssueKey: &issueKey},
+					{BlockID: "undeclared", ID: undeclared, IssueKey: &issueKey},
+				}},
+			statements: 1,
+			want:       map[string]text.Ref{"q1": issueAsk(stored), "q2": issueAsk(queuedQ2), "q3": issueAsk(queuedQ3)},
+		},
+		{
+			name: "a new document whose row is only queued and whose text holds a copied block",
+			queued: queuedDocument{id: newDocument,
+				markdown: `:::ask{#decision copied_from="` + source + `"}` + "\nWhich?\n:::\n\n:::ask{#fresh}\nWhich?\n:::\n",
+				asks:     []PendingBlockAsk{{BlockID: "fresh", ID: fresh, IssueKey: &issueKey}}},
+			statements: 2,
+			want:       map[string]text.Ref{"decision": issueAsk(source)},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			recorder := &statementRecorder{Queryer: tx}
+			got, err := questionMap(WithPending(ctx, row.queued), recorder, nil, row.queued.id)
+			if err != nil {
+				t.Fatalf("question map of %s: %v", row.queued.id, err)
+			}
+			if len(recorder.statements) != row.statements {
+				sent := make([]string, len(recorder.statements))
+				for index, statement := range recorder.statements {
+					sent[index] = statement.sql
+				}
+				t.Errorf("the read sent %d statements, want %d:\n%s", len(recorder.statements), row.statements, sent)
+			}
+			if len(got) != len(row.want) || len(row.want) > 0 && !reflect.DeepEqual(got, row.want) {
+				t.Errorf("question map of %s = %#v; want %#v", row.queued.id, got, row.want)
+			}
+		})
+	}
 }
 
 // A copy's source is the ask its block node's copied_from tuple names before the one its opening
@@ -486,7 +598,7 @@ func TestAQueuedVersionsCopyResolvesToTheSourceItsLineNames(t *testing.T) {
 	version := renderTypedVersion(t, markdown)
 	record := document.writeVersion(t, 1, version.markdown, alice)
 	commitIndex(t, database.Pool, func(tx pgx.Tx) (graphstore.Uncaused, error) {
-		_, _, write, err := IndexBlocks(ctx, tx, document.artifact, 1, record.at, version.markdown, version.blocks, version.located, version.pointers, "", TypedFacts{})
+		_, _, write, err := IndexBlocks(ctx, tx, document.artifact, 1, record.at, version.markdown, version.blocks, version.located, version.pointers, text.Origins{}, TypedFacts{})
 		for _, block := range []string{"c", "d"} {
 			write.Tuples = append(write.Tuples, graphstore.UncausedTuple{Tuple: graphstore.Tuple{
 				FromKind: BlockNodeKind, FromID: document.address(block), Kind: graphstore.TupleCopiedFrom,
@@ -496,14 +608,16 @@ func TestAQueuedVersionsCopyResolvesToTheSourceItsLineNames(t *testing.T) {
 		return write, err
 	}, record.event)
 
-	ref := func(ask string) text.Ref { return text.Extract("dispatch://"+document.issue+"/ask/"+ask, "")[0] }
+	ref := func(ask string) text.Ref {
+		return text.Extract("dispatch://"+document.issue+"/ask/"+ask, text.Origins{})[0]
+	}
 	for _, read := range []struct {
 		name string
 		ctx  context.Context
 		want map[string]text.Ref
 	}{
 		{"the stored version", ctx, map[string]text.Ref{"c": ref(first), "d": ref(first)}},
-		{"the queued version", WithPending(ctx, queuedVersion{artifact: document.artifact, markdown: markdown}), map[string]text.Ref{"c": ref(second), "d": ref(first)}},
+		{"the queued version", WithPending(ctx, queuedDocument{id: document.artifact, markdown: markdown}), map[string]text.Ref{"c": ref(second), "d": ref(first)}},
 	} {
 		got, err := questionMap(read.ctx, database.Pool, nil, document.artifact)
 		if err != nil {

@@ -11,10 +11,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -161,8 +163,7 @@ func (w *workflowRuntime) openRecord(ctx context.Context, pr record.PullRequest)
 // base), the count of open review requests and the head's rollup - from one GraphQL answer, the
 // query readWholeAnswer asks before the fact is applied, as a base's batch does in its own query:
 // a push to the base or a review requested between two responses cannot then be missed by one
-// and seen by the other. Any other REST answer counts the requests from its own lists, reads no
-// rollup, and its fact carries record.HeadChecksUnread.
+// and seen by the other. A conflicting REST answer at a reviewed head also needs that rollup.
 //
 // The fact names the head GitHub answered for (`head.sha` of the same answer), which the engine
 // records the verdict against only while the record still stands at it: every read that applies
@@ -176,8 +177,19 @@ func (w *workflowRuntime) openRecord(ctx context.Context, pr record.PullRequest)
 // what it does next. The per-issue read and the merge-state reads go on, and their next read of
 // the pull request applies it again; an outbox row fails its attempt and is retried.
 func (w *workflowRuntime) applyMergeability(ctx context.Context, github githubrest.Client, pr record.PullRequest, pull githubPullRequest, readAt time.Time, eventID string) (intake.PullRequestMergeability, error) {
-	if pull.batch == nil && pull.mergeState() == record.MergeStateBlocked && pull.mergeability() == record.MergeabilityMergeable {
-		pull, readAt = w.readWholeAnswer(ctx, pr, pull, readAt)
+	if pull.batch == nil {
+		whole := pull.mergeState() == record.MergeStateBlocked && pull.mergeability() == record.MergeabilityMergeable
+		if pull.mergeability() == record.MergeabilityConflicting && pull.Head.SHA == pr.HeadSHA &&
+			(pr.ConflictingHead == pr.HeadSHA || pr.ConflictRead != nil) {
+			var err error
+			whole, err = w.conflictingReviewNeedsRollup(ctx, pr)
+			if err != nil {
+				w.log.Warn("read the review before checking the conflicting head's rollup", "issue", pr.Issue, "error", err)
+			}
+		}
+		if whole {
+			pull, readAt = w.readWholeAnswer(ctx, pr, pull, readAt)
+		}
 	}
 	base, mergeable, state := pull.Base.Ref, pull.mergeability(), pull.mergeState()
 	fact := intake.PullRequestMergeability{Repo: pr.Repo, Number: pr.Number, Base: base, HeadSHA: pull.Head.SHA,
@@ -196,10 +208,35 @@ func (w *workflowRuntime) applyMergeability(ctx context.Context, github githubre
 	return fact, err
 }
 
+// A confirmation can find a reviewer already done. Check the reviewer row before using
+// the whole GraphQL answer, so an active testing or review round needs no extra GitHub call.
+func (w *workflowRuntime) conflictingReviewNeedsRollup(ctx context.Context, pr record.PullRequest) (bool, error) {
+	var needed bool
+	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := w.records.Issue(ctx, tx, pr.Issue)
+		if err != nil || issue == nil || issue.Phase != phase.Reviewing {
+			return err
+		}
+		rows, err := w.records.Phases(ctx, tx, pr.Issue)
+		if err != nil {
+			return err
+		}
+		pr.ConflictingHead = pr.HeadSHA
+		for _, row := range rows {
+			if row.Role == claim.RoleReviewer {
+				needed = classify.ReviewedConflictingHead(&row, &pr)
+				break
+			}
+		}
+		return nil
+	})
+	return needed, err
+}
+
 // readWholeAnswer is pr's pull request as GitHub's GraphQL API answers the query a base's batch
 // asks (queryChunk, through the same gate of the installation), in place of rest, the REST answer
-// read at readAt that found its head `blocked` and MERGEABLE, with the moment that answer arrived:
-// the verdict, the count of review requests and the head's rollup all come from it. The REST answer
+// read at readAt, with the moment the new answer arrived. The verdict, open review request
+// count and head rollup come from that one answer. The REST answer
 // of a pull request carries no rollup, and the combined status and the check suites are two more
 // reads that still leave the suites' runs to page. A query that fails, a pull request it does not
 // answer, and an answer at another head are logged, and rest is answered at readAt with no count -
@@ -210,14 +247,14 @@ func (w *workflowRuntime) readWholeAnswer(ctx context.Context, pr record.PullReq
 	unread.RequestedReviewers, unread.RequestedTeams = nil, nil
 	recorded, err := ghrepo.Parse("the pull request's repository", pr.Repo)
 	if err != nil {
-		w.log.Warn("github: read a blocked head's whole answer; it is read again", "repo", pr.Repo, "pullRequest", pr.Number, "error", err)
+		w.log.Warn("github: could not read the head's whole answer", "repo", pr.Repo, "pullRequest", pr.Number, "error", err)
 		return unread, readAt
 	}
 	got, err := w.queryChunk(ctx, w.repositories.serving(recorded), []int{pr.Number})
 	node, answered := got.answers[pr.Number]
 	switch {
 	case err != nil:
-		w.log.Warn("github: read a blocked head's whole answer; it is read again", "repo", pr.Repo, "pullRequest", pr.Number, "head", rest.Head.SHA, "error", err)
+		w.log.Warn("github: could not read the head's whole answer", "repo", pr.Repo, "pullRequest", pr.Number, "head", rest.Head.SHA, "error", err)
 		return unread, readAt
 	case !answered || node.HeadRefOid != rest.Head.SHA:
 		w.log.Warn("github: GitHub's GraphQL answer names no answer of the head the REST read found; it is read again",
@@ -234,22 +271,17 @@ func answerIncomplete(fact intake.PullRequestMergeability) bool {
 		ReviewsRequested: fact.ReviewsRequested, HeadChecks: fact.HeadChecks})
 }
 
-// readFailed applies intake.PullRequestMergeStateUnread for pr, the record as a read that failed
-// found it, when that record holds a run of null `mergeable` reads its last read wrote
-// (classify.NullMergeableStanding): a read that fails answers nothing, so without the fact a
-// persistent null whose every read fails would never reach the architect, and the round is told
-// once classify.NullMergeableTellAfter has passed since the first null read, whatever the count
-// (workflow's mergeStateUnread). Any other record has nothing a failed read would change, and no
-// fact is applied. A fact that fails is logged: the next failed read applies one again.
+// readFailed rechecks the deadline of an approved review whose last mergeability read was null.
+// It does not supply an answer about a confirmed conflict.
 func (w *workflowRuntime) readFailed(ctx context.Context, pr record.PullRequest) {
-	if !classify.NullMergeableStanding(pr) || ctx.Err() != nil {
+	if ctx.Err() != nil || !classify.NullMergeableStanding(pr) {
 		return
 	}
 	at := time.Now().UTC()
 	eventID := fmt.Sprintf("merge-state-unread:%s:%s:%s#%d:%d", w.dispatchProject, w.bootID, pr.Repo, pr.Number, at.UnixNano())
 	if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID,
 		intake.PullRequestMergeStateUnread{Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA}, w.handlers...); err != nil && ctx.Err() == nil {
-		w.log.Warn("github: ask the review round again after a failed read of a head GitHub answers mergeable null for; the next failed read asks again",
+		w.log.Warn("github: ask the review round again after a failed merge-state read; the next failed read asks again",
 			"issue", pr.Issue, "repo", pr.Repo, "pullRequest", pr.Number, "head", pr.HeadSHA, "error", err)
 	}
 }

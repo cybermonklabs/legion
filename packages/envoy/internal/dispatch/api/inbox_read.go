@@ -12,26 +12,30 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// POST /api/v1/me/inbox/read is the Inbox's Mark all read: one request marks every thread the
-// list route would show the caller as unread, loaded on the page or not, narrowed as the list is
-// narrowed and no further than one read mark. A thread whose newest reply landed after
-// read_through stays unread, so a write the person has not seen is never swallowed by the button.
+// POST /api/v1/me/inbox/read is the Inbox's Mark all read, and so is PATCH /api/v2/me/marks with
+// set {read_through} (patchMarksByFilter): one request marks every thread the list route would
+// show the caller as unread, loaded on the page or not, narrowed as the list is narrowed and no
+// further than one read mark. A thread whose newest reply landed after read_through stays unread,
+// so a write the person has not seen is never swallowed by the button.
 //
-// The set it marks is exactly what GET /api/v1/me/replies?state=unread answers under the same
-// narrowing, so it is read through that route's own filters - myRepliesUnread for the Reply rows
-// (api/replies.go) and the Agent read beside it (api/replies_agent.go) - rather than predicates of
-// its own: two spellings of "unread" would let the button mark a row the list never showed, or
-// leave one it did.
+// The set it marks is exactly what GET /api/v1/me/replies?state=unread and GET /api/v2/me/threads
+// (state=unread, its default) answer under the same narrowing, both through readMyReplies, so it
+// is read through that list's own filters - myRepliesUnread for the Reply rows (api/replies.go)
+// and the Agent read beside it (api/replies_agent.go) - rather than predicates of its own: two
+// spellings of "unread" would let the button mark a row the list never showed, or leave one it
+// did.
 
 // inboxReplyMatchQuery builds the Reply read both write routes over these rows make: the caller's
 // rows in one state (source, one of the list route's own myRepliesUnread, myRepliesInbox and
 // myRepliesDismissed, with that route's parameters $1 login, $2 issue, $3 document) whose mark -
 // the column that state is ordered by, named by mark - is at or before $4, of the priorities ($5,
-// null for every one, with $6 for a thread whose issue carries none) and the projects ($7, null
+// null for every one, with $6 for a thread whose issue resolves none) and the projects ($7, null
 // for every one) the request names. It answers each thread's id, the owner this transaction locks
 // before it writes - its issue or its document - and the row's own version (user_threads.version,
 // migration 20261105093500), which is what a filtered dismissal holds the row to, the server
@@ -40,6 +44,12 @@ import (
 // the write is not read here: the update answers the project of every row it moved, and those are
 // the projects this transaction locks, after the rows (lockInboxReadOwners).
 //
+// A priority is the one the thread's issue resolves to (refs.IssuePriorityTerms: its own, else the
+// nearest issue's above it), which is the priority the Inbox shows the row at and groups it by, so
+// the narrowing reaches the rows the person sees under it. The walk climbs from the issues of the
+// rows the other narrowings keep (`subjects`), once for the request, and only when the request
+// names a priority: a request that names none climbs from no issue.
+//
 // One builder rather than a statement per state and route: the mark-all reads the caller's unread
 // rows and the dismiss route the Inbox's own or the dismissed ones (api/inbox_dismiss.go), and the
 // three differ in the state they match and the mark they narrow by and in nothing else, so three
@@ -47,33 +57,42 @@ import (
 //
 // The rows are matched first, as myRepliesCount matches them, so the planner reads them through
 // the state's own partial index rather than misjudging the stored flag; the narrowing these routes
-// add is applied over that set, where the issue join costs one lookup per matched row.
+// add is applied over that set.
 //
 // The match reads the index and nothing else - the thread id it answers and the mark it narrows by
 // are both columns the state's partial index holds - and each matched row's owner is then read by
 // that id, fenced from the planner as the list route's page read is (myRepliesPageRows,
 // api/replies.go): a one-step match reads the owner columns too, and the cheapest way to read a
 // few columns of a thousand rows out of a table one login owns is a scan of the whole table, which
-// at INFRA-450's a14 seed is 101,540 rows read to mark 1,300.
+// at INFRA-450's a14 seed is 101,540 rows read to mark 1,300. The owners are a term of their own
+// (`owned`), so the walk's `subjects` and the answer read them once.
 func inboxReplyMatchQuery(source, mark string) string {
 	return `
-	with matched as materialized (
+	with recursive matched as materialized (
 		select u.thread_id, u.` + mark + `
 		` + source + `
-	)
-	select m.thread_id::text, owner.issue_key, owner.artifact_id::text, owner.version
-	from matched m
-	join lateral (
-		select u.issue_key, u.artifact_id, u.project_key, u.version
-		from user_threads u
-		where u.login = $1 and u.thread_id = m.thread_id
-		offset 0
-	) owner on true
-	left join issues i on i.key = owner.issue_key
-	where m.` + mark + ` <= least($4::text::timestamptz, now())
-	  and ($5::int[] is null or i.priority = any($5::int[]) or ($6::boolean and i.priority is null))
-	  and ($7::text[] is null or owner.project_key = any($7::text[]))
-	order by m.thread_id`
+	), owned as materialized (
+		select m.thread_id, owner.issue_key, owner.artifact_id, owner.version
+		from matched m
+		join lateral (
+			select u.issue_key, u.artifact_id, u.project_key, u.version
+			from user_threads u
+			where u.login = $1 and u.thread_id = m.thread_id
+			offset 0
+		) owner on true
+		where m.` + mark + ` <= least($4::text::timestamptz, now())
+		  and ($7::text[] is null or owner.project_key = any($7::text[]))
+	), subjects as (
+		select distinct o.issue_key as key
+		from owned o
+		where $5::int[] is not null and o.issue_key is not null
+	), ` + refs.IssuePriorityTerms + `
+	select o.thread_id::text, o.issue_key, o.artifact_id::text, o.version
+	from owned o
+	` + refs.IssuePriorityJoinOn("o.issue_key") + `
+	where $5::int[] is null or ` + refs.IssuePriorityResolved + ` = any($5::int[])
+	   or ($6::boolean and ` + refs.IssuePriorityResolved + ` is null)
+	order by o.thread_id`
 }
 
 // inboxReadReplyThreads reads the Reply threads one request marks: the caller's unread rows
@@ -190,9 +209,10 @@ func (s *server) boundInboxStatements() string {
 }
 
 // inboxReadPriorityLevels are the priorities a request names, as the Inbox's filter writes them,
-// against the issues.priority each stands for. inboxReadNone is the value that stands for the
-// absence of one: a thread whose issue carries no priority, a thread on a project document, which
-// has no issue at all, and every Agent row, which has neither issue nor project.
+// against the priority each stands for, the one a thread's issue resolves to. inboxReadNone is the
+// value that stands for the absence of one: a thread whose issue resolves no priority, a thread on
+// a project document, which has no issue at all, and every Agent row, which has neither issue nor
+// project.
 var inboxReadPriorityLevels = map[string]int32{"P0": 0, "P1": 1, "P2": 2, "P3": 3}
 
 const inboxReadNone = "none"
@@ -274,7 +294,7 @@ func parseInboxReadScope(input inboxThreadFilters) (inboxReadScope, error) {
 			}
 			level, known := inboxReadPriorityLevels[name]
 			if !known {
-				return scope, errorf(http.StatusBadRequest, "INVALID_QUERY",
+				return scope, errorf(apicode.InvalidQuery,
 					"priority takes P0, P1, P2, P3 and %s", inboxReadNone)
 			}
 			scope.priorities = append(scope.priorities, level)
@@ -289,7 +309,7 @@ func parseInboxReadScope(input inboxThreadFilters) (inboxReadScope, error) {
 				continue
 			}
 			if !validUrgency(name) {
-				return scope, errorf(http.StatusBadRequest, "INVALID_QUERY",
+				return scope, errorf(apicode.InvalidQuery,
 					"urgency takes low, med, high, blocking and %s", inboxReadNone)
 			}
 		}
@@ -380,28 +400,28 @@ func (s *server) markInboxRead(w http.ResponseWriter, r *http.Request) {
 	}
 	var input inboxReadRequest
 	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if input.ReadThrough == nil {
-		writeError(w, "INVALID_STATE", http.StatusBadRequest, "read_through is required")
+		writeError(w, r, apicode.InvalidState, "read_through is required")
 		return
 	}
 	// The cutoff is checked as every read mark here is checked - RFC3339, and no further ahead of
 	// the server clock than a minute - and then carried on as the caller's own text, which the
 	// statements cast.
 	if _, err := parseAgentStateCutoff("read_through", input.ReadThrough); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	scope, err := parseInboxReadScope(input.inboxThreadFilters)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	marked, events, err := s.markInboxReadThreads(r.Context(), actor, *input.ReadThrough, scope)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.publish(r.Context(), events...)
@@ -417,12 +437,14 @@ func (s *server) markInboxRead(w http.ResponseWriter, r *http.Request) {
 // (api/replies.go), the dismiss route (api/inbox_dismiss.go), the lock statements above and the
 // race tests point here rather than saying it again.
 //
-// The order is owner, then the root of every Agent thread a dismissal writes a mark for, then
-// the caller's rows, then the agent rows it writes, then the project its events name. Steps 2
-// and 4 are the dismiss route's alone - this button writes no dismissal - and they are numbered
-// here rather than there because one order written in two places is two orders as soon as one
-// of them is edited:
+// The order is the person's marks lock, then owner, then the root of every Agent thread a
+// dismissal writes a mark for, then the caller's rows, then the agent rows it writes, then the
+// project its events name. Steps 2 and 4 are the dismiss route's alone - this button writes no
+// dismissal - and they are numbered here rather than there because one order written in two
+// places is two orders as soon as one of them is edited:
 //
+//  0. the advisory lock of the caller's marks
+//     (lockPersonMarks, marksBesideTheInbox);
 //  1. the owner of every thread it marks, in shared mode (store.LockOwnersShared), documents
 //     then issues, each statement taking its own in ascending lock-key order
 //     (lockInboxReadOwners);
@@ -536,12 +558,15 @@ func (s *server) markInboxReadThreads(
 	if _, err := tx.Exec(ctx, s.boundInboxStatements()); err != nil {
 		return 0, nil, fmt.Errorf("bound the mark-all's statements: %w", err)
 	}
+	if err := lockPersonMarks(ctx, tx, login, marksBesideTheInbox); err != nil {
+		return 0, nil, err
+	}
 	read, err := readInboxReadThreads(ctx, tx, actor, login,
 		inboxReadReplyThreads, inboxReadAgentThreads, readThrough, scope)
 	if err != nil {
 		return 0, nil, err
 	}
-	if err := lockInboxReadOwners(ctx, tx, read); err != nil {
+	if err := lockInboxReadOwners(ctx, tx, read, store.LockOwnersShared); err != nil {
 		return 0, nil, err
 	}
 
@@ -715,30 +740,35 @@ func readInboxAgentRows(
 	return nil
 }
 
-// lockInboxReadOwners takes the owner of every thread this request marks, in shared mode, step 1
-// of the lock order markInboxReadThreads writes down. The caller's rows follow, in
-// writeInboxThreadMarks, and the projects after them.
+// lockInboxReadOwners takes the owner of every thread this request marks, step 1 of the lock order
+// markInboxReadThreads writes down, through lock: store.LockOwnersShared, the shared mode the
+// mark-all and the dismissal take, or store.LockOwners, which a write of marks under /api/v2 that
+// names a read mark takes (writeMarksIn). The caller's rows follow, in writeInboxThreadMarks, and
+// the projects after them.
 //
 // The documents go first and the issues after them, one statement each, which is the order every
-// request takes them in; each statement sorts its own owners by lock key (store.LockOwnersShared),
-// so two requests naming overlapping sets take them in one order throughout. A single statement
-// over both would order the two kinds by their hashes instead, and a request waiting on a
-// document would then already hold the issues that hashed below it, which is a lock an ordinary
-// writer of that issue waits for while the request waits for something else
+// request takes them in; each statement sorts its own owners by lock key (store.LockOwnersShared
+// and store.LockOwners alike), so two requests naming overlapping sets take them in one order
+// throughout. A single statement over both would order the two kinds by their hashes instead, and
+// a request waiting on a document would then already hold the issues that hashed below it, which
+// is a lock an ordinary writer of that issue waits for while the request waits for something else
 // (TestDismissLeavesAThreadRepliedToWhileItRan).
-func lockInboxReadOwners(ctx context.Context, tx pgx.Tx, read inboxReadThreads) error {
+func lockInboxReadOwners(
+	ctx context.Context, tx pgx.Tx, read inboxReadThreads,
+	lock func(context.Context, store.OwnerLocker, ...store.Owner) error,
+) error {
 	documents := make([]store.Owner, 0, len(read.documents))
 	for _, document := range read.documents {
 		documents = append(documents, store.ArtifactOwner(document))
 	}
-	if err := store.LockOwnersShared(ctx, tx, documents...); err != nil {
+	if err := lock(ctx, tx, documents...); err != nil {
 		return fmt.Errorf("lock the marked threads' documents: %w", err)
 	}
 	issues := make([]store.Owner, 0, len(read.issues))
 	for _, issue := range read.issues {
 		issues = append(issues, store.IssueOwner(issue))
 	}
-	if err := store.LockOwnersShared(ctx, tx, issues...); err != nil {
+	if err := lock(ctx, tx, issues...); err != nil {
 		return fmt.Errorf("lock the marked threads' issues: %w", err)
 	}
 	return nil

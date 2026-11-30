@@ -11,9 +11,10 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { api, NetworkError } from "../../api/client";
+import { ApiError, api, NetworkError } from "../../api/client";
 import type {
   Artifact,
+  ArtifactText,
   AskRead,
   Comment,
   DecisionEntry,
@@ -22,6 +23,7 @@ import type {
   DisplayTree,
   IssueAskRow,
   IssueDecisions,
+  ReferenceTarget,
 } from "../../api/types";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildDispatchReference } from "../refs/routes";
@@ -179,6 +181,27 @@ function renderPanel(
 
 function list(name: string): HTMLElement {
   return screen.getByRole("region", { name });
+}
+
+/** The document `issueView` is the read of, which a Change's send reads to count which place
+ *  of its quote is the decision's own (`changeAnchor`). */
+const DECISIONS_TEXT = [
+  ":::decision{#store}\n## Store notices in a table\n\nA table keeps them queryable.\n\nUnsure: the index may be slow.\n:::",
+  ":::decision{#file}\n### Keep them in a file\n\nA file was simpler.\n:::",
+].join("\n\n");
+
+/** Answers the decisions document's text read with `DECISIONS_TEXT` and the reading the server
+ *  sends of it. */
+function spyDecisionsText() {
+  return spyOn(api, "getArtifactText").mockImplementation(
+    async (): Promise<ArtifactText> => ({
+      markdown: DECISIONS_TEXT,
+      markdown_tree: displayTree(DECISIONS_TEXT),
+      token: "token",
+      unsettled: false,
+      version: 1,
+    })
+  );
 }
 
 test("the panel sorts the view into its four lists, in order", async () => {
@@ -368,6 +391,7 @@ test("Change opens the comment composer on notes.md, quoting the decision's firs
   const user = userEvent.setup();
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(issueView());
   const comment = spyOn(api, "createComment").mockResolvedValue({} as Comment);
+  const text = spyDecisionsText();
   try {
     renderPanel();
     const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
@@ -379,19 +403,20 @@ test("Change opens the comment composer on notes.md, quoting the decision's firs
     );
     await user.click(within(composer).getByLabelText("Your change"));
     await user.paste("Use a queue instead.");
-    await user.click(within(composer).getByRole("button", { name: "Send" }));
+    await user.click(within(composer).getByRole("button", { name: "Send change" }));
 
     await waitFor(() => expect(comment).toHaveBeenCalled());
     expect(comment.mock.calls[0]?.slice(0, 2)).toEqual([
       "CORE-1",
       {
-        anchor: { artifact: documentId, quote: "A table keeps them queryable." },
+        anchor: { artifact: documentId, occurrence: 0, quote: "A table keeps them queryable." },
         body: "Use a queue instead.",
       },
     ]);
   } finally {
     read.mockRestore();
     comment.mockRestore();
+    text.mockRestore();
   }
 });
 
@@ -696,12 +721,12 @@ test("an open question and the Change's name read their text's plain-text projec
   }
 });
 
-// A link under "Shaped:" names the block by its id, in the panel's own words: the decisions read
-// sends no text of the block a link points to (`refs.BlockLinks` resolves each end as a graph
-// node, whose text only a reference read fills), so there is no stored text to draw, and the
-// panel reads none. Handed a node that did carry text, the link still reads `Block p1`: a
-// projection of that text would read `Warm CORE-2 Cut the release before the cut.`.
-test("a shaped block's link names the block by its id and draws no text of the block", async () => {
+// A link under a decision names the statement it shaped by its first line (the decision card's
+// `decision-statement-line`), and never by the block's id. A link holds no markup, so the line
+// is the statement's text as plain words: the formatting is gone and a `dispatch://` address
+// reads as its target's name, as the same text reads in any other plain line. Drawn as the
+// characters it is, the link would hold `**Warm** dispatch://CORE-2 before the cut.`.
+test("a shaped block's link reads its first line as plain words, never by the block's id", async () => {
   const view = waitingView({
     shaped: [
       {
@@ -732,11 +757,13 @@ test("a shaped block's link names the block by its id and draws no text of the b
   try {
     renderPanel();
     const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
-    expect(await within(waiting).findByRole("link", { name: "Block p1" })).toHaveAttribute(
-      "href",
-      "/issues/CORE-1/spec#b-p1"
-    );
-    expect(within(waiting).queryByText(/before the cut/)).toBeNull();
+    const link = await within(waiting).findByRole("link", {
+      name: "Warm CORE-2 Cut the release before the cut.",
+    });
+    expect(link).toHaveAttribute("href", "/issues/CORE-1/spec#b-p1");
+    expect(within(waiting).queryByText(/Block p1/)).toBeNull();
+    expect(link.textContent).not.toContain("**");
+    expect(link.textContent).not.toContain("dispatch://");
   } finally {
     read.mockRestore();
     summary.mockRestore();
@@ -745,11 +772,12 @@ test("a shaped block's link names the block by its id and draws no text of the b
 
 // A decision shapes a node of any document of the issue (`decisionread`), a plan's task as well
 // as a spec's block: each link opens the node its own address names, never the spec at the
-// other document's block id. A target whose address opens no page draws no link.
+// other document's block id.
 test("a shaped node outside the spec links its own document at its block", async () => {
   const target = (
     ref: string | undefined,
     blockId: string,
+    text: string,
     kind: DecisionLink["to"]["kind"] = "block"
   ): DecisionLink => ({
     changed_since_tie: false,
@@ -762,15 +790,14 @@ test("a shaped node outside the spec links its own document at its block", async
       id: `CORE-1/${blockId}`,
       kind,
       ...(ref === undefined ? {} : { ref }),
+      text,
     }),
   });
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(
     waitingView({
       shaped: [
-        target("dispatch://CORE-1/artifact/plan-md#b-t1", "t1"),
-        target("dispatch://CORE-1/spec#b-p1", "p1"),
-        target(undefined, "unaddressed"),
-        target("dispatch://person/bob", "bob", "person"),
+        target("dispatch://CORE-1/artifact/plan-md#b-t1", "t1", "Order the plan tasks."),
+        target("dispatch://CORE-1/spec#b-p1", "p1", "Spec paragraph."),
       ],
       text: "## Order the tasks by their needs\n\nThe plan reads them so.",
     })
@@ -778,21 +805,99 @@ test("a shaped node outside the spec links its own document at its block", async
   try {
     renderPanel();
     const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
-    expect(await within(waiting).findByRole("link", { name: "Block t1" })).toHaveAttribute(
-      "href",
-      "/issues/CORE-1/artifacts/plan-md#b-t1"
-    );
-    expect(within(waiting).getByRole("link", { name: "Block p1" })).toHaveAttribute(
+    expect(
+      await within(waiting).findByRole("link", { name: "Order the plan tasks." })
+    ).toHaveAttribute("href", "/issues/CORE-1/artifacts/plan-md#b-t1");
+    expect(within(waiting).getByRole("link", { name: "Spec paragraph." })).toHaveAttribute(
       "href",
       "/issues/CORE-1/spec#b-p1"
     );
-    expect(within(waiting).queryByText("Block unaddressed")).toBeNull();
-    expect(within(waiting).queryByText("Block bob")).toBeNull();
   } finally {
     read.mockRestore();
   }
 });
 
+/** The two statements a decision of the tab below shaped: the address its tie names, where the
+ *  tab links it, and the words the names read answers for it. */
+const SHAPED = [
+  {
+    block: "p1",
+    href: "/issues/CORE-1/spec#b-p1",
+    name: "Notices are stored.",
+    ref: "dispatch://CORE-1/spec#b-p1",
+  },
+  {
+    block: "p 2",
+    href: "/issues/CORE-1/spec#b-p%202",
+    name: "Old rows expire.",
+    ref: "dispatch://CORE-1/spec#b-p%202",
+  },
+] as const;
+
+/** A refusal of a read, as Dispatch answers one it cannot serve now. */
+const REFUSED = new ApiError(503, { code: "UNAVAILABLE", error: "the read is refused" });
+
+/** A decision that waits for review whose ties name their statements by address alone, as the
+ *  bare decisions read does today, so the words of each come from the names read alone. */
+function unnamedView(): IssueDecisions {
+  return waitingView({
+    shaped: SHAPED.map(({ block, ref }) => ({
+      changed_since_tie: false,
+      created_at: "2026-11-01T00:00:00Z",
+      created_version: 1,
+      from_block: "store-why",
+      stale: false,
+      to: graphNode({ block_id: block, id: `CORE-1/spec#${block}`, kind: "block", ref }),
+    })),
+    text: "## Store notices in a table\n\nA table keeps them queryable.",
+  });
+}
+
+// The statements a decision shaped are named by one batched read for the whole tab, and a
+// decision's read ties each by its address alone. With that read refused the tab says so with a
+// Retry, every statement is still a link to its block by the card's word for it, and the Retry
+// names them again, the same links by their own words.
+test("a refused read of the statements' names says so with a Retry, keeps every statement a link to its block, and the Retry names them", async () => {
+  const user = userEvent.setup();
+  const read = spyOn(api, "getIssueDecisions").mockResolvedValue(unnamedView());
+  const names = spyOn(api, "getReferenceTargets")
+    .mockRejectedValueOnce(REFUSED)
+    .mockImplementation(async (refs) => ({
+      targets: refs.flatMap((ref): ReferenceTarget[] => {
+        const named = SHAPED.find((one) => one.ref === ref);
+        return named === undefined ? [] : [{ gone: false, kind: "block", name: named.name, ref }];
+      }),
+    }));
+  try {
+    renderPanel();
+    const alert = await screen.findByRole("alert");
+    expect(
+      within(alert).getByText("Could not load the statements these decisions shaped.")
+    ).toBeInTheDocument();
+    const retry = within(alert).getByRole("button", { name: "Retry" });
+    const waiting = list("Waiting for your review");
+    const unnamed = within(waiting).getAllByRole("link", { name: "A statement it shaped" });
+    expect(unnamed).toHaveLength(SHAPED.length);
+    for (const [index, { href }] of SHAPED.entries()) {
+      expect(unnamed[index]).toHaveAttribute("href", href);
+    }
+
+    await user.click(retry);
+    await waitFor(() => {
+      for (const { href, name } of SHAPED) {
+        expect(within(waiting).getByRole("link", { name })).toHaveAttribute("href", href);
+      }
+    });
+    expect(within(waiting).queryByRole("link", { name: "A statement it shaped" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    // One batched read of both statements, asked again by the Retry for the same two.
+    const asked = SHAPED.map(({ ref }) => ref).sort();
+    expect(names.mock.calls.map(([refs]) => [...refs])).toEqual([asked, asked]);
+  } finally {
+    read.mockRestore();
+    names.mockRestore();
+  }
+});
 // A Keep or a change the reader stopped may have been made: the card says so, and that its
 // button is a press of its own, rather than the stopped write's own words, which are a
 // composer's and promise a Retry the card does not offer.
@@ -826,6 +931,7 @@ test("a change the reader stopped says it may have been posted, not a message's 
   const comment = spyOn(api, "createComment").mockRejectedValue(
     new NetworkError("/api/v1/issues/CORE-1/comments", new TypeError("Failed to fetch"))
   );
+  const text = spyDecisionsText();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
     renderPanel(queryClient);
@@ -836,7 +942,7 @@ test("a change the reader stopped says it may have been posted, not a message's 
     const composer = within(waiting).getByRole("form", { name: "Change Store notices in a table" });
     await user.click(within(composer).getByLabelText("Your change"));
     await user.paste("Use a queue instead.");
-    await user.click(within(composer).getByRole("button", { name: "Send" }));
+    await user.click(within(composer).getByRole("button", { name: "Send change" }));
     await stopTheLateWrite(queryClient);
     expect(within(composer).getByRole("alert").textContent).toBe(
       stoppedWriteNote("your change", "posted", { anew: "Send posts it again as a new comment." })
@@ -846,6 +952,7 @@ test("a change the reader stopped says it may have been posted, not a message's 
     queryClient.clear();
     read.mockRestore();
     comment.mockRestore();
+    text.mockRestore();
   }
 });
 
@@ -966,9 +1073,9 @@ test("a decision whose answer carried no reading is still drawn, quoted and mark
 });
 
 // The conversion of a decisions document moves a decision's `Unsure:` paragraph into its node's
-// `uncertainty` and `uncertainty_reason`, so its words hold that paragraph no more. The tab draws
-// the doubt where the paragraph drew, with the paragraph's words, and once.
-test("a converted decision draws the doubt its node holds as its Unsure: paragraph drew", async () => {
+// `uncertainty` and `uncertainty_reason`, so its words hold that paragraph no more. The shared
+// card draws that level and reason below the body, once.
+test("a converted decision draws the doubt its node holds", async () => {
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(
     waitingView({
       text: ':::decision{#only uncertainty="high" uncertainty_reason="the index may be slow."}\nKeep a log\n\nA log is enough.\n:::\n',
@@ -980,17 +1087,8 @@ test("a converted decision draws the doubt its node holds as its Unsure: paragra
     renderPanel();
     const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
     await waitFor(() => expect(within(waiting).getByText("A log is enough.")).toBeDefined());
-    await waitFor(() =>
-      expect(
-        within(waiting)
-          .queryAllByTestId("decision-unsure")
-          .map((block) => block.textContent)
-      ).toEqual(["Unsure: the index may be slow."])
-    );
-    // Drawn as a body draws a paragraph, not as the literal text a body falls back to.
-    expect(within(waiting).getByTestId("decision-unsure").querySelector("p")?.textContent).toBe(
-      "Unsure: the index may be slow."
-    );
+    expect(within(waiting).getByText("Unsure")).toBeDefined();
+    expect(within(waiting).getByText("the index may be slow.")).toBeDefined();
   } finally {
     read.mockRestore();
   }

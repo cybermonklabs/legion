@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -192,9 +193,9 @@ func TestACommentsMarkOnARetiredDecisionsDocumentIsRefusedAsDecisionsAreNodes(t 
 		"body": "Use gRPC.", "anchor": map[string]string{"artifact": "decisions-md", "quote": "HTTP it is"},
 	}, "alice")
 	body := response.Body.String()
-	if response.Code != http.StatusConflict || responseCode(t, response) != codeDecisionsAreNodes || !strings.Contains(body, "dispatch://"+issue.Key+"/spec") {
+	if response.Code != http.StatusConflict || responseCode(t, response) != apicode.DecisionsAreNodes.V1Name() || !strings.Contains(body, "dispatch://"+issue.Key+"/spec") {
 		t.Fatalf("a comment's mark on the retired decisions document %s: status=%d body=%s, want 409 %s naming dispatch://%s/spec",
-			decisions, response.Code, body, codeDecisionsAreNodes, issue.Key)
+			decisions, response.Code, body, apicode.DecisionsAreNodes.V1Name(), issue.Key)
 	}
 	if versions := latestVersion(t, database, decisions); versions.Number != 1 {
 		t.Fatalf("the retired decisions document reads version %d after the refused mark, want 1", versions.Number)

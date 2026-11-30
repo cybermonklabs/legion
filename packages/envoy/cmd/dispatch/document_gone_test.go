@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -208,7 +209,7 @@ func keepAnswer(t *testing.T, p *dispatchProcess, document, block, sum string) h
 // issueDecisionsDocument, and finds keepDecision.
 func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	ctx := context.Background()
-	databaseURL := censusDatabase(t)
+	databaseURL := storetest.Empty(t)
 	base := baseRelease(t)
 	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp)
 	database, err := pgx.Connect(ctx, databaseURL)
@@ -300,7 +301,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	// The Decisions page's two forms read as the issue, never as the artifact.
 	const server = "https://dispatch.test"
 	for _, form := range []string{"dispatch://CORE-1/decisions", server + "/issues/CORE-1/decisions"} {
-		refs := text.Extract(form, server)
+		refs := text.Extract(form, text.NewOrigins(server))
 		if len(refs) != 1 || refs[0].Kind != "issue" || refs[0].IssueKey != "CORE-1" || refs[0].ID != "CORE-1" {
 			t.Fatalf("%s reads as %#v, want the issue CORE-1 (Ref{Kind:\"issue\"})", form, refs)
 		}
@@ -469,7 +470,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 		if decision.Kind != "agent" {
 			t.Errorf("the old decisions member answers %s of kind %q, want agent for a decision node", decision.Ref, decision.Kind)
 		}
-		ref, ok := text.ParseRef(decision.Ref, "")
+		ref, ok := text.ParseRef(decision.Ref, text.Origins{})
 		node := ref.Kind + " " + text.TargetID(ref)
 		if !ok || !entryNodes[node] || answered[node] {
 			t.Errorf("the old decisions member answers %s, which names %q: want each of the two decision nodes of entries %v once", decision.Ref, node, entryNodes)

@@ -1,6 +1,11 @@
 package legion
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/legionrole"
+)
 
 // session_title.go holds the one reading of a Legion session's title. Both halves of the rule
 // that places an issue in a tree ask it — the read of the issues that carry phase work
@@ -8,12 +13,6 @@ import "strings"
 // PhaseWorkKeys, and their narrow read and the Legion board for the issues each can place,
 // PhaseWorkOf) and the metrics' own window reads — so it lives here, beside the walk, rather than
 // in either reader.
-
-// roles are Legion's six worker types, in the order of the default steps. The daemon's
-// claim.Roles is the same list in the daemon's own module (packages/daemon/internal/claim/
-// token.go), which this module does not import; a deployment changes each role's prompt, model
-// and harness, not the roles.
-var roles = []string{"architect", "planner", "implementer", "tester", "reviewer", "merger"}
 
 // The two shapes a Legion session titles itself (packages/pi-legion/src/session-title.ts): a
 // phase worker or a root architect names its role and its issue, a controller names its project.
@@ -23,8 +22,8 @@ const (
 	legionControllerTitle = "controller"
 )
 
-// SessionTitle is what a session's title says the session is: one of the six roles working one
-// issue, or a project's controller.
+// SessionTitle is what a session's title says the session is: a role working one issue, one of
+// Legion's six or a role the deployment defines, or a project's controller.
 type SessionTitle struct {
 	Role string
 	// Issue is the issue the role works; a root architect's is its tree's root.
@@ -36,8 +35,11 @@ type SessionTitle struct {
 }
 
 // ParseSessionTitle reads a session title as Legion writes it: `Legion <role> · <KEY>` for a root
-// architect or a phase worker, and `Legion controller · <PROJECT>` for a controller. A title of
-// any other shape, or one naming a role Legion does not run, is not a Legion session.
+// architect, a phase worker or a role the deployment defines, and `Legion controller · <PROJECT>`
+// for a controller. The role is a role of an issue by the one rule of Envoy (legionrole.IsRole:
+// one of Legion's six, or a name of the role grammar but the controller's), so a deployment's
+// checker, or the owner's `acceptance`, is a Legion session as an implementer is. A title of any
+// other shape, or one naming no role of the grammar, is not a Legion session.
 func ParseSessionTitle(title string) (SessionTitle, bool) {
 	rest, isLegion := strings.CutPrefix(strings.TrimSpace(title), legionTitlePrefix)
 	if !isLegion {
@@ -54,12 +56,10 @@ func ParseSessionTitle(title string) (SessionTitle, bool) {
 	if role == legionControllerTitle {
 		return SessionTitle{Role: legionControllerTitle, Project: subject, Controller: true}, true
 	}
-	for _, known := range roles {
-		if role == known {
-			return SessionTitle{Role: role, Issue: subject}, true
-		}
+	if !legionrole.IsRole(role) {
+		return SessionTitle{}, false
 	}
-	return SessionTitle{}, false
+	return SessionTitle{Role: role, Issue: subject}, true
 }
 
 // Works is whether the session works issue. Every caller asks it of a WorkerTitle, which has
@@ -92,6 +92,14 @@ func WorkerTitle(title string) (SessionTitle, bool) {
 func RoleSessionWorks(title, issue string) bool {
 	parsed, ok := WorkerTitle(title)
 	return ok && parsed.Works(issue)
+}
+
+// DaemonSession is whether session is the one the Legion daemon of a project writes as,
+// `legion-daemon:<PROJECT>` (ciphertoken.LegionDaemonSessionPrefix). It has no title, so
+// WorkerTitle rejects it. A title read of it reads every event it wrote and answers nothing
+// (delivery.ResolveSessionTitles), so callers leave it out.
+func DaemonSession(session string) bool {
+	return strings.HasPrefix(session, ciphertoken.LegionDaemonSessionPrefix)
 }
 
 // OfProject is whether the session belongs to the project: a controller by the project it names

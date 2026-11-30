@@ -29,4 +29,5 @@ GATE = gate("envoy_go_race_api", "envoy-go-race-api", runs=[ceiling_run(RACE_API
                      "runDispatchCLI runs, imports src/dispatch-cli.ts")
   + ceiling_reads(RACE_API_LEGS_JOB, ENVOY_GO_RACE_API_FILE) + service_settings_reads(RACE_API_LEGS_JOB, ENVOY_GO_RACE_API_FILE)
   + setup_go(RACE_API_LEGS_JOB, f"{ENVOY}/go.mod", ENVOY_GO_RACE_API_FILE)
-  + bun_job(RACE_API_LEGS_JOB, ENVOY_GO_RACE_API_FILE))
+  + bun_job(RACE_API_LEGS_JOB, ENVOY_GO_RACE_API_FILE)
+  + go_test_events(RACE_API_LEGS_JOB, ENVOY_GO_RACE_API_FILE))

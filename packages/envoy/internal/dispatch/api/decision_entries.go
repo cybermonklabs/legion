@@ -403,20 +403,61 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 	// kept for one release: compat-objects
 	decisions := []model.Decision{}
 	// kept for one release: compat-objects
+	compatNodes := []decisionEntryNode{}
+	// kept for one release: compat-objects
 	for _, entry := range entries {
 		if entry.Kind == "agent" || (entry.Kind == "person" && entry.AnswerState != nil && *entry.AnswerState == "answered") {
 			decisions = append(decisions, compatDecision(entry, byNode[entry.Node]))
+			compatNodes = append(compatNodes, entry.Node)
 		}
 	}
+	called := s.entryFootnotes(ctx, entries, reader)
 	for index := range entries {
-		reader.text(&entries[index].TextTree, entries[index].Text)
+		registerBlockTree(reader, &entries[index].TextTree, entries[index].Text, called[entries[index].Node])
 		reader.textOf(&entries[index].AnswerTree, entries[index].Answer)
 	}
 	// kept for one release: compat-objects
 	for index := range decisions {
-		reader.text(&decisions[index].TextTree, decisions[index].Text)
+		registerBlockTree(reader, &decisions[index].TextTree, decisions[index].Text, called[compatNodes[index]])
 	}
 	return entries, decisions, nil
+}
+
+// entryFootnotes is, by each entry's node, the source of the tree of its text (blockTreeSource):
+// the footnotes its text calls that its document defines outside its block, read from the parse
+// of the document as it stands, as the batched reference read reads a block's (calledFootnotes).
+// An entry's text is its block's content, cut out of its document, so it holds no definition the
+// document writes outside the block, and read alone it reads a call of such a label as text,
+// where the document reads, and the browser editor holds, a reference. Only an entry whose text
+// holds a call at all (`[^`) and that its document still holds is read, and nothing is read for a
+// caller that asked for no trees (reader nil). A document that cannot be read or parsed leaves
+// its entries the trees of their texts alone, and the failure is logged.
+func (s *server) entryFootnotes(ctx context.Context, entries []decisionEntry, reader *displayTreeReader) map[decisionEntryNode]blockTreeSource {
+	if reader == nil {
+		return nil
+	}
+	var keys []decisionEntryNode
+	var texts map[decisionEntryNode]drawnText
+	for _, entry := range entries {
+		if entry.Document == nil || !strings.Contains(entry.Text, "[^") {
+			continue
+		}
+		if texts == nil {
+			texts = map[decisionEntryNode]drawnText{}
+		}
+		keys = append(keys, entry.Node)
+		texts[entry.Node] = drawnText{
+			block: refs.DocumentBlock{ArtifactID: entry.Document.ArtifactID, BlockID: entry.Document.BlockID},
+			text:  entry.Text,
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	var budget footnoteDocuments
+	called, _ := calledFootnotes(ctx, s, keys, texts, 0, &budget)
+	budget.warnUnread("GET /api/v1/issues/{key}/decisions or /api/v2/issues/{key}/decisions")
+	return called
 }
 
 // compatDecision is decision, entry's node as decisionread answers it, as the old `decisions`

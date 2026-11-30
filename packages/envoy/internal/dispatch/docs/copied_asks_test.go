@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -333,7 +332,9 @@ func TestCopiedAskSourcesAreTheDocumentOwnersOwn(t *testing.T) {
 
 // The copies of an ask are found by its block's opener as the rendering writes it
 // (pmdoc.TypedBlockIDAttribute), an id written `id="…"` included: a document of the same owner
-// whose latest version holds the block is a copy, and one holding another block is not.
+// whose latest version holds the block is a copy, and one holding another block is not. Nor is one
+// holding a plan task under the ask's block id, whose opener, `:::plan_task{…}`, holds `ask{` and
+// the id but not askOpenerMark.
 func TestTheCopiesOfAnAskAreFoundByItsBlockIDAsWritten(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
@@ -345,6 +346,7 @@ func TestTheCopiesOfAnAskAreFoundByItsBlockIDAsWritten(t *testing.T) {
 			source := createIssueDocument(t, service.store, 1, "Context\n\n"+ask(id))
 			copied := createIssueDocument(t, service.store, 1, "Copy\n\n"+ask(id))
 			createIssueDocument(t, service.store, 1, "Other\n\n"+ask(id+"-other"))
+			createIssueDocument(t, service.store, 1, "Plan\n\n:::plan_task{"+pmdoc.TypedBlockIDAttribute(id)+"}\nRead the version.\n:::\n")
 			ctx := context.Background()
 			tx, err := service.store.Pool.Begin(ctx)
 			if err != nil {
@@ -616,9 +618,8 @@ func askEditsOf(t *testing.T, service *Service, ask string) int {
 // resolved ask's block leaves its row as it was decided, appends no ask.edited, and settlement
 // writes the decided wording back into the block beside its decision, logging that it did.
 func TestADocumentEditOfADecidedAsksWordingIsWrittenBackAndLeavesItsRow(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
-	logs := &storetest.LockedLog{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	t.Parallel()
+	logs, logger := testLogger(slog.LevelInfo)
 	writes := map[string]func(t *testing.T, service *Service, document string){
 		"live edit": func(t *testing.T, service *Service, document string) {
 			editLiveTree(t, service, document, func(tree *pmdoc.Node) *pmdoc.Node {
@@ -634,7 +635,7 @@ func TestADocumentEditOfADecidedAsksWordingIsWrittenBackAndLeavesItsRow(t *testi
 	for _, closing := range []string{"answered", "resolved"} {
 		for name, write := range writes {
 			t.Run(closing+"/"+name, func(t *testing.T) {
-				service, original := newTestService(t)
+				service, original := newTestServiceTo(t, logger)
 				service.settle = time.Hour
 				seedServiceText(t, service, original, "Context\n\n"+shipBlock)
 				settleCurrentGeneration(t, service, original)
@@ -689,7 +690,7 @@ func rewordAsAnEarlierRelease(t *testing.T, service *Service, document string, a
 		t.Fatalf("reword the decided ask's row: %v", err)
 	}
 	ask.EditedAt = askTimestamp(&editedAt)
-	changes, writeRefs, err := planAskReferences(ctx, tx, refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, service.serverURL), ask.ID, ask.Question)
+	changes, writeRefs, err := planAskReferences(ctx, tx, refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, service.origins), ask.ID, ask.Question)
 	if err != nil {
 		t.Fatalf("plan the reworded question's references: %v", err)
 	}
@@ -712,12 +713,11 @@ func rewordAsAnEarlierRelease(t *testing.T, service *Service, document string, a
 // on, writes it back into the block, and logs the ask, its document and the restored question;
 // the boot's restoration then finds nothing left to restore.
 func TestASettlementRestoresADecidedAskAnEarlierReleaseReworded(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
-	logs := &storetest.LockedLog{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	t.Parallel()
+	logs, logger := testLogger(slog.LevelInfo)
 	for _, closing := range []string{"answered", "resolved"} {
 		t.Run(closing, func(t *testing.T) {
-			service, original := newTestService(t)
+			service, original := newTestServiceTo(t, logger)
 			service.settle = time.Hour
 			seedServiceText(t, service, original, "Context\n\n"+shipBlock)
 			settleCurrentGeneration(t, service, original)
@@ -887,10 +887,9 @@ func TestTheBootsRestorationSettlesTheRestoredAsksOwnDocument(t *testing.T) {
 // (rollWindowAskAttributes); on a fleet of one build a copy keeps its provenance, and its source's
 // state where that is not open, alone (keptAskState).
 func TestASettlementLogsEachBlockItTakesForACopyOnce(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
-	logs := &storetest.LockedLog{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	service, original := newTestService(t)
+	t.Parallel()
+	logs, logger := testLogger(slog.LevelInfo)
+	service, original := newTestServiceTo(t, logger)
 	serveTwoBuilds(t, service.store)
 	service.settle = time.Hour
 	asks := copiedAskSource(t, service, original)
@@ -1777,4 +1776,41 @@ func TestACopyNamesTheEarliestAskedMatchThoughALaterAskAsksItsWordingNow(t *test
 		t.Fatalf("the copy opened %d asks, want none", count)
 	}
 	requireCopiedStates(t, service, copied, `#tie state="open" `+copiedFrom(t, service, earlier, original)+"\n")
+}
+
+// copiesOf pairs each ask's block id with the patterns of that block's own opener
+// (copyOpenerArgs): a document of the owner that holds the block under the second id, with an ask
+// of its own there, and no block under the first id, is no copy of either ask, though its markdown
+// matches the second id's patterns and it holds no ask under the first. Only the document holding
+// the block under the first id, with no ask of its own, is a copy.
+func TestCopiesOfPairsEachAsksBlockIDWithItsOwnOpener(t *testing.T) {
+	t.Parallel()
+	service, _ := newTestService(t)
+	ask := func(id string) string {
+		return ":::ask{" + pmdoc.TypedBlockIDAttribute(id) + " urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
+	}
+	first, second := "pair-first", "pair-second"
+	source := createIssueDocument(t, service.store, 1, "Context\n\n"+ask(first)+"\n"+ask(second))
+	copied := createIssueDocument(t, service.store, 1, "Copy\n\n"+ask(first))
+	own := createIssueDocument(t, service.store, 1, "Own\n\n"+ask(second))
+	ctx := context.Background()
+	if _, err := service.store.Pool.Exec(ctx, `
+		insert into asks (issue_key, author, question, block_id, block_artifact_id)
+		values ('DOC-1', '{"kind":"user","id":"alice"}', 'Which region?', $1, $2::uuid)
+	`, second, own); err != nil {
+		t.Fatalf("open the ask of its own under %q on %s: %v", second, own, err)
+	}
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	issue := "DOC-1"
+	found, err := copiesOf(ctx, tx, documentAsks{artifactID: source, owner: artifactOwner{IssueKey: &issue}, asks: []model.Ask{{BlockID: &first}, {BlockID: &second}}})
+	if err != nil {
+		t.Fatalf("copiesOf: %v", err)
+	}
+	if !slices.Equal(found, []string{copied}) {
+		t.Fatalf("copies of the asks under %q and %q = %v, want only %s, and not %s, which holds its own ask under %q", first, second, found, copied, own, second)
+	}
 }

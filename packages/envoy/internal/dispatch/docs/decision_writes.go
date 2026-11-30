@@ -179,7 +179,7 @@ func (r *issueRestore) writeSpec(ctx context.Context) (int64, error) {
 				headingAdded = !hasDecisionsPart(live)
 				var line *pmdoc.Node
 				live.Children, line = withDecisionsPartBlocks(live.Children, added, func(node *pmdoc.Node) bool {
-					return isPointerLine(node, pointers, r.service.serverURL)
+					return isPointerLine(node, pointers, r.service.origins)
 				})
 				if line != nil {
 					markdown, err := blockMarkdown(line)
@@ -612,7 +612,7 @@ func (r *issueRestore) movedPointer(ctx context.Context, pointer string) (string
 	if r.decisions == nil {
 		return pointer, true, nil
 	}
-	cited := text.Extract(pointer, r.service.serverURL)
+	cited := text.Extract(pointer, r.service.origins)
 	if len(cited) != 1 || cited[0].Kind != "block" {
 		return pointer, true, nil
 	}

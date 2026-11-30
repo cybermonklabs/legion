@@ -15,6 +15,7 @@ import {
 } from "../../../api/queries";
 import type { ArtifactBlock, Comment, IssueAskRow, IssueDecisions } from "../../../api/types";
 import { type EventFreshness, useIsHuman } from "../../../hooks/useIsHuman";
+import { decision, KEY } from "../../decision-card/decision-fixture";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { answeredAsk } from "../../inbox/ask-card-fixture";
 import { EVENT_FRESH } from "../../refs/reference-target";
@@ -38,15 +39,13 @@ import {
   rowTakesFocus,
   stubReads,
 } from "../slots/stage-fixtures";
-import { blockNodeId } from "../tree-drafts";
+import { blockNodeId } from "../statement-rules";
 import { issueAsksQuery } from "../useIssueTree";
 import {
-  decision,
   decisionNode,
   decisionsRead,
   entryOf,
   issueDetails,
-  KEY,
   personDecision,
   READER,
   SPEC_DOCUMENT,

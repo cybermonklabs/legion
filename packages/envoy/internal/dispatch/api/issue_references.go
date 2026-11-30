@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -34,7 +35,7 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 	}
 	versionsValues := r.URL.Query()["versions"]
 	if len(versionsValues) > 1 {
-		s.writeHandlerError(w, errorf(http.StatusBadRequest, "INVALID_QUERY", "versions must be given once, as all or latest"))
+		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "versions must be given once, as all or latest"))
 		return
 	}
 	var latestOnly bool
@@ -44,46 +45,14 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 		case "latest":
 			latestOnly = true
 		default:
-			s.writeHandlerError(w, errorf(http.StatusBadRequest, "INVALID_QUERY", "versions must be all or latest"))
+			s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "versions must be all or latest"))
 			return
 		}
 	}
-	issue, err := s.loadIssue(r.Context(), s.deps.Store.Pool, r.PathValue("key"))
+	_, members, read, err := s.issueReferenceMembers(r.Context(), who, r.PathValue("key"), latestOnly)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
-	}
-	closure, err := s.boundedClosure(r.Context(), who, issue.Key)
-	if err != nil {
-		if closureBoundHit(err) {
-			s.writeHandlerError(w, errorf(http.StatusServiceUnavailable, "REFERENCES_TIMEOUT",
-				"the issue's reference closure ran past its %s bound, so no reference was read; try again later", referencesClosureBound))
-			return
-		}
-		s.writeHandlerError(w, err)
-		return
-	}
-	refKeys := make([]string, len(closure.Members))
-	for index, member := range closure.Members {
-		refKeys[index] = member.RefKey
-	}
-	artifacts, err := s.loadArtifactsByRefKey(r.Context(), s.deps.Store.Pool, refKeys, latestOnly)
-	if err != nil {
-		s.writeHandlerError(w, err)
-		return
-	}
-	members := make([]model.ReferenceMember, 0, len(closure.Members))
-	for _, closureMember := range closure.Members {
-		artifact, ok := artifacts[closureMember.RefKey]
-		if !ok {
-			s.writeHandlerError(w, fmt.Errorf("reference target %q disappeared while loading closure", closureMember.RefKey))
-			return
-		}
-		members = append(members, model.ReferenceMember{
-			Artifact: *artifact,
-			Depth:    closureMember.Depth,
-			Via:      closureMember.Via,
-		})
 	}
 	// Each row's name reaches a caller that sent Dispatch-Trees: 1 with its tree, read where it
 	// stands (newIssueReferencesRead). The answer is encoded once, exactly as WriteJSON writes it,
@@ -95,10 +64,10 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewEncoder(&answer).Encode(newIssueReferencesRead(model.IssueReferences{
 		Members:    members,
 		Truncated:  false,
-		Links:      closure.Links,
-		LinkedFrom: closure.LinkedFrom,
+		Links:      read.Links,
+		LinkedFrom: read.LinkedFrom,
 	}, trees)); err != nil {
-		s.writeHandlerError(w, fmt.Errorf("encode the issue's references: %w", err))
+		s.writeHandlerError(w, r, fmt.Errorf("encode the issue's references: %w", err))
 		return
 	}
 	if answerNotModified(w, r, s.referencesETag(answer.Bytes(), latestOnly, trees)) {
@@ -107,6 +76,45 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(answer.Bytes())
+}
+
+// issueReferenceMembers is the issue key names and its references read as GET
+// /api/v1/issues/{key}/references answers it to who: the read one hop in each direction
+// (issueClosure), and the documents of its links, each read whole by its ref_key at depth 1 with
+// its row's via, every version of each or with latestOnly its latest alone (/api/v2 pages its own
+// lists, issueReferenceRowsV2). A key no issue carries answers loadIssue's refusal.
+func (s *server) issueReferenceMembers(
+	ctx context.Context, who model.Actor, key string, latestOnly bool,
+) (model.Issue, []model.ReferenceMember, refs.References, error) {
+	issue, err := s.loadIssue(ctx, s.deps.Store.Pool, key)
+	if err != nil {
+		return model.Issue{}, nil, refs.References{}, err
+	}
+	closure, err := s.issueClosure(ctx, who, issue.Key)
+	if err != nil {
+		return model.Issue{}, nil, refs.References{}, err
+	}
+	refKeys := make([]string, len(closure.Members))
+	for index, member := range closure.Members {
+		refKeys[index] = member.RefKey
+	}
+	artifacts, err := s.loadArtifactsByRefKey(ctx, s.deps.Store.Pool, refKeys, latestOnly)
+	if err != nil {
+		return model.Issue{}, nil, refs.References{}, err
+	}
+	members := make([]model.ReferenceMember, 0, len(closure.Members))
+	for _, closureMember := range closure.Members {
+		artifact, ok := artifacts[closureMember.RefKey]
+		if !ok {
+			return model.Issue{}, nil, refs.References{}, fmt.Errorf("reference target %q disappeared while loading closure", closureMember.RefKey)
+		}
+		members = append(members, model.ReferenceMember{
+			Artifact: *artifact,
+			Depth:    closureMember.Depth,
+			Via:      closureMember.Via,
+		})
+	}
+	return issue, members, closure, nil
 }
 
 // referencesClosureBound is the budget every statement of one GET of an issue's references shares
@@ -142,7 +150,7 @@ func (s *server) boundedClosure(ctx context.Context, who model.Actor, issueKey s
 		defer cancelRollback()
 		_ = tx.Rollback(rollback)
 	}()
-	return refs.Closure(ctx, closureBudget{tx: tx, started: started}, who, issueKey, s.deps.ServerURL)
+	return refs.Closure(ctx, closureBudget{tx: tx, started: started}, who, issueKey, s.deps.Origins)
 }
 
 // closureBudget is boundedClosure's transaction tx as refs.Closure reads it (refs.Queryer). Before
@@ -213,4 +221,17 @@ func closureBoundHit(err error) bool {
 	}
 	var pgError *pgconn.PgError
 	return errors.As(err, &pgError) && pgError.Code == "57014" // query_canceled
+}
+
+// issueClosure is the issue's references read, one hop in each direction, as who reads it, that
+// both versions' reads of it answer (issueReferenceMembers, issueReferenceRowsV2), run under
+// referencesClosureBound (boundedClosure): a read that reaches the bound reads nothing and is
+// refused 503 REFERENCES_TIMEOUT, to be asked again later.
+func (s *server) issueClosure(ctx context.Context, who model.Actor, issueKey string) (refs.References, error) {
+	closure, err := s.boundedClosure(ctx, who, issueKey)
+	if err != nil && closureBoundHit(err) {
+		return refs.References{}, errorf(apicode.ReferencesTimeout,
+			"the issue's reference closure ran past its %s bound, so no reference was read; try again later", referencesClosureBound)
+	}
+	return closure, err
 }

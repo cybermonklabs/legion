@@ -2,6 +2,7 @@ import {
   type BlockInvalidEventPayload,
   type CommentDeliveryEventPayload,
   DELETED_POST_DELIVERY_ERROR,
+  type IssueEventPayload,
   type MessageDeliveryEventPayload,
 } from "@legion/contracts";
 import type { DispatchEvent } from "../../api/types";
@@ -15,6 +16,25 @@ import { capabilityLabel } from "../conversation/delivery";
 import type { AgentPart } from "../refs/AgentName";
 import { type DeletablePost, postDeletion } from "../refs/post-marks";
 import { textSourceOf } from "../refs/text-references";
+import { inheritedPriorityWords, issuePriority } from "./issue-priority";
+
+/** The line of an `issue.updated` whose `changed` names only `resolved_priority` and
+ *  `priority_from`: Dispatch appends one on each issue whose inherited priority another write
+ *  moved, with the priority it works at now and the issue that comes from - "Priority now P0,
+ *  from ACME-1", or "Priority now none" - since "Issue updated" would say nothing of what
+ *  changed. Undefined for every other `issue.updated`. */
+function inheritedPriorityLine(payload: IssueEventPayload): string | undefined {
+  const changed = payload.changed ?? [];
+  const inheritedOnly = changed.every(
+    (field) => field === "resolved_priority" || field === "priority_from"
+  );
+  if (changed.length === 0 || !inheritedOnly) return undefined;
+  const { from, level } = issuePriority(payload);
+  if (level === null) return "Priority now none";
+  return from === null
+    ? `Priority now P${level}`
+    : `Priority now ${inheritedPriorityWords(level, from)}`;
+}
 
 /** An event's line in the Pinned tab, as `SentencePart`s: an agent it names keeps its identity
  *  until `EventBody` draws it through `AgentName`, and a text of the record it quotes stays a
@@ -47,6 +67,14 @@ export function blockInvalidDescription(payload: BlockInvalidEventPayload): stri
   }
   // The reason is the server's own words for what is malformed in the block.
   return `marked decision ${payload.block_id} malformed: ${payload.reason}`;
+}
+
+/** Who recorded a `result.recorded` whose role is empty, in the issue log and the Activity tab
+ *  alike: a person, or a session, with no role of the issue it recorded on. "With no role" is true
+ *  whether the session holds no role there or its credential did not prove it on a project that
+ *  records proven sessions, and for a person. */
+export function noRoleRecorder(actorKind: string, issue: string): string {
+  return `${actorKind === "user" ? "a person" : "a session"} with no role of ${issue}`;
 }
 
 /**
@@ -190,7 +218,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "issue.created":
       return "Issue created";
     case "issue.updated":
-      return "Issue updated";
+      return inheritedPriorityLine(event.payload) ?? "Issue updated";
     case "issue.closed":
       return "Issue closed";
     case "issue.claimed":
@@ -201,6 +229,10 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return event.payload.reason === "closed" ? "Claim released on close" : "Claim released";
     case "issue.deployed":
       return `Deployed by run ${event.payload.run_id}`;
+    case "issue.role_holders_changed":
+      return event.payload.holders.length === 0
+        ? "Role holders cleared"
+        : `Roles given: ${event.payload.holders.map((holder) => `${holder.role} ${holder.session}`).join(", ")}`;
     case "deploy.recorded":
       return `Recorded a deploy of ${event.payload.program} in ${event.payload.repo} at ${event.payload.commit}, deployed ${event.payload.deployed_at}.`;
     case "handoff.recorded":
@@ -245,12 +277,23 @@ function describe(event: DispatchEvent): string | SentencePart[] {
         { sessionId: event.payload.session_id, storedTitle: undefined },
         " unfollowed an ask",
       ];
+    case "thread.follower_added":
+      return [{ sessionId: event.payload.session_id, storedTitle: undefined }, " follows a thread"];
+    case "thread.follower_removed":
+      return [{ sessionId: event.payload.session_id, storedTitle: undefined }, " left a thread"];
     case "block.repaired":
       return `Repaired block ${event.payload.block_id}`;
     case "block.invalid":
       return blockInvalidDescription(event.payload);
-    case "result.recorded":
-      return `Check ${event.payload.check_block_id} ${event.payload.verdict === "pass" ? "passed" : "failed"} at ${event.payload.commit_sha}, recorded by ${event.payload.role}${event.payload.issue === event.payload.check_issue ? "" : ` on ${event.payload.issue}`}`;
+    case "result.recorded": {
+      // That line names the recording issue, so it adds no " on".
+      const { issue, role } = event.payload;
+      const outcome = `Check ${event.payload.check_block_id} ${event.payload.verdict === "pass" ? "passed" : "failed"} at ${event.payload.commit_sha}`;
+      if (role !== "") {
+        return `${outcome}, recorded by ${role}${issue === event.payload.check_issue ? "" : ` on ${issue}`}`;
+      }
+      return `${outcome}, recorded by ${noRoleRecorder(event.actor.kind, issue)}`;
+    }
     case "result.retracted":
       // The reason is shown as the characters it is, as the result it withdraws is: the reading
       // list's `check-retraction-reason` (`DISPATCH_READING_SURFACES`).

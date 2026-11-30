@@ -82,7 +82,7 @@ const searchTook = "how long the search ran, which each read times on its own cl
 // postHistoryStatement is the one read of a post's kept bodies (postHistory): the lateral page of
 // post_body_history, in SQL the statement writes itself, which both history rows run on the
 // post the seed corrected once.
-const postHistoryStatement = `\bleft\s+join\s+lateral\s*\(\s*select\s+body,\s*edited_by,\s*edited_at\s+from\s+post_body_history\b`
+const postHistoryStatement = `\bleft\s+join\s+lateral\s*\(\s*select\s+id,\s*body,\s*edited_by,\s*edited_at\s+from\s+post_body_history\b`
 
 // readRowDrives is the drive of every read row of the table (readWritesNothing), keyed
 // "GET <pattern>", as a route names itself: the request that shows the row writes nothing a read may
@@ -109,6 +109,9 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/projects/{key}/architecture-source":  {target: "/api/v1/projects/$project/architecture-source", statement: statementOf(`\bfrom\s+architecture_sources\b`)},
 	"GET /api/v1/projects/{key}/architecture": {target: "/api/v1/projects/$project/architecture",
 		statement: statementOf(`\bfrom\s+components\s+c\s+join\s+architecture_sources\b`)},
+	// A project's spec check results at one commit, which only a CI run's results token writes.
+	"GET /api/v1/projects/{key}/results": {target: "/api/v1/projects/$project/results?commit=0123456789abcdef0123456789abcdef01234567",
+		statement: statementOf(`\bfrom\s+spec_check_results\s+where\s+project_key\b`)},
 	"GET /api/v1/projects/{key}/plans": {target: "/api/v1/projects/$project/plans",
 		statement: statementOf(`\bfrom\s+issues\s+i\s+left\s+join\s+\(\s*workflow_tuples\b`)},
 	"GET /api/v1/settings/project-default-assignees": {target: "/api/v1/settings/project-default-assignees",
@@ -146,8 +149,9 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/issues/{key}/references": {target: "/api/v1/issues/$issue/references", statement: statementOf(regexp.QuoteMeta(refs.ClosureTag))},
 	"GET /api/v1/issues/{key}/collaborators": {target: "/api/v1/issues/$issue/collaborators",
 		statement: statementOf(`\bselect\s+assignee\s+from\s+issues\s+where\s+key\b`)},
-	"GET /api/v1/references":           {target: "/api/v1/references?to=$issueRef&since=0", statement: statementOf(`\bfrom\s+graph_edges\s+g\b`)},
-	"GET /api/v1/references/questions": {target: "/api/v1/references/questions?kind=artifact&id=$spec", statement: statementOf(`\bfrom\s+artifact_versions\s+where\s+artifact_id\s*=\s*\$1::uuid\s+and\s+markdown\s+is\s+not\s+null\b`)},
+	"GET /api/v1/references": {target: "/api/v1/references?to=$issueRef&since=0", statement: statementOf(`\bfrom\s+graph_edges\s+g\b`)},
+	// refs.questionMap's one statement, which starts from the document's id as a one-row values list.
+	"GET /api/v1/references/questions": {target: "/api/v1/references/questions?kind=artifact&id=$spec", statement: statementOf(`\bfrom\s+\(values\s+\(\$1::uuid\)\)\s+d\s+\(id\)`)},
 	"GET /api/v1/reference-targets":    {target: "/api/v1/reference-targets?ref=$issueRef&ref=$specRef", statement: statementOf(`\ba\.ref_key,\s*a\.issue_key\b`)},
 	"GET /api/v1/block-links":          {target: "/api/v1/block-links?from=$linksRef&to=$specRef", statement: statementOf(`\bblock_refs\b`)},
 	"GET /api/v1/issues/{key}/subscribers": {target: "/api/v1/issues/$issue/subscribers",
@@ -164,6 +168,8 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/issues/{key}/messages":      {target: "/api/v1/issues/$issue/messages", statement: statementOf(`\bfrom\s+messages\s+where\s+issue_key\s*=\s*\$1\s+and\s+in_reply_to\s+is\s+null\b`)},
 	"GET /api/v1/issues/{key}/messages/{id}": {target: "/api/v1/issues/$issue/messages/$message", statement: statementOf(`\bfrom\s+messages\s+where\s+id\s*=\s*\$1\s+and\s+issue_key\s*=\s*\$2\b`)},
 	"GET /api/v1/issues/{key}/handoffs":      {target: "/api/v1/issues/$issue/handoffs", statement: statementOf(`\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+order\s+by\b`)},
+	"GET /api/v1/issues/{key}/handoffs/bodies": {target: "/api/v1/issues/$issue/handoffs/bodies?ids=$handoff",
+		statement: statementOf(`\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+and\s+id\s*=\s*any\b`)},
 	"GET /api/v1/issues/{key}/handoffs/{phase}/latest": {target: "/api/v1/issues/$issue/handoffs/$phase/latest",
 		statement: statementOf(`\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+and\s+phase\b`)},
 	"GET /api/v1/issues/{key}/steps":        {target: "/api/v1/issues/$issue/steps", statement: statementOf(`\bfrom\s+workflow_tuples\s+t\s+join\s+workflow_nodes\s+n\b`)},
@@ -181,7 +187,7 @@ var readRowDrives = map[string]rowDrive{
 		volatile: []volatileMember{{"took_ms", searchTook}}},
 	"GET /api/v1/search/results": {target: "/api/v1/search/results?q=drive", statement: statementOf(`\bselect\s+numnode\(websearch_to_tsquery\b`),
 		volatile: []volatileMember{{"took_ms", searchTook}}},
-	"GET /api/v1/search/coverage": {target: "/api/v1/search/coverage", statement: statementOf(`\bwith\s+judged\s+as\b`),
+	"GET /api/v1/search/coverage": {target: "/api/v1/search/coverage", statement: statementOf(`\bwith\s+deltas\s+as\b`),
 		volatile: []volatileMember{
 			{"kinds.*.oldest_lacking_seconds", "how long the oldest item lacking a vector has waited, counted to the moment of the read"},
 			{"total.oldest_lacking_seconds", "the same wait, over every kind"},
@@ -193,7 +199,7 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/going/capability":                     {target: "/api/v1/going/capability", fromMemory: "it answers whether the deployment configured a model"},
 	"GET /api/v1/agents":                               {target: "/api/v1/agents", statement: statementOf(`\ba\.author->>'kind'\s*=\s*'session'`)},
 	"GET /api/v1/agents/known":                         {target: "/api/v1/agents/known?id=$session", statement: statementOf(`\bfrom\s+unnest\(\$1::text\[\]\)\s+with\s+ordinality\s+as\s+asked\b`)},
-	"GET /api/v1/agents/{session_id}/answers":          {target: "/api/v1/agents/$session/answers?since=$answersSince", statement: statementOf(`\bwith\s+reached\s+as\b`)},
+	"GET /api/v1/agents/{session_id}/answers":          {target: "/api/v1/agents/$session/answers?since=$answersSince", statement: statementOf(`\bwith\s+reached_by_destination\s+as\b`)},
 	"GET /api/v1/agents/{session_id}/messages":         {target: "/api/v1/agents/$session/messages", statement: statementOf(`\bwith\s+recursive\s+direct_roots\s+as\b`)},
 	"GET /api/v1/agents/{session_id}/artifacts":        {target: "/api/v1/agents/$session/artifacts", statement: statementOf(`\bfrom\s+artifacts\s+where\s+session_id\s*=\s*\$1\b`)},
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}": {target: "/api/v1/agents/$session/artifacts/$fileSlug", statement: statementOf(`\bfrom\s+artifacts\s+where\s+ref_key\s*=\s*\$1\b`)},
@@ -203,7 +209,7 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/broadcasts/{id}":        {target: "/api/v1/broadcasts/$broadcast", statement: statementOf(`\bfrom\s+broadcasts\s+where\s+id\s*=\s*\$1\b`)},
 	"GET /api/v1/issues/{key}/asks":      {target: "/api/v1/issues/$issue/asks?thread=1", statement: statementOf(`\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*any\b`)},
 	"GET /api/v1/issues/{key}/decisions": {target: "/api/v1/issues/$issue/decisions", statement: statementOf(`\bfrom\s+decision_keeps\b`)},
-	"GET /api/v1/asks/open": {target: "/api/v1/asks/open?project=$project", statement: statementOf(`\bwith\s+mine\s+as\b`),
+	"GET /api/v1/asks/open": {target: "/api/v1/asks/open?project=$project", statement: statementOf(`\bwith\s+recursive\s+mine\s+as\b`),
 		volatile: []volatileMember{{"as_of", readTime}, {"asks.*.age_seconds", "each ask's age, counted to the moment of the read"}}},
 	"GET /api/v1/asks/{id}":             {target: "/api/v1/asks/$ask", statement: statementOf(`\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*\$1\b`)},
 	"GET /api/v1/asks/{id}/followers":   {target: "/api/v1/asks/$followedAsk/followers", statement: statementOf(`\bselect\s+issue_key,\s*artifact_id::text\s+from\s+asks\s+where\s+id\b`)},
@@ -228,6 +234,8 @@ var readRowDrives = map[string]rowDrive{
 		statement: statementOf(`\bfrom\s+artifact_versions\s+v\s+where\s+v\.artifact_id\s*=\s*\$1\s+and\s+v\.number\s*=\s*\$2\b`)},
 	"GET /api/v1/artifacts/{id}/changes": {target: "/api/v1/artifacts/$notes/changes?from=1&to=2",
 		statement: statementOf(`\bfrom\s+artifact_versions\s+where\s+artifact_id\s*=\s*\$1::uuid\s+and\s+number\s*=\s*any\(\$2::int\[\]\)`)},
+	"GET /api/v1/artifacts/{id}/spec-form": {target: "/api/v1/artifacts/$notes/spec-form?version=1",
+		statement: statementOf(`\bselect\s+coalesce\(markdown,\s*''\)\s+from\s+artifact_versions\s+where\s+artifact_id\s*=\s*\$1\s+and\s+number\s*=\s*\$2\b`)},
 	"GET /api/v1/issues/{key}/artifacts/{slug}": {target: "/api/v1/issues/$issue/artifacts/$notesSlug", statement: statementOf(`\bfrom\s+artifacts\s+where\s+ref_key\s*=\s*\$1\b`)},
 	"GET /api/v1/issues/{key}/artifacts/{slug}/text": {target: "/api/v1/issues/$issue/artifacts/$notesSlug/text",
 		statement: statementOf(`\bselect\s+max\(number\)\s+from\s+artifact_versions\b`)},
@@ -308,13 +316,6 @@ func holdsReadAndNotApprove(answer map[string]any) string {
 	return ""
 }
 
-// declared is the declaration of one route by "<method> <pattern>", the zero value for a name no
-// route declares, which the walk around it reads as a route the table does not mount.
-func declared(name string) routeDecl {
-	route, _ := declaredRoute(name)
-	return route
-}
-
 // TestEveryGETRowHasADrive holds the two registries of drives to the read class: every GET row of
 // the table with its test hooks in (readOnlyTable), read off the table, so a GET row added later
 // fails here until it is driven. It fails for each read row with no drive in readRowDrives, each
@@ -326,14 +327,17 @@ func declared(name string) routeDecl {
 // run lists all that is missing.
 func TestEveryGETRowHasADrive(t *testing.T) {
 	t.Parallel()
+	// Each GET route's pattern and class, as the read-only gate reads it: a route file's declared
+	// Read, and a routeRow mount's entry of v2ReadClasses (stampV2ReadClasses).
 	patterns := map[string]string{}
+	classes := map[string]readWrites{}
 	var problems []string
 	for _, route := range readOnlyTable() {
 		if route.Method != http.MethodGet {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
-		patterns[name] = route.Pattern
+		patterns[name], classes[name] = route.Pattern, route.Read.Writes
 		_, read := readRowDrives[name]
 		_, write := getWriteDrives[name]
 		switch route.Read.Writes {
@@ -366,7 +370,7 @@ func TestEveryGETRowHasADrive(t *testing.T) {
 		for name, drive := range registry.drives {
 			pattern, mounted := patterns[name]
 			switch {
-			case !mounted || declared(name).Read.Writes != registry.class:
+			case !mounted || classes[name] != registry.class:
 				problems = append(problems, name+": "+registry.name+" drives it, and it is no "+registry.rows+" of the table")
 			case !sendsItsRow(pattern, drive.target):
 				problems = append(problems, name+": "+registry.name+" drives it at "+drive.target+", which its pattern does not match")
@@ -529,40 +533,42 @@ var proofInsert = statementOf(`^\s*insert\s+into\s+dpop_proofs\b`)
 //
 // A tracer on the whole pool the server and the broker-token verifier share records every
 // statement on any context (poolStatements), and each read-only request is sent in a window: it
-// opens before the request and closes no sooner than 2 s after the answer and once the pool has
-// run no write for 500 ms, and a window still open at 20 s fails the row. The window must hold no
-// write a read may not make (readMayWrite), wherever it ran; it must hold the request's own
-// credential check, the insert that spends the broker token's proof or the lookup of the personal
-// token; and it must hold the statement the row's drive names, unless the drive says why the
-// handler reads from memory. Each read-only answer must equal its writer's, status and body, but
-// for the members the row's drive lists as volatile, each with its reason, and but for a row
-// whose answer describes the credential (whoami), whose credential's members are held to the
-// read-only credential's own answer.
+// opens before the request and closes only after its read stages, statistics refreshes, roster
+// fetches, startup marker and detached writes have completed. Work still running at 20 s fails
+// the row. The window must hold no write a read may not make (readMayWrite), wherever it ran; it
+// must hold the request's own credential check, the insert that spends the broker token's proof
+// or the lookup of the personal token; and it must hold the statement the row's drive names,
+// unless the drive says why the handler reads from memory. Each read-only answer must equal its
+// writer's, status and body, but for the members the row's drive lists as volatile, each with
+// its reason, and but for a row whose answer describes the credential (whoami), whose credential's
+// members are held to the read-only credential's own answer.
 //
 // The rows are dealt, in the table's order, to as many worlds as go test runs tests at once
 // (driveWorldsFor), each a seeded store, a server and a tracer of its own (newDriveWorld). The
 // worlds run at once and each sends its rows one after another, so a window reads its own world's
 // pool alone and holds no statement of a row another world sends beside it.
+// Statements between windows are checked too. Each world finishes with a two-second observation
+// after its last row, so an unregistered worker cannot escape by writing between requests or
+// after the last response. Such a failure may name the following row or the end of the world,
+// rather than the row that started the worker.
+// The writing-token oracle's own context and its descendants are exempt from gap policy, as in
+// the base test: a writing results read may persist metadata. Unmarked work is never exempt,
+// including an unregistered worker that writes while the oracle is serving.
 //
 // In each world, before its first row, a calibration window, GET /api/v1/limits under the
-// deployment's shared token, which writes nothing, must hold no write at all: no duty of the rig
-// writes while a row is driven. Then the pre-check must see, each in its own window, one insert
+// deployment's shared token, joins known workers and observes two more seconds for an unknown
+// background writer. It must hold no write. Then the pre-check must see, in its own windows, an insert
 // into text_trees (the first read of a version no other test or world has shown), one upsert of
 // route_roster on the server's own context (a read of a stale roster), and the term statistics
 // refresh a related read starts on the server's own context, so a tracer that sees nothing, or
 // sees the request's own context alone, fails before any row.
 //
 // DISPATCH_READ_DRIVE_ROWS narrows the run to the rows it names, separated by commas (each
-// "GET <pattern>"); unset, every read row runs, which takes minutes,
-// about 4.5 s a row, and so runs in a Job and in CI rather than in a shared pod. The calibration
-// and the pre-check run either way.
+// "GET <pattern>"); unset, every read row runs. The calibration and the pre-check run either way.
 func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing.T) {
-	// Not parallel: it holds every window and every personal pair to a wall-clock bound
-	// (driveWindowLimit, agentTokenUse's minute), and run among this package's parallel tests on
-	// CI's runner it took 592 s, while TestTheEventFeedDoesNotResendAnEventAtOrBelowItsSince
-	// missed its 3 s beside it (envoy-go-race-api job 137929719893). Its rows run at once among
-	// themselves, each world on its own, while the package's parallel tests wait for the serial
-	// ones to end.
+	// Not parallel: it holds every request and all its workers to driveWindowLimit and every
+	// personal pair to agentTokenUse's minute. Each isolated world's rows run one after another
+	// while the package's parallel tests wait for the serial tests to end.
 	rows, drives := drivenRows(t, readWritesNothing)
 	worlds := driveWorldsFor(len(rows))
 	// The worlds run inside one subtest, which ends only once every world has: go test stops a
@@ -583,6 +589,8 @@ func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing
 						world.driveRead(t, name, drives[name], &tally)
 					})
 				}
+				tail := world.tracer.window(t, "after the world's last row", driveCalibrationWindow, func() {})
+				requireReadsWrites(t, "after the world's last row", nonOracleStatements(tail))
 				writes := make([]string, 0, len(tally.writes))
 				for _, write := range slices.Sorted(maps.Keys(tally.writes)) {
 					writes = append(writes, fmt.Sprintf("%s ×%d", write, tally.writes[write]))
@@ -595,24 +603,21 @@ func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing
 }
 
 // driveWorldsFor is how many worlds the read drive deals its rows to: one for each test go test
-// runs at once (-parallel), and never more than there are rows. A row is mostly its two pairs'
-// fixed waits, 5 s at least (each read-only window open driveWindowAfterAnswer after its answer,
-// each writer's request followed by driveWindowQuiet): in envoy-go-race-api job 139402324284 its
-// 114 rows took 5.05 to 5.76 s each, 582 s of the test's 595 s, one after another on one world.
-// Rows on worlds of their own wait at the same time.
+// runs at once (-parallel), and never more than there are rows. Each world has its own store,
+// server and completion barriers.
 func driveWorldsFor(rows int) int {
 	parallel, _ := flag.Lookup("test.parallel").Value.(flag.Getter).Get().(int)
 	return max(1, min(rows, parallel))
 }
 
-// calibrate is the calibration row: GET /api/v1/limits under the deployment's shared token, whose
-// request writes nothing, in a window that must hold no write. A write in it is a duty of the rig
-// writing while nothing asked it to, which would land in any row's window.
+// calibrate joins the known workers of GET /api/v1/limits under the shared token, then observes
+// the whole pool for driveCalibrationWindow. A write in that interval catches a background
+// source the completion barriers do not name, even though this request itself writes nothing.
 func (w *driveWorld) calibrate(t *testing.T) {
 	t.Helper()
-	w.tracer.quiet(t, "before the calibration row")
+	w.tracer.settle(t, "before the calibration row")
 	var response *httptest.ResponseRecorder
-	statements := w.tracer.window(t, "the calibration row", func() {
+	statements := w.tracer.window(t, "the calibration row", driveCalibrationWindow, func() {
 		request := drivenRequest(httptest.NewRequest(http.MethodGet, "/api/v1/limits", nil))
 		request.Header.Set("Authorization", "Bearer agent-token")
 		response = w.rig.serve(request)
@@ -633,9 +638,9 @@ func (w *driveWorld) precheck(t *testing.T) {
 	readOnly := w.brokerSend("the machine login's narrowed token", w.readOnly)
 	send := func(what, target string) []drivenStatement {
 		t.Helper()
-		w.tracer.quiet(t, "before "+what)
+		w.tracer.settle(t, "before "+what)
 		var response *httptest.ResponseRecorder
-		statements := w.tracer.window(t, what, func() { response = w.rig.serve(readOnly.request(t, w.fill(t, target))) })
+		statements := w.tracer.window(t, what, 0, func() { response = w.rig.serve(readOnly.request(t, w.fill(t, target))) })
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: GET %s answered %d %s", what, target, response.Code, response.Body.String())
 		}
@@ -694,12 +699,12 @@ func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally 
 	for _, pair := range w.pairs() {
 		readOnly, writer := pair[0], pair[1]
 		what := readOnly.who + " on " + target
-		w.tracer.quiet(t, "before "+what)
+		w.tracer.settle(t, "before "+what)
 		if readOnly.personal {
 			w.startPersonalPair(t)
 		}
 		var answer *httptest.ResponseRecorder
-		statements := w.tracer.window(t, what, func() { answer = w.rig.serve(readOnly.request(t, target)) })
+		statements := w.tracer.window(t, what, 0, func() { answer = w.rig.serve(readOnly.request(t, target)) })
 		tally.windows++
 		tally.statements += len(statements)
 		for _, write := range requireReadsWrites(t, what, statements) {
@@ -720,8 +725,10 @@ func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally 
 			t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the handler's read:\n%s",
 				what, drive.statement, len(statements), statementList(statements))
 		}
-		answered := w.rig.serve(writer.request(t, target))
-		w.tracer.quiet(t, "after "+writer.who+" on "+target)
+		oracle := writer.request(t, target)
+		oracle = oracle.WithContext(context.WithValue(oracle.Context(), writingOracle{}, true))
+		answered := w.rig.serve(oracle)
+		w.tracer.settle(t, "after "+writer.who+" on "+target)
 		if answer.Code != status {
 			t.Errorf("%s: answered %d %s, want %d", what, answer.Code, cutBody(answer.Body.String()), status)
 		}
@@ -761,10 +768,8 @@ func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 	t.Parallel()
 	rows, drives := drivenRows(t, readWritesState)
 	rows = sendOrder(t, rows, drives)
-	world := newDriveRig(t)
-	world.seedWrites(t)
-	writer := world.brokerSend("the writing token", world.writer)
-	stored := func(t *testing.T, drive rowDrive) int {
+	worlds := map[string]*driveWorld{}
+	stored := func(t *testing.T, world *driveWorld, drive rowDrive) int {
 		t.Helper()
 		var count int
 		if err := world.raw.Pool.QueryRow(context.Background(), world.fill(t, drive.stored)).Scan(&count); err != nil {
@@ -773,15 +778,24 @@ func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 		return count
 	}
 	for _, name := range rows {
+		// Each version uses separate rows so a read does not consume the other version's write.
+		version, _, _ := strings.Cut(strings.TrimPrefix(name, "GET /api/"), "/")
+		world := worlds[version]
+		if world == nil {
+			world = newDriveRig(t)
+			world.seedWrites(t)
+			worlds[version] = world
+		}
+		writer := world.brokerSend("the writing token", world.writer)
 		t.Run(name, func(t *testing.T) {
 			drive := drives[name]
 			target := world.fill(t, drive.target)
-			if before := stored(t, drive); before != 0 {
+			if before := stored(t, world, drive); before != 0 {
 				t.Fatalf("before the drive the store holds %d of what %s writes, want none", before, name)
 			}
-			world.tracer.quiet(t, "before "+target)
+			world.tracer.settle(t, "before "+target)
 			var answer *httptest.ResponseRecorder
-			statements := world.tracer.window(t, target, func() { answer = world.rig.serve(writer.request(t, target)) })
+			statements := world.tracer.window(t, target, 0, func() { answer = world.rig.serve(writer.request(t, target)) })
 			if answer.Code != http.StatusOK {
 				t.Fatalf("GET %s answered %d %s", target, answer.Code, cutBody(answer.Body.String()))
 			}
@@ -789,7 +803,7 @@ func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 				t.Errorf("GET %s: the window holds no statement matching %s among %d:\n%s",
 					target, drive.statement, len(statements), statementList(statements))
 			}
-			if after := stored(t, drive); after != 1 {
+			if after := stored(t, world, drive); after != 1 {
 				t.Errorf("GET %s: the store holds %d of what it writes (%s), want one", target, after, drive.stored)
 			}
 			t.Logf("GET %s made its write %s, the window's writes %v", target, drive.statement, writesIn(statements))

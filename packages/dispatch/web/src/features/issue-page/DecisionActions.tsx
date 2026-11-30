@@ -28,19 +28,22 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
+import {
+  anchorBlock,
+  anchorQuote,
+  type ChangeAnchor,
+  changeCommentInput,
+  decisionBlockId,
+  keptDecisions,
+  readChangeAnchor,
+} from "../decision-card/change-anchor";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { usePlainHeadline } from "../refs/plain-text";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import {
-  anchorBlock,
-  anchorQuote,
-  type ChangeAnchor,
-  changeAnchor,
-  decisionBlockId,
-} from "./decision-review";
+import { useNoteOwnAct } from "./own-act";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 
@@ -191,6 +194,7 @@ function DecisionControls({
   tabStops: boolean;
 }): ReactNode {
   const queryClient = useQueryClient();
+  const noteOwnAct = useNoteOwnAct();
   const tones = TONES[useTooltips() ? "main" : "page"];
   const drafts = useContext(ChangeDrafts);
   // A Change the reader left open on this decision opens again with the body.
@@ -217,6 +221,7 @@ function DecisionControls({
   const { reads, words: name } = useDecisionHeadingWords(decision, source);
   const keep = useKeyedWrite({
     inline: true,
+    issue: issueKey,
     // A write's label holds no markup: the reading list's `decision-heading-words`.
     label: () => `${CONTROL_LABELS.keep_decision} ${name}`,
     method: "POST",
@@ -224,23 +229,16 @@ function DecisionControls({
     // (`409 DECISION_CHANGED`), so a Keep never stands over words the reader did not see.
     write: (id: string, bounds) => api.keepDecision(id, blockId, decision.text_sha256, bounds),
     onSuccess: (kept) => {
+      // The tree notes the node before the answer is drawn (`own-act.ts`).
+      noteOwnAct(decision.ref);
+      const decisionsKey = issueDecisionsQuery(issueKey, true).queryKey;
       if (kept === null) {
-        void queryClient.invalidateQueries({ exact: true, queryKey: ["decisions", issueKey] });
+        void queryClient.invalidateQueries({ exact: true, queryKey: decisionsKey });
         return;
       }
-      queryClient.setQueryData<IssueDecisions>(["decisions", issueKey], (view) =>
-        view === undefined
-          ? view
-          : {
-              ...view,
-              // The Keep is of the text this node showed, which the server took, so it applies
-              // to the entry of this node that still holds that text.
-              entries: (view.entries ?? []).map((row) =>
-                row.ref === decision.ref && row.text_sha256 === decision.text_sha256
-                  ? { ...row, kept, kept_by: kept.kept_by, waiting_review: false }
-                  : row
-              ),
-            }
+      // The Keep is of the text this node showed, which the server took (`keptDecisions`).
+      queryClient.setQueryData<IssueDecisions>(decisionsKey, (view) =>
+        keptDecisions(view, kept, decision)
       );
     },
   });
@@ -353,24 +351,12 @@ function ChangeComposer({
   const field = useRef<MentionFieldHandle | null>(null);
   const send = useKeyedWrite({
     inline: true,
+    issue: issueKey,
     // A write's label holds no markup: the reading list's `decision-heading-words`.
     label: () => `${CONTROL_LABELS.change_decision} ${name}`,
     method: "POST",
-    // A comment on an issue's document is the issue's own write: the artifact route refuses it,
-    // naming the issue route (`send-request.ts` follows the same rule for a thread's replies).
     write: (input: { anchor: ChangeAnchor; body: string }, bounds) =>
-      api.createComment(
-        issueKey,
-        {
-          anchor: {
-            artifact: documentId,
-            occurrence: input.anchor.occurrence,
-            quote: input.anchor.quote,
-          },
-          body: input.body,
-        },
-        bounds
-      ),
+      api.createComment(issueKey, changeCommentInput(documentId, input), bounds),
     // The change is a comment of the issue's, and the comments read is what tells the page a
     // decision was changed (`decision-review.ts`): read again, so the decision says so, leaves
     // the review list and draws the change under it as soon as the comment lands.
@@ -427,21 +413,10 @@ function ChangeComposer({
         // Dispatch takes it where the quote stands once, and refuses it where the quote stands
         // more than once, which the form says in the page's words with the draft kept.
         setReading(true);
-        void queryClient
-          .fetchQuery({
-            queryFn: () => api.getArtifactText(documentId),
-            queryKey: ["artifact", documentId, "text"],
-            staleTime: 0,
-          })
-          .then(
-            (text) => text.markdown_tree,
-            () => undefined
-          )
-          .then((tree) => {
-            setReading(false);
-            const anchor = changeAnchor(decision, tree);
-            send.mutate({ anchor: anchor ?? { quote }, body });
-          });
+        void readChangeAnchor(queryClient, decision, documentId, quote).then((anchor) => {
+          setReading(false);
+          send.mutate({ anchor, body });
+        });
       }}
     >
       <blockquote
@@ -457,7 +432,6 @@ function ChangeComposer({
         className="text-sm"
         fieldClassName={tones.field}
         fieldRef={field}
-        hintClassName={`text-xs ${tones.muted}`}
         issueKey={issueKey}
         label={CONTROL_LABELS.your_change}
         labelClassName={`block text-xs ${tones.muted}`}

@@ -10,9 +10,10 @@
 # and lint rebuilds it cold on every run with nothing failing, which is what two copies of these
 # loops drift into the moment a target list or a command changes.
 #
-# What it covers, per release target: `legion` (release.yaml's legion_build job), the listener
-# and the agent-secrets pair (release-envoy-listener.yaml), all three over
-# .github/go-release-targets.json; the agent-secrets client, over
+# What it covers, per release target: `legion` (release.yaml's legion_build job), over
+# `release-push.sh legion-targets`; the listener and the agent-secrets pair
+# (release-envoy-listener.yaml), over the envoy list of .github/go-release-targets.json; the
+# agent-secrets client, over
 # .github/agent-secrets-client-targets.json; and every envoy-infra command
 # (release-envoy-infra.yaml), over .github/envoy-infra-targets.json. Each build uses that
 # release build's own GOOS and GOARCH, and its CGO_ENABLED wherever the release sets one, so the
@@ -48,14 +49,18 @@ cd "$(dirname "$0")/../.."
 # in .github/scripts/ci_job_reads.py declares that target's three names instead. The notices
 # script is the one command still run from inside its module: it reads the module of the directory
 # it runs in (`go list -m`, and go-licenses over the packages it is given), and takes no -C.
-for target in $(jq -r '.legion[]' .github/go-release-targets.json); do
+legion=$(.github/scripts/release-push.sh legion-targets)
+mapfile -t legion <<<"$legion"
+for target in "${legion[@]}"; do
   (
     export CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}"
     cd packages/daemon
     ../../scripts/go-third-party-notices.sh "$notices/legion-${target%/*}-${target#*/}" ./cmd/legion
   )
 done
-for arch in $(jq -r '.envoy[]' .github/go-release-targets.json); do
+arches=$(jq -r '.envoy[]' .github/go-release-targets.json) ||
+  { echo "::error::go-release-notices.sh: could not read targets from .github/go-release-targets.json (.envoy)" >&2; exit 1; }
+for arch in $arches; do
   (
     export GOOS=linux GOARCH="$arch"
     cd packages/envoy
@@ -73,7 +78,9 @@ for arch in $(jq -r '.envoy[]' .github/go-release-targets.json); do
     ../../scripts/go-third-party-notices.sh "$notices/agent-secrets-$arch" ./cmd/cipher ./cmd/cipher-helper
   )
 done
-for target in $(jq -r '.["agent-secrets-client"][]' .github/agent-secrets-client-targets.json); do
+client_targets=$(jq -r '.["agent-secrets-client"][]' .github/agent-secrets-client-targets.json) ||
+  { echo "::error::go-release-notices.sh: could not read targets from .github/agent-secrets-client-targets.json" >&2; exit 1; }
+for target in $client_targets; do
   (
     export CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}"
     go -C packages/envoy build -buildvcs=false -o /dev/null ./cmd/cipher
@@ -81,7 +88,9 @@ for target in $(jq -r '.["agent-secrets-client"][]' .github/agent-secrets-client
     ../../scripts/go-third-party-notices.sh "$notices/agent-secrets-${target%/*}-${target#*/}" ./cmd/cipher
   )
 done
-for target in $(jq -r '.["envoy-infra"][]' .github/envoy-infra-targets.json); do
+infra_targets=$(jq -r '.["envoy-infra"][]' .github/envoy-infra-targets.json) ||
+  { echo "::error::go-release-notices.sh: could not read targets from .github/envoy-infra-targets.json" >&2; exit 1; }
+for target in $infra_targets; do
   (
     export CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}"
     go -C packages/envoy/infra build -buildvcs=false -o /dev/null ./cmd/...

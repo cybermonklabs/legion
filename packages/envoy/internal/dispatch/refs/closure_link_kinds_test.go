@@ -50,7 +50,7 @@ func (d parentDocument) indexWhole(t *testing.T, number int, version typedVersio
 		if err != nil {
 			return graphstore.Uncaused{}, err
 		}
-		_, won, write, err := IndexBlocks(ctx, tx, d.artifact, number, record.at, version.markdown, version.blocks, version.located, version.pointers, "", facts)
+		_, won, write, err := IndexBlocks(ctx, tx, d.artifact, number, record.at, version.markdown, version.blocks, version.located, version.pointers, text.Origins{}, facts)
 		if err == nil && !won {
 			err = fmt.Errorf("version %d of %s lost the revision fence", number, d.refKey)
 		}
@@ -133,7 +133,7 @@ func TestTheReferencesReadListsOnlyMentionsAndDeclaredPointers(t *testing.T) {
 
 	// The rows the read must leave out stand beside the ones it lists: each decision's decided_by
 	// to alice, and the project document's from_ask beside its shaped and its mention.
-	requirementRef, _ := text.ParseRef(requirement, "")
+	requirementRef, _ := text.ParseRef(requirement, text.Origins{})
 	requirementTarget, _ := TargetOf(requirementRef)
 	for _, document := range []struct {
 		name string
@@ -157,11 +157,11 @@ func TestTheReferencesReadListsOnlyMentionsAndDeclaredPointers(t *testing.T) {
 	}
 
 	who := model.Actor{}
-	decided, err := Closure(ctx, database.Pool, who, decisions.issue, "")
+	decided, err := Closure(ctx, database.Pool, who, decisions.issue, text.Origins{})
 	if err != nil {
 		t.Fatalf("read the references of %s: %v", decisions.issue, err)
 	}
-	reached, err := Closure(ctx, database.Pool, who, target.issue, "")
+	reached, err := Closure(ctx, database.Pool, who, target.issue, text.Origins{})
 	if err != nil {
 		t.Fatalf("read the references of %s: %v", target.issue, err)
 	}

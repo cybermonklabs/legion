@@ -482,12 +482,15 @@ var turnCases = []carryCase{attributeRemovalCase}
 // answer, resolve, decline or reopen is that version's whole change. Text a person was editing in
 // the browser and settled into the same version makes this false, and the request goes back to its
 // agent. A nil tree is markdown's read-back, parsed here; a version holding no ask block differs in
-// no ask attribute. Its reads run where it is called.
+// no ask attribute. Its reads run where it is called, and its lines go to the logger of the service
+// whose ledger ctx holds (Ledger.logger), as the move that calls it holds no service
+// (MoveApprovalAsk).
 func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string, earlier, number int, markdown string, tree *pmdoc.Node) (bool, error) {
+	logger := ledgerFrom(ctx).logger()
 	if tree == nil {
 		parsed, err := pmdoc.ParseRendering(markdown)
 		if err != nil {
-			return false, skipUnreadableVersion(artifactID, number, err)
+			return false, skipUnreadableVersion(logger, artifactID, number, err)
 		}
 		tree = parsed
 	}
@@ -495,13 +498,13 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string
 	if err != nil || !agrees || len(shown.nodes) == 0 {
 		return false, err
 	}
-	approved, approvedText, otherRenderer, readable, err := approvedVersion(ctx, tx, artifactID, earlier)
+	approved, approvedText, otherRenderer, readable, err := approvedVersion(ctx, logger, tx, artifactID, earlier)
 	if err != nil || !readable {
 		return false, err
 	}
 	_, alone, err := carryVerdictOver(carryInput{approved: approved, approvedText: approvedText, approvedOtherRenderer: otherRenderer, version: tree}, turnCases)
 	if err != nil {
-		return false, skipUnreadableVersion(artifactID, number, err)
+		return false, skipUnreadableVersion(logger, artifactID, number, err)
 	}
 	return alone, nil
 }

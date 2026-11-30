@@ -19,11 +19,11 @@ import (
 // An ask whose row names no node holds its answer on its row alone: a block ask on a document
 // whose key is past the store's bound (graphstore.MaxAddressBytes) is created with no node marker
 // (graphstore.AskRowNode), the boot step's backfill leaves such a row unmarked, and the answer
-// route writes its answer to the row alone (asks.Settle). The text routes read such an ask's
-// answer off its row, as every ask read does (asks.NodeAnswer.ApplyTo): the ask and a copy of it
-// on another document of its issue each read answered, with the answer's person, time, selection
-// and words, in the asks member a reader of asks is served (`Dispatch-Asks: 1`), and with the
-// state, the person and the time on the block of the kept form every other reader is served.
+// route writes its answer to the row alone (asks.Settle). The text routes and their successors at
+// /api/v2 read such an ask's answer off its row, as every ask read does (asks.NodeAnswer.ApplyTo):
+// the ask and a copy of it on another document of its issue each read answered, with the answer's
+// person, time, selection and words, in the asks member a reader of asks is served
+// (`Dispatch-Asks: 1`), and with the state, the person and the time on the kept form's block.
 func TestTheTextRoutesReadTheAnswerOfAnAskWhoseRowNamesNoNodeOffItsRow(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
@@ -123,6 +123,52 @@ func TestTheTextRoutesReadTheAnswerOfAnAskWhoseRowNamesNoNodeOffItsRow(t *testin
 			if !opens || held != (want[name] != "") || held && got != want[name] {
 				t.Errorf("the kept form of %s opens ship with %q, which holds %s=%v (held %t), want %q: the state, the person and the time of the ask's row and no answer's words",
 					document.name, opener, name, got, held, want[name])
+			}
+		}
+	}
+
+	// The successors of the text routes at /api/v2 (include=text on GET /api/v2/artifacts/{id} and
+	// on the lists of an issue's and a project's documents by slug, artifactRowsV2) read a document
+	// as the text routes read it (documentText): each answers, with Dispatch-Asks: 1 and without it,
+	// the markdown and the asks member GET /api/v1/artifacts/{id}/text answers, and names
+	// Dispatch-Asks in Vary as that route does, so no cache between a reader and Dispatch hands one
+	// reader the form written for the other.
+	served := func(path string, readsAsks bool) servedText {
+		t.Helper()
+		response := textRead(t, handler, path, readsAsks)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s (Dispatch-Asks %t): status=%d body=%s", path, readsAsks, response.Code, response.Body.String())
+		}
+		if vary := response.Header().Values("Vary"); !slices.Contains(vary, asksHeader) {
+			t.Errorf("GET %s (Dispatch-Asks %t): Vary = %v, want %s named in it", path, readsAsks, vary, asksHeader)
+		}
+		if !strings.Contains(path, "slug=") {
+			return decodeBody[servedText](t, response)
+		}
+		listed := decodeBody[struct {
+			Items []servedText `json:"items"`
+		}](t, response)
+		if len(listed.Items) != 1 {
+			t.Fatalf("GET %s (Dispatch-Asks %t) lists %d documents, want the one its slug names: %s", path, readsAsks, len(listed.Items), response.Body.String())
+		}
+		return listed.Items[0]
+	}
+	for _, document := range []struct {
+		name     string
+		artifact model.Artifact
+	}{{"the ask's document", source}, {"the copy", copied}} {
+		for _, readsAsks := range []bool{true, false} {
+			want := served("/api/v1/artifacts/"+document.artifact.ID+"/text", readsAsks)
+			for _, path := range []string{
+				"/api/v2/artifacts/" + document.artifact.ID + "?include=text",
+				"/api/v2/issues/" + issue.Key + "/artifacts?include=text&slug=" + document.artifact.Slug,
+				"/api/v2/projects/" + document.artifact.Project + "/artifacts?include=text&slug=" + document.artifact.Slug,
+			} {
+				got := served(path, readsAsks)
+				if got.Markdown != want.Markdown || askLines(got.Asks) != askLines(want.Asks) {
+					t.Errorf("GET %s of %s (Dispatch-Asks %t) answers asks %q and markdown:\n%s\nwant the asks %q and the markdown GET /api/v1/artifacts/{id}/text answers:\n%s",
+						path, document.name, readsAsks, askLines(got.Asks), got.Markdown, askLines(want.Asks), want.Markdown)
+				}
 			}
 		}
 	}

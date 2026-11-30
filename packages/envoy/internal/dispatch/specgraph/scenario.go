@@ -116,7 +116,7 @@ const (
 //     graph_tx that it sets has a letter or a digit (subjectFault). A check of production or of
 //     the graph is judged only at a deploy, and a check of the graph reads unknown there when
 //     graph_tx is absent or names a transaction that no result read;
-//   - files/<commit>/: the spec files at the commit of each subject, each a *.md file directly in
+//   - files/<commit>/: the spec files at the commit of each subject, each a *.yaml file directly in
 //     it of at most notes.MaxFileSize bytes, which Parse reads and Validate judges with no problem,
 //     as `spec-check tree` does, and no directory that no subject reads;
 //   - history.json, as ReadFixtureHistory reads it: it sets commits, [] for none, and each commit
@@ -124,13 +124,14 @@ const (
 //     has a letter or a digit;
 //   - ties.json, {"<commit>":{"<check id>":["<path or pattern>", …]}}, as ReadCommitTies reads it:
 //     a check that the object of a commit does not name has a tie that is not known at that commit,
-//     and so has each check at a commit that the file does not name. A run of a check of the code
-//     counts only at the commit that it read, and a failing example at the commit that it counts
-//     from, its planted_on for a program check of the code; a failing example that its test caught,
-//     or a run of the test of a program check of production or of the graph, counts at another
-//     commit only when the check's tie is known at both commits and no path that changed between
-//     them reaches the tie at either commit, which covers it or holds a path under it, and one that
-//     its test missed never does;
+//     and so has each check at a commit that the file does not name. A tie says which paths a
+//     fault planted at its commit may change, and decides nowhere where a result counts: a run of
+//     a check of the code counts only at the commit that it read, a failing example at the commit
+//     that it counts from, and a run of the test of a program check of production or of the graph
+//     only where the commit of that test is the subject's (R8). For a program check of the code a
+//     failing example counts from its planted_on when history.json holds that commit, and from its
+//     own commit, which CI tested, otherwise: when it has no planted_on, and when its planted_on
+//     names no commit of the history (unplacedAt);
 //   - results.json, [{"check","check_version","kind","outcome","commit","deploy","graph_tx","job",
 //     "leg","attempt","at","seq","fault_author","test_authors","test_commit","planted_on",
 //     "fault_paths"}]: check_version names an approved version of the check, whose Digest the
@@ -245,7 +246,7 @@ func readSubjects(fsys fs.FS) ([]ScenarioSubject, error) {
 	return subjects, nil
 }
 
-// readScenarioFiles reads the spec files at the commit of each subject, files/<commit>/*.md, each
+// readScenarioFiles reads the spec files at the commit of each subject, files/<commit>/*.yaml, each
 // at most notes.MaxFileSize bytes, the bound of `spec-check tree` and of Dispatch's importer, parses
 // them and judges the tree by Validate, and refuses the first problem of Parse, or else of
 // Validate, with its file and line.
@@ -276,10 +277,10 @@ func readScenarioFiles(fsys fs.FS, subjects []ScenarioSubject) (map[string]Tree,
 		files := map[string][]byte{}
 		for _, entry := range entries {
 			name := path.Join(dir, entry.Name())
-			if !entry.Type().IsRegular() || path.Ext(entry.Name()) != ".md" {
-				return nil, scenarioFault(name, "the spec files of a commit are *.md files directly in its directory")
+			if !IsFile(entry.Name(), notes.FileKind(entry.Type())) {
+				return nil, scenarioFault(name, "the spec files of a commit are *.yaml files directly in its directory")
 			}
-			if files[entry.Name()], err = readFile(fsys, name, notes.MaxFileSize); err != nil {
+			if files[entry.Name()], err = readScenarioFile(fsys, name, notes.MaxFileSize); err != nil {
 				return nil, &ScenarioError{File: name, Err: err}
 			}
 		}
@@ -293,7 +294,7 @@ func readScenarioFiles(fsys fs.FS, subjects []ScenarioSubject) (map[string]Tree,
 		if len(problems) > 0 {
 			SortProblems(problems)
 			p := problems[0]
-			return nil, &ScenarioError{File: path.Join(dir, p.Pos.File), Line: p.Pos.Line, Err: fmt.Errorf("%s: %s", p.Node, p.Detail)}
+			return nil, &ScenarioError{File: path.Join(dir, p.Pos.File), Line: p.Pos.Line, Err: errors.New(p.Text())}
 		}
 		trees[sub.Commit] = tree
 	}
@@ -448,7 +449,7 @@ func readEach[T any](fsys fs.FS, name, noun, form string) ([]T, error) {
 
 // readJSON decodes the file name into v with decodeJSON, in the form form.
 func readJSON(fsys fs.FS, name string, v any, form string) error {
-	content, err := readFile(fsys, name, fileBound)
+	content, err := readScenarioFile(fsys, name, fileBound)
 	if err != nil {
 		return &ScenarioError{File: name, Err: err}
 	}
@@ -458,8 +459,8 @@ func readJSON(fsys fs.FS, name string, v any, form string) error {
 	return nil
 }
 
-// readFile is the file name of fsys, at most bound bytes of it (readBounded).
-func readFile(fsys fs.FS, name string, bound int) ([]byte, error) {
+// readScenarioFile is the file name of fsys, at most bound bytes of it (readBounded).
+func readScenarioFile(fsys fs.FS, name string, bound int) ([]byte, error) {
 	f, err := fsys.Open(name)
 	if err != nil {
 		return nil, err

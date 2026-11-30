@@ -54,7 +54,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -289,8 +291,16 @@ type PendingRequest struct {
 type Machine struct {
 	Store      *store.Store
 	Policy     *policy.Current
-	Secrets    secrets.Reader
+	Secrets    secretstore.Reader
 	PendingTTL time.Duration
+	// SourcePrefix and SecondSourcePrefix are the prefixes every source of the store begins with
+	// under BROKER_SECRETS_PREFIX and under BROKER_SECRETS_SECOND_PREFIX, as the store answers them
+	// (secretstore.Config.SourcePrefixes), SecondSourcePrefix "" for none: the two the one rule of
+	// a grant's frozen source reads (sourceRule). With SecondSourcePrefix set, a source frozen
+	// under it counts as the source the policy serves under SourcePrefix for the same name and
+	// type, so a store move ends no grant; a release still reads the policy's source alone
+	// (readSource). Nothing else here reads either.
+	SourcePrefix, SecondSourcePrefix string
 	// Audience is BROKER_PUBLIC_URL: the aud a new request object is held to exactly (Create), and
 	// the origin a stored record's object is read back by (record.VerifyStoredRequestObject).
 	Audience string
@@ -318,6 +328,9 @@ type Machine struct {
 	// DefaultNarrowingCheckBudget and DefaultNarrowingCheckMint.
 	NarrowingCheckBudget time.Duration
 	NarrowingCheckMint   time.Duration
+	// Clock is what NarrowingCheckBudget and NarrowingCheckMint run on; nil is the wall clock
+	// (clock.Real), and a test hands it a clocktest.Fake it moves past a bound.
+	Clock clock.Clock
 	// NarrowingChecks bounds, per enrollment, the checks that reach GitHub; nil means
 	// DefaultNarrowingChecks. An enrollment past the bound has the GitHub part of its check
 	// skipped and its request goes to its approver, as it did before the check existed.
@@ -2154,9 +2167,14 @@ func (m *Machine) LogJudged(ctx context.Context, recordID, modelID string, judge
 			// no connection to write on, so the row is written in a transaction of its own
 			// either way: the row is the one write a run that asked the model must keep.
 			_ = tx.Rollback(ctx)
-			if tx, err = m.Store.Pool.Begin(ctx); err != nil {
+			// tx takes the new transaction only once it began: the deferred Rollback reads
+			// tx, and a Begin that fails (ctx spent while the read waited) answers none, which
+			// that Rollback would call through and panic on.
+			next, err := m.Store.Pool.Begin(ctx)
+			if err != nil {
 				return JudgedLog{}, err
 			}
+			tx = next
 		case landed:
 			return JudgedLog{Write: JudgedAlreadyApplied}, nil
 		default:

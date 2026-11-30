@@ -149,6 +149,16 @@ type Pod struct {
 	ControllerServiceAccount string
 }
 
+// WatchedWorkflow is one entry of the project's watched_workflows: a workflow file of one
+// repository, and the trigger events whose completed runs on that repository's default branch the
+// controller hears. Its fields are config.WatchedWorkflow's, one for one, as Pod's are
+// config.PodConfig's, since the daemon converts the one into the other.
+type WatchedWorkflow struct {
+	Repository ghrepo.Repository
+	File       string
+	Events     []string
+}
+
 // ProvisionTokens mints the installation token workspace-init clones the repository with, for the
 // repository it clones, which the token names and reaches.
 // The daemon's is appauth; a harness's may be a token file read on every call.
@@ -226,6 +236,13 @@ type Options struct {
 	// running controller's address record is compared with (environmentAddresses), so a daemon
 	// restarted with another list relaunches it, resuming its session.
 	ControllerSlackChannels []string
+	// ControllerWatchedWorkflows is the project's watched_workflows, which the controller this
+	// runtime launches reads from its registration's answer and never from its environment: no
+	// variable carries it. A running controller's address record holds it in one order beside
+	// its addresses (environmentAddresses, watchedWorkflowsValue), so a daemon restarted with
+	// another list relaunches it, resuming its session, and its new registration answers the new
+	// list.
+	ControllerWatchedWorkflows []WatchedWorkflow
 	// Pod is the operator's pod configuration, added to every worker pod and to the probe pod.
 	Pod Pod
 	// RoleConfigFiles is the operator's `role_config_files`: absolute paths of Oh My Pi settings
@@ -361,9 +378,12 @@ type Options struct {
 	// ProbeInterval is how often every watched claim is evaluated again, beyond the evaluation
 	// each change to its Sandbox or pod triggers (probe_interval_seconds).
 	ProbeInterval time.Duration
-	// AdoptTimeout bounds a working-copy adoption (slow_command_timeout_seconds).
-	AdoptTimeout time.Duration
-	Tokens       ProvisionTokens
+	// SlowCommandTimeout bounds each request a role's shim or a pod's launcher answers by running jj
+	// over the issue's working copy (slow_command_timeout_seconds): the adoption of a working copy,
+	// and the read of whether the workspace holds work that origin does not hold. Both snapshot the
+	// same working copy.
+	SlowCommandTimeout time.Duration
+	Tokens             ProvisionTokens
 	// GitHubRefreshInterval is how often the runtime's gh refresher ticks once it starts
 	// (refreshGitHubCredentialsEvery): the role Secrets, the caches' tokens and their health read.
 	// Zero is gitHubRefreshInterval, a minute, which the daemon's own runtime runs at. A test sets
@@ -395,8 +415,8 @@ type Options struct {
 	// creation (manifest's volumes), so an owner directory this answers that the pod's volume
 	// does not name is a pod whose gh lacks it (movedGhDirs); the `<owner>/<repo>` directories
 	// are no address a pod is replaced for, and movedGhDirs compares the owner directories of
-	// this set alone. repo is the pod's own, read from its workspace fetch (fetchRepository), and
-	// the zero Repository for a pod that fetches none, the controller's; roles are the Apps that
+	// this set alone. repo is the pod's own, read from its workspace-init (fetchRepository), and
+	// the zero Repository for a pod that runs none, the controller's; roles are the Apps that
 	// pod's own roles run as (podAppRoles), both of them for an issue pod and the review App
 	// alone for the project controller's, so what a mint of an App the pod does not run found
 	// leaves its answer untouched. It is read on every
@@ -449,6 +469,11 @@ type Options struct {
 	// Setting is a deployment that runs none: the runtime pushes nothing to a launcher whatever
 	// tag its hello names, tells its roles neither variable, and so starts each role without one.
 	LeakCheckSetting leakguard.Setting
+	// Contracts are the daemon API contracts a pod's record of its maker is read against: the
+	// daemon's own, which each pod it makes records, and the floor below which a pod's drift
+	// carries the floor kind (Contracts, floorDrift). checkSupervision refuses a runtime without
+	// them.
+	Contracts Contracts
 	// VolumeReported takes one sweep of an issue pod's volume as that pod's launcher reported it
 	// (runtime.VolumeReported): the daemon turns it into the fact that tells the issue's
 	// architect its volume is filling. A runtime given none reads the frame, logs a warning naming

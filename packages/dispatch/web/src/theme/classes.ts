@@ -159,10 +159,11 @@ export const focusVisibleRing = "focus-visible:ring-sky-600 dark:focus-visible:r
 export const hasFocusVisibleRing =
   "has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400";
 export const cardHoverBorder = "hover:border-sky-400 dark:hover:border-sky-300";
-/** The `cardHoverBorder` accent, scoped to `enabled:` so it doesn't apply while a button is
- * `disabled` (paired with `disabled:opacity-50`-style buttons). */
+/** The `cardHoverBorder` accent while the button can be pressed: `not-refused:` (`styles.css`)
+ *  skips a `disabled` button and one held with `aria-disabled` alike, so it pairs with a button
+ *  dimmed by `disabled:` classes and with one dimmed by `refused:` classes. */
 export const enabledCardHoverBorder =
-  "enabled:hover:border-sky-400 dark:enabled:hover:border-sky-300";
+  "not-refused:hover:border-sky-400 dark:not-refused:hover:border-sky-300";
 export const controlHoverBorder = "hover:border-sky-500 dark:hover:border-sky-400";
 
 registerText("focus ring on canvas", FOCUS_ACCENT, CANVAS, 3);
@@ -542,8 +543,8 @@ registerText("decision pill: med", BADGE_MED_TEXT, ASK_BLOCK_PILL_MED_BG);
 registerText("danger text on danger callout", DANGER_TEXT, CALLOUT_DANGER_BG);
 registerText("danger text on warning callout", DANGER_TEXT, CALLOUT_WARNING_BG);
 registerText("danger text on surface-recessed", DANGER_TEXT, SURFACE_RECESSED);
-/** The issue-status select is a neutral control: its solid dot carries the state signal while
- * its label remains readable without requiring users to distinguish hues. */
+/** The issue header's Status pick is a neutral control: its solid dot carries the state signal
+ * while its label remains readable without requiring users to distinguish hues. */
 export const STATUS_PILL_BG = pair(P.SLATE_100, P.SLATE_800);
 export const STATUS_PILL_TEXT = pair(P.SLATE_800, P.SLATE_200);
 export const statusPill = {
@@ -693,16 +694,14 @@ export function inputClasses(recessed: boolean): string {
     : "border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-900 dark:focus:border-sky-400";
 }
 
+/** A text field that grows with its text up to half the height of the window (`field-sizing`).
+ *  Past that, the field scrolls. It is the reason of Request changes, in the dialog of the
+ *  document header and on the card of an ask. Each field sets its own height for an empty field. */
+export const growingField = "field-sizing-content max-h-[50vh]";
+
 /** The compact secondary button the Architecture lists, the component picker and the broadcast
  *  Sends strip share: a 44 px tap target through phone widths, 28 px from `sm`. */
 export const secondaryButtonCompact = `min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`;
-
-/** The one height of every control a table's toolbar draws - its search box, its selects, its
- *  buttons and its flag chips - from 1280 px up: the search box's own, a `text-sm` line inside
- *  its padding and border (34 px). Below 1280 px `styles.css` gives each control a 44 px floor,
- *  so a phone keeps its targets; `xl:min-h-0` lifts a host's own 44 px minimum, as a chip's,
- *  where that floor no longer stands. */
-export const toolbarControlHeight = "xl:h-8.5 xl:min-h-0";
 
 // ---------------------------------------------------------------------------------------------
 // The navigation rail: a deliberately constant-dark surface (unlike everything else in this
@@ -900,6 +899,23 @@ export const pageFocusedRow =
 export const pageOwnWordsRule = "shadow-[inset_2px_0_0_var(--color-page-ink)] pl-2.5";
 /** A folded branch's bullet keeps a halo of the hairline grey around it (`.card.collapsed`). */
 export const pageFoldedHalo = "shadow-[0_0_0_4px_var(--color-page-hair)]";
+/** The conversation's current point, the node the reader's next turn answers: a quiet ring 2 px
+ *  off the bullet's dot on the point's own row. It is an outline and not a shadow because a
+ *  folded branch's halo is a box-shadow, and the ring has to stand outside it without the two
+ *  classes fighting over one property; an outline is also still drawn in forced colours, where a
+ *  shadow is not. The colour is part B's `--color-page-quiet` (styles.css), which Tailwind serves
+ *  as `outline-page-quiet`. */
+export const pagePointRing = "outline-[1.5px] outline-offset-2 outline-page-quiet";
+/** The same ring on a folded branch's bullet (R12), 5 px off the dot so it stands outside the
+ *  4 px halo (`pageFoldedHalo`). */
+export const pagePointRingFolded = "outline-[1.5px] outline-offset-[5px] outline-page-quiet";
+/** A lighter ring on the bullet of each row above the current point on its path while the
+ *  point's own row is folded away (R12), so the reader sees which branch to open: thinner, and
+ *  in part B's `--color-page-bullet`, served as `outline-page-bullet`. An outline for the same
+ *  reasons as `pagePointRing`. */
+export const pagePathRing = "outline-1 outline-offset-2 outline-page-bullet";
+/** The path's ring on a folded branch's bullet (R12), outside its 4 px halo. */
+export const pagePathRingFolded = "outline-1 outline-offset-[5px] outline-page-bullet";
 /** Each kind of node's colour (the prototype's `--k`): its bullet's fill, and the words of the
  *  tag that names a typed kind at the right of its row (R34). An agent's words have the quiet
  *  grey bullet and no tag; a person's the ink. The tag's word says the kind, and the author's
@@ -993,6 +1009,13 @@ export const pageComposer = {
 const pageSendBox = `ml-1 rounded-[7px] px-3 py-px text-xs leading-[22px] font-semibold text-page-paper refused:cursor-default refused:bg-page-hair refused:text-page-muted ${focusVisibleRing}`;
 export const pageSend = `${pageSendBox} bg-page-ink`;
 export const pageSendAnswer = `${pageSendBox} bg-page-waiting-text`;
+
+/** A control of the issue page's box - a kind's chip, the control that ends its target, a
+ *  refusal's Retry and Discard draft - with its words centred in its target. The target's 24 by
+ *  24 px at every width (WCAG 2.2's 2.5.8, which `pageComposer`'s 22 px chips and 20 px clear
+ *  control fall short of) is one rule of `styles.css`, which holds every button of the box to it,
+ *  Send and Stop trying too, and below 1280 px puts it in place of the 44 px floor. */
+export const pageComposerControl = "inline-flex items-center justify-center";
 
 /** The quiet line of what the focused row's reader can do with it, under its words (the
  *  prototype's `.acts`): plain words in the muted grey, each a control that underlines on hover,

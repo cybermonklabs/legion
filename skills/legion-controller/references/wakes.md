@@ -1,6 +1,6 @@
 # Wakes
 
-Read this when the skill's wake table sends you here, and for the every-turn check of trees waiting on a root claim. Wakes come on `notifications.legion.<project>.controller`, agents' messages on `notifications.role.legion-<project>-controller`. Check each in `read_state` before you act. A notice's `reason` is the daemon's own account: quote it, never rewrite it.
+Read this when the skill's wake table sends you here, and for the every-turn check of trees waiting on a root claim. Check each in `read_state` before you act. A notice's `reason` is the daemon's own account: quote it, never rewrite it.
 
 ## Trees waiting on a root claim
 
@@ -8,7 +8,7 @@ A root architect whose claim on its root was refused waits, and nothing tells it
 
 ## `tick`
 
-Run the every-turn steps, the parked-root walk, the merge holds whose end is past (`skill://legion-controller/references/merge-holds.md`), then the prioritization pass. Name in your summary each root at `phase: done` that Dispatch still shows at work, found as step 1 of the skill's start procedure finds them. Put in your daily report (`skill://legion-controller/references/daily-report.md`), and take nothing for: each `openCapabilities` row (the operator decides a deployment row, whose `configLine` names its `legion.yaml` line; the operator or the issue's architect fixes a live row's session), each `blocked` and `held` row, and each `silent` entry with its role and how long it has been quiet (with `backgroundSince`, how long its background work has stood).
+Run the every-turn steps, the parked-root walk, then the prioritization pass. Name in your summary each root at `phase: done` that Dispatch still shows at work, found as step 1 of the skill's start procedure finds them. Put in your daily report (`skill://legion-controller/references/daily-report.md`), and take nothing for: each `openCapabilities` row (the operator decides a deployment row, whose `configLine` names its `legion.yaml` line; the operator or the issue's architect fixes a live row's session), each `blocked` and `held` row, and each `silent` entry with its role and how long it has been quiet (with `backgroundSince`, how long its background work has stood).
 
 A `silent` entry is a phase worker nothing will prompt: the daemon sends its task again (with `backgroundSince`, it sends nothing) and tells its architect. When that architect is itself not answering, read the tree's root claim (`issues.<ROOT>.architect`, `<ROOT>` being `issues.<KEY>.tree` and `<KEY>` the entry's `issue`). When it reads `failed`, act as [`worker-died`](#worker-died-architect) says. When the owning architect's claim does not read `failed` and the Envoy registry shows its session `gone`, `fresh_session` that architect.
 

@@ -14,9 +14,9 @@ import (
 )
 
 // readersFirstVersion is the block schema version of the build that reads decision, reading and
-// ask's shaped and creates none of them: each is read from version 7 and created from version 8
-// (pmdoc/schema/blocks.json), and this build, at version 8, creates them.
-const readersFirstVersion = 7
+// ask's shaped and creates none of them: each is read from version 12 and created from version 13
+// (pmdoc/schema/blocks.json), and this build, at version 13, creates them.
+const readersFirstVersion = 12
 
 // useReadersFirstSchema makes this build's manifest, at readersFirstVersion, the one the process
 // reads and writes by until t ends (pmdoctest.UseBlockSchema): the manifest of the build that

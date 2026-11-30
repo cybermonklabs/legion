@@ -52,7 +52,7 @@ func TestACopysIDResolvesThroughItsNodesCopiedFromWhateverItsLineHolds(t *testin
 	if err != nil {
 		t.Fatalf("read the copy's question map: %v", err)
 	}
-	if want := text.Extract("dispatch://DOC-1/ask/"+source.ID, "")[0]; questions["ship"] != want {
+	if want := text.Extract("dispatch://DOC-1/ask/"+source.ID, text.Origins{})[0]; questions["ship"] != want {
 		t.Fatalf("the copy's question map = %#v; want ship resolving to its source %#v through its node's copied_from", questions, want)
 	}
 }

@@ -3,11 +3,11 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -15,9 +15,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionrole"
 )
 
 // putRoleHoldersAs sends PUT /api/v1/issues/{key}/role-holders over the deployment's bearer, the
@@ -54,8 +55,9 @@ func readRoleHolders(t *testing.T, handler http.Handler, issueKey string) issueR
 	return decodeBody[issueRoleHolders](t, response)
 }
 
-// requireHeldRole fails unless heldRole, the read the results route makes in its own write
-// transaction, answers want for session on issueKey.
+// requireHeldRole fails unless heldRole answers want for session on issueKey: the role the stored
+// set gives the session, which is the role a result stores (resultRoleOf) wherever the project
+// records no proven sessions or the credential proves the session.
 func requireHeldRole(t *testing.T, database *store.Store, issueKey, session, want string) {
 	t.Helper()
 	got, err := heldRole(context.Background(), database.Pool, issueKey, session)
@@ -140,6 +142,112 @@ func TestAnUnchangedHolderKeepsItsTime(t *testing.T) {
 	}
 	if read := readRoleHolders(t, handler, issue); len(read.Holders) != 1 || !read.Holders[0].RecordedAt.Equal(first.Holders[0].RecordedAt) {
 		t.Fatalf("the read answered %#v, want the time %s of the first publish", read, first.Holders[0].RecordedAt)
+	}
+}
+
+// roleHolderEvent is one issue.role_holders_changed entry of an issue's event log, as GET
+// /api/v1/issues/{key}/events serves it.
+type roleHolderEvent struct {
+	Seq   int `json:"seq"`
+	Actor struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+	} `json:"actor"`
+	Notify    bool                   `json:"notify"`
+	CreatedAt time.Time              `json:"created_at"`
+	Payload   issueRoleHoldersChange `json:"payload"`
+}
+
+// roleHolderEvents reads the issue's issue.role_holders_changed events off its event log, oldest
+// first.
+func roleHolderEvents(t *testing.T, handler http.Handler, issueKey string) []roleHolderEvent {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/events", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read the events of %s: status=%d body=%s", issueKey, response.Code, response.Body.String())
+	}
+	var changes []roleHolderEvent
+	for _, raw := range decodeBody[[]json.RawMessage](t, response) {
+		var head struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(raw, &head); err != nil {
+			t.Fatalf("decode an event of %s: %v", issueKey, err)
+		}
+		if head.Type != "issue.role_holders_changed" {
+			continue
+		}
+		var change roleHolderEvent
+		if err := json.Unmarshal(raw, &change); err != nil {
+			t.Fatalf("decode a role-holder event of %s: %v (%s)", issueKey, err, raw)
+		}
+		changes = append(changes, change)
+	}
+	return changes
+}
+
+// Each publication that changes the set appends one issue event, issue.role_holders_changed, that
+// names the set before it and the set it stored, as the daemon's session and at the time of the
+// write, so a reader of the issue's events can tell who held each role at a past time. A
+// publication of the set already stored, as each boot sends, appends none.
+func TestEachChangeOfTheRoleHoldersIsOneIssueEvent(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	issue := roleHolderIssue(t, handler)
+
+	first := publishRoleHolders(t, handler, issue, []issueRoleHolder{{Role: "architect", Session: "ses-a"}})
+	publishRoleHolders(t, handler, issue, []issueRoleHolder{{Role: "architect", Session: "ses-a"}})
+	second := publishRoleHolders(t, handler, issue, []issueRoleHolder{{Role: "implementer", Session: "ses-c"}, {Role: "architect", Session: "ses-b"}})
+	third := publishRoleHolders(t, handler, issue, []issueRoleHolder{})
+	publishRoleHolders(t, handler, issue, []issueRoleHolder{})
+
+	changes := roleHolderEvents(t, handler, issue)
+	want := []struct{ previous, holders []issueRoleHolderRecord }{
+		{[]issueRoleHolderRecord{}, first.Holders},
+		{first.Holders, second.Holders},
+		{second.Holders, third.Holders},
+	}
+	if len(changes) != len(want) {
+		t.Fatalf("%s has %d role-holder events after five publications of three changes, want %d: %+v", issue, len(changes), len(want), changes)
+	}
+	for i, change := range changes {
+		if change.Payload.Key != issue {
+			t.Errorf("event %d names the issue %q, want %s", i, change.Payload.Key, issue)
+		}
+		if !reflect.DeepEqual(change.Payload.PreviousHolders, want[i].previous) || !reflect.DeepEqual(change.Payload.Holders, want[i].holders) {
+			t.Errorf("event %d moved %+v to %+v, want %+v to %+v", i, change.Payload.PreviousHolders, change.Payload.Holders, want[i].previous, want[i].holders)
+		}
+		if change.Actor.Kind != "session" || change.Actor.ID != "legion-daemon:ACME" {
+			t.Errorf("event %d was written by %s:%s, want session:legion-daemon:ACME", i, change.Actor.Kind, change.Actor.ID)
+		}
+		if change.Notify {
+			t.Errorf("event %d notifies, want it to wake nobody", i)
+		}
+		if change.CreatedAt.IsZero() || (i > 0 && (change.CreatedAt.Before(changes[i-1].CreatedAt) || change.Seq <= changes[i-1].Seq)) {
+			t.Errorf("event %d is seq %d at %s, after seq %d at %s", i, change.Seq, change.CreatedAt, changes[max(i-1, 0)].Seq, changes[max(i-1, 0)].CreatedAt)
+		}
+	}
+	// A new pair is stored in the transaction of the event that names it, so its recorded time is
+	// no later than the event's.
+	if holder := changes[1].Payload.Holders[0]; holder.RecordedAt.After(changes[1].CreatedAt) {
+		t.Errorf("the architect ses-b was recorded at %s, after its event at %s", holder.RecordedAt, changes[1].CreatedAt)
+	}
+}
+
+// A refused publication stores nothing and so appends no event.
+func TestARefusedRoleHoldersPublicationAppendsNoEvent(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	issue := roleHolderIssue(t, handler)
+	holders := []issueRoleHolder{{Role: "architect", Session: "ses-a"}}
+
+	forbidden := putRoleHoldersAs(t, handler, issue, map[string]any{"holders": holders, "actor": map[string]any{"kind": "session", "id": "ses-a"}})
+	invalid := putRoleHoldersAs(t, handler, issue, map[string]any{"holders": []issueRoleHolder{{Role: "controller", Session: "ses-a"}}, "actor": daemonSessionOf("ACME")})
+	if forbidden.Code != http.StatusForbidden || invalid.Code != http.StatusBadRequest {
+		t.Fatalf("the refusals answered %d and %d, want 403 and 400", forbidden.Code, invalid.Code)
+	}
+	if changes := roleHolderEvents(t, handler, issue); len(changes) != 0 {
+		t.Fatalf("%s has %d role-holder events after two refused publications, want 0: %+v", issue, len(changes), changes)
 	}
 }
 
@@ -377,9 +485,10 @@ func TestARoleHoldersPublicationRefusesWhatIsNoSet(t *testing.T) {
 	issue := roleHolderIssue(t, handler)
 
 	refused := map[string]map[string]any{
-		"no holders":          {"actor": daemonSessionOf("ACME")},
-		"the role controller": {"holders": []issueRoleHolder{{Role: "controller", Session: "ses-a"}}, "actor": daemonSessionOf("ACME")},
-		"the role ci":         {"holders": []issueRoleHolder{{Role: "ci", Session: "ses-a"}}, "actor": daemonSessionOf("ACME")},
+		"no holders":              {"actor": daemonSessionOf("ACME")},
+		"the role controller":     {"holders": []issueRoleHolder{{Role: "controller", Session: "ses-a"}}, "actor": daemonSessionOf("ACME")},
+		"a role with a capital":   {"holders": []issueRoleHolder{{Role: "Checker", Session: "ses-a"}}, "actor": daemonSessionOf("ACME")},
+		"a role of 33 characters": {"holders": []issueRoleHolder{{Role: "c" + strings.Repeat("h", 32), Session: "ses-a"}}, "actor": daemonSessionOf("ACME")},
 		"a role named twice": {"holders": []issueRoleHolder{
 			{Role: "tester", Session: "ses-a"}, {Role: "tester", Session: "ses-b"},
 		}, "actor": daemonSessionOf("ACME")},
@@ -414,6 +523,57 @@ func TestAClosedIssueTakesItsRoleHolders(t *testing.T) {
 
 	publishRoleHolders(t, handler, issue, []issueRoleHolder{{Role: "tester", Session: "ses-a"}})
 	requireHeldRole(t, database, issue, "ses-a", "tester")
+}
+
+// A role the deployment defines holds a role of an issue as Legion's six do (legionrole.IsRole):
+// a set naming checker and linter beside the tester is stored whole, and the read the results route
+// makes finds the checker's session. A role is a name of the role grammar, so one of 32 characters
+// is taken too. The set reads back with Legion's six in the order of the default steps, then
+// every other role by name. The controller, a name with a capital and a name of 33 characters are
+// each refused 400 INVALID_ROLE_HOLDER naming the grammar, and the stored set stays as it was.
+func TestARoleTheDeploymentDefinesHoldsARoleOfAnIssue(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := roleHolderIssue(t, handler)
+	longest := "a" + strings.Repeat("b", 31)
+
+	published := publishRoleHolders(t, handler, issue, []issueRoleHolder{
+		{Role: "linter", Session: "ses-l"}, {Role: "checker", Session: "ses-c"}, {Role: "tester", Session: "ses-t"}, {Role: longest, Session: "ses-32"},
+	})
+	want := []issueRoleHolder{{Role: "tester", Session: "ses-t"}, {Role: longest, Session: "ses-32"},
+		{Role: "checker", Session: "ses-c"}, {Role: "linter", Session: "ses-l"}}
+	pairs := func(answer issueRoleHolders) []issueRoleHolder {
+		got := []issueRoleHolder{}
+		for _, holder := range answer.Holders {
+			got = append(got, issueRoleHolder{Role: holder.Role, Session: holder.Session})
+		}
+		return got
+	}
+	if got := pairs(published); !slices.Equal(got, want) {
+		t.Fatalf("the publish answered %#v, want %#v", got, want)
+	}
+	if got := pairs(readRoleHolders(t, handler, issue)); !slices.Equal(got, want) {
+		t.Fatalf("the read answered %#v, want %#v", got, want)
+	}
+	requireHeldRole(t, database, issue, "ses-c", "checker")
+
+	for name, role := range map[string]string{
+		"the controller":          "controller",
+		"a name with a capital":   "Checker",
+		"a name of 33 characters": "c" + strings.Repeat("h", 32),
+	} {
+		response := putRoleHoldersAs(t, handler, issue, map[string]any{
+			"holders": []issueRoleHolder{{Role: "tester", Session: "ses-t2"}, {Role: role, Session: "ses-x"}},
+			"actor":   daemonSessionOf("ACME"),
+		})
+		code, message := refusalOf(t, response)
+		if response.Code != http.StatusBadRequest || code != "INVALID_ROLE_HOLDER" || !strings.Contains(message, legionrole.Pattern) {
+			t.Errorf("%s: status=%d body=%s, want 400 INVALID_ROLE_HOLDER naming the role grammar", name, response.Code, response.Body.String())
+		}
+	}
+	if got := pairs(readRoleHolders(t, handler, issue)); !slices.Equal(got, want) {
+		t.Fatalf("after the refusals the read answered %#v, want the stored set %#v", got, want)
+	}
 }
 
 // The set reads back in the order of legionagents.Roles, the order of the default steps (each
@@ -472,13 +632,14 @@ func sortedPairs(holders []issueRoleHolderRecord) []issueRoleHolder {
 // Two publications of one issue that run at the same time leave one of the two sets, whole, and
 // never a mix of both: the route replaces the issue's whole set. Each publication that answers 200
 // answers the set that it stored, so the one that finished first answers its own set, and the one
-// that finished last leaves its set stored. Twenty rounds of each shape, because one round can pass
-// by the order the two happen to run in.
+// that finished last leaves its set stored. Eighty rounds, the number the check v-set-whole of
+// dispatch://INFRA-3994 names, the three shapes in turn, because one round can pass by the order
+// the two happen to run in.
 func TestTwoPublicationsOfOneIssueAtOnceLeaveOneWholeSet(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := roleHolderIssue(t, handler)
-	for _, shape := range []struct {
+	shapes := []struct {
 		name string
 		a, b []issueRoleHolder
 	}{
@@ -489,38 +650,38 @@ func TestTwoPublicationsOfOneIssueAtOnceLeaveOneWholeSet(t *testing.T) {
 		{"two sessions that swap roles",
 			[]issueRoleHolder{{Role: "implementer", Session: "s1"}, {Role: "tester", Session: "s2"}},
 			[]issueRoleHolder{{Role: "implementer", Session: "s2"}, {Role: "tester", Session: "s1"}}},
-	} {
-		for round := range 20 {
-			publishRoleHolders(t, handler, issue, []issueRoleHolder{{Role: "architect", Session: "z0"}})
-			sets := [][]issueRoleHolder{shape.a, shape.b}
-			codes := make([]int, 2)
-			answers := make([][]issueRoleHolder, 2)
-			var start, done sync.WaitGroup
-			start.Add(1)
-			for index, set := range sets {
-				done.Add(1)
-				go func() {
-					defer done.Done()
-					start.Wait()
-					response := putRoleHoldersAs(t, handler, issue, map[string]any{"holders": set, "actor": daemonSessionOf("ACME")})
-					codes[index] = response.Code
-					if response.Code == http.StatusOK {
-						answers[index] = sortedPairs(decodeBody[issueRoleHolders](t, response).Holders)
-					}
-				}()
-			}
-			start.Done()
-			done.Wait()
-			stored := sortedPairs(readRoleHolders(t, handler, issue).Holders)
-			if !slices.Equal(stored, shape.a) && !slices.Equal(stored, shape.b) {
-				t.Errorf("%s, round %d: the issue stores %v, want exactly %v or %v", shape.name, round+1, stored, shape.a, shape.b)
-			}
-			for index, set := range sets {
-				if codes[index] != http.StatusOK {
-					t.Errorf("%s, round %d: publication %d answered %d, want 200", shape.name, round+1, index, codes[index])
-				} else if !slices.Equal(answers[index], set) {
-					t.Errorf("%s, round %d: publication %d of %v answered %v, want the set it stored", shape.name, round+1, index, set, answers[index])
+	}
+	for round := range 80 {
+		shape := shapes[round%len(shapes)]
+		publishRoleHolders(t, handler, issue, []issueRoleHolder{{Role: "architect", Session: "z0"}})
+		sets := [][]issueRoleHolder{shape.a, shape.b}
+		codes := make([]int, 2)
+		answers := make([][]issueRoleHolder, 2)
+		var start, done sync.WaitGroup
+		start.Add(1)
+		for index, set := range sets {
+			done.Add(1)
+			go func() {
+				defer done.Done()
+				start.Wait()
+				response := putRoleHoldersAs(t, handler, issue, map[string]any{"holders": set, "actor": daemonSessionOf("ACME")})
+				codes[index] = response.Code
+				if response.Code == http.StatusOK {
+					answers[index] = sortedPairs(decodeBody[issueRoleHolders](t, response).Holders)
 				}
+			}()
+		}
+		start.Done()
+		done.Wait()
+		stored := sortedPairs(readRoleHolders(t, handler, issue).Holders)
+		if !slices.Equal(stored, shape.a) && !slices.Equal(stored, shape.b) {
+			t.Errorf("%s, round %d: the issue stores %v, want exactly %v or %v", shape.name, round+1, stored, shape.a, shape.b)
+		}
+		for index, set := range sets {
+			if codes[index] != http.StatusOK {
+				t.Errorf("%s, round %d: publication %d answered %d, want 200", shape.name, round+1, index, codes[index])
+			} else if !slices.Equal(answers[index], set) {
+				t.Errorf("%s, round %d: publication %d of %v answered %v, want the set it stored", shape.name, round+1, index, set, answers[index])
 			}
 		}
 	}
@@ -573,18 +734,21 @@ func TestASessionThatIsNoSessionIDIsRefused(t *testing.T) {
 	}
 }
 
-// The contract names the roles in the enum of each shape, which a tag must spell. The route refuses
-// every role that legionagents.Roles does not name, so the two lists must be the same.
-func TestTheRoleHolderShapesNameTheLegionRoles(t *testing.T) {
+// The contract spells a role as the route takes it, a name of the role grammar, in the `pattern` of
+// each shape, and lists no enum of roles: the route takes a role the deployment defines, which no
+// list names. The tag must spell the pattern legionrole.IsRole matches.
+func TestTheRoleHolderShapesSpellTheRoleGrammar(t *testing.T) {
 	t.Parallel()
-	want := strings.Join(legionagents.Roles, ",")
 	for _, shape := range []any{issueRoleHolder{}, issueRoleHolderRecord{}} {
 		field, ok := reflect.TypeOf(shape).FieldByName("Role")
 		if !ok {
 			t.Fatalf("%T has no Role", shape)
 		}
-		if got := field.Tag.Get("enum"); got != want {
-			t.Errorf("%T.Role names the roles %q, want %q", shape, got, want)
+		if got, want := field.Tag.Get("pattern"), legionrole.Pattern; got != want {
+			t.Errorf("%T.Role spells the pattern %q, want %q", shape, got, want)
+		}
+		if enum, listed := field.Tag.Lookup("enum"); listed {
+			t.Errorf("%T.Role lists the roles %q, want no enum: a role the deployment defines is a role of an issue", shape, enum)
 		}
 	}
 }
@@ -633,35 +797,28 @@ func TestTheContractRequiresTheRoleAndTheSessionOfEachHolder(t *testing.T) {
 	}
 }
 
-// The table's own check on role is a second copy of the six roles
-// (20261116163813_issue_role_holders). The route refuses a role legionagents.Roles does not name
-// before the write, so a seventh role added to Roles without a migration would pass the route and
-// meet the check, a 500. This reads the check the migrated database holds and compares its roles,
-// in order, with Roles.
-func TestTheRoleHoldersTableChecksTheLegionRoles(t *testing.T) {
+// The table's own check on role holds the role grammar the route takes (legionrole.IsRole), so a
+// row the route writes is never refused by the table, a 500, and a row written past the route is
+// held to the same rule: a role the deployment defines and a name of 32 characters are stored, and
+// the controller, a name with a capital and a name of 33 characters are refused by the check.
+func TestTheRoleHoldersTableChecksTheRoleGrammar(t *testing.T) {
 	t.Parallel()
-	_, database, _ := newTestServer(t, testServerOptions{})
-	rows, err := database.Pool.Query(context.Background(), `
-		select pg_get_constraintdef(c.oid)
-		from pg_constraint c
-		join pg_attribute a on a.attrelid = c.conrelid and a.attnum = any(c.conkey)
-		where c.conrelid = 'issue_role_holders'::regclass and c.contype = 'c' and a.attname = 'role'
-	`)
-	if err != nil {
-		t.Fatalf("read the check on issue_role_holders.role: %v", err)
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := roleHolderIssue(t, handler)
+	insert := func(role, session string) error {
+		_, err := database.Pool.Exec(context.Background(),
+			`insert into issue_role_holders (issue_key, role, session) values ($1, $2, $3)`, issue, role, session)
+		return err
 	}
-	defs, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the check on issue_role_holders.role: %v", err)
+	for role, session := range map[string]string{"checker": "ses-c", "a" + strings.Repeat("b", 31): "ses-32"} {
+		if err := insert(role, session); err != nil {
+			t.Errorf("the table refused the role %q: %v", role, err)
+		}
 	}
-	if len(defs) != 1 {
-		t.Fatalf("issue_role_holders.role carries %d checks %q, want the one that names the roles", len(defs), defs)
-	}
-	named := []string{}
-	for _, match := range regexp.MustCompile(`'([^']*)'::text`).FindAllStringSubmatch(defs[0], -1) {
-		named = append(named, match[1])
-	}
-	if !slices.Equal(named, legionagents.Roles) {
-		t.Fatalf("the check %q names the roles %q, want legionagents.Roles %q", defs[0], named, legionagents.Roles)
+	for _, role := range []string{"controller", "Checker", "c" + strings.Repeat("h", 32)} {
+		var refusal *pgconn.PgError
+		if err := insert(role, "ses-x"); !errors.As(err, &refusal) || refusal.Code != "23514" {
+			t.Errorf("the table answered the role %q with %v, want its check refusing it (23514)", role, err)
+		}
 	}
 }

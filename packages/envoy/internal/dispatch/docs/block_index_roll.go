@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"time"
 
@@ -35,8 +34,8 @@ const blockIndexEventPage = 1000
 //
 // A version event names its document in payload->>'artifact_id' (ArtifactVersionEventPayload),
 // and the event that creates a document, which records its version 1, carries the whole artifact
-// in its payload and names the document in payload->'artifact'->>'id' (api's
-// artifactCreatedEventPayload, read the same way by versionEventID). An issue's create writes its
+// in its payload and names the document in payload->'artifact'->>'id'
+// (ArtifactCreatedEventPayload, read the same way by versionEventID). An issue's create writes its
 // primary document, the spec, and records that document's version 1 with the issue.created event
 // alone (api's issue create, read the same way by versionEventID), which names the issue and no
 // document: the event's issue_key, its owner, is the issue, so every document of kind 'doc' that
@@ -424,7 +423,7 @@ func (s *Service) writeObjectNodesAnotherBuildWrote(ctx context.Context, tick *B
 	if pass.Moved != nil {
 		// No second pass cures a row whose node the store holds in another project, so it holds
 		// back no debt: it is logged for a person, and the census names the row.
-		slog.Error("dispatch: block index left rows whose node the store holds in another project", "error", pass.Moved)
+		s.log().Error("dispatch: block index left rows whose node the store holds in another project", "error", pass.Moved)
 	}
 	failed := []error{passErr}
 	orphaned, err := graphcensus.OrphanedDocumentNodes(ctx, s.store.Pool, orphanedNodesSwept+1)
@@ -433,7 +432,7 @@ func (s *Service) writeObjectNodesAnotherBuildWrote(ctx context.Context, tick *B
 	for _, ref := range orphaned[:min(len(orphaned), orphanedNodesSwept)] {
 		switch err := graphcensus.StateOrphanedGone(ctx, s.store, ref); {
 		case errors.Is(err, graphcensus.ErrNotOrphaned):
-			slog.Info("dispatch: block index left a document node it read as orphaned", "node", ref, "reason", err)
+			s.log().Info("dispatch: block index left a document node it read as orphaned", "node", ref, "reason", err)
 		case err != nil:
 			failed = append(failed, fmt.Errorf("state the orphaned node of %s gone: %w", ref, err))
 		default:
@@ -477,7 +476,7 @@ func (s *Service) blockIndexHorizon() *events.Horizon {
 		case err == nil:
 			db = pool
 		case !errors.Is(err, store.ErrPoolClosed):
-			slog.Error("dispatch: could not open the event horizon's pool; the block-index tick observes the event log through the shared request pool until the process restarts",
+			s.log().Error("dispatch: could not open the event horizon's pool; the block-index tick observes the event log through the shared request pool until the process restarts",
 				"error", err)
 		}
 		s.eventHorizon = events.NewHorizon(db)

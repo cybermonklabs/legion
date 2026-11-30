@@ -14,14 +14,22 @@ GATE = gate("envoy_go", "envoy-go", runs=[
     # ADOPTER_PACKAGES' tests, -v, after install-jj, in envoy-go-skips, built from the one list
     # that also puts the package with that job in the legs file (hold_envoy_legs).
     step_run(ENVOY_SKIPS_JOB, ADOPTER_STEP, ADOPTER_TEXT, ENVOY, ADOPTER_PKGS, workflow=ENVOY_GO_FILE),
-    ceiling_run(ENVOY_LEGS_JOB, ENVOY_GO_FILE),
+    # Each job of the file with a Postgres service checks its ceiling in a step of its own.
+    *[ceiling_run(job, ENVOY_GO_FILE)
+      for job in (ENVOY_LEGS_JOB, ENVOY_ALONE_JOB, ENVOY_RACE_IMPOSSIBLE_JOB, ENVOY_SKIPS_JOB, ENVOY_NATSLIVE_JOB)],
 ], exact=[
     # One go test per package of the plain run the race lane cannot make (RACE_IMPOSSIBLE_*),
     # each selecting that package's own tests with -run: the rows that measure no time here, and
-    # those that do alone, in envoy-go-alone.
+    # those that do alone, in envoy-go-alone. A package's tests that run on the Postgres the step
+    # before this one starts (PG_STAT_STATEMENTS_TESTS) are a go test of their own, as
+    # race_impossible_script writes them, so a package all of whose rows run there has only that one.
     pinned_step(ENVOY_RACE_IMPOSSIBLE_JOB, RACE_IMPOSSIBLE_STEP, ENVOY, RACE_IMPOSSIBLE_SCRIPT, [
         (ENVOY, [f"./{under}"], f"go test -run of what the race build cannot run in ./{under}", {})
-        for under in RACE_IMPOSSIBLE_PACKAGES
+        for under, names in RACE_IMPOSSIBLE_PACKAGES.items() if names - pg_stat_statements_packages().get(under, set())
+    ] + [
+        (ENVOY, [f"./{under}"], f"go test -run of the tests of ./{under} that run on the Postgres "
+                                f"{at(ENVOY_RACE_IMPOSSIBLE_JOB, PG_STAT_STATEMENTS_STEP, ENVOY_GO_FILE)} starts", {})
+        for under in pg_stat_statements_packages()
     ], workflow=ENVOY_GO_FILE),
     pinned_step(ENVOY_ALONE_JOB, RACE_IMPOSSIBLE_ALONE_STEP, ENVOY, RACE_IMPOSSIBLE_ALONE_SCRIPT, [
         (ENVOY, [f"./{under}"], f"go test -run of what the race build cannot run in ./{under}, alone", {})
@@ -54,7 +62,8 @@ GATE = gate("envoy_go", "envoy-go", runs=[
     # job. Each leg runs the step over its own share, so the legs together compile and run those
     # packages, each once.
     # It names those and not the superset ./...: the module but the race lane's packages other
-    # than those whose skips the legs count (the auth service's natscallout runs in a leg too),
+    # than those whose skips the legs count and those ENVOY_RACE_AND_PLAIN names (the auth
+    # service's natscallout and the test NATS servers run in a leg too),
     # internal/integration, which the integration step tests, the text checks, which the
     # text-check job runs, and the architecture-note and spec-file packages and
     # LISTENERWIRE_PACKAGES (listenerwire and internal/wirecheck), which envoy-go-build runs. A Run
@@ -80,10 +89,10 @@ GATE = gate("envoy_go", "envoy-go", runs=[
     # test of internal/bus that needs a real server image, the auth service's check that the
     # deployed server lets an empty allow list through, which its guard refuses, and the edge
     # listener's grant and start under its rendered user. The rest of internal/testnats runs in a
-    # unit leg; the rest of internal/bus runs in envoy-go-race, and the rest of
+    # unit leg and in envoy-go-race; the rest of internal/bus runs in envoy-go-race, and the rest of
     # internal/cipher/natscallout there and in a unit leg, since the unit legs leave the race
-    # lane's packages out but those whose skips they count, and the envoy_go entry of TAG_RUNS,
-    # one entry per step, checks the testnats half alone.
+    # lane's packages out but those whose skips they count and those ENVOY_RACE_AND_PLAIN names,
+    # and the envoy_go entry of TAG_RUNS, one entry per step, checks the testnats half alone.
     pinned_step(ENVOY_NATSLIVE_JOB, NATS_MATRIX_STEP, ENVOY, NATS_MATRIX_SCRIPT, [
         (ENVOY, ["./internal/testnats/"], "go test -tags natslive ./internal/testnats/", {"tags": "natslive"}),
         (ENVOY, ["./internal/bus/"], "go test -tags natslive ./internal/bus/", {"tags": "natslive"}),
@@ -101,7 +110,10 @@ GATE = gate("envoy_go", "envoy-go", runs=[
     (GO_LEGS, f"{GO_LEGS_SCRIPT} reads each leg's packages from it"),
 ) + ceiling_reads(ENVOY_LEGS_JOB, ENVOY_GO_FILE) + service_settings_reads(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
   + install_jj(ENVOY_SKIPS_JOB, ENVOY_GO_FILE)
-  + setup_go(ENVOY_LEGS_JOB, f"{ENVOY}/go.mod", ENVOY_GO_FILE) + bun_job(ENVOY_LEGS_JOB, ENVOY_GO_FILE))
+  + setup_go(ENVOY_LEGS_JOB, f"{ENVOY}/go.mod", ENVOY_GO_FILE) + bun_job(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
+  + go_test_events(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
+  + [read for job in (ENVOY_ALONE_JOB, ENVOY_RACE_IMPOSSIBLE_JOB, ENVOY_SKIPS_JOB, ENVOY_NATSLIVE_JOB)
+     for read in install_gotestsum(job, ENVOY_GO_FILE) + go_test_events(job, ENVOY_GO_FILE)])
 GATE = with_reads(GATE, [
     Read('packages/envoy/**', "filter envoy_go held packages/envoy/** by hand before the filters were computed: it selected 728 file(s) no other read of this gate declares", but=('**/*_test.go',)),
 ])

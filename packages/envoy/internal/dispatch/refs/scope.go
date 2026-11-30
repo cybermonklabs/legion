@@ -434,8 +434,8 @@ func ScopeSources(ctx context.Context, q Queryer, doc string) ([]Target, error) 
 // settlement states (docs' claimCopies), or, for a block whose node holds none - a copy no
 // settlement of this build has claimed yet, in a version the release before wrote - the ask its
 // opening line names as copied_from. A block with neither (not settled yet) is absent. It reads
-// the latest version's text (sourceText) line by line for its blocks (pmdoc.QuestionBlocks), never
-// parsing the document into a tree, and takes no lock.
+// the latest version's text line by line for its blocks (pmdoc.QuestionBlocks), never parsing the
+// document into a tree, and takes no lock.
 //
 // The map is the document's as the reading transaction leaves it: the version and the block asks
 // it has queued and not written yet are read from what those statements write (Pending), since
@@ -444,6 +444,11 @@ func ScopeSources(ctx context.Context, q Queryer, doc string) ([]Target, error) 
 // question block of an edit in one transaction - resolves to the ask it will name once the write
 // phase has run, and so does a copy whose opening line in that version names its source: the
 // line comes before its node's copied_from tuple, which the same write phase claims after.
+//
+// It costs one statement: whether who may see the document, its latest version and the asks of
+// its blocks are read together. A second statement reads the asks copied blocks name, and is sent
+// only when a copied block has no ask of its own. A read whose transaction has queued a text that
+// declares no question block answers no question and sends no statement.
 //
 // It answers for who. A document who may not see has no question, as one no row holds has none,
 // so not even its block ids are answered, and an ask who may not see is no question of it, nor is
@@ -454,73 +459,119 @@ func QuestionMap(ctx context.Context, q Queryer, who model.Actor, doc string) (m
 }
 
 // questionMap is QuestionMap for who, or for no person at all where who is nil: the index-time
-// resolver's read (Reader.Questions), which answers no reader.
+// resolver's read (Reader.Questions), which answers no reader. Its order:
+//
+//  1. A text this transaction queued is parsed first, and one that declares no question block is
+//     answered nil with no statement, so a write that indexes such a text with a `#` candidate
+//     sends nothing for this read.
+//  2. One statement, from a one-row values list left joined to artifacts, so a document whose
+//     row this write has only queued still gives a row: whether who may see the document, the
+//     owner columns its asks' addresses read, the markdown of its latest version that has
+//     markdown unless the text is queued, as three arrays the block id, id and issue of every ask
+//     on a block of it that who may see, and, as two arrays, the block id and source ask of every
+//     block node of it holding a standing copied_from tuple.
+//  3. The rules each of those parts answered by, in their order, in Go: a reader is answered
+//     nothing for a document no row holds or one it may not see; a stored text is needed where
+//     none is queued; a queued block ask wins over the stored ask of its block; a block ask counts
+//     only for a block the latest version declares, and only where the artifacts row exists.
+//  4. The asks of the copied blocks with no ask of their own, read in a second statement, each
+//     copy's source taken from its block node's standing copied_from tuple first and from its
+//     opening line only where the node holds none, save in a text this transaction queued, whose
+//     line is newer than the tuple its write phase claims after: there the line is read first.
 func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (map[string]text.Ref, error) {
-	// Each statement is built before the call that sends it, as scopeOf's are.
-	if who != nil {
-		var args queryArgs
-		key := args.param(doc)
-		query := `select ` + args.visible(who, "artifact", `a.ref_key`) + ` from artifacts a where a.id = ` + key + `::uuid`
-		var visible bool
-		err := q.QueryRow(ctx, query, args.values...).Scan(&visible)
-		if errors.Is(err, pgx.ErrNoRows) || err == nil && !visible {
-			return nil, nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("read whether the reader may see document %s: %w", doc, err)
-		}
-	}
 	pending := pendingOf(ctx)
 	markdown, queued := "", false
 	if pending != nil {
 		markdown, queued = pending.PendingMarkdown(doc)
 	}
-	if !queued {
-		stored, _, found, err := sourceText(ctx, q, "artifact", doc)
-		if err != nil {
-			return nil, fmt.Errorf("read the latest version of document %s: %w", doc, err)
-		}
-		if !found {
+	var blocks []pmdoc.QuestionBlock
+	if queued {
+		if blocks = pmdoc.QuestionBlocks(markdown); len(blocks) == 0 {
 			return nil, nil
 		}
-		markdown = stored
 	}
-	blocks := pmdoc.QuestionBlocks(markdown)
-	if len(blocks) == 0 {
+	// Each statement is built before the call that sends it, as scopeOf's are. The three arrays of
+	// block asks are ordered alike, by block id, which is unique on a document, so their entries
+	// line up; the two arrays of copied_from tuples are ordered alike too, by block id and ask id.
+	var args queryArgs
+	key := args.param(doc)
+	latest := `null::text`
+	if !queued {
+		latest = `(select v.markdown from artifact_versions v
+			where v.artifact_id = d.id and v.markdown is not null order by v.number desc limit 1)`
+	}
+	query := `
+		select ` + args.visible(who, "artifact", `a.ref_key`) + `, a.id is not null, a.project_key, coalesce(a.slug, ''), ` + latest + `,
+		       coalesce(b.block_ids, '{}'), coalesce(b.ids, '{}'), coalesce(b.issue_keys, '{}'),
+		       coalesce(cp.block_ids, '{}'), coalesce(cp.ask_ids, '{}')
+		from (values (` + key + `::uuid)) d (id)
+		left join artifacts a on a.id = d.id
+		cross join lateral (
+			select array_agg(k.block_id order by k.block_id) as block_ids,
+			       array_agg(k.id::text order by k.block_id) as ids,
+			       array_agg(k.issue_key order by k.block_id) as issue_keys
+			from asks k
+			where k.block_artifact_id = d.id and k.block_id is not null` + args.andVisible(who, "ask", `k.id::text`) + `
+		) b
+		cross join lateral (
+			select array_agg(db.block_id order by db.block_id, c.to_id) as block_ids,
+			       array_agg(c.to_id order by db.block_id, c.to_id) as ask_ids
+			from document_blocks db
+			` + copiedFromTupleJoin("db") + `
+			where db.artifact_id = d.id and db.node_address is not null and c.asserted
+		) cp`
+	var (
+		visible, stored              bool
+		project                      *string
+		slug                         string
+		storedMarkdown               *string
+		blockIDs, askIDs             []string
+		issueKeys                    []*string
+		copiedBlockIDs, copiedAskIDs []string
+	)
+	if err := q.QueryRow(ctx, query, args.values...).Scan(
+		&visible, &stored, &project, &slug, &storedMarkdown, &blockIDs, &askIDs, &issueKeys, &copiedBlockIDs, &copiedAskIDs,
+	); err != nil {
+		return nil, fmt.Errorf("read the question map of document %s: %w", doc, err)
+	}
+	if who != nil && (!stored || !visible) {
 		return nil, nil
 	}
-	ids := make([]string, len(blocks))
-	for index, block := range blocks {
-		ids[index] = block.ID
-	}
-	queuedBlocks, queuedAsks, queuedIssues := []string{}, []string{}, []*string{}
-	if pending != nil {
-		for _, ask := range pending.PendingBlockAsks(doc) {
-			queuedBlocks = append(queuedBlocks, ask.BlockID)
-			queuedAsks = append(queuedAsks, ask.ID)
-			queuedIssues = append(queuedIssues, ask.IssueKey)
+	if !queued {
+		if storedMarkdown == nil {
+			return nil, nil
+		}
+		if blocks = pmdoc.QuestionBlocks(*storedMarkdown); len(blocks) == 0 {
+			return nil, nil
 		}
 	}
-	// The queued rows are unioned into the one read, so a block's ask is read as the same three
-	// columns and answered as the same reference whether its row is stored or queued
-	// (scanQuestions); a block the transaction has queued a write of is read from that write
-	// alone, which is the row as it will stand.
-	settled := queryArgs{values: []any{doc, ids, queuedBlocks, queuedAsks, queuedIssues}}
-	query := `
-		with queued (block_id, id, issue_key) as (
-			select * from unnest($3::text[], $4::uuid[], $5::text[])
-		)
-		select b.block_id, b.id::text, b.issue_key, a.project_key, a.slug
-		from (
-			select k.block_id, k.id, k.issue_key from asks k
-			where k.block_artifact_id = $1 and k.block_id = any($2::text[])
-			  and k.block_id not in (select block_id from queued)` + settled.andVisible(who, "ask", `k.id::text`) + `
-			union all
-			select q.block_id, q.id, q.issue_key from queued q where q.block_id = any($2::text[])
-		) b join artifacts a on a.id = $1`
-	questions, err := scanQuestions(q.Query(ctx, query, settled.values...))
-	if err != nil {
-		return nil, fmt.Errorf("read the questions of document %s: %w", doc, err)
+	questions := map[string]text.Ref{}
+	if stored {
+		declared := make(map[string]struct{}, len(blocks))
+		for _, block := range blocks {
+			declared[block.ID] = struct{}{}
+		}
+		for index, blockID := range blockIDs {
+			if _, isDeclared := declared[blockID]; isDeclared {
+				questions[blockID] = questionRef(askIDs[index], issueKeys[index], project, slug)
+			}
+		}
+		// A block the transaction has queued a write of is read from that write alone, which is
+		// the row as it will stand: its ask is set after the stored ones, over the stored ask of
+		// its block.
+		if pending != nil {
+			for _, ask := range pending.PendingBlockAsks(doc) {
+				if _, isDeclared := declared[ask.BlockID]; isDeclared {
+					questions[ask.BlockID] = questionRef(ask.ID, ask.IssueKey, project, slug)
+				}
+			}
+		}
+	}
+	stated := make(map[string]string, len(copiedBlockIDs))
+	for index, blockID := range copiedBlockIDs {
+		if parsed, err := uuid.Parse(copiedAskIDs[index]); err == nil {
+			stated[blockID] = parsed.String()
+		}
 	}
 	copiedBy := map[string][]string{}
 	sources := []string{}
@@ -528,35 +579,16 @@ func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (
 	// the version's blocks are indexed (docs' claimCopies), and on its opening line, which every
 	// version this build writes keeps in step with that tuple (docs' keptAskState). A version this
 	// transaction has queued is read before its own claim is written, so where it names a source
-	// on the line, that line is the newer of the two, and the tuple is read only for a copy whose
-	// line names none (unread). A stored version's line may be one the release before wrote, so
-	// there the tuple is read first.
-	var unowned, unread []string
-	for _, block := range blocks {
-		if _, own := questions[block.ID]; own {
-			continue
-		}
-		unowned = append(unowned, block.ID)
-		if !queued || block.CopiedFrom == "" {
-			unread = append(unread, block.ID)
-		}
-	}
-	if len(unowned) == 0 {
-		return questions, nil
-	}
-	var stated map[string]BlockCopiedFrom
-	if len(unread) > 0 {
-		if stated, err = copiedFromTuples(ctx, q, doc, unread); err != nil {
-			return nil, fmt.Errorf("read the copied questions of document %s: %w", doc, err)
-		}
-	}
+	// on the line, that line is the newer of the two, and the tuple is taken only for a copy whose
+	// line names none. A stored version's line may be one the release before wrote, so there the
+	// tuple is taken first.
 	for _, block := range blocks {
 		if _, own := questions[block.ID]; own {
 			continue
 		}
 		source := block.CopiedFrom
-		if copied, held := stated[block.ID]; held {
-			source = copied.Ask
+		if copied, held := stated[block.ID]; held && (!queued || source == "") {
+			source = copied
 		}
 		if source == "" {
 			continue
@@ -595,40 +627,32 @@ type BlockCopiedFrom struct {
 	Node, Ask string
 }
 
-// copiedFromTuples is, for each of blocks, block ids of document doc, whose block node the
-// document's block index holds (document_blocks), the copied_from that node holds as it stands now
-// (readCopiedFrom), keyed by block id. A node that holds no standing copied_from is absent, so a
-// version the release before wrote, whose copy no settlement of this build has claimed, is read
-// from its line instead (questionMap).
-func copiedFromTuples(ctx context.Context, q Queryer, doc string, blocks []string) (map[string]BlockCopiedFrom, error) {
-	return readCopiedFrom(ctx, q, doc, ` and d.block_id = any($2::text[])`, blocks)
+// copiedFromTupleJoin is the lateral join over graph_tuples that reads the standing copied_from
+// ask of each block row aliased by alias (document_blocks): its newest copied_from tuple to an ask
+// node while asserted (graphstore.CurrentTupleRead). questionMap and DocumentCopiedFrom both read
+// a document's copied blocks through it.
+func copiedFromTupleJoin(alias string) string {
+	return `cross join lateral (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_id, t.asserted`,
+		`t.from_kind = `+alias+`.node_kind and t.from_id = `+alias+`.node_address and t.kind = '`+graphstore.TupleCopiedFrom+`'
+			  and t.to_kind = '`+graphstore.KindAsk+`'`) + `
+		) c`
 }
 
-// DocumentCopiedFrom is copiedFromTuples for every block of document doc whose row in the
-// document's block index names a node, whatever the block's type now: the copied_from each such
-// node holds as it stands now, keyed by block id, with the node the row names. Settlement reads it
-// once, in its read phase, before its own block index is written, to retract the copied_from of
-// each block that is no longer an ask block (docs' claimCopies): one a person retyped. A block a
-// version drops has its row deleted and its copied_from retracted by the index pass of that
-// version (heldCopiedFrom), so it needs no read of the rows.
+// DocumentCopiedFrom is, for every block of document doc whose row in the document's block index
+// names a node, whatever the block's type now, the copied_from each such node holds as it stands
+// now (graphstore.TupleCopiedFrom, graphstore.CurrentTupleRead), keyed by block id, with the node
+// the row names. Settlement reads it once, in its read phase, before its own block index is
+// written, to retract the copied_from of each block that is no longer an ask block (docs'
+// claimCopies): one a person retyped. A block a version drops has its row deleted and its
+// copied_from retracted by the index pass of that version (heldCopiedFrom), so it needs no read of
+// the rows.
 func DocumentCopiedFrom(ctx context.Context, q Queryer, doc string) (map[string]BlockCopiedFrom, error) {
-	return readCopiedFrom(ctx, q, doc, "")
-}
-
-// readCopiedFrom is the one read of copiedFromTuples and DocumentCopiedFrom: each document_blocks
-// row d of document doc that names a node, cut by narrow, a further condition on d that binds args
-// from $2 on, with the node it names and the ask that node's newest copied_from tuple names while
-// that tuple asserts (graphstore.TupleCopiedFrom, graphstore.CurrentTupleRead), keyed by block id.
-func readCopiedFrom(ctx context.Context, q Queryer, doc, narrow string, args ...any) (map[string]BlockCopiedFrom, error) {
 	rows, err := q.Query(ctx, `
 		select d.block_id, d.node_address, c.to_id
 		from document_blocks d
-		cross join lateral (`+graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_id, t.asserted`,
-		`t.from_kind = d.node_kind and t.from_id = d.node_address and t.kind = '`+graphstore.TupleCopiedFrom+`'
-			  and t.to_kind = '`+graphstore.KindAsk+`'`)+`
-		) c
-		where d.artifact_id = $1::uuid and d.node_address is not null and c.asserted`+narrow+`
-	`, append([]any{doc}, args...)...)
+		`+copiedFromTupleJoin("d")+`
+		where d.artifact_id = $1::uuid and d.node_address is not null and c.asserted
+	`, doc)
 	if err != nil {
 		return nil, err
 	}
@@ -658,11 +682,7 @@ func AskRef(ref text.Ref) string {
 }
 
 // scanQuestions reads rows of (key, ask id, issue key, project key, document slug) into each
-// ask's reference by key: an ask on an issue as `dispatch://<KEY>/ask/<id>` reads, one on a
-// project document as `dispatch://<PROJECT>/artifact/<slug>/ask/<id>` does (itemRef writes
-// both, and the document of the second is the owner its reference names). An ask whose document
-// is an agent conversation's has no address (itemRef answers none); it is still the ask the
-// `#id` names, and the edge stored for it is the one its id makes.
+// ask's reference by key (questionRef).
 func scanQuestions(rows pgx.Rows, err error) (map[string]text.Ref, error) {
 	if err != nil {
 		return nil, err
@@ -675,15 +695,25 @@ func scanQuestions(rows pgx.Rows, err error) (map[string]text.Ref, error) {
 		if err := rows.Scan(&key, &id, &issueKey, &project, &slug); err != nil {
 			return nil, err
 		}
-		ref := text.Ref{Kind: "ask", ID: id}
-		if issueKey != nil {
-			ref.IssueKey = *issueKey
-		} else if project != nil {
-			ref.Project, ref.Document = *project, slug
-		}
-		found[key] = ref
+		found[key] = questionRef(id, issueKey, project, slug)
 	}
 	return found, rows.Err()
+}
+
+// questionRef is the reference of ask id on issue issueKey, or, where it is on none, on the
+// document of project and slug: an ask on an issue as `dispatch://<KEY>/ask/<id>` reads, one on a
+// project document as `dispatch://<PROJECT>/artifact/<slug>/ask/<id>` does (itemRef writes
+// both, and the document of the second is the owner its reference names). An ask whose document
+// is an agent conversation's has no address (itemRef answers none); it is still the ask the
+// `#id` names, and the edge stored for it is the one its id makes.
+func questionRef(id string, issueKey, project *string, slug string) text.Ref {
+	ref := text.Ref{Kind: "ask", ID: id}
+	if issueKey != nil {
+		ref.IssueKey = *issueKey
+	} else if project != nil {
+		ref.Project, ref.Document = *project, slug
+	}
+	return ref
 }
 
 // canonicalUUID is id in the one spelling the graph and Postgres read it by, and false for a

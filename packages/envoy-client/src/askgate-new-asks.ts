@@ -50,6 +50,7 @@
 // to the server's.
 
 import { readAskBlocks } from "@legion/contracts";
+import { goTrimSpace } from "@legion/contracts/go-blank";
 import { typedOpenerAt } from "./typed-block-opener";
 
 /** A new ask a call opens for a person. */
@@ -135,7 +136,7 @@ function editOps(input: Readonly<Record<string, unknown>>): Record<string, unkno
 
 /** A `dispatch ask`: its question, then its options as the bullet list an ask block holds them in. */
 function questionAsk(input: Readonly<Record<string, unknown>>): NewAsk {
-  const question = typeof input.question === "string" ? input.question.trim() : "";
+  const question = typeof input.question === "string" ? goTrimSpace(input.question) : "";
   const options = (Array.isArray(input.options) ? input.options : []).flatMap((option: unknown) => {
     if (typeof option !== "object" || option === null) return [];
     const { label, description } = option as Record<string, unknown>;
@@ -167,9 +168,11 @@ function scanAsks(markdown: string, frontMatter: boolean): NewAsk[] {
   // A write's CR LF or lone carriage return is stored as a line feed.
   const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
   const typedOpener = (text: string) => typedOpenerAt(text, 0);
+  // Dispatch trims a block's question with Go's `strings.TrimSpace` (parseAskBlock,
+  // packages/envoy/internal/dispatch/docs/ask_blocks.go), so the text is cut as Go cuts it.
   return readAskBlocks(lines, { frontMatter, bodies: true, typedOpener }).map(({ frame, body }) => {
     const { id } = frame;
-    const text = body.join("\n").trim();
+    const text = goTrimSpace(body.join("\n"));
     return { kind: "block", ...(id === undefined ? {} : { id }), text, opening: openingOf(text) };
   });
 }

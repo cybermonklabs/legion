@@ -11,23 +11,23 @@ import type {
   IssueDecisions,
   IssueDetails,
 } from "../../api/types";
+import { waitingItems } from "../dashboard/useWaitingItems";
+import { anchorQuote, changeAnchor } from "../decision-card/change-anchor";
 import { wordsOf } from "../refs/tree-fragment";
-import {
-  anchorQuote,
-  changeAnchor,
-  changeDocumentIds,
-  decisionChangeComments,
-  decisionChanges,
-} from "./decision-review";
+import { changeDocumentIds, decisionChangeComments, decisionChanges } from "./decision-review";
 import { buildIssueTree, type DocumentBlocks, isStatement, type TreeNode } from "./issue-tree";
-import { coverageStatements } from "./tree-drafts";
 import { nodesInOrder } from "./tree-keys";
-import { waitingOnReader } from "./waiting";
 
 /**
- * What waits on the reader, read two ways from the same reads: the header's count
- * (`waitingOnReader`) and the tree's own `waiting` on each node. The two must agree, or the
- * count puts the focus on a node that does not wait, or counts one it can never reach.
+ * What waits on the reader, read two ways from the same reads: the header's count, which is the
+ * number of Dashboard's items (`features/dashboard/useWaitingItems.ts`'s `waitingItems`,
+ * dispatch://INFRA-5702/spec#b-r-header-count), and the tree's own `waiting` on each node. Where
+ * the tree reads no more than the count, the two must agree: else the count counts a node the tree
+ * does not mark as waiting, or the tree marks one the count leaves out. The count reads no block of
+ * the spec, so where the tree reads its blocks, it can place a Change by the block its anchor
+ * names where the count places it by its quote: one case below pins that difference. Dashboard's
+ * other kinds - a stale approval and a thread - are no node the tree marks, and
+ * `features/dashboard/waiting-items.test.ts` reads them.
  *
  * An agent's decision is a `decision` block of the issue's spec (`decisionread`): the decisions
  * read names it by that block's address and answers its text as that one block, and a Change of
@@ -115,6 +115,8 @@ const issue: IssueDetails = {
   plan_artifact_id: "",
   primary_artifact_id: spec.id,
   priority: null,
+  priority_from: null,
+  resolved_priority: null,
   progress: { children: null, tasks: null },
   project: "CORE",
   rank: "U",
@@ -292,9 +294,29 @@ const change: Comment = {
   turn: null,
 };
 
-/** Which addresses name a statement of the issue, as the header's count is handed them: by the
- *  one rule the tree's review list reads (`coverageStatements`). */
-const isCoverageStatement = coverageStatements(issue, coverage);
+/** What waits on the reader by Dashboard's rule, which the header's count counts
+ *  (`waitingItems`): over the issue's open asks and the decisions, the coverage and the Changes
+ *  the tree reads, with no blocks read, as the count reads none. Each item as `<kind>:<id>`, in
+ *  the order of their names. */
+function waitingOf(
+  viewer: string | undefined,
+  over: IssueDetails,
+  read: IssueDecisions,
+  statements: IssueCoverage | undefined,
+  changes: readonly Comment[]
+): string[] {
+  return waitingItems({
+    asks: over.open_asks ?? [],
+    changes,
+    coverage: statements,
+    decisions: read,
+    issue: over,
+    replies: undefined,
+    viewer,
+  })
+    .map((item) => `${item.kind}:${item.id}`)
+    .sort();
+}
 
 /** The issue's plan, whose `requirement` blocks no coverage row holds, and the issue with it. */
 const plan = issueDocument("artifact-plan", "plan-md");
@@ -466,29 +488,15 @@ function changePlaces(
 // open approval request whose turn is theirs. The tree marks the same question and the same
 // decision; an approval request is no node of it. While the login is not known, nothing waits.
 test("what waits on the reader is their open questions, the review list and their approval requests", () => {
-  const counted = waitingOnReader(
-    issue,
-    "alice",
-    decisions,
-    isCoverageStatement,
-    [change],
-    undefined
-  );
-  expect(counted).toEqual({ approvals: [spec.id], asks: 1, decisions: 1, total: 3 });
+  const counted = waitingOf("alice", issue, decisions, coverage, [change]);
+  expect(counted).toEqual(["approval:approve-spec", "decision:listed", "question:mine"]);
 
   const root = buildIssueTree({ comments: [change], coverage, decisions, issue, viewer: "alice" });
   // The decisions no question holds are drawn above the conversation (`ROOT_ORDER`).
   expect(waitingIn(root)).toEqual(["spec#b-listed", "mine"]);
 
-  const unknown = waitingOnReader(
-    issue,
-    undefined,
-    decisions,
-    isCoverageStatement,
-    [change],
-    undefined
-  );
-  expect(unknown.total).toBe(0);
+  const unknown = waitingOf(undefined, issue, decisions, coverage, [change]);
+  expect(unknown).toEqual([]);
   expect(waitingIn(buildIssueTree({ comments: [change], coverage, decisions, issue }))).toEqual([]);
 });
 
@@ -503,15 +511,13 @@ test("a Change its author deleted leaves its decision on the review list and in 
     deleted_at: "2026-11-05T12:00:00Z",
     deleted_by: { id: "alice", kind: "user" },
   };
-  const counted = waitingOnReader(
-    issue,
-    "alice",
-    decisions,
-    isCoverageStatement,
-    [deleted],
-    undefined
-  );
-  expect(counted).toEqual({ approvals: [spec.id], asks: 1, decisions: 2, total: 4 });
+  const counted = waitingOf("alice", issue, decisions, coverage, [deleted]);
+  expect(counted).toEqual([
+    "approval:approve-spec",
+    "decision:changed",
+    "decision:listed",
+    "question:mine",
+  ]);
 
   const root = buildIssueTree({ comments: [deleted], coverage, decisions, issue, viewer: "alice" });
   expect(waitingIn(root)).toEqual(["spec#b-listed", "spec#b-changed", "mine"]);
@@ -526,9 +532,9 @@ test("a Change its author deleted leaves its decision on the review list and in 
 // The decisions read names the document each decision's block stands in
 // (`DecisionEntry.document`), and every reader takes it there, whether or not the issue read lists
 // the issue's documents yet: the Change of `changed` is placed under it, so the count counts
-// `listed` alone, the header and the Decisions filter read that document's blocks, and the tree
-// reads the decision's words against it. An answered ask's entry names the document its block
-// stands in too, and takes no Change, though its words hold the Change's quote.
+// `listed` alone, the header and the Decisions filter read that document's comments or blocks, and
+// the tree reads the decision's words against it. An answered ask's entry names the document its
+// block stands in too, and takes no Change, though its words hold the Change's quote.
 test("a decision's document is the one the read names, before the issue read lists its documents", () => {
   const unlisted: IssueDetails = { ...issue, artifacts: [] };
   const asked: DecisionEntry = {
@@ -548,15 +554,10 @@ test("a decision's document is the one the read names, before the issue read lis
     new Map([[change.id, `dispatch://${KEY}/spec#b-changed`]])
   );
   expect(changeDocumentIds(unlisted, read)).toEqual(new Set([spec.id]));
-  const counted = waitingOnReader(
-    unlisted,
-    "alice",
-    read,
-    isCoverageStatement,
-    [change],
-    undefined
+  const counted = waitingOf("alice", unlisted, read, coverage, [change]).filter((one) =>
+    one.startsWith("decision:")
   );
-  expect(counted.decisions).toBe(1);
+  expect(counted).toEqual(["decision:listed"]);
   const root = buildIssueTree({
     comments: [change],
     coverage,
@@ -603,13 +604,15 @@ test("a person's comment on a decision block a person decided asks no change of 
 // server names the lowest block holding the quote that carries an id, the decision's paragraph
 // or, where that carries none, the decision's own block. Here the first decision holds the
 // second's words and is tied to no statement, so it is on no review list, and the Change is
-// written in the second's paragraph: the second decision then waits on its agent, and nothing
-// waits on the reader, in the count as in the tree. A count that read the quote alone would put
-// the Change on the first decision and count the second as waiting. Where the anchor stores no
-// block, the quote alone decides: the first decision whose words hold it. A block no decision's
-// block holds - the spec's own paragraph - belongs to no decision, and a Change written there is
-// none.
-test("waitingOnReader counts a Change under the decision whose block holds its anchor", () => {
+// written in the second's paragraph: the tree, which reads the spec's blocks, puts it under the
+// second, which then waits on its agent, and nothing waits on the reader there. Where the anchor
+// stores no block, or no blocks are read, the quote alone decides: the first decision whose words
+// hold it. A block no decision's block holds - the spec's own paragraph - belongs to no decision,
+// and a Change written there is none. The header's count reads no blocks
+// (dispatch://INFRA-5702/spec#b-r-header-count: a Change is matched by its anchor as
+// `decision-review.ts` matches it with no blocks read), so it counts the second as waiting, as the
+// tree does with no blocks read.
+test("a Change goes under the decision whose block holds its anchor, and the count, which reads no blocks, places it by its quote", () => {
   const worded = (blockId: string, shaped: readonly string[], own: string): Decision => ({
     ...waitingDecision(blockId, shaped),
     text: decisionText(blockId, own),
@@ -652,7 +655,9 @@ test("waitingOnReader counts a Change under the decision whose block holds its a
       ],
     },
   ];
-  const counted = waitingOnReader(issue, "alice", both, isCoverageStatement, [moved], documents);
+  const counted = waitingOf("alice", issue, both, coverage, [moved]).filter((one) =>
+    one.startsWith("decision:")
+  );
   const root = buildIssueTree({
     comments: [moved],
     coverage,
@@ -663,9 +668,7 @@ test("waitingOnReader counts a Change under the decision whose block holds its a
   });
   const waitingDecisions = specDecisions(waitingIn(root));
 
-  expect(counted.decisions).toBe(0);
   expect(waitingDecisions).toEqual([]);
-  expect(counted.decisions).toBe(waitingDecisions.length);
   expect(parentsOf(root, moved.id)).toEqual(["spec#b-d2"]);
   expect(decisionChangeComments(both, [moved], issue, documents)).toEqual(
     new Map([["c-change", second.ref]])
@@ -683,6 +686,16 @@ test("waitingOnReader counts a Change under the decision whose block holds its a
 
   const outside: Comment = { ...moved, anchor: { ...anchor, block_id: "intro" } };
   expect(decisionChangeComments(both, [outside], issue, documents)).toEqual(new Map());
+
+  const unread = buildIssueTree({
+    comments: [moved],
+    coverage,
+    decisions: both,
+    issue,
+    viewer: "alice",
+  });
+  expect(specDecisions(waitingIn(unread))).toEqual(["spec#b-d2"]);
+  expect(counted).toEqual(["decision:d2"]);
 });
 
 // R7, R13 and R35: a statement is a requirement the coverage read holds, as the header's count is
@@ -718,13 +731,15 @@ test("a tie to a requirement the coverage read does not hold puts no decision on
       )
     );
 
+  /** The decisions the count counts, under the coverage read `read`. */
+  const countedDecisions = (read: IssueCoverage | undefined): string[] =>
+    waitingOf("alice", planned, both, read, []).filter((one) => one.startsWith("decision:"));
+
   expect(waitingDecisions(coverage)).toEqual(["spec#b-listed"]);
-  const listed = coverageStatements(planned, coverage);
-  expect(waitingOnReader(planned, "alice", both, listed, [], documents).decisions).toBe(1);
+  expect(countedDecisions(coverage)).toEqual(["decision:listed"]);
 
   expect(waitingDecisions(undefined)).toEqual([]);
-  const unanswered = coverageStatements(planned, undefined);
-  expect(waitingOnReader(planned, "alice", both, unanswered, [], documents).decisions).toBe(0);
+  expect(countedDecisions(undefined)).toEqual([]);
 });
 
 // R7, R13 and R35: the count and the tree read a tie by one rule for a statement
@@ -774,13 +789,14 @@ test("the count and the tree read a tie by one rule for a statement, whatever ad
 
   const waitingDecisions = specDecisions(waitingIn(root));
   expect(waitingDecisions).toEqual(["spec#b-short", "spec#b-slugged"]);
-  const listed = coverageStatements(planned, coverage);
   expect(tied).toHaveLength(5);
   for (const decision of tied) {
     const alone = decisionsRead([decision]);
-    const counted = waitingOnReader(planned, "alice", alone, listed, [], documents);
+    const counted = waitingOf("alice", planned, alone, coverage, []).filter((one) =>
+      one.startsWith("decision:")
+    );
     const marked = waitingDecisions.includes(`spec#b-${decision.block_id}`);
-    expect(counted.decisions, decision.block_id).toBe(marked ? 1 : 0);
+    expect(counted.length, decision.block_id).toBe(marked ? 1 : 0);
   }
 });
 

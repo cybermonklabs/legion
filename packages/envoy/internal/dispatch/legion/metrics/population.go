@@ -40,7 +40,7 @@ import (
 // ask to a person and the two that take it back (api/events.go names the same family).
 var askTurnEventTypes = []string{"ask.opened", "ask.handed_back", "ask.answered", "ask.resolved"}
 
-// Mark is one value of one field as of a moment: an observation the sampler recorded, or a status
+// Mark is one value of one field as of a moment: an observation Dispatch recorded, or a status
 // an event snapshotted. The value of an observation is the JSON text legion_observations holds; a
 // status's is the status itself.
 type Mark struct {
@@ -53,6 +53,18 @@ type Handoff struct {
 	Phase   string
 	Version int
 	At      time.Time
+}
+
+// StepRun is one run of a step of a role the deployment defines, as Dispatch holds it
+// (workflowstore's step node): its role, its start and its end, nil while it runs, and whether it
+// failed and returned its task to an earlier step. The fallback timeline reads it as that role's
+// time at `step` (fallbackMarks), since the event log holds no handoff of such a role and the
+// `in_progress` the workflow writes as the step starts reads as a send-back.
+type StepRun struct {
+	Role     string
+	Start    time.Time
+	End      *time.Time
+	Returned bool
 }
 
 // RunPlan is one version of the plan a run of the issue ran from, as Dispatch holds it
@@ -73,7 +85,7 @@ type Issue struct {
 
 	// Tree is the issue's tree root as the daemon named it, from the `tree` field
 	// dispatch://INFRA-980 adds to each issue of `GET /legion/v1/state`, where a read carried
-	// one. Every issue of the project carries the newest one the sampler recorded, whether or
+	// one. Every issue of the project carries the newest one Dispatch recorded, whether or
 	// not the window's observation read covered the issue (readObservations, fillReportedTrees).
 	// Empty is "no read named one", which is every daemon before that change: TreeRoot then
 	// walks the parent chain. Nothing reads a slot to decide a root.
@@ -92,6 +104,9 @@ type Issue struct {
 
 	// StatusMarks is every status the issue's own events snapshotted, oldest first.
 	StatusMarks []Mark
+
+	// Runs are the runs of the steps of roles the deployment defines, oldest first (readRuns).
+	Runs []StepRun
 
 	// Plans is each version of the plan of each run of the issue, oldest first: what the fallback timeline reads
 	// the order of the task's steps from (phaseLine). An issue Legion ran before it recorded
@@ -231,10 +246,10 @@ func read(ctx context.Context, pool *store.Pool, project string, to time.Time,
 	if err := filed(ctx, population); err != nil {
 		return nil, err
 	}
-	// What the sampler writes — the project's reported set with its trees and the daemon's
+	// What the Legion intake writes — the project's reported set with its trees and the daemon's
 	// admission block, and the observations of the scope's issues — is read in one repeatable-read,
-	// read-only transaction, so the trees, the block and the timelines answer one moment: a sampler
-	// commit between two reads would give an issue a tree from a read its timeline does not hold,
+	// read-only transaction, so the trees, the block and the timelines answer one moment: an intake
+	// commit between two reads would give an issue a tree from a record its timeline does not hold,
 	// or a timeline past its tree. The transaction opens here, on a hold mark of its own
 	// (store.ForConcurrentRead), because the scope is chosen from its first read, and the read
 	// that takes the observations in the group below commits it (readSampled): it holds that one
@@ -260,8 +275,8 @@ func read(ctx context.Context, pool *store.Pool, project string, to time.Time,
 	}
 	population.fillReportedTrees()
 	keys := scope(population)
-	// The eight reads below write disjoint fields — seven take the keys above and write fields of
-	// those issues, the eighth the population's phase work — so they run together rather than
+	// The nine reads below write disjoint fields — eight take the keys above and write fields of
+	// those issues, the ninth the population's phase work — so they run together rather than
 	// one after another, as the delivery population's independent reads do (api/delivery.go).
 	// store.ReadSideBySide answers the first error recorded, so which of two failing reads names
 	// the failure is no longer fixed.
@@ -270,6 +285,7 @@ func read(ctx context.Context, pool *store.Pool, project string, to time.Time,
 		func(ctx context.Context) error { return population.readStatusMarks(ctx, pool, keys) },
 		func(ctx context.Context) error { return population.readAskTurns(ctx, pool, keys) },
 		func(ctx context.Context) error { return population.readHandoffs(ctx, pool, keys) },
+		func(ctx context.Context) error { return population.readRuns(ctx, pool, keys) },
 		func(ctx context.Context) error { return population.readPlans(ctx, pool, keys) },
 		func(ctx context.Context) error { return population.readSampled(ctx, tx, project, keys) },
 		func(ctx context.Context) error { return population.readMergeTimes(ctx, pool, keys) },
@@ -586,6 +602,10 @@ func (p *Population) readRoleEvents(ctx context.Context, pool *store.Pool, keys 
 		if err := rows.Scan(&one.issue, &one.session, &one.at); err != nil {
 			return fmt.Errorf("scan a session event: %w", err)
 		}
+		// The daemon's own session has no title and cannot be a Legion role (DaemonSession).
+		if legion.DaemonSession(one.session) {
+			continue
+		}
 		found = append(found, one)
 		sessions[one.session] = true
 	}
@@ -786,6 +806,31 @@ func (p *Population) readHandoffs(ctx context.Context, pool *store.Pool, keys []
 	return nil
 }
 
+// readRuns reads the runs of the steps of the issues (workflowstore.IssuesSteps), keeping the
+// runs of a step of a role the deployment defines that started: a role that is not one of
+// Legion's own (ownRole), whose time the fallback timeline reads from its runs. A run of Legion's
+// own roles is left out: their phases come from their own events, handoffs and statuses.
+func (p *Population) readRuns(ctx context.Context, pool *store.Pool, keys []string) error {
+	runs, err := workflowstore.IssuesSteps(ctx, pool, keys)
+	if err != nil {
+		return err
+	}
+	for key, held := range runs {
+		issue := p.Issues[key]
+		if issue == nil {
+			continue
+		}
+		for _, run := range held {
+			if run.Kind != workflowstore.StepKindStep || run.StartedAt == nil || ownRole(run.Role) {
+				continue
+			}
+			issue.Runs = append(issue.Runs, StepRun{Role: run.Role, Start: run.StartedAt.UTC(), End: run.EndedAt,
+				Returned: run.Result == workflowstore.ResultFailed && run.ReturnedTo != nil})
+		}
+	}
+	return nil
+}
+
 // readPlans reads each version of the plan of each run of the issues (workflowstore.IssuesPlans), oldest first:
 // what the fallback timeline reads the order of a task's steps from (Issue.phaseLine). A plan
 // whose tasks are not exactly one keeps no steps, which reads as the default steps.
@@ -826,10 +871,10 @@ func (p *Population) readSampled(ctx context.Context, tx pgx.Tx, project string,
 	return tx.Commit(ctx)
 }
 
-// readObservations reads every change the sampler recorded of the issues, whenever it recorded it:
+// readObservations reads every change Dispatch recorded of the issues, whenever it recorded it:
 // an observation older than the window is what says what the issue's phase was when the window
-// opened. The field is kept as the sampler wrote it, so a field a later daemon adds (the `tree` of
-// dispatch://INFRA-980) is read the day the sampler records it and is absent, not wrong, until
+// opened. The field is kept as Dispatch wrote it, so a field a later daemon adds (the `tree` of
+// dispatch://INFRA-980) is read the day Dispatch records it and is absent, not wrong, until
 // then.
 func (p *Population) readObservations(ctx context.Context, tx pgx.Tx, project string, keys []string) error {
 	rows, err := tx.Query(ctx, `

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // The blocks each of the issue's own documents holds and the blocks each linking document holds in
@@ -182,7 +183,7 @@ func closureRead(t *testing.T, issue linkedIntoIssue) time.Duration {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	started := time.Now()
-	references, err := refs.Closure(ctx, tx, linkedIntoReader, issue.key, "")
+	references, err := refs.Closure(ctx, tx, linkedIntoReader, issue.key, text.Origins{})
 	took := time.Since(started)
 	if err != nil {
 		t.Fatalf("refs.Closure's read of the references of %s: %v", issue.key, err)

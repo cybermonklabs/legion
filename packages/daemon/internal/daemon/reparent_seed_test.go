@@ -49,6 +49,7 @@ func (d *reparentDispatch) DocumentVersion(_ context.Context, artifactID string,
 // (dispatch://INFRA-3320, R2). Where any of those fails, both are told today's words: the root's
 // work reaches the parent's tree only through that tree's own issues.
 func TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt(t *testing.T) {
+	t.Parallel()
 	approvedAt := time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC)
 	person := dispatch.Actor{Kind: "user", ID: "alice"}
 	session := dispatch.Actor{Kind: "session", ID: "session-architect"}
@@ -60,7 +61,7 @@ func TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt(t *testing.T) {
 		reparentedRoot, reparentParent, reparentRan, reparentParent)
 	today := stays + fmt.Sprintf(" It runs under its own architect, and its work reaches the tree of %s only through that tree's own issues.", reparentParent)
 	path := stays + fmt.Sprintf(" It runs under its own architect. %s carries the legion label and marks requirement blocks in its primary document. "+
-		"A person approved version 7 of that document, which is its latest version. So the architect of %s can write it as a view on %s. "+
+		"A person's approval of that document stands for its version 7, which is its latest version. So the architect of %s can write it as a view on %s. "+
 		"Then that architect can register the design gate of %s on that approval, with no approval of its own, "+
 		"with register_gate's basis.", reparentParent, reparentedRoot, reparentParent, reparentedRoot)
 	for _, tc := range []struct {

@@ -259,6 +259,32 @@ func TestProbeAnswersTheScriptedVerdictOrTheScriptedFailure(t *testing.T) {
 	}
 }
 
+// A probe scripted for one claim answers a probe of that claim alone, before the shared script. So
+// a test that ends one claim's process hands its answer to no other claim's probe.
+func TestAProbeScriptedForOneClaimAnswersThatClaimAlone(t *testing.T) {
+	ctx := context.Background()
+	fake := NewRuntime()
+	ended, err := fake.Spawn(ctx, spec("legion-omp-LEGION-208-tester"))
+	if err != nil {
+		t.Fatalf("spawn: %v", err)
+	}
+	other, err := fake.Spawn(ctx, spec("legion-omp-LEGION-208-reviewer"))
+	if err != nil {
+		t.Fatalf("spawn: %v", err)
+	}
+	fake.ScriptProbeOf(ended.Claim, ProbeResult{Kind: runtime.Gone})
+	fake.ScriptProbe(ProbeResult{Kind: runtime.Uncertain})
+	if got, err := fake.Probe(ctx, other); err != nil || got.Kind != runtime.Uncertain {
+		t.Fatalf("the probe of %s = %+v, %v; want the shared script's %s, never the answer scripted for %s", other.Claim, got, err, runtime.Uncertain, ended.Claim)
+	}
+	if got, err := fake.Probe(ctx, ended); err != nil || got.Kind != runtime.Gone {
+		t.Fatalf("the probe of %s = %+v, %v; want %s, its own script's answer", ended.Claim, got, err, runtime.Gone)
+	}
+	if got, err := fake.Probe(ctx, ended); err != nil || got.Kind != runtime.Alive {
+		t.Fatalf("the probe of %s once both scripts are spent = %+v, %v; want %s", ended.Claim, got, err, runtime.Alive)
+	}
+}
+
 func TestAScriptedFailureReachesTheMethodItWasSetOn(t *testing.T) {
 	ctx := context.Background()
 	fake := NewRuntime()
@@ -293,7 +319,7 @@ func TestPodDriftAnswersTheScriptAndReplacePodEndsIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("spawn: %v", err)
 	}
-	reasons := []string{"image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"}
+	reasons := runtime.DriftReasons{{Kind: runtime.DriftImage, Text: "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"}}
 	fake.ScriptPodDrift(drifted.Claim, reasons...)
 	known := runtime.Known{Claim: drifted.Claim, Locator: &drifted}
 	if got, err := fake.PodDrift(ctx, known); err != nil || !slices.Equal(got, reasons) {
@@ -385,7 +411,7 @@ func TestARoundsReplacementLeavesEveryClaimOfThePodDriftedFromNothing(t *testing
 			through := inPod("legion-omp-LEGION-208-implementer", "pod-uid")
 			beside := inPod("legion-omp-LEGION-208-tester", "pod-uid")
 			elsewhere := inPod("legion-omp-LEGION-209-tester", "other-pod-uid")
-			reasons := []string{"[breaks the pod] image legion-worker:v1, now legion-worker:v2"}
+			reasons := []runtime.DriftReason{{Kind: runtime.DriftAccount, Text: "account default, now legion-worker"}}
 			for _, l := range []runtime.Locator{through, beside, elsewhere} {
 				fake.ScriptPodDrift(l.Claim, reasons...)
 			}
@@ -415,7 +441,8 @@ func TestReplacePodOfAPodThatIsNotThereAsksNothingAndReplacesNothing(t *testing.
 	if err != nil {
 		t.Fatalf("spawn: %v", err)
 	}
-	fake.ScriptPodDrift(drifted.Claim, "image")
+	image := runtime.DriftReasons{{Kind: runtime.DriftImage, Text: "image"}}
+	fake.ScriptPodDrift(drifted.Claim, image...)
 	known := runtime.Known{Claim: drifted.Claim, Locator: &drifted}
 	asked := 0
 	due := func(context.Context) error { asked++; return nil }
@@ -433,7 +460,7 @@ func TestReplacePodOfAPodThatIsNotThereAsksNothingAndReplacesNothing(t *testing.
 	if calls := fake.CallsOf("ReplacePodNoPod"); len(calls) != 1 || calls[0].Pod.Claim != drifted.Claim {
 		t.Fatalf("ReplacePodNoPod recorded %+v, want the one call of the claim", calls)
 	}
-	if got, err := fake.PodDrift(ctx, known); err != nil || !slices.Equal(got, []string{"image"}) {
+	if got, err := fake.PodDrift(ctx, known); err != nil || !slices.Equal(got, image) {
 		t.Fatalf("the claim's drift after no replacement = %q, %v; want it as scripted", got, err)
 	}
 

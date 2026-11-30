@@ -2,7 +2,10 @@ package duty
 
 import (
 	"context"
+	"log/slog"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // WokenLoop is one change-driven background loop: the work a timer loop would redo every period
@@ -15,6 +18,10 @@ type WokenLoop struct {
 	// Leases is the pool a leased pass takes its lease connection from (Exclusive); unused when
 	// Lease is empty.
 	Leases Leases
+	// Logger is where each leased pass's Exclusive writes its lines - a skip, a pass that ran or
+	// was cut short, a failure to take or give back the lease - and nil is the default logger as
+	// it is when the line is written (logTo). Unused when Lease is empty.
+	Logger *slog.Logger
 	// Wake is signalled when the work may have changed: a pglisten.Hub wake, whose buffer of one
 	// and non-blocking send coalesce any number of changes into one signal. A signal that
 	// arrives while a pass runs stays in that buffer and earns a pass after it, so a change the
@@ -31,6 +38,20 @@ type WokenLoop struct {
 	// have read before the change that woke this one; the loop keeps trying until a pass of its
 	// own runs.
 	MinGap time.Duration
+	// Clock is the time the loop's one timer and its gaps run on (MinGap, a pass's due time, a
+	// held attempt's retry wait): clock.Real when nil, and production runs on the real clock. A
+	// test sets a clocktest.Fake, which moves the loop past a gap or a due time only when the test
+	// moves it.
+	Clock clock.Clock
+	// Waiting, when set, is told each time the loop is about to wait: at is the moment its one
+	// timer is armed for, with ok true; or the zero time with ok false when nothing is owed or
+	// due, so the loop holds no timer and waits for a wake alone - its rest, which it reports
+	// after Idle. Before it reports a rest it takes a wake already waiting, as its wait would at
+	// once, so a rest it reports is one that only a wake sent after the report ends. It runs on
+	// the loop's goroutine, which waits for it. Production leaves it nil: a test reads through it
+	// where the loop's timer stands and when the loop rests, where it would otherwise time how
+	// long the loop's work stops.
+	Waiting func(at time.Time, ok bool)
 	// Pass does the work, on the loop's goroutine, and returns when the loop next needs to run
 	// with no wake - an attempt's retry time, a claim's expiry - or the zero time for never.
 	// Each pass's answer replaces the last one's, and a due time is held to MinGap like a wake.
@@ -63,6 +84,7 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 	if l.Lease != "" && l.MinGap <= 0 {
 		panic("duty: a leased WokenLoop needs a positive MinGap")
 	}
+	c := orReal(l.Clock)
 	var (
 		// owed is whether a pass is owed regardless of any due time: the boot pass, a wake, or an
 		// attempt whose pass did not run.
@@ -74,7 +96,7 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 		notBefore time.Time
 		// The one timer the loop owns, re-armed rather than replaced, and the time it is armed
 		// for (zero when it is not armed).
-		timer *time.Timer
+		timer clock.Timer
 		armed time.Time
 	)
 	defer func() {
@@ -84,14 +106,15 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 	}()
 	for {
 		var fire <-chan time.Time
-		if at, ok := nextAttempt(owed, due, notBefore); ok {
+		at, ok := nextAttempt(owed, due, notBefore)
+		if ok {
 			switch {
 			case timer == nil:
-				timer = time.NewTimer(time.Until(at))
+				timer = c.NewTimer(at.Sub(c.Now()))
 			case !at.Equal(armed):
-				timer.Reset(time.Until(at))
+				timer.Reset(at.Sub(c.Now()))
 			}
-			armed, fire = at, timer.C
+			armed, fire = at, timer.C()
 		} else {
 			if !armed.IsZero() {
 				timer.Stop()
@@ -100,6 +123,17 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 			if l.Idle != nil {
 				l.Idle()
 			}
+		}
+		if l.Waiting != nil {
+			if !ok {
+				select {
+				case <-l.Wake:
+					owed = true
+					continue
+				default:
+				}
+			}
+			l.Waiting(at, ok)
 		}
 		select {
 		case <-ctx.Done():
@@ -113,7 +147,7 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 		if ctx.Err() != nil {
 			return
 		}
-		started := time.Now()
+		started := c.Now()
 		next, ran := l.attempt(ctx, exclusive)
 		if ran {
 			owed, due, notBefore = false, next, started.Add(l.MinGap)
@@ -123,7 +157,7 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 			return
 		}
 		owed = true
-		notBefore = later(notBefore, time.Now().Add(Jittered(l.MinGap)))
+		notBefore = later(notBefore, c.Now().Add(Jittered(l.MinGap)))
 	}
 }
 
@@ -133,7 +167,7 @@ func (l WokenLoop) attempt(ctx context.Context, exclusive ExclusiveFunc) (next t
 	if l.Lease == "" {
 		return l.Pass(ctx), true
 	}
-	ran = exclusive(ctx, nil, l.Leases, l.Lease, time.Time{}, 0, func(ctx context.Context) {
+	ran = exclusive(ctx, l.Logger, l.Leases, l.Lease, time.Time{}, 0, func(ctx context.Context) {
 		next = l.Pass(ctx)
 	})
 	return next, ran

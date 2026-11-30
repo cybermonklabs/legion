@@ -4,8 +4,11 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { keyedLayer } from "../../test/keyed-layer";
+import { routeAnswer } from "../../test/route-answers";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
+import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 // `dispatch artifact` under a name its owner already holds is refused before the upload is sent,
 // and the refusal names only a remedy Dispatch takes and prints no token. The command checks a
@@ -119,6 +122,14 @@ function kindOf(mime: string, bytes: Uint8Array): Kind {
 const refusal = (status: number, code: string, error: string) =>
   Response.json({ code, error }, { status });
 
+/** The upload's route, whose declared answer each stored upload serves (`routeAnswer`). */
+const UPLOAD = "POST /api/v1/issues/{key}/artifacts";
+
+/** The slugs of the documents that play a role on an issue (`model.RoleDocumentSlugs` in
+ *  Dispatch's `model/model.go`, which `documentRole` in `artifacts.go` reads): an issue's plan and
+ *  Verification document. */
+const ROLE_SLUGS: readonly string[] = ["plan-md", "verification-md"];
+
 /** One upload, answered as Dispatch answers it. */
 function store(name: string, kind: Kind, bytes: Uint8Array, mime: string, precondition: unknown) {
   uploads.push({ name, precondition });
@@ -137,14 +148,53 @@ function store(name: string, kind: Kind, bytes: Uint8Array, mime: string, precon
     };
     held.push(created);
     return Response.json(
-      {
-        artifact: artifactOf(created),
-        version: versionOf(created, created.versions[0] as StoredVersion),
-      },
+      routeAnswer(
+        UPLOAD,
+        {
+          artifact: artifactOf(created),
+          version: versionOf(created, created.versions[0] as StoredVersion),
+        },
+        201
+      ),
       { status: 201 }
     );
   }
   if (target.kind !== kind) {
+    // R15: a Markdown upload with content and no token under the name of a role document that an
+    // earlier upload stored as a file or a picture becomes that artifact's next version and makes
+    // it a document, as Dispatch takes it (POST /api/v1/issues/{key}/artifacts). Dispatch refuses
+    // such an upload that names a token 409 PRECONDITION_FAILED, where this stub takes one whose
+    // token names the standing version; every other upload of another kind is refused under that
+    // name.
+    if (kind === "doc" && ROLE_SLUGS.includes(target.slug)) {
+      const standing = target.versions.at(-1);
+      if (
+        document !== undefined &&
+        document !== `sha256:${hexOf(standing?.bytes ?? new Uint8Array())}`
+      ) {
+        return refusal(409, "PRECONDITION_FAILED", `"${name}" stands at another version`);
+      }
+      const next: StoredVersion = {
+        number: (standing?.number ?? 0) + 1,
+        bytes,
+        mime,
+        hashed: true,
+      };
+      const converted: StoredArtifact = {
+        ...target,
+        kind: "doc",
+        versions: [...target.versions, next],
+      };
+      held[held.indexOf(target)] = converted;
+      return Response.json(
+        routeAnswer(
+          UPLOAD,
+          { artifact: artifactOf(converted), version: versionOf(converted, next) },
+          201
+        ),
+        { status: 201 }
+      );
+    }
     return refusal(
       400,
       "ARTIFACT_KIND_MISMATCH",
@@ -174,14 +224,17 @@ function store(name: string, kind: Kind, bytes: Uint8Array, mime: string, precon
   const next: StoredVersion = { number: (standing?.number ?? 0) + 1, bytes, mime, hashed: true };
   target.versions.push(next);
   return Response.json(
-    { artifact: artifactOf(target), version: versionOf(target, next) },
+    routeAnswer(UPLOAD, { artifact: artifactOf(target), version: versionOf(target, next) }, 201),
     { status: 201 }
   );
 }
 
-const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) => {
+/** Dispatch's routes as this test serves them, before the keyed layer (`stubDispatch`). */
+const answerDispatch = async (input: string | URL | Request, init?: RequestInit) => {
   const request = new Request(input, init);
   const { pathname } = new URL(request.url);
+  // Every read command reads whoami first (`whoami-stand-in.ts`).
+  if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
   if (request.method === "GET" && pathname === "/api/v1/issues/DSP-1/artifacts") {
     return Response.json(held.map(artifactOf));
   }
@@ -230,6 +283,12 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
     );
   }
   return refusal(404, "NOT_FOUND", "not found");
+};
+
+// Behind Dispatch's keyed layer: each answer of the upload route, its refusals among them, names the
+// upload's key back, as Dispatch's do; the router's 404 for a route it has not names none.
+const stubDispatch = keyedLayer(answerDispatch, {
+  judged: (response) => response.status !== 404,
 }) as typeof fetch;
 
 beforeEach(() => {
@@ -332,40 +391,43 @@ describe("dispatch artifact under a name the owner holds", () => {
   test.each([
     ["a file", "notes", "notes.txt", textOf],
     ["a picture", "chart", "chart.png", pictureOf],
-  ] as const)("for %s, prints no token, and a stale reader following it cannot overwrite the newer version", async (_label, name, file, contentOf) => {
-    const v1Token = await readToken(name);
-    const written = await upload(
-      name,
-      ["--path", pathOf(`b-${file}`, contentOf("from B"))],
-      ["--force"]
-    );
-    expect(written.code, written.stdout).toBe(0);
-    const standing = held.find((artifact) => artifact.name === name)?.versions.at(-1);
+  ] as const)(
+    "for %s, prints no token, and a stale reader following it cannot overwrite the newer version",
+    async (_label, name, file, contentOf) => {
+      const v1Token = await readToken(name);
+      const written = await upload(
+        name,
+        ["--path", pathOf(`b-${file}`, contentOf("from B"))],
+        ["--force"]
+      );
+      expect(written.code, written.stdout).toBe(0);
+      const standing = held.find((artifact) => artifact.name === name)?.versions.at(-1);
 
-    const refused = await upload(name, ["--path", pathOf(`a-${file}`, contentOf("from A"))]);
-    expect(refused.code, refused.stdout).toBe(2);
-    const text = refusalOf(refused.stdout, name);
-    expect(text).not.toContain("sha256:");
-    expect(text).toContain("dispatch doc-read");
-    expect(text).toContain("--force");
+      const refused = await upload(name, ["--path", pathOf(`a-${file}`, contentOf("from A"))]);
+      expect(refused.code, refused.stdout).toBe(2);
+      const text = refusalOf(refused.stdout, name);
+      expect(text).not.toContain("sha256:");
+      expect(text).toContain("dispatch doc-read");
+      expect(text).toContain("--force");
 
-    const stale = await upload(
-      name,
-      ["--path", pathOf(`a-${file}`, contentOf("from A"))],
-      advisedFlags(text, v1Token)
-    );
-    expect(stale.code, stale.stdout).toBe(1);
-    expect(stale.stdout).toContain("PRECONDITION_FAILED");
-    expect(held.find((artifact) => artifact.name === name)?.versions.at(-1)).toBe(standing);
+      const stale = await upload(
+        name,
+        ["--path", pathOf(`a-${file}`, contentOf("from A"))],
+        advisedFlags(text, v1Token)
+      );
+      expect(stale.code, stale.stdout).toBe(1);
+      expect(stale.stdout).toContain("PRECONDITION_FAILED");
+      expect(held.find((artifact) => artifact.name === name)?.versions.at(-1)).toBe(standing);
 
-    const fresh = await upload(
-      name,
-      ["--path", pathOf(`a-${file}`, contentOf("from A"))],
-      advisedFlags(text, await readToken(name))
-    );
-    expect(fresh.code, fresh.stdout).toBe(0);
-    expect(held.find((artifact) => artifact.name === name)?.versions).toHaveLength(3);
-  });
+      const fresh = await upload(
+        name,
+        ["--path", pathOf(`a-${file}`, contentOf("from A"))],
+        advisedFlags(text, await readToken(name))
+      );
+      expect(fresh.code, fresh.stdout).toBe(0);
+      expect(held.find((artifact) => artifact.name === name)?.versions).toHaveLength(3);
+    }
+  );
 
   // R3: where the standing version states no token, --force alone, read out of the refusal, is
   // taken: from a Dispatch without file tokens, and for a version stored with no hash.
@@ -384,22 +446,25 @@ describe("dispatch artifact under a name the owner holds", () => {
           notes.versions[0] = { ...(notes.versions[0] as StoredVersion), hashed: false };
       },
     ],
-  ] as const)("advises --force alone for %s, and the upload sending exactly that is taken", async (_label, arrange) => {
-    arrange();
-    const refused = await upload("notes", ["--path", pathOf("n.txt", textOf("second"))]);
-    expect(refused.code, refused.stdout).toBe(2);
-    const text = refusalOf(refused.stdout, "notes");
-    expect(text).toContain("(--force) alone");
-    expect(text).not.toContain("--precondition-json");
+  ] as const)(
+    "advises --force alone for %s, and the upload sending exactly that is taken",
+    async (_label, arrange) => {
+      arrange();
+      const refused = await upload("notes", ["--path", pathOf("n.txt", textOf("second"))]);
+      expect(refused.code, refused.stdout).toBe(2);
+      const text = refusalOf(refused.stdout, "notes");
+      expect(text).toContain("(--force) alone");
+      expect(text).not.toContain("--precondition-json");
 
-    const taken = await upload(
-      "notes",
-      ["--path", pathOf("n.txt", textOf("second"))],
-      advisedFlags(text, undefined)
-    );
-    expect(taken.code, taken.stdout).toBe(0);
-    expect(uploads).toEqual([{ name: "notes", precondition: undefined }]);
-  });
+      const taken = await upload(
+        "notes",
+        ["--path", pathOf("n.txt", textOf("second"))],
+        advisedFlags(text, undefined)
+      );
+      expect(taken.code, taken.stdout).toBe(0);
+      expect(uploads).toEqual([{ name: "notes", precondition: undefined }]);
+    }
+  );
 
   // R3: an upload of another kind than the name holds, by Dispatch's rule, is told to take another
   // name and is offered no flag: Dispatch refuses it under that name with --force too, and takes
@@ -413,8 +478,9 @@ describe("dispatch artifact under a name the owner holds", () => {
     ["GIF bytes over a file", "notes", ["--path", "gif"]],
     ["text bytes over a picture", "chart", ["--path", "text"]],
     ["a RIFF that holds no WebP chunk over a picture", "chart", ["--path", "riff"]],
-    ["a file over a document", "plan.md", ["--path", "text"]],
-    ["PNG bytes over a document", "plan.md", ["--path", "png"]],
+    // The extensionless slug finds the document without declaring the upload as Markdown.
+    ["a file over a document", "plan-md", ["--path", "text"]],
+    ["PNG bytes over a document", "plan-md", ["--path", "png"]],
   ] as const)("refuses %s naming another name and no flag", async (_label, name, given) => {
     const source =
       given[0] === "--path"
@@ -428,7 +494,7 @@ describe("dispatch artifact under a name the owner holds", () => {
         : [...given];
     const refused = await upload(name, source);
     expect(refused.code, refused.stdout).toBe(2);
-    const text = refusalOf(refused.stdout, name);
+    const text = refusalOf(refused.stdout, name === "plan-md" ? "plan.md" : name);
     expect(text).toContain("Give the upload another name.");
     expect(text).not.toContain("--force");
     expect(text).not.toContain("--precondition-json");
@@ -468,4 +534,55 @@ describe("dispatch artifact under a name the owner holds", () => {
     const refused = await upload("notes", ["--path", pathOf("n.txt", textOf("second"))]);
     expect(refusalOf(refused.stdout, "notes")).not.toContain("doc-edit");
   });
+});
+
+describe("dispatch artifact over a role document Dispatch holds as a file", () => {
+  // R15: a Markdown upload under the name of an issue's plan, where the artifact is a file today
+  // (BET-1328's plan-md), becomes that artifact's next version and makes it a document; the stub
+  // takes it as Dispatch does. So the command must not tell the writer that the upload cannot be
+  // the name's next version, or to give it another name: either it sends the upload, or its
+  // refusal names a flag, and the upload sending that flag is taken as the plan's version 2.
+  test.each([
+    ["--content", (text: string) => ["--content", text]],
+    ["a Markdown --path", (text: string) => ["--path", pathOf("plan.md", textOf(text))]],
+  ] as const)(
+    "a Markdown upload under plan.md over a held file, by %s, is sent to no other name and is taken",
+    async (_label, sourceOf) => {
+      held[0] = {
+        id: "file-plan",
+        name: "plan.md",
+        slug: "plan-md",
+        kind: "file",
+        versions: [
+          {
+            number: 1,
+            bytes: textOf("The plan, stored as a file.\n"),
+            mime: "text/plain",
+            hashed: true,
+          },
+        ],
+      };
+      const source = sourceOf(":::plan_task{#t1}\nShip the parser.\n:::\n");
+      let answer = await upload("plan.md", source);
+      if (answer.code !== 0) {
+        expect(answer.code, answer.stdout).toBe(2);
+        const text = refusalOf(answer.stdout, "plan.md");
+        expect(text).not.toContain("another name");
+        expect(text).not.toContain("with force or without");
+        expect(text).toContain("--force");
+        const flags = text.includes("--precondition-json")
+          ? [
+              "--force",
+              "--precondition-json",
+              JSON.stringify({ document: await readToken("plan-md") }),
+            ]
+          : ["--force"];
+        answer = await upload("plan.md", source, flags);
+      }
+      expect(answer.code, answer.stdout).toBe(0);
+      const plan = held.find((artifact) => artifact.slug === "plan-md");
+      expect(plan?.kind).toBe("doc");
+      expect(plan?.versions).toHaveLength(2);
+    }
+  );
 });

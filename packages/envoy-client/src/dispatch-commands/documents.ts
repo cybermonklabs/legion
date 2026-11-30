@@ -8,21 +8,14 @@ import type {
 } from "@legion/contracts";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { commandName } from "../dispatch-command";
-import type { DispatchClient } from "../dispatch-http";
+import type { AsOfRead, DispatchClient } from "../dispatch-http";
 import { dispatchDocumentRef, documentLabel, issueTopic } from "../dispatch-owner";
-import { shownPictureLine } from "../dispatch-picture-tools";
-import {
-  oversizePictureText,
-  PICTURE_SHOWN_MAX_BYTES,
-  PICTURE_SNIFF_BYTES,
-  readPictureHead,
-  sniffPictureType,
-  toolImage,
-} from "../dispatch-pictures";
+import { PICTURE_SNIFF_BYTES, readPictureHead } from "../dispatch-pictures";
 import { messageFor } from "../errors";
 import { decisionBlockLines, declinedAskLines } from "../related-check";
 import { ToolInputError } from "../tool-input-errors";
 import { otherAdviceLines, renderAdvice } from "./advice";
+import { leftOutAt, leftOutWords } from "./as-of";
 import {
   askOnceWithinDryRun,
   type CommandContext,
@@ -34,6 +27,7 @@ import {
   optionalNumber,
   optionalPrecondition,
   optionalString,
+  type ReadingContext,
   stringArg,
 } from "./context";
 import {
@@ -43,6 +37,7 @@ import {
   refuseRemovingOpenDecisionBlocks,
 } from "./decision-blocks";
 import { approvalLine, documentPlaysPlan, liveBlocks } from "./document-targets";
+import { refusalWithCode } from "./failures";
 import { openAnchoredThreads, waitsOnPerson } from "./render-item";
 import {
   documentResultDetails,
@@ -52,6 +47,7 @@ import {
   resolvedTopic,
   writeResultDetails,
 } from "./results";
+import { approvalFormLines } from "./spec-form";
 import {
   artifactTextCheck,
   documentFileBytes,
@@ -61,106 +57,19 @@ import {
 } from "./stored-text";
 import { liveTextAsks, settledAskLines } from "./text-asks";
 import { artifactNameExistsProblem, artifactUnderName, uploadKindOf } from "./upload-checks";
-
-/**
- * dispatch_doc_read of an uploaded file or image. Dispatch serves a file's content only as the
- * bytes of one of its versions (its `/text` route answers a file 400 NOT_DOCUMENT), so this reads
- * the version asked for, or the latest. A picture a model takes (an image artifact whose bytes are
- * a PNG, JPEG, GIF or WebP of at most `PICTURE_SHOWN_MAX_BYTES`) comes back as an image block with
- * its name, type, version and size as the text, then the line naming it by its address
- * (`dispatch://<owner>/artifact/<slug>@v<N>`, `owner` an issue key, a project key or
- * `agent/<session id>`) as `dispatch_read` does, which a host reads back from a transcript; a
- * larger picture is described without its bytes being fetched when Dispatch states its size. Any
- * other file comes back as text when it is UTF-8, and is described with the route that serves its
- * bytes when it is not. The header names the version read by its hash, on the line under its
- * first: the latest version's `Document token:` line, as a document read prints its token, which
- * the upload of the next version names as its precondition; a named version's `Content: sha256:`
- * line, as a named document version's read prints its hash. It goes in the header, never after
- * the text, so the text after the header is the stored file unchanged, a leading byte order mark
- * included (the decoder keeps it), and a script or patch read back ends where the file ends. The
- * dispatch command changes two things, as it does for every output it prints: it adds one line
- * feed after a file that ends without one, and under Claude Code or Codex it cuts an output past
- * 25,000 characters and writes the whole of it to a file it names (`fitOutput` in
- * dispatch-cli.ts). Dispatch states both beside the version in the artifact's
- * version list, so no other read is made for them, and a Dispatch or a version that states none
- * prints no line: such a Dispatch takes no token on a file's upload. A file carries no anchors or
- * approval, so nothing else is read. A picture is shown whatever `shown` holds, and joins it
- * under its address, so the session's later reads name it instead of sending it.
- */
-async function readUploadedFile(
-  client: DispatchClient,
-  artifact: Artifact,
-  details: Record<string, unknown>,
-  requested: number | undefined,
-  owner: string,
-  shown: Set<string> | undefined
-): Promise<DispatchToolResult> {
-  const versions = artifact.versions ?? [];
-  const latest = Math.max(0, ...versions.map((version) => version.number));
-  const number = requested ?? latest;
-  const of = number === latest ? "" : ` of ${latest}`;
-  const bytesRoute = `GET /api/v1/artifacts/${artifact.id}/versions/${number} serves its bytes.`;
-  const stated = versions.find((version) => version.number === number);
-  const hashLine =
-    requested === undefined
-      ? stated?.token === undefined
-        ? ""
-        : `\nDocument token: ${stated.token}`
-      : stated?.sha256 === undefined
-        ? ""
-        : `\nContent: sha256:${stated.sha256}`;
-  const tooLarge = (mime: string, bytes: number): DispatchToolResult => ({
-    text:
-      `${oversizePictureText(artifact.name, bytes)}, so dispatch doc-read cannot show this ` +
-      `uploaded ${mime} picture (version ${number}${of}). ${bytesRoute}${hashLine}`,
-    details,
-  });
-  if (
-    artifact.kind === "image" &&
-    stated?.size !== undefined &&
-    stated.size > PICTURE_SHOWN_MAX_BYTES
-  ) {
-    return tooLarge(stated.mime ?? "image", stated.size);
-  }
-  const file = await client.fileVersion(artifact.id, number);
-  const size = `${file.bytes.length.toLocaleString("en-US")} bytes`;
-  if (artifact.kind === "image") {
-    const image = toolImage(file.bytes);
-    if (image !== undefined) {
-      const address = `dispatch://${owner}/artifact/${artifact.slug}@v${number}`;
-      shown?.add(address);
-      return {
-        text:
-          `Picture ${artifact.name}: ${image.mimeType}, version ${number}${of}, ${size}.${hashLine}\n` +
-          shownPictureLine(1, address, artifact.name, image.mimeType, file.bytes.length),
-        details,
-        images: [image],
-      };
-    }
-    if (sniffPictureType(file.bytes) !== undefined) return tooLarge(file.mime, file.bytes.length);
-  }
-  let text: string;
-  try {
-    // ignoreBOM keeps a leading byte order mark as text, so the text encodes back to the stored
-    // bytes.
-    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(file.bytes);
-  } catch {
-    return {
-      text:
-        `${artifact.name} is an uploaded ${file.mime} file (version ${number}${of}, ${size}) that is not ` +
-        `UTF-8 text, so dispatch doc-read cannot show it. ${bytesRoute}${hashLine}`,
-      details,
-    };
-  }
-  return {
-    text: `File ${artifact.name}: ${file.mime}, version ${number}${of}, ${size}.${hashLine}\n\n${text}`,
-    details,
-  };
-}
+import { readUploadedFile } from "./uploaded-file";
 
 /** How many characters of a block's text `dispatch doc-read --blocks` shows: enough to tell blocks
  *  apart without printing the document twice. */
 const BLOCK_OPENING_CHARS = 60;
+
+/** A table row's or cell's id as `dispatch doc-read --blocks` prints it: "no id yet" for one that
+ *  Dispatch gave no id, and the words for one the answer left out (`leftOutWords`), as an answer
+ *  at a cut does, since no record at the cut gives the ids of a table's rows and cells. */
+function tablePartId(id: string | undefined, asOf: string | undefined): string {
+  if (id === undefined) return `id ${leftOutWords(asOf)}`;
+  return id === "" ? "no id yet" : `id ${id}`;
+}
 
 /**
  * `dispatch doc-read --blocks`: the live document's blocks in document order, one line each, a
@@ -172,13 +81,15 @@ const BLOCK_OPENING_CHARS = 60;
  * said to report none, never answered from the markdown, since a column read from the markdown is
  * not the index `delete_column` takes once a cell spans columns. The markdown, the blocks, the
  * token and the version come from one answer (`liveBlocks`), so no write between two reads can
- * leave the offsets slicing text they were not computed over.
+ * leave the offsets slicing text they were not computed over. At `read`'s cut each member the
+ * answer left out prints as left out at that cut.
  */
 async function listDocumentBlocks(
   client: DispatchClient,
-  artifact: Artifact
+  artifact: Artifact,
+  read: AsOfRead = {}
 ): Promise<{ text: string; token: string | undefined; version: number | null }> {
-  const live = await liveBlocks(client, artifact);
+  const live = await liveBlocks(client, artifact, read);
   const { bytes, blocks } = live;
   const decoder = new TextDecoder();
   const lines = [
@@ -195,10 +106,18 @@ async function listDocumentBlocks(
       points.length > BLOCK_OPENING_CHARS
         ? `${points.slice(0, BLOCK_OPENING_CHARS).join("")}…`
         : flat;
-    const { comments, asks } = block.references;
-    lines.push(
-      `${indent}${block.id} ${block.type} (${block.token ?? "no token"}; ${comments} comment${comments === 1 ? "" : "s"}, ${asks} ask${asks === 1 ? "" : "s"}): ${opening}`
-    );
+    // At a cut a block's token and anchored counts are left out, and so is the id of an untyped
+    // block of a version no index holds: none prints as a value, nor as "no token".
+    const { asOf } = read;
+    const id: string | undefined = block.id;
+    const shownId = id === undefined ? `(id ${leftOutWords(asOf)})` : id;
+    const token = block.token ?? (asOf === undefined ? "no token" : `token ${leftOutAt(asOf)}`);
+    const references: ArtifactBlock["references"] | undefined = block.references;
+    const anchored =
+      references === undefined
+        ? `anchored comments and asks ${leftOutWords(asOf)}`
+        : `${references.comments} comment${references.comments === 1 ? "" : "s"}, ${references.asks} ask${references.asks === 1 ? "" : "s"}`;
+    lines.push(`${indent}${shownId} ${block.type} (${token}; ${anchored}): ${opening}`);
     // Every pointer a typed block holds, in the order its type declares them: a reader follows
     // these between documents, and a `block[]` attribute a type declares later must not go
     // silently unprinted. A pointer is what the schema declares `block[]`, never what reads like
@@ -216,13 +135,11 @@ async function listDocumentBlocks(
         );
       } else {
         for (const row of block.table.rows ?? []) {
-          lines.push(
-            `${indent}  row ${row.index}, ${row.id === "" ? "no id yet" : `id ${row.id}`}`
-          );
+          lines.push(`${indent}  row ${row.index}, ${tablePartId(row.id, asOf)}`);
           for (const cell of row.cells ?? []) {
             const under = cell.header === "" ? "" : `, under ${JSON.stringify(cell.header)}`;
             lines.push(
-              `${indent}    row ${cell.row} column ${cell.column}, ${cell.id === "" ? "no id yet" : `id ${cell.id}`}${under}: ${cell.text === "" ? "(empty)" : cell.text}`
+              `${indent}    row ${cell.row} column ${cell.column}, ${tablePartId(cell.id, asOf)}${under}: ${cell.text === "" ? "(empty)" : cell.text}`
             );
           }
         }
@@ -311,7 +228,7 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
   // `Applied 2 ops` no longer reads the same whether the edit wrote a list or a paragraph of
   // dashes. A batch that changed nothing carries none, and an older server omits the field,
   // which reads as it always did. It is printed under the decision-block lines, since up to
-  // 2000 bytes of markdown between the first line and them would break the promise the tool
+  // 2,000 characters of markdown between the first line and them would break the promise the tool
   // description makes of them: that they come after the result's first line
   // (packages/contracts/src/dispatch-tools.ts).
   const written = edited.written;
@@ -340,13 +257,17 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
   };
 }
 
-/** `dispatch doc-read`: a document's markdown, its blocks, or an uploaded file's content. */
-export async function docReadCommand(context: CommandContext): Promise<DispatchToolResult> {
-  const { args, client, ownerArguments, shown, documentOwner, resolveDocument } = context;
+/** `dispatch doc-read`: a document's markdown, its blocks, or an uploaded file's content; at a
+ *  cut, each of them as it stood then. */
+export async function docReadCommand(
+  context: ReadingContext<CommandContext>
+): Promise<DispatchToolResult> {
+  const { args, client, ownerArguments, shown, documentOwner, resolveDocument, reading } = context;
+  const { cut } = reading;
   const { agentArtifact } = ownerArguments;
   if (agentArtifact !== undefined) {
     // A conversation's upload is a file or picture; Dispatch keeps no document there.
-    const artifact = await client.getAgentArtifact(agentArtifact.session, agentArtifact.slug);
+    const artifact = await client.getAgentArtifact(agentArtifact.session, agentArtifact.slug, cut);
     if (optionalBoolean(args, "blocks") === true) {
       throw new Error(
         `${artifact.name} is an uploaded ${artifact.kind}, not a document, so it has no blocks. Read it with dispatch doc-read without --blocks.`
@@ -358,7 +279,8 @@ export async function docReadCommand(context: CommandContext): Promise<DispatchT
       { session: agentArtifact.session, artifact: artifact.slug },
       optionalNumber(args, "version") ?? agentArtifact.version,
       `agent/${agentArtifact.session}`,
-      shown
+      shown,
+      cut
     );
   }
   const artifactReference =
@@ -374,7 +296,7 @@ export async function docReadCommand(context: CommandContext): Promise<DispatchT
         `${resolved.artifact.name} is an uploaded ${resolved.artifact.kind}, not a document, so it has no blocks. Read it with dispatch doc-read without --blocks.`
       );
     }
-    const listed = await listDocumentBlocks(client, resolved.artifact);
+    const listed = await listDocumentBlocks(client, resolved.artifact, cut);
     // The token and the version come from the one answer the blocks came from, so the
     // trailer names the document this listing was read from and nothing else.
     const trailer = [
@@ -392,7 +314,15 @@ export async function docReadCommand(context: CommandContext): Promise<DispatchT
           : { issue: resolved.issue?.key },
     };
   }
-  if (resolved.artifact.kind === "file" || resolved.artifact.kind === "image") {
+  // A document made from a file (a plan first sent as a .txt, then as Markdown under its name,
+  // INFRA-4071 R15) keeps the file's versions, and Dispatch serves each of them as its bytes, as
+  // it serves a file's. Only a version stored as bytes carries sha256 in the artifact's list of
+  // versions (the contract model.Version.SHA256 states in packages/envoy), so such a version is
+  // read as a file is; every other version of a document is read as its text.
+  const storedAsBytes =
+    version !== undefined &&
+    resolved.artifact.versions?.find((entry) => entry.number === version)?.sha256 !== undefined;
+  if (resolved.artifact.kind === "file" || resolved.artifact.kind === "image" || storedAsBytes) {
     const { artifact } = resolved;
     return readUploadedFile(
       client,
@@ -405,11 +335,12 @@ export async function docReadCommand(context: CommandContext): Promise<DispatchT
         : { issue: resolved.issue?.key },
       version,
       resolved.owner.kind === "project" ? resolved.owner.project : resolved.owner.issue,
-      shown
+      shown,
+      cut
     );
   }
-  const documentPromise = client.docRead(resolved.artifact.id, version);
-  const threadsPromise = openAnchoredThreads(client, resolved);
+  const documentPromise = client.docRead(resolved.artifact.id, version, cut);
+  const threadsPromise = openAnchoredThreads(client, resolved, cut);
   const threadsResultPromise = threadsPromise.then(
     (value) => ({ status: "fulfilled" as const, value }),
     (reason) => ({ status: "rejected" as const, reason })
@@ -479,11 +410,14 @@ export async function requestApprovalCommand(context: CommandContext): Promise<D
     ...APPROVAL_REQUEST_OPEN_BLOCKS,
   });
   const includeVerification = optionalBoolean(args, "include_verification") === true;
-  const result = await client.requestApproval(resolved.artifact.id, {
-    actor,
-    summary: stringArg(args, "summary"),
-    ...(includeVerification ? { include_verification: true } : {}),
-  });
+  // A refusal keeps its code: 409 SPEC_FORM names each text that breaks the form, with its rule.
+  const result = await client
+    .requestApproval(resolved.artifact.id, {
+      actor,
+      summary: stringArg(args, "summary"),
+      ...(includeVerification ? { include_verification: true } : {}),
+    })
+    .catch((error: unknown) => Promise.reject(refusalWithCode(error)));
   // One line per requirement of the spec with no check, or the one line saying the spec
   // marks none, as Dispatch names them; never a missing plan task, since the plan comes
   // after the approval. A gap refuses nothing: the request is recorded, and a spec every
@@ -499,11 +433,12 @@ export async function requestApprovalCommand(context: CommandContext): Promise<D
       : [
           `Coverage of ${resolved.artifact.name}: ${gaps.map((gap) => `${gap}.`).join(" ")} Mark each requirement the spec states with a requirement block and write a check that serves it, in the issue's Verification document, before the work starts.`,
         ];
+  const trailing = [...approvalFormLines(result, resolved.artifact.name), ...coverageLines];
   if (result.ask === null) {
     return {
       text: [
         `${resolved.artifact.name} (document id ${resolved.artifact.id}) is already approved at version ${result.version} by ${result.approval.by?.id ?? "unknown"}; no new request was opened. A change outside the ask blocks after approval makes it stale, so request again only for such a version, once the human has agreed to every point in it, with a --summary naming what changed since version ${result.version}. A human's answer to an ask block, or its resolve or decline, writes one version. When the answer, resolve or decline is that version's whole change, the version changes only the block's state, and who answered and when, and the approval carries across it. The version carries the approval only when the person's answer, resolve or decline is its whole change. If text that a person was editing in the browser is settled into the same version, the approval does not carry, and the request goes back to its agent.`,
-        ...coverageLines,
+        ...trailing,
       ].join("\n"),
       details: {
         ...(resolved.owner.kind === "project"
@@ -526,7 +461,7 @@ export async function requestApprovalCommand(context: CommandContext): Promise<D
   return {
     text: [
       `${outcome}${waitsOn === undefined ? "" : ` It waits on ${waitsOn}.`} The human's Inbox asks: ${JSON.stringify(result.ask.question)}. The answer arrives as artifact.approved or artifact.changes_requested. An edit before the answer moves this request to the new version and leaves it waiting on you, and a change outside the ask blocks after approval makes the approval stale: either way, request again for the new version once the human has agreed to every point in it, which hands this request back or opens a new one, with a --summary naming what changed since the earlier approval. A human's answer to an ask block, or its resolve or decline, writes one version. When the answer, resolve or decline is that version's whole change, the version changes only the block's state, and who answered and when: an approval carries across it, and this request stays with whoever holds its turn. The version carries an approval only when the person's answer, resolve or decline is its whole change. If text that a person was editing in the browser is settled into the same version, the approval does not carry, and the request goes back to its agent.`,
-      ...coverageLines,
+      ...trailing,
     ].join("\n"),
     details: { ...details, artifact: resolved.artifact.id, version: result.version },
   };
@@ -556,6 +491,14 @@ export async function planApproveCommand(context: CommandContext): Promise<Dispa
     },
   };
 }
+
+/** What an upload's answer calls the kind Dispatch stored it as, before the stored word itself:
+ *  a writer who meant a document reads at once that it became a file. */
+const STORED_KIND_WORDS: Readonly<Record<Artifact["kind"], string>> = {
+  doc: "a document",
+  file: "a file",
+  image: "a picture",
+};
 
 /** `dispatch artifact`: upload a document, a picture or a file to an issue or a project. */
 export async function artifactCommand(context: CommandContext): Promise<DispatchToolResult> {
@@ -600,7 +543,7 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   // AskGate's, else the Markdown file's it checked once the flags were read, `runDispatchCli`),
   // copied once into a plain buffer of their own, which a Blob takes; the file is read here only
   // where the caller holds none of its bytes.
-  const file = path === undefined ? undefined : uploadedFile(input.cwd, path);
+  const file = path === undefined ? undefined : uploadedFile(input.cwd, path, name);
   const heldBytes = input.uploadBytes === undefined ? undefined : new Uint8Array(input.uploadBytes);
   const documentBytes = file === undefined ? undefined : await documentFileBytes(file, heldBytes);
   // The check of the text alone, the one the dry run makes (artifactTextCheck chooses it for both),
@@ -671,9 +614,12 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
     if (held !== undefined) {
       // The kind Dispatch would store this upload as decides what the refusal may advise: an
       // upload of another kind than the name holds is refused under that name whatever it
-      // carries, so it is told to take another name. Only a path that is not Markdown has bytes
-      // to read, and only their first PICTURE_SNIFF_BYTES decide.
-      const kind = await uploadKindOf(path, (named) =>
+      // carries, so it is told to take another name, save a Markdown upload over an issue's plan
+      // or Verification document held as a file or a picture, which Dispatch takes as that
+      // artifact's next version and makes a document, so it is told to send --force
+      // (artifactNameExistsProblem). Only a path that is not Markdown has bytes to read, and only
+      // their first PICTURE_SNIFF_BYTES decide.
+      const kind = await uploadKindOf(name, path, input.cwd, (named) =>
         input.uploadBytes === undefined
           ? readPictureHead(resolvePath(input.cwd, named))
           : Promise.resolve(input.uploadBytes.subarray(0, PICTURE_SNIFF_BYTES))
@@ -725,7 +671,7 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
     text: [
       path === undefined && content === undefined
         ? `Made ${result.artifact.name} as an empty document (artifact slug ${result.artifact.slug}; ${artifactRef}). Write in it with dispatch doc-edit.${await notSubscribed(uploadOwner, input.subscriptions)}`
-        : `Uploaded ${result.artifact.name} as version ${result.version.number} (artifact slug ${result.artifact.slug}; ${artifactRef})${await notSubscribed(uploadOwner, input.subscriptions)}`,
+        : `Uploaded ${result.artifact.name} as version ${result.version.number}, ${STORED_KIND_WORDS[result.artifact.kind]} (kind ${result.artifact.kind}; artifact slug ${result.artifact.slug}; ${artifactRef})${await notSubscribed(uploadOwner, input.subscriptions)}`,
       ...reordered,
       ...adviceLines,
     ].join("\n"),
@@ -790,7 +736,10 @@ export async function artifactDryRun(context: DryRunContext): Promise<DryRunVerd
   let bytes: Uint8Array | undefined;
   if (content === undefined && path !== undefined) {
     try {
-      bytes = await documentFileBytes(uploadedFile(cwd, path), uploadBytes);
+      bytes = await documentFileBytes(
+        uploadedFile(cwd, path, optionalString(args, "name")),
+        uploadBytes
+      );
     } catch (error) {
       // The call checks the file the same way before it asks anything, and throws this.
       return {
