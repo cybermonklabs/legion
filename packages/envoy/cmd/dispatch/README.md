@@ -155,7 +155,7 @@ Each item below names a variable, then its purpose.
   Where the server generates text: `azure` is a chat deployment of an Azure AI Foundry resource, reached with the shared Azure sign-in;
   `endpoint` is any OpenAI-shaped chat completions service, reached with the bearer token `DISPATCH_CHAT_TOKEN_FILE` names, which is read on every call.
   Unset, no model is configured, and the server starts and says so.
-  The sign-in is the embedder's too, read by whichever of the two is `azure`, so a deployment may embed on Bedrock and answer on Azure; it is refused only where neither is.
+  The sign-in is the embedder's too, and an `azure` model group's (Rewrite and Define, below), read by whichever of them is `azure`, so a deployment may embed on Bedrock and answer on Azure; it is refused only where none is.
   `DISPATCH_AZURE_CHAT_SCOPE` is configuration because one Azure AI Foundry resource serves two inference families:
   the models inference endpoint (`/models`, an `api-version`, scope `https://cognitiveservices.azure.com/.default`) and the Azure OpenAI endpoint (`/openai/v1`, no `api-version`, scope `https://ai.azure.com/.default`), and which of the two a deployment serves is named by that deployment.
 
@@ -5155,6 +5155,112 @@ So a reader sees exactly one ending, never two and never none.
 
 The delete of a comment or an issue message whose text a run gave its model ends that run's stream for every reader after it, as the stream route's description in `GET /api/v1` says (`goingWithdrawal`, `internal/dispatch/api/going.go`).
 
+## Rewrite and Define
+
+A person's Rewrite of an open question and Define of words they selected (INFRA-3231's R7, `internal/dispatch/api/ask_rewrite.go` and `definitions.go`) call the component's Rewrite and Define (`internal/dispatch/reviewer`) with the model group `DISPATCH_REWRITE_DEFINE_MODEL_*` and the rule sets of `DISPATCH_REVIEWER_RULES`.
+`writing_settings.go` reads their settings at boot and refuses a value it cannot use, naming the setting; it calls nothing and reads no file.
+Both are on whenever the model group is set, because a person chooses to use them; with it unset their routes answer `503` (`REWRITE_NO_MODEL`, `DEFINE_NO_MODEL`).
+The Rewrite and Define routes need the `person` scope; the reader's words route does not, since an agent's token reads it.
+
+- `DISPATCH_REVIEWER_RULES`: a comma list of `noslop`, `phrases`, `reader_words` and `ask_parts` (default all four), the rule sets a rewrite and a definition apply.
+  `noslop` is ce-noslop's tests and patterns, as Dispatch's copy of the plain-words rules holds them (`internal/dispatch/writingcheck/plainwords`), `phrases` the six phrase shapes of that copy, `reader_words` the words the reader asked about before, and `ask_parts` an ask's parts.
+
+- `POST /api/v1/asks/{id}/rewrites` answers `202 {ask_id, started, rewrite}` at once and rewrites in the background.
+  One rewrite of an ask runs at a time (`ask_rewrites`): a request while one runs starts none (`started: false`) and gets that run's result.
+  When a session opened the ask, and Envoy reads it running or unresponsive with a host that advertises `btw`, Dispatch first sends it one side question as its own system actor (`dispatch-reviewer`): a message to that session, on its own conversation and not on the issue, which names the ask.
+  The run waits at most 60 seconds for the reply, which stays in that message's thread.
+  A rewrite that breaks what a rewrite keeps (`reviewer.Preserve`: a third of the text's words, no tag of the record's own markup that the text lacks, no run of more than 100 of the record's words, each typed block's `:::` line, the options' labels, number and order, the choice, a short first line, a `Ref: ` line, a picture line, a link, a decision block's option line) is not applied, and neither is one of a question its agent changed, answered or closed meanwhile.
+  An applied rewrite keeps each option's id and goes through the edit route's own path (a decision block's through `rewriteDecisionBlock`, which writes a new version of its document) as a quiet `ask.edited` from Dispatch, whose `rewrite` holds who asked, why and whether the agent's answer was read, and whose `previous` holds the original wording.
+  The run emits `ask.rewriting` when it starts, then `ask.edited` or `ask.rewrite_failed` with its reason; all three are quiet, so no session gets them as a card, and the live socket carries them to an open page.
+  Each request is a `writing_check_events` row, `rewrite_requested`, with the person as its reader.
+  A run a stopped process left reads as failed once its time bound has passed (`askRewriteBound`), and the next request starts a new one.
+  A question that is not open is `409 ASK_NOT_OPEN`, an approval request `409 ASK_KIND_FIXED`, and an id no ask has `404 NOT_FOUND`.
+
+- `POST /api/v1/definitions {ask_id? | document?, words}` answers `201` at once with the definition read from Dispatch's record: `{id, person, ask_id, artifact_id, version, words, inputs, definitions, failure?, agent, calls, created_at}`.
+  Words in an ask, a decision block's included, also send the session that asked it one side question when Envoy reads it live and its host advertises `btw`: a frame from Dispatch whose message id is the definition's id, with no message row and no event.
+  Its answer comes to `POST /api/v1/messages/{id}/reply` under that id within 60 seconds and is kept with the definition alone (`agent.state` none, waiting, answered or unanswered); a later answer is `409 DEFINITION_ANSWER_LATE`.
+  Words in a document of an issue or a project get the record's definition alone.
+  A definition changes nothing in the record and appends no event; each one is recorded as the person's question about those words (`store.RecordDefineUse`, a `word_questions` row of source `define`).
+
+- `GET /api/v1/definitions/{id}` reads one of the caller's own definitions, and `GET /api/v1/me/definitions` lists them, the newest first, one page at a time (`{items, total, limit, offset}`, `limit` 1 to 200, default 50); another person's is `404 DEFINITION_NOT_FOUND`.
+
+- `GET /api/v1/words?reader=<login>` (`reader_words.go`) answers the words one person asked about, the most recently asked first, one page at a time (`{items, total, limit, offset}`, `limit` 1 to 200, default 50), each `{word, times, last}`.
+  A record is a Define use of theirs.
+  Any agent's token reads any reader's words, and a person signed in at a browser their own; another person's are `403 READER_WORDS_FORBIDDEN`.
+  A query that names no reader is `400 INVALID_QUERY`, and a bad `limit` or `offset` is `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
+
+Every read of an ask carries `rewrite {state, by, at, original, reason?}` where a rewrite touched it: `rewriting`, `rewritten` or `failed`, and `original` the wording before it.
+It comes from the ask's newest `ask.edited` that is a rewrite, or from a person's Rewrite that runs or failed after the wording was last written (`text_rewrites.go`).
+No event payload carries it, and a read at a past time leaves it out.
+
+A day's Rewrite runs, with why the failed ones failed:
+
+```sql
+select ask_id, state, reason, asked_by->>'id' as person, started_at, finished_at
+from ask_rewrites
+where started_at >= '2026-11-15' and started_at < '2026-11-16'
+order by started_at;
+```
+
+### The model group
+
+Rewrite and Define's group takes seven settings after its prefix, `DISPATCH_REWRITE_DEFINE_MODEL_`:
+
+- `_KIND`: `azure`, a chat deployment of an Azure AI Foundry resource, reached with the shared Azure sign-in (`DISPATCH_AZURE_TENANT_ID`, `DISPATCH_AZURE_CLIENT_ID`, `DISPATCH_AZURE_FEDERATED_TOKEN_FILE`) as an `azure` answerer is; or `anthropic`, an Anthropic Messages service such as the operator's model gateway.
+
+- `_ENDPOINT`: the base URL the kind's route is appended to, `/chat/completions` or `/v1/messages`: https for `azure`; https for `anthropic`, or http to a host inside the cluster (localhost, a loopback address, or a Service name ending `.svc` or `.cluster.local`), since the model gateway serves plain HTTP inside the cluster and each call carries the group's key.
+  http to any other host refuses the boot.
+
+- `_DEPLOYMENT`: the Azure deployment's name or the Anthropic model's id, which each request names as its model.
+
+- `_API_VERSION` (optional) and `_SCOPE` (default `embed.DefaultEntraScope`): `azure` only.
+
+- `_KEY_FILE`: `anthropic` only, and required there: the file holding the key each call presents, read on each call.
+
+- `_TOKENS_PER_MINUTE`: required, the group's ceiling on its share of its deployment's quota (One pacer per deployment, below).
+
+The group is set whole or not at all: a group set in part refuses the boot, naming each setting it is missing, and so does a setting its kind does not read.
+An `azure` group reads the shared Azure sign-in, so a deployment with neither an `azure` embedder nor an `azure` answerer may set the sign-in for its group alone.
+
+### One pacer per deployment
+
+Every caller of a model deployment in one process charges one token limiter (`internal/dispatch/modelpace`), keyed by the caller's kind, the endpoint's host and the deployment's name or model id.
+The limiter's rate is the deployment's quota in `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` (`name=tokens_per_minute,…`), else the answerer's `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE` for the answerer's deployment, else the largest ceiling any caller sets for it.
+Each caller's own tokens-per-minute setting is a ceiling on its share inside that limiter, and each limiter holds a minute's tokens as its burst.
+So a caller whose ceiling is under the deployment's rate leaves the rest to the others, and where no quota is set, the caller with the largest ceiling can take the whole rate; a quota above each caller's ceiling leaves each of them a part.
+The answerer joins the process's pacer at boot; a call the limiters cannot serve inside the run's time left ends the run as its deadline does.
+
+Each call is charged before it is sent: its prompt's estimated tokens, the system prompt and the user message at four characters a token, and its whole reply bound (`modelpace.Charge`; the answerer's request names no reply bound, so it is charged its request alone).
+The pacer refuses for good a call that costs more than a minute's whole quota.
+The reply bound of Rewrite and Define's calls is `reviewer.DefaultOutputTokens`, 32768 tokens, and no call's prompt is shorter than the shortest system prompt of a rewrite or a definition under `DISPATCH_REVIEWER_RULES` (`reviewer.LeastSystemPromptRunes`).
+So a minute's quota not more than that prompt and the reply bound could serve no call, and each Rewrite and each Define would fail.
+The boot is refused, naming the setting, its value and that least charge (`refuseQuotaNoCallFits`), when the group's `_TOKENS_PER_MINUTE` is not more than it, and when the quota that paces the group's deployment is not more than it.
+That quota is the one `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` names for the group's deployment.
+Where it names none, it is the answerer's `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE` if the group's deployment is the answerer's under the limiter's key: an `azure` group whose endpoint has the host of `DISPATCH_AZURE_CHAT_ENDPOINT` and whose deployment is `DISPATCH_AZURE_CHAT_DEPLOYMENT`.
+The answerer's own calls have a least charge too: every call of a run sends the rules' system prompt and the search tool (`going.LeastCallRunes`), with no reply bound, so the boot is refused the same way when `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE`, or the quota `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` names for the answerer's deployment, is not more than that charge.
+A quota for a deployment that no set group, no test model and not the answerer names is not held to one.
+Set well more, since each call also carries its text: the group serves at most about ceiling / (bound + prompt) calls a minute.
+
+### The stand-in model
+
+`DISPATCH_TEST_MODEL_URL`, read only under `DISPATCH_TEST_HOOKS=1`, is the base URL of a stand-in model that serves Anthropic Messages and OpenAI Chat Completions over plain HTTP.
+The group's calls go to it with no credential, each still naming the group's deployment as the model, so a test tells the callers apart by the model each request names.
+A group beside it takes only its `_KIND`, `_DEPLOYMENT`, `_TOKENS_PER_MINUTE` and, for `azure`, `_API_VERSION`; its `_ENDPOINT`, `_KEY_FILE` and `_SCOPE` refuse the boot, and it reads no sign-in.
+The browser suite starts `packages/dispatch/e2e/fake-model.ts` and hands its URL to the server (`FAKE_MODEL_PORT`, `packages/dispatch/e2e/run-server.sh`); a Go test starts `internal/dispatch/modeltest`.
+
+### The test models
+
+`DISPATCH_TEST_MODELS`, read only under `DISPATCH_TEST_HOOKS=1`, lists the models a test request may name in its `Dispatch-Test-Model` header: `name=kind,…`, kind `azure` or `anthropic`.
+A person's Rewrite of an ask and a person's Define that name one call it in place of Rewrite and Define's group, with that group's bounds.
+The models of a kind are read as one model group of that kind, `DISPATCH_TEST_MODELS_AZURE_*` (`_ENDPOINT`, `_API_VERSION`, `_SCOPE`, `_TOKENS_PER_MINUTE`, with the shared Azure sign-in) or `DISPATCH_TEST_MODELS_ANTHROPIC_*` (`_ENDPOINT`, `_KEY_FILE`, `_TOKENS_PER_MINUTE`), each model's name, or its id where the name holds an effort, being the deployment its requests name.
+Beside `DISPATCH_TEST_MODEL_URL` they call the stand-in and take only `_TOKENS_PER_MINUTE`.
+A name may also be `<id>:<effort>`: that test model calls deployment `<id>` and asks it for that reasoning effort, one of `off`, `minimal`, `low`, `medium` and `high`, the words agentloop takes; any other effort refuses the boot, naming it.
+A name of the id alone asks for its kind's own effort, as the model group does: no thinking on `anthropic`, no reasoning effort at all on `azure`.
+So one list can hold a model at its own effort and at another, each under its own name, and the header picks one by its whole name.
+The model group takes no effort setting.
+The test models serve Rewrite and Define's calls, so each kind's `_TOKENS_PER_MINUTE`, and the quota that paces a test model's deployment, is held to the least charge of those calls as the group's is.
+A request that names a model the list does not hold is refused `400 TEST_MODEL_REFUSED`, and so is any request with the header on a server without the test hooks, so a deployment's own model never answers a request that asked for another.
+
 ## Keyed writes
 
 Every `POST` and `PATCH` route, and on `/api/v2` `PUT` and `DELETE` routes too, takes an optional `Idempotency-Key` request header naming the intent behind the write, the same on every retry of it and new for every new one (the IETF `Idempotency-Key` draft; Google AIP-155).
@@ -6888,6 +6994,26 @@ Each item below names a path with its method and identity, then its purpose.
   An ask on a closed issue is `409 ISSUE_CLOSED`.
   The whole resolution rides `ask.resolved` to every session following the ask, and a write that opens another question on the issue is answered the issue's `declined_asks`.
   `GET /api/v1/agents/{session_id}/answers` lists the decline under the relation `declined_your_ask` for the ask's author and its followers, and under `declined_an_ask`, without Dispatch's sentences, for any other session it reached.
+
+- `/api/v1/asks/{id}/rewrites` (POST; cookie, trusted header, or bearer; needs the `person` scope)
+
+  Rewrite an open question for its reader: answers `202 {ask_id, started, rewrite}` at once and rewrites in the background (Rewrite and Define, above).
+  A question that is not open is `409 ASK_NOT_OPEN`, an approval request `409 ASK_KIND_FIXED`, and an id no ask has `404 NOT_FOUND`; with no model group for Rewrite and Define it is `503 REWRITE_NO_MODEL`.
+
+- `/api/v1/definitions` (POST; cookie, trusted header, or bearer; needs the `person` scope)
+
+  Define words a person selected, `{ask_id? | document?, words}`: answers `201` with the definition read from Dispatch's record, kept for the caller alone (Rewrite and Define, above).
+  Naming neither or both of `ask_id` and `document`, a file, an image or an agent conversation's upload, or words that name no words, is `400 DEFINITION_INPUT`; at most 20 selections of 500 characters each.
+  An `ask_id` no ask has is `404 NOT_FOUND`, and a `document` no document is `404 ARTIFACT_NOT_FOUND`; with no model group for Rewrite and Define it is `503 DEFINE_NO_MODEL`.
+
+- `/api/v1/definitions/{id}` (GET; cookie, trusted header, or bearer; needs the `person` scope) and `/api/v1/me/definitions?limit=&offset=` (GET; cookie, trusted header, or bearer; needs the `person` scope)
+
+  One of the caller's own definitions, the asking session's answer with it once it came, and the caller's definitions one page at a time, the newest first.
+  Another person's definition, or none, is `404 DEFINITION_NOT_FOUND`.
+
+- `/api/v1/words?reader=<login>&limit=&offset=` (GET; cookie, trusted header, or bearer)
+
+  The words one person asked about, one page at a time, the most recently asked first (Rewrite and Define, above): any agent's token reads any reader's, and a person at a browser their own; another person's are `403 READER_WORDS_FORBIDDEN`.
 
 - `/api/v1/issues/{key}/comments?artifact=&order=&limit=&before=&author=&person=` (GET; cookie, trusted header, or bearer)
 

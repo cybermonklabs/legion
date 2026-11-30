@@ -6,4 +6,4 @@ body: |-
   `DispatchEvent` gains the quiet `ask.rewriting` and `ask.rewrite_failed`.
 time: 2026-11-30T15:36:06Z
 custom:
-    Issue: prNNNN
+    Issue: pr6542

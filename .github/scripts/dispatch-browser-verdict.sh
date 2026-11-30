@@ -7,11 +7,13 @@
 #
 #   .github/scripts/dispatch-browser-verdict.sh <binaries> <shard> <alone> <multiprocess> <visual>
 #
-# The five are the results of five of the six jobs the merge job needs, in that order:
+# The five are the results of five of the seven jobs the merge job needs, in that order:
 # `${{ needs.binaries.result }}`, `${{ needs.shard.result }}`, `${{ needs.alone.result }}`,
-# `${{ needs.multiprocess.result }}` and `${{ needs.visual.result }}`; the sixth, embedder, is
-# not passed. Each is `success`, `skipped`, `failure` or `cancelled`, and the last two are what
-# this script fails on, by job name.
+# `${{ needs.multiprocess.result }}` and `${{ needs.visual.result }}`. The other two, embedder and
+# ask-card, are not passed: neither uploads a blob report, a failure of either fails the ci.yaml
+# job that calls this workflow, whose result ci-ok reads, and reading three names it.
+# Each result is `success`, `skipped`, `failure` or `cancelled`, and the last two are what this
+# script fails on, by job name.
 #
 # They are arguments rather than keys of the step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
