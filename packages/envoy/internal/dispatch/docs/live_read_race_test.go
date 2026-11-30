@@ -17,6 +17,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -422,11 +423,15 @@ func peerApplied(service *Service, artifactID string, peer crdt.ClientID) uint64
 }
 
 // newPeeredService is a document service holding markdown, with settlement left to the test, and
-// the URL its document websocket answers on.
+// the URL its document websocket answers on. Each socket write ends at the test's give-up and not
+// at ygo's ten seconds of the wall clock (srv.PeerWriteTimeout, the span New gives for
+// Deps.PeerWriteDeadline), so a peer a loaded machine is slow to write to keeps its socket; it is
+// set before the server starts, so before any socket upgrades.
 func newPeeredService(t *testing.T, markdown string) (*Service, string, string) {
 	t.Helper()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
+	service.srv.PeerWriteTimeout = socketWriteTimeout(clock.DeadlineAt(testwait.GiveUpAt(t)))
 	seedServiceText(t, service, artifactID, markdown)
 	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, server.Close)
