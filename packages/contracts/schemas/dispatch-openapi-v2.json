@@ -3565,7 +3565,7 @@
     },
     "/api/v2/artifacts/{id}/reviews": {
       "get": {
-        "description": "List a document's reviews, newest first in the order their events committed: each {id, artifact_id, version, state, kind (person or plan_review), actor, reason, ask_id, created_at, content_sha256, content_sha256_source}; a file or an image has none. limit 1 to 200 (default 50) and offset. 404 ARTIFACT_NOT_FOUND.",
+        "description": "List a document's reviews, newest first in the order their events committed: each {id, artifact_id, version, state, kind (person or plan_review), carries_version, actor, reason, ask_id, created_at, content_sha256, content_sha256_source}; carries_version is the version of the review Dispatch carried to this one, null on every review that is no carry, whatever its reason says; a file or an image has none. limit 1 to 200 (default 50) and offset. 404 ARTIFACT_NOT_FOUND.",
         "operationId": "getApiV2ArtifactsByIdReviews",
         "parameters": [
           {
@@ -5148,7 +5148,7 @@
     },
     "/api/v2/asks/{id}/state": {
       "put": {
-        "description": "Move an ask to a state, its body by state. state: answered answers it, which needs the person scope, and the approve scope for an approval request: expected_edited_at is the edited_at of the wording answered, null for one never edited (absent is 400 ASK_REVISION_REQUIRED, one the ask has moved past 409 ASK_EDITED), and a change of the current answer by the person who gave it names that answer's at in expected_answer_at (another person's change is 403 NOT_ANSWERER, one the answer has moved past 409 ASK_ANSWER_CHANGED, an approval's 409 ASK_APPROVAL_REVIEW). state: resolved or retracted closes it without an answer, for any caller, a bearer naming its session in actor. state: declined declines it, which needs the person scope: the reason stands beside the words Dispatch writes for the asking agent, and an approval request is 409 ASK_NOT_DECLINABLE. A block ask's block records the state too. A body equal to the ask's present state and fields, from the caller who set them, answers 200 and writes nothing; any other first answer to an answered ask, and a resolve, a retraction or a decline of one, is 409 ASK_ANSWERED, and a resolved ask 409 ASK_RESOLVED. An approve-only token (the secrets broker's proxy for a person's approvals) may send state answered of an approval request and no other declared state: its answer of any other ask, a saved answer under an Idempotency-Key and a repeat of the person's own answer included, and each other state this route declares (resolved, retracted, declined) are 403 APPROVE_ONLY_TOKEN. Answers the ask as GET /api/v2/asks/{id} reads it; an Approve of an approval request is 409 SPEC_FORM when a text of a covered document breaks the form of The Spec (DISPATCH_SPEC_ROOTS), its body naming each text and its rule; 400 STATE_INVALID for a state it does not declare, 400 INVALID_ANSWER, REASON_REQUIRED (an approval's Request changes with no text), INVALID_RESOLUTION or CAP_EXCEEDED for a body its state refuses, 409 ISSUE_CLOSED on a closed issue, 404 ASK_NOT_FOUND. On an issue Legion runs, a retraction or a resolution of a block ask whose block, or a copy of it, is in its spec or Verification document, by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT.",
+        "description": "Move an ask to a state, its body by state. state: answered answers it, which needs the person scope, and the approve scope for an approval request: expected_edited_at is the edited_at of the wording answered, null for one never edited (absent is 400 ASK_REVISION_REQUIRED, one the ask has moved past 409 ASK_EDITED), and a change of the current answer by the person who gave it names that answer's at in expected_answer_at (another person's change is 403 NOT_ANSWERER, one the answer has moved past 409 ASK_ANSWER_CHANGED, an approval's 409 ASK_APPROVAL_REVIEW). state: resolved or retracted closes it without an answer, a bearer naming its session in actor: an approval request only by the session that asked for it or a credential holding the person scope (any other session is 403 NOT_AUTHOR), and any other ask by any caller. state: declined declines it, which needs the person scope: the reason stands beside the words Dispatch writes for the asking agent, and an approval request is 409 ASK_NOT_DECLINABLE. A block ask's block records the state too. A body equal to the ask's present state and fields, from the caller who set them, answers 200 and writes nothing; any other first answer to an answered ask, and a resolve, a retraction or a decline of one, is 409 ASK_ANSWERED, and a resolved ask 409 ASK_RESOLVED. An approve-only token (the secrets broker's proxy for a person's approvals) may send state answered of an approval request and no other declared state: its answer of any other ask, a saved answer under an Idempotency-Key and a repeat of the person's own answer included, and each other state this route declares (resolved, retracted, declined) are 403 APPROVE_ONLY_TOKEN. Answers the ask as GET /api/v2/asks/{id} reads it; an Approve of an approval request is 409 SPEC_FORM when a text of a covered document breaks the form of The Spec (DISPATCH_SPEC_ROOTS), its body naming each text and its rule; 400 STATE_INVALID for a state it does not declare, 400 INVALID_ANSWER, REASON_REQUIRED (an approval's Request changes with no text), INVALID_RESOLUTION or CAP_EXCEEDED for a body its state refuses, 409 ISSUE_CLOSED on a closed issue, 404 ASK_NOT_FOUND. On an issue Legion runs, a retraction or a resolution of a block ask whose block, or a copy of it, is in its spec or Verification document, by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT.",
         "operationId": "putApiV2AsksByIdState",
         "parameters": [
           {
@@ -5365,6 +5365,7 @@
           "KEY_REUSED": 422,
           "LOGIN_CHANGED": 409,
           "NOT_ANSWERER": 403,
+          "NOT_AUTHOR": 403,
           "NO_IDENTITY": 401,
           "NUL_CHARACTER": 400,
           "OAUTH_SCOPE_REQUIRED": 403,
@@ -23753,6 +23754,12 @@
           "by": {
             "$ref": "#/components/schemas/Actor"
           },
+          "carries_version": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
           "content_sha256": {
             "type": "string"
           },
@@ -23805,7 +23812,8 @@
         },
         "required": [
           "state",
-          "latest_version"
+          "latest_version",
+          "carries_version"
         ],
         "type": "object"
       },
@@ -24010,6 +24018,12 @@
               "string"
             ]
           },
+          "carries_version": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
           "content_sha256": {
             "type": [
               "null",
@@ -24051,6 +24065,7 @@
           "version",
           "state",
           "kind",
+          "carries_version",
           "actor",
           "reason",
           "ask_id",
@@ -24073,6 +24088,12 @@
             "type": [
               "null",
               "string"
+            ]
+          },
+          "carries_version": {
+            "type": [
+              "null",
+              "integer"
             ]
           },
           "content_sha256": {
@@ -24129,6 +24150,7 @@
           "version",
           "state",
           "kind",
+          "carries_version",
           "actor",
           "reason",
           "ask_id",

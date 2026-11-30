@@ -2187,7 +2187,7 @@
     },
     "/api/v1/artifacts/{id}/reviews": {
       "get": {
-        "description": "List a document's approval reviews. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "description": "List a document's approval reviews. Each holds carries_version, the version of the review Dispatch carried to it, null on every review that is no carry, whatever its reason says. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
         "operationId": "getApiV1ArtifactsByIdReviews",
         "parameters": [
           {
@@ -3295,7 +3295,7 @@
     },
     "/api/v1/asks/{id}/resolve": {
       "post": {
-        "description": "Retract or resolve an ask without answering it (kind retracted or resolved; withdrawn is written only by an issue's close, and an ask on a closed issue is 409 ISSUE_CLOSED); a block ask's block records it too. On an issue Legion runs, a retraction or a resolution of a block ask whose block, or a copy of it, is in its spec or Verification document, by a session that is no person and no architect of the issue or of an issue above it, is 403 DOCUMENT_WRITER_NOT_ARCHITECT. A person who will not answer declines instead, on a route of their own, POST /api/v1/asks/{id}/decline.",
+        "description": "Retract or resolve an ask without answering it (kind retracted or resolved; withdrawn is written only by an issue's close, and an ask on a closed issue is 409 ISSUE_CLOSED); a block ask's block records it too. An approval request is closed only by the session that asked for it or a credential holding the person scope (any other session is 403 NOT_AUTHOR), and any other ask by any caller, a bearer naming its session in actor. On an issue Legion runs, a retraction or a resolution of a block ask whose block, or a copy of it, is in its spec or Verification document, by a session that is no person and no architect of the issue or of an issue above it, is 403 DOCUMENT_WRITER_NOT_ARCHITECT. A person who will not answer declines instead, on a route of their own, POST /api/v1/asks/{id}/decline.",
         "operationId": "postApiV1AsksByIdResolve",
         "parameters": [
           {
@@ -15907,6 +15907,12 @@
           "by": {
             "$ref": "#/components/schemas/Actor"
           },
+          "carries_version": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
           "content_sha256": {
             "type": "string"
           },
@@ -15946,7 +15952,8 @@
         },
         "required": [
           "state",
-          "latest_version"
+          "latest_version",
+          "carries_version"
         ],
         "type": "object"
       },
@@ -15960,6 +15967,12 @@
           },
           "by": {
             "$ref": "#/components/schemas/Actor"
+          },
+          "carries_version": {
+            "type": [
+              "null",
+              "integer"
+            ]
           },
           "content_sha256": {
             "type": "string"
@@ -16013,7 +16026,8 @@
         },
         "required": [
           "state",
-          "latest_version"
+          "latest_version",
+          "carries_version"
         ],
         "type": "object"
       },
@@ -16207,6 +16221,12 @@
               "string"
             ]
           },
+          "carries_version": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
           "content_sha256": {
             "type": [
               "null",
@@ -16248,6 +16268,7 @@
           "version",
           "state",
           "kind",
+          "carries_version",
           "actor",
           "reason",
           "ask_id",
@@ -16269,6 +16290,12 @@
             "type": [
               "null",
               "string"
+            ]
+          },
+          "carries_version": {
+            "type": [
+              "null",
+              "integer"
             ]
           },
           "content_sha256": {
@@ -16325,6 +16352,7 @@
           "version",
           "state",
           "kind",
+          "carries_version",
           "actor",
           "reason",
           "ask_id",
