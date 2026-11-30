@@ -7,6 +7,8 @@ import {
   useState,
 } from "react";
 
+import { focusOnDocument, watchFocusLeaving } from "../features/shell/roving";
+
 /**
  * The ref of an element that may leave the page with the focus inside it, which hands that focus
  * on only where the reader took the element away. A loss the reader caused - their own press, a
@@ -38,6 +40,76 @@ export function useFocusHandOff(
   to: (left: HTMLElement) => HTMLElement | null | undefined,
   pressed?: RefObject<boolean>
 ): RefCallback<HTMLElement> {
+  const handOn = useHandOn(to);
+  return useCallback(
+    (element: HTMLElement | null) => {
+      if (element === null) return undefined;
+      // React runs this before it takes the element out of the page, so the focus is still where
+      // the reader left it.
+      return () => {
+        const byPress = pressed === undefined || takePress(pressed);
+        if (byPress && element.contains(document.activeElement)) handOn(element);
+      };
+    },
+    [handOn, pressed]
+  );
+}
+
+/**
+ * `useFocusHandOff` for a form that only the reader's own act closes - Cancel, Escape, or a save
+ * of theirs that lands - and whose buttons a pointer may press. Safari focuses no button that a
+ * pointer or a touch presses, and the press takes the focus out of the field it was in to no
+ * control at all, so such a form leaves with the focus on the page's body although the loss is
+ * the reader's own. So a press in the element - a pointer's, a touch's, or the click a screen
+ * reader sends - is held, and as the element leaves, a focus on the body is handed on as one
+ * inside it would be while that press holds. The press holds until the reader moves the focus out
+ * of the element or presses outside it (`watchFocusLeaving`): a focus on the body after that may
+ * be one that a live update left there when it took away the control they moved to, which no act
+ * of theirs caused, and it stays where it is.
+ */
+export function useFormFocusHandOff(
+  to: (left: HTMLElement) => HTMLElement | null | undefined
+): RefCallback<HTMLElement> {
+  const handOn = useHandOn(to);
+  return useCallback(
+    (element: HTMLElement | null) => {
+      if (element === null) return undefined;
+      // Ends the watch of the press that holds, or is null while no press holds.
+      let held: (() => void) | null = null;
+      const press = () => {
+        held?.();
+        held = watchFocusLeaving(
+          (into) => element.contains(into),
+          () => {
+            held = null;
+          }
+        );
+      };
+      const listening = new AbortController();
+      for (const type of ["pointerdown", "click"] as const) {
+        element.addEventListener(type, press, { capture: true, signal: listening.signal });
+      }
+      // React runs this before it takes the element out of the page, so the focus is still where
+      // the reader's press left it.
+      return () => {
+        listening.abort();
+        const pressHeld = held !== null;
+        held?.();
+        if (element.contains(document.activeElement) || (pressHeld && focusOnDocument())) {
+          handOn(element);
+        }
+      };
+    },
+    [handOn]
+  );
+}
+
+/** Notes an element that leaves the page with a focus to hand on, and in the next commit that
+ *  renders the calling component focuses what `to` returns for it, without scrolling. The commit
+ *  that takes the element away need not render that component, so noting asks for a render. */
+function useHandOn(
+  to: (left: HTMLElement) => HTMLElement | null | undefined
+): (element: HTMLElement) => void {
   const left = useRef<HTMLElement | null>(null);
   const [, render] = useState(0);
   useLayoutEffect(() => {
@@ -46,20 +118,10 @@ export function useFocusHandOff(
     left.current = null;
     to(element)?.focus({ preventScroll: true });
   });
-  return useCallback(
-    (element: HTMLElement | null) => {
-      if (element === null) return undefined;
-      // React runs this before it takes the element out of the page, so the focus is still where
-      // the reader left it.
-      return () => {
-        const byPress = pressed === undefined || takePress(pressed);
-        if (!byPress || !element.contains(document.activeElement)) return;
-        left.current = element;
-        render((renders) => renders + 1);
-      };
-    },
-    [pressed]
-  );
+  return useCallback((element: HTMLElement) => {
+    left.current = element;
+    render((renders) => renders + 1);
+  }, []);
 }
 
 /** Whether `pressed` holds a press of the reader's, which the press sets. Reading it forgets the

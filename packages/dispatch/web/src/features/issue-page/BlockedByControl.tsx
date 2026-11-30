@@ -2,7 +2,7 @@ import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef } fro
 import { Link } from "react-router-dom";
 
 import type { IssueDetails } from "../../api/types";
-import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
 import { inputMethodKey } from "../../lib/input-method-key";
 import {
   pageFailedText,
@@ -89,16 +89,17 @@ export function BlockedByControl({
     if (editing) input.current?.focus();
   }, [editing]);
   // The reader's own act closes the editor - Cancel, Escape, or a save of theirs that lands - and
-  // the focus goes back to that control only where it was inside the editor as it closed
-  // (`useFocusHandOff`). While the save is out Save and Cancel are held (`aria-disabled`), never
-  // disabled, so the focus stays in the editor until it lands unless the reader moves it. A focus
-  // that has left the editor by then stays where it is: one the reader moved elsewhere, and one on
-  // the page's body that a live update left there after taking away the control the reader moved
-  // to, which no act of theirs caused. The hand-on passes over a control that takes no press
-  // (`usableControl`), read once the close is drawn: on a closed issue the row draws no control,
-  // so the focus goes to the first issue the row waits on, and where it waits on none, to
-  // `focusFallback`.
-  const editorLeft = useFocusHandOff(() =>
+  // the focus goes back to that control where it was inside the editor as it closed, or on the
+  // page's body after a press of the reader's in the editor, as Safari leaves a pointer's press of
+  // Cancel or Save (`useFormFocusHandOff`). While the save is out Save and Cancel are held
+  // (`aria-disabled`), never disabled, so the focus stays where the press left it until it lands
+  // unless the reader moves it. A focus that the reader has moved out of the editor by then stays
+  // where it is: one on another control, and one on the page's body that a live update left there
+  // after taking away the control they moved to, which no act of theirs caused. The hand-on
+  // passes over a control that takes no press (`usableControl`), read once the close is drawn: on
+  // a closed issue the row draws no control, so the focus goes to the first issue the row waits
+  // on, and where it waits on none, to `focusFallback`.
+  const editorLeft = useFormFocusHandOff(() =>
     firstUsable(
       control.current,
       row.current?.querySelector<HTMLElement>("a[href]"),

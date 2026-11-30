@@ -1,7 +1,7 @@
 import { type FormEvent, type ReactNode, useEffect, useRef } from "react";
 
 import { RefusableButton } from "../../components/RefusableButton";
-import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
 import { dangerText, inputClasses, linkHoverText, linkText } from "../../theme/classes";
 
 /**
@@ -17,13 +17,14 @@ import { dangerText, inputClasses, linkHoverText, linkText } from "../../theme/c
  *
  * Opening the form puts the focus in the Title box, so a keyboard reader types at once; a form
  * drawn open takes no focus. Closing it gives the focus back to `idle`, the control that opened
- * the form - the strip's first button - only where the focus was inside the form as it left
- * (`useFocusHandOff`). The reader's own act closes it: Cancel, a submit the host writes nothing
- * for, or a write of theirs that lands. While that write is out the submit is held
- * (`aria-disabled`) and the Title box stays enabled, so the focus stays in the form until it
- * lands unless the reader moves it. A focus that has left the form by then stays where it is:
- * one the reader moved elsewhere on the page, and one on the page's body that a live update left
- * there after taking away the control the reader moved to, which no act of theirs caused.
+ * the form - the strip's first button - where the focus was inside the form as it left, or on the
+ * page's body after a press of the reader's in the form, as Safari leaves a pointer's press of
+ * Cancel or Save (`useFormFocusHandOff`). The reader's own act closes it: Cancel, a submit the
+ * host writes nothing for, or a write of theirs that lands. While that write is out the submit is
+ * held (`aria-disabled`) and the Title box stays enabled, so the focus stays where the press left
+ * it until it lands unless the reader moves it. A focus that the reader has moved out of the form
+ * by then stays where it is: one on another control, and one on the page's body that a live
+ * update left there after taking away the control they moved to, which no act of theirs caused.
  */
 export function TitleForm({
   busyLabel,
@@ -64,7 +65,7 @@ export function TitleForm({
   const strip = useRef<HTMLDivElement>(null);
   const titleBox = useRef<HTMLInputElement>(null);
   // `idle` is read once the close is drawn, which is when it is on the page again.
-  const formLeft = useFocusHandOff(() => strip.current?.querySelector("button"));
+  const formLeft = useFormFocusHandOff(() => strip.current?.querySelector("button"));
   const wasOpen = useRef(open);
   useEffect(() => {
     if (open === wasOpen.current) return;
