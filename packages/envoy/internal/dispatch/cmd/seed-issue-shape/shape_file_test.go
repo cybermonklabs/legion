@@ -3,44 +3,46 @@ package seedissueshape
 import (
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
+	"reflect"
+	"slices"
 	"testing"
 )
 
-// TestASeedRefusesAShapeFileThatHoldsMoreThanTheShape runs TestSeedIssueShape as a person runs
-// it, with a shape file that holds a second value after the shape, and wants the seed refused
-// before it opens the database: a file of two shapes, or of a shape and anything after it, would
-// otherwise seed the first value and read nothing of the rest. The database the run names answers
-// nothing, so a run that reads the shape file and passes it fails at the open; the control, the
-// same shape alone, shows that the run reaches the open, so a refusal is told from a pass.
+// TestASeedRefusesAShapeFileThatHoldsMoreThanTheShape holds readShape, the read of the shape file
+// a seed makes before it opens the database, to refusing a file that holds anything after the
+// shape: a file of two shapes, or of a shape and anything after it, would otherwise seed the first
+// value and read nothing of the rest. It is refused a second value after the shape, and a stray
+// `]`, which a read that asked only whether another value follows (json.Decoder.More) would take
+// for the file's end. The control, the same shape alone, is read as the shape it was written from,
+// so a refusal is told from a read that refuses every file.
 func TestASeedRefusesAShapeFileThatHoldsMoreThanTheShape(t *testing.T) {
+	t.Parallel()
 	shape, err := json.Marshal(checkedShape())
 	if err != nil {
 		t.Fatal(err)
 	}
 	directory := t.TempDir()
-	alone, trailing := filepath.Join(directory, "alone.json"), filepath.Join(directory, "trailing.json")
-	if err := os.WriteFile(alone, shape, 0o600); err != nil {
-		t.Fatal(err)
+	// write is the path of a file of directory named name that holds content.
+	write := func(name string, content []byte) string {
+		t.Helper()
+		path := filepath.Join(directory, name)
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
 	}
-	if err := os.WriteFile(trailing, append(append(shape, '\n'), `{"docs": -1}`+"\n"...), 0o600); err != nil {
-		t.Fatal(err)
+	if read, err := readShape(write("alone.json", shape)); err != nil || !reflect.DeepEqual(read, checkedShape()) {
+		t.Fatalf("readShape of the shape alone = %+v, %v; want %+v and no error, so this test cannot tell a refused shape file from a read one",
+			read, err, checkedShape())
 	}
-	seed := func(file string) string {
-		child := exec.Command(os.Args[0], "-test.run=^TestSeedIssueShape$", "-test.count=1", "-test.v")
-		child.Env = append(os.Environ(),
-			databaseURLEnv+"=postgres://shape@127.0.0.1:1/none?sslmode=disable&connect_timeout=3",
-			shapeFileEnv+"="+file)
-		output, _ := child.CombinedOutput()
-		return string(output)
-	}
-	if output := seed(alone); !strings.Contains(output, "open the database") {
-		t.Fatalf("the shape alone, seeded into a database that answers nothing, did not fail at the open, so this test cannot tell a refused shape file from a passed one:\n%s", output)
-	}
-	output := seed(trailing)
-	if !strings.Contains(output, "--- FAIL: TestSeedIssueShape") || strings.Contains(output, "open the database") {
-		t.Errorf("a shape file that holds a second value after the shape was not refused before the seed opened the database:\n%s", output)
+	for _, file := range []struct{ name, holds, after string }{
+		{"second.json", "a second value", `{"docs": -1}`},
+		{"bracket.json", "a stray ]", `]`},
+	} {
+		path := write(file.name, slices.Concat(shape, []byte("\n"+file.after+"\n")))
+		if read, err := readShape(path); err == nil {
+			t.Errorf("readShape of a shape file that holds %s after the shape = %+v and no error; want the file refused", file.holds, read)
+		}
 	}
 }

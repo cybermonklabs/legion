@@ -78,8 +78,8 @@ func TestSeedIssueShape(t *testing.T) {
 }
 
 // seedNamedDatabase refuses a database URL it cannot read or parse, without printing it, since it
-// can hold a password; reads the shape file and refuses a shape the seed cannot write, and a file
-// that holds anything after the shape; then migrates the database, seeds it and prints the
+// can hold a password; finds the shape file and reads it (readShape), refusing what readShape
+// refuses before it opens the database; then migrates the database, seeds it and prints the
 // report, on stdout and in the test's log.
 func seedNamedDatabase(t *testing.T, databaseURL, shapeFile string) {
 	if err := pgdsn.Refusal(databaseURLEnv, databaseURL); err != nil {
@@ -92,25 +92,9 @@ func seedNamedDatabase(t *testing.T, databaseURL, shapeFile string) {
 	if err != nil {
 		t.Fatalf("find the shape: %v", err)
 	}
-	raw, err := os.ReadFile(path)
+	shape, err := readShape(path)
 	if err != nil {
-		t.Fatalf("read the shape: %v", err)
-	}
-	var shape Shape
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&shape); err != nil {
-		t.Fatalf("decode the shape: %v", err)
-	}
-	var rest json.RawMessage
-	switch err := decoder.Decode(&rest); {
-	case err == nil:
-		t.Fatalf("the shape file %s holds a second value after the shape; a shape file holds one JSON object and nothing after it", path)
-	case !errors.Is(err, io.EOF):
-		t.Fatalf("the shape file %s holds more than the shape (%v); a shape file holds one JSON object and nothing after it", path, err)
-	}
-	if refusal := shape.refusal(); refusal != "" {
-		t.Fatalf("the shape: %s", refusal)
+		t.Fatal(err)
 	}
 	ctx := t.Context()
 	database, err := store.Open(ctx, databaseURL)
@@ -131,6 +115,34 @@ func seedNamedDatabase(t *testing.T, databaseURL, shapeFile string) {
 	}
 	fmt.Println(string(report))
 	t.Log(string(report))
+}
+
+// readShape is the shape the file at path holds. It refuses a file it cannot read, a shape it
+// cannot decode or that names a field Shape does not have, a file that holds anything after the
+// shape, and a shape the seed cannot write (Shape.refusal): a file of two shapes, or of a shape
+// and anything after it, would otherwise seed the first value and read nothing of the rest.
+func readShape(path string) (Shape, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return Shape{}, fmt.Errorf("read the shape: %w", err)
+	}
+	var shape Shape
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&shape); err != nil {
+		return Shape{}, fmt.Errorf("decode the shape: %w", err)
+	}
+	var rest json.RawMessage
+	switch err := decoder.Decode(&rest); {
+	case err == nil:
+		return Shape{}, fmt.Errorf("the shape file %s holds a second value after the shape; a shape file holds one JSON object and nothing after it", path)
+	case !errors.Is(err, io.EOF):
+		return Shape{}, fmt.Errorf("the shape file %s holds more than the shape (%w); a shape file holds one JSON object and nothing after it", path, err)
+	}
+	if refusal := shape.refusal(); refusal != "" {
+		return Shape{}, fmt.Errorf("the shape: %s", refusal)
+	}
+	return shape, nil
 }
 
 // shapePath is where the shape file name names stands: an absolute name as it is, and a relative
