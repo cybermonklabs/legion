@@ -15,12 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// R11 of dispatch://INFRA-3562 bounds a record in time, and every role of an issue pod shares the
-// stamp: $TMPDIR is on the issue's volume and every role is one user. A record whose stamp another
-// holder has locked, another record in its claim at that moment or a process stopped or stuck with
-// the lock, returns while the lock is still held, writes nothing and runs no curl, as a record
-// inside the minute does: of records made at once only one goes on. The stamp is a day old, so
-// only the lock stops the record, and once the holder lets go a record writes its line.
+// A record is bounded in time, and every role of an issue pod shares the stamp: $TMPDIR is on the
+// issue's volume and every role is one user. A record whose stamp another holder has locked,
+// another record in its claim at that moment or a process stopped or stuck with the lock, returns
+// while the lock is still held, writes nothing and runs no curl, as a record inside the minute
+// does: of records made at once only one goes on. The stamp is a day old, so only the lock stops
+// the record, and once the holder lets go a record writes its line.
 func TestARecordWhoseStampAnotherHolderLocksWaitsForNothingAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newRecordRig(t, curlTimesOut)

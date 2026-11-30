@@ -22,13 +22,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// R11 of dispatch://INFRA-3562, the session proxy's writer token: a dial through the real
-// connector, whose impersonation needs the federated token, while the security token service takes
-// the connection and never answers TLS, fails with net/http's TLS handshake timeout after
-// http.DefaultTransport's 10 s, and no generateAccessToken call is sent without the federated
-// token; the exchange's record (connectorOptions) writes one line naming legion, the host and port
-// alone and the handshake timeout as its event, with neither the writer token the exchange sent
-// nor its path. The record's curl starts through the start the proxy was given (startCurl), once.
+// The session proxy's writer token: a dial through the real connector, whose impersonation needs
+// the federated token, while the security token service takes the connection and never answers TLS,
+// fails with net/http's TLS handshake timeout after http.DefaultTransport's 10 s, and no
+// generateAccessToken call is sent without the federated token; the exchange's record
+// (connectorOptions) writes one line naming legion, the host and port alone and the handshake
+// timeout as its event, with neither the writer token the exchange sent nor its path. The record's
+// curl starts through the start the proxy was given (startCurl), once.
 func TestTheSessionProxysWriterTokenExchangeRecordsATLSHandshakeTimeout(t *testing.T) {
 	// Not parallel: it sets environment variables (neverAskThePodsCredentials, in dialWithAWriterToken).
 	iam := &iamCredentialsFake{t: t}
@@ -47,16 +47,15 @@ func TestTheSessionProxysWriterTokenExchangeRecordsATLSHandshakeTimeout(t *testi
 // at its constant endpoint, https://iamcredentials.googleapis.com, on port 443 (connectorOptions).
 const iamCredentialsHost = "iamcredentials.googleapis.com"
 
-// R11 of dispatch://INFRA-3562, the session proxy's IAM Credentials client: with a writer token, a
-// dial through the real connector exchanges the token at the security token service, which
-// answers here (newSTSFake), and then sends each impersonated source's generateAccessToken call to
+// The session proxy's IAM Credentials client: with a writer token, a dial through the real
+// connector exchanges the token at the security token service, which answers here (newSTSFake), and
+// then sends each impersonated source's generateAccessToken call to
 // iamcredentials.googleapis.com:443 with the federated token, on the IAM Credentials client
-// (connectorOptions). Where that address takes the connection and never answers TLS, the dial
-// fails with net/http's TLS handshake timeout, and the client's record writes one line naming
-// legion, the request URL's host (the URL names no port) and the handshake timeout as its event,
-// with neither the writer token, nor the federated token, nor the call's path. The record's curl
-// starts through the start the proxy was given (startCurl), once. Each subtest gives the client
-// its base:
+// (connectorOptions). Where that address takes the connection and never answers TLS, the dial fails
+// with net/http's TLS handshake timeout, and the client's record writes one line naming legion, the
+// request URL's host (the URL names no port) and the handshake timeout as its event, with neither
+// the writer token, nor the federated token, nor the call's path. The record's curl starts through
+// the start the proxy was given (startCurl), once. Each subtest gives the client its base:
 //
 //   - a base of the test's own (googleEndpoints.iam), whose dial reaches the silent peer for every
 //     address and whose handshake times out after a second;

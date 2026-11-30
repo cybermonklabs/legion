@@ -56,14 +56,13 @@ func tlsCurlStandIn(t *testing.T, answer string) (program, probe string) {
 // curlReadsPublic is the leak guard's read through curl answered by GitHub with public.
 const curlReadsPublic = "printf '%s\\r\\n' 'HTTP/2 200' ''\nprintf '%s\\n' '{\"visibility\":\"public\"}'\nexit 0\n"
 
-// R11 of dispatch://INFRA-3562, `legion gh` around the real gh: a call whose output is the
-// caller's, a read the shared check alone clears, a write the guard reads whole and the exact
-// rate-limit read, whose gh fails with `Get "https://<host>/graphql": net/http: TLS handshake
-// timeout` at a peer that never answers TLS, exits gh's 1 with gh's line on standard error and,
-// after it, one record line naming legion-gh and that host and port, nothing of the path, and
-// gh's own CPU (child_user_s). A gh that exits 1 with GitHub's 500 and one that succeeds write no
-// record, and neither does the guard's own visibility read, which the guard reads gh's line of:
-// its standard error is that line alone.
+// `legion gh` around the real gh: a call whose output is the caller's, a read the shared check
+// alone clears, a write the guard reads whole and the exact rate-limit read, whose gh fails with
+// `Get "https://<host>/graphql": net/http: TLS handshake timeout` at a peer that never answers TLS,
+// exits gh's 1 with gh's line on standard error and, after it, one record line naming legion-gh and
+// that host and port, nothing of the path, and gh's own CPU (child_user_s). A gh that exits 1 with
+// GitHub's 500 and one that succeeds write no record, and neither does the guard's own visibility
+// read, which the guard reads gh's line of: its standard error is that line alone.
 func TestLegionGhRecordsATLSHandshakeTimeoutOfTheRealGh(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -147,14 +146,14 @@ func TestLegionGhRecordsATLSHandshakeTimeoutOfTheRealGh(t *testing.T) {
 	}
 }
 
-// R11 of dispatch://INFRA-3562, the leak guard's own gh read: where the guard's REST visibility
-// read of a write's destination fails with gh's `net/http: TLS handshake timeout`, the guard reads
-// the visibility through curl as it always has and the call goes on, and `legion gh` records the
-// timeout for api.github.com once the call is over: gh's status, 0, is the call's, and the record
-// line, with no child CPU since the gh that failed was the guard's, is the last of standard error.
-// Its Go probe goes to api.github.com through the proxy HTTPS_PROXY names, a peer of the test's
-// that never answers, so it reaches no network; its curl probe asks https://api.github.com/ with
-// none of the call's credentials.
+// The leak guard's own gh read: where the guard's REST visibility read of a write's destination
+// fails with gh's `net/http: TLS handshake timeout`, the guard reads the visibility through curl as
+// it always has and the call goes on, and `legion gh` records the timeout for api.github.com once
+// the call is over: gh's status, 0, is the call's, and the record line, with no child CPU since the
+// gh that failed was the guard's, is the last of standard error. Its Go probe goes to
+// api.github.com through the proxy HTTPS_PROXY names, a peer of the test's that never answers, so
+// it reaches no network; its curl probe asks https://api.github.com/ with none of the call's
+// credentials.
 func TestLegionGhRecordsTheGuardsGhTLSHandshakeTimeoutWhenTheCallIsOver(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -203,11 +202,11 @@ func TestLegionGhRecordsTheGuardsGhTLSHandshakeTimeoutWhenTheCallIsOver(t *testi
 	}
 }
 
-// R11 of dispatch://INFRA-3562, `legion leak-check pre-push`: where the guard's REST visibility read
-// of the push's destination fails with gh's `net/http: TLS handshake timeout` and curl's read is
-// answered 404, the push is refused as it is without the record, exit 2 with the not-found words,
-// and the timeout is recorded for api.github.com after the refusal, the last line the hook prints.
-// Its Go probe goes through the proxy HTTPS_PROXY names, a peer that never answers.
+// `legion leak-check pre-push`: where the guard's REST visibility read of the push's destination
+// fails with gh's `net/http: TLS handshake timeout` and curl's read is answered 404, the push is
+// refused as it is without the record, exit 2 with the not-found words, and the timeout is recorded
+// for api.github.com after the refusal, the last line the hook prints. Its Go probe goes through
+// the proxy HTTPS_PROXY names, a peer that never answers.
 func TestLeakCheckPrePushRecordsTheGuardsGhTLSHandshakeTimeout(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -245,17 +244,17 @@ func legionWithTheProductsBounds(t *testing.T, env map[string]string, stdin stri
 	return runLegionCommand(t, cmd, stdin)
 }
 
-// R11 of dispatch://INFRA-3562, the leak guard's own bound: where the real gh of the guard's REST
-// visibility read prints nothing and sleeps past ghReadBound, as the real gh does while its TLS
-// handshake stalls (it prints `net/http: TLS handshake timeout` only at net/http's 10 s), the guard
-// stops it at the bound, reads the visibility through curl as before, and the command records the
-// stall for api.github.com once the call is over, as the last line it prints, naming the guard's
-// bound as its event. `legion gh`'s guarded write is cleared by curl's public and exits gh's 0,
-// its record the one line of standard error, with no child CPU since the gh stopped was the
-// guard's; `legion leak-check pre-push` is refused for curl's 404, exit 2 with the not-found
-// words, and then records. Each runs with the product's bounds (legionWithTheProductsBounds), so
-// the guard's bound is its 8 s. The record's Go probe goes through the proxy HTTPS_PROXY names, a
-// peer that never answers, and its curl probe asks https://api.github.com/.
+// The leak guard's own bound: where the real gh of the guard's REST visibility read prints nothing
+// and sleeps past ghReadBound, as the real gh does while its TLS handshake stalls (it prints
+// `net/http: TLS handshake timeout` only at net/http's 10 s), the guard stops it at the bound,
+// reads the visibility through curl as before, and the command records the stall for api.github.com
+// once the call is over, as the last line it prints, naming the guard's bound as its event. `legion
+// gh`'s guarded write is cleared by curl's public and exits gh's 0, its record the one line of
+// standard error, with no child CPU since the gh stopped was the guard's; `legion leak-check
+// pre-push` is refused for curl's 404, exit 2 with the not-found words, and then records. Each runs
+// with the product's bounds (legionWithTheProductsBounds), so the guard's bound is its 8 s. The
+// record's Go probe goes through the proxy HTTPS_PROXY names, a peer that never answers, and its
+// curl probe asks https://api.github.com/.
 func TestTheGuardsOwnBoundOnItsGhReadIsRecordedAsItsOwnTLSEvent(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)

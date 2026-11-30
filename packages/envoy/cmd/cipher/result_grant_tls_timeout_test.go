@@ -10,16 +10,16 @@ import (
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 )
 
-// R11 of dispatch://INFRA-3562, the result grant's own client: `agent-secrets result-grant -- env`,
-// run in this process so that the record its trade's client writes to is the test's, as a GitHub
-// job runs it (resultGrantEnviron) but at a broker whose listener takes the connection and never
-// answers TLS. The trade ends in net/http's own TLS handshake timeout after 500 ms, the
-// TLSHandshakeTimeout of the clone of http.DefaultTransport the test puts in its place, which
-// cmdResultGrant reads as it makes the trade's client. result-grant exits 1 and the command never
-// runs, and the trade's client (cmdResultGrant's own, over tlstimeout.Transport) records it
-// (tlsTimeouts): one line naming agent-secrets, the broker's host and port alone and the handshake
-// timeout as its event, with neither the run's token the trade carried, nor the bearer of the
-// runner's token request, nor the path of the call.
+// The result grant's own client: `agent-secrets result-grant -- env`, run in this process so that
+// the record its trade's client writes to is the test's, as a GitHub job runs it
+// (resultGrantEnviron) but at a broker whose listener takes the connection and never answers TLS.
+// The trade ends in net/http's own TLS handshake timeout after 500 ms, the TLSHandshakeTimeout of
+// the clone of http.DefaultTransport the test puts in its place, which cmdResultGrant reads as it
+// makes the trade's client. result-grant exits 1 and the command never runs, and the trade's client
+// (cmdResultGrant's own, over tlstimeout.Transport) records it (tlsTimeouts): one line naming
+// agent-secrets, the broker's host and port alone and the handshake timeout as its event, with
+// neither the run's token the trade carried, nor the bearer of the runner's token request, nor the
+// path of the call.
 func TestTheResultGrantsTradeRecordsATLSHandshakeTimeout(t *testing.T) {
 	// Not parallel: it sets the package variable tlsTimeouts, environment variables of the whole process (t.Setenv), and http.DefaultTransport.
 	record := swapTLSTimeouts(t)

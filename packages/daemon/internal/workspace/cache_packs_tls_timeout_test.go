@@ -18,12 +18,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// R11 of dispatch://INFRA-3562, workspace-init's bucket download: a download through a fill's
-// bucket client (bucketFillClient) from a bucket that takes the connection and never answers TLS
-// fails after net/http's 10 s with the error bucketClient, the same client with no record, gives
-// the same download, and the record under it writes one line naming legion, the host and port
-// alone and the handshake timeout as its event, with nothing of the signed address's path or
-// query. Its curl starts through the start the fill was given (CacheStream.Start), once.
+// The bucket download of workspace-init: a download through a fill's bucket client
+// (bucketFillClient) from a bucket that takes the connection and never answers TLS fails after
+// net/http's 10 s with the error bucketClient, the same client with no record, gives the same
+// download, and the record under it writes one line naming legion, the host and port alone and the
+// handshake timeout as its event, with nothing of the signed address's path or query. Its curl
+// starts through the start the fill was given (CacheStream.Start), once.
 func TestTheBucketDownloadClientRecordsATLSHandshakeTimeout(t *testing.T) {
 	t.Parallel()
 	var stderr testlog.Buffer

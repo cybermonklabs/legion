@@ -65,8 +65,8 @@ type Recorder struct {
 // (Transport).
 func (r *Recorder) Record(host string) { r.RecordContext(context.Background(), host, HandshakeTimeout) }
 
-// Event is what a record is made for, one of the two events R11 of dispatch://INFRA-3562
-// records, which the record's line names in the key after the host (event=):
+// Event is what a record is made for, one of two events, which the record's line names in the key
+// after the host (event=):
 //
 //   - HandshakeTimeout, `handshake_timeout`, the zero Event: a Go client's own `net/http: TLS
 //     handshake timeout`, as the HTTP transports meet it (Transport) and as `legion gh` reads it

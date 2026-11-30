@@ -21,14 +21,14 @@ import (
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 )
 
-// R11 of dispatch://INFRA-3562, agent-secrets' read of Google's userinfo endpoint for --owner me:
-// it sends over the transport agent-secrets' main sets (cipherclient.SetTransport), so a handshake
-// that peer never answers ends in net/http's own TLS handshake timeout and the record under that
-// transport writes one line naming agent-secrets, www.googleapis.com alone and the handshake
-// timeout as its event, with neither the access token the read carried nor its path. The read's
-// base dials a peer that takes the connection and never answers TLS (tlstimeouttest.Silent) for
-// every address, and the record's own Go probe goes to the proxy TestMain sets, which closes the
-// connection at once, so nothing reaches the network.
+// The read agent-secrets makes of Google's userinfo endpoint for --owner me: it sends over the
+// transport agent-secrets' main sets (cipherclient.SetTransport), so a handshake that peer never
+// answers ends in net/http's own TLS handshake timeout and the record under that transport writes
+// one line naming agent-secrets, www.googleapis.com alone and the handshake timeout as its event,
+// with neither the access token the read carried nor its path. The read's base dials a peer that
+// takes the connection and never answers TLS (tlstimeouttest.Silent) for every address, and the
+// record's own Go probe goes to the proxy TestMain sets, which closes the connection at once, so
+// nothing reaches the network.
 func TestTheUserinfoReadRecordsATLSHandshakeTimeout(t *testing.T) {
 	// Not parallel: it sets the transport of every client internal/cipherclient makes in the process (cipherclient.SetTransport).
 	var stderr logtest.Buffer

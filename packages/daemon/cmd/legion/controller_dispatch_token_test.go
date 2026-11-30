@@ -369,16 +369,15 @@ func TestControllerStartPrintsNoPartOfTheBrokerURLCredential(t *testing.T) {
 	}
 }
 
-// TestControllerStartsBrokerTradeRecordsATLSHandshakeTimeout: R11 of dispatch://INFRA-3562,
-// `legion controller start`'s trade. A broker that takes the connection and never answers TLS ends
-// the start's one trade in net/http's own TLS handshake timeout, after http.DefaultTransport's
-// 10 s and inside the trade's wait (controllerDispatchTradeWait: what is left of this binary's
-// deadline through programbound, else its 60 s), and the start is refused naming the broker. The
-// record under the trade's client (daemon.RecordBrokerTLSTimeouts) writes one line on the start's
-// stderr naming legion, the host and port alone and the handshake timeout as its event, with
-// neither the subject token the trade carried nor its path. The record keeps its stamps in a
-// directory of the test's own and gives each probe a second, as tlsRecordEnv has a run of `legion`
-// do, and runs no curl (TestMain).
+// TestControllerStartsBrokerTradeRecordsATLSHandshakeTimeout: `legion controller start`'s trade. A
+// broker that takes the connection and never answers TLS ends the start's one trade in net/http's
+// own TLS handshake timeout, after http.DefaultTransport's 10 s and inside the trade's wait
+// (controllerDispatchTradeWait: what is left of this binary's deadline through programbound, else
+// its 60 s), and the start is refused naming the broker. The record under the trade's client
+// (daemon.RecordBrokerTLSTimeouts) writes one line on the start's stderr naming legion, the host
+// and port alone and the handshake timeout as its event, with neither the subject token the trade
+// carried nor its path. The record keeps its stamps in a directory of the test's own and gives each
+// probe a second, as tlsRecordEnv has a run of `legion` do, and runs no curl (TestMain).
 func TestControllerStartsBrokerTradeRecordsATLSHandshakeTimeout(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process, the package variables tlsTimeoutStampDir and tlsTimeoutBound, and the transport of every client cipherclient makes in the process (cipherclient.SetTransport, through daemon.RecordBrokerTLSTimeouts in controllerDispatchBroker).
 	host := tlstimeouttest.Silent(t)
@@ -414,15 +413,14 @@ func TestControllerStartsBrokerTradeRecordsATLSHandshakeTimeout(t *testing.T) {
 	}
 }
 
-// TestControllerStartsMachineIdentityExchangeRecordsATLSHandshakeTimeout: R11 of
-// dispatch://INFRA-3562, `legion controller start`'s machine-identity exchange. Before trading at
-// the broker, a github-actions identity asks its runner endpoint for an OIDC token through the
-// client cipherclient.MachineIdentity handed it; against a host that takes the connection and never
-// answers TLS, that exchange ends in net/http's own TLS handshake timeout after
-// http.DefaultTransport's 10 s, refusing the start, and the record put under cipherclient before
-// MachineIdentity ran (daemon.RecordBrokerTLSTimeouts) writes one line on stderr naming legion, the
-// silent host and port alone and the handshake timeout as its event, with neither the request token
-// nor the path of the exchange.
+// TestControllerStartsMachineIdentityExchangeRecordsATLSHandshakeTimeout: `legion controller
+// start`'s machine-identity exchange. Before trading at the broker, a github-actions identity asks
+// its runner endpoint for an OIDC token through the client cipherclient.MachineIdentity handed it;
+// against a host that takes the connection and never answers TLS, that exchange ends in net/http's
+// own TLS handshake timeout after http.DefaultTransport's 10 s, refusing the start, and the record
+// put under cipherclient before MachineIdentity ran (daemon.RecordBrokerTLSTimeouts) writes one
+// line on stderr naming legion, the silent host and port alone and the handshake timeout as its
+// event, with neither the request token nor the path of the exchange.
 func TestControllerStartsMachineIdentityExchangeRecordsATLSHandshakeTimeout(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process, the package variables tlsTimeoutStampDir and tlsTimeoutBound, and the transport of every client cipherclient makes in the process (cipherclient.SetTransport, through daemon.RecordBrokerTLSTimeouts in controllerDispatchBroker).
 	host := tlstimeouttest.Silent(t)

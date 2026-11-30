@@ -123,8 +123,7 @@ func ghVisibilityReadChild(env map[string]string, environ []string, wrapper stri
 // (ghUnsetRefusal, ghRunnable). It checks no leakguard.RunByRealGhVar: the guard blanks it in the
 // environment it hands, as for every child of its own, and the real gh is given it again. So the
 // guard's read runs one gh process, the read itself, where it ran a `legion gh` first, whose start
-// cost a loaded pod about 0.6 s before its real gh started
-// (dispatch://INFRA-3562/artifact/measurement-md@v3, section 2).
+// cost a loaded pod about 0.6 s before its real gh started.
 //
 // The read counts itself as that `legion gh` counted it. gh runs under GH_DEBUG, and what it
 // prints for the guard to read goes through ghDebugFilter first (leakguard.GhReadChild.Output),

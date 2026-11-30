@@ -128,13 +128,13 @@ var curlReserve = 5 * time.Second
 // has a deadline, at that deadline less curlReserve if that is sooner. Where ctx's deadline leaves
 // curlReserve or less, gh runs under ctx alone, as it did before this bound: what time there is is
 // the caller's, and a stop is the caller's. whole is whether the bound is ghReadBound itself, which
-// no caller's deadline shortened: only a stop at that bound is the stall R11 of
-// dispatch://INFRA-3562 records (Guard.ghVisibility), and only at that bound is a gh that heard
-// GitHub's status line before the stop refused (ghStoppedByItsBound). A shortened bound can be a
-// few seconds (the capability report's `github` row hands `legion gh` a deadline 8 s ahead), which
-// a gh slowed by a busy CPU alone can pass after GitHub's status line reached it, and it leaves
-// curlReserve of the caller's bound for curl. So its stop goes on to curl whether or not gh
-// printed that line (R12 of dispatch://INFRA-3562), and it is told to nobody.
+// no caller's deadline shortened: only a stop at that bound is the stall a TLS timeout record is
+// made for (Guard.ghVisibility), and only at that bound is a gh that heard GitHub's status line
+// before the stop refused (ghStoppedByItsBound). A shortened bound can be a few seconds (the
+// capability report's `github` row hands `legion gh` a deadline 8 s ahead), which a gh slowed by a
+// busy CPU alone can pass after GitHub's status line reached it, and it leaves curlReserve of the
+// caller's bound for curl. So its stop goes on to curl whether or not gh printed that line, and it
+// is told to nobody.
 func ghReadContext(ctx context.Context) (bounded context.Context, cancel context.CancelFunc, whole bool) {
 	bound := programbound.Of(&ghReadBound)
 	if deadline, ok := ctx.Deadline(); ok {

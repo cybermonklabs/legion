@@ -20,12 +20,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// R11 of dispatch://INFRA-3562, legion's own clients: a GitHub REST call of the daemon, through the
-// REST client its boot puts on the rate counter's transport (countingTokens), to a GitHub that
-// takes the connection and never answers TLS fails after http.DefaultTransport's 10 s with the
-// error the counter's transport with no record gives the same call, and the record under it
-// (tlsTimeouts) writes one line naming legion, the host and port alone and the handshake timeout
-// as its event, with neither the token the call carried nor its path.
+// Legion's own clients: a GitHub REST call of the daemon, through the REST client its boot puts on
+// the rate counter's transport (countingTokens), to a GitHub that takes the connection and never
+// answers TLS fails after http.DefaultTransport's 10 s with the error the counter's transport with
+// no record gives the same call, and the record under it (tlsTimeouts) writes one line naming
+// legion, the host and port alone and the handshake timeout as its event, with neither the token
+// the call carried nor its path.
 func TestTheDaemonsGitHubRESTClientRecordsATLSHandshakeTimeout(t *testing.T) {
 	// Not parallel: it sets the package variable tlsTimeouts, and the REST client transport of the whole process (githubrest.SetTransport, in countingTokens).
 	var stderr testlog.Buffer
@@ -75,16 +75,15 @@ func TestTheDaemonsGitHubRESTClientRecordsATLSHandshakeTimeout(t *testing.T) {
 	}
 }
 
-// R11 of dispatch://INFRA-3562, legion's own clients: a page read of the daemon
-// (githubrest.GetPages), through the client for page reads its boot puts on the rate counter's
-// transport beside the REST client (countingTokens), to a GitHub that takes the connection and
-// never answers TLS fails after http.DefaultTransport's 10 s with net/http's TLS handshake
-// timeout, the error the same read gives on the counter's transport with no record, and the
-// record under it (tlsTimeouts) writes one line naming legion, the host and port alone and the
-// handshake timeout as its event, with neither the token the read carried nor its path. The two
-// reads run one after the other, 10 s each: a page read takes no client of its caller's, only the
-// one SetTransport set for the whole process, so the read with no record has that transport to
-// itself while it runs.
+// Legion's own clients: a page read of the daemon (githubrest.GetPages), through the client for
+// page reads its boot puts on the rate counter's transport beside the REST client (countingTokens),
+// to a GitHub that takes the connection and never answers TLS fails after http.DefaultTransport's
+// 10 s with net/http's TLS handshake timeout, the error the same read gives on the counter's
+// transport with no record, and the record under it (tlsTimeouts) writes one line naming legion,
+// the host and port alone and the handshake timeout as its event, with neither the token the read
+// carried nor its path. The two reads run one after the other, 10 s each: a page read takes no
+// client of its caller's, only the one SetTransport set for the whole process, so the read with no
+// record has that transport to itself while it runs.
 func TestTheDaemonsGitHubPageReadsRecordATLSHandshakeTimeout(t *testing.T) {
 	// Not parallel: it sets the package variable tlsTimeouts, and the REST client transport of the whole process (githubrest.SetTransport, here and in countingTokens).
 	stderr := swapTLSTimeouts(t)
@@ -118,12 +117,12 @@ func TestTheDaemonsGitHubPageReadsRecordATLSHandshakeTimeout(t *testing.T) {
 	}
 }
 
-// R11 of dispatch://INFRA-3562, the daemon's agent-secrets login: a call of the client
-// newSecretsLogin hands its login (secretsBrokerClient) to a broker that takes the connection and
-// never answers TLS fails after http.DefaultTransport's 10 s with the error the same client gives
-// on http.DefaultTransport with no record, and the record under it (tlsTimeouts) writes one line
-// naming legion, the host and port alone and the handshake timeout as its event, with neither the
-// proof the call carried nor its path.
+// The daemon's agent-secrets login: a call of the client newSecretsLogin hands its login
+// (secretsBrokerClient) to a broker that takes the connection and never answers TLS fails after
+// http.DefaultTransport's 10 s with the error the same client gives on http.DefaultTransport with
+// no record, and the record under it (tlsTimeouts) writes one line naming legion, the host and port
+// alone and the handshake timeout as its event, with neither the proof the call carried nor its
+// path.
 func TestTheDaemonsAgentSecretsLoginClientRecordsATLSHandshakeTimeout(t *testing.T) {
 	// Not parallel: it sets the package variable tlsTimeouts.
 	stderr := swapTLSTimeouts(t)
@@ -133,12 +132,12 @@ func TestTheDaemonsAgentSecretsLoginClientRecordsATLSHandshakeTimeout(t *testing
 	checkBrokerCallRecorded(t, stderr, tlstimeouttest.Silent(t), recorded, &bare)
 }
 
-// R11 of dispatch://INFRA-3562, the daemon's Dispatch credential trade: Token on the client
-// daemonBrokerClient makes for the daemon's pod identity, against a broker that takes the
-// connection and never answers TLS, fails after http.DefaultTransport's 10 s with net/http's TLS
-// handshake timeout, and the record under it (tlsTimeouts, put there by RecordBrokerTLSTimeouts)
-// writes one line naming legion, the host and port alone and the handshake timeout as its event,
-// with none of the subject token, proof, path or form of the trade.
+// The daemon's Dispatch credential trade: Token on the client daemonBrokerClient makes for the
+// daemon's pod identity, against a broker that takes the connection and never answers TLS, fails
+// after http.DefaultTransport's 10 s with net/http's TLS handshake timeout, and the record under it
+// (tlsTimeouts, put there by RecordBrokerTLSTimeouts) writes one line naming legion, the host and
+// port alone and the handshake timeout as its event, with none of the subject token, proof, path or
+// form of the trade.
 func TestTheDaemonsBrokerTradeRecordsATLSHandshakeTimeout(t *testing.T) {
 	// Not parallel: it sets the package variable tlsTimeouts, and the transport of every client cipherclient makes in the process (cipherclient.SetTransport, through RecordBrokerTLSTimeouts in daemonBrokerClient).
 	stderr := swapTLSTimeouts(t)
@@ -165,14 +164,13 @@ func TestTheDaemonsBrokerTradeRecordsATLSHandshakeTimeout(t *testing.T) {
 	}
 }
 
-// R11 of dispatch://INFRA-3562, the daemon's machine-identity exchange: Token on the client
-// daemonBrokerClient makes for a github-actions identity first asks the runner's endpoint for its
-// OIDC token through the client cipherclient.MachineIdentity handed the identity. Against a host
-// that takes the connection and never answers TLS, that exchange fails after
-// http.DefaultTransport's 10 s with net/http's TLS handshake timeout, and the record under it
-// (tlsTimeouts, put there by RecordBrokerTLSTimeouts before MachineIdentity ran) writes one line
-// naming legion, the silent host and port alone and the handshake timeout as its event, with
-// neither the request token nor the path of the exchange.
+// The daemon's machine-identity exchange: Token on the client daemonBrokerClient makes for a
+// github-actions identity first asks the runner's endpoint for its OIDC token through the client
+// cipherclient.MachineIdentity handed the identity. Against a host that takes the connection and
+// never answers TLS, that exchange fails after http.DefaultTransport's 10 s with net/http's TLS
+// handshake timeout, and the record under it (tlsTimeouts, put there by RecordBrokerTLSTimeouts
+// before MachineIdentity ran) writes one line naming legion, the silent host and port alone and the
+// handshake timeout as its event, with neither the request token nor the path of the exchange.
 func TestTheDaemonsMachineIdentityExchangeRecordsATLSHandshakeTimeout(t *testing.T) {
 	// Not parallel: it sets the package variable tlsTimeouts, and the transport of every client cipherclient makes in the process (cipherclient.SetTransport, through RecordBrokerTLSTimeouts in daemonBrokerClient).
 	stderr := swapTLSTimeouts(t)

@@ -2,8 +2,8 @@
 // Go client's `net/http: TLS handshake timeout`: the phases of a fresh Go handshake to the same
 // host beside one curl handshake, the process's CPU, and the cgroup's CPU quota, usage and process
 // count (Recorder). In busy issue pods every gh call failed its handshake for hours while curl and
-// git finished theirs in under a second (dispatch://INFRA-3562), and nothing in the pod said why;
-// a record is that measurement, made where the failure was.
+// git finished theirs in under a second, and nothing in the pod said why; a record is that
+// measurement, made where the failure was.
 //
 // Three clients record: `legion gh` around the real gh, which reads gh's own line (HostInLine);
 // agent-secrets; and `legion`'s own HTTP clients, which wrap their transport (Transport). `legion

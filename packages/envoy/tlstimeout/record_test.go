@@ -505,11 +505,11 @@ func TestABurstOfTimeoutsWritesOneLine(t *testing.T) {
 	}
 }
 
-// R11 of dispatch://INFRA-3562 records two events, and the line names which, in the key after the
-// host: Record, which the HTTP transports call for net/http's own TLS handshake timeout, and
-// RecordContext for that timeout write event=handshake_timeout, and RecordContext for the leak
-// guard's own bound stopping its gh read before GitHub sent any answer writes event=guard_bound.
-// Every other key of the line is the same for both.
+// A record is made for two events, and the line names which, in the key after the host: Record,
+// which the HTTP transports call for net/http's own TLS handshake timeout, and RecordContext for
+// that timeout write event=handshake_timeout, and RecordContext for the leak guard's own bound
+// stopping its gh read before GitHub sent any answer writes event=guard_bound. Every other key of
+// the line is the same for both.
 func TestARecordNamesItsEvent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

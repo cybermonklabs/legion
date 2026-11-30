@@ -155,16 +155,17 @@ func quickRecorder(t *testing.T, stderr io.Writer) *Recorder {
 	return &Recorder{Client: "agent-secrets", Stderr: stderr, Curl: dir + "/no-curl", StampDir: dir + "/stamps", Bound: time.Second}
 }
 
-// Check c-tls-timeout-recorded, point 5: Transport hands the caller the base's own answer, the
-// very response and the very error, whether or not it records, but for the client's own Timeout
+// Transport returns the base's answer except at the client's timeout (check c-tls-timeout-recorded,
+// point 5): it hands the caller the base's own answer, the very response and the very error,
+// whether or not it records, but for the client's own Timeout
 // (TestTransportFailsAtTheClientsTimeoutAsItsBaseDoes). A real handshake timeout is recorded and
 // returned as the base returned it; the base's success, its failure that is no handshake timeout,
 // an answer that is both and `net/http: request canceled` on a request whose Cancel is open are
-// returned untouched, with no record; that request canceled on a request whose deadline has
-// passed and whose Cancel is closed, as a client's own Timeout leaves one, is handed back as
+// returned untouched, with no record; that request canceled on a request whose deadline has passed
+// and whose Cancel is closed, as a client's own Timeout leaves one, is handed back as
 // context.DeadlineExceeded, with no record; a nil base is http.DefaultTransport; and
 // CloseIdleConnections reaches the base.
-func TestTransportReturnsTheBasesOwnAnswerUnchanged(t *testing.T) {
+func TestTransportReturnsTheBasesAnswerExceptAtTheClientsTimeout(t *testing.T) {
 	t.Parallel()
 	request := func(t *testing.T, address string) *http.Request {
 		t.Helper()

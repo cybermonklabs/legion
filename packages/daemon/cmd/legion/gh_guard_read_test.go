@@ -39,14 +39,14 @@ func loggingGhWrapper(t *testing.T) (dir, log string) {
 // call itself. The guard of that `legion gh` runs its own visibility read of the call's repository
 // with the real gh itself, routed as `legion gh` routes the read (ghVisibilityReadChild), where it
 // used to run `gh` from PATH, the wrapper, and so a second `legion gh`, whose start cost a loaded
-// pod about 0.6 s before its real gh ran (dispatch://INFRA-3562, R12). For a private repository of
-// an owner the bundle holds, with no kept answer, the stand-in real gh still runs gh's help, the
-// read and then the call. For a repository of an owner the bundle holds no directory for, a read
-// that writes nothing and that `legion gh` runs with GH_CONFIG_DIR (R4 of dispatch://INFRA-3399),
-// the read is refused before any gh runs and the guard reads the visibility with git's ls-remote
-// instead, once: the real gh runs gh's help and the call alone. The stand-in check is no copy of
-// the one the read rule was proven against and the deployment names a rule file (the fixture's),
-// so the guard runs whole and reads the visibility of both.
+// pod about 0.6 s before its real gh ran. For a private repository of an owner the bundle holds,
+// with no kept answer, the stand-in real gh still runs gh's help, the read and then the call. For a
+// repository of an owner the bundle holds no directory for, a read that writes nothing and that
+// `legion gh` runs with GH_CONFIG_DIR (R4 of dispatch://INFRA-3399), the read is refused before any
+// gh runs and the guard reads the visibility with git's ls-remote instead, once: the real gh runs
+// gh's help and the call alone. The stand-in check is no copy of the one the read rule was proven
+// against and the deployment names a rule file (the fixture's), so the guard runs whole and reads
+// the visibility of both.
 func TestAGuardedGhCallStartsOneLegionGhAndReadsItsVisibilityWithTheRealGh(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -109,9 +109,9 @@ func TestAGuardedGhCallStartsOneLegionGhAndReadsItsVisibilityWithTheRealGh(t *te
 // wrapper, starts `legion gh` once: the read itself, which `legion gh` answers by the guard's rule
 // (answerVisibilityRead). The guard of that answer runs its REST read with the real gh itself, as
 // the guard of a guarded call does (ghGuardRead), where it used to run `gh` from PATH, the wrapper,
-// and so a second `legion gh`, whose start cost a loaded pod about 0.6 s before its real gh ran
-// (dispatch://INFRA-3562, R12). The stand-in real gh runs that REST read and nothing else, and
-// `legion gh` prints the visibility it answered.
+// and so a second `legion gh`, whose start cost a loaded pod about 0.6 s before its real gh ran.
+// The stand-in real gh runs that REST read and nothing else, and `legion gh` prints the visibility
+// it answered.
 func TestTheSharedChecksOwnVisibilityReadStartsOneLegionGh(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)

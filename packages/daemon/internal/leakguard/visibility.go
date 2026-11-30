@@ -29,12 +29,11 @@ import (
 const rateLimitWaitBound = 2 * time.Minute
 
 // privateVisibilityBound is how long a private or internal visibility answer stays valid in the
-// role's own state volume (keepVisibility). Measured over 2,694 sessions from 2026-11-24T00:00Z
-// to 2026-11-27T16:00Z, a 2-minute keep answers 29.1% of the guarded calls naming a private
-// organization's repository with no read (30 s 18.2%, 1 min 23.9%, 3 min 31.9%, 5 min 35.8%),
-// 81% of what 5 minutes answers with 40% of the exposure; it also covers the capability report's
-// second and third attempts, which start about 30 s and 60 s after the first (INFRA-3562, F8).
-// It is the guard's whole exposure if a repository turns public in that time.
+// role's own state volume (keepVisibility). Measured over 2,694 sessions, a 2-minute keep answers
+// 29.1% of the guarded calls naming a private organization's repository with no read (30 s 18.2%,
+// 1 min 23.9%, 3 min 31.9%, 5 min 35.8%), 81% of what 5 minutes answers with 40% of the exposure;
+// it also covers the capability report's second and third attempts, which start about 30 s and
+// 60 s after the first. It is the guard's whole exposure if a repository turns public in that time.
 const privateVisibilityBound = 2 * time.Minute
 
 // roleStateBase is the role state volume's base directory when Options.RoleState is empty:
@@ -767,10 +766,9 @@ func (e *notFoundError) Error() string {
 // GH_TOKEN or GITHUB_TOKEN where one is set, as it runs the REST read (its ghVisibilityRead and
 // ghVisibilityReadChild). A refusal of the caller's GhRead refuses the call: the REST read before
 // it was answered, so no refusal of an owner (ghReadRefused) is read here. GraphQL's budget is
-// separate from the core REST one: at 2026-11-15T09:34:29Z `gh api rate_limit` showed
-// installation 171972716 with 12,221 of its 12,500 GraphQL points left, and GraphQL reads have
-// answered while core reads were refused. A gh that the caller's bound stops refuses the call: no
-// bound is left for another read.
+// separate from the core REST one: `gh api rate_limit` once showed installation 171972716 with
+// 12,221 of its 12,500 GraphQL points left, and GraphQL reads have answered while core reads were
+// refused. A gh that the caller's bound stops refuses the call: no bound is left for another read.
 func (g *Guard) graphQLVisibility(ctx context.Context, slug string) (Visibility, error) {
 	read, err := g.ghReadChild(slug, VisibilityGraphQLArgs(slug))
 	if err != nil {

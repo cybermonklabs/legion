@@ -124,17 +124,17 @@ type Options struct {
 	// tell it nothing.
 	OnStep func(Step)
 	// OnTLSTimeout is told the host of gh's REST visibility read, api.github.com, and the event the
-	// read met, either of the two R11 of dispatch://INFRA-3562 records (tlstimeout.Event), as the
-	// guard meets it and before the read goes on to curl (Guard.ghVisibility): gh's own line of a
-	// TLS handshake timeout (tlstimeout.HandshakeTimeout, the host from tlstimeout.HostInLine), or
-	// ghReadBound, the guard's own 8 s, stopping gh before GitHub sent any answer
+	// read met, either of the two events a TLS timeout record is made for (tlstimeout.Event), as
+	// the guard meets it and before the read goes on to curl (Guard.ghVisibility): gh's own line of
+	// a TLS handshake timeout (tlstimeout.HandshakeTimeout, the host from tlstimeout.HostInLine),
+	// or ghReadBound, the guard's own 8 s, stopping gh before GitHub sent any answer
 	// (tlstimeout.GuardBound, ghStoppedByItsBound), which comes before the real gh's 10 s handshake
 	// timeout could print that line. The host and the event come in one call, so no caller is told
-	// one without the other. A bound the caller's deadline shortened (ghReadContext) is neither: its
-	// stop goes on to curl and tells nothing. Nil is the ordinary case. cmd/legion's `legion gh`
-	// and `legion leak-check pre-push` fill it to note what it was told and record it once the call
-	// is over (tlstimeout.Recorder), never in the middle of the guard's reads, which a record would
-	// delay; the guard that answers the shared check's own read in `legion gh` fills none.
+	// one without the other. A bound the caller's deadline shortened (ghReadContext) is neither:
+	// its stop goes on to curl and tells nothing. Nil is the ordinary case. cmd/legion's `legion
+	// gh` and `legion leak-check pre-push` fill it to note what it was told and record it once the
+	// call is over (tlstimeout.Recorder), never in the middle of the guard's reads, which a record
+	// would delay; the guard that answers the shared check's own read in `legion gh` fills none.
 	OnTLSTimeout func(host string, event tlstimeout.Event)
 	// Env is the environment the guard's children start from: the shared check, the visibility
 	// reads, and the git commands a push's records are read with. Nil means this process's own

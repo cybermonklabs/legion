@@ -46,13 +46,13 @@ func TestABrokerThatNeverAnswersTLSIsRecordedAndRefusedAsBefore(t *testing.T) {
 	}
 }
 
-// R11 of dispatch://INFRA-3562, agent-secrets' other clients: once main's setup has run
-// (recordTLSTimeouts), the client internal/cipherclient makes for every trade, sign-in and machine
-// identity exchange (cipherclient.HTTPClient) sends a call to a peer that takes the connection and
-// never answers TLS into net/http's own TLS handshake timeout after http.DefaultTransport's 10 s,
-// the error the same client made before the setup gives the same call, and the record under it
-// (tlsTimeouts) writes one line naming agent-secrets, the host and port alone and the
-// handshake timeout as its event, with neither the token the call carried nor its path or query.
+// The other clients of agent-secrets: once main's setup has run (recordTLSTimeouts), the client
+// internal/cipherclient makes for every trade, sign-in and machine identity exchange
+// (cipherclient.HTTPClient) sends a call to a peer that takes the connection and never answers TLS
+// into net/http's own TLS handshake timeout after http.DefaultTransport's 10 s, the error the same
+// client made before the setup gives the same call, and the record under it (tlsTimeouts) writes
+// one line naming agent-secrets, the host and port alone and the handshake timeout as its event,
+// with neither the token the call carried nor its path or query.
 func TestTheTradeAndSignInClientRecordsATLSHandshakeTimeout(t *testing.T) {
 	// Not parallel: it sets the package variable tlsTimeouts, and the transport of every client internal/cipherclient makes in the process (cipherclient.SetTransport).
 	stderr := swapTLSTimeouts(t)
