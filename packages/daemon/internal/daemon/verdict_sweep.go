@@ -37,13 +37,13 @@ const verdictSwept = "verdict: the writers' sweep read a verdict repository"
 
 // verdictSweptPageRefused is what the sweep logs of a page GitHub answered with errors beside its
 // data, with how many of its heads, those the errors name (markRefused), are read over REST
-// (sweptPullRequest.legionVerdicts).
+// (sweptPullRequest.view).
 const verdictSweptPageRefused = "verdict: GitHub answered a page of the open pull requests with errors, so the sweep reads the heads they name over REST"
 
 // The page sizes of openPullRequestsQuery, written into its text once each: the pull requests of
 // a page, the check suites of the implement App on a head, and the legion-verdict runs of a suite.
 // GitHub makes one check suite of an App for each commit it makes check runs on, and a run that is
-// rerun counts as another, so a head that fills either page is read over REST (legionVerdicts). A
+// rerun counts as another, so a head that fills either page is read over REST (sweptPullRequest.view). A
 // page is 50 pull requests, not 100: on 2026-11-30, two of five reads of a page of 100 with the
 // head checks failed on GitHub's side (a 504 after 11.5 seconds, and an error page), and a failed
 // page fails the repository's pass, while 24 pages of 50 over two whole passes of 563 open pull
@@ -156,31 +156,50 @@ type sweptStatus struct {
 	} `json:"creator"`
 }
 
-// legionVerdicts is what the listing shows of pull's head (spec R19): the App's legion-verdict runs
-// there and its newest legion-verdict status, nil where it has none, and whether the listing shows
-// the head whole. It does not where the last commit GitHub answered is not the head the pull request
-// names, GitHub nulled a field it refused or answered the page with errors (unread), or a page of
-// suites or of runs has more: the head's write then reads it over REST, as each head's did before.
-func (pull sweptPullRequest) legionVerdicts() ([]sweptRun, *sweptStatus, bool) {
+// view is what the listing shows of pull's head (headView), bot being the id of the App's bot user,
+// 0 for none known, which shows no status; and whether it shows the head whole. It does not where
+// the last commit GitHub answered is not the head the pull request names, GitHub nulled a field it
+// refused or answered the page with errors (unread), or a page of suites or of runs has more. Nor
+// does it where the newest legion-verdict status there is another account's and no write read what
+// lies beneath it (under, verdictWriter.under): GraphQL names the newest status of each context
+// alone. The head's write then reads it over REST.
+func (pull sweptPullRequest) view(bot int64, under func(node string) (*shownStatus, bool)) (headView, bool) {
 	if pull.unread || len(pull.Commits.Nodes) != 1 {
-		return nil, nil, false
+		return headView{}, false
 	}
 	commit := pull.Commits.Nodes[0].Commit
 	if commit.OID != pull.HeadRefOid || commit.CheckSuites == nil || commit.CheckSuites.PageInfo.HasNextPage {
-		return nil, nil, false
+		return headView{}, false
 	}
-	var runs []sweptRun
+	var view headView
 	for _, suite := range commit.CheckSuites.Nodes {
 		if suite.CheckRuns == nil || suite.CheckRuns.PageInfo.HasNextPage {
-			return nil, nil, false
+			return headView{}, false
 		}
-		runs = append(runs, suite.CheckRuns.Nodes...)
+		for _, run := range suite.CheckRuns.Nodes {
+			view.runs = append(view.runs, shownRun{id: run.DatabaseID, conclusion: strings.ToLower(run.Conclusion),
+				output: checkOutput{Title: run.Title, Summary: run.Summary}})
+		}
 	}
-	var status *sweptStatus
-	if commit.Status != nil {
-		status = commit.Status.Context
+	newest := commit.newestStatus()
+	if bot == 0 || newest == nil {
+		return view, true
 	}
-	return runs, status, true
+	if newest.Creator.DatabaseID == bot {
+		view.status = &shownStatus{nodeID: newest.ID, state: strings.ToLower(newest.State)}
+		return view, true
+	}
+	status, read := under(newest.ID)
+	view.status = status
+	return view, read
+}
+
+// newestStatus is the commit's newest legion-verdict status as the listing shows it, nil for none.
+func (commit sweptCommit) newestStatus() *sweptStatus {
+	if commit.Status == nil {
+		return nil
+	}
+	return commit.Status.Context
 }
 
 // sweptListing is a repository's open pull requests as the sweep read them (openPullRequests), the
@@ -355,6 +374,7 @@ func (w *workflowRuntime) sweepRepository(ctx context.Context, entry config.Verd
 	}
 	var heads []string
 	atHead := map[string][]sweptPullRequest{}
+	newest := map[string]bool{}
 	for _, pull := range listed.pulls {
 		key, legion := legionHead(pull.HeadRefName, !pull.IsCrossRepository)
 		switch {
@@ -369,7 +389,13 @@ func (w *workflowRuntime) sweepRepository(ctx context.Context, entry config.Verd
 			heads = append(heads, pull.HeadRefOid)
 		}
 		atHead[pull.HeadRefOid] = append(atHead[pull.HeadRefOid], pull)
+		if len(pull.Commits.Nodes) == 1 {
+			if status := pull.Commits.Nodes[0].Commit.newestStatus(); status != nil {
+				newest[status.ID] = true
+			}
+		}
 	}
+	w.verdicts.keepBeneath(serving, newest)
 	bot := appauth.BotUserID(verdictLease.Identity)
 	queued := 0
 	for _, head := range heads {
@@ -420,24 +446,14 @@ func sweptAtHead(listed []sweptPullRequest) []sweptPullRequest {
 }
 
 // sweptHeadOwed says whether the writer owes a write at the head pulls, the open pull requests the
-// head is decided over (sweptAtHead), stand at (spec R19, "The writers' sweep"), from what the
-// listing shows of the head (legionVerdicts), the head's decision from the record (decideListed,
-// combined over pulls as atHead combines them) and what the record holds the daemon wrote there.
-// What each run and status of the App there should show is the head's conclusion, or failure where
-// the head has none, as writeDecided writes it. A write is owed where:
-//   - the listing does not show the head whole, which the write then reads over REST;
-//   - the head has a conclusion and no run of the App is there, a verdict held and not yet written;
-//   - a run of the App there is one the record does not hold, or shows another conclusion, title
-//     or summary than the head's decision gives it (verdictOutput);
-//   - the newest legion-verdict status there is not one of the App's bot, bot being its user's id,
-//     so an older one of the bot's may stand under it, which only the REST listing shows; or it is
-//     one the record does not hold by its node id, or shows another state. A runtime that knows no
-//     bot id writes over no status, as writeDecided writes over none.
-//
-// A head with no run or status of the App and no conclusion owes nothing, and reads nothing of the
+// head is decided over (sweptAtHead), stand at: where the listing does not show the head whole
+// (sweptPullRequest.view), which the write then reads over REST, or where owedWrites owes anything
+// at what it shows, the head's decision from the record (decideListed, combined over pulls as
+// atHead combines them) and what the record holds the daemon wrote there. bot is the id of the
+// App's bot user. A head the listing shows no run or status of the App at reads nothing of the
 // record's writes.
 func (w *workflowRuntime) sweptHeadOwed(ctx context.Context, entry config.VerdictRepository, pulls []sweptPullRequest, bot int64) (bool, error) {
-	runs, status, whole := pulls[0].legionVerdicts()
+	view, whole := pulls[0].view(bot, w.verdicts.under)
 	if !whole {
 		return true, nil
 	}
@@ -450,27 +466,14 @@ func (w *workflowRuntime) sweptHeadOwed(ctx context.Context, entry config.Verdic
 		decisions = append(decisions, decided)
 	}
 	decided := combinedAtHead(decisions)
-	if bot == 0 {
-		status = nil
-	}
-	if len(runs) == 0 && status == nil || decided.conclusion != verdict.None && len(runs) == 0 {
-		return decided.conclusion != verdict.None, nil
-	}
-	recorded, err := w.recordedVerdictWrites(ctx, verdictTarget{repository: entry.Repository, head: decided.head}, &headWrites{})
-	if err != nil {
-		return false, err
-	}
-	over := decided.conclusion
-	if over == verdict.None {
-		over = verdict.Failure
-	}
-	output := verdictOutput(decided.kind, over)
-	for _, run := range runs {
-		if !recorded.runs[run.DatabaseID] || !strings.EqualFold(run.Conclusion, string(over)) || run.Title != output["title"] || run.Summary != output["summary"] {
-			return true, nil
+	var recorded verdictWritesAt
+	if len(view.runs) > 0 || view.status != nil {
+		var err error
+		if recorded, err = w.recordedVerdictWrites(ctx, verdictTarget{repository: entry.Repository, head: decided.head}, &headWrites{}); err != nil {
+			return false, err
 		}
 	}
-	return status != nil && (status.Creator.DatabaseID != bot || !recorded.statusNodes[status.ID] || !strings.EqualFold(status.State, string(over))), nil
+	return !owedWrites(decided, view, recorded).none(), nil
 }
 
 // openPullRequests is every open pull request of repository, read sweptPullsPerPage to a page

@@ -210,7 +210,7 @@ func (g *sweepGitHub) listOpen(t *testing.T, w http.ResponseWriter, r *http.Requ
 		}
 		node := map[string]any{"number": pull.number, "headRefName": pull.ref, "headRefOid": pull.head, "isCrossRepository": pull.fork,
 			"updatedAt": time.Date(2026, 11, 21, 7, 0, 0, 0, time.UTC),
-			"commits": map[string]any{"nodes": []any{map[string]any{"commit": commit}}}}
+			"commits":   map[string]any{"nodes": []any{map[string]any{"commit": commit}}}}
 		if sent.Variables["reviews"] == true {
 			reviews := []map[string]any{}
 			for _, review := range latestOpinionated(pull.reviews) {
@@ -964,7 +964,7 @@ func settledHeads(n int) ([]sweptPull, func(*testing.T, *store.Pool), []fakeRun)
 		pulls = append(pulls, sweptPull{number: 1000 + i, ref: fmt.Sprintf("feature/settled-%d", i), head: fmt.Sprintf("settled-%d", i)})
 		if i%2 == 0 {
 			runs = append(runs, fakeRun{ID: int64(50000 + i), Head: pulls[i].head, Name: verdict.CheckName, Conclusion: "success", App: verdictAppSlug,
-				Title: output["title"], Summary: output["summary"]})
+				Title: output.Title, Summary: output.Summary})
 		}
 	}
 	seed := func(t *testing.T, pool *store.Pool) {
@@ -1290,6 +1290,48 @@ func TestTheSweepWritesOverTheBotsStatusAtTheHeadsOwnConclusion(t *testing.T) {
 	rig.swept(t)
 	if rest := restCalls(rig.github.callsFrom(seen)); len(rest) != 0 {
 		t.Fatalf("the next pass's REST calls = %v, want none", rest)
+	}
+}
+
+// At a head whose newest legion-verdict status another account made, GraphQL lists the newest
+// status of each context alone, so the listing cannot show a status of the App's bot beneath it,
+// and the first pass reads that head over REST and writes what the statuses there owe. The next
+// pass, which lists the same newest status, knows what lies beneath it and makes no REST call for
+// the head: a person's status over none of the bot's owes nothing, and the bot's own status over
+// the person's is newest after the first pass's write.
+func TestTheSweepReadsUnderAnotherAccountsStatusOnce(t *testing.T) {
+	t.Parallel()
+	persons := fakeStatus{ID: 900005, Head: "settled-1", Context: verdict.CheckName, State: "success", Creator: "a-writer"}
+	for _, tc := range []struct {
+		name     string
+		statuses []fakeStatus
+		written  bool
+	}{
+		{"no status of the App's bot beneath", []fakeStatus{persons}, false},
+		{"a status of the App's bot beneath that the record does not hold",
+			[]fakeStatus{{ID: 900004, Head: "settled-1", Context: verdict.CheckName, State: "success", Creator: verdictAppLogin}, persons}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pulls, seed, runs := settledHeads(10)
+			rig := newSweepRig(t, nil, []config.VerdictRepository{widgetsEntry}, seed, pulls...)
+			rig.sweep.perPage = sweptPullsPerPage
+			rig.foreign(runs, tc.statuses)
+			rig.swept(t)
+			want := []string{"GET /repos/acme/widgets/commits/settled-1/check-runs", "GET /repos/acme/widgets/commits/settled-1/statuses"}
+			if tc.written {
+				want = append(want, "POST /repos/acme/widgets/statuses/settled-1")
+			}
+			slices.Sort(want)
+			if rest := restCalls(rig.github.callsFrom(0)); !slices.Equal(rest, want) {
+				t.Fatalf("the first pass's REST calls = %v, want settled-1 read over REST: %v", rest, want)
+			}
+			seen := len(rig.github.callsFrom(0))
+			rig.swept(t)
+			if rest := restCalls(rig.github.callsFrom(seen)); len(rest) != 0 {
+				t.Fatalf("the next pass's REST calls = %v, want none: nothing is owed at settled-1", rest)
+			}
+		})
 	}
 }
 

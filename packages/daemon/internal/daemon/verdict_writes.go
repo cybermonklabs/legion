@@ -91,8 +91,58 @@ type verdictWriter struct {
 	// met it, so it holds no call on another owner, and none of the review App's reads, which keep
 	// their own wait (workflowRuntime.limitedUntil): no verdict code reads or writes that one.
 	limits map[rateLimitKey]time.Time
+	// beneath is, by the node id of a head's newest legion-verdict status that another account than
+	// the App's bot created, what a write's REST listing showed beneath it (restHeadView). GraphQL
+	// names the newest status of each context alone, so the writers' sweep reads here what its
+	// listing cannot show (sweptPullRequest.view). GitHub changes no status, and a newer status of
+	// the bot would be the head's newest itself, so what lies beneath a status stays as listed.
+	beneath map[string]beneathStatus
 	// tokenMode logs once that the implement App mints no verdict token.
 	tokenMode sync.Once
+}
+
+// beneathStatus is what lies beneath a head's newest legion-verdict status that another account
+// created: the newest status of the App's bot there, nil for none, and the repository, as GitHub
+// serves it, lowercased, so the sweep of that repository drops what it no longer lists
+// (keepBeneath).
+type beneathStatus struct {
+	repository string
+	status     *shownStatus
+}
+
+// see keeps status, nil for none, as the newest status of the App's bot beneath node, a head's
+// newest legion-verdict status of repository that another account created. A status GitHub named
+// no node id of is kept nowhere.
+func (v *verdictWriter) see(repository ghrepo.Repository, node string, status *shownStatus) {
+	if node == "" {
+		return
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.beneath[node] = beneathStatus{repository: strings.ToLower(repository.String()), status: status}
+}
+
+// under is the newest status of the App's bot beneath node, nil for none, and whether a write has
+// read what lies beneath it (see).
+func (v *verdictWriter) under(node string) (*shownStatus, bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	kept, read := v.beneath[node]
+	return kept.status, read
+}
+
+// keepBeneath drops what the writer keeps beneath each status of repository but listed, the node
+// ids of the newest statuses the writers' sweep listed there now, so it holds no more than the open
+// heads of each verdict repository show.
+func (v *verdictWriter) keepBeneath(repository ghrepo.Repository, listed map[string]bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	name := strings.ToLower(repository.String())
+	for node, kept := range v.beneath {
+		if kept.repository == name && !listed[node] {
+			delete(v.beneath, node)
+		}
+	}
 }
 
 // rateLimitKey names one of GitHub's rate-limit budgets on one owner's installation of the
@@ -138,7 +188,7 @@ func newVerdictWriter(entries []config.VerdictRepository, appID string, mint ver
 		}
 	}
 	return &verdictWriter{entries: entries, appID: id, mint: mint, bound: issueRead, pending: map[string]int{}, ended: make(chan struct{}),
-		wake: make(chan struct{}, 1), foreign: map[string]string{}, limits: map[rateLimitKey]time.Time{}}
+		wake: make(chan struct{}, 1), foreign: map[string]string{}, limits: map[rateLimitKey]time.Time{}, beneath: map[string]beneathStatus{}}
 }
 
 // hold records that GitHub's rate limit on budget stands on owner for another after, keeping the
@@ -566,8 +616,8 @@ func (w *workflowRuntime) decideHead(ctx context.Context, entry config.VerdictRe
 			return verdictDecision{}, err
 		}
 	}
-	if decided.conclusion == verdict.None && standing {
-		decided.conclusion = verdict.Failure
+	if standing {
+		decided.conclusion = shownConclusion(decided.conclusion)
 	}
 	return decided, nil
 }
