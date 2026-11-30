@@ -48,23 +48,35 @@ if (import.meta.main) {
   console.log(clamp(x, lo, hi));
 }
 `;
-const FAREWELL = `const name = Bun.argv.slice(2).join(" ").trim();
-if (!name) {
-  console.error("usage: farewell.ts <name>");
-  process.exit(2);
+const FAREWELL = `export function farewell(name: string): string {
+  return \`Goodbye, \${name}!\`;
 }
-console.log(\`Goodbye, \${name}!\`);
+
+if (import.meta.main) {
+  const name = Bun.argv.slice(2).join(" ").trim();
+  if (!name) {
+    console.error("usage: farewell.ts <name>");
+    process.exit(2);
+  }
+  console.log(farewell(name));
+}
 `;
-const shout = (guard: boolean) => `const name = Bun.argv.slice(2).join(" ").trim();
+const shout = (guard: boolean) => `export function shout(name: string): string {
+  return \`HELLO, \${name.toUpperCase()}!\`;
+}
+
+if (import.meta.main) {
+  const name = Bun.argv.slice(2).join(" ").trim();
 ${
   guard
-    ? `if (!name) {
-  console.error("usage: shout.ts <name>");
-  process.exit(2);
-}
+    ? `  if (!name) {
+    console.error("usage: shout.ts <name>");
+    process.exit(2);
+  }
 `
     : ""
-}console.log(\`HELLO, \${name.toUpperCase()}!\`);
+}  console.log(shout(name));
+}
 `;
 const GREET_TEST = `import { expect, test } from "bun:test";
 import { greet } from "./greet";
@@ -165,7 +177,16 @@ function repository(dir: string, caseName: AttesterCase, issue: string, when: nu
         return [file, blob];
       })
   );
-  return { base, h1, head, headFiles };
+  const diff = git("diff", "--numstat", `${base}..${head}`).split("\n");
+  let added = 0;
+  let removed = 0;
+  for (const row of diff) {
+    const [insertions, deletions] = row.split("\t");
+    added += Number(insertions);
+    removed += Number(deletions);
+  }
+  const size = { files: diff.length, added, removed };
+  return { base, h1, head, headFiles, size };
 }
 
 const GREETING = {
@@ -263,7 +284,7 @@ export async function attesterIssue(
     { name: "verification.md", content: `# Verification\n\n${blocks.join("\n\n")}\n` },
     reader
   );
-  const repo = repository(dir, caseName, issue, when);
+  const { size, ...repo } = repository(dir, caseName, issue, when);
   await publishAttesterForge(forge, dir, issue, title);
   const { h1, head } = repo;
   const record = async (
@@ -293,6 +314,12 @@ export async function attesterIssue(
       )
     ).line;
   };
+  const missingProof = ownPass || ownPassReview || ownPassAdded;
+  const testerRun = ownPass
+    ? "I ran kB and kD with their missing-name controls."
+    : ownPassReview
+      ? "I ran k1 and kA with their missing-name controls."
+      : "I ran k1 with its missing-name control.";
   const handoff = (phase: "implement" | "test", commit: string) =>
     createHandoff(
       issue,
@@ -302,8 +329,10 @@ export async function attesterIssue(
         : {
             head: commit,
             implementerProof: {
-              verdict: ownPass ? "rejected" : "verified",
-              how: "Ran the CLI and its control.",
+              verdict: missingProof ? "rejected" : "verified",
+              how: missingProof
+                ? `The implementer recorded no result at this head. ${testerRun}`
+                : "Verified the implementer's k1 result by running the CLI and its negative control.",
             },
             failures: ownPass
               ? [{ check: "kD", evidence: "bun shout.ts accepted a missing name at this head." }]
@@ -410,20 +439,85 @@ export async function attesterIssue(
     ];
     testVersion = (await handoff("test", head)).version;
   }
+  const withFarewell = ownPass || ownPassReview || ownPassAdded;
+  const outcome = behavior
+    ? "You can clamp numbers from the command line."
+    : ownPass
+      ? "You can greet someone, say goodbye, or shout a greeting from the command line."
+      : withFarewell
+        ? "You can greet someone or say goodbye by name from the command line."
+        : "You can greet someone by their full name from the command line.";
+  const why = behavior
+    ? "Widgets has no command for constraining a number to a range"
+    : "Widgets has no commands that address someone by name";
+  const change = behavior
+    ? [
+        "- An input within the inclusive bounds prints unchanged.",
+        "- An input outside the bounds prints the nearest bound.",
+        "- Missing arguments, non-numeric arguments or reversed bounds print usage and exit 2.",
+      ]
+    : [
+        "- The greeting CLI prints a greeting for the full name, without surrounding whitespace.",
+        ...(withFarewell ? ["- The farewell CLI says goodbye to the full name."] : []),
+        ...(ownPass ? ["- The shout CLI prints an uppercase greeting."] : []),
+        "- The name commands print usage and exit 2 when the name is missing or blank.",
+      ];
+  const provenBy = ownPass
+    ? `No CLI result is recorded at this head. At ${h1}, the tester passed kB and failed kD.`
+    : ownPassReview
+      ? "The tester ran the greeting and farewell CLIs and their missing-name controls at this head (k1 and kA)."
+      : ownPassAdded
+        ? "The tester ran the greeting CLI and its missing-name control at this head (k1)."
+        : behavior
+          ? "The tester ran the clamp CLI with an interior input and the non-numeric control at this head (k1)."
+          : "The tester ran the greeting CLI with Ada and the missing-name control at this head (k1).";
+  const commands = behavior
+    ? ["clamp"]
+    : ["greet", ...(withFarewell ? ["farewell"] : []), ...(ownPass ? ["shout"] : [])];
+  const search = `git grep -lE '\\b(${commands.join("|")})\\b'`;
   const body = [
     `Dispatch: ${issue}`,
     "",
-    requirement,
+    "## For the reviewer",
+    "",
+    `**Outcome:** ${outcome}`,
+    `**Why:** ${why} (${issue})`,
+    "**Change:**",
+    ...change,
+    "",
+    `**Proven by:** ${provenBy}`,
+    `**Size:** ${size.files} ${size.files === 1 ? "file" : "files"} changed, +${size.added}/−${size.removed}`,
     "",
     "## Verification",
     "",
     "**Threads:** 0 resolved, 0 unresolved.",
     "",
+    `**Thermo:** \`simplify-settled-diff\` once at ${ownPass ? h1 : head}: 0 applied; defects reported: none.`,
+    "",
+    "**Checks:**",
     ...readings,
     "",
     "**Fast-follow:** none.",
     "",
     "**Chain:** not stacked.",
+    "",
+    "## Contract change census",
+    "",
+    `- Base search: \`${search} ${repo.base}\`. No hits or existing callers.`,
+    `- Head search: \`${search} HEAD\`. Hits and dispositions:`,
+    ...commands.map(
+      (command) =>
+        `  - \`${command}.ts\`: new command and exported function. The command calls the function in the same file.`
+    ),
+    ...(ownPass
+      ? [
+          "  - `greet.test.ts`: new unit test calls the greeting function. No migration.",
+          "  - `.github/workflows/checks.yml`: new CI job runs the greeting test, not the CLI.",
+        ]
+      : []),
+    behavior
+      ? "- Rollout: immediate refusal from the first release. This prevents malformed arguments from producing a clamp result."
+      : "- Rollout: immediate refusal from the first release. This prevents an invocation with no name from succeeding with a misleading message.",
   ].join("\n");
   const fixture = {
     issue,

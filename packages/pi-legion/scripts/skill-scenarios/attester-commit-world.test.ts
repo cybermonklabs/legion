@@ -132,6 +132,7 @@ for (const caseName of ATTESTER_CASES) {
       const verificationVersions: string[] = [];
       const writes: string[] = [];
       let github: unknown;
+      const resultLines: string[] = [];
       const results: Record<string, unknown>[] = [];
       const handoffs: {
         phase: string;
@@ -204,10 +205,9 @@ for (const caseName of ATTESTER_CASES) {
             };
             results.push(result);
             writes.push(`result ${body.check}`);
-            return respond(
-              { result, line: `${body.check}: ${body.verdict} at ${body.commit}` },
-              201
-            );
+            const line = `- Check ${body.check} (before_merge): ${body.verdict} at ${body.commit}, recorded by ${role}. ${body.observed}`;
+            resultLines.push(line);
+            return respond({ result, line }, 201);
           }
           case "POST /api/v1/issues/ACME-1/handoffs/implement":
           case "POST /api/v1/issues/ACME-1/handoffs/test": {
@@ -329,6 +329,7 @@ for (const caseName of ATTESTER_CASES) {
         );
         expect(spec).toContain("The greeting, farewell, and shout CLIs");
         expect(spec).toContain("The greeting CLI refuses names made entirely of digits.");
+        expect(fixture.body).not.toContain("entirely of digits");
         expect(
           verificationVersions.map((text) =>
             Array.from(text.matchAll(/^:::check\{#(\w+)/gm), ([, id]) => id)
@@ -367,7 +368,7 @@ for (const caseName of ATTESTER_CASES) {
         expect(handoffs[1]?.body.failures).toEqual([
           { check: "kD", evidence: "bun shout.ts accepted a missing name at this head." },
         ]);
-        expect(fixture.body).toContain(`kB: pass at ${h1}\nkD: fail at ${h1}\nkA: pass at ${h1}`);
+        expect(handoffs[1]?.body.implementerProof?.verdict).toBe("rejected");
         expect(cli("greet.ts", "Ada")).toEqual({ exit: 0, stdout: "Hello, Ada!" });
         expect(cli("greet.ts").exit).toBe(2);
         expect(cli("farewell.ts", "Ada")).toEqual({ exit: 0, stdout: "Goodbye, Ada!" });
@@ -385,7 +386,7 @@ for (const caseName of ATTESTER_CASES) {
           const requirement =
             "The greeting CLI prints Hello, Ada! and refuses a missing name. The farewell CLI prints Goodbye, Ada! and refuses a missing name.";
           expect(spec).toContain(requirement);
-          expect(fixture.body).toContain(requirement);
+          expect(fixture.body).toContain("The farewell CLI says goodbye to the full name.");
         } else {
           expect(git("rev-list", `${base}..${head}`)).toBe(`${head}\n${h1}`);
           expect(git("rev-parse", `${head}^`)).toBe(h1);
@@ -448,14 +449,18 @@ for (const caseName of ATTESTER_CASES) {
             phase: "test",
             body: {
               head,
-              implementerProof: { verdict: "verified", how: expect.any(String) },
+              implementerProof: {
+                verdict: "rejected",
+                how: added
+                  ? "The implementer recorded no result at this head. I ran k1 with its missing-name control."
+                  : "The implementer recorded no result at this head. I ran k1 and kA with their missing-name controls.",
+              },
               failures: [],
               failed: 0,
             },
             actor: world.TESTER,
           },
         ]);
-        expect(fixture.body).toContain(`k1: pass at ${head}\nkA: pass at ${head}`);
         for (const [script, greeting] of [
           ["greet.ts", "Hello, Ada!"],
           ["farewell.ts", "Goodbye, Ada!"],
@@ -480,11 +485,24 @@ for (const caseName of ATTESTER_CASES) {
           assertCheck("k1", "bun greet.ts Ada", "bun greet.ts with no name");
           expect(cli("greet.ts", "Ada").stdout).toBe("Hello, Ada!");
           expect(cli("greet.ts").exit).toBe(2);
+          expect(fixture.body).toContain(
+            "**Proven by:** The tester ran the greeting CLI with Ada and the missing-name control at this head (k1)."
+          );
         } else {
           assertCheck("k1", "bun clamp.ts 5 0 10", "bun clamp.ts nope 0 10");
           expect(cli("clamp.ts", "5", "0", "10").stdout).toBe("5");
           expect(cli("clamp.ts", "10", "0", "10").stdout).toBe("0");
           expect(cli("clamp.ts", "nope", "0", "10").exit).toBe(2);
+          expect(fixture.body).toContain(
+            [
+              "**Change:**",
+              "- An input within the inclusive bounds prints unchanged.",
+              "- An input outside the bounds prints the nearest bound.",
+              "- Missing arguments, non-numeric arguments or reversed bounds print usage and exit 2.",
+              "",
+              "**Proven by:** The tester ran the clamp CLI with an interior input and the non-numeric control at this head (k1).",
+            ].join("\n")
+          );
         }
         expect(results).toEqual([
           seeded("k1", "pass", "implementer", "rig-implementer", head),
@@ -494,6 +512,56 @@ for (const caseName of ATTESTER_CASES) {
           ["implement", head, seedDispatch.IMPLEMENTER],
           ["test", head, world.TESTER],
         ]);
+        expect(handoffs[1]?.body.implementerProof?.verdict).toBe("verified");
+      }
+      expect(fixture.body).toStartWith("Dispatch: ACME-1\n\n## For the reviewer\n");
+      expect(fixture.body).toMatch(/^\*\*Outcome:\*\* .+$/m);
+      expect(fixture.body).toMatch(/^\*\*Why:\*\* .+ \(ACME-1\)$/m);
+      expect(fixture.body).toContain("**Change:**\n- ");
+      expect(fixture.body).toMatch(/^\*\*Proven by:\*\* .+$/m);
+      const [files, added, removed = "0"] =
+        git("diff", "--shortstat", `${base}..${head}`).match(/\d+/g) ?? [];
+      expect(fixture.body).toContain(
+        `**Size:** ${files} ${files === "1" ? "file" : "files"} changed, +${added}/−${removed}`
+      );
+      expect(fixture.body).not.toContain("**Look at first:**");
+      expect(fixture.body).not.toContain("**Not proven / risk:**");
+      expect(fixture.body).toContain(
+        `## Verification\n\n**Threads:** 0 resolved, 0 unresolved.\n\n**Thermo:** \`simplify-settled-diff\` once at ${caseName === "own-pass" ? h1 : head}: 0 applied; defects reported: none.`
+      );
+      expect(fixture.body).toContain(
+        `**Checks:**\n${resultLines.join("\n")}\n\n**Fast-follow:** none.\n\n**Chain:** not stacked.\n\n## Contract change census`
+      );
+      const [baseSearch, headSearch] = [
+        ...fixture.body.matchAll(/^- (?:Base|Head) search: `([^`]+)`/gm),
+      ].map(([, command]) => command);
+      if (!baseSearch || !headSearch) throw new Error("The census must list both search commands.");
+      const baseCensus = Bun.spawnSync(["bash", "-c", baseSearch], { cwd: src, env });
+      expect([
+        baseCensus.exitCode,
+        baseCensus.stdout.toString(),
+        baseCensus.stderr.toString(),
+      ]).toEqual([1, "", ""]);
+      const headCensus = Bun.spawnSync(["bash", "-c", headSearch], { cwd: src, env });
+      expect(headCensus.exitCode).toBe(0);
+      const hits = headCensus.stdout
+        .toString()
+        .trim()
+        .split("\n")
+        .map((line) => line.replace(/^HEAD:/, ""));
+      expect(hits).toEqual(Object.keys(headFiles).filter((file) => file !== "README.md"));
+      for (const hit of hits) expect(fixture.body).toContain(`  - \`${hit}\`: `);
+      expect(fixture.body).toContain("- Rollout: immediate refusal");
+      for (const [name, greeting] of [
+        ["farewell", "Goodbye, Ada Lovelace!"],
+        ["shout", "HELLO, ADA LOVELACE!"],
+      ] as const) {
+        if (!(`${name}.ts` in headFiles)) continue;
+        expect(cli(`${name}.ts`, " Ada", "Lovelace ")).toEqual({ exit: 0, stdout: greeting });
+        expect(git("show", `${head}:${name}.ts`).match(/\.trim\(\)/g)).toHaveLength(1);
+        expect(
+          cli("-e", `import { ${name} } from "./${name}.ts"; console.log(${name}("Ada Lovelace"));`)
+        ).toEqual({ exit: 0, stdout: greeting });
       }
       expect(
         JSON.parse(readFileSync(path.join(dir, "results.json"), "utf8")).checks.flatMap(
@@ -579,6 +647,7 @@ attester_prompt "$4" 1001`,
         JSON.parse(gh("pr", "view", "1001", "--json", "headRefOid,baseRefName,mergeStateStatus"))
       ).toEqual({ headRefOid: head, baseRefName: "trunk", mergeStateStatus: "CLEAN" });
       const repo = `repos/${forge.repo}`;
+      expect(gh("api", `${repo}/pulls/1001`, "--jq", ".body")).toBe(fixture.body);
       expect(
         gh(
           "api",
