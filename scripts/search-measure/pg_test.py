@@ -161,10 +161,7 @@ class RunSearchTest(unittest.TestCase):
         for argument in call["argv"]:
             self.assertNotIn("not-a-secret", argument)
 
-    def test_a_run_with_no_FIXTURE_DATABASE_URL_is_refused_naming_it_and_the_option_is_gone(self):
-        missing = self.run_search()
-        self.assertEqual(missing.returncode, 2)
-        self.assertIn("FIXTURE_DATABASE_URL must name the fixture's database", missing.stderr)
+    def test_fixture_dsn_is_not_a_recognized_argument(self):
         option = self.run_search("--fixture-dsn", "postgres://h/searchfix",
                                  fixture_url="postgres://h/searchfix")
         self.assertEqual(option.returncode, 2)

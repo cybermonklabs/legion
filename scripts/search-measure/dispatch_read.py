@@ -16,35 +16,54 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+SEARCH_QUALITY_VERSION = "1"
+SEARCH_USER_AGENT = f"dispatch-search-quality/{SEARCH_QUALITY_VERSION}"
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # A redirect is not a 200 answer, and must not send the bearer to another route.
+        return None
+
 
 class ReadOnlyDispatch:
     """GET-only client of one Dispatch server."""
 
-    def __init__(self, base=None, token=None, timeout=120.0):
+    def __init__(self, base=None, token=None, timeout=120.0, user_agent=None):
         self.base = (base or os.environ["DISPATCH_URL"]).rstrip("/")
         self.token = token or _token()
         self.timeout = timeout
+        self.user_agent = user_agent
 
     def get(self, path, tries=5):
         """GET path and decode its JSON, retrying a transport error or a 5xx."""
+        return self._get(path, tries, json.load)
+
+    def get_bytes(self, path, tries=5):
+        """GET path and return its response bytes without decoding them."""
+        return self._get(path, tries, lambda answer: answer.read())
+
+    def _get(self, path, tries, decode):
         url = self.base + path
-        last = None
+        last, status = None, None
+        headers = {"Authorization": "Bearer " + self.token}
+        if self.user_agent is not None:
+            headers["User-Agent"] = self.user_agent
         for attempt in range(tries):
-            request = urllib.request.Request(
-                url, headers={"Authorization": "Bearer " + self.token}, method="GET"
-            )
+            if attempt:
+                time.sleep(1.0 * attempt)
+            request = urllib.request.Request(url, headers=headers, method="GET")
             try:
                 with urllib.request.urlopen(request, timeout=self.timeout) as answer:
-                    return json.load(answer)
+                    return decode(answer)
             except urllib.error.HTTPError as error:
                 body = error.read()[:400].decode("utf-8", "replace")
-                last = f"{error.code} {body}"
+                last, status = f"{error.code} {body}", error.code
                 if error.code < 500:
                     raise DispatchRefused(error.code, body) from error
             except Exception as error:  # noqa: BLE001 - a transport error is worth another try
-                last = repr(error)
-            time.sleep(1.0 * (attempt + 1))
-        raise RuntimeError(f"GET {path}: {last}")
+                last, status = repr(error), None
+        raise DispatchUnanswered(path, status, last)
 
     def paged(self, path, key, limit=200):
         """Every row of a route that pages with limit and offset."""
@@ -66,6 +85,18 @@ class DispatchRefused(Exception):
         super().__init__(f"{status}: {body}")
         self.status = status
         self.body = body
+
+
+class DispatchUnanswered(RuntimeError):
+    """Every try of a GET failed. status is the last try's HTTP status, None for a transport error.
+
+    The message names the path, which for a search holds the query: a record that must carry no
+    Dispatch text keeps the class and the status alone.
+    """
+
+    def __init__(self, path, status, last):
+        super().__init__(f"GET {path}: {last}")
+        self.status = status
 
 
 def _token():

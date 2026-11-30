@@ -1,0 +1,651 @@
+"""Exercise the copy Job harness without a pod or a live metadata server."""
+
+import base64
+import gzip
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr
+from pathlib import Path
+from unittest.mock import patch
+
+import copy_run_job as job
+from copy_frames import MAX_LINE_BYTES, FrameWriter, read_frames
+from copy_run import Refused, encode_run_plan, load_profile, load_spec
+from quality_dispatch import read_seeded_items
+from quality_run import read_saved_run, write_saved_run
+
+HERE = Path(__file__).resolve().parent
+
+
+class BootstrapTest(unittest.TestCase):
+    @unittest.skipUnless(all(shutil.which(name) for name in ("bash", "gzip", "sha256sum")),
+                         "bash, gzip and sha256sum are required")
+    def test_the_bash_error_frame_and_end_are_readable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory, "bootstrap.log")
+            log.write_text("".join(f"apt line {n} " + "x" * 300 + "\n" for n in range(1, 31)), encoding="utf-8")
+            result = subprocess.run(
+                ["bash", "-c", 'source "$1"; bootstrap_log=$2; set -euo pipefail; bootstrap_error packages 17',
+                 "copy-run-test", str(HERE / "copy_run_entry.sh"), str(log)],
+                capture_output=True, text=True, check=True, timeout=10)
+        self.assertEqual(result.stderr, "")
+        self.assertTrue(all(len(line.encode()) <= MAX_LINE_BYTES for line in result.stdout.splitlines()))
+        [record] = read_frames(result.stdout.splitlines())
+        tail = base64.b64decode(record.pop("log_tail_b64")).decode().splitlines()
+        self.assertEqual(record, {"kind": "error", "message": "Bootstrap failed", "step": "packages",
+                                  "exit_status": 17})
+        # The last 20 lines, each cut to 200 characters.
+        self.assertEqual([line.split()[2] for line in tail], [str(n) for n in range(11, 31)])
+        self.assertEqual({len(line) for line in tail}, {200})
+
+
+class ProbeTest(unittest.TestCase):
+    def setUp(self):
+        self.output = io.StringIO()
+        self.result = None
+        self.versions = {"kind": "versions", "packages": {"postgresql-18": "18.1"}, "pg_textsearch": "1.3.1"}
+
+    def run_spec(self, spec_name="probe.json"):
+        profile = load_profile(HERE / "testdata" / "copy_run_profile.example.json")
+        spec = load_spec(HERE / "runs" / spec_name, profile, env={"COPY_RUN_RECORD_ISSUE": "ACME-1"})
+        plan = spec | {"tool_commit": "a" * 40, "run_id": "example-run"}
+        with (patch.object(job, "installed_versions", return_value=self.versions),
+              patch.object(job, "resources", side_effect=lambda step, _: {
+                  "kind": "resources", "step": step, "df": "example df", "memory_peak_bytes": 1000,
+              }), redirect_stderr(io.StringIO())):
+            self.result = job.main([encode_run_plan(plan)], out=self.output)
+        lines = self.output.getvalue().splitlines()
+        self.assertTrue(lines[-1].startswith("CRF1 END "))
+        self.assertTrue(all(len(line) + 1 <= MAX_LINE_BYTES for line in lines))
+        return read_frames(lines)
+
+    def test_main_frames_each_probe_result_and_joins_the_large_record(self):
+        with (patch.object(job, "probe_env", return_value={
+                  "kind": "probe_env", "sent_length": 100_000, "read_length": 100_000, "whole": True,
+              }), patch.object(job, "probe_metadata", return_value={
+                  "kind": "probe_metadata", "status": 404, "expected_denial": True,
+              })):
+            records = self.run_spec()
+        self.assertEqual(self.result, 0)
+        self.assertEqual([r["kind"] for r in records], [
+            "start", "versions", "resources", "probe_chunk", "resources", "probe_env", "resources",
+            "probe_metadata", "resources",
+        ])
+        self.assertEqual(records[0], {"kind": "start", "tool_commit": "a" * 40,
+                                      "run_id": "example-run", "source": "probe"})
+        self.assertEqual(records[1], self.versions)
+        self.assertEqual(len(base64.b64decode(records[3]["data"], validate=True)), 50_000)
+        self.assertGreater(len(self.output.getvalue().splitlines()), len(records) + 1)
+        self.assertEqual(records[5]["read_length"], 100_000)
+        self.assertEqual(records[7]["status"], 404)
+        self.assertEqual([r["step"] for r in records if r["kind"] == "resources"],
+                         ["bootstrap", "probe_chunk", "probe_env", "probe_metadata"])
+
+    def test_a_failed_action_frames_an_error_before_end_without_framing_exception_values(self):
+        with patch.object(job, "probe_env", side_effect=ConnectionError("sensitive detail")):
+            records = self.run_spec()
+        self.assertEqual(self.result, 1)
+        self.assertEqual(records[-1], {"kind": "error", "message": "ConnectionError", "step": "probe"})
+        self.assertEqual(records[-2]["step"], "probe_chunk")
+
+    def test_an_invalid_plan_still_ends_with_a_framed_error(self):
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(job.main(["!"], out=self.output), 1)
+        records = read_frames(self.output.getvalue().splitlines())
+        self.assertEqual([(r["kind"], r["step"]) for r in records], [("error", "run-plan")])
+
+    def test_child_reads_the_complete_environment_value(self):
+        self.assertEqual(job.probe_env(), {"kind": "probe_env", "sent_length": 100_000,
+                                           "read_length": 100_000, "whole": True})
+
+    def test_deadline_probe_sleeps_past_its_deadline_and_fails_if_it_wakes(self):
+        with patch.object(job.time, "sleep") as sleep:
+            records = self.run_spec("probe-deadline.json")
+        sleep.assert_called_once()
+        self.assertGreater(sleep.call_args.args[0], 120)
+        self.assertEqual(self.result, 1)
+        self.assertEqual(records[-3]["kind"], "probe_deadline")
+        self.assertEqual(records[-2]["step"], "probe_deadline")
+        self.assertEqual(records[-1]["kind"], "error")
+
+    def test_oom_probe_records_its_limit_before_allocating(self):
+        before = []
+
+        def exhausted(_):
+            before.extend(self.output.getvalue().splitlines())
+            raise MemoryError
+
+        with patch.object(job, "allocate_past_limit", side_effect=exhausted) as allocate:
+            records = self.run_spec("probe-oom.json")
+        allocate.assert_called_once_with("512Mi")
+        self.assertEqual(records[-3], {"kind": "probe_oom", "memory_limit": "512Mi"})
+        self.assertEqual(before, self.output.getvalue().splitlines()[:-2])
+        self.assertEqual(self.result, 1)
+        self.assertEqual(records[-1]["message"], "MemoryError")
+
+
+class MetadataProbeTest(unittest.TestCase):
+    @patch.object(job, "HTTPConnection")
+    def test_metadata_200_keeps_only_the_member_names_and_types(self, connect):
+        def encode(value):
+            return base64.urlsafe_b64encode(json.dumps(value).encode()).rstrip(b"=")
+
+        connection = connect.return_value
+        answer = connection.getresponse.return_value.__enter__.return_value
+        answer.status = 200
+        answer.read.return_value = b".".join((encode({"alg": "RS256", "kid": "example-key"}),
+                                              encode({"email": "job@example.invalid", "exp": 1,
+                                                      "nested": {"other_key": "example-value"}, "ok": True}),
+                                              b"example-signature"))
+        self.assertEqual(job.probe_metadata(), {
+            "kind": "probe_metadata", "status": 200, "expected_denial": False,
+            "header": {"alg": "str", "kid": "str"},
+            "claims": {"email": "str", "exp": "int", "nested": "dict", "ok": "bool"},
+        })
+        connection.request.assert_called_once_with(
+            "GET", "/computeMetadata/v1/instance/service-accounts/default/identity"
+            "?audience=example.invalid&format=full", headers={"Metadata-Flavor": "Google"})
+
+    def test_shape_accepts_a_token_at_the_byte_cap_without_requiring_an_expiry(self):
+        token = b"e30.e30.signature"
+        at_limit = token.ljust(16_384)
+        self.assertEqual(job.jwt_shape(at_limit), {"header": {}, "claims": {}})
+        for invalid in (at_limit + b" ", token + b"\xff", b"not-a-token"):
+            with self.subTest(length=len(invalid)), self.assertRaisesRegex(job.JobError, "invalid identity token"):
+                job.jwt_shape(invalid)
+
+    @patch.object(job, "HTTPConnection")
+    def test_metadata_denials_are_expected_and_the_response_body_is_not_read(self, connect):
+        answer = connect.return_value.getresponse.return_value.__enter__.return_value
+        for status in (403, 404, 503):
+            with self.subTest(status=status):
+                answer.status = status
+                self.assertEqual(job.probe_metadata(), {
+                    "kind": "probe_metadata", "status": status, "expected_denial": status in (403, 404),
+                })
+        answer.read.assert_not_called()
+
+
+class ResourcesTest(unittest.TestCase):
+    def test_memory_uses_v2_peak_first_then_falls_back_to_v1(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cgroup = Path(directory)
+            self.assertIsNone(job.memory_peak(cgroup))
+            (cgroup / "memory").mkdir()
+            (cgroup / "memory/memory.max_usage_in_bytes").write_text("256\n", encoding="ascii")
+            self.assertEqual(job.memory_peak(cgroup), 256)
+            (cgroup / "memory.peak").write_text("512\n", encoding="ascii")
+            self.assertEqual(job.memory_peak(cgroup), 512)
+
+
+    def test_meminfo_keeps_its_peak_when_memory_falls(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "meminfo")
+            sampler = job.MemorySampler(path)
+            for available in (100, 50, 75):
+                path.write_text(f"MemTotal: 200 kB\nMemAvailable: {available} kB\n", encoding="ascii")
+                sampler.sample()
+            self.assertEqual(sampler.peak, 150 * 1024)
+
+
+# This server adopts a real held-port socket. Its read log lets the test check that
+# queries and seeded item reads only happen while the corresponding server serves.
+STUB_SERVER = """
+import json
+import os
+import signal
+import socket
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+name = os.environ["STUB_NAME"]
+events = Path(os.environ["STUB_EVENTS"])
+
+def note(event):
+    with events.open("a") as stream:
+        stream.write(f"{name}:{event}\\n")
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):
+        assert self.headers["Authorization"] == "Bearer " + os.environ["DISPATCH_AGENT_TOKEN"]
+        path = urlsplit(self.path).path
+        assert os.environ["DISPATCH_SERVER_URL"].endswith(":" + os.environ["DISPATCH_PORT"])
+        if path.endswith("/coverage"):
+            note("coverage")
+            reply = {"identity": os.environ["STUB_IDENTITY"],
+                     "total": {"items": 2, "current": 2, "lacking": 0, "failed": 0}}
+        elif path.endswith("/results"):
+            note("keywords" if "keywords_only=true" in self.path else "full")
+            reply = {"results": [{"id": "ACME-1", "kind": "issue", "owner": {"key": "ACME-1"},
+                                  "snippet": "private snippet", "rank": 1.0}]}
+        elif path.endswith("/comments/pooled"):
+            note("pooled")
+            reply = {"comment": {"issue_key": "ACME-1", "author": {"kind": "person"},
+                                 "body": "Unreturned comment"}}
+        else:
+            note("item")
+            reply = {"status": "todo", "title": "Seeded title"}
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps(reply).encode())
+
+def stop(*_):
+    note("stop")
+    raise SystemExit(0)
+
+signal.signal(signal.SIGTERM, stop)
+note("boot")
+server = HTTPServer(("127.0.0.1", 0), Handler, bind_and_activate=False)
+server.socket.close()
+server.socket = socket.socket(fileno=int(os.environ["DISPATCH_LISTEN_FD"]))
+server.serve_forever()
+"""
+
+
+class JobFixture(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.scratch = Path(tmp.name)
+        self.tool = self.scratch / "tool"
+        self.tool.mkdir()
+        self.events = self.scratch / "events"
+        (self.tool / "scripts").symlink_to(HERE.parent, target_is_directory=True)
+        self.profile = load_profile(HERE / "testdata/copy_run_profile.example.json")
+        self.commit, self.other = "a" * 40, "b" * 40
+        self.plan = {"source": {"kind": "seeded", "scale": 0.01}, "profile": self.profile,
+                     "tool_commit": self.commit, "main_commit": self.commit, "test": {},
+                     "set": {"issue": "ACME-1"}, "cache": None, "gateway_token": None, "builds": []}
+        self.profile["azure"]["token_path"] = "/example/azure-token"
+        self.output = io.StringIO()
+        self.writer = FrameWriter(self.output)
+        self.server = self.tool / "envoy-dispatch"
+        self.server.write_text(f"#!{sys.executable}\n" + STUB_SERVER, encoding="utf-8")
+        self.server.chmod(0o700)
+
+    def build(self, name, commit=None, *, mark=False, production=False):
+        identity = f"dev:{name}"
+        return {"name": name, "commit": commit or self.commit, "identity": identity, "mark": mark,
+                "production_model": production, "sentinel_identity": "copy-run:forced:2" if mark else None,
+                "rows": {"STUB_NAME": name, "STUB_IDENTITY": identity, "STUB_EVENTS": str(self.events),
+                         "DISPATCH_DEV_SIGNIN": "1"}, "scripts": []}
+
+    def job(self):
+        run = job.CopyJob(self.plan, self.writer, self.scratch, tool_tree=self.tool)
+        self.addCleanup(run.close)
+        return run
+
+    def records(self):
+        self.writer.end()
+        return read_frames(self.output.getvalue().splitlines())
+
+
+class ScoringJoinTest(JobFixture):
+    def test_two_builds_answer_in_order_and_save_both_modes_and_seeded_items(self):
+        main, change = self.build("main"), self.build("change", self.other)
+        self.plan["builds"] = [main, change]
+        run = self.job()
+        other_tree = self.scratch / "other-tree"
+        other_tree.mkdir()
+        for tree, build in ((self.tool, main), (other_tree, change)):
+            script = tree / "measure.sh"
+            script.write_text(f'echo "{build["name"]}:script" >> "$1"\necho "script output"\n',
+                              encoding="utf-8")
+            build["scripts"] = [{"path": script.name, "args": [str(self.events)]}]
+            run.trees[build["commit"]] = tree
+            run.binaries[build["commit"], "dispatch"] = self.server
+        packed = base64.b64encode(gzip.compress(b'{"meta":{"version":2}}\n'
+                                              b'{"id":"q1","text":"seeded","filters":{},'
+                                              b'"pool":["comment:pooled"]}\n')).decode()
+
+        def seed(_binary, _migrate):
+            run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+
+        def psql(sql):
+            if sql.startswith("DELETE"):
+                self.assertIsNone(run.server)
+                with self.events.open("a") as stream:
+                    stream.write("clear\n")
+            return ""
+
+        with (patch.dict(os.environ, {job.SET_PART + "1": packed[10:], job.SET_PART + "0": packed[:10]}),
+              patch.object(run, "seed", side_effect=seed), patch.object(run, "psql", side_effect=psql),
+              patch.object(run, "build", return_value=self.server) as build_binary):
+            run.run()
+        self.assertEqual([call.args[:2] for call in build_binary.call_args_list], [
+            (self.commit, "dispatch"), (self.other, "dispatch"), (self.commit, "dispatch-migrate"),
+            (self.commit, "dispatch-seed"),
+        ])
+        self.assertEqual(self.events.read_text().splitlines(), [
+            "main:boot", "main:coverage", "main:full", "main:keywords", "main:script",
+            "main:coverage", "main:stop", "clear",
+            "change:boot", "change:coverage", "change:full", "change:keywords", "change:script",
+            "change:coverage", "change:pooled", "change:item", "change:stop", "clear",
+        ])
+        records = self.records()
+        saved = [row for row in records if row["kind"] == "saved_run"]
+        self.assertEqual([(row["build"], row["mode"]) for row in saved],
+                         [(name, mode) for name in ("main", "change") for mode in ("full", "keywords_only")])
+        for row in saved:
+            index = 1 if row["build"] == "main" else 2
+            original = read_saved_run(run.work / f"build-{index}" / f"{row['mode']}.jsonl.gz")
+            rebuilt = self.scratch / "rebuilt.gz"
+            write_saved_run(rebuilt, row["lines"][0]["saved_run"], row["lines"][1:])
+            self.assertEqual(read_saved_run(rebuilt), original)
+        self.assertNotIn("private snippet", json.dumps(saved))
+        [items] = [row["items"] for row in records if row["kind"] == "items"]
+        file = self.scratch / "items.jsonl"
+        file.write_text("".join(json.dumps(item) + "\n" for item in items), encoding="utf-8")
+        read = read_seeded_items(file)
+        self.assertEqual(set(read), {"comment:pooled", "issue:ACME-1"})
+        self.assertEqual(read["comment:pooled"]["owner"], "ACME-1")
+        self.assertIn("Unreturned comment", read["comment:pooled"]["text"])
+        self.assertIn("Seeded title", read["issue:ACME-1"]["text"])
+
+    def test_a_copy_run_writes_no_item_text(self):
+        self.plan["source"]["kind"] = "export"
+        run = self.job()
+        with self.assertRaisesRegex(job.JobError, "only on a seeded run"):
+            run.emit("items", items=[{"text": "not for the log"}])
+        self.assertEqual(self.records(), [])
+
+
+class RunRefusalTest(JobFixture):
+    def run_with_stderr(self, mode, stderr, status):
+        build = self.build("main")
+        plan = self.plan | {"run_id": "example-run"}
+        set_path = self.scratch / "set.jsonl.gz"
+        output = io.StringIO()
+
+        def run_set(run):
+            directory = run.work / "build-1"
+            directory.mkdir()
+
+            def command(_args, *, check, error_log, **_):
+                self.assertFalse(check)
+                self.assertEqual(error_log.parent, directory)
+                error_log.write_bytes(stderr)
+                return status, ""
+
+            with patch.object(run, "command", side_effect=command), run.stage("search"):
+                run.run_mode(build, "http://127.0.0.1:12345", directory, set_path, mode)
+
+        with (patch.object(job.CopyJob, "run", run_set),
+              patch("copy_run.decode_run_plan", return_value=plan),
+              patch.object(job, "installed_versions", return_value={"kind": "versions"}),
+              patch.object(job, "resources", return_value={"kind": "resources"})):
+            self.assertEqual(job.main(["plan"], out=output, scratch=self.scratch), 1)
+        records = read_frames(output.getvalue().splitlines())
+        self.assertNotIn("saved_run", [row["kind"] for row in records])
+        return records
+
+    def test_frames_only_the_last_line_of_a_run_refusal(self):
+        progress = b"main: 25 of 50 queries, 0 with no 200 answer\n"
+        for mode, line in (("full", b"query q1: last try HTTPError 401\n"),
+                           ("keywords_only", b"query q2: last try HTTP status 404\r\n"),
+                           ("full", b"query q._-3: last try ConnectionError")):
+            with self.subTest(mode=mode, line=line):
+                records = self.run_with_stderr(mode, progress + line, 1)
+                self.assertEqual(records[-1], {"kind": "error", "step": "search",
+                                               "message": f"main {mode}: {line.decode().rstrip()}"})
+                self.assertNotIn(progress.decode().strip(), json.dumps(records))
+
+    def test_frames_generic_failure_without_unrecognized_stderr(self):
+        refusal = b"query q1: last try HTTPError 401"
+        for stderr in (refusal + b" for https://example.invalid/?q=secret words\n",
+                       refusal + b"\nTraceback\n", refusal + b"\n\n",
+                       b"query " + b"q" * 65 + b": last try ConnectionError\n", b""):
+            with self.subTest(stderr=stderr):
+                records = self.run_with_stderr("full", stderr, 17)
+                self.assertEqual(records[-1], {
+                    "kind": "error", "step": "search",
+                    "message": "score_set.py run failed for main full (status 17)",
+                })
+                for line in stderr.decode().splitlines():
+                    if line:
+                        self.assertNotIn(line, json.dumps(records))
+
+
+class OrderTest(JobFixture):
+    def test_a_marked_build_gets_a_sentinel_identity(self):
+        self.plan["source"]["kind"] = "export"
+        run = self.job()
+        run.database = job.local_database(job.PG_PORT, "dispatch_corpus")
+        first, marked = self.build("main", production=True), self.build("same", mark=True, production=True)
+        marked["identity"] = first["identity"]
+        later = self.build("later", production=True)
+        pg_bin = self.scratch / "pg-bin"
+        pg_bin.mkdir()
+        stub = pg_bin / "psql"
+        stub.write_text(f'#!/bin/sh\nprintf \"%s\\n\" \"$@\" >> \"{self.events}\"\ncat >> \"{self.events}\"\n',
+                        encoding="utf-8")
+        stub.chmod(0o700)
+        with patch.object(job, "PG_BIN", pg_bin):
+            run.prepare_identity(first, first["identity"])
+            self.assertFalse(self.events.exists())
+            run.prepare_identity(marked, first["identity"])
+            run.prepare_identity(later, marked["identity"])
+        sql = self.events.read_text()
+        self.assertIn("--set=identity=copy-run:forced:2\n--set=forced=true", sql)
+        self.assertIn("--set=identity=dev:later\n--set=forced=false", sql)
+        self.assertLess(sql.index("DROP INDEX"), sql.index("UPDATE public.embeddings"))
+        self.assertLess(sql.index("TRUNCATE public.search_coverage_counts"), sql.index("SELECT definition FROM"))
+
+    def test_a_copy_build_exiting_before_it_serves_frames_exit_status_but_not_its_log(self):
+        self.plan["source"]["kind"] = "export"
+        run = self.job()
+        run.database = job.local_database(job.PG_PORT, "dispatch_corpus")
+        self.server.write_text("#!/bin/sh\nprintf 'private log line\\n' >&2\nexit 17\n", encoding="utf-8")
+        run.binaries[self.commit, "dispatch"] = self.server
+        with self.assertRaisesRegex(job.JobError, "status 17"):
+            run.serve(1, self.build("main"), None, last=True)
+        [failure] = [record for record in self.records() if record["kind"] == "server_failure"]
+        self.assertEqual(failure["exit_status"], 17)
+        self.assertEqual(failure["log_lines"], 1)
+        self.assertNotIn("private log line", self.output.getvalue())
+        self.assertNotIn("log_tail", failure)
+
+
+class ScriptTest(JobFixture):
+    def test_a_script_runs_from_its_builds_tree_with_the_jobs_base_environment_and_no_build_row(self):
+        run = self.job()
+        build = self.build("main")
+        path = self.tool / "measure.py"
+        path.write_text(
+            'import json, os, sys\n'
+            'keys = ("DATABASE_URL", "FIXTURE_DATABASE_URL", "DISPATCH_BENCH_DATABASE_URL",'
+            ' "DISPATCH_SIGNING_KEY", "COPY_RUN_URL", "COPY_RUN_TOKEN_FILE", "STUB_NAME")\n'
+            'print(json.dumps({"cwd": os.getcwd(), "values": {k: os.environ.get(k) for k in keys},'
+            ' "args": sys.argv[1:]}))\nraise SystemExit(9)\n', encoding="utf-8")
+        run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+        url = "http://127.0.0.1:12345"
+        script = {"path": path.name, "args": ["{url}", "{database_url}", "{token_file}", "{binary}", "{tree}", "{out}"]}
+        run.run_script(script, build, run.work, self.tool, self.server, url)
+        [record] = self.records()
+        self.assertEqual(record["exit_status"], 9)
+        payload = json.loads(record["output"])
+        self.assertEqual(payload, {"cwd": str(self.tool), "args": [
+            url, run.database, str(run.token_file), str(self.server), str(self.tool), str(run.work)],
+            "values": {"DATABASE_URL": run.database, "FIXTURE_DATABASE_URL": run.database,
+                       "DISPATCH_BENCH_DATABASE_URL": run.database,
+                       "DISPATCH_SIGNING_KEY": run.signing_key, "COPY_RUN_URL": url,
+                       "COPY_RUN_TOKEN_FILE": str(run.token_file), "STUB_NAME": None}})
+
+    def test_a_head_script_can_read_main_without_building_it(self):
+        for args in ([], ["{main_tree}"]):
+            with self.subTest(args=args):
+                self.plan.update(main_commit=self.other, set=None)
+                build = self.build("head")
+                build["scripts"] = [{"path": "read-main.py", "args": args}]
+                self.plan["builds"] = [build]
+                run = self.job()
+                main = run.work / "base"
+                path = self.tool / "read-main.py"
+                path.write_text(
+                    'import sys\nfrom pathlib import Path\n'
+                    'print((Path(sys.argv[1]) / "base.txt").read_text() if len(sys.argv) > 1 else "head only")\n',
+                    encoding="utf-8")
+
+                def checkout(commit):
+                    self.assertEqual(commit, self.other)
+                    main.mkdir()
+                    (main / "base.txt").write_text("base contents", encoding="utf-8")
+                    run.trees[commit] = main
+
+                def build_binary(commit, program, filename=None):
+                    self.assertEqual(commit, self.commit, f"Unexpected {program} build")
+                    run.binaries[commit, program] = self.server
+                    return self.server
+
+                def seed(*_):
+                    run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+
+                with (patch.object(run, "checkout", side_effect=checkout),
+                      patch.object(run, "build", side_effect=build_binary),
+                      patch.object(run, "seed", side_effect=seed), patch.object(run, "psql", return_value="")):
+                    run.run()
+                self.assertEqual(main.exists(), bool(args))
+
+        scripts = [r for r in self.records() if r["kind"] == "script"]
+        self.assertEqual([(r["exit_status"], r["output"]) for r in scripts],
+                         [(0, "head only\n"), (0, "base contents\n")])
+
+    def test_a_script_the_run_stops_still_frames_its_output_with_no_exit_status(self):
+        # cp-gateway-token run B: the token writer ends the run while the reading script runs,
+        # and the script's reads up to that end are the check's evidence.
+        run = self.job()
+        build = self.build("main")
+        path = self.tool / "reads.py"
+        path.write_text('import time\nprint("read 1", flush=True)\ntime.sleep(60)\n', encoding="utf-8")
+        run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+        run.gateway = type("Stopped", (), {"failure": None, "close": lambda self: None})()
+        log = run.work / "script.log"
+
+        def stop_once_read():
+            if log.exists() and "read 1" in log.read_text(encoding="utf-8"):
+                run.gateway.failure = "token has less than 60 s left"
+
+        original = run.check
+        with patch.object(run, "check", side_effect=lambda: (stop_once_read(), original())):
+            with self.assertRaisesRegex(job.JobError, "less than 60 s left"):
+                run.run_script({"path": path.name, "args": []}, build, run.work, self.tool, self.server,
+                               "http://127.0.0.1:12345")
+        [record] = self.records()
+        self.assertIsNone(record["exit_status"])
+        self.assertEqual(record["output"], "read 1\n")
+
+
+class RestoreTest(JobFixture):
+    def test_export_restore_uses_the_tools_script_and_mains_migrations(self):
+        self.plan["source"] = {"kind": "export", "night": "2026-01-02"}
+        self.plan["main_commit"] = self.other
+        run = self.job()
+        main = self.scratch / "main"
+        run.trees[self.other] = main
+        script = self.tool / "packages/envoy/scripts/corpus-copy.sh"
+        script.parent.mkdir(parents=True)
+        script.write_text(
+            'while (($#)); do\n'
+            '  case "$1" in\n'
+            '    --report) report="$2";;\n'
+            '    --migrations-dir) migrations="$2";;\n'
+            '    --account) account="$2";;\n'
+            '    --night) night="$2";;\n'
+            '    --rewrite-identity) identity="$2";;\n'
+            '    --port) port="$2";;\n'
+            '  esac\n'
+            '  shift 2\n'
+            'done\n'
+            'printf \'{"kind":"test_arguments","migrations":"%s","account":"%s","night":"%s","identity":"%s"}\\n\''
+            ' "$migrations" "$account" "$night" "$identity" > "$report"\n'
+            'printf "DATABASE_URL=postgresql://postgres@127.0.0.1:%s/dispatch_corpus?sslmode=disable\\n" "$port"\n',
+            encoding="utf-8")
+        with patch.object(job, "job_elapsed", return_value=825):
+            run.restore("gs://example-bucket/dump", self.tool / "dispatch-migrate", "azure:example.invalid/embed")
+        self.assertEqual(run.database, job.local_database(job.PG_PORT, "dispatch_corpus"))
+        records = self.records()
+        [report] = [r["report"] for r in records if r["kind"] == "restore"]
+        self.assertEqual(report, {"kind": "test_arguments",
+                                  "migrations": str(main / "packages/envoy/internal/dispatch/store/migrations"),
+                                  "account": self.profile["google_account"], "night": "2026-01-02",
+                                  "identity": "azure:example.invalid/embed"})
+        self.assertIn({"kind": "copy_ready", "seconds": 825}, records)
+
+    def test_restore_names_missing_migration_versions_without_framing_stderr(self):
+        self.plan["source"] = {"kind": "export"}
+        run = self.job()
+        script = self.tool / "packages/envoy/scripts/corpus-copy.sh"
+        script.parent.mkdir(parents=True)
+        message = "schema_migrations.sql.gz: versions 23 and 35 are missing"
+        report = {"kind": "refused", "message": message}
+        script.write_text(
+            'while [[ $1 != --report ]]; do shift; done\n'
+            f"printf '%s\\n' '{json.dumps(report)}' > \"$2\"\n"
+            "echo 'private restore detail' >&2\nexit 1\n", encoding="utf-8")
+        with self.assertRaisesRegex(job.JobError, "versions 23 and 35 are missing"):
+            run.restore("gs://example-bucket/dump", self.tool / "dispatch-migrate", None)
+        records = self.records()
+        self.assertIn({"kind": "restore", "report": report}, records)
+        self.assertNotIn("copy_ready", {r["kind"] for r in records})
+        self.assertNotIn("private restore detail", json.dumps(records))
+
+
+class RoundTripRewriteTest(JobFixture):
+    def test_a_round_trip_restores_for_the_first_unmarked_production_model(self):
+        self.plan["source"]["round_trip"] = {}
+        self.plan["set"] = None
+        marked = self.build("marked", production=True, mark=True)
+        first, later = self.build("first", production=True), self.build("later", production=True)
+        self.plan["builds"] = [marked, first, later]
+        run = self.job()
+
+        def command(args, **_):
+            if args[0] == "bash":
+                self.assertEqual(args[args.index("--rewrite-identity") + 1], first["identity"])
+                expected = job.local_database(job.PG_PORT + 1, "dispatch_corpus")
+                return 0, f"DATABASE_URL={expected}\n"
+            self.assertEqual(Path(args[0]).name, "pg_dump")
+            return 0, ""
+
+        with (patch.object(run, "build"), patch.object(run, "seed"),
+              patch.object(run, "psql", return_value=""), patch.object(run, "serve"),
+              patch.object(run, "command", side_effect=command)):
+            run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+            run.run()
+        self.assertEqual(run.database, job.local_database(job.PG_PORT + 1, "dispatch_corpus"))
+
+
+class RoundTripTest(unittest.TestCase):
+    def test_only_the_named_version_inside_copy_is_removed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dump = Path(directory, "schema_migrations.sql.gz")
+            source = b"-- version 23\nCOPY public.schema_migrations (version) FROM stdin;\n7\n23\n42\n\\.\n"
+            dump.write_bytes(gzip.compress(source))
+            job.omit_dump_version(dump, 23)
+            self.assertEqual(gzip.decompress(dump.read_bytes()), source.replace(b"\n23\n", b"\n"))
+            with self.assertRaisesRegex(job.JobError, "version 23, found 0"):
+                job.omit_dump_version(dump, 23)
+
+    def test_the_round_trip_and_seed_commit_are_refused_on_an_export(self):
+        profile = load_profile(HERE / "testdata/copy_run_profile.example.json")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "run.json")
+            for key, value in (("round_trip", {"omit_version": 23}), ("seed_commit", "main")):
+                path.write_text(json.dumps({"source": {"kind": "export", key: value},
+                                            "rates_issue": "ACME-1", "record_issue": "ACME-2"}), encoding="utf-8")
+                with self.subTest(key=key), self.assertRaisesRegex(Refused, f"source.{key}"):
+                    load_spec(path, profile)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1674,51 +1674,43 @@ it in the `envoy-go-checks` job of `.github/workflows/ci.yaml`.
 
 ## Measuring search on a copy of the corpus
 
-Three scripts measure a change to Dispatch search against the real corpus rather than a seeded
-one. The copy is production data: it stays on the machine that restored it.
+Measure search against a copy of the production corpus in a `builds` Job as the evaluation account.
+Start the Job with the command in [The copy run](../../../scripts/search-measure/README.md#the-copy-run).
+The copy stays in the Job.
 
-`corpus-copy.sh` restores the newest nightly dump into a Postgres container of its own and prints
-its `DATABASE_URL`. The bucket the dumps land in is the deployment's, so it is a required input:
+`corpus-copy.sh` restores the nightly evaluation export only in that Job as the evaluation account.
+For its own tests, it can also restore a local directory that holds a dump of a seeded database.
+It prints the restored database's `DATABASE_URL`.
 
-```bash
-DISPATCH_BACKUP_BUCKET=<bucket> packages/envoy/scripts/corpus-copy.sh
+Run `search-smoke.sh` inside the same Job with `--no-snippets`.
+For each query in `--queries` (for example, `search-smoke-queries.txt`), it prints totals, a `took_ms` line, and one `pos kind owner id` line per hit.
+The flag omits snippets and delete marks, so the Job's output carries no item text.
+If the server fails to start, the flag makes the script report the server log's path and line count instead of its contents.
+Without the flag, the script prints up to 60 characters of each snippet or the delete mark.
+
+The script starts `envoy-dispatch` from its checkout unless you pass `--binary`.
+The server uses a temporary `HOME`, a made-up agent token, a trusted identity header and no NATS.
+The server migrates its database at startup. Give it only a disposable database.
+
+In the build's `scripts` list, use an entry like this:
+
+```json
+{
+  "path": "packages/envoy/scripts/search-smoke.sh",
+  "args": ["--queries", "packages/envoy/scripts/search-smoke-queries.txt", "--binary", "{binary}", "--no-snippets"],
+  "starts_server": true
+}
 ```
 
-It downloads the dump under `DISPATCH_CORPUS_DIR` (default `$TMPDIR` or `/tmp`) and deletes it once
-it is restored, whether or not the restore succeeded. `DISPATCH_CORPUS_CONTAINER` (default
-`dispatch-corpus-pg`), `DISPATCH_CORPUS_PORT` (default `55433`, on `127.0.0.1`) and
-`DISPATCH_CORPUS_DATABASE` (default `dispatch_corpus`) name the copy. Run again while the container
-holds the database, it prints the URL and restores nothing; `docker rm -f -v <container>` deletes the
-copy and its data volume.
-
-`corpus-copy.sh` restores the dump with `restore-dispatch-dump.sh <dump-file> [database-name]`,
-which restores one dump on any server: into a database of its own on the server
-`DISPATCH_ADMIN_URL` names (default: `dispatch-pg`'s), after which it prints that database's
-`DATABASE_URL`. The printed URL leaves out any password `DISPATCH_ADMIN_URL` carries, which its
-operator already holds, and keeps the default's fixed dev password `dispatch`.
-
-`search-smoke.sh` prints what a searcher sees for each query in a file
-(`search-smoke-queries.txt` is one): it starts `envoy-dispatch` against the copy, built from this
-checkout or named with `--binary`, and prints each answer as one line of totals, a `took_ms` line,
-and one `pos kind owner id snippet` line per hit. Two builds' runs diff, which is the before and
-after of a ranking change. The server runs with a throwaway `HOME`, a made-up agent token and a
-trusted identity header, so it reads no operator configuration and holds no credential, and with
-NATS off. It migrates the database it is given, as every start does, so point it only at a copy.
-
-```bash
-DATABASE_URL=<copy> packages/envoy/scripts/search-smoke.sh \
-  --queries packages/envoy/scripts/search-smoke-queries.txt [--binary <envoy-dispatch>] [--limit 20] [--offset 0]
-```
-
-`search-latency-compare.sh` compares a base checkout (usually `main`) with this one on the same
-copy: it runs `TestSearchLatencyOnCorpus` from each, alternately, for five rounds by default, prints
+To compare `main` with `head`, add `packages/envoy/scripts/search-latency-compare.sh`
+to the `head` build's `scripts` list with `["{main_tree}"]` as its `args`.
+The Job runs it as the evaluation account on the same copy and sets `DISPATCH_BENCH_DATABASE_URL`.
+It runs `TestSearchLatencyOnCorpus` from each, alternately, for five rounds by default, prints
 every run's p50 and p95, and exits 1 when this checkout's median p95 is more than 10% above the
 base's. A copy answers in whatever time the machine and its load allow, so the bound is relative,
 never a fixed number of milliseconds.
 
-```bash
-DISPATCH_BENCH_DATABASE_URL=<copy> packages/envoy/scripts/search-latency-compare.sh <base-checkout> [rounds]
-```
+See the [copy-run script entry](../../../scripts/search-measure/README.md#run-spec).
 
 ## build-dispatch-build.sh
 

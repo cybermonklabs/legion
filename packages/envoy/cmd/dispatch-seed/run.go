@@ -59,6 +59,13 @@ const (
 	batchItems     = 250
 )
 
+// startDraw initializes the same row layout and text stream for a write and a search plan.
+func (r *seedRun) startDraw() {
+	r.bands = map[string]int{}
+	r.random = rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d))
+	r.plan = newPlan(r.sizes)
+}
+
 // do writes the whole data set and reports it. The order is the order the foreign keys demand:
 // projects, then their architecture and issues, then the priorities the issues of every project
 // advance, then the documents the issues own, then the asks, comments and messages over both,
@@ -68,11 +75,8 @@ const (
 // project — and are written after the issues because the relations they take are stated on
 // issue keys.
 func (r *seedRun) do(ctx context.Context) error {
-	r.bands = map[string]int{}
-	r.random = rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d))
-
 	planned := time.Now()
-	r.plan = newPlan(r.sizes)
+	r.startDraw()
 	fmt.Fprintf(r.out, "planned %d issues, %d documents, %d asks, %d comments and %d messages in %s\n",
 		len(r.plan.issues), len(r.plan.documents), len(r.plan.asks), len(r.plan.comments),
 		len(r.plan.messages), time.Since(planned).Round(time.Millisecond))

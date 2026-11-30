@@ -1,0 +1,125 @@
+{
+  "name": "example-copy-run-deadline",
+  "status": {
+    "allocatedResources": {
+      "cpu": "4",
+      "ephemeral-storage": "10Gi",
+      "memory": "16Gi"
+    },
+    "conditions": [
+      {
+        "lastProbeTime": null,
+        "lastTransitionTime": "2026-11-30T10:53:29Z",
+        "observedGeneration": 2,
+        "status": "False",
+        "type": "PodReadyToStartContainers"
+      },
+      {
+        "lastProbeTime": null,
+        "lastTransitionTime": "2026-11-30T10:51:31Z",
+        "observedGeneration": 2,
+        "status": "True",
+        "type": "Initialized"
+      },
+      {
+        "lastProbeTime": null,
+        "lastTransitionTime": "2026-11-30T10:53:29Z",
+        "observedGeneration": 2,
+        "reason": "PodFailed",
+        "status": "False",
+        "type": "Ready"
+      },
+      {
+        "lastProbeTime": null,
+        "lastTransitionTime": "2026-11-30T10:53:29Z",
+        "observedGeneration": 2,
+        "reason": "PodFailed",
+        "status": "False",
+        "type": "ContainersReady"
+      },
+      {
+        "lastProbeTime": null,
+        "lastTransitionTime": "2026-11-30T10:51:31Z",
+        "observedGeneration": 2,
+        "status": "True",
+        "type": "PodScheduled"
+      }
+    ],
+    "containerStatuses": [
+      {
+        "allocatedResources": {
+          "cpu": "4",
+          "ephemeral-storage": "10Gi",
+          "memory": "16Gi"
+        },
+        "containerID": "containerd://0000000000000000000000000000000000000000000000000000000000000000",
+        "image": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "imageID": "registry.example.invalid/library/golang@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "lastState": {},
+        "name": "copy-run",
+        "ready": false,
+        "resources": {
+          "limits": {
+            "cpu": "8",
+            "memory": "32Gi"
+          },
+          "requests": {
+            "cpu": "4",
+            "ephemeral-storage": "10Gi",
+            "memory": "16Gi"
+          }
+        },
+        "restartCount": 0,
+        "started": false,
+        "state": {
+          "terminated": {
+            "containerID": "containerd://0000000000000000000000000000000000000000000000000000000000000000",
+            "exitCode": 143,
+            "finishedAt": "2026-11-30T10:53:29Z",
+            "reason": "Error",
+            "startedAt": "2026-11-30T10:51:41Z"
+          }
+        },
+        "user": {
+          "linux": {
+            "gid": 0,
+            "supplementalGroups": [0, 1000],
+            "uid": 0
+          }
+        },
+        "volumeMounts": [
+          {
+            "mountPath": "/scratch",
+            "name": "scratch"
+          }
+        ]
+      }
+    ],
+    "hostIP": "192.0.2.1",
+    "hostIPs": [
+      {
+        "ip": "192.0.2.1"
+      }
+    ],
+    "observedGeneration": 2,
+    "phase": "Failed",
+    "podIP": "192.0.2.1",
+    "podIPs": [
+      {
+        "ip": "192.0.2.1"
+      }
+    ],
+    "qosClass": "Burstable",
+    "resources": {
+      "limits": {
+        "cpu": "8",
+        "memory": "32Gi"
+      },
+      "requests": {
+        "cpu": "3996m",
+        "memory": "16Gi"
+      }
+    },
+    "startTime": "2026-11-30T10:51:31Z"
+  }
+}

@@ -834,6 +834,15 @@ func readDocumentWindows(ctx context.Context, q Queryer, artifactID, markdown st
 	return write, nil
 }
 
+// DocumentWindows builds the windows for a document in the same order as its block index, at
+// text version 1, main's text (itemblocks.DocumentWindows). Blocks with ids the index does not use
+// are omitted.
+func DocumentWindows(title, markdown string, blocks []model.ArtifactBlock) []itemblocks.Window {
+	nodes, _, _ := uniqueBlocks(blocks)
+	return itemblocks.DocumentWindows(itemblocks.TextOne,
+		itemblocks.WindowOwner{Kind: itemblocks.DocumentOwner, DocumentName: title}, documentBlockTexts(markdown, nodes))
+}
+
 // documentTitle is the name document artifactID's artifacts row holds, which the windows of its
 // blocks embed: the one reader of it is the window arm's write above, whose document is stored.
 func documentTitle(ctx context.Context, q Queryer, artifactID string) (string, error) {

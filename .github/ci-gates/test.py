@@ -45,7 +45,19 @@ GATE = gate("test", "test", runs=[
                                                          "packages/envoy-client/test/route-answers.ts, whose `packages/envoy-client/test/route-answers.ts#document` reads it"),
     ("scripts/dispatch/**", at("test", "Test the Dispatch census script")),
     ("scripts/approval-eval/**", at("test", "Test the approval-eval statistics")),
-    ("scripts/search-measure/**", f"{at('test', 'Test the search-measure helpers')}: pg_test.py imports pg.py; stream_test.py imports harvest.py, load_fixture.py, corpus.py, dispatch_read.py and pg.py"),
+    ("scripts/search-measure/**",
+     f"{at('test', 'Test the search-measure helpers')}: pg_test.py imports pg.py; stream_test.py imports "
+     "harvest.py, load_fixture.py, corpus.py, dispatch_read.py and pg.py; measure_test.py runs run_search.py "
+     "and analyze.py against a stand-in Dispatch; quality_set_test.py checks score_set.py and the frozen-set "
+     "reader; quality_run_test.py checks saved runs against a stand-in Dispatch; quality_score_test.py checks "
+     "measures, comparisons and item exclusions; quality_judge_test.py checks judge prompts, gateway calls "
+     "and judgments versions; quality_outcome_test.py checks the production command, baseline comparisons "
+     "and date exclusions; quality_gate_test.py checks both modes, verdict thresholds, rank losses and record "
+     "history; copy_frames_test.py checks log frame round trips and refusals; copy_run_test.py checks command "
+     "refusals, Job manifests and scoring; copy_run_job_test.py checks Job probes, build order, scripts and "
+     "restore; copy_rates_test.py checks rate records and admission estimates; copy_token_test.py checks "
+     "token refresh and failure; copy_cache_test.py checks query cache keys and call counts; "
+     "copy_coverage_test.py checks coverage polling and its deadline"),
     (f"{ENVOY}/scripts/fixtures/pg-url.json", f"{at('test', 'Test the search-measure helpers')}: `scripts/search-measure/pg_test.py#CORPUS` reads it"),
     ("skills/approval-review/references/never-decide.md",
      f"{at('test', 'Test the approval-eval statistics')}: `scripts/approval-eval/never-decide.ts#neverDecideDefinition` reads "

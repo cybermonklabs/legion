@@ -1,0 +1,18 @@
+{
+  "source": { "kind": "seeded", "scale": 0.01 },
+  "record_issue": "${env.COPY_RUN_RECORD_ISSUE}",
+  "set": { "issue": "INFRA-6826", "version": null },
+  "dry_run": { "aim": ["short"] },
+  "builds": [
+    {
+      "name": "main",
+      "commit": "main",
+      "rows": { "DISPATCH_DEV_EMBEDDER": "1", "DISPATCH_DEV_SIGNIN": "1" }
+    },
+    {
+      "name": "change",
+      "commit": "main",
+      "rows": { "DISPATCH_DEV_EMBEDDER": "1", "DISPATCH_DEV_SIGNIN": "1" }
+    }
+  ]
+}

@@ -1,10 +1,11 @@
 # Measuring Dispatch search
 
-This directory builds a fixture the size of a deployment's own Dispatch and measures what search finds in it.
+This directory builds a fixture the size of a Dispatch deployment and measures what search finds in the fixture or in the deployment itself.
 
-It measures the keyword path alone: every search it sends carries `keywords_only=true`, the request the command bar sends behind a keystroke, so the route answers from `issues.search`, `document_search`, `comments.search`, `asks.search` and `messages.search` and makes no embedding call whatever embedder the server was configured with.
-A server configured with none runs the same statement either way and stamps its answers `degraded`; one with an embedder answers the same rows without that stamp, because nothing is unavailable.
-Nothing here writes an embedding, and nothing here needs a model service.
+By default, `run_search.py` sends `keywords_only=true`, as the command bar does after a keystroke.
+This measures the keyword path without an embedding call, even if the server has an embedder.
+With `--mode full`, the runner omits `keywords_only` so the server can search by keyword and meaning.
+A server without an embedder runs the same keyword search in both modes and marks the results `degraded`.
 
 Every script reads the server it harvests from through its read API, with `GET` and no other method.
 
@@ -46,9 +47,12 @@ The 121 kind-2 cases were committed as descriptors once and refused on every run
 
 `run_search.py` runs the cases against a search route and writes one JSONL row per case.
 
-- Each query is read back out of the fixture the server is serving and checked against its descriptor's hash; a case whose text has moved is refused, never guessed at.
+- If `FIXTURE_DATABASE_URL` is set, the runner reads case texts from that database.
+If it is unset, the runner reads case texts through the deployment's read API.
+The runner checks each query against its descriptor's hash and refuses the case if the text has moved.
 
-- A row carries ranks, counts and times, never a query and never a result's title, so the output of a run holds no Dispatch text.
+- Every row carries its mode.
+Measured rows carry ranks, counts and times, not the query or the results' titles.
 
 - `--workers 1`, one request at a time, is the latency measurement; more workers measure recall faster and say nothing about latency.
 
@@ -58,7 +62,7 @@ The 121 kind-2 cases were committed as descriptors once and refused on every run
 
 - It also counts, for a sentence from an issue's own spec, how often the issue's document comes back while the issue does not, which is the defect this measurement was made for.
 
-- Then it asserts the floors, printing every rate with the n it was computed over, and exits non-zero naming each floor the run missed and by how much.
+- Then it asserts the same floors in either mode, printing every rate with the n it was computed over, and exits non-zero naming each floor the run missed and by how much.
 The floors are: kind 1 — R@1 at least 84%, R@3 at least 90%, R@20 at least 93%, absent from the top 50 at most 6%, and the document-without-the-issue defect exactly 0% at every depth; kind 3 — R@1 at least 79% and R@3 at least 83%.
 
 - Each of those is set where the next harvest cannot cross it for a reason that is not the code, which is a lesson this tree paid for.
@@ -66,8 +70,10 @@ They were first read to a tenth of a point off one harvest of 4,369 issues; a ha
 The same cases on that same fixture, served by the build of the day before, read 79.8% too, so what moved was the corpus rather than the search.
 A floor a growing corpus steps over says nothing about a change, so each sits a whole point under the lower of the two harvests' readings, except where that reading is already a whole point clear.
 
-- It then asserts the keyword path's latency on the `--serial` run: the server's own `took_ms`, median at most 100 ms, printed with the n it was read over, and a miss exits non-zero naming it and by how much.
-The 95th and 99th percentiles are printed beside it and asserted against nothing.
+- The `--serial` run must have the same mode as the main run.
+For keyword-only runs, `analyze.py` checks that the median server `took_ms` is at most 100 ms and exits non-zero if it exceeds the budget.
+It reports the 95th and 99th percentiles without a ceiling.
+For full-search runs, it reports all three percentiles with the sample size and does not assert the keyword budget.
 That median is not the command bar's own latency, and reading it as the bar's median reads the wrong measurement.
 A case here is a whole sentence of 8 to 183 words, median 77 — a line someone wrote in a spec, an ask or a comment — where the bar type-aheads on the three or four words a person has typed so far, and a search costs more the more lexemes it carries.
 What the bar's keystroke costs is below this, and this measurement does not say by how much.
@@ -88,7 +94,7 @@ A number read against a vector of a key and a title alone is not comparable with
 A GIN index created with the default `fastupdate` batches new entries into a pending list that every scan of the index must read whole before it reads anything else; 1.8 MB of that list priced the index above a sequential scan of `issues`, and the issue arm then detoasted the whole table on every search (INFRA-1042).
 Migration `20261108015800_issues_search_fastupdate` turns `fastupdate` off and empties the list, and `load_fixture.py` migrates a fixture before it copies a row into it, so the index a fixture writes into batches nothing.
 
-- A run given no `--serial` pass measured no latency and says so, asserting nothing.
+- Without a `--serial` run, `analyze.py` still reports latency but does not assert a latency budget.
 
 - The one thing to know about those floors: they are the numbers this tree measured, rounded to the whole point towards the bound, and nobody's target.
 The run they were read off passes them by construction.
@@ -101,6 +107,236 @@ The minimum is nine tenths of the committed descriptors of that kind — 250 of 
 A run refuses a case whose text has moved since the descriptors were built, and a few such refusals are normal (the run of 2026-11-05 refused one); a run that measured a handful measured a broken fixture, a half-loaded corpus or a server that stopped answering, and a handful of cases may never read as a pass.
 
 `serial120.json` is the 120 case ids of the latency sample, so a latency run is the same sample every time.
+
+## Scoring the labelled query set
+
+`score_set.py` measures the relevance of Dispatch search results against a frozen labelled set.
+
+- `read-set` validates a frozen set and reports its query counts and agreement with the second judge.
+
+- `run` sends the set's queries to one Dispatch server in one search mode and saves the ranked answers.
+It retries a failed request once.
+A final HTTP 5xx response counts as a failed search and the runner continues.
+A final 4xx response, redirect, or transport error stops the run without writing an answer file.
+The error gives the query ID and failure class and, when available, the HTTP status.
+
+- `score` grades saved answers and reports metrics and paired differences for the selected runs.
+
+- `production` runs both search modes against production, saves the answers, and reports the comparison with the baseline.
+
+- `outcome` compares saved answers with the baseline without sending searches.
+
+- `gate` compares a change with `main` and records the verdict for both modes, or just the shared modes in a dry run.
+
+- `gate-check` reads the change's first aimed classes and gate run count without scoring or writing a record.
+
+The set's Dispatch issue holds `set-v<N>.jsonl.gz`, `judge-prompt.md`, and `judgments-<model>-<prompt-hash>.jsonl` for each judge.
+`run` saves answers to the local path given by `--out`.
+`score` normally uploads those answers as `answers-<label>.jsonl.gz` to the set's issue, where `production` also saves its runs.
+The set's issue also holds `baseline-answers.jsonl.gz`.
+
+A search with no successful request scores as an empty answer.
+Each measure line gives the failed-query count for its group.
+`score` and `gate` list failed tuning query IDs and give only the count for held-out queries.
+`production` and `outcome` list all failed queries and the error or HTTP status of each attempt.
+
+For each compared mode, the gate reads the verdict once with failed queries scored as misses.
+It reads the verdict again without any query that failed on either side.
+The record keeps both readings, and the gate passes only if both pass in every compared mode.
+
+The judge records a `content_filter` response as a refusal and never asks the same model and prompt for that pair again.
+A refusal counts as grade 0 in the ranking and the pool.
+The run counts refusals and lists refused pairs under the same naming rule as failed searches.
+A malformed answer is retried once.
+If it is still malformed, the pair stays unjudged, is omitted from the metrics, and can be retried in a later run.
+
+## The copy run
+
+Run `copy_run.py` from a clean checkout whose commit is the head of a branch on `origin`.
+Use the Kubernetes context for the cluster where the evaluation account runs.
+Use `--estimate` to print the same admission calculation without contacting Kubernetes.
+
+```bash
+python3 scripts/search-measure/copy_run.py run --profile "$PROFILE" --spec "$SPEC" --estimate
+python3 scripts/search-measure/copy_run.py run --profile "$PROFILE" --spec "$SPEC" \
+  --session "$PI_SESSION_ID" --title "Search copy comparison"
+python3 scripts/search-measure/copy_run.py check-log --log "$RAW_LOG"
+```
+
+Without `--session`, the command uses `PI_SESSION_ID`, then `DISPATCH_SESSION_ID`.
+The command submits a server dry run before it creates a Job.
+It prints the Job name and the path of the raw log under `TMPDIR`.
+It deletes the Job after following the log, including on failure or interrupt.
+`check-log` checks frame checksums, sequence numbers, and the final frame count without contacting Kubernetes.
+It prints the count of each record kind, then the step and message of each error record.
+For a refused set run, the Job logs the build, mode, and refusal (query ID and failure class or status), with no other runner output.
+
+### Profile
+
+Keep the deployment's JSON profile outside this repository.
+`copy_run_profile.schema.json` defines all required keys.
+`testdata/copy_run_profile.example.json` shows their shape with neutral values.
+Use `--profile FILE` for a local copy or `--profile-artifact ISSUE/SLUG@vNUMBER` for a specific Dispatch version.
+The run record includes the local file's path and SHA-256, or the artifact reference and version.
+
+- `namespace`, `service_account`, `job_name_prefix`, and the digest-pinned `image` identify the Job and its image.
+- `class_selector_key`, `classes.long`, `classes.long_ondemand`, `runtime_class`, and `storage_class` select the nodes, runtime, and scratch disk.
+- `labels` and `pod_labels` are string maps for the Job and pod template.
+  A value of `{session}` becomes the caller's session ID.
+  `session_title_annotation` names the title annotation on both objects.
+- `bucket` and `export_prefix` locate the export.
+- `google_account` is the Google service account email that the metadata server must return for an export run.
+- `gateway.audience` and `gateway.url` configure the gateway.
+  `gateway.pod_labels` adds pod labels only when the run needs a gateway token.
+- `azure.tenant_id`, `azure.client_id`, and `azure.endpoint` are available to the run spec.
+  `azure.token_audience` and `azure.token_path` set the projected Azure token's audience and file path.
+  A relative path starts under `/var/run/secrets/azure/tokens`.
+- `cloud_logging_project` locates logs when the pod is gone.
+
+A run on the export or one that calls a model service uses the evaluation account.
+A seeded run without a model service uses `build-no-identity`.
+An Azure build receives a projected token.
+The command never uses the `default` account or creates a Secret or ConfigMap.
+
+### Run spec
+
+The spec is JSON.
+Values can use `${profile.<dotted key>}` and `${env.<NAME>}`.
+Use the environment to supply non-secret settings only.
+The command leaves these placeholders for the Job:
+`{url}`, `{database_url}`, `{token_file}`, `{binary}`, `{tree}`, `{out}`,
+`{gateway_token_file}`, `{cache_endpoint}`, and `{azure_token_file}`.
+
+| Field | Value |
+| --- | --- |
+| `source` | `{"kind":"export","night":null}` for the newest whole night, or use a `YYYY-MM-DD` night. Use `{"kind":"seeded","scale":0.01}` for a seeded database or `{"kind":"probe"}` for a probe without builds. |
+| `record_issue` | Issue key for the run record. |
+| `rates_issue` | Issue holding the newest `embedder-rates.json` and `copy-run-times.json`. Required for export runs. A seeded run without it uses the default restore time and has no measured rates. |
+| `set` | `{"issue":"ACME-1","version":null}` picks the newest frozen set. An integer selects that set version. Omit the field or use `null` for runs without a set. |
+| `builds` | List of objects with `name`, `commit`, `rows`, `mark`, `production_model`, and `scripts`. Defaults to `[]`. |
+| `cache` | `null` or `{"mode":"cache","upstreams":[URL, ...]}`. Use `passthrough` to count calls without caching. |
+| `gateway_token` | `null` or `{"period_seconds":1200}`. A build row with `{gateway_token_file}` also requests the token writer. The period defaults to 1,200 seconds. |
+| `test` | Test-only settings such as `no_textsearch`, `omit_table`, `token_source`, `rate_items_per_minute`, and `unmatched_embedder`. Defaults to `{}`. Export runs cannot set test settings. |
+| `deadline_seconds` | Optional probe-only integer from 1 to 43,200. Sets the Job and pod deadlines. |
+| `probe` | Optional object. `action` is `check` (the default), `oom`, or `deadline`. `memory_limit` sets the probe's memory request and limit, for example `"512Mi"`. |
+| `gate` | Optional `{"issue":"ACME-3","aim":["short"],"main":"main","change":"change","steps":{"ranking":"step-1"}}`. The command checks the change's gate before it contacts Kubernetes. |
+| `dry_run` | Optional comparison with the same fields as `gate`. It writes its aims and verdict to `record_issue` without counting a gate run. |
+
+Use `main`, `head`, or a 40-hex SHA for each build's `commit`.
+`main` means the current head of `origin`'s `main` branch.
+`head` means the tool commit.
+`rows` is a string-to-string map of environment settings.
+`mark` and `production_model` default to `false`.
+Set `production_model` for builds with production's model.
+These builds run first, with the `main` commit first among them.
+Other builds run in groups by embedder identity and embedded text version, in order of first appearance.
+A marked build embeds the whole database again.
+Each `scripts` entry contains a repository-relative `path`, optional string array `args`, and optional boolean `starts_server`.
+The command checks the script in the commit of its own build.
+Named scripts receive the copy's database URL in `DATABASE_URL` and `DISPATCH_BENCH_DATABASE_URL`.
+Use `{main_tree}` in a script argument to pass the worktree for the run's `main` commit.
+
+To compare search latency on one copy, add this entry to the `head` build's `scripts` list:
+
+```json
+{
+  "path": "packages/envoy/scripts/search-latency-compare.sh",
+  "args": ["{main_tree}"]
+}
+```
+
+The Job checks out `main` for the script even if no build serves `main`.
+The script alternates the benchmark between `main` and `head` on the same database.
+The Job records the script's output and exit status.
+
+For a build using `{cache_endpoint}`, `cache_upstream` selects a zero-based index in `cache.upstreams`.
+The default is `0`, so two builds can share the first upstream.
+
+A seeded source can select its seed binary with `seed_commit` (`main`, `head`, or a 40-hex SHA).
+Omit it to seed with the tool commit.
+`"plan_check": true` migrates the empty database first, counts the rows of every table, runs the seed binary's `--plan` with no database, and counts again, then seeds; the Job frames the plan and both counts (`cp-seed-plan`).
+It needs a seed binary that has `--plan`, which the tool commit has.
+Add `"round_trip": {}` to dump the seed's 27 tables and restore them before serving the builds.
+The restore uses migration files from the run's `main` commit, so use `"seed_commit": "main"` to dump that schema.
+The following options apply only inside a seeded source's `round_trip` object:
+
+- `"prepare_vectors": true` serves the first build on the seed until coverage is current, then stops it before dumping.
+- `"delete_parents": [{"table":"issues","id":"ACME-1"}]` removes the named parent before the dump without deleting its children.
+  The table can be `issues`, `asks`, or `comments`.
+- `"omit_version": 23` removes that schema migration version from the dump.
+  The Job reports versions after restoration and after each build boots.
+
+An export source with `"list_only": true` lists the bucket without restoring it.
+Use it to recover the end inventory when a copy Job ends early.
+
+### Refusals before Kubernetes
+
+The command refuses invalid profiles and specs, missing substitution values, a dirty working copy, and an unadvertised tool commit.
+It refuses a missing script and names its build commit.
+A build with `DISPATCH_DEV_SIGNIN=1` cannot run a script marked `starts_server`.
+An export run cannot use `build-no-identity`, use the dev embedder, or set test settings.
+Only a probe can override the deadline.
+The command refuses Bedrock, including a build that leaves the embedder unset without selecting the dev embedder.
+
+The command refuses these rows because the Job owns them:
+`DATABASE_URL`, `DISPATCH_AGENT_TOKEN`, `DISPATCH_PORT`, `DISPATCH_LISTEN_HOST`,
+`DISPATCH_LISTEN_FD`, `DISPATCH_SERVER_URL`, `HOME`, `DISPATCH_NATS_DISABLED`,
+`DISPATCH_IDENTITY`, `DISPATCH_IDENTITY_HEADER_TRUSTED`, and `DISPATCH_SIGNING_KEY`.
+
+It refuses these credential rows by name:
+`DISPATCH_SIGNIN_CLIENT_SECRET`, `NATS_NKEY_SEED`, `NATS_NKEY_SEED_FILE`,
+`NATS_SERVICE_TOKEN_FILE`, `ENVOY_TOKEN`, `ENVOY_ACCOUNT_TOKEN_FILE`,
+`DISPATCH_APP_PEM_B64`, `DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE`,
+`DISPATCH_AZURE_EMBED_KEY`, `DISPATCH_AZURE_EMBED_KEY_FILE`, and `DISPATCH_DEV_SIGNIN_SHARED_KEY`.
+It also refuses names ending in `_KEY`, `_KEY_FILE`, `_SECRET`, `_PASSWORD`, `_PEM_B64`, `_TOKEN`, or `_TOKEN_FILE`.
+There are three exceptions for files the Job provides:
+
+- `DISPATCH_AZURE_FEDERATED_TOKEN_FILE` accepts only `{azure_token_file}`.
+- `DISPATCH_CHAT_TOKEN_FILE` and `DISPATCH_RERANK_CHAT_TOKEN_FILE` accept only `{gateway_token_file}`.
+
+Other rows pass through unchanged after substitution, including `DISPATCH_TEST_HOOKS=1` and `DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE`.
+The estimate refuses next-embedder rows, missing or invalid tokens-per-minute settings, and a whole embedding without a matching rate.
+It also refuses a sum above 39,600 seconds.
+A whole embedding with nonzero estimated time selects the on-demand class.
+All other runs use the regular long class.
+
+### Scoring and records
+
+For either comparison, `main` and `change` name builds. They default to the build names `main` and `change`.
+The main build must serve the run's `main` commit.
+Each optional `steps` entry maps a comparison label to another build name.
+A gate uses the reference set issue's newest frozen set.
+A dry run also accepts the newest frozen set on a scratch issue.
+Its `issue` defaults to `record_issue` if it runs alone, or the change's issue if it shares a gate run's Job.
+When both comparisons share a Job, the gate records its verdict before the dry run starts scoring.
+
+After the Job, the command rebuilds both saved runs for each build under `TMPDIR`.
+It refuses a run that is missing a query or a mode.
+On a seeded run it passes the framed item text to `score_set.py` in a temporary file.
+Without either comparison, it prints the scores, including nDCG@10, for both modes of each build.
+Saved answers go to the set's issue. They carry identifiers and ranks, not item or query text.
+
+The command prints the name of the JSON run record on `record_issue`.
+The record includes the Job manifest, estimate, builds, coverage, step times, script results, restore report, and resources.
+The manifest in the record replaces each encoded query chunk with its SHA-256.
+The bucket report lists new object generations other than scheduled export files.
+Without both inventories, the list of unexpected objects is `null`, not empty.
+Only an export restore writes a version of `copy-run-times.json` on `rates_issue`.
+
+### Keyword agreement
+
+Download the run record and the newest `answers-production-keywords_only.jsonl.gz` version from the set's issue.
+Run:
+
+```bash
+python3 scripts/search-measure/copy_run.py keyword-agreement \
+  --record "$RUN_RECORD" --production-run "$PRODUCTION_KEYWORDS"
+```
+
+The command compares the two top-10 item sets for each query, without regard to rank.
+It excludes hits for rows the restore deleted or items Dispatch says were created or changed after the cutoff.
+The cutoff is the earlier of the export night at 02:00 UTC and the production run's start.
+It reports removed hits, queries without two successful answers, and items for which it could not read a time.
 
 ## A run, end to end
 
@@ -122,7 +358,8 @@ env -u AWS_REGION -u AWS_DEFAULT_REGION -u AWS_CONFIG_FILE -u AWS_PROFILE \
   "$TMPDIR/envoy-dispatch"
 ```
 
-Build the cases once against the corpus, then run them. `run_search.py` reads the fixture's database URL from `FIXTURE_DATABASE_URL`, never from its command line, which every process on the machine can read:
+Build the cases once against the corpus, then run them.
+`run_search.py` reads the fixture's database URL from `FIXTURE_DATABASE_URL`, never from its command line, which every process on the machine can read:
 
 ```bash
 python3 scripts/search-measure/build_cases.py --corpus "$TMPDIR/corpus" \
@@ -140,3 +377,20 @@ python3 scripts/search-measure/analyze.py "$TMPDIR/out-all.jsonl" --serial "$TMP
 
 `cases.json` is the descriptor set as it was built against a harvest of 2026-11-05: 278 kind-1 descriptors and 435 kind-3 ones.
 A case whose sentence its document no longer holds is refused by the runner and counted, which is how a later harvest says what has moved under it.
+
+## A run against a deployment
+
+Set `DISPATCH_URL` to the deployment's URL and `DISPATCH_TOKEN_FILE` to the path of a file that contains its bearer token.
+Use one worker and leave at least one second between search starts to limit load on the deployment's shared database.
+Each run is serial, so pass its output as both the main and serial input to `analyze.py`.
+
+```bash
+export DISPATCH_TOKEN_FILE=/path/to/dispatch-token
+unset FIXTURE_DATABASE_URL
+python3 scripts/search-measure/run_search.py --cases scripts/search-measure/cases.json \
+  --url "$DISPATCH_URL" --workers 1 --pace 1 --mode full --out "$TMPDIR/full.jsonl"
+python3 scripts/search-measure/run_search.py --cases scripts/search-measure/cases.json \
+  --url "$DISPATCH_URL" --workers 1 --pace 1 --out "$TMPDIR/keywords.jsonl"
+python3 scripts/search-measure/analyze.py "$TMPDIR/full.jsonl" --serial "$TMPDIR/full.jsonl"
+python3 scripts/search-measure/analyze.py "$TMPDIR/keywords.jsonl" --serial "$TMPDIR/keywords.jsonl"
+```

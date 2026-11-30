@@ -788,14 +788,17 @@ func (i ItemIndexing) queueRecordIndexed(b *store.WriteBatch) {
 	b.Queue(what, statement, args...)
 }
 
-// itemWindowBlocks is the item's blocks as the windows that embed them hold them: each block's
-// text and node type under the id this index gives it.
-func itemWindowBlocks(blocks []itemblocks.Block, ids []string) []itemblocks.WindowBlock {
+// ItemWindows builds an item's windows. Pass one stored id per block, or nil to use
+// empty ids when only the window text or count is needed.
+func ItemWindows(context string, blocks []itemblocks.Block, ids []string) []itemblocks.Window {
 	windowed := make([]itemblocks.WindowBlock, len(blocks))
 	for i, block := range blocks {
-		windowed[i] = itemblocks.WindowBlock{ID: ids[i], Type: block.Type, Text: block.Text}
+		windowed[i] = itemblocks.WindowBlock{Type: block.Type, Text: block.Text}
+		if ids != nil {
+			windowed[i].ID = ids[i]
+		}
 	}
-	return windowed
+	return itemblocks.Windows(context, windowed)
 }
 
 // itemBlockState is the state of an item's blocks that its windows are stamped with
@@ -1369,7 +1372,6 @@ func readItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID strin
 		return windowWrite{}, false, false, err
 	}
 	write = windowWrite{kind: kind.WindowKind(), ownerKey: ownerKey, targets: targets, state: clearItemWindowsOwed(tables, itemID)}
-	windowBlocks := itemWindowBlocks(blocks, ids)
 	for index, version := range textVersions {
 		if !targets.embeds(version) {
 			continue
@@ -1382,7 +1384,7 @@ func readItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID strin
 			}
 			windowContext = itemblocks.PassageContext(version, owner, "")
 		}
-		write.windows[index] = itemblocks.Windows(windowContext, windowBlocks)
+		write.windows[index] = ItemWindows(windowContext, blocks, ids)
 	}
 	return write, true, true, nil
 }

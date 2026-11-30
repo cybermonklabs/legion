@@ -349,8 +349,9 @@ jobs:
       - name: Test loadtest/vm/sample.sh, the VM sampler's reader (a prepared cgroup tree and /proc; no VMs)
         run: ../../.github/scripts/harness-pool.sh start loadtest/vm/sample.test.sh bash loadtest/vm/sample.test.sh
         working-directory: packages/envoy
-      - name: Password test for restore-dispatch-dump.sh (fakes psql and pg_restore; no real Postgres)
-        run: ../../.github/scripts/harness-pool.sh start scripts/restore-dispatch-dump.test.sh bash scripts/restore-dispatch-dump.test.sh
+      # The real export restore runs only in a builds Job as the evaluation account.
+      - name: Restore source and migration tests for corpus-copy.sh (fakes curl, gunzip and psql; no network or Postgres)
+        run: ../../.github/scripts/harness-pool.sh start scripts/corpus-copy.test.sh bash scripts/corpus-copy.test.sh
         working-directory: packages/envoy
       # approve-check.sh's scan of its session (scripts/approve/scan.ts), k31's step (e): it finds a
       # logged binding's key as bare PEM and as PEM inside a JSON string, finds a token of the

@@ -991,7 +991,7 @@ func TestAWriteOfTheBuildBeforeThisOneLeavesTheNewStoresMarks(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		windows := itemblocks.Windows(mainContext, itemWindowBlocks(blocks, ids))
+		windows := ItemWindows(mainContext, blocks, ids)
 		payload, err := windowPayload(comment.row.kind, comment.ownerKey, windows)
 		if err != nil {
 			return err

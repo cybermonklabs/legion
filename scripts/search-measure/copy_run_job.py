@@ -1,0 +1,938 @@
+#!/usr/bin/env python3
+"""Run inside the builds Job and write only CRF1 frames to the container log.
+
+The Job restores the export with corpus-copy.sh as the evaluation account.
+A seeded Job that does not call a model service runs as build-no-identity.
+"""
+
+import base64
+import gzip
+import json
+import os
+import platform
+import re
+import secrets
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from collections import deque
+from contextlib import closing, contextmanager
+from http.client import HTTPConnection, HTTPSConnection
+from pathlib import Path
+from urllib.parse import quote, urlencode
+
+import copy_cache
+import copy_coverage
+import copy_token
+import quality_run
+import quality_score
+from copy_frames import FrameWriter, start_heartbeat
+from copy_rates import CACHE_PORT, DEADLINE_SECONDS, DEFAULT_AZURE_DEPLOYMENT
+from dispatch_read import ReadOnlyDispatch
+from quality_dispatch import ItemReads, jsonl_object_lines
+from quality_set import item_key
+
+SCRATCH = Path("/scratch")
+PG_BIN = Path("/usr/lib/postgresql/18/bin")
+CGROUP = Path("/sys/fs/cgroup")
+TOOL_TREE = Path(__file__).resolve().parents[2]
+PUBLIC_REPOSITORY = "https://github.com/cybermonklabs/legion.git"
+PG_PORT = 55432
+GATEWAY_FILE = Path("/run/copy-run-gateway/token")
+SET_PART = "DISPATCH_EVAL_SET_PART_"
+PLACEHOLDER = re.compile(
+    r"\{(url|database_url|token_file|binary|tree|main_tree|out|gateway_token_file|cache_endpoint|azure_token_file)\}")
+# Every submitter in builds can read these frames. Only frame the runner's query ID and failure label.
+RUN_REFUSAL = re.compile(
+    rb"query [A-Za-z0-9._-]{1,64}: last try "
+    rb"(?:[A-Za-z_][A-Za-z0-9_]*(?: [0-9]{3})?|HTTP status [0-9]{3})")
+TABLES = tuple((TOOL_TREE / "packages/envoy/scripts/corpus-copy-tables.txt").read_text(encoding="ascii").split())
+REWRITE_SQL = r"""
+BEGIN;
+SET LOCAL session_replication_role = replica;
+SET LOCAL maintenance_work_mem = '20GB';
+CREATE TEMP TABLE copy_hnsw ON COMMIT DROP AS
+SELECT i.indexrelid::regclass::text AS name, pg_get_indexdef(i.indexrelid) AS definition
+FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_am a ON a.oid = c.relam
+WHERE i.indrelid = 'public.embeddings'::regclass AND a.amname = 'hnsw';
+SELECT 'DROP INDEX ' || name FROM copy_hnsw
+\gexec
+UPDATE public.embeddings SET model = :'identity'
+WHERE embedding IS NOT NULL AND model IS DISTINCT FROM :'identity'
+  AND (:'forced'::boolean OR model = (SELECT identity FROM public.embedder_active));
+UPDATE public.embedder_active SET identity = :'identity';
+TRUNCATE public.search_coverage_counts, public.search_coverage_deltas,
+  public.search_coverage_issues, public.search_coverage_filled;
+SELECT definition FROM copy_hnsw
+\gexec
+COMMIT;
+"""
+# Issue text may have changed between the exports of issues and embeddings.
+RESTORED_COVERAGE_SQL = """
+WITH items AS (
+  SELECT e.embedding IS NOT NULL AND e.model = a.identity
+      AND e.embedded_hash = encode(sha256(convert_to(t.body, 'UTF8')), 'hex') AS current
+  FROM public.issues i
+  CROSS JOIN LATERAL (SELECT issue_embedding_text(i.title, issue_embedding_spec(i.key))) t(body)
+  LEFT JOIN public.embeddings e ON e.kind = 'issue' AND e.id = i.key
+  LEFT JOIN public.embedder_active a ON true
+  WHERE t.body ~ '[^[:space:]]'
+  UNION ALL
+  SELECT e.embedding IS NOT NULL AND e.model = a.identity AND e.embedded_hash = e.content_hash
+  FROM public.embeddings e LEFT JOIN public.embedder_active a ON true
+  WHERE e.kind IN ('document_block', 'comment_block', 'message_block', 'ask_part')
+    AND e.text_snapshot ~ '[^[:space:]]'
+)
+SELECT json_build_object('items', count(*), 'current', count(*) FILTER (WHERE current),
+                         'not_current', count(*) FILTER (WHERE current IS NOT TRUE))
+FROM items;
+"""
+TABLE_COUNTS_SQL = """
+SELECT table_name, (xpath('/row/n/text()', query_to_xml(
+         format('SELECT count(*) AS n FROM public.%I', table_name), false, true, '')))[1]::text
+FROM information_schema.tables
+WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
+ORDER BY table_name;
+"""
+
+
+class JobError(RuntimeError):
+    """A failure whose message can go in the container log."""
+
+
+def installed_versions(plan):
+    versions = subprocess.check_output(
+        ["dpkg-query", "-W", "-f=${Package}\t${Version}\n", *os.environ["COPY_RUN_PACKAGES"].split()], text=True)
+    textsearch = "skipped"
+    if plan["test"].get("no_textsearch") is not True:
+        sharedir = subprocess.check_output([PG_BIN / "pg_config", "--sharedir"], text=True).strip()
+        control = Path(sharedir, "extension/pg_textsearch.control").read_text(encoding="utf-8")
+        match = re.search(r"^default_version\s*=\s*'([^']+)'", control, re.MULTILINE)
+        if not match:
+            raise JobError("Cannot read the installed pg_textsearch version")
+        textsearch = match[1]
+    return {"kind": "versions", "packages": dict(line.split("\t", 1) for line in versions.splitlines()),
+            "pg_textsearch": textsearch, "python": platform.python_version(),
+            "go": subprocess.check_output(["go", "version"], text=True).strip()}
+
+
+def memory_peak(cgroup=CGROUP):
+    for name in ("memory.peak", "memory/memory.max_usage_in_bytes", "memory.max_usage_in_bytes"):
+        try:
+            return int((cgroup / name).read_text(encoding="ascii"))
+        except FileNotFoundError:
+            pass
+    return None
+
+
+class MemorySampler:
+    def __init__(self, path=Path("/proc/meminfo")):
+        self.path = path
+        self.peak = None
+        self.done = threading.Event()
+
+    def sample(self):
+        try:
+            values = dict(line.split(":", 1) for line in self.path.read_text().splitlines())
+            used = (int(values["MemTotal"].split()[0]) - int(values["MemAvailable"].split()[0])) * 1024
+        except (OSError, ValueError, KeyError, IndexError):
+            return
+        self.peak = max(self.peak or 0, used)
+
+    def run(self):
+        while not self.done.wait(2):
+            self.sample()
+
+    def __enter__(self):
+        self.done.clear()
+        self.peak = None
+        self.sample()
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.done.set()
+        self.thread.join()
+
+
+MEMORY = MemorySampler()
+
+
+
+def resources(step, scratch):
+    disk = subprocess.check_output(["df", "-Pk", scratch], text=True).strip()
+    return {"kind": "resources", "step": step, "df": disk, "memory_peak_bytes": memory_peak(),
+            "memory_peak_source": "cgroup", "meminfo_peak_bytes": MEMORY.peak,
+            "meminfo_peak_source": "/proc/meminfo: MemTotal - MemAvailable"}
+
+
+def probe_chunk():
+    return {"kind": "probe_chunk", "data": base64.b64encode(os.urandom(50_000)).decode("ascii")}
+
+
+def probe_env():
+    name = "COPY_RUN_PROBE_VALUE"
+    length = 100_000
+    try:
+        read = int(subprocess.check_output(
+            [sys.executable, "-c", "import os, sys; print(len(os.environ[sys.argv[1]]))", name],
+            env={**os.environ, name: "x" * length}, text=True))
+    except OSError as error:
+        return {"kind": "probe_env", "sent_length": length, "read_length": None, "whole": False,
+                "errno": error.errno}
+    return {"kind": "probe_env", "sent_length": length, "read_length": read, "whole": read == length}
+
+
+def jwt_shape(body):
+    # Report member names and types. Never frame a value, the signature, or a parse error.
+    if len(body) > 16_384:
+        raise JobError("Metadata returned an invalid identity token")
+    try:
+        header, claims = copy_token.decode_jwt(body.strip().decode("ascii"))
+    except (UnicodeDecodeError, copy_token.InvalidToken):
+        raise JobError("Metadata returned an invalid identity token") from None
+    return {"header": {key: type(value).__name__ for key, value in header.items()},
+            "claims": {key: type(value).__name__ for key, value in claims.items()}}
+
+
+def probe_metadata():
+    # Connect directly. Do not send this request through a proxy or follow redirects.
+    path = "/computeMetadata/v1/instance/service-accounts/default/identity?audience=example.invalid&format=full"
+    with closing(HTTPConnection("metadata.google.internal", timeout=5)) as connection:
+        connection.request("GET", path, headers={"Metadata-Flavor": "Google"})
+        with connection.getresponse() as answer:
+            record = {"kind": "probe_metadata", "status": answer.status,
+                      "expected_denial": answer.status in (403, 404)}
+            if answer.status == 200:
+                record.update(jwt_shape(answer.read(16_385)))
+            return record
+
+
+def allocate_past_limit(limit):
+    match = re.fullmatch(r"([1-9][0-9]*)([MG])i", limit or "")
+    if not match:
+        raise JobError("The OOM probe needs probe.memory_limit in Mi or Gi")
+    limit_bytes = int(match[1]) << (20 if match[2] == "M" else 30)
+    chunk = 8 << 20
+    # Writing nonzero bytes commits memory. Keep each allocation until the cgroup kills the process.
+    blocks = []
+    for _ in range(limit_bytes // chunk + 1):
+        blocks.append(b"x" * chunk)
+    raise JobError("The OOM probe exceeded its requested limit without being killed")
+
+
+def run_probe(plan, writer, scratch):
+    probe = plan["probe"] or {}
+    action = probe.get("action", "check")
+    if action == "check":
+        for read in (probe_chunk, probe_env, probe_metadata):
+            record = read()
+            writer.write(record)
+            writer.write(resources(record["kind"], scratch))
+    elif action == "oom":
+        limit = probe.get("memory_limit")
+        writer.write({"kind": "probe_oom", "memory_limit": limit})
+        writer.write(resources("probe_oom", scratch))
+        allocate_past_limit(limit)
+    elif action == "deadline":
+        seconds = 180
+        writer.write({"kind": "probe_deadline", "sleep_seconds": seconds})
+        writer.write(resources("probe_deadline", scratch))
+        time.sleep(seconds)
+        raise JobError("The deadline probe finished sleeping without being stopped")
+    else:
+        raise JobError("Unknown probe action")
+
+
+def local_database(port, name):
+    return f"postgresql://postgres@127.0.0.1:{port}/{name}?sslmode=disable"
+
+
+def job_elapsed():
+    # Entry uses exec, so PID 1's start includes package install and the tool checkout.
+    if os.getpid() == 1:
+        try:
+            stats = Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()
+            start = int(stats[19]) / os.sysconf("SC_CLK_TCK")
+            return max(0, time.clock_gettime(time.CLOCK_BOOTTIME) - start)
+        except (OSError, ValueError, IndexError):
+            pass
+    return 0
+
+
+def stop_child(process):
+    if process.poll() is None:
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+            process.wait(timeout=10)
+        except ProcessLookupError:
+            process.wait()
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+
+
+def set_file(destination, env):
+    parts = {name[len(SET_PART):]: value for name, value in env.items() if name.startswith(SET_PART)}
+    if not parts or set(parts) != {str(n) for n in range(len(parts))}:
+        raise JobError("Set parts must be numbered consecutively from zero")
+    destination.write_bytes(base64.b64decode("".join(parts[str(n)] for n in range(len(parts))), validate=True))
+    return destination
+
+
+def expand_placeholders(value, values):
+    def replace(match):
+        name = match[1]
+        if values.get(name) is None:
+            raise JobError(f"Build or script needs {{{name}}}, but the run does not provide it")
+        return str(values[name])
+
+    return PLACEHOLDER.sub(replace, value)
+
+
+def log_summary(path, seeded):
+    tail = deque(maxlen=100)
+    count = 0
+    with path.open(encoding="utf-8", errors="replace") as stream:
+        for count, line in enumerate(stream, 1):
+            if seeded:
+                tail.append(line.rstrip("\n")[:500])
+    summary = {"log_lines": count}
+    if seeded:
+        summary["log_tail"] = list(tail)
+    return summary
+
+
+def omit_dump_version(path, version):
+    with gzip.open(path, "rb") as stream:
+        lines = stream.readlines()
+    copying = False
+    kept = []
+    removed = 0
+    for line in lines:
+        if line.startswith(b"COPY public.schema_migrations (version"):
+            copying = True
+        elif line == b"\\.\n":
+            copying = False
+        elif copying and line.rstrip(b"\n").split(b"\t", 1)[0] == str(version).encode():
+            removed += 1
+            continue
+        kept.append(line)
+    if removed != 1:
+        raise JobError(f"Expected one schema_migrations row for version {version}, found {removed}")
+    with gzip.open(path, "wb") as stream:
+        stream.writelines(kept)
+
+
+def bucket_objects(profile):
+    metadata = "/computeMetadata/v1/instance/service-accounts/default/"
+
+    def get(host, path, headers, connection):
+        with closing(connection(host, timeout=15)) as client:
+            client.request("GET", path, headers=headers)
+            with client.getresponse() as response:
+                if response.status != 200:
+                    raise JobError(f"Bucket inventory GET answered HTTP {response.status}")
+                return response.read()
+
+    def metadata_get(path):
+        return get("metadata.google.internal", metadata + path, {"Metadata-Flavor": "Google"}, HTTPConnection)
+
+    if metadata_get("email").decode().strip() != profile["google_account"]:
+        raise JobError("Bucket inventory requires the profile's Google service account")
+    fields = ("name", "generation", "timeCreated")
+    params = {"fields": "items(name,generation,timeCreated),nextPageToken"}
+    objects = []
+    while True:
+        token = json.loads(metadata_get("token"))["access_token"]
+        path = f"/storage/v1/b/{quote(profile['bucket'], safe='')}/o?{urlencode(params)}"
+        page = json.loads(get("storage.googleapis.com", path, {"Authorization": "Bearer " + token}, HTTPSConnection))
+        objects.extend({key: item[key] for key in fields} for item in page.get("items", []))
+        if not page.get("nextPageToken"):
+            return objects
+        params["pageToken"] = page["nextPageToken"]
+
+
+class GatewayWriter:
+    def __init__(self, plan, file, emit):
+        self.done = threading.Event()
+        self.failure = None
+        source = plan["test"].get("token_source", "metadata")
+        if source == "metadata":
+            read = copy_token.metadata_token
+        elif source in ("A", "B", "C", "fake-A", "fake-B", "fake-C"):
+            read = copy_token.FakeTokenSource(source[-1], file=file)
+        else:
+            raise JobError("Unknown gateway token source")
+
+        def work():
+            try:
+                copy_token.run_writer(read, file, plan["profile"]["gateway"]["audience"], emit,
+                                      period=plan["gateway_token"]["period_seconds"], clock=self)
+            except InterruptedError:
+                pass
+            except copy_token.TokenUnavailable as error:
+                self.failure = str(error)
+            except Exception as error:
+                self.failure = f"Gateway token writer failed: {type(error).__name__}"
+
+        self.thread = threading.Thread(target=work, daemon=True)
+        self.thread.start()
+
+    time = staticmethod(time.time)
+
+    def sleep(self, seconds):
+        if self.done.wait(seconds):
+            raise InterruptedError
+
+    def close(self):
+        self.done.set()
+        self.thread.join()
+
+
+class RunClock:
+    def __init__(self, job):
+        self.job = job
+
+    monotonic = staticmethod(time.monotonic)
+    time = staticmethod(time.time)
+
+    def sleep(self, seconds):
+        end = time.monotonic() + seconds
+        while (left := end - time.monotonic()) > 0:
+            self.job.check_gateway()
+            if self.job.server is not None and self.job.server.poll() is not None:
+                return
+            time.sleep(min(left, 1))
+
+
+class CopyJob:
+    def __init__(self, plan, writer, scratch, *, tool_tree=TOOL_TREE):
+        self.plan, self.writer = plan, writer
+        self.work = Path(tempfile.mkdtemp(prefix="copy-run-", dir=scratch))
+        self.tool_tree = tool_tree
+        self.source = plan["source"]
+        self.seeded = self.source["kind"] == "seeded"
+        self.test = plan["test"]
+        self.deadline = time.monotonic() + DEADLINE_SECONDS - job_elapsed()
+        self.step = self.failed_step = "source"
+        self.server = self.gateway = self.cache = self.roots = None
+        self.gateway_file = None
+        self.pg_data = []
+        self.trees = {plan["tool_commit"]: tool_tree}
+        self.binaries = {}
+        self.bearer, self.signing_key = secrets.token_hex(32), secrets.token_hex(32)
+        self.token_file = self.work / "bearer"
+        self.token_file.write_text(self.bearer + "\n", encoding="ascii")
+        self.env = {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "USER", "LOGNAME")
+                    if key in os.environ}
+        self.env.update(HOME=str(tool_tree.parent / "home"), TMPDIR=str(self.work),
+                        GOCACHE=str(scratch / "go-cache"), GOPATH=str(scratch / "go"), GOTOOLCHAIN="auto")
+        self.log = self.work / "commands.log"
+
+    def emit(self, kind, **fields):
+        if kind == "items" and not self.seeded:
+            raise JobError("Item text can be framed only on a seeded run")
+        self.writer.write({"kind": kind, **fields})
+
+    @contextmanager
+    def stage(self, step, **fields):
+        previous, self.step = self.step, step
+        started = time.monotonic()
+        status = "ok"
+        try:
+            yield
+        except BaseException:
+            if self.failed_step == "source":
+                self.failed_step = step
+            status = "failed"
+            raise
+        finally:
+            self.step = previous
+            self.emit("timing", step=step, seconds=time.monotonic() - started, status=status, **fields)
+            self.writer.write(resources(step, self.work) | fields)
+
+    def check_gateway(self):
+        if self.gateway is not None and self.gateway.failure is not None:
+            raise JobError(self.gateway.failure)
+
+    def check(self):
+        self.check_gateway()
+        if time.monotonic() >= self.deadline:
+            raise JobError(f"Run deadline spent during {self.step}")
+        if self.server is not None and self.server.poll() is not None:
+            raise JobError(f"Build exited during {self.step} (status {self.server.returncode})")
+
+    def command(self, args, *, cwd=None, env=None, sql=None, capture=False, output=None, check=True, error_log=None):
+        with ((error_log or self.log).open("ab") as log, tempfile.TemporaryFile(dir=self.work) as out,
+              tempfile.TemporaryFile(dir=self.work) as stdin):
+            if sql is not None:
+                stdin.write(sql.encode())
+                stdin.seek(0)
+            self.check()
+            process = subprocess.Popen(args, cwd=cwd, env=self.env if env is None else env,
+                                       stdin=stdin, stdout=out if capture else output or log,
+                                       stderr=log if output is None else subprocess.STDOUT, start_new_session=True)
+            try:
+                while True:
+                    self.check()
+                    try:
+                        status = process.wait(timeout=1)
+                        break
+                    except subprocess.TimeoutExpired:
+                        pass
+                self.check()
+            finally:
+                stop_child(process)
+            if status and check:
+                raise JobError(f"{Path(args[0]).name} failed (status {status})")
+            out.seek(0)
+            return status, out.read().decode("utf-8", errors="replace") if capture else ""
+
+    def checkout(self, commit):
+        if commit not in self.trees:
+            if not re.fullmatch(r"[0-9a-f]{40}", commit):
+                raise JobError("Expected a resolved commit SHA")
+            with self.stage("checkout", commit=commit):
+                tree = self.work / commit
+                self.command(["git", "fetch", "--depth=1", "--no-tags", PUBLIC_REPOSITORY, commit], cwd=self.tool_tree)
+                self.command(["git", "worktree", "add", "--detach", tree, commit], cwd=self.tool_tree)
+                self.trees[commit] = tree
+        return self.trees[commit]
+
+    def build(self, commit, program, filename=None):
+        key = (commit, program)
+        if key not in self.binaries:
+            tree = self.checkout(commit)
+            target = self.work / "bin" / commit / (filename or program)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with self.stage("build", commit=commit, program=program):
+                self.command(["go", "build", "-o", target, f"./cmd/{program}"], cwd=tree / "packages/envoy")
+            self.binaries[key] = target
+        return self.binaries[key]
+
+    def psql(self, sql, **variables):
+        flags = [f"--set={key}={value}" for key, value in variables.items()]
+        return self.command([PG_BIN / "psql", "-XqAt", "--no-password", "--set=ON_ERROR_STOP=1",
+                             self.database, *flags], sql=sql, capture=True)[1].strip()
+
+    def table_counts(self):
+        # Every table of the public schema, the rows migrations write included.
+        rows = self.psql(TABLE_COUNTS_SQL)
+        return {name: int(count) for name, count in (line.split("|") for line in rows.splitlines())}
+
+    def seed(self, binary, migrate):
+        data = self.work / "seed-pg"
+        self.pg_data.append(data)
+        self.database = local_database(PG_PORT, "dispatch_seed")
+        options = (f"-h 127.0.0.1 -p {PG_PORT} -c unix_socket_directories= -c dynamic_shared_memory_type=mmap"
+                   " -c fsync=off -c full_page_writes=off -c wal_level=minimal -c max_wal_senders=0")
+        if not self.test.get("no_textsearch"):
+            options += " -c shared_preload_libraries=pg_textsearch"
+        with self.stage("seed-postgres"):
+            self.command([PG_BIN / "initdb", "-D", data, "-U", "postgres", "--auth=trust", "--encoding=UTF8", "--no-locale"])
+            self.command([PG_BIN / "pg_ctl", "-D", data, "-l", data / "postgres.log", "-o", options, "-w", "start"])
+            self.command([PG_BIN / "createdb", f"--maintenance-db={local_database(PG_PORT, 'postgres')}", "dispatch_seed"])
+        scale = str(self.source["scale"])
+        if self.source.get("plan_check"):
+            # cp-seed-plan: --plan beside an empty migrated database writes nothing to it.
+            with self.stage("seed-plan"):
+                self.command([migrate, "--database-url", self.database])
+                before = self.table_counts()
+                plan = json.loads(self.command([binary, "--plan", "--scale", scale], capture=True)[1])
+                self.emit("seed_plan", plan=plan, counts_before=before, counts_after=self.table_counts())
+        with self.stage("seed"):
+            self.command([binary, "--database-url", self.database, "--scale", scale])
+
+    def restore(self, source, migrate, rewrite, *, port=PG_PORT):
+        profile = self.plan["profile"]
+        data = self.work / "restore-pg"
+        report = self.work / "restore.jsonl"
+        self.pg_data.append(data)
+        main = self.checkout(self.plan["main_commit"])
+        args = ["bash", self.tool_tree / "packages/envoy/scripts/corpus-copy.sh",
+                "--source", source, "--pg-data", data, "--port", str(port), "--pg-bin", PG_BIN,
+                "--dispatch-migrate", migrate, "--migrations-dir",
+                main / "packages/envoy/internal/dispatch/store/migrations", "--report", report]
+        if not self.seeded:
+            args += ["--account", profile["google_account"]]
+            if self.source.get("night"):
+                args += ["--night", self.source["night"]]
+        if rewrite:
+            args += ["--rewrite-identity", rewrite]
+        if self.test.get("omit_table"):
+            args += ["--omit-table", self.test["omit_table"]]
+        if self.test.get("no_textsearch"):
+            args.append("--no-textsearch")
+        log = self.work / "restore.log"
+        with self.stage("restore"):
+            refusal = None
+            try:
+                status, output = self.command(args, capture=True, check=False, error_log=log)
+            finally:
+                if report.exists():
+                    with report.open(encoding="utf-8") as lines:
+                        for row in lines:
+                            record = json.loads(row)
+                            self.emit("restore", report=record)
+                            if record["kind"] == "refused":
+                                refusal = record["message"]
+            if status:
+                if refusal is not None:
+                    raise JobError(refusal)
+                raise JobError(f"corpus-copy.sh failed (status {status})")
+            expected = local_database(port, "dispatch_corpus")
+            if output.splitlines()[-1:] != [f"DATABASE_URL={expected}"]:
+                raise JobError("Restore did not return its loopback database URL")
+            self.database = expected
+            self.emit("copy_ready", seconds=job_elapsed())
+
+    def round_trip(self, options, builds, migrate, rewrite):
+        if options.get("prepare_vectors"):
+            self.serve(0, builds[0], None, prepare_only=True)
+        with self.stage("dump"):
+            for parent in options.get("delete_parents", []):
+                table = parent["table"]
+                column = {"issues": "key", "asks": "id", "comments": "id"}[table]
+                deleted = self.psql(f"SET session_replication_role = replica;\n"
+                                    f"DELETE FROM public.{table} WHERE {column} = :'id' RETURNING {column};",
+                                    id=parent["id"])
+                if not deleted:
+                    raise JobError(f"No {table} parent to remove: {parent['id']}")
+                self.emit("planted_orphan", table=table, id=deleted)
+            dump = self.work / "dump"
+            dump.mkdir()
+            for table in TABLES:
+                self.command([PG_BIN / "pg_dump", "--dbname", self.database, f"--table=public.{table}",
+                              "--no-owner", "--no-privileges", "--compress=gzip", "--file", dump / f"{table}.sql.gz"])
+            if "omit_version" in options:
+                omit_dump_version(dump / "schema_migrations.sql.gz", options["omit_version"])
+                self.emit("omitted_migration", version=options["omit_version"])
+        self.restore(dump, migrate, rewrite, port=PG_PORT + 1)
+        self.migration_versions("restored")
+
+    def migration_versions(self, phase, **fields):
+        versions = self.psql("SELECT version FROM public.schema_migrations ORDER BY version;")
+        self.emit("schema_migrations", phase=phase, versions=[int(n) for n in versions.splitlines()], **fields)
+
+    def inventory(self, phase):
+        with self.stage(f"bucket-{phase}"):
+            self.emit("bucket_objects", phase=phase, objects=bucket_objects(self.plan["profile"]))
+
+    def start_services(self):
+        if self.plan["gateway_token"] is not None:
+            with self.stage("gateway-token"):
+                self.gateway_file = GATEWAY_FILE
+                self.gateway = GatewayWriter(self.plan, self.gateway_file, lambda row: self.emit("token", **row))
+                try:
+                    copy_token.wait_for_first_token(self.gateway_file, clock=RunClock(self))
+                except copy_token.TokenUnavailable as error:
+                    raise JobError(str(error)) from None
+                self.check()
+        if (cache := self.plan["cache"]) is not None:
+            with self.stage("cache-start"):
+                directory = self.work / "tls"
+                self.roots = copy_cache.make_tls(directory)
+                self.cache = copy_cache.CacheServer(cache["upstreams"], directory, port=CACHE_PORT, mode=cache["mode"])
+                self.cache_thread = threading.Thread(target=self.cache.serve_forever, daemon=True)
+                self.cache_thread.start()
+
+    def placeholders(self, build, tree, binary, out, url):
+        endpoint = None
+        if self.cache:
+            deployment = build["rows"].get("DISPATCH_AZURE_EMBED_DEPLOYMENT", "").strip() or DEFAULT_AZURE_DEPLOYMENT
+            endpoint = f"https://127.0.0.1:{CACHE_PORT}/u/{build.get('cache_upstream', 0)}/{quote(deployment, safe='')}"
+        return {"url": url, "database_url": self.database, "token_file": self.token_file,
+                "binary": binary, "tree": tree, "out": out, "gateway_token_file": self.gateway_file,
+                "main_tree": self.trees.get(self.plan["main_commit"]),
+                "azure_token_file": self.plan["profile"]["azure"]["token_path"], "cache_endpoint": endpoint}
+
+    def prepare_identity(self, build, previous):
+        force = build["sentinel_identity"]
+        rewrite = force or (build["identity"] if not self.seeded and build["production_model"]
+                            and previous != build["identity"] else None)
+        if rewrite is not None:
+            with self.stage("rewrite", build=build["name"], identity=rewrite):
+                self.psql(REWRITE_SQL, identity=rewrite, forced="true" if force else "false")
+
+    def boot(self, build, directory, tree, binary, log):
+        home = directory / "home"
+        home.mkdir()
+        port_file = directory / "port"
+        url = "http://127.0.0.1:{port}"
+        values = self.placeholders(build, tree, binary, directory, url)
+        rows = build["rows"]
+        cookie = rows.get("DISPATCH_DEV_SIGNIN") == "1"
+        env = self.env | {"HOME": str(home), "DATABASE_URL": self.database, "DISPATCH_AGENT_TOKEN": self.bearer,
+                          "DISPATCH_LISTEN_HOST": "127.0.0.1", "DISPATCH_NATS_DISABLED": "1",
+                          "DISPATCH_IDENTITY": "cookie" if cookie else "header:X-Dispatch-User"}
+        if not cookie:
+            env.update(DISPATCH_IDENTITY_HEADER_TRUSTED="1", DISPATCH_SIGNING_KEY=self.signing_key)
+        port_rows = {"DISPATCH_PORT": "{port}", "DISPATCH_SERVER_URL": url}
+        for key, value in rows.items():
+            expanded = expand_placeholders(value, values)
+            (port_rows if "{url}" in value else env)[key] = expanded
+        if self.roots:
+            env["SSL_CERT_FILE"] = str(self.roots)
+        args = [sys.executable, self.tool_tree / "scripts/e2e/lib/held-port.py", "exec",
+                "--port-file", port_file, "--fd-env", "DISPATCH_LISTEN_FD"]
+        for key, value in port_rows.items():
+            args += ["--env", f"{key}={value}"]
+        with log.open("wb") as stream:
+            self.server = subprocess.Popen([*args, "--", binary], cwd=tree, env=env,
+                                           stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
+        while not port_file.exists():
+            self.check()
+            time.sleep(0.05)
+        return f"http://127.0.0.1:{int(port_file.read_text())}"
+
+    def coverage(self, build, url, phase):
+        with self.stage(f"coverage-{phase}", build=build["name"]):
+            try:
+                answer = copy_coverage.wait_for_coverage(
+                    lambda timeout: copy_coverage.read_coverage(url, self.bearer, timeout),
+                    build["identity"], self.server.poll,
+                    lambda row: self.emit("coverage", build=build["name"], phase=phase, at=time.time(), **row),
+                    self.deadline, clock=RunClock(self))
+            except copy_coverage.CoverageError as error:
+                raise JobError(str(error)) from None
+            self.check()
+            return answer
+
+    def run_mode(self, build, url, directory, set_path, mode):
+        path = directory / f"{mode}.jsonl.gz"
+        error_log = directory / f"{mode}.stderr.log"
+        status, _ = self.command([sys.executable, self.tool_tree / "scripts/search-measure/score_set.py", "run",
+                                  "--set", set_path, "--url", url, "--bearer-file", self.token_file,
+                                  "--mode", mode, "--pace", "1", "--label", build["name"], "--out", path,
+                                  "--commit", build["commit"], "--settings", json.dumps(build["rows"])],
+                                 capture=True, check=False, error_log=error_log)
+        if status:
+            with error_log.open("rb") as stream:
+                tail = deque(stream, maxlen=1)
+            last_line = tail[0].removesuffix(b"\r\n").removesuffix(b"\n") if tail else b""
+            name = build["name"]
+            if RUN_REFUSAL.fullmatch(last_line):
+                raise JobError(f"{name} {mode}: {last_line.decode('ascii')}")
+            raise JobError(f"score_set.py run failed for {name} {mode} (status {status})")
+        saved = quality_run.read_saved_run(path)
+        self.emit("saved_run", build=build["name"], mode=mode, lines=[{"saved_run": saved.header}, *saved.lines])
+        return saved
+
+    def run_script(self, script, build, directory, tree, binary, url):
+        path = tree / script["path"]
+        values = self.placeholders(build, tree, binary, directory, url)
+        env = self.env | {"DATABASE_URL": self.database, "FIXTURE_DATABASE_URL": self.database,
+                          "DISPATCH_BENCH_DATABASE_URL": self.database,
+                          "DISPATCH_SIGNING_KEY": self.signing_key, "COPY_RUN_URL": url,
+                          "COPY_RUN_TOKEN_FILE": str(self.token_file), "DISPATCH_TOKEN_FILE": str(self.token_file)}
+        args = [path, *(expand_placeholders(arg, values) for arg in script["args"])]
+        if not os.access(path, os.X_OK):
+            interpreter = {".sh": "bash", ".py": sys.executable}.get(path.suffix)
+            if interpreter:
+                args.insert(0, interpreter)
+        script_log = directory / "script.log"
+        status = None
+        try:
+            with script_log.open("wb") as stream:
+                status, _ = self.command(args, cwd=tree, env=env, output=stream, check=False)
+        finally:
+            # A run that ends while the script runs (the gateway token writer's stop, the
+            # deadline) still frames what the script printed: its reads are the evidence of that
+            # end. An exit status of null means the Job stopped the script.
+            self.emit("script", build=build["name"], commit=build["commit"], path=script["path"],
+                      exit_status=status, output=script_log.read_text(encoding="utf-8", errors="replace"))
+
+    def seeded_items(self, set_path, runs, url):
+        if not self.seeded:
+            raise JobError("Item text can be read only on a seeded run")
+        with gzip.open(set_path, "rt", encoding="utf-8") as stream:
+            rows = iter(jsonl_object_lines(stream, "set", JobError))
+            next(rows)
+            pooled = {key for _, row in rows for key in row.get("pool", [])}
+        returned = set()
+        top = {}
+        for saved in runs:
+            for row in saved.lines:
+                for result in row["results"]:
+                    key = item_key(result["kind"], result["id"])
+                    returned.add(key)
+                    if result["rank"] <= quality_score.TOP:
+                        top.setdefault(key, result)
+        reader = ItemReads(ReadOnlyDispatch(base=url, token=self.bearer), self.work / "item-reads")
+        items = []
+        for key in sorted(top.keys() | (pooled - returned)):
+            self.check()
+            prefix, identifier = key.split(":", 1)
+            hit = top.get(key, {})
+            owner = hit.get("owner") or reader.owner(key)
+            text = reader.text(key, block_id=hit.get("block_id"))
+            if not owner or text is None:
+                raise JobError(f"Seeded item {key} has no owner or text in the read API")
+            items.append({"item": key, "kind": "document" if prefix == "doc" else prefix,
+                          "id": identifier, "owner": owner, "text": text})
+        self.emit("items", items=items)
+
+    def serve(self, index, build, set_path, *, runs=None, last=False, prepare_only=False):
+        name, commit = build["name"], build["commit"]
+        tree, binary = self.trees[commit], self.binaries[(commit, "dispatch")]
+        directory = self.work / ("prepare" if prepare_only else f"build-{index}")
+        directory.mkdir()
+        log = directory / "server.log"
+        boot_at = time.monotonic()
+        try:
+            with self.stage("boot", build=name):
+                url = self.boot(build, directory, tree, binary, log)
+            self.coverage(build, url, "before")
+            seconds = time.monotonic() - boot_at
+            with self.stage("embedding-timestamp", build=name):
+                newest = self.psql("SELECT max(embedded_at) FROM public.embeddings;") or None
+            self.emit("coverage_ready", build=name, seconds=seconds, newest_embedded_at=newest)
+            if not prepare_only:
+                self.answer(build, directory, tree, binary, url, set_path, runs, last)
+        except BaseException:
+            if self.server is not None:
+                self.emit("server_failure", build=name, step=self.failed_step, exit_status=self.server.poll(),
+                          **log_summary(log, self.seeded))
+            raise
+        finally:
+            if self.server is not None:
+                with self.stage("stop", build=name):
+                    stop_child(self.server)
+                    self.server = None
+        with self.stage("clear-processes", build=name):
+            self.psql("DELETE FROM public.server_processes;")
+        if self.cache:
+            self.emit("cache", build=name, **self.cache.counts())
+
+    def answer(self, build, directory, tree, binary, url, set_path, runs, last):
+        name = build["name"]
+        if "round_trip" in self.source:
+            with self.stage("schema-migrations", build=name):
+                self.migration_versions("booted", build=name)
+        if set_path is not None:
+            for mode in quality_run.MODES:
+                with self.stage("search", build=name, mode=mode):
+                    runs.append(self.run_mode(build, url, directory, set_path, mode))
+        for script in build["scripts"]:
+            with self.stage("script", build=name, path=script["path"]):
+                self.run_script(script, build, directory, tree, binary, url)
+        self.coverage(build, url, "after")
+        if last and self.seeded and set_path is not None:
+            with self.stage("seeded-items", build=name):
+                self.seeded_items(set_path, runs, url)
+
+    def run(self):
+        if not self.seeded:
+            self.inventory("start")
+            if self.source.get("list_only"):
+                return
+        builds = self.plan["builds"]
+        tool, main = self.plan["tool_commit"], self.plan["main_commit"]
+        commits = dict.fromkeys(build["commit"] for build in builds)
+        for commit in sorted(commits, key=lambda commit: commit != main):
+            self.build(commit, "dispatch", "envoy-dispatch")
+        if any("{main_tree}" in arg for build in builds for script in build["scripts"] for arg in script["args"]):
+            self.checkout(main)
+        migrate = self.build(tool, "dispatch-migrate")
+        restore_identity = next((build["identity"] for build in builds
+                                 if build["production_model"] and not build["mark"]), None)
+        if self.seeded:
+            seed = self.build(self.source.get("seed_commit", tool), "dispatch-seed")
+            self.seed(seed, migrate)
+        else:
+            profile = self.plan["profile"]
+            self.restore(f"gs://{profile['bucket']}/{profile['export_prefix']}", migrate, restore_identity)
+            with self.stage("restored-coverage"):
+                self.emit("restored_coverage", **json.loads(self.psql(RESTORED_COVERAGE_SQL)))
+        self.start_services()
+        if "round_trip" in self.source:
+            self.round_trip(self.source["round_trip"], builds, migrate, restore_identity)
+        set_path = None
+        if self.plan["set"] is not None:
+            with self.stage("decode-set"):
+                set_path = set_file(self.work / "set.jsonl.gz", os.environ)
+        previous, runs = restore_identity, []
+        for index, build in enumerate(builds, 1):
+            self.prepare_identity(build, previous)
+            self.serve(index, build, set_path, runs=runs, last=index == len(builds))
+            previous = build["identity"]
+        if not self.seeded:
+            self.inventory("end")
+        self.check()
+
+    def close(self):
+        if self.gateway is not None:
+            self.gateway.close()
+        if self.cache is not None:
+            self.cache.shutdown()
+            self.cache.server_close()
+            self.cache_thread.join()
+        for data in reversed(self.pg_data):
+            if (data / "postmaster.pid").exists():
+                with self.log.open("ab") as log:
+                    subprocess.run([PG_BIN / "pg_ctl", "-D", data, "-m", "fast", "-w", "stop"],
+                                   stdout=log, stderr=log, env=self.env, timeout=20, check=False)
+
+
+def main(argv=None, *, out=None, scratch=SCRATCH):
+    with MEMORY:
+        return _main(argv, out=out, scratch=scratch)
+
+
+def _main(argv=None, *, out=None, scratch=SCRATCH):
+    argv = sys.argv[1:] if argv is None else argv
+    writer = FrameWriter(sys.stdout if out is None else out)
+    stop_heartbeat = None
+    job = None
+    step = "run-plan"
+    try:
+        from copy_run import decode_run_plan
+
+        if len(argv) != 1:
+            raise JobError("The copy Job needs one encoded run plan argument")
+        plan = decode_run_plan(argv[0])
+        stop_heartbeat = start_heartbeat(writer)
+        kind = plan["source"]["kind"]
+        writer.write({"kind": "start", "tool_commit": plan["tool_commit"],
+                      "run_id": plan["run_id"], "source": kind})
+        step = "bootstrap"
+        writer.write(installed_versions(plan))
+        writer.write(resources(step, scratch))
+        if kind == "probe":
+            step = "probe"
+            run_probe(plan, writer, scratch)
+        else:
+            step = "source"
+            job = CopyJob(plan, writer, scratch)
+            try:
+                job.run()
+            finally:
+                job.close()
+    except JobError as error:
+        writer.error(str(error), step=job.failed_step if job else step)
+        return 1
+    except (Exception, KeyboardInterrupt) as error:
+        writer.error(type(error).__name__, step=job.failed_step if job else step)
+        return 1
+    finally:
+        if stop_heartbeat is not None:
+            stop_heartbeat()
+        writer.end()
+    return 0
+
+
+def interrupt(_signal, _frame):
+    raise KeyboardInterrupt
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, interrupt)
+    # Save stdout for FrameWriter. Send other Python and child output to the bootstrap log.
+    with os.fdopen(os.dup(1), "w", encoding="utf-8") as frames:
+        os.dup2(2, 1)
+        sys.exit(main(out=frames))
