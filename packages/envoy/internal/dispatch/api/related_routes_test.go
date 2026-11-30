@@ -57,7 +57,7 @@ func relatedOwners(suggestions testSuggestions) []string {
 
 // A title through GET finds the item holding its rare words and none of the thirty sharing only
 // a common one, and the check leaves no row behind. The title's other words are ones no item of
-// the project holds, the project's seeded evals-md (dispatch://INFRA-2916, R5) included.
+// the project holds, the project's seeded evals-md included.
 func TestRelatedRouteGetWithATitleFindsTheRareWordMatchAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -81,8 +81,7 @@ func TestRelatedRouteGetWithATitleFindsTheRareWordMatchAndWritesNothing(t *testi
 
 // A spec longer than a URL may carry goes through POST, is checked whole (the rare words sit at
 // its end) and writes nothing; the same text through GET is over the search cap. The filler's
-// words are ones no item of the project holds, the project's seeded evals-md (dispatch://INFRA-2916,
-// R5) included.
+// words are ones no item of the project holds, the project's seeded evals-md included.
 func TestRelatedRoutePostChecksALongSpec(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

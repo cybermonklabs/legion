@@ -19,15 +19,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 )
 
-// rebuild.go is the verified rebuild (dispatch://INFRA-2916): how stored rows that serve readers
-// are rebuilt where no input changed and every day may have moved. A release (a process whose
-// first pass finds the rows served by another build), a lost change cursor, and delivery settings
-// the rows stand built under that are not recorded each rebuild the served families
-// (eval_days_serving) aside and make what moved visible in one short commit. A family no rows are
-// served of yet, a database's or a project's first seen, has nothing to keep serving: its walk
-// builds it in the open, one day of every key a commit that moves its serving record past it
-// (walkWrite, recordWalkIn), each day and every window through it readable once written and "no
-// data" before (Built.Withhold).
+// rebuild.go is the verified rebuild: how stored rows that serve readers are rebuilt where no
+// input changed and every day may have moved. A release (a process whose first pass finds the rows
+// served by another build), a lost change cursor, no change cursor recorded (no row of
+// eval_days_cursor), and delivery settings the rows stand built under that are not recorded each
+// rebuild the served families (eval_days_serving) aside and make what
+// moved visible in one short commit. A family no rows are served of yet, a database's or a
+// project's first seen, has nothing to keep serving: its walk builds it in the open, one day of
+// every key a commit that moves its serving record past it (walkWrite, recordWalkIn), each day and
+// every window through it readable once written and "no data" before (Built.Withhold).
 //
 //   - The stored rows keep serving through the rebuild. A rebuild walks each family's days as a
 //     walk does (walkDays, with the walk's own builders and first input days), a batch a pass, and
@@ -37,7 +37,7 @@ import (
 //     in a short transaction, so a pass that fails resumes where the last batch left it. Once its
 //     day walks are done it folds every stored figure of its projects over the stored rows overlaid
 //     with the staged ones, a batch of end days a pass, and stages the figures that moved.
-//   - A page writes in the open during a rebuild, as it does at any time (R14), and judges each
+//   - A page writes in the open during a rebuild, as it does at any time, and judges each
 //     day's zero rows by what the stored rows are whole through (servingNext), so it keeps them.
 //     Every statement that writes day rows, members or figures, whatever process runs it, an older
 //     build's during a roll among them, queues the days it touched that the rebuild had built, and
@@ -585,7 +585,7 @@ type stagedMember struct {
 
 // stageDays stages what days, one family's days of rb as the rebuild built them, differ from the
 // stored rows and members, in one transaction: it deletes what the rebuild had staged of those days
-// (a batch walked again, or a day a page wrote and the flip's pass builds again), of a batch of a
+// (a batch walked again, or a day a page wrote that verifyQueued builds again), of a batch of a
 // walk (progress) every day the batch walked, from where the walk stood to progress.next, the days
 // it built no row of among them (unstageWalked); it stages each built row whose stored row holds
 // other values or is missing (`u`), each stored row of a day the days no longer hold (`d`), each
@@ -593,7 +593,7 @@ type stagedMember struct {
 // and each stored member of a day that no day of the batch counts any more (`d`, which a `u` of
 // another day staged before outranks). It records progress (where it is not nil), drops verified,
 // the days it built again, from the queue of days to verify, and queues the end days of their
-// figures the flip's pass folds again (queueFigureEnds). The refresher writes the computation's
+// figures that verifyQueued folds again (queueFigureEnds). The refresher writes the computation's
 // rows and members one pass at a time (RefresherLease), so what it reads before the transaction is
 // what stands at its commit, but for what a writer outside it writes meanwhile, as the boot's
 // rename pass renames an owner key (store.RewriteRenamedRepositories) and a project's delete
@@ -948,7 +948,7 @@ func recordRebuildProgress(ctx context.Context, tx pgx.Tx, rb int64, progress wa
 }
 
 // dropVerified deletes, in tx, the days of family verified holds from the rebuild's queue of days
-// to verify: the flip's pass built them again.
+// to verify: the pass built them again (verifyQueued).
 func dropVerified(ctx context.Context, tx pgx.Tx, rb int64, family string, verified []projectDay) error {
 	size := func(one *projectDay) int { return 4 + len(one.project) + 4 + 8 }
 	for chunk := range statementChunks(verified, paramBytes(2, family)+12, size) {

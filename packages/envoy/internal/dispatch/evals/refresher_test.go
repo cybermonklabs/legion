@@ -311,8 +311,9 @@ func (r *refresherRig) changesHead(t *testing.T) delivery.ChangeCursor {
 // evalDayChanges is every eval_days change of an eval logged after seq, as `<eval id> <first
 // day>..<last day>`, in seq order. An eval_days change that names no day is left out: the
 // refresher's word that the day rows stand at the delivery settings (delivery.SettingsApplied),
-// that it recorded the settings they stand built under (recordBuiltUnder), or that the project
-// judging the delivery views moved (delivery.JudgingMoved).
+// that it recorded the settings they stand built under (recordBuiltUnder), that a project's
+// published default moved (publishDefaults), or that the project whose published default is the
+// deploy repository changed (delivery.JudgingMoved).
 func (r *refresherRig) evalDayChanges(t *testing.T, after int64) []string {
 	t.Helper()
 	changes, err := delivery.ChangesSince(t.Context(), r.database.Pool, after, 100000)
@@ -859,8 +860,8 @@ func TestTheFactsAnEventMovesReachTheDayRowsAtTheirCommit(t *testing.T) {
 // head of the events. EVAL-3's close, moved from the 3rd day to the 5th after the boot pass's end,
 // reaches the day rows by the wake of the facts' commit, and EVAL-2's, moved from the 2nd to the
 // 4th at once, with no wait for the pass of the first, by the wake of its own commit: no gap that
-// began with the boot pass holds a pass a change woke. Before, both waited for RefresherGap after
-// the boot pass began.
+// began with the boot pass holds a pass a change woke. Red where both wait for RefresherGap after
+// the boot pass begins.
 func TestAChangeInsideWhatWasTheGapReachesTheDayRowsAtOnce(t *testing.T) {
 	// Not parallel: its loop logs through the process's default logger (startLoop), which the
 	// test reads.
@@ -901,7 +902,7 @@ func TestAChangeInsideWhatWasTheGapReachesTheDayRowsAtOnce(t *testing.T) {
 // it is held at its write of the 5th (pauseInserts); while it is held, five more closes move, each
 // onto another day, each with its wake, and the held write then goes on. The next pass holds all
 // five moves, and no other pass runs in the 2 s after it, since the wakes are by hand and no echo
-// comes. Before, that pass waited for RefresherGap after the held pass began.
+// comes. Red where that pass waits for RefresherGap after the held pass begins.
 func TestABurstDuringAPassMakesOneOwedPass(t *testing.T) {
 	// Not parallel: its loop logs through the process's default logger (startLoop), which the
 	// test reads.
@@ -959,7 +960,7 @@ func TestABurstDuringAPassMakesOneOwedPass(t *testing.T) {
 // day. EVAL-3's close then moves between the 3rd and the 5th day six times, each move woken and
 // awaited, and the rebuild's walk stands where the boot pass left it after every one: no change's
 // pass begins a batch. Once the loop's own clock has moved a gap on, the next wake's pass builds
-// the walk's next day. Before, each change waited for the gap.
+// the walk's next day. Red where each change waits for the gap.
 func TestTheWalkKeepsItsGapWhileChangesRunAtOnce(t *testing.T) {
 	// Not parallel: its loop logs through the process's default logger (startLoop), which the
 	// test reads.
@@ -1140,7 +1141,7 @@ func TestAWalkFoldsTheFiguresOfTheDaysItWroteBeforeThePassReadsTheChangeLog(t *t
 // reaches the day rows, and the walk stands a whole batch further after each gap the loop's own
 // clock is moved on (three days, six, then every day through today), not a day a gap, as it would
 // if each stop dropped the batch's days, nor more, as it would with no gap: a pass that ends after
-// the walk has reached a batch's last day finds it still there. Before, the change waited for the
+// the walk has reached a batch's last day finds it still there. Red where the change waits for the
 // batch and for the gap after its start.
 func TestAWalkBatchThatStopsForAWakeKeepsItsDaysForTheNextPass(t *testing.T) {
 	// Not parallel: its loop logs through the process's default logger (startLoop), which the

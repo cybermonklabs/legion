@@ -17,11 +17,11 @@ import (
 const firstPaintsSummary = `msg="dispatch: folded the first paints of the stale cuts of the stored eval figures"`
 
 // The boot's fold of the stale cuts' first paints (foldFirstPaints): over a project whose stored
-// figures are built and a mark of every eval of its cut of a repository, its first paint owed, as
-// the boot's rename pass leaves one, the fold, with no process holding the refresher's lease,
-// records the mark's first paint folded through the end day the figures are built through, and
-// logs its summary at INFO with the marks and evals it folded, that it waited for no one and how
-// long it took. Red where the boot's step folds nothing, or logs no summary.
+// figures are built and a mark of its cut of a repository that names every eval (evals null), its
+// first paint owed, the fold, with no process holding the refresher's lease, records the mark's
+// first paint folded through the end day the figures are built through, and logs its summary at
+// INFO with the marks and evals it folded, that it waited for no one and how long it took. Red
+// where the boot's step folds nothing, or logs no summary.
 func TestTheBootFoldsTheFirstPaintsOfTheStaleCutsAndLogsItsSummary(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	ctx := store.WithTransactionTracking(context.Background())

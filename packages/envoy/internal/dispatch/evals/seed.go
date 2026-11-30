@@ -17,15 +17,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The seed writes the catalogue into a project (dispatch://INFRA-2916, R1 and R5): every computed
-// eval as version 1, written_via seed, with its series, and one section of the project's
-// `evals-md` per eval, whose method block the version's doc_block names. It runs at two places,
-// so every project holds the catalogue however it was made: in the transaction that creates a
-// project through the API (api's createProject, through EnsureTx); and on the day-row refresher's
-// passes (refresh.load), which seed every project on the first pass of each process, so a
-// catalogue the release changed reaches every project, and on each later pass every project no
-// seed has reached (UnseededProjects: one a command or a fixture wrote by SQL while the server
-// ran), with each project whose seed failed (seeding).
+// The seed writes the catalogue into a project: every computed eval as version 1, written_via seed,
+// with its series, and one section of the project's `evals-md` per eval, whose method block the
+// version's doc_block names. It runs at two places, so every project holds the catalogue however it
+// was made: in the transaction that creates a project through the API (api's createProjectFrom,
+// through EnsureTx); and on the day-row refresher's passes (refresh.load), which seed every project
+// on the first pass of each process, so a catalogue the release changed reaches every project, and
+// on each later pass every project no seed has reached (UnseededProjects: one a command or a
+// fixture wrote by SQL while the server ran), with each project whose seed failed (seeding).
 //
 // A seed that finds an eval of the catalogue already written writes a new version of it only
 // where the release changed what the catalogue states of it, its Computation or its series'
@@ -34,7 +33,7 @@ import (
 // every version the seed writes takes all of them from the catalogue. A person cannot set one of
 // them on a computed eval (the register write refuses it, computationField). Every field a person
 // sets is carried forward from the newest version, so no such write is accepted and then lost at
-// the next seed (R5): the target, its inclusiveness and its judges, the owner role and the person,
+// the next seed: the target, its inclusiveness and its judges, the owner role and the person,
 // the issue, the links, the state and what replaced it, and the doc block. A series is read and
 // written the same way, each on its own, its min_n carried forward: the catalogue states a series'
 // min_n for its first version alone, as it states the target. A method block that exists is never
@@ -45,14 +44,14 @@ import (
 // An eval the seed takes over, one of the catalogue's slugs a reading or a register write
 // registered before any seed of its project (a project made by SQL, or a slug a later release adds
 // to the catalogue), holds what that registration defaulted where the catalogue states a value.
-// The seed gives every eval of the catalogue a target before any editor runs (the spec's Order),
+// The seed gives every eval of the catalogue a target before any editor runs,
 // so it takes the catalogue's target, its inclusiveness and its judges wherever no person set one
 // of the three, whatever other field a register write set: a target a person set, one a person
 // set and then turned off, and one a person set to none while it was already none are all kept.
 // Which fields a person set is the version's own record, written by the register write that
 // named them (Definition.SetByPerson), and not what the stored values moved to: a write that
 // names a field and leaves its value as it was is a person's choice too, and a seed that filled
-// such a field would be a write accepted and then ignored (R5). It takes the catalogue's min_n
+// such a field would be a write accepted and then ignored. It takes the catalogue's min_n
 // of a series it never wrote that holds none and whose record names none, which is every such
 // series but one a person wrote a min_n on, since no write of a logged eval takes a min_n. And
 // it takes the catalogue's method where no person set the eval's method and its section still

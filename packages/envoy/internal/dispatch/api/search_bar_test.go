@@ -352,8 +352,8 @@ func TestSearchAnswersAQueryThatMatchesFromTheQueryAsTyped(t *testing.T) {
 // A query only the fallback can answer - the AND of its words matches nothing at all - is
 // broadened, whatever its length, and the words the question excludes are ANDed onto the
 // fallback's own, so a -word still leaves its rows out. The query's words are ones the project's
-// seeded evals-md (dispatch://INFRA-2916, R5) does not hold, so the issue and the comment are the
-// only items holding any of them.
+// seeded evals-md does not hold, so the issue and the comment are the only items holding any
+// of them.
 func TestSearchBroadensAQuestionThatAnswersNothing(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

@@ -117,7 +117,7 @@ type goldenReport struct {
 	} `json:"splitting"`
 }
 
-// The tolerances of the comparison: the spec's 0.1 hour for an hour figure, and a share (or the
+// The tolerances of the comparison: 0.1 hour for an hour figure, and a share (or the
 // median of a count) to the last of the four decimals both sides are rounded to. Every count, key,
 // flag and moment is compared exactly.
 const (
@@ -128,7 +128,7 @@ const (
 // TestTheLegionFoldsOfTheStoredDayRowsAnswerTheBaseHeadsReports, the Legion evals' oracle: over
 // the history the golden reports were recorded over, with its facts and filings stored as the facts
 // consumer stores them, every day's Legion rows are written as the refresher's walk writes them;
-// then for each window of the golden files and each cut, the six folds over the window's stored
+// then for each window of the golden files and each cut, the four folds over the window's stored
 // rows, read through the window read (DayWindowIn), answer every number the base head's report
 // answered at the matching scope: work time, each bar with its segments, the idle share, rework
 // and splitting, whose root figures the base answered the same at every scope and the all cut
@@ -462,9 +462,9 @@ func compareFolds(check *legionCheck, parts map[string][]measures.DayPart, cut m
 		split = &metrics.SplittingFold{}
 	}
 	check.exact("issues finished", split.Finished, report.Finished)
-	// The base head's report counted legion-splitting by the UTC week, the week metric 4 has always
-	// counted by, where the eval read answers it by the day: each of the report's weeks is the fold
-	// of the window's parts of that week's days.
+	// The base head's report counted legion-splitting by the UTC week, where the eval read answers
+	// it by the day: each of the report's weeks is the fold of the window's parts of that week's
+	// days.
 	weeks := splittingWeeks(parts[SlugLegionSplitting], cut)
 	check.exact("weeks", len(weeks), len(report.Splitting.Weeks))
 	for index, week := range report.Splitting.Weeks {

@@ -21,9 +21,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The cost of a page's delivery days at ten times the stated run rate (dispatch://INFRA-2916,
-// R14): a page reads the deploy runs of its days a handful of times whatever their number, writes
-// them in one transaction, and logs one change of each eval.
+// The cost of a page's delivery days at ten times a deployment's run rate: a page reads the deploy
+// runs of its days a handful of times whatever their number, writes them in one transaction, and
+// logs one change of each eval.
 
 // pageNamingRounds is how many rounds of naming a page of delivery changes makes at most, each of
 // which reads its days at once (refresh.readDeliveries): the three of applyDelivery's items, their
@@ -149,7 +149,7 @@ func TestAPageOfManyDaysReadsItsDeployRunsAHandfulOfTimesInOneCommit(t *testing.
 }
 
 // dayWriteTimingEnv names the variable that runs TestAPagesDeliveryDaysAreTimed: set to 1, it
-// times a page's delivery days at ten times the stated run rate, and set to statements it logs
+// times a page's delivery days at ten times a deployment's run rate, and set to statements it logs
 // too where the database time of the passes of every day went (statementTimes). dayWriteDaysEnv
 // names how many days of that load it writes, fourteen where it is not set: the most the pod's
 // drives may load (never bigger than 14 days), and a load of more goes to a Job in the builds
@@ -227,7 +227,7 @@ const (
 )
 
 // TestAPagesDeliveryDaysAreTimed logs how long a refresher pass takes for each delivery day it
-// writes, at ten times the stated run rate (200 deploy runs a day of the
+// writes, at ten times a deployment's run rate (200 deploy runs a day of the
 // deploy workflow's four jobs and 600 PR-checks runs a day of 40 jobs, 24,000 jobs) over the days
 // dayWriteDaysEnv names, beside deliverytest's five days: once every day is walked, five rounds
 // each of one pass after the production job of one deploy run of one day moves, and one after one
@@ -239,7 +239,7 @@ func TestAPagesDeliveryDaysAreTimed(t *testing.T) {
 	// Not parallel: it times a page's writes, which other tests' load would move; it runs only
 	// when dayWriteTimingEnv asks for it.
 	if mode := os.Getenv(dayWriteTimingEnv); mode != "1" && mode != "statements" {
-		t.Skipf("set %s=1 to time a page's delivery days at ten times the stated run rate", dayWriteTimingEnv)
+		t.Skipf("set %s=1 to time a page's delivery days at ten times a deployment's run rate", dayWriteTimingEnv)
 	}
 	days := 14
 	if given := os.Getenv(dayWriteDaysEnv); given != "" {
@@ -261,7 +261,7 @@ func TestAPagesDeliveryDaysAreTimed(t *testing.T) {
 	first := refresherToday.AddDate(0, 0, -days)
 	production := settings.ProductionJobNames[0]
 	began := time.Now()
-	r.exec(t, "write the deploy runs of ten times the stated run rate", `
+	r.exec(t, "write the deploy runs of ten times a deployment's run rate", `
 		insert into delivery_runs (repo, run_id, kind, pr_number, head_sha, head_commit_at, started_at, created_at, completed_at,
 			conclusion, url, head_branch, event, jobs_complete)
 		select $1, id, 'deploy', null, md5(id::text), moment.at - interval '2 minutes', moment.at, moment.at, moment.at + interval '30 minutes',
@@ -277,7 +277,7 @@ func TestAPagesDeliveryDaysAreTimed(t *testing.T) {
 			($6, interval '24 minutes')) as job(name, offset_at)
 		where r.repo = $1 and r.run_id >= $2 and r.run_id < $3
 	`, repo, timedDeployRuns, timedCheckRuns, *settings.StagingApplyJobName, *settings.StagingE2EJobName, production)
-	r.exec(t, "write the PR-checks runs of ten times the stated run rate", `
+	r.exec(t, "write the PR-checks runs of ten times a deployment's run rate", `
 		insert into delivery_runs (repo, run_id, kind, pr_number, head_sha, head_commit_at, started_at, created_at, completed_at,
 			conclusion, url, head_branch, event, jobs_complete)
 		select $1, id, 'pr_checks', ($5::int[])[1 + (d * 600 + n) % cardinality($5::int[])], md5(id::text), moment.at - interval '1 minute',
@@ -296,7 +296,7 @@ func TestAPagesDeliveryDaysAreTimed(t *testing.T) {
 	r.exec(t, "analyze the load", `analyze`)
 	loaded := time.Since(began)
 	passes, _ := r.settle(t)
-	t.Logf("%d days at ten times the stated run rate (%d deploy runs, %d PR-checks runs and %d jobs) loaded in %v and walked in %d passes, %v",
+	t.Logf("%d days at ten times a deployment's run rate (%d deploy runs, %d PR-checks runs and %d jobs) loaded in %v and walked in %d passes, %v",
 		days, r.count(t, `select count(*) from delivery_runs where kind = 'deploy'`), r.count(t, `select count(*) from delivery_runs where kind = 'pr_checks'`),
 		r.count(t, `select count(*) from delivery_run_jobs`), loaded.Round(time.Millisecond), passes, (time.Since(began) - loaded).Round(time.Millisecond))
 	var times *statementTimes
@@ -342,7 +342,7 @@ func TestAPagesDeliveryDaysAreTimed(t *testing.T) {
 		t.Logf("round %d: a pass of %d delivery days took %v, one of %d days %v", round, manyDays, many.Round(time.Millisecond), oneDays,
 			one.Round(time.Millisecond))
 	}
-	t.Logf("at ten times the stated run rate over %d days: a pass of every day's change took a median %v, %v a delivery day; one of one day's "+
+	t.Logf("at ten times a deployment's run rate over %d days: a pass of every day's change took a median %v, %v a delivery day; one of one day's "+
 		"%v; one more day adds a median %v (marginal %v, per day %v)", days, median(manys).Round(time.Millisecond),
 		median(perDay).Round(100*time.Microsecond), median(ones).Round(time.Millisecond), median(marginal).Round(100*time.Microsecond),
 		marginal, perDay)

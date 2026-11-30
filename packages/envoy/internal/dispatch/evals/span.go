@@ -17,9 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// span.go is how a page writes the days its changes name (dispatch://INFRA-2916, items 5 and 8,
-// and R14's 2 s for every change kind): each day whole, from its own input, and, where the changes
-// move what days they do not name hold, those days too, in the page's one commit.
+// span.go is how a page writes the days its changes name: each day whole, from its own input, and,
+// where the changes move what days they do not name hold, those days too, in the page's one commit.
 //
 // The stored rows of a day the stored rows are whole through (eval_days_serving) are a function
 // of the inputs and the settings alone: the rows the day's input builds, less each lead time to
@@ -42,7 +41,8 @@ import (
 //     whose runs went loses every row and member.
 //
 // A page with none of them writes every day it names of a family in one transaction of their own
-// (writeProjectDays): one commit, whose eval_days changes are one per eval. A page with one
+// (writeProjectDays), or, the delivery days where the page's commit publishes a default move, in
+// that commit (withPage): one commit, whose eval_days changes are one per eval. A page with one
 // builds, in memory and with every read outside a write transaction, the days it names and the
 // span of each series that moved (buildSpan), compares the span's rows and members with the stored
 // ones, and writes the named days, the span's moved rows and members, and the stored figures of
@@ -333,14 +333,15 @@ func covers(covered map[string]daySpan, deployRepo string, day time.Time) bool {
 	return held && !day.Before(span.first) && !day.After(span.last)
 }
 
-// buildSpan walks the days from the earliest start of tracked through the last named day, in
-// order, as the walk takes them: each tracked key finds its first input day at the first day that
-// holds input of it, a named day's from the rows the page read and any other's from input. Of the
-// days no change names, through reach, it builds each active key's rows (trackedKey.active): a day
-// built whole for the key holds what its input builds, by the first input day found so far; a day
-// with input of the key holds what it held, and is left; and any other day holds the key's zero
-// rows from its first input day on, and the lead times dropUnshipped keeps from then. covered
-// names the days whose members it builds too, by repository.
+// buildSpan walks the days from the earliest start of tracked through the later of reach and the
+// last named day, in order, as the walk takes them: each tracked key finds its first input day at
+// the first day that holds input of it, a named day's from the rows the page read and any other's
+// from input. Of the days no change names, through reach, it builds each active key's rows
+// (trackedKey.active): a day built whole for the key holds what its input builds, by the first
+// input day found so far; a day with input of the key holds what it held, and is left; and any
+// other day holds the key's zero rows from its first input day on, and the lead times
+// dropUnshipped keeps from then. covered names the days whose members it builds too, by
+// repository.
 func buildSpan(ctx context.Context, days *pageDays, tracked map[string]map[evalKey]*trackedKey, covered map[string]daySpan, reach time.Time, input spanInput) (spanBuilt, error) {
 	built := spanBuilt{days: map[spanDay]bool{}, members: map[memberKey]memberAt{}, memberDays: map[projectDay]bool{}}
 	var start, end time.Time

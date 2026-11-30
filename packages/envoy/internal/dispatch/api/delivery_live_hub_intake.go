@@ -523,7 +523,7 @@ func (view *deliveryView) countMark(mark string) {
 func (view *deliveryView) touchedBy(change delivery.Change, now time.Time) bool {
 	switch change.Kind {
 	case delivery.ChangeKindIssueFacts:
-		// One issue's stored Legion facts, which the Legion board is the one reader of
+		// One issue's stored Legion facts, which the Legion board is the one view to read
 		// (legionfacts.ReadOpen and legionfacts.ReadShownClosed). The board's reads take the rows
 		// of every open issue and of the issues it shows, every issue of each tree a card stands
 		// in among them, so a row of an issue the board names nowhere yet - a new member of a shown

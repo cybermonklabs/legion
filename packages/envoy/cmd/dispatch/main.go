@@ -1626,19 +1626,19 @@ func main() {
 		Deliveries:   factsChangesWake,
 		Workflow:     factsWorkflow,
 	})
-	// dispatch://INFRA-2916: every project holds the computed evals of the catalogue, each with
-	// its section of the project's evals-md. A project created through the API is seeded in its
-	// own transaction (api's createProject). The eval day-row refresher keeps every project's
-	// stored day rows (eval_days) true to their inputs: it rewrites the days each delivery change
-	// and issue event names, walks every day of each family from its first input day once per
-	// build and each new UTC day as it comes, which writes the explicit zero rows, and prunes the
-	// delivery change log, which no reconcile prunes where no GitHub App runs one. Its first pass
-	// in this process seeds every project, which covers one made by SQL and writes what this
-	// build's catalogue changed, and each later pass seeds a project made by SQL since. It takes
-	// the eval-days lease, so two processes woken by one commit build each day once, and reads the
-	// event log up to the safe horizon of the same events.Horizon the facts consumer reads. It
-	// records the build it runs as against every row and walk, as the facts consumer does, and
-	// attributes each pull request its day rows count by the boot's one Attributor.
+	// Every project holds the computed evals of the catalogue, each with its section of the
+	// project's evals-md. A project created through the API is seeded in its own transaction
+	// (api's createProjectFrom). The eval day-row refresher keeps every project's stored day rows
+	// (eval_days) true to their inputs: it rewrites the days each delivery change and issue event
+	// names, walks every day of each family from its first input day once per build and each new
+	// UTC day as it comes, which writes the explicit zero rows, and prunes the delivery change
+	// log, which no reconcile prunes where no GitHub App runs one. Its first pass in this process
+	// seeds every project, which covers one made by SQL and writes what this build's catalogue
+	// changed, and each later pass seeds a project made by SQL since. It takes the eval-days
+	// lease, so two processes woken by one commit build each day once, and reads the event log up
+	// to the safe horizon of the same events.Horizon the facts consumer reads. It records the
+	// build it runs as against every row and walk, as the facts consumer does, and attributes each
+	// pull request its day rows count by the boot's one Attributor.
 	evalStore := evals.New(database, documentService, broker, attributor)
 	// The first paint of every cut of the stored eval figures a move of a default repository or the
 	// rename pass above marked stale, folded before the server serves, so a read of a stale cut
@@ -2538,10 +2538,10 @@ func renameRepositories(ctx context.Context, pool *store.Pool, pairs []store.Rep
 // firstPaintBootTimeout bounds the boot's fold of the stale cuts' first paints (foldFirstPaints),
 // as the boot's other passes are bounded, so the boot still answers within the 90 s a deployer's
 // health check waits for it (deploy/README.md): the first paint of a cut is a batch of 24 end days
-// of its refold, of the evals its mark names, every eval of the cut for a mark of the rename pass,
-// and the bench's k16 fallback times one at INFRA's size (its first-paint line, transaction_ms). A
-// fold the bound cuts short leaves the cuts it had not folded to the refresher's next pass, which
-// folds them first, and a read of one folds its day rows until then.
+// of its refold, of the evals its mark names, and the bench's k16 fallback times one at INFRA's
+// size (its first-paint line, transaction_ms). A fold the bound cuts short leaves the cuts it had
+// not folded to the refresher's next pass, which folds them first, and a read of one folds its day
+// rows until then.
 const firstPaintBootTimeout = 30 * time.Second
 
 // foldFirstPaints is the boot's fold of the first paint of every stale cut of the stored eval

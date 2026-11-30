@@ -10,11 +10,10 @@ import (
 )
 
 // TestARepositorysCutReadsAZeroOfEachSeriesItsDayHoldsNoRowOf: R12's repository cut (cutZeros,
-// withZeros), which counts a cut's days by the eval, "one row per measure per day"
-// (dispatch://INFRA-2916/comment/354d442b-ee5c-4d48-8c6a-d876d23be7d7): a repository's day that
-// holds a row of a computed Legion eval reads each series of it the day holds no row of as that
-// series' zero part (zeroLegionParts), n 0; a day that holds no row of the eval reads no data, a
-// point of no series. The project's own cut folds no zero part.
+// withZeros), which counts a cut's days by the eval, "one row per measure per day": a repository's
+// day that holds a row of a computed Legion eval reads each series of it the day holds no row of
+// as that series' zero part (zeroLegionParts), n 0; a day that holds no row of the eval reads no
+// data, a point of no series. The project's own cut folds no zero part.
 //
 // legion-splitting's day rows of a window of three days, every series' first day the window's
 // first, are read through SeriesValuesOf, with no database: on the first day a part of

@@ -22,14 +22,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// settings_rewrite.go is the refresher's answer to a change of the delivery settings
-// (dispatch://INFRA-2916, R14): one pass rewrites, in one transaction, the days of the delivery
-// and CI evals whose rows the change moves, and begins no walk. The settings the stored delivery
-// and CI rows stand built under are recorded beside them (eval_days_settings, migration
-// 20261117100021), and a page compares them with the settings it reads before it writes a day
-// (syncSettings): field by field, since a settings change in the log names no field, and since rows
-// can stand built under other settings than the change before the page's cursor implies (a page
-// whose pass read the settings after a later change committed).
+// settings_rewrite.go is the refresher's answer to a change of the delivery settings: one pass
+// rewrites, in one transaction, the days of the delivery and CI evals whose rows the change moves,
+// and begins no walk. The settings the stored delivery and CI rows stand built under are recorded
+// beside them (eval_days_settings, migration 20261117100021), and a page compares them with the
+// settings it reads before it writes a day (syncSettings): field by field, since a settings change
+// in the log names no field, and since rows can stand built under other settings than the change
+// before the page's cursor implies (a page whose pass read the settings after a later change
+// committed).
 //
 // A change that moves no eval writes nothing and begins no walk. One of a setting no day row reads
 // (a workflow path, the population rule's authors and excluded repositories, the roll-up job), a
@@ -225,9 +225,9 @@ func BuiltSettingsIn(ctx context.Context, q delivery.Querier) (*delivery.Deliver
 // as every eval change is (delivery_change_log_pending). A reader of the evals reads the rows
 // under the recorded settings (BuiltSettingsIn), so the change says that record moved, whether or
 // not the commit moved a day row; it names no project and is no SettingsApplied. Its callers are
-// the rewrite's transaction (rewriteSettings) and the page's commit that records settings whose
-// difference moved no eval (commitPage); a save of the same values records nothing
-// (syncSettings), and so logs nothing.
+// the rewrite's transaction (rewriteSettings) and the page's commit that records settings where
+// none were recorded or whose difference moved no eval (commitPage); a save of the same values
+// records nothing (syncSettings), and so logs nothing.
 func recordBuiltUnder(ctx context.Context, q pgx.Tx, settings delivery.DeliverySettings) error {
 	if _, err := q.Exec(ctx, `
 		insert into eval_days_settings (production_job_names, production_apply_step_name, staging_e2e_job_name, staging_apply_job_name, deploy_repo)
@@ -367,8 +367,7 @@ func recordKept(ctx context.Context, q pgx.Tx, kept []keptRepo) error {
 const rewriteWorkers = 16
 
 // memberParts is how many parts of the days rewriteSettings reads the stored members of, each
-// on a connection of its own: a production rule's rewrite reads those of every day of the
-// history, which read whole took longer than the build beside it.
+// on a connection of its own: a production rule's rewrite reads those of every day of the history.
 const memberParts = 4
 
 // rewriteHistoryReaders is how many statements read the jobs of the history's deploy runs at once,
@@ -758,7 +757,7 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 	// store's (storedFirst), which hold the rewrite's from its commit on, so each owner's goes
 	// from the pass's (r.first), the owner keys the history adds below among them. A day written
 	// by the pass's own first days, emptied here, would leave out the zero rows of every series
-	// of a repository the rewrite did not build, and its write would delete them (R12).
+	// of a repository the rewrite did not build, and its write would delete them.
 	defer func() {
 		for _, project := range owners {
 			delete(r.first, walkKey{family: walkDelivery, project: project})
@@ -1162,7 +1161,8 @@ func markMovedCuts(ctx context.Context, tx pgx.Tx, scopeOf func(string) (*figure
 // rewrite's mark, recorded in the change log's outbox as every eval change is
 // (delivery_change_log_pending, migration 20261117100001). The refresher logs it in the
 // transaction that records a deploy repository other than the one recorded with the rows, or the
-// first record of the settings (syncSettings): the rewrite's where the change moved rows too, or
+// first record of the settings where the page read a change of the settings row (syncSettings):
+// the rewrite's where the change moved rows too, or
 // otherwise the page's commit (commitPage). A read of any project's evals takes the deploy
 // repository recorded with the rows (DeployRepoIn), so the change marks the moment the repository
 // and the rows both stand, and not the change of the settings row, at which a read would take the

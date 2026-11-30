@@ -67,7 +67,7 @@ func (r rig) legionFacts(t *testing.T, project string, day time.Time) (map[strin
 // it, holds every Legion eval with input in every cut of the all-repositories row, and in each
 // repository its input is in, every part of it that counts something: a repository's part that
 // counts nothing (a cut none of its issues of the day is in, a filing class none of its filings is
-// of) is no row, as R12 writes no zero row for a repository (repositoryRows). Idle time has rows
+// of) is no row, as no zero row is written for a repository (repositoryRows). Idle time has rows
 // from the first whole day after the first claim observation, slot wait none before the first
 // whole day after the first slot observation, and the splitting root figures no children cut. It
 // records the three issues on their close day, and leaves the day's delivery row and item alone.
@@ -214,7 +214,7 @@ func TestALegionDayWritesEachEvalInEveryCutAndRepositoryAndRecordsItsIssues(t *t
 			t.Errorf("the day's rows lack %q", want)
 		}
 	}
-	// Each repository's part that counts nothing is no row: a repository has no zero row (R12).
+	// Each repository's part that counts nothing is no row: a repository has no zero row.
 	for _, none := range []string{
 		"legion-work-time hours:children acme/web: n=0 via=0 samples=[]",
 		"legion-splitting filed:out_of_tree acme/api: n=0 via=0 sum=0",

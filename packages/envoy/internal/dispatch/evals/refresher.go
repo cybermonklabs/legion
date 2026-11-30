@@ -18,12 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The day-row refresher (dispatch://INFRA-2916, R10, R12, R15 and R16) keeps every project's
-// computed day rows true to their inputs: the delivery and CI rows (delivery_days.go), the Legion
-// rows (legion_days.go) and the unowned-p0 row of today, and the explicit zero rows of every series
-// from its first input day on, the logged evals' included. It is one woken loop under one lease
-// (RefresherLease), with a cursor of its own in each of the two feeds it reads (eval_days_cursor,
-// migration 20261117100021):
+// The day-row refresher keeps every project's computed day rows true to their inputs: the delivery
+// and CI rows (delivery_days.go), the Legion rows (legion_days.go) and the unowned-p0 row of
+// today, and the explicit zero rows of every series from its first input day on, the logged evals'
+// included. It is one woken loop under one lease (RefresherLease), with a cursor of its own in
+// each of the two feeds it reads (eval_days_cursor, migration 20261117100021):
 //
 //   - delivery_changes, woken by delivery.ChangesChannel. Each change names the days it touches
 //     (refresher_work.go): a pull request's merge day, the start day of the deploy run that ships
@@ -60,21 +59,20 @@ import (
 // and make what moved visible in one short commit, so a rebuild whose rules move nothing writes
 // nothing (rebuild.go). While two builds roll, the release's rebuild flips once.
 //
-// The stored rows are a function of the inputs and the settings alone (dispatch://INFRA-2916, item
-// 8): two databases loaded with the same inputs and settings hold the same rows, whichever order
-// the inputs arrived in. A day written holds exactly the rows its project's family builds of it,
-// upserted where a value moved (upsertDays), the rows the day no longer builds deleted
-// (deleteStaleDays), each logged by the eval_days trigger; and a zero row of
-// every series whose first input day is on or before it and that the day has no input of, written
-// on a day the stored rows are whole through (eval_days_serving, servingNext), whatever walk or
-// rebuild runs. A series' first input day is the first day the walk built holding input of it: the
-// builders write a row of a series only on a day with its input, the walk writes a zero row only
-// on a day at or after that first day, and it takes each series' first day from the days it built
-// (refresh.firstOf), so a missing row is a day before it, or a day no walk has computed yet, which
-// reads "no data" until a walk computes it (item 5). A day a change names is written from its own
-// input; every day after a first input day it moves earlier, or from one that lost its input, and
-// every day of a repository whose first runs arrived, is written with it, in the page's one
-// commit, as a whole walk builds it (span.go).
+// The stored rows are a function of the inputs and the settings alone: two databases loaded with
+// the same inputs and settings hold the same rows, whichever order the inputs arrived in. A day
+// written holds exactly the rows its project's family builds of it, upserted where a value moved
+// (upsertDays), the rows the day no longer builds deleted (deleteStaleDays), each logged by the
+// eval_days trigger; and a zero row of every series whose first input day is on or before it and
+// that the day has no input of, written on a day the stored rows are whole through
+// (eval_days_serving, servingNext), whatever walk or rebuild runs. A series' first input day is
+// the first day the walk built holding input of it: the builders write a row of a series only on a
+// day with its input, the walk writes a zero row only on a day at or after that first day, and it
+// takes each series' first day from the days it built (refresh.firstOf), so a missing row is a day
+// before it, or a day no walk has computed yet, which reads "no data" until a walk computes it. A
+// day a change names is written from its own input; every day after a first input day it moves
+// earlier, or from one that lost its input, and every day of a repository whose first runs
+// arrived, is written with it, in the page's one commit, as a whole walk builds it (span.go).
 //
 // A pass that fails logs, and the loop runs the next one RefresherGap later. The cursors stand
 // where its last committed page left them (commitPage), so that pass reads again the changes of
@@ -391,9 +389,9 @@ type refreshed struct {
 	parts     passParts
 }
 
-// slowPass is the shortest pass runRefresher logs the parts of (refreshed.logSlow): the pass a
-// change waits for when it commits during one is part of the 2 s R14 gives the change
-// (RefresherGap), and one of a tenth of a second or more is a twentieth of it.
+// slowPass is the shortest pass runRefresher logs the parts of (refreshed.logSlow): a change that
+// commits during a pass waits for that pass to end, so a pass of 0.1 s or more is logged in its
+// parts.
 const slowPass = 100 * time.Millisecond
 
 // stopwatch splits a span of wall time into parts: each lap answers the time since the lap before
@@ -643,10 +641,10 @@ func (s *Store) newRefresh(build string, now time.Time, batch int) *refresh {
 }
 
 // pruneSlack is how long after the oldest change passes its retention the loop runs the pass that
-// prunes it, with no wake: the log keeps its 24 hours within these five minutes, the reconcile's
-// prune period. Only a pass that builds the walks' batch prunes (refresh), not one that does its
-// changes' work alone, so a log changes reach every few seconds is pruned about once each
-// RefresherGap, each prune taking what expired since the one before it.
+// prunes it, with no wake, five minutes, the reconcile's prune period. Only a pass that builds the
+// walks' batch prunes (refresh), not one that does its changes' work alone, so a log changes reach
+// every few seconds is pruned about once each RefresherGap, each prune taking what expired since
+// the one before it.
 const pruneSlack = 5 * time.Minute
 
 // nextPass is when the loop should run again with no wake, as far as the stored rows ask: at the

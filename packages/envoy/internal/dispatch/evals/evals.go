@@ -1,7 +1,6 @@
-// Package evals is the eval registry's store (dispatch://INFRA-2916, R1 to R5, R9, R12, R15 and
-// R16): every write and read of eval_versions, eval_series and eval_readings, of the day rows
-// (eval_days) and their members (eval_day_members), and of each project's `evals-md` document,
-// which holds one section per eval with the eval's method in it.
+// Package evals is the eval registry's store: every write and read of eval_versions, eval_series
+// and eval_readings, of the day rows (eval_days) and their members (eval_day_members), and of each
+// project's `evals-md` document, which holds one section per eval with the eval's method in it.
 //
 // An eval is one number a project tracks. Its definition is append-only: each change
 // writes the next version (Register), and a reader reads the newest (Current). Its readings are
@@ -467,9 +466,8 @@ const (
 // a readings write the errors of its refused rows, a row's each beside its others: the first
 // MaxRefusedRows of them by row index (Rows), and how many it leaves out (RowsOmitted, 0 where it
 // lists every one). A readings write's code is the code of its first refused row. Every text an
-// Error holds is bounded (errorTextBytes, fieldTextBytes), so its answer, which the idempotency
-// store keeps in one statement, takes at most MaxAnswerBytes whatever the body that was refused
-// (MaxRefusedRows).
+// Error holds is bounded (errorTextBytes, fieldTextBytes), so its answer takes at most
+// MaxAnswerBytes whatever the body that was refused (MaxRefusedRows).
 type Error struct {
 	Code        string     `json:"code"`
 	Message     string     `json:"error"`
@@ -502,17 +500,15 @@ const (
 	codeBytes      = 32
 )
 
-// MaxAnswerBytes is the most bytes the answer of an eval write takes as a route encodes it (api's
-// WriteJSON, the newline it ends with among them). The idempotency store keeps a write's answer in
-// one statement (api's settleRequestKey: update request_keys), and it is the most whose
-// statement's parameters take at most statementBytes beside answerStatementReserve, the
-// statement's other parameters: 262,144 - 4,096 = 258,048 bytes, the Bind message that carries
-// them being a little larger. Each answer that grows with its body stays within it by listing the
-// first of its rows and counting the rest: a refusal of a readings write its row errors
-// (MaxRefusedRows, RowsOmitted), and a readings write's 201 its readings, and the answer of
-// a register write its eval's series. So a repeat under the write's key is answered the first
-// answer whatever the body, where an answer past the most the store keeps would be kept as its
-// status alone.
+// MaxAnswerBytes is the most bytes the answer of an eval write may take as a route encodes it
+// (api's WriteJSON, the newline it ends with among them), so that a route which keeps the answer
+// in the idempotency store keeps it whole. That store keeps an answer in one statement (api's
+// settleRequestKey: update request_keys). MaxAnswerBytes is the most whose statement's parameters
+// take at most statementBytes beside answerStatementReserve, the statement's other parameters:
+// 262,144 - 4,096 = 258,048 bytes, the Bind message that carries them being a little larger. To
+// stay within it, each answer that grows with its body must list the first of its rows and count
+// the rest: a refusal of a readings write its row errors (MaxRefusedRows, RowsOmitted), the
+// answer of a readings write its readings, and the answer of a register write its eval's series.
 const MaxAnswerBytes = statementBytes - answerStatementReserve
 
 // answerStatementReserve is what the parameters of the statement that keeps an answer

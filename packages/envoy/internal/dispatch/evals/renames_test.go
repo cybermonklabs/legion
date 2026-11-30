@@ -178,14 +178,16 @@ func TestARenamedRepositorysRowsAreStoredAndReadUnderItsNewName(t *testing.T) {
 // (legionfacts.DefaultRepo), never under a name, and a read that names the repository it publishes
 // as its default folds them into that repository's cut. The boot's rename pass renames the
 // published default with the owner keys, so the refresher sees no move of it, and no change the
-// pass's writes log names those rows: none of them moves, only the cut a read finds them in. Right
-// after the pass, a read of the new name's cut, and of the old name's, states no eval from the
-// stored figures and each answers the fold of its day rows; once the refresher settles, both are
-// stated from the stored figures again, each the same fold, and every stored figure is the fold of
-// the rows that stand (expectTruth). Red without the pass's marks of the two cuts
-// (store.markRenamedCuts): the read of the new name then states the stored figures of a cut that
-// holds none of the ':default' rows, the old name's those of rows it no longer reads, and the
-// refresher, which nothing wakes for them, leaves both so.
+// pass's writes log names those rows: none of them moves, only the cut a read finds them in. The
+// pass marks both cuts, each naming the project's evals that hold a listed ':default' row
+// (DefaultRowEvalsQuery). Right after the pass, a read of the new name's cut, and of the old
+// name's, states none of those evals from the stored figures and every other eval from them, and
+// each answers the fold of its day rows; once the refresher settles, both are stated from the
+// stored figures again, each the same fold, and every stored figure is the fold of the rows that
+// stand (expectTruth). Red without the pass's marks of the two cuts (store.markRenamedCuts): the
+// read of the new name then states the stored figures of a cut that holds none of the ':default'
+// rows, the old name's those of rows it no longer reads, and the refresher, which nothing wakes
+// for them, leaves both so.
 func TestARenamedPublishedDefaultIsReadUnderItsNewNameFromTheRefoldOfItsCut(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
@@ -221,7 +223,27 @@ func TestARenamedPublishedDefaultIsReadUnderItsNewNameFromTheRefoldOfItsCut(t *t
 	if published, err := PublishedDefaultIn(ctx, pool, project); err != nil || published != renamedTo {
 		t.Fatalf("the pass left %s publishing %q as its default (%v), want %s", project, published, err, renamedTo)
 	}
-	check := func(what string, stale bool) {
+	rows, err := pool.Query(ctx, DefaultRowEvalsQuery, []string{project})
+	if err != nil {
+		t.Fatalf("read the evals of %s that hold rows under %s: %v", project, legionfacts.DefaultRepo, err)
+	}
+	var marked []string
+	var holder, evalID string
+	if _, err := pgx.ForEachRow(rows, []any{&holder, &evalID}, func() error {
+		marked = append(marked, evalID)
+		return nil
+	}); err != nil {
+		t.Fatalf("read the evals of %s that hold rows under %s: %v", project, legionfacts.DefaultRepo, err)
+	}
+	slices.Sort(marked)
+	marks := r.staleMarks(t)
+	for _, repo := range []string{defaultRepo, renamedTo} {
+		if mark, held := marks[staleCut{project: project, repo: repo}]; !held || !slices.Equal(mark.evals, marked) {
+			t.Fatalf("the pass left %s's cut of %s marked %t at %s, want it marked naming the evals that hold a listed row under %s, %v",
+				project, repo, held, mark, legionfacts.DefaultRepo, marked)
+		}
+	}
+	check := func(what string, stale []string) {
 		t.Helper()
 		for _, repo := range []string{renamedTo, defaultRepo} {
 			for _, one := range moveShapes() {
@@ -230,8 +252,8 @@ func TestARenamedPublishedDefaultIsReadUnderItsNewNameFromTheRefoldOfItsCut(t *t
 					t.Fatalf("%s: the read of %s's %s over %s states no eval, and the check needs its evals", what, project, repo, one.name)
 				}
 				for _, id := range slices.Sorted(maps.Keys(folded)) {
-					if fromFigures[id] == stale {
-						t.Errorf("%s: the read of %s's %s over %s states %s from the stored figures %t, want %t", what, project, repo, one.name, id, fromFigures[id], !stale)
+					if want := !slices.Contains(stale, id); fromFigures[id] != want {
+						t.Errorf("%s: the read of %s's %s over %s states %s from the stored figures %t, want %t", what, project, repo, one.name, id, fromFigures[id], want)
 					}
 					if stated[id] != folded[id] {
 						t.Errorf("%s: the read of %s's %s over %s states %s's values in %d bytes that differ from the fold of its day rows' %d at byte %d",
@@ -241,9 +263,9 @@ func TestARenamedPublishedDefaultIsReadUnderItsNewNameFromTheRefoldOfItsCut(t *t
 			}
 		}
 	}
-	check("right after the rename pass", true)
+	check("right after the rename pass", marked)
 	r.settle(t)
-	check("once the refresher settled", false)
+	check("once the refresher settled", nil)
 	expectTruth(t, "once the refresher settled", r.storedFigures(t), r.truthFigures(t))
 }
 

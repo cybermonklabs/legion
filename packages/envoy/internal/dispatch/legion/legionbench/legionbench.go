@@ -28,14 +28,16 @@
 //
 // The history has one writer, this package's: WriteINFRA writes INFRA's issue history and
 // WriteDelivery its delivery history. Load calls them, and so does the eval registry's
-// measurement fixture (evals/evalbench, dispatch://INFRA-2916), with no StateURL: that loader
-// writes INFRA's legion_settings row itself and its own projects, readings and failure day on top
-// of the history, drawn with this package's draws (NewRand, Within, Between, Lasting, SHA) over
-// the history's Repos, FirstRunID, Runs, DeployStages and CheckStages.
+// measurement fixture (evals/evalbench), with no StateURL: that loader writes INFRA's
+// legion_settings row itself and its own projects, readings and failure day on top of the history,
+// drawn with this package's draws (NewRand, Within, Between, Lasting, SHA) over the history's
+// Repos, FirstRunID, Runs, DeployStages and CheckStages.
 //
-// A file of this package that is not a test imports no seeder of the test rigs, so the loader
-// writes the history with code of its own (internal/textcheck's
-// TestOnlyTestFilesImportTheDeliveryAndLegionSeeders).
+// The loader writes the history with code of its own, sized for a load on the build farm. It
+// takes each session's actor and each comment's id from legionseed (SessionActor, CommentID), so
+// a load writes the actors and the comment ids that legionseed's history writes for the same role,
+// issue and seq. It imports no test-only seeder (legiontest, deliverytest), which
+// internal/textcheck's TestOnlyTestFilesImportTheDeliveryAndLegionSeeders refuses.
 package legionbench
 
 import (
