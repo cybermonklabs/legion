@@ -448,7 +448,7 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store) []grap
 		})
 	}
 	record("QuestionMap", "QuestionMap of a document", func() error {
-		_, err := QuestionMap(ctx, recorder, who, "00000000-0000-4000-8000-000000000001")
+		_, _, err := QuestionMap(ctx, recorder, who, "00000000-0000-4000-8000-000000000001")
 		return err
 	})
 	record("StoredExcerpts", "StoredExcerpts of CORE-1", func() error {

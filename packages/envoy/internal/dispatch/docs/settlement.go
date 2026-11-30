@@ -282,8 +282,9 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	// this settlement's transaction ends.
 	settle.owner, settle.issueClosed = owner, !open
 	// A delete that committed while this waited for the owner's lock leaves nothing for it to
-	// settle, and its pending row to the restore (documentRemoved).
-	if settle.documentRemoved(ctx) {
+	// settle, and its pending row to the restore: the mark is read in the statement after the lock
+	// (lockArtifactOwner's Removed), as documentRemoved reads it for a settlement that stopped short.
+	if owner.Removed {
 		return settleOutcome{}
 	}
 	if err := lockSettlementFence(ctx, tx, room); err != nil {

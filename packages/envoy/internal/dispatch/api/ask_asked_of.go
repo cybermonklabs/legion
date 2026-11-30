@@ -98,7 +98,7 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	ask, err := s.readAskForTransition(r.Context(), tx, askID)
+	ask, _, err := s.readAskForTransition(r.Context(), tx, askID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false

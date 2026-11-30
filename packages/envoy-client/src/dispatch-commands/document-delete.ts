@@ -17,7 +17,7 @@ import {
   type ResolvedArtifact,
   stringArg,
 } from "./context";
-import { resolveArtifact } from "./document-targets";
+import { listWithDeleted, resolveArtifact } from "./document-targets";
 import { writeResultDetails } from "./results";
 
 /** How the commands name `resolved`'s document: the arguments that name it by its slug under its
@@ -53,11 +53,7 @@ export async function artifactDeleteCommand(context: CommandContext): Promise<Di
   });
   const wasDeleted = resolved.artifact.deleted_at !== undefined;
   await client.deleteArtifact(resolved.artifact.id, actor);
-  const withDeleted = { includeDeleted: true };
-  const listed =
-    owner.kind === "project"
-      ? await client.listProjectArtifacts(owner.project, true, {}, withDeleted)
-      : await client.listIssueArtifacts(owner.issue, {}, withDeleted);
+  const listed = await listWithDeleted(client, owner);
   const marked = listed.find((candidate) => candidate.id === resolved.artifact.id);
   const at = marked?.deleted_at;
   const by = marked?.deleted_by;

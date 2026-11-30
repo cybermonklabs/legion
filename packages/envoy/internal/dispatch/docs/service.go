@@ -706,23 +706,26 @@ func logTo(logger *slog.Logger) *slog.Logger {
 }
 
 // artifactOwner is what a write to a document reads of it: its issue (nil for a project's own
-// document), its project, and, where lockArtifactOwner loaded it, its slug, name and whether it is
-// its issue's spec (Primary); another reader may set the owner fields alone.
+// document), its project, and, where lockArtifactOwner loaded it, its slug, name, whether it is
+// its issue's spec (Primary) and whether it is deleted or gone (Removed); another reader may set
+// the owner fields alone.
 type artifactOwner struct {
 	IssueKey *string
 	Project  string
 	Slug     string
 	Name     string
 	Primary  bool
+	Removed  bool
 }
 
 // lockArtifactOwner loads an artifact's owner, then takes that owner's lock (store.LockOwner): the
 // artifact itself for a project document, its issue otherwise. The lock is a transaction advisory
 // lock, so it serialises this writer against every other writer of the owner without taking a row
 // lock, and so without giving the transaction a transaction id or blocking the `for key share` a
-// child insert takes - see lockDocumentRoom for why that is the rule. Whether the issue is open is
-// read in the statement after the lock, sent with it (store.LockOwnerAndRead), so a close committed
-// while this waited is seen.
+// child insert takes - see lockDocumentRoom for why that is the rule. Whether the issue is open,
+// and whether the document is marked deleted (deleted_at) or its row has gone (Removed), is read
+// in the statement after the lock, sent with it (store.LockOwnerAndRead), so a close or a delete
+// committed while this waited is seen.
 func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artifactOwner, bool, error) {
 	var owner artifactOwner
 	if err := tx.QueryRow(ctx, `
@@ -733,16 +736,17 @@ func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artif
 	}
 	if owner.IssueKey == nil {
 		if err := store.LockOwnerAndRead(ctx, tx, store.ArtifactOwner(artifactID), `
-			select true from artifacts where id = $1 and issue_key is null
-		`, []any{artifactID}, new(bool)); err != nil {
+			select deleted_at is not null from artifacts where id = $1 and issue_key is null
+		`, []any{artifactID}, &owner.Removed); err != nil {
 			return artifactOwner{}, false, fmt.Errorf("lock and read document artifact: %w", err)
 		}
 		return owner, true, nil
 	}
 	var open bool
 	if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(*owner.IssueKey), `
-		select closed_at is null from issues where key = $1
-	`, []any{*owner.IssueKey}, &open); err != nil {
+		select closed_at is null, not exists (select 1 from artifacts where id = $2 and deleted_at is null)
+		from issues where key = $1
+	`, []any{*owner.IssueKey, artifactID}, &open, &owner.Removed); err != nil {
 		return artifactOwner{}, false, fmt.Errorf("lock and read document issue: %w", err)
 	}
 	return owner, open, nil

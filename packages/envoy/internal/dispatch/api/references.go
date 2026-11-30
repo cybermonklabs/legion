@@ -556,9 +556,10 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 // to, and that document's question blocks by block id. GET /api/v1/references/questions and the
 // source filter of GET /api/v2/asks (listAsksV2) both read it, once each has read kind and id off
 // its own query. The map is read from the document's latest version, so a document its delete
-// marked is refused 410 ARTIFACT_DELETED (artifactDeletedError), as every read of its text is; an
-// id no row holds is answered as it was, with no question. It writes a refusal itself and answers
-// false.
+// marked is refused 410 ARTIFACT_DELETED (artifactDeletedError), as every read of its text is,
+// whoever reads it, by the mark the map's own statement reads (refs.QuestionDocument), so the
+// refusal costs no statement of its own; an id no row holds is answered as it was, with no
+// question. It writes a refusal itself and answers false.
 func (s *server) readQuestionMap(w http.ResponseWriter, r *http.Request, who model.Actor, kind, id string, human bool) (referenceQuestions, bool) {
 	if text.IsIDPrefix(id) {
 		// A prefix nothing carries is left as written, and the read below answers this route's
@@ -582,16 +583,12 @@ func (s *server) readQuestionMap(w http.ResponseWriter, r *http.Request, who mod
 			"the text of %s %s belongs to no document", kind, id))
 		return referenceQuestions{}, false
 	}
-	if artifact, err := loadArtifactRowByID(r.Context(), s.deps.Store.Pool, document); err == nil {
-		if refusal := artifactDeletedError(artifact); refusal != nil {
-			s.writeHandlerError(w, r, refusal)
-			return referenceQuestions{}, false
-		}
-	} else if !isArtifactNotFound(err) {
-		s.writeHandlerError(w, r, err)
-		return referenceQuestions{}, false
+	questions, read, err := refs.QuestionMap(r.Context(), s.deps.Store.Pool, who, document)
+	if err == nil {
+		err = artifactDeletedError(model.Artifact{
+			Slug: read.Slug, Name: read.Name, DeletedAt: read.DeletedAt, DeletedBy: read.DeletedBy,
+		})
 	}
-	questions, err := refs.QuestionMap(r.Context(), s.deps.Store.Pool, who, document)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return referenceQuestions{}, false

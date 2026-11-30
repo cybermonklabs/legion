@@ -176,7 +176,6 @@
   - TestARefreshWhoseAnswerIsLostAfterItCommitsLeavesTheClaimUnknownUntilRead  # 1.2 s
   - TestARefusalNamesALinkedRepositoryGitHubsNamingRuleRefuses  # 1.0 s
   - TestARefusalNamesAtMostTheBoundOfLinkedPullRequestsDispatchCannotRead  # 1.1 s
-  - TestARemovedDocumentsNodeIsGoneAndItsAddressIsTakenAgain  # 1.1 s
   - TestARenameOfAProjectDocumentBesideACommentOnItBothSucceed  # 0.9 s
   - TestARenewedLiveSocketReadDeadlineLiftsTheOneItsTimerApplied  # 0.0 s
   - TestAReopenCarriesAnApprovalOfAClosedVersionAnotherRendererVersionStored  # 0.4 s
@@ -539,7 +538,6 @@
   - TestEventStreamRelayProvesItsOwnObservationAtOnce  # 1.8 s
   - TestEventStreamRelayReadsEachCommitOnceForEverySubscriber  # 1.4 s
   - TestEveryCommentWriteMovesTheCommentListsValidator  # 0.9 s
-  - TestEveryDocumentARemovalCanTakeIsReadByItsCreateEvent  # 1.6 s
   - TestEveryEventOfAnEditedPostCarriesTheTimeOfItsLastEdit  # 1.2 s
   - TestEveryGETRowHasOneReadEntry  # 0.0 s
   - TestEveryMarkdownWriteRefusesMarkdownPastTheElementLimit  # 4.5 s
@@ -910,7 +908,6 @@
   - TestTheSuggestionSweepTrailsTheSafeHorizon  # 0.9 s
   - TestTheSweepResumesAStrandedSwitchAsConnectedOnly  # 0.8 s
   - TestTheSweepSendsAMentionAStoppedProcessLeftAndLeavesALiveClaimAlone  # 0.9 s
-  - TestTheSweepStatesAnOrphanGoneAsTheRemovalStatesIt  # 1.7 s
   - TestTheSweepsKeyedSendReadUsesItsPartialIndex  # 0.2 s
   - TestTheTextRoutesCarryTheBlocksTheirMarkdownHolds  # 0.9 s
   - TestTheUploadLockProbeNamesAnUploadsOwnTransaction  # 0.7 s
@@ -1112,9 +1109,6 @@
   - TestARefusalStatusAlsoAnswersThePlainErrorBody  # 2.9 s
   - TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind  # 1.0 s
   - TestARelayDropWithinTheBoundsCatchesTheSubscriptionUp  # 0.6 s
-  - TestARemovalLeavesTheGoneNodeOfAnEarlierBuildsDocumentGone  # 1.0 s
-  - TestARemovalOfADocumentWithNoNodeDatesTheNodeAtItsCreation  # 2.2 s
-  - TestARemovedDocumentsRoomClosesOnEveryProcess  # 3.9 s
   - TestAReopenCarriesAnApprovalToTheApprovedTextAClosedSettlementWroteBack  # 1.4 s
   - TestAReopenKeepsTheRequestWithThePersonOverATextAnotherRendererVersionStored  # 0.4 s
   - TestAReopenWritesNoSecondReviewForAnApprovalAlreadyCarriedToTheLatestVersion  # 1.1 s
@@ -1283,7 +1277,6 @@
   - TestAnUnknownProjectAndABadStateURLAreRefused  # 0.3 s
   - TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate  # 0.6 s
   - TestAnUnstartedChildIsCountedOnTheNearestCardAndNeverLosesItsOwn  # 0.2 s
-  - TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused  # 3.3 s
   - TestAnUploadBesideABucketlessProcessKeepsItsBytesInTheRow  # 2.4 s
   - TestAnUploadHoldsNoIssueLockWhileTheStoreWrites  # 0.8 s
   - TestAnUploadKeepsTheCreditOfAnEditItsUploaderMakesWhileItWrites  # 1.1 s
@@ -2693,7 +2686,6 @@
   - TestRelatedTermsRefreshTiming  # 0.0 s
   - TestRelatedTermsSkipASingleWordPastTheMatchBudget  # 0.3 s
   - TestRelatedTermsTokenizeATextAsADocumentVersionsVectorIsBuilt  # 0.6 s
-  - TestRemovingTheDocumentTheSearchFillCursorNamesKeepsTheFillsProgressRow  # 1.9 s
   - TestReopenCommentClearsResolutionAndReprojects  # 1.1 s
   - TestRepairRestoresTheWithdrawnAsksOfAnIssueReopenedWithoutRestoring  # 2.2 s
   - TestRepairingUploadNeedsNoToken  # 7.5 s

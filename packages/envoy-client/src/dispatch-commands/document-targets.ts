@@ -87,6 +87,19 @@ async function liveOrDeletedByReference(
   }
 }
 
+/** The documents of `owner` with each deleted one among them (`include_deleted=true`), read at
+ *  `read`'s cut: an issue's, or a project's own, the documents no issue holds. */
+export function listWithDeleted(
+  client: DispatchClient,
+  owner: Owner,
+  read: AsOfRead = {}
+): Promise<readonly Artifact[]> {
+  const withDeleted = { includeDeleted: true };
+  return owner.kind === "project"
+    ? client.listProjectArtifacts(owner.project, true, read, withDeleted)
+    : client.listIssueArtifacts(owner.issue, read, withDeleted);
+}
+
 /** The document `artifactReference` names under `owner`, read at `read`'s cut where it names
  *  one. `canonical` reads the reference as a slug first, as a dispatch:// reference means. A
  *  reference that names no live document is looked for among the owner's deleted documents too
@@ -136,7 +149,7 @@ export async function resolveArtifact(
         artifactReference,
         owner,
         { canonical, deleted, read },
-        () => client.listProjectArtifacts(owner.project, true, read, { includeDeleted: true })
+        () => listWithDeleted(client, owner, read)
       ),
     };
   }
@@ -155,7 +168,7 @@ export async function resolveArtifact(
       artifactReference,
       issueOwner,
       { canonical, deleted, read },
-      () => client.listIssueArtifacts(issue.key, read, { includeDeleted: true })
+      () => listWithDeleted(client, issueOwner, read)
     );
   }
   if (!artifact) {

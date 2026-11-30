@@ -79,8 +79,9 @@ func (s *server) putUploadedFile(w http.ResponseWriter, r *http.Request, writer 
 // name, in that transaction's order: a project that does not exist, a deleted document's name or
 // slug (artifactDeletedError), an issue's role document's name or slug, behind the check of who
 // writes an issue's spec or Verification document (refuseFileUnderRoleName), an artifact the name
-// or slug finds whose kind is not kind, a new
-// or Verification document (refuseSpecWriterOfDocument), which passes a row of no issue without a
+// or slug finds whose kind is not kind, a new artifact whose name or reference key is past its
+// bound, the check of who writes an issue's spec or Verification document
+// (refuseSpecWriterOfDocument), which passes a row of no issue without a
 // read, and last a first upload naming a token (namesToken), which storeArtifact's one statement of
 // that rule refuses (uploadNoTokenRefusal). The writer check judges the row the upload would store
 // or replace as the transaction does: the row the name or slug finds, or a new row with the slug

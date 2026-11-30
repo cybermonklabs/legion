@@ -91,9 +91,10 @@ const closeMargin = 2 * time.Second
 // the document's issue closed, in microseconds on the database's clock, null while it is open and
 // for a document of no issue (as issueOpen has it open), and whether the document is deleted
 // (deleted_at; false for a row that has gone, which the doc_updates foreign key refuses itself). It
-// is one indexed scan of one document's rows at each end and primary-key lookups in artifacts and
-// issues. The age is read at clock_timestamp(), the moment of the read, not now(), the start of
-// the appending transaction.
+// is one indexed scan of one document's rows at each end and one primary-key lookup in artifacts
+// and in issues, the artifacts row read once for both the issue and the mark (the lateral join,
+// which leaves both null for a row that has gone). The age is read at clock_timestamp(), the
+// moment of the read, not now(), the start of the appending transaction.
 //
 // The room's cursor is no parameter of it: the bound comes back and the comparison is made in Go,
 // so the read takes the document's id alone and a batch can queue it into the very pipeline that
@@ -114,12 +115,17 @@ const closeMargin = 2 * time.Second
 // the rows above it go on the transaction's write phase, so the read that follows it has to
 // leave those rows out itself.
 const appendGateStatement = `
-	select coalesce(max(version), 0), coalesce(min(version), 0),
-		(select (extract(epoch from clock_timestamp() - i.closed_at) * 1000000)::bigint
-			from artifacts a join issues i on i.key = a.issue_key where a.id = $1),
-		(select ceiling from doc_checkpoints where artifact_id = $1),
-		coalesce((select deleted_at is not null from artifacts where id = $1), false)
-	from doc_updates where artifact_id = $1 and ($2::bigint is null or version <= $2)`
+	select h.latest, h.oldest, d.closed_micros, h.ceiling, coalesce(d.deleted, false)
+	from (
+		select coalesce(max(version), 0) as latest, coalesce(min(version), 0) as oldest,
+			(select ceiling from doc_checkpoints where artifact_id = $1) as ceiling
+		from doc_updates where artifact_id = $1 and ($2::bigint is null or version <= $2)
+	) h
+	left join lateral (
+		select (extract(epoch from clock_timestamp() - i.closed_at) * 1000000)::bigint as closed_micros,
+			a.deleted_at is not null as deleted
+		from artifacts a left join issues i on i.key = a.issue_key where a.id = $1
+	) d on true`
 
 // appendGateRead is what one appendGateStatement read says about a document: latest, its head
 // (0 for an empty history); oldest, the lowest stored version (0 for an empty history); closedFor,

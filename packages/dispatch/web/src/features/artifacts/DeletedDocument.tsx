@@ -12,7 +12,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/classes";
 import { AgentName } from "../refs/AgentName";
-import { postDeletion } from "../refs/post-marks";
+import { POST_MARK_WORDS, postDeletion } from "../refs/post-marks";
 import { exactTimeLabel } from "../refs/Timestamp";
 import { RestoreDocument } from "./DocumentWayBack";
 
@@ -39,10 +39,10 @@ export function DeletedDocument({ artifact }: { readonly artifact: Artifact }): 
           {deleted === null ? null : (
             <p className={`text-sm ${textSecondaryOnSurface}`}>
               {deleted.by === null ? (
-                "Deleted"
+                POST_MARK_WORDS.deleted
               ) : (
                 <>
-                  Deleted by <AgentName actor={deleted.by} inline />
+                  {POST_MARK_WORDS.deleted_by} <AgentName actor={deleted.by} inline />
                 </>
               )}{" "}
               at <time dateTime={deleted.at}>{exactTimeLabel(new Date(deleted.at))}</time>.

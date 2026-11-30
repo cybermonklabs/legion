@@ -391,7 +391,7 @@ func TestQuestionMapAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing
 
 	questions := func(who model.Actor) []string {
 		t.Helper()
-		answered, err := QuestionMap(ctx, tx, who, spec)
+		answered, _, err := QuestionMap(ctx, tx, who, spec)
 		if err != nil {
 			t.Fatalf("read the question map as %s: %v", who.ID, err)
 		}

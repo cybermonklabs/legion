@@ -19,6 +19,10 @@ import (
 // (model.AskResolutionWithdrawn).
 const withdrawnAsk = `a.state = 'resolved' and a.resolution->>'kind' = '` + model.AskResolutionWithdrawn + `'`
 
+// documentDeletedAsk is the SQL predicate, on asks a, that holds for an ask the delete of its
+// document withdrew (model.AskResolutionDocumentDeleted), which the document's restore opens.
+const documentDeletedAsk = `a.state = 'resolved' and a.resolution->>'kind' = '` + model.AskResolutionDocumentDeleted + `'`
+
 // askOfLiveDocument is the SQL predicate, on asks a, that holds for an ask whose document is not
 // deleted: the document of a block ask is the one holding its block (block_artifact_id), and that
 // of an approval request the one it asks approval of (approval->>'artifact_id'), the two kinds of
@@ -462,7 +466,7 @@ func (s *server) withdrawDocumentAsks(ctx context.Context, tx pgx.Tx, ledger *do
 // block written resolved as the close's sweep writes it, so the issue's reopen opens it
 // (restorableAsk). It answers the events, filled in once Commit has run the write phase.
 func (s *server) restoreDocumentAsks(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, artifact model.Artifact, open bool, actor model.Actor) ([]*model.Event, error) {
-	withdrawn, err := s.readIssueAsks(ctx, tx, documentAsksOf+`a.state = 'resolved' and a.resolution->>'kind' = '`+model.AskResolutionDocumentDeleted+`'
+	withdrawn, err := s.readIssueAsks(ctx, tx, documentAsksOf+documentDeletedAsk+`
 		order by a.id
 	`, artifact.ID)
 	if err != nil || len(withdrawn) == 0 {

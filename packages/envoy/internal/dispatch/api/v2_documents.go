@@ -53,6 +53,14 @@ var (
 	specFormBrokenRefusal = apicode.Refusal{Condition: apicode.SpecFormBroken, Code: apicode.SpecForm}
 )
 
+// The refusals of the delete and the restore of a document that the /api/v2 rows declare: an
+// artifact that is no document of an issue or a project (deletedNotDocumentRefusal), and, of the
+// delete alone, a document the issue cannot do without (documentNotDeletableRefusal).
+var (
+	deletedKindRefusal  = apicode.Refusal{Condition: apicode.DeletedNotDocument, Code: apicode.ArtifactKindMismatch}
+	notDeletableRefusal = apicode.Refusal{Condition: apicode.DocumentNotDeletable, Code: apicode.ArtifactNotDeletable}
+)
+
 // artifactRowText is what the descriptions say of the row.
 const artifactRowText = "Each artifact is one row: its own fields " +
 	"(kind doc, image or file), latest_version, the number of its newest " +

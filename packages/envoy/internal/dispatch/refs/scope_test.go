@@ -395,7 +395,7 @@ func TestQuestionMapReadsTheLatestVersionsQuestionBlocks(t *testing.T) {
 		record:   nil,
 		handbook: {"rule": text.Extract("dispatch://ACME/artifact/handbook/ask/"+projectQuestion, text.Origins{})[0]},
 	} {
-		got, err := QuestionMap(ctx, tx, model.Actor{}, doc)
+		got, _, err := QuestionMap(ctx, tx, model.Actor{}, doc)
 		if err != nil {
 			t.Fatalf("question map of %s: %v", doc, err)
 		}
@@ -426,7 +426,7 @@ func TestQuestionMapReadsABlockIDWrittenQuoted(t *testing.T) {
 	insertScopeVersion(t, tx, spec, 1, ":::ask{#q1}\nWhich?\n:::\n\n"+
 		`:::ask{id="q 2" state="open"}`+"\nWhich?\n:::\n")
 
-	got, err := QuestionMap(ctx, tx, model.Actor{}, spec)
+	got, _, err := QuestionMap(ctx, tx, model.Actor{}, spec)
 	if err != nil {
 		t.Fatalf("question map of the spec: %v", err)
 	}
@@ -545,7 +545,7 @@ func TestAQueuedVersionsQuestionMapSendsOnlyWhatItNeeds(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			recorder := &statementRecorder{Queryer: tx}
-			got, err := questionMap(WithPending(ctx, row.queued), recorder, nil, row.queued.id)
+			got, _, err := questionMap(WithPending(ctx, row.queued), recorder, nil, row.queued.id)
 			if err != nil {
 				t.Fatalf("question map of %s: %v", row.queued.id, err)
 			}

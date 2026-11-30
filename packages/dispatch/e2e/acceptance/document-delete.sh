@@ -833,12 +833,11 @@ suggest() {
 # the delete appends to).
 ids_filter='[.. | strings | select(test("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"))] | unique'
 
-# snapshot NAME AS PATH: keeps the status and the ids of GET PATH as AS under NAME.
+# snapshot NAME AS PATH: keeps the status and the ids of GET PATH as AS under NAME, a read that
+# answers 200 before the delete, so the compare after it holds the document's own answer.
 snapshot() {
   request "$2" GET "$3"
-  case "$status" in
-    5?? | 000 | curl* | 410) fail "$row" "read $3 before the delete" "HTTP $status: $(body)" ;;
-  esac
+  want_status 200 "$row" "read $3 before the delete"
   printf '%s\n' "$status" >"$rowdir/$1.status"
   jq -c "$ids_filter" "$work/body" >"$rowdir/$1.ids" 2>/dev/null || printf '[]\n' >"$rowdir/$1.ids"
   pass "$row" "read $3 before the delete: HTTP $status, $(jq length "$rowdir/$1.ids") id(s)"
@@ -861,20 +860,26 @@ same_as_before() {
 }
 
 # live_reads MODE ID OWNER KEY: the Live rows of the route table for the document ID of OWNER,
-# MODE `snapshot` before the delete and `compare` after it.
+# MODE `snapshot` before the delete and `compare` after it. The /artifacts/{id} reads of its asks,
+# comments and events are a project document's: an issue document's answer 400 ARTIFACT_LINKED,
+# before the delete and after it, and its issue's own reads below stand for them.
 live_reads() {
   local id="$2" owner="$3" key="$4" name label mode as path
   local -a reads
   reads=(
-    "asks|same|agent|/api/v1/artifacts/$id/asks"
-    "comments|same|agent|/api/v1/artifacts/$id/comments"
-    "events|kept|agent|/api/v1/artifacts/$id/events?limit=200"
     "reviews|same|agent|/api/v1/artifacts/$id/reviews"
-    "v2-asks|same|agent|/api/v2/artifacts/$id/asks"
-    "v2-comments|same|agent|/api/v2/artifacts/$id/comments"
-    "v2-events|kept|agent|/api/v2/artifacts/$id/events"
     "v2-reviews|same|agent|/api/v2/artifacts/$id/reviews"
   )
+  if [[ "$owner" == project:* ]]; then
+    reads+=(
+      "asks|same|agent|/api/v1/artifacts/$id/asks"
+      "comments|same|agent|/api/v1/artifacts/$id/comments"
+      "events|kept|agent|/api/v1/artifacts/$id/events?limit=200"
+      "v2-asks|same|agent|/api/v2/artifacts/$id/asks"
+      "v2-comments|same|agent|/api/v2/artifacts/$id/comments"
+      "v2-events|kept|agent|/api/v2/artifacts/$id/events"
+    )
+  fi
   if [[ "$owner" == issue:* ]]; then
     reads+=(
       "issue-comments|same|agent|/api/v1/issues/$key/comments"

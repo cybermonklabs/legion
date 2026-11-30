@@ -78,7 +78,7 @@ func TestARowWhoseNodeIsGoneIsNamedAndTheBackfillMakesItLive(t *testing.T) {
 	}
 }
 
-// A row a build before this one made again at an address this build's removal stated gone is a new
+// A row a build before this one made again at an address a release's removal stated gone is a new
 // document, and its node owes nothing to the removed one but the address: the backfill writes the
 // node the row's own content makes, its visibility included, rather than keeping what the removed
 // document's node held. Only a node that is its row's own, and not gone, is written again keeping

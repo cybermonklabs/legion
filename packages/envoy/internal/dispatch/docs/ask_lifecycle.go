@@ -133,10 +133,7 @@ func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks
 	if len(asks) == 0 && !markUnindexed {
 		return nil, nil
 	}
-	given := make(map[string]model.Ask, len(asks))
-	for _, ask := range asks {
-		given[ask.ID] = ask
-	}
+	given := asksByID(asks)
 	rows, err := tx.Query(ctx, issueDocumentIDs, issueKey)
 	if err != nil {
 		return nil, fmt.Errorf("list the issue's documents: %w", err)
@@ -187,14 +184,20 @@ func (s *Service) WriteDocumentAskStates(ctx context.Context, artifactID string,
 	if err != nil {
 		return err
 	}
-	given := make(map[string]model.Ask, len(asks))
-	for _, ask := range asks {
-		given[ask.ID] = ask
-	}
+	given := asksByID(asks)
 	if _, err := s.writeDocumentAskStates(withLifecycleWrite(withOwnerVerified(ctx)), tx, artifactID, owner, given, actor, false); err != nil {
 		return fmt.Errorf("write the ask states of document %s: %w", artifactID, err)
 	}
 	return nil
+}
+
+// asksByID is asks by id, the asks the ask-state writes are given (writeDocumentAskStates).
+func asksByID(asks []model.Ask) map[string]model.Ask {
+	given := make(map[string]model.Ask, len(asks))
+	for _, ask := range asks {
+		given[ask.ID] = ask
+	}
+	return given
 }
 
 // SettleRestoredDocument marks the document artifactID owing a settlement, in the transaction ctx

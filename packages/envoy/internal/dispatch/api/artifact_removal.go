@@ -14,14 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The refusals of the delete and the restore of a document that the /api/v2 rows declare: an
-// artifact that is no document of an issue or a project (deletedNotDocumentRefusal), and, of the
-// delete alone, a document the issue cannot do without (documentNotDeletableRefusal).
-var (
-	deletedKindRefusal  = apicode.Refusal{Condition: apicode.DeletedNotDocument, Code: apicode.ArtifactKindMismatch}
-	notDeletableRefusal = apicode.Refusal{Condition: apicode.DocumentNotDeletable, Code: apicode.ArtifactNotDeletable}
-)
-
 // removeArtifact answers DELETE /api/v1/artifacts/{id}: the delete of a document
 // (deleteArtifactAs), by the caller correctionActor resolves from the body's actor, a body the
 // request may leave out, which this /api/v1 route reads itself (decodeOptionalJSON).
@@ -293,15 +285,28 @@ func artifactDeletedError(artifact model.Artifact) error {
 	if artifact.DeletedAt == nil || artifact.DeletedBy == nil {
 		return nil
 	}
-	return &artifactDeletedRefusal{artifact: artifact, at: *artifact.DeletedAt, by: *artifact.DeletedBy}
+	return &artifactDeletedRefusal{artifact: artifact}
 }
 
-// artifactDeletedRefusal is a request refused for the deleted document artifact, deleted at at by
-// by. writeHandlerError answers it 410 ARTIFACT_DELETED with its body (body).
+// liveArtifact is a read of artifact that answered err, held to a live document: err where the
+// read failed, the refusal of a deleted document (artifactDeletedError) where it found one, and the
+// artifact otherwise. Each read of a route that reads or writes the document itself wraps its read
+// here (loadArtifactForRequest, loadLiveArtifactRowByID, loadAnchorArtifact).
+func liveArtifact(artifact model.Artifact, err error) (model.Artifact, error) {
+	if err == nil {
+		err = artifactDeletedError(artifact)
+	}
+	if err != nil {
+		return model.Artifact{}, err
+	}
+	return artifact, nil
+}
+
+// artifactDeletedRefusal is a request refused for the deleted document artifact, whose mark
+// (DeletedAt, DeletedBy) artifactDeletedError holds to be set. writeHandlerError answers it 410
+// ARTIFACT_DELETED with its body (body).
 type artifactDeletedRefusal struct {
 	artifact model.Artifact
-	at       time.Time
-	by       model.Actor
 }
 
 // artifactDeletedBody is the 410 ARTIFACT_DELETED body: the code, the message, and the mark, who
@@ -316,12 +321,16 @@ type artifactDeletedBody struct {
 // Error names the document, who deleted it and when, and the command that brings it back, so a
 // client that reads only the message still says all of it.
 func (refusal *artifactDeletedRefusal) Error() string {
+	by := refusal.artifact.DeletedBy
 	return fmt.Sprintf("artifact %s (%s) was deleted by %s %s at %s; dispatch artifact-restore brings it back",
-		refusal.artifact.Slug, refusal.artifact.Name, refusal.by.Kind, refusal.by.ID,
-		refusal.at.UTC().Format(time.RFC3339))
+		refusal.artifact.Slug, refusal.artifact.Name, by.Kind, by.ID,
+		refusal.artifact.DeletedAt.UTC().Format(time.RFC3339))
 }
 
 // body is the refusal as writeHandlerError answers it.
 func (refusal *artifactDeletedRefusal) body(code string) artifactDeletedBody {
-	return artifactDeletedBody{Code: code, DeletedAt: refusal.at, DeletedBy: refusal.by.Recorded(), Error: refusal.Error()}
+	return artifactDeletedBody{
+		Code: code, DeletedAt: *refusal.artifact.DeletedAt, DeletedBy: refusal.artifact.DeletedBy.Recorded(),
+		Error: refusal.Error(),
+	}
 }

@@ -2279,14 +2279,7 @@ func parseArtifactID(id string) (string, error) {
 // comments, asks, reviews and references - reads its row through loadArtifact, which answers a
 // deleted document as it answers a live one.
 func (s *server) loadArtifactForRequest(ctx context.Context, q queryer, r *http.Request) (model.Artifact, error) {
-	artifact, err := s.loadArtifactOfPath(ctx, q, r)
-	if err == nil {
-		err = artifactDeletedError(artifact)
-	}
-	if err != nil {
-		return model.Artifact{}, err
-	}
-	return artifact, nil
+	return liveArtifact(s.loadArtifactOfPath(ctx, q, r))
 }
 
 // loadArtifactOfPath is loadArtifactForRequest's read of the artifact the path names, a deleted
@@ -2621,14 +2614,7 @@ func loadArtifactRowByID(ctx context.Context, q queryer, id string) (model.Artif
 // itself and takes its row alone: it refuses a document its delete marked, 410 ARTIFACT_DELETED
 // (artifactDeletedError), as loadArtifactForRequest refuses one read with its details.
 func loadLiveArtifactRowByID(ctx context.Context, q queryer, id string) (model.Artifact, error) {
-	artifact, err := loadArtifactRowByID(ctx, q, id)
-	if err == nil {
-		err = artifactDeletedError(artifact)
-	}
-	if err != nil {
-		return model.Artifact{}, err
-	}
-	return artifact, nil
+	return liveArtifact(loadArtifactRowByID(ctx, q, id))
 }
 
 // artifactOwnerKey is the owner part of ref_key (artifactTarget.refPrefix), which the 0071

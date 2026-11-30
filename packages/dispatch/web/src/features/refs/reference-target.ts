@@ -787,7 +787,9 @@ export function useReferenceData(
   // `410 ARTIFACT_DELETED`, may be one a delete marked, which keeps its address and every link to
   // it: neither summary carries a deleted document, and the names read answers its mark
   // (`ReferenceTarget.deleted_at`, `deleted_by`). It is read only then, for that one address,
-  // unpinned, since the mark is the document's whatever version a link pins.
+  // unpinned, since the mark is the document's whatever version a link pins, and kept fresh by
+  // events as the summaries are (`EVENT_FRESH`): `artifact.removed` and `artifact.restored`
+  // refresh it.
   const absentDocument =
     route?.kind === "artifact" && issue?.data !== undefined && artifact === undefined
       ? route
@@ -797,7 +799,12 @@ export function useReferenceData(
   const names = useReferenceQuery(
     absentDocument === undefined
       ? undefined
-      : referenceTargetsQuery([buildDispatchReference({ ...absentDocument, version: undefined })])
+      : {
+          ...referenceTargetsQuery([
+            buildDispatchReference({ ...absentDocument, version: undefined }),
+          ]),
+          ...EVENT_FRESH,
+        }
   );
   const namedDocument = names?.data?.targets[0];
   const documentDeletion =

@@ -287,20 +287,7 @@ export function ArtifactHeader({
                       // them on the page they moved to. Pushed, as this move always was, so Back
                       // returns to the address the reader deleted the document from.
                       if (drawn.current === removed.id) {
-                        navigate(
-                          removed.issue_key === null
-                            ? buildProjectPath({
-                                kind: "document",
-                                project: removed.project,
-                                slug: removed.slug,
-                              })
-                            : buildIssuePath({
-                                key: removed.issue_key,
-                                kind: "artifact",
-                                slug: removed.slug,
-                              }),
-                          { replace: false }
-                        );
+                        navigate(buildReferencePath(documentRoute(removed)), { replace: false });
                       }
                     }}
                   />

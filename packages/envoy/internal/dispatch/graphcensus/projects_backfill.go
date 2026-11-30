@@ -49,7 +49,7 @@ type objectKind struct {
 // unmarked is the backfill's marker for these kinds, unset: the store holds no node of kind at the
 // address id, at a state but gone, that names a project or parties. The node is the marker, since
 // no row of these kinds names its node in a column of its own; one not gone, since a row whose node
-// is gone is one a build before this one created at an address this build's removal stated gone,
+// is gone is one a build before this one created at an address a release's removal stated gone,
 // and is owed a live node as much as a row with none (classGone), while a state a later release
 // adds, such as a requirement's proposed, is a node there as live is; and one naming a project or
 // parties, since a node naming neither is the census's unscoped class, which this pass cures by

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -442,16 +443,37 @@ func ScopeSources(ctx context.Context, q Queryer, doc string) ([]Target, error) 
 // phase has run.
 //
 // It costs one statement: whether who may see the document, its latest version and the asks of
-// its blocks are read together. A second statement reads the asks copied blocks name, and is sent
-// only when a copied block has no ask of its own. A read whose transaction has queued a text that
-// declares no question block answers no question and sends no statement.
+// its blocks are read together, and with them what the document's own row holds of it
+// (QuestionDocument), its deleted mark among it, so a caller that refuses a deleted document
+// (api.readQuestionMap) sends no statement of its own for it. A second statement reads the asks
+// copied blocks name, and is sent only when a copied block has no ask of its own. A read whose
+// transaction has queued a text that declares no question block answers no question and sends no
+// statement.
 //
 // It answers for who. A document who may not see has no question, as one no row holds has none,
 // so not even its block ids are answered, and an ask who may not see is no question of it, nor is
-// a copied ask whose own document who may not see. The asks this transaction has queued are the
-// writer's own, read by the index for no person.
-func QuestionMap(ctx context.Context, q Queryer, who model.Actor, doc string) (map[string]text.Ref, error) {
+// a copied ask whose own document who may not see. A document its delete marked answers no
+// question either, whoever reads it, and reads no copied ask: its caller refuses it by the mark.
+// The asks this transaction has queued are the writer's own, read by the index for no person.
+func QuestionMap(ctx context.Context, q Queryer, who model.Actor, doc string) (map[string]text.Ref, QuestionDocument, error) {
 	return questionMap(ctx, q, &who, doc)
+}
+
+// QuestionDocument is what a question map's first statement reads of its document's own row:
+// whether a row holds it (Stored), its slug and name, and its deleted mark (deleted_at,
+// deleted_by, read through model.DeletedPostMark), both nil for a live document. It is the zero
+// value where the read sent no statement, a queued text that declares no question block.
+type QuestionDocument struct {
+	Stored     bool
+	Slug, Name string
+	DeletedAt  *time.Time
+	DeletedBy  *model.Actor
+}
+
+// deleted reports whether the document's delete marked it, as the API's refusal reads a mark: its
+// time and its actor both set.
+func (document QuestionDocument) deleted() bool {
+	return document.DeletedAt != nil && document.DeletedBy != nil
 }
 
 // questionMap is QuestionMap for who, or for no person at all where who is nil: the index-time
@@ -462,15 +484,16 @@ func QuestionMap(ctx context.Context, q Queryer, who model.Actor, doc string) (m
 //     sends nothing for this read.
 //  2. One statement, from a one-row values list left joined to artifacts, so a document whose
 //     row this write has only queued still gives a row: whether who may see the document, the
-//     owner columns its asks' addresses read, the markdown of its latest version that has
-//     markdown unless the text is queued, and, as three arrays, the block id, id and issue of
-//     every ask on a block of it that who may see.
+//     owner columns its asks' addresses read, its name and deleted mark (QuestionDocument), the
+//     markdown of its latest version that has markdown unless the text is queued, and, as three
+//     arrays, the block id, id and issue of every ask on a block of it that who may see.
 //  3. The rules each of those parts answered by, in their order, in Go: a reader is answered
-//     nothing for a document no row holds or one it may not see; a stored text is needed where
-//     none is queued; a queued block ask wins over the stored ask of its block; a block ask counts
-//     only for a block the latest version declares, and only where the artifacts row exists.
+//     nothing for a document no row holds, one it may not see or one its delete marked; a stored
+//     text is needed where none is queued; a queued block ask wins over the stored ask of its
+//     block; a block ask counts only for a block the latest version declares, and only where the
+//     artifacts row exists.
 //  4. The asks of the copied blocks with no ask of their own, read in a second statement.
-func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (map[string]text.Ref, error) {
+func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (map[string]text.Ref, QuestionDocument, error) {
 	pending := pendingOf(ctx)
 	markdown, queued := "", false
 	if pending != nil {
@@ -479,7 +502,7 @@ func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (
 	var blocks []questionBlock
 	if queued {
 		if blocks = questionBlocks(markdown); len(blocks) == 0 {
-			return nil, nil
+			return nil, QuestionDocument{}, nil
 		}
 	}
 	// Each statement is built before the call that sends it, as scopeOf's are. The three arrays of
@@ -493,7 +516,8 @@ func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (
 			where v.artifact_id = d.id and v.markdown is not null order by v.number desc limit 1)`
 	}
 	query := `
-		select ` + args.visible(who, "artifact", `a.ref_key`) + `, a.id is not null, a.project_key, coalesce(a.slug, ''), ` + latest + `,
+		select ` + args.visible(who, "artifact", `a.ref_key`) + `, a.id is not null, a.project_key, coalesce(a.slug, ''),
+		       coalesce(a.name, ''), a.deleted_at, a.deleted_by, ` + latest + `,
 		       coalesce(b.block_ids, '{}'), coalesce(b.ids, '{}'), coalesce(b.issue_keys, '{}')
 		from (values (` + key + `::uuid)) d (id)
 		left join artifacts a on a.id = d.id
@@ -505,27 +529,34 @@ func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (
 			where k.block_artifact_id = d.id and k.block_id is not null` + args.andVisible(who, "ask", `k.id::text`) + `
 		) b`
 	var (
-		visible, stored  bool
+		visible          bool
+		document         QuestionDocument
 		project          *string
-		slug             string
+		deletedBy        []byte
 		storedMarkdown   *string
 		blockIDs, askIDs []string
 		issueKeys        []*string
 	)
 	if err := q.QueryRow(ctx, query, args.values...).Scan(
-		&visible, &stored, &project, &slug, &storedMarkdown, &blockIDs, &askIDs, &issueKeys,
+		&visible, &document.Stored, &project, &document.Slug, &document.Name, &document.DeletedAt, &deletedBy,
+		&storedMarkdown, &blockIDs, &askIDs, &issueKeys,
 	); err != nil {
-		return nil, fmt.Errorf("read the question map of document %s: %w", doc, err)
+		return nil, QuestionDocument{}, fmt.Errorf("read the question map of document %s: %w", doc, err)
 	}
-	if who != nil && (!stored || !visible) {
-		return nil, nil
+	var err error
+	if document.DeletedAt, document.DeletedBy, err = model.DeletedPostMark(document.DeletedAt, deletedBy); err != nil {
+		return nil, QuestionDocument{}, fmt.Errorf("decode the deleted mark of document %s: %w", doc, err)
+	}
+	stored, slug := document.Stored, document.Slug
+	if who != nil && (!stored || !visible || document.deleted()) {
+		return nil, document, nil
 	}
 	if !queued {
 		if storedMarkdown == nil {
-			return nil, nil
+			return nil, document, nil
 		}
 		if blocks = questionBlocks(*storedMarkdown); len(blocks) == 0 {
-			return nil, nil
+			return nil, document, nil
 		}
 	}
 	questions := map[string]text.Ref{}
@@ -562,7 +593,7 @@ func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (
 		copiedBy[block.copiedFrom] = append(copiedBy[block.copiedFrom], block.id)
 	}
 	if len(sources) == 0 {
-		return questions, nil
+		return questions, document, nil
 	}
 	var copiedArgs queryArgs
 	query = `
@@ -573,14 +604,14 @@ func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (
 		copiedArgs.andVisible(who, "ask", `k.id::text`) + copiedArgs.andVisible(who, "artifact", `a.ref_key`)
 	copied, err := scanQuestions(q.Query(ctx, query, copiedArgs.values...))
 	if err != nil {
-		return nil, fmt.Errorf("read the copied questions of document %s: %w", doc, err)
+		return nil, QuestionDocument{}, fmt.Errorf("read the copied questions of document %s: %w", doc, err)
 	}
 	for source, ref := range copied {
 		for _, blockID := range copiedBy[source] {
 			questions[blockID] = ref
 		}
 	}
-	return questions, nil
+	return questions, document, nil
 }
 
 // AskRef is the `dispatch://` address of one ask a question map holds, as every writer of an

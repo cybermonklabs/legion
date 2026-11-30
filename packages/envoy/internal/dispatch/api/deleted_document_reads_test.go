@@ -73,17 +73,6 @@ func deletedDocumentText(title, block string) string {
 		"?\n\n- Postgres: The store Dispatch runs on.\n- Files: A directory beside it.\n:::\n"
 }
 
-// postDocument stores content as the document name of the owner whose /api/v1 path is owner, a
-// first upload or the next version, and answers the artifact it wrote.
-func postDocument(t *testing.T, handler http.Handler, owner, name, content string) model.Artifact {
-	t.Helper()
-	response := dispatchRequest(t, handler, http.MethodPost, owner+"/artifacts", map[string]any{"name": name, "content": content}, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("upload %s to %s: status=%d body=%s", name, owner, response.Code, response.Body.String())
-	}
-	return decodeBody[uploadedArtifact](t, response).Artifact
-}
-
 // askOfBlock is the id of the ask the read at asks lists for block of document, failing the test
 // where it lists none.
 func askOfBlock(t *testing.T, handler http.Handler, asks, document, block string) string {
@@ -139,8 +128,8 @@ func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 	f := &deletedFixture{handler: handler, database: database, project: key, issue: issue.Key}
 	issueOwner, projectOwner := "/api/v1/issues/"+issue.Key, "/api/v1/projects/"+key
 	build := func(kind deletedSubjectKind, owner, refOwner, name, block string) deletedSubject {
-		postDocument(t, handler, owner, name, "# "+name+"\n\nThe first version of the design.\n")
-		artifact := postDocument(t, handler, owner, name, deletedDocumentText(name, block))
+		uploadDocument(t, handler, owner, name, "# "+name+"\n\nThe first version of the design.\n")
+		artifact := uploadDocument(t, handler, owner, name, deletedDocumentText(name, block)).Artifact
 		return deletedSubject{
 			kind: kind, name: name, artifact: artifact, block: block,
 			ref: "dispatch://" + refOwner + "/artifact/" + artifact.Slug, latest: 2,
@@ -148,7 +137,7 @@ func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 	}
 	f.issueDoc = build(deletedIssueDocument, issueOwner, issue.Key, "design.md", "design_ask")
 	f.projDoc = build(deletedProjectDocument, projectOwner, key, "notes.md", "notes_ask")
-	decisions := postDocument(t, handler, issueOwner, "decisions.md", "# Decisions\n\n## Keep the store\n\nWe keep Postgres.\n")
+	decisions := uploadDocument(t, handler, issueOwner, "decisions.md", "# Decisions\n\n## Keep the store\n\nWe keep Postgres.\n").Artifact
 	f.decisions = deletedSubject{kind: deletedDecisionsDocument, name: "decisions.md", artifact: decisions,
 		ref: "dispatch://" + issue.Key + "/artifact/" + decisions.Slug}
 	awaitSettled(t, database, f.issueDoc.artifact.ID, f.projDoc.artifact.ID, decisions.ID)
@@ -181,10 +170,13 @@ func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 		if subject.kind == deletedProjectDocument {
 			owner, refOwner = projectOwner, key
 		}
-		link := postDocument(t, handler, owner, "links-"+subject.name, "The design lives at "+subject.ref+".\n")
+		link := uploadDocument(t, handler, owner, "links-"+subject.name, "The design lives at "+subject.ref+".\n").Artifact
 		subject.linkRef = "dispatch://" + refOwner + "/artifact/" + link.Slug
 		awaitLinked(t, handler, subject.ref, link.ID)
 	}
+	// The related-item checks read the project's term statistics, which no write refreshes: one
+	// pass counts every document above, so those checks list each before the delete.
+	refreshTermStatsPass(t, database, key)
 	return f
 }
 
@@ -577,8 +569,8 @@ func decisionsListed(body []byte, s deletedSubject) bool {
 }
 
 // deletedListings is how each answerListed route of deletedDocumentAnswers lists a subject, and
-// whether the fixture's subject is listed before the delete: a related-item check reads term
-// statistics no write of the fixture refreshes, so it is held only to leave the document out.
+// whether the fixture's subject is listed before the delete: every route lists it, the
+// related-item checks once the fixture has refreshed the term statistics they read.
 var deletedListings = map[string]struct {
 	listed listing
 	before bool
@@ -596,9 +588,9 @@ var deletedListings = map[string]struct {
 	"GET /api/v1/search":                           {documentHit, true},
 	"GET /api/v1/search/results":                   {documentHit, true},
 	"GET /api/v2/search-results":                   {documentHit, true},
-	"GET /api/v1/projects/{key}/related":           {documentHit, false},
-	"POST /api/v1/projects/{key}/related":          {documentHit, false},
-	"POST /api/v2/projects/{key}/related-searches": {documentHit, false},
+	"GET /api/v1/projects/{key}/related":           {documentHit, true},
+	"POST /api/v1/projects/{key}/related":          {documentHit, true},
+	"POST /api/v2/projects/{key}/related-searches": {documentHit, true},
 }
 
 // uuidPattern is a uuid as an answer writes one.
@@ -772,9 +764,9 @@ func TestTheListsLeaveOutADeletedDocument(t *testing.T) {
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "DELL", "Lists of documents", "The spec.\n")
 	issueOwner, projectOwner := "/api/v1/issues/"+issue.Key, "/api/v1/projects/DELL"
-	design := postDocument(t, handler, issueOwner, "design.md", "# Design\n\nThe design.\n")
-	notes := postDocument(t, handler, projectOwner, "notes.md", "# Notes\n\nThe notes.\n")
-	kept := postDocument(t, handler, issueOwner, "kept.md", "# Kept\n\nThe kept text.\n")
+	design := uploadDocument(t, handler, issueOwner, "design.md", "# Design\n\nThe design.\n").Artifact
+	notes := uploadDocument(t, handler, projectOwner, "notes.md", "# Notes\n\nThe notes.\n").Artifact
+	kept := uploadDocument(t, handler, issueOwner, "kept.md", "# Kept\n\nThe kept text.\n").Artifact
 	removedDocument(t, handler, design.ID)
 	removedDocument(t, handler, notes.ID)
 
@@ -917,11 +909,11 @@ func TestTheReferenceReadsMarkADeletedDocument(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "DELF", "References of a deleted document", "The spec.\n")
 	owner := "/api/v1/issues/" + issue.Key
-	design := postDocument(t, handler, owner, "design.md", deletedDocumentText("design.md", "design_ask"))
+	design := uploadDocument(t, handler, owner, "design.md", deletedDocumentText("design.md", "design_ask")).Artifact
 	awaitSettled(t, database, design.ID)
 	ref := "dispatch://" + issue.Key + "/artifact/" + design.Slug
 	blockRef := refs.BlockRef(ref, "design_ask")
-	link := postDocument(t, handler, owner, "links.md", "The design lives at "+ref+".\n")
+	link := uploadDocument(t, handler, owner, "links.md", "The design lives at "+ref+".\n").Artifact
 	awaitLinked(t, handler, ref, link.ID)
 
 	read := func(when string, deleted bool) {
@@ -969,7 +961,7 @@ func TestAReadAtACutGivesTheDocumentAsItStood(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "DELC", "A document read at a cut", "The spec.\n")
 	owner := "/api/v1/issues/" + issue.Key
-	design := postDocument(t, handler, owner, "design.md", "# Design\n\nThe design.\n")
+	design := uploadDocument(t, handler, owner, "design.md", "# Design\n\nThe design.\n").Artifact
 	settleServed(t, served)
 	cut := func() asof.Cut {
 		settleServed(t, served)
@@ -1013,8 +1005,8 @@ func TestAnUploadUnderADeletedNameIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "DELU", "Uploads under a deleted name", "The spec.\n")
-	issueDoc := postDocument(t, handler, "/api/v1/issues/"+issue.Key, "design.md", "# Design\n\nThe design.\n")
-	projectDoc := postDocument(t, handler, "/api/v1/projects/DELU", "notes.md", "# Notes\n\nThe notes.\n")
+	issueDoc := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "design.md", "# Design\n\nThe design.\n").Artifact
+	projectDoc := uploadDocument(t, handler, "/api/v1/projects/DELU", "notes.md", "# Notes\n\nThe notes.\n").Artifact
 	removedDocument(t, handler, issueDoc.ID)
 	removedDocument(t, handler, projectDoc.ID)
 	for _, upload := range []struct {
@@ -1031,12 +1023,7 @@ func TestAnUploadUnderADeletedNameIsRefused(t *testing.T) {
 				requireDeletedAnswer(t, "POST "+owner+"/artifacts under "+name, response)
 			}
 		}
-		var versions int
-		if err := database.Pool.QueryRow(context.Background(), `select count(*) from artifact_versions where artifact_id = $1`,
-			upload.document.ID).Scan(&versions); err != nil {
-			t.Fatalf("count the versions of %s: %v", upload.document.Name, err)
-		}
-		if versions != 1 {
+		if versions := specVersionCount(t, database, upload.document.ID); versions != 1 {
 			t.Errorf("%s holds %d versions after the refused uploads, want its one", upload.document.Name, versions)
 		}
 	}

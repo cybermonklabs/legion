@@ -101,14 +101,7 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 // write would land beside; the read takes no row lock, since no write changes the document's key,
 // and the only other update an artifact row takes, its event sequence, moves nothing read here.
 func (s *server) loadAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner, artifactRef string) (model.Artifact, error) {
-	artifact, err := s.readAnchorArtifact(ctx, tx, owner, artifactRef)
-	if err == nil {
-		err = artifactDeletedError(artifact)
-	}
-	if err != nil {
-		return model.Artifact{}, err
-	}
-	return artifact, nil
+	return liveArtifact(s.readAnchorArtifact(ctx, tx, owner, artifactRef))
 }
 
 // readAnchorArtifact is loadAnchorArtifact's read of the document, a deleted one among them.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -107,14 +108,11 @@ func deletedMark(t *testing.T, database *store.Store, artifactID string) (*time.
 		`select deleted_at, deleted_by from artifacts where id = $1`, artifactID).Scan(&at, &by); err != nil {
 		t.Fatalf("read the mark of %s: %v", artifactID, err)
 	}
-	if by == nil {
-		return at, nil
+	deletedAt, deletedBy, err := model.DeletedPostMark(at, by)
+	if err != nil {
+		t.Fatalf("decode the mark of %s: %v", artifactID, err)
 	}
-	var actor model.Actor
-	if err := json.Unmarshal(by, &actor); err != nil {
-		t.Fatalf("decode the actor of the mark of %s: %v", artifactID, err)
-	}
-	return at, &actor
+	return deletedAt, deletedBy
 }
 
 // requireDeletedBy fails unless the document's row is marked deleted by the actor of kind and id.
@@ -443,7 +441,7 @@ func TestTheDeleteKeepsTheRowsAndMarksThem(t *testing.T) {
 
 	removedDocument(t, handler, document.ID)
 
-	if after := documentRowCounts(t, database, document.ID, document.RefKey); !equalCounts(before, after) {
+	if after := documentRowCounts(t, database, document.ID, document.RefKey); !maps.Equal(before, after) {
 		t.Fatalf("the delete changed what the tables hold of the document: before %v, after %v", before, after)
 	}
 	at, by := deletedMark(t, database, document.ID)
@@ -472,19 +470,6 @@ func TestTheDeleteKeepsTheRowsAndMarksThem(t *testing.T) {
 	if len(owned) != 1 || owned[0].IssueKey != nil || owned[0].ArtifactID == nil || *owned[0].ArtifactID != project.ID {
 		t.Fatalf("the artifact.removed events of the project's document are %+v, want one of the document's own", owned)
 	}
-}
-
-// equalCounts reports whether two documentRowCounts answers are the same.
-func equalCounts(left, right map[string]int) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for what, count := range left {
-		if right[what] != count {
-			return false
-		}
-	}
-	return true
 }
 
 // TestTheDeleteRefusesThePrimaryAndARoleDocument: the issue's primary document and a document that

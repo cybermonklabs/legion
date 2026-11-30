@@ -1,5 +1,6 @@
 import { type ReactNode, useRef } from "react";
 
+import { heldPress } from "../../components/held-press";
 import {
   backdrop50,
   borderDefault,
@@ -97,11 +98,10 @@ export function ConfirmDialog({
               Cancel
             </button>
             <button
-              aria-disabled={busyLabel === undefined ? undefined : true}
               className={`min-h-11 rounded-lg px-3 py-2 text-sm font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
-              onClick={(event) => {
-                if (busyLabel === undefined) onConfirm(event.currentTarget);
-              }}
+              {...heldPress(busyLabel !== undefined, () => {
+                if (confirmRef.current !== null) onConfirm(confirmRef.current);
+              })}
               ref={confirmRef}
               type="button"
             >

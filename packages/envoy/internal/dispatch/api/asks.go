@@ -572,7 +572,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	ask, err := s.readAskForTransition(documentCtx, tx, unlockedAsk.ID)
+	ask, document, err := s.readAskForTransition(documentCtx, tx, unlockedAsk.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
@@ -580,7 +580,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	// Before the ask's state is read: the delete of its document withdraws the document's open
 	// asks, and the reword of one writes its block into that document, so an ask of a deleted
 	// document answers the delete, not that it is no longer open.
-	if err := askDocumentDeletedError(r.Context(), tx, ask); err != nil {
+	if err := document.deletedError(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
@@ -736,24 +736,40 @@ func blockArtifactOf(ask model.Ask) (string, error) {
 	return *ask.BlockArtifactID, nil
 }
 
-// askDocumentDeletedError is the refusal of a write to ask that would write its document, a
-// document its delete marked, 410 ARTIFACT_DELETED (artifactDeletedError), and nil where the
-// document is live or the ask names none: a block ask's document is the one holding its block,
-// and an approval request's the one it asks approval of. It reads the document's row through q,
-// the writer's transaction, which holds the ask's owner's lock: a block ask's owner is its block
-// document's owner (createAskBlock), and the delete and the restore take that lock too.
-func askDocumentDeletedError(ctx context.Context, q queryer, ask model.Ask) error {
-	var document string
+// askDocument is the document a write of an ask would write, read beside the ask in the
+// statement readAskForTransition sends: a block ask's document is the one holding its block, and
+// an approval request's the one it asks approval of. It holds whether the row is there, its slug
+// and name, and its deleted mark. The read runs in the writer's transaction, which holds the ask's
+// owner's lock: a block ask's owner is its block document's owner (createAskBlock), and the delete
+// and the restore take that lock too, so the mark read is the mark as it stands.
+type askDocument struct {
+	found      bool
+	slug, name *string
+	deletedAt  *time.Time
+	deletedBy  []byte
+}
+
+// targets are the scan destinations of askDocument's five columns, in readAskForTransition's order.
+func (document *askDocument) targets() []any {
+	return []any{&document.found, &document.slug, &document.name, &document.deletedAt, &document.deletedBy}
+}
+
+// deletedError is the refusal of a write to the ask that would write document, a document its
+// delete marked, 410 ARTIFACT_DELETED (artifactDeletedError); 404 ARTIFACT_NOT_FOUND where its row
+// is not there; and nil where the document is live or the ask names none (a nil document).
+func (document *askDocument) deletedError() error {
 	switch {
-	case ask.BlockArtifactID != nil:
-		document = *ask.BlockArtifactID
-	case ask.Approval != nil:
-		document = ask.Approval.ArtifactID
-	default:
+	case document == nil:
 		return nil
+	case !document.found:
+		return errorf(apicode.ArtifactNotFound, "artifact not found")
 	}
-	_, err := loadLiveArtifactRowByID(ctx, q, document)
-	return err
+	artifact := model.Artifact{Slug: *document.slug, Name: *document.name}
+	var err error
+	if artifact.DeletedAt, artifact.DeletedBy, err = model.DeletedPostMark(document.deletedAt, document.deletedBy); err != nil {
+		return fmt.Errorf("decode the actor that deleted the artifact: %w", err)
+	}
+	return artifactDeletedError(artifact)
 }
 
 func timestampPtr(value *time.Time) *string {
@@ -1400,20 +1416,30 @@ func askReadPointers(asks []model.Ask) []*model.Ask {
 // refresh - holds its owner's lock first, so two transitions of the same ask, and a reply against
 // a transition, run one after the other, and the ask read here holds still until this transaction
 // ends. (The boot's restoration of decided wordings, docs.RestoreDecidedWordings, runs before the
-// server serves anything.)
-func (s *server) readAskForTransition(ctx context.Context, tx pgx.Tx, id string) (model.Ask, error) {
+// server serves anything.) Beside the ask it reads, in the same statement, the document a write of
+// the ask would write (askDocument), whose refusal a caller that writes it answers (deletedError).
+func (s *server) readAskForTransition(ctx context.Context, tx pgx.Tx, id string) (model.Ask, *askDocument, error) {
+	var block, approval askDocument
 	ask, err := scanAskRow(tx.QueryRow(ctx, `
-		select `+askRowColumns+`
+		select `+askRowColumns+`,
+			ba.id is not null, ba.slug, ba.name, ba.deleted_at, ba.deleted_by,
+			pa.id is not null, pa.slug, pa.name, pa.deleted_at, pa.deleted_by
 		`+askRowFrom+`
 		where a.id = $1
-	`, id))
+	`, id), append(block.targets(), approval.targets()...)...)
 	if err != nil {
-		return model.Ask{}, err
+		return model.Ask{}, nil, err
 	}
 	if err := s.attachOpenedEventIDs(ctx, tx, []*model.Ask{&ask}); err != nil {
-		return model.Ask{}, err
+		return model.Ask{}, nil, err
 	}
-	return ask, nil
+	switch {
+	case ask.BlockArtifactID != nil:
+		return ask, &block, nil
+	case ask.Approval != nil:
+		return ask, &approval, nil
+	}
+	return ask, nil, nil
 }
 
 func (s *server) attachOpenedEventIDs(

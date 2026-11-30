@@ -20,8 +20,8 @@ export function askResolutionReason(resolution: AskResolution): string | undefin
 }
 
 /**
- * The word for each way an ask is closed, as `askResolutionBadge` below spells it: the badge the
- * card draws and the verb of its resolution line. The list of the new issue page's words reads
+ * The word for each way an ask is closed: the badge the card draws and the verb of its
+ * resolution line (`askResolutionBadge` below). The list of the new issue page's words reads
  * this table (`NODE_STATE_WORDS.ask` in `features/issue-page/page-words.ts`), so an ask's row
  * there says of a closed ask what its card says. `document_deleted` is an ask the delete of its
  * document withdrew, which the document's restore opens again, apart from one the close of its
@@ -35,22 +35,12 @@ export const ASK_RESOLUTION_WORDS = {
   withdrawn: "Withdrawn",
 } as const;
 
-/** The badge naming how an ask was resolved, which is also the verb of its resolution line. */
+/** The badge naming how an ask was resolved, which is also the verb of its resolution line: its
+ *  kind's word (`ASK_RESOLUTION_WORDS`). The route table carries the kind as a plain string; a
+ *  kind this build does not know is shown as the server wrote it rather than as an empty badge. */
 export function askResolutionBadge(resolution: AskResolution): string {
-  switch (resolution.kind) {
-    case "withdrawn":
-      return "Withdrawn";
-    case "document_deleted":
-      return "Withdrawn: its document was deleted";
-    case "retracted":
-      return "Retracted";
-    case "declined":
-      return "Declined";
-    case "resolved":
-      return "Resolved";
-    // The route table carries the kind as a plain string; a word this build does not know is
-    // shown as the server wrote it rather than as an empty badge.
-    default:
-      return resolution.kind;
-  }
+  const { kind } = resolution;
+  return Object.hasOwn(ASK_RESOLUTION_WORDS, kind)
+    ? ASK_RESOLUTION_WORDS[kind as keyof typeof ASK_RESOLUTION_WORDS]
+    : kind;
 }

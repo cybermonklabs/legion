@@ -226,7 +226,7 @@ func (r *Reader) Questions() (map[string]text.Ref, error) {
 	if document == "" {
 		return nil, nil
 	}
-	questions, err := questionMap(r.ctx, r.q, nil, document)
+	questions, _, err := questionMap(r.ctx, r.q, nil, document)
 	if err != nil {
 		r.failed("read the question blocks a text's `#id` names", err)
 		return nil, nil

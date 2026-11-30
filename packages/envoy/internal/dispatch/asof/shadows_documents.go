@@ -12,7 +12,7 @@ import "slices"
 //     keys it.
 //   - last_seq: the newest seq of the document's own events at the cut, as the append sets it; 0
 //     for a document whose events are its issue's.
-//   - deleted_at and deleted_by: the document's mark as it stood at the cut (artifactDeletedAt).
+//   - deleted_at and deleted_by: the document's mark as it stood at the cut (artifactDeletedMark).
 //   - Every other column: the row's. No write changes slug, kind, is_primary, created_by,
 //     project_key, ref_key or session_id; role is set from the slug, at the insert or at the
 //     first version a release with the column writes (api/artifacts.go).
@@ -41,8 +41,8 @@ func artifactsShadow(cut string) string {
 			order by e.seq desc limit 1), 0) as last_seq,
 		a.session_id as session_id,
 		a.role as role,
-		` + artifactDeletedAt("created_at", cut) + ` as deleted_at,
-		` + artifactDeletedAt("actor", cut) + ` as deleted_by
+		` + artifactDeletedMark("created_at", cut) + ` as deleted_at,
+		` + artifactDeletedMark("actor", cut) + ` as deleted_by
 	from public.artifacts a
 	where a.created_at <= ` + cut
 }
@@ -51,7 +51,7 @@ func artifactsShadow(cut string) string {
 // artifact.removed and its restore's artifact.restored (api/artifact_removal.go), each naming the
 // document in its payload (artifact.id). The predicate of the partial index
 // events_artifact_deleted (migration 20261130142333) names exactly these types, in this order, so
-// that the planner can prove that the index serves artifactDeletedAt's read: a change here needs
+// that the planner can prove that the index serves artifactDeletedMark's read: a change here needs
 // a new index.
 var artifactDeletedTypes = []string{"artifact.removed", "artifact.restored"}
 
@@ -62,7 +62,7 @@ func ArtifactDeletedTypes() []string { return slices.Clone(artifactDeletedTypes)
 // artifactDeletedList is artifactDeletedTypes as a SQL list (sqlList).
 var artifactDeletedList = sqlList(artifactDeletedTypes)
 
-// artifactDeletedAt is column of the newest artifact.removed or artifact.restored of the document
+// artifactDeletedMark is column of the newest artifact.removed or artifact.restored of the document
 // aliased a at or before the cut, by id, where that event is artifact.removed, and SQL null where
 // it is artifact.restored or the document has neither: the document's mark as it stood at the
 // cut. The delete writes the row's deleted_at at its transaction's now() and deleted_by as the
@@ -72,7 +72,7 @@ var artifactDeletedList = sqlList(artifactDeletedTypes)
 // one document each hold its owner's lock, so their events' ids are in the order they committed.
 // It is a scalar subquery of the shadow's select list, one for each column, as issueClaimAt is,
 // so a statement that reads neither column reads no event of the document.
-func artifactDeletedAt(column, cut string) string {
+func artifactDeletedMark(column, cut string) string {
 	return `(select case when d.type = 'artifact.removed' then d.` + column + ` end from public.events d
 			where d.payload->'artifact'->>'id' = a.id::text and d.type in ` + artifactDeletedList + `
 				and d.created_at <= ` + cut + `

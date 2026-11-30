@@ -93,28 +93,6 @@ func askEventIDs(t *testing.T, database *store.Store, issue, artifactID, eventTy
 	return ids
 }
 
-// versionCount is how many versions the database holds of the document.
-func versionCount(t *testing.T, database *store.Store, artifactID string) int {
-	t.Helper()
-	var count int
-	if err := database.Pool.QueryRow(context.Background(),
-		`select count(*)::int from artifact_versions where artifact_id = $1`, artifactID).Scan(&count); err != nil {
-		t.Fatalf("count the versions of %s: %v", artifactID, err)
-	}
-	return count
-}
-
-// owesSettlement reports whether the document has a pending-settlement row.
-func owesSettlement(t *testing.T, database *store.Store, artifactID string) bool {
-	t.Helper()
-	var owed bool
-	if err := database.Pool.QueryRow(context.Background(),
-		`select exists (select from doc_settlements_pending where artifact_id = $1)`, artifactID).Scan(&owed); err != nil {
-		t.Fatalf("read the pending settlement of %s: %v", artifactID, err)
-	}
-	return owed
-}
-
 // withdrawByHand leaves the ask askID withdrawn as a close by a release before this one leaves
 // one, by a statement of its own, since no route of this build writes that over an ask of a
 // deleted document.
@@ -138,11 +116,11 @@ func TestTheDeleteWithdrawsTheDocumentsAsks(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "WDRW", "Asks a delete withdraws", "The spec.\n").Key
-	design := postDocument(t, handler, "/api/v1/issues/"+issue, "design.md", documentOf("The design",
+	design := uploadDocument(t, handler, "/api/v1/issues/"+issue, "design.md", documentOf("The design",
 		askBlockText("open_q", "Which store keeps the open records?"),
-		askBlockText("answered_q", "Which store keeps the answered records?")))
-	project := postDocument(t, handler, "/api/v1/projects/WDRW", "notes.md", documentOf("The notes",
-		askBlockText("project_q", "Which store keeps the project's records?")))
+		askBlockText("answered_q", "Which store keeps the answered records?"))).Artifact
+	project := uploadDocument(t, handler, "/api/v1/projects/WDRW", "notes.md", documentOf("The notes",
+		askBlockText("project_q", "Which store keeps the project's records?"))).Artifact
 	awaitSettled(t, database, design.ID, project.ID)
 	open := requireBlockAsk(t, handler, issue, design.ID, "open_q")
 	answered := requireBlockAsk(t, handler, issue, design.ID, "answered_q")
@@ -184,10 +162,10 @@ func TestTheDeleteLeavesACopiedAskToItsOwnDocument(t *testing.T) {
 	t.Run("the deleted document holds a copy of another document's open ask", func(t *testing.T) {
 		issue := createInteractionIssue(t, handler, "CPHD", "A copy the delete holds", "The spec.\n").Key
 		question := askBlockText("held_q", "Which store keeps the held records?")
-		source := postDocument(t, handler, "/api/v1/issues/"+issue, "source.md", documentOf("The source", question))
+		source := uploadDocument(t, handler, "/api/v1/issues/"+issue, "source.md", documentOf("The source", question)).Artifact
 		awaitSettled(t, database, source.ID)
 		held := requireBlockAsk(t, handler, issue, source.ID, "held_q")
-		design := postDocument(t, handler, "/api/v1/issues/"+issue, "design.md", documentOf("The design", question))
+		design := uploadDocument(t, handler, "/api/v1/issues/"+issue, "design.md", documentOf("The design", question)).Artifact
 		testwait.UntilPolling(t, 20*time.Millisecond, "design.md's block to show source.md's open ask as a copy", copyShows(design.ID, held, "open"))
 
 		removedDocument(t, handler, design.ID)
@@ -200,10 +178,10 @@ func TestTheDeleteLeavesACopiedAskToItsOwnDocument(t *testing.T) {
 	t.Run("another document holds a copy of the deleted document's open ask", func(t *testing.T) {
 		issue := createInteractionIssue(t, handler, "CPOP", "A copy of a withdrawn ask", "The spec.\n").Key
 		question := askBlockText("shared_q", "Which store keeps the shared records?")
-		design := postDocument(t, handler, "/api/v1/issues/"+issue, "design.md", documentOf("The design", question))
+		design := uploadDocument(t, handler, "/api/v1/issues/"+issue, "design.md", documentOf("The design", question)).Artifact
 		awaitSettled(t, database, design.ID)
 		shared := requireBlockAsk(t, handler, issue, design.ID, "shared_q")
-		notes := postDocument(t, handler, "/api/v1/issues/"+issue, "notes.md", documentOf("The notes", question))
+		notes := uploadDocument(t, handler, "/api/v1/issues/"+issue, "notes.md", documentOf("The notes", question)).Artifact
 		testwait.UntilPolling(t, 20*time.Millisecond, "notes.md's block to show design.md's ask as a copy", copyShows(notes.ID, shared, "open"))
 		if own := findBlockAsk(t, handler, issue, notes.ID, "shared_q"); own != "" {
 			t.Fatalf("ask %s indexes the copy's block before the delete, want none", own)
@@ -229,11 +207,11 @@ func TestTheDeleteLeavesACopiedAskToItsOwnDocument(t *testing.T) {
 	t.Run("another document holds a copy of the deleted document's answered ask", func(t *testing.T) {
 		issue := createInteractionIssue(t, handler, "CPAN", "A copy of a decided ask", "The spec.\n").Key
 		question := askBlockText("decided_q", "Which store keeps the decided records?")
-		design := postDocument(t, handler, "/api/v1/issues/"+issue, "design.md", documentOf("The design", question))
+		design := uploadDocument(t, handler, "/api/v1/issues/"+issue, "design.md", documentOf("The design", question)).Artifact
 		awaitSettled(t, database, design.ID)
 		decided := requireBlockAsk(t, handler, issue, design.ID, "decided_q")
 		answerPostgres(t, handler, decided)
-		notes := postDocument(t, handler, "/api/v1/issues/"+issue, "notes.md", documentOf("The notes", question))
+		notes := uploadDocument(t, handler, "/api/v1/issues/"+issue, "notes.md", documentOf("The notes", question)).Artifact
 		testwait.UntilPolling(t, 20*time.Millisecond, "notes.md's block to show design.md's answered ask as a copy", copyShows(notes.ID, decided, "answered"))
 
 		removedDocument(t, handler, design.ID)
@@ -262,15 +240,15 @@ func TestAnAnswerToAnAskOfADeletedDocumentIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "ANSR", "Answers to a deleted document", "The spec.\n").Key
-	design := postDocument(t, handler, "/api/v1/issues/"+issue, "design.md", documentOf("The design",
+	design := uploadDocument(t, handler, "/api/v1/issues/"+issue, "design.md", documentOf("The design",
 		askBlockText("kept_q", "Which store keeps the kept records?"),
-		askBlockText("dropped_q", "Which store keeps the dropped records?")))
+		askBlockText("dropped_q", "Which store keeps the dropped records?"))).Artifact
 	awaitSettled(t, database, design.ID)
 	kept := requireBlockAsk(t, handler, issue, design.ID, "kept_q")
 	dropped := requireBlockAsk(t, handler, issue, design.ID, "dropped_q")
 	answerPostgres(t, handler, kept)
 	awaitSettled(t, database, design.ID)
-	versions := versionCount(t, database, design.ID)
+	versions := specVersionCount(t, database, design.ID)
 	answer := readBlockAsk(t, handler, kept).Answer
 
 	removedDocument(t, handler, design.ID)
@@ -304,7 +282,7 @@ func TestAnAnswerToAnAskOfADeletedDocumentIsRefused(t *testing.T) {
 
 	restoredDocument(t, handler, design.ID)
 	awaitSettled(t, database, design.ID)
-	if got := versionCount(t, database, design.ID); got != versions {
+	if got := specVersionCount(t, database, design.ID); got != versions {
 		t.Fatalf("after the restore design.md holds %d versions, want the %d it held before the delete", got, versions)
 	}
 	requireAskReads(t, handler, kept, "the answered ask after the restore", "answered", "")
@@ -318,11 +296,11 @@ func TestTheRestoreOpensTheAsksTheDeleteWithdrew(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "RSTO", "Asks a restore opens", "The spec.\n").Key
-	design := postDocument(t, handler, "/api/v1/issues/"+issue, "design.md", documentOf("The design",
+	design := uploadDocument(t, handler, "/api/v1/issues/"+issue, "design.md", documentOf("The design",
 		askBlockText("reopened_q", "Which store keeps the reopened records?"),
-		askBlockText("settled_q", "Which store keeps the settled records?")))
-	project := postDocument(t, handler, "/api/v1/projects/RSTO", "notes.md", documentOf("The notes",
-		askBlockText("project_q", "Which store keeps the project's records?")))
+		askBlockText("settled_q", "Which store keeps the settled records?"))).Artifact
+	project := uploadDocument(t, handler, "/api/v1/projects/RSTO", "notes.md", documentOf("The notes",
+		askBlockText("project_q", "Which store keeps the project's records?"))).Artifact
 	awaitSettled(t, database, design.ID, project.ID)
 	reopened := requireBlockAsk(t, handler, issue, design.ID, "reopened_q")
 	settled := requireBlockAsk(t, handler, issue, design.ID, "settled_q")
@@ -363,8 +341,8 @@ func TestTheRestoreOnAClosedIssueLeavesTheAsksToTheReopen(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "RSTC", "A restore on a closed issue", "The spec.\n").Key
-	design := postDocument(t, handler, "/api/v1/issues/"+issue, "design.md", documentOf("The design",
-		askBlockText("waiting_q", "Which store keeps the waiting records?")))
+	design := uploadDocument(t, handler, "/api/v1/issues/"+issue, "design.md", documentOf("The design",
+		askBlockText("waiting_q", "Which store keeps the waiting records?"))).Artifact
 	awaitSettled(t, database, design.ID)
 	waiting := requireBlockAsk(t, handler, issue, design.ID, "waiting_q")
 	removedDocument(t, handler, design.ID)
@@ -389,11 +367,11 @@ func TestTheReopenOpensNoAskOfADeletedDocument(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "RPEN", "A reopen and a deleted document", "The spec.\n").Key
-	notes := postDocument(t, handler, "/api/v1/issues/"+issue, "notes.md", documentOf("The notes",
-		askBlockText("notes_q", "Which store keeps the notes?")))
-	design := postDocument(t, handler, "/api/v1/issues/"+issue, "design.md", documentOf("The design",
+	notes := uploadDocument(t, handler, "/api/v1/issues/"+issue, "notes.md", documentOf("The notes",
+		askBlockText("notes_q", "Which store keeps the notes?"))).Artifact
+	design := uploadDocument(t, handler, "/api/v1/issues/"+issue, "design.md", documentOf("The design",
 		askBlockText("design_q", "Which store keeps the design?"),
-		askBlockText("earlier_q", "Which store keeps the earlier records?")))
+		askBlockText("earlier_q", "Which store keeps the earlier records?"))).Artifact
 	awaitSettled(t, database, notes.ID, design.ID)
 	notesAsk := requireBlockAsk(t, handler, issue, notes.ID, "notes_q")
 	designAsk := requireBlockAsk(t, handler, issue, design.ID, "design_q")
@@ -428,10 +406,10 @@ func TestTheAskRepairOpensNoAskOfADeletedDocument(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "RPAR", "A repair and a deleted document", "The spec.\n").Key
 	setIssueStatus(t, handler, issue, "done")
 	setIssueStatus(t, handler, issue, "backlog")
-	design := postDocument(t, handler, "/api/v1/issues/"+issue, "design.md", documentOf("The design",
-		askBlockText("repaired_q", "Which store keeps the repaired records?")))
-	live := postDocument(t, handler, "/api/v1/issues/"+issue, "live.md", documentOf("The live notes",
-		askBlockText("control_q", "Which store keeps the control records?")))
+	design := uploadDocument(t, handler, "/api/v1/issues/"+issue, "design.md", documentOf("The design",
+		askBlockText("repaired_q", "Which store keeps the repaired records?"))).Artifact
+	live := uploadDocument(t, handler, "/api/v1/issues/"+issue, "live.md", documentOf("The live notes",
+		askBlockText("control_q", "Which store keeps the control records?"))).Artifact
 	awaitSettled(t, database, design.ID, live.ID)
 	repaired := requireBlockAsk(t, handler, issue, design.ID, "repaired_q")
 	control := requireBlockAsk(t, handler, issue, live.ID, "control_q")
@@ -471,25 +449,25 @@ func TestAnEditTypedBeforeTheDeleteComesBackWithTheRestore(t *testing.T) {
 	}
 	ctx := context.Background()
 	issue := createInteractionIssue(t, handler, "EDIT", "An edit before the delete", "The spec.\n").Key
-	design := postDocument(t, handler, "/api/v1/issues/"+issue, "design.md", "# The design\n\nThe first words.\n")
+	design := uploadDocument(t, handler, "/api/v1/issues/"+issue, "design.md", "# The design\n\nThe first words.\n").Artifact
 	const typed = "A line typed before the delete."
 	if edit := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+design.ID+"/edits", map[string]any{
 		"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": typed}},
 	}, "alice"); edit.Code != http.StatusOK {
 		t.Fatalf("edit design.md: status=%d body=%s", edit.Code, edit.Body.String())
 	}
-	if !owesSettlement(t, database, design.ID) {
+	if !documentOwesSettlement(t, database, design.ID) {
 		t.Fatal("design.md owes no settlement after the edit, which this test needs unsettled")
 	}
-	versions := versionCount(t, database, design.ID)
+	versions := specVersionCount(t, database, design.ID)
 
 	removedDocument(t, handler, design.ID)
 	if err := documents.SettleIssueDocuments(ctx, issue); err != nil {
 		t.Fatalf("settle the issue's documents while design.md is deleted: %v", err)
 	}
-	if !owesSettlement(t, database, design.ID) || versionCount(t, database, design.ID) != versions {
+	if !documentOwesSettlement(t, database, design.ID) || specVersionCount(t, database, design.ID) != versions {
 		t.Fatalf("while design.md is deleted it owes a settlement %t and holds %d versions, want its pending row kept and the %d versions it held",
-			owesSettlement(t, database, design.ID), versionCount(t, database, design.ID), versions)
+			documentOwesSettlement(t, database, design.ID), specVersionCount(t, database, design.ID), versions)
 	}
 
 	restoredDocument(t, handler, design.ID)

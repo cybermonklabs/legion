@@ -434,20 +434,14 @@ func documentOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artifactO
 // copies' pending rows come before the source's room lock, its own pending row and its events.
 // Several asks are marked in one call, so every copy lock comes before the first pending row
 // (lockedCopiesOf), as the delete of a document marks the copies of each ask it withdraws
-// (api.withdrawDocumentAsks).
+// (api.withdrawDocumentAsks); asks of one document are read together (blockAskDocuments).
 func (s *Service) SettleCopiesOf(ctx context.Context, asks ...model.Ask) error {
 	if len(asks) == 0 {
 		return nil
 	}
-	documents := make([]documentAsks, 0, len(asks))
-	var tx pgx.Tx
-	for _, ask := range asks {
-		joined, document, err := blockAskDocument(ctx, ask)
-		if err != nil {
-			return err
-		}
-		tx = joined
-		documents = append(documents, document)
+	tx, documents, err := blockAskDocuments(ctx, asks)
+	if err != nil {
+		return err
 	}
 	copies, err := owedCopiesOf(ctx, tx, documents...)
 	if err != nil {
@@ -466,29 +460,39 @@ func (s *Service) SettleCopiesOf(ctx context.Context, asks ...model.Ask) error {
 // lock is re-entrant. ask is a block ask, its BlockID and BlockArtifactID set, and the caller holds
 // its owner lock, under which it read the ask.
 func (s *Service) CopiesOf(ctx context.Context, ask model.Ask) ([]string, error) {
-	tx, document, err := blockAskDocument(ctx, ask)
+	tx, documents, err := blockAskDocuments(ctx, []model.Ask{ask})
 	if err != nil {
 		return nil, err
 	}
-	return lockedCopiesOf(ctx, tx, document)
+	return lockedCopiesOf(ctx, tx, documents...)
 }
 
-// blockAskDocument is the transaction ctx joined and the document of ask, a block ask, with the
-// owner read in that transaction without locking it (documentOwner): what CopiesOf and
-// SettleCopiesOf read the copies of ask over.
-func blockAskDocument(ctx context.Context, ask model.Ask) (pgx.Tx, documentAsks, error) {
+// blockAskDocuments is the transaction ctx joined and the documents of asks, each a block ask,
+// once each in the order asks first names them, each with its asks and its owner read once in
+// that transaction without locking it (documentOwner): what CopiesOf and SettleCopiesOf read the
+// copies of asks over.
+func blockAskDocuments(ctx context.Context, asks []model.Ask) (pgx.Tx, []documentAsks, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {
-		return nil, documentAsks{}, errUnjoined
+		return nil, nil, errUnjoined
 	}
-	if ask.BlockID == nil || ask.BlockArtifactID == nil {
-		return nil, documentAsks{}, fmt.Errorf("ask %q is not a block ask", ask.ID)
+	documents := make([]documentAsks, 0, 1)
+	for _, ask := range asks {
+		if ask.BlockID == nil || ask.BlockArtifactID == nil {
+			return nil, nil, fmt.Errorf("ask %q is not a block ask", ask.ID)
+		}
+		i := slices.IndexFunc(documents, func(document documentAsks) bool { return document.artifactID == *ask.BlockArtifactID })
+		if i < 0 {
+			owner, err := documentOwner(ctx, tx, *ask.BlockArtifactID)
+			if err != nil {
+				return nil, nil, err
+			}
+			i = len(documents)
+			documents = append(documents, documentAsks{artifactID: *ask.BlockArtifactID, owner: owner})
+		}
+		documents[i].asks = append(documents[i].asks, ask)
 	}
-	owner, err := documentOwner(ctx, tx, *ask.BlockArtifactID)
-	if err != nil {
-		return nil, documentAsks{}, err
-	}
-	return tx, documentAsks{artifactID: *ask.BlockArtifactID, owner: owner, asks: []model.Ask{ask}}, nil
+	return tx, documents, nil
 }
 
 // likeLiteral escapes text for a LIKE pattern, under its default escape character.

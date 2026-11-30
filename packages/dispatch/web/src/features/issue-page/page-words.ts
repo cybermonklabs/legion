@@ -170,10 +170,10 @@ export const NODE_STATE_WORDS = joinWords("NODE_STATE_WORDS", {
   ask: {
     answered: "Answered",
     open: "Open",
-    // How an ask was closed rather than answered, in the words of `ASK_RESOLUTION_WORDS`: that
-    // table repeats the words `askResolutionBadge` (`features/refs/actor.ts`) draws on the card,
-    // and the test `each way a question is closed has one word on its card and in the list`
-    // holds the two equal. An ask whose `state` is `resolved` stands in the state its resolution
+    // How an ask was closed rather than answered, in the words of `ASK_RESOLUTION_WORDS`: the
+    // table `askResolutionBadge` (`features/refs/actor.ts`) draws the card's badge from, and the
+    // test `each way a question is closed has one word on its card and in the list` holds the two
+    // equal. An ask whose `state` is `resolved` stands in the state its resolution
     // names, so a declined question reads "Declined" on its row and "Declined" on its card.
     // `resolved` is both the block state the schema declares and the kind of a plain
     // resolution, under the one word.

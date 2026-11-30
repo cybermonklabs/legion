@@ -10,19 +10,20 @@ import (
 const documentRemovedStatement = `select not exists(select 1 from artifacts where id = $1 and deleted_at is null)`
 
 // documentRemoved reports whether the document this settlement is about has been deleted or
-// removed (settleRoomWithin): a settlement that stopped short asks it, and so does every
-// settlement once its transaction holds the document owner's lock, which the delete takes too. A
-// deleted document's settlement ends there without a word: its transaction rolls back, so the
-// document's pending-settlement row stands, and the restore arms the settlement that row names
-// (SettleRestoredDocument). A room of a deleted document no longer loads (issueOpen), so a
-// settlement that has to load one stops short on the load and is answered here; one that took a
-// room the delete had not closed yet, and waited for the owner lock the delete held, is answered
-// once it holds that lock, before it reads the document or writes anything. The read runs through
-// the settlement's own transaction once it has one, since a pooled read beside it is the second
-// connection that deadlocks the pool, and through the pool before. In that transaction it is a
-// statement of its own, so it reads a delete or a removal that committed while an earlier
-// statement waited behind it. A read that fails, as every statement of a transaction an error
-// aborted does, answers false, and the settlement goes on, or stops short, as it would have.
+// removed (settleRoomWithin): a settlement that stopped short asks it. A settlement that holds the
+// document owner's lock, which the delete takes too, reads the same mark in the statement sent
+// with that lock (lockArtifactOwner's Removed) instead. A deleted document's settlement ends there
+// without a word: its transaction rolls back, so the document's pending-settlement row stands, and
+// the restore arms the settlement that row names (SettleRestoredDocument). A room of a deleted
+// document no longer loads (issueOpen), so a settlement that has to load one stops short on the
+// load and is answered here; one that took a room the delete had not closed yet, and waited for
+// the owner lock the delete held, is answered once it holds that lock, before it reads the
+// document or writes anything. The read runs through the settlement's own transaction once it has
+// one, since a pooled read beside it is the second connection that deadlocks the pool, and
+// through the pool before. In that transaction it is a statement of its own, so it reads a delete
+// or a removal that committed while an earlier statement waited behind it. A read that fails, as
+// every statement of a transaction an error aborted does, answers false, and the settlement stops
+// short as it would have.
 func (st *settlement) documentRemoved(ctx context.Context) bool {
 	var q Queryer = st.service.store.Pool
 	if st.tx != nil {

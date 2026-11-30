@@ -107,8 +107,8 @@ var storeWriteCallSites = map[string]string{
 	// its driver holds the fill's steps.
 	"graphstore/scope.go#FillScopes": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 	// The block-index tick's sweep of the documents a build before this one removed, which states
-	// each orphaned node gone as this build's removal does: the issue's owner lock, then the
-	// node's row, then the state tuple, under the removal's own event.
+	// each orphaned node gone as a release whose removal states the node gone states it: the
+	// issue's owner lock, then the node's row, then the state tuple, under the removal's own event.
 	"graphcensus/orphans.go#StateOrphanedGone": "graphcensus#TestTheOrphanSweepTakesTheStoreLockOrder",
 	// graphstore's own writers that run another of them. QueueAuthored and QueueSessionRecorded
 	// are arms of one statement, and QueueReached is QueueSessionRecorded for an attempt that was

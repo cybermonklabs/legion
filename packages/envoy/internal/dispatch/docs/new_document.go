@@ -50,12 +50,9 @@ func ScanArtifact(row pgx.Row, extra ...any) (model.Artifact, error) {
 	if err := json.Unmarshal(createdBy, &artifact.CreatedBy); err != nil {
 		return model.Artifact{}, fmt.Errorf("decode artifact author: %w", err)
 	}
-	if deletedBy != nil {
-		var by model.Actor
-		if err := json.Unmarshal(deletedBy, &by); err != nil {
-			return model.Artifact{}, fmt.Errorf("decode the actor that deleted the artifact: %w", err)
-		}
-		artifact.DeletedBy = &by
+	var err error
+	if artifact.DeletedAt, artifact.DeletedBy, err = model.DeletedPostMark(artifact.DeletedAt, deletedBy); err != nil {
+		return model.Artifact{}, fmt.Errorf("decode the actor that deleted the artifact: %w", err)
 	}
 	return artifact, nil
 }
