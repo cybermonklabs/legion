@@ -261,6 +261,82 @@ func TestMessagesPastTheCapOfAProjectWithNoCursorHoldOneMessageAndAreReadOnTheRu
 	}
 }
 
+// TestAMessageATakeOverDeliversBeforeItsCallbackIsCountedAgainstTheCap: stateMaxWaiting for the
+// messages a take-over delivers at once. A take-over creates the durable at the ack floor the
+// process before it left, and the server delivers it the messages past that floor at once, so the
+// intake can key them before the take-over records its subject and runs its callback (takenOver).
+// Each such message waits on its project's runner as any other, so it is counted among the
+// messages that wait there from its keying on: each subscription starts its counts before the
+// server can deliver it a message (subscribing).
+//
+// INFRA's take-over read is good at 10, and the intake stops. INFRA's daemon then holds the answer
+// to its next read, a state at 30, and INFRA publishes 12, past a gap, while no intake runs. The
+// next intake's take-over delivers 12 at once, and 12 makes the gap read on INFRA's runner. Near
+// the end of that read's minute, 13 to 27 wait on the runner behind it, and 31 to 33 arrive past
+// the read's snapshot and past the cap: 31, the first, holds the next gap read and goes back to the
+// stream, and 32 and 33 join it and are acknowledged, so INFRA holds stateMaxWaiting+1 messages of
+// the window. Once the read at 30 lands, INFRA-1's phase reaches 33's reviewing.
+//
+// The test does not hold the take-over: it relies on the order a take-over that replays a message
+// takes, in which the intake keys 12 while the database write that records the subject is under
+// way. At 8d354c25 the take-over's callback, which runs after that write, started the counts again
+// once 12 was keyed, so 12 was counted in none: 31 waited on the runner as the 16th message, 32
+// held the gap read, and INFRA held stateMaxWaiting+2 messages of the window.
+func TestAMessageATakeOverDeliversBeforeItsCallbackIsCountedAgainstTheCap(t *testing.T) {
+	// left is what is left of the gap read's minute when the messages past the cap arrive.
+	const left = 5 * time.Second
+	rig := newIntakeRig(t)
+	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
+	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
+	rig.start()
+	rig.awaitStartingRead("INFRA")
+	rig.stop()
+
+	release := daemon.holds(t)
+	daemon.serves(daemonState("INFRA", 30, inPhase("implementing")))
+	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "implementing")))
+	backlog := rig.lastStreamSeq()
+	rig.start()
+	if start := rig.consumerInfo().Config.OptStartSeq; start != backlog {
+		t.Fatalf("control: the take-over's durable starts at %d, want %d, the message at 12 the stopped intake never delivered", start, backlog)
+	}
+	rig.waitFor(20*time.Second, func() bool { return daemon.served() >= 2 }, func() string {
+		return "control: the gap read of the message at 12 never began"
+	})
+
+	// The read in flight serves the state at 30, which it took as it began; any later read serves 33.
+	daemon.serves(daemonState("INFRA", 33, inPhase("reviewing")))
+	rig.clock.advance(ReadRetryAfter - left)
+	for seq := 13; seq < 13+stateMaxWaiting-1; seq++ {
+		rig.publish("INFRA", change(seq, "INFRA-1", moved("phase", "implementing")))
+	}
+	for seq, past := range []string{"testing", "merging", "reviewing"} {
+		rig.publish("INFRA", change(31+seq, "INFRA-1", moved("phase", past)))
+	}
+	if held := rig.awaitLogRecords(heldLine, 1)[0]; held["seq"] != float64(31) || held["reason"] != ReadReasonGap || held["handBack"] != float64(1) {
+		t.Errorf("the first message sent back = %v, want 31, the first message past the cap, holding the gap read once: the message the take-over delivered at once is counted among no messages waiting on INFRA's runner", held)
+	}
+	var window int
+	if !testwait.Holds(3*time.Second, 25*time.Millisecond, func() bool {
+		info := rig.consumerInfo()
+		window = info.NumAckPending
+		return info.NumPending == 0 && window == stateMaxWaiting+1
+	}) {
+		t.Errorf("INFRA holds %d messages of the window while 31 holds the gap read, want %d: %d waiting on its runner and 31", window, stateMaxWaiting+1, stateMaxWaiting)
+	}
+	if served := daemon.served(); served != 2 {
+		t.Errorf("INFRA's daemon served %d reads while its gap read was held, want the starting read and that read alone", served)
+	}
+
+	release()
+	rig.waitFor(left+15*time.Second, func() bool {
+		return currentValues(t, rig.database, "INFRA")["INFRA-1/phase"] == `"reviewing"`
+	}, func() string {
+		return fmt.Sprintf("after the gap read at 30 INFRA-1's phase is %s and INFRA's cursor is %s: the events past the cap were never read",
+			currentValues(t, rig.database, "INFRA")["INFRA-1/phase"], cursorOf(t, rig.database, "INFRA"))
+	})
+}
+
 // TestABootOfADroppedStorePastTheCapFindsTheSettingsDaemonAgain: read-rule-cases rows 3.5 and
 // 8.1. A boot of a store the cursor drops - a store
 // marked as no daemon of the project, or the recorded old store - while the cursor follows the
