@@ -34,7 +34,7 @@ func blockTuplesTwice(t *testing.T, ctx context.Context) context.Context {
 	return WithCountStatement(ctx, func(statement string, toKind string, _ []string, _ bool) string {
 		twice, ok := refstest.WithBlockTupleArmTwice(statement)
 		if !ok {
-			t.Fatalf("the %s count's statement holds no one block-tuples arm to read twice", toKind)
+			t.Fatalf("the %s count's statement holds no block-tuples arm to read twice", toKind)
 		}
 		return twice
 	})
@@ -107,13 +107,13 @@ func TestBacklinkCountEqualsTodaysStatement(t *testing.T) {
 
 // issueCountBuffers is, for each plan, the most shared buffers the issue's count may read on
 // TestIssueBacklinkCountReadsInProportionToItsSources's seed: 3,000 block mentions and 2,500
-// document mentions the blocks hold. Measured on that seed in a Job of the builds namespace
+// document mentions the blocks hold. Measured on that seed in two Jobs of the builds namespace
 // (Postgres 18.7) on 2026-11-30, under the custom plan and the generic one: this statement read
-// 12,468 and 28,789 buffers; the same with the mentions' visibility test run before the rows a
-// block holds are left out, 24,958 and 41,285; with today's block-tuples arm, 1,188,316 and
-// 1,207,566; today's statement, 1,200,822 and 1,220,090. Each bound stands between this
-// statement's read and the nearest of the others. The seed's tables are smaller than ANALYZE's
-// sample, so their statistics, the plans and the buffers they read are the same on every run.
+// 12,468 buffers in both runs and 28,789 and 31,283; the same with the mentions' visibility test
+// run before the rows a block holds are left out, 24,958 to 24,962 and 41,285; with today's
+// block-tuples arm, 1,188,316 to 1,188,336 and 1,207,566 to 1,207,578; today's statement, about
+// 1,200,820 and 1,220,000. Each bound stands between this statement's read and the nearest of the
+// others.
 var issueCountBuffers = map[string]float64{"custom": 18_000, "generic": 35_000}
 
 // The issue's count reads buffers in proportion to the sources it counts, not to their square nor

@@ -50,27 +50,27 @@ const (
 	countTail = `) edge (to_id) group by to_id`
 )
 
-// WithBlockTupleArmTwice is statement, a count's statement of today's form or of refs's, with its
-// block-tuples arm, the store's links of document blocks, read twice: the control the count's
-// equality tests must fail on, since a seed whose tuples that arm counts then counts each twice.
-// ok is false where statement is no count's statement or holds no one such arm.
+// WithBlockTupleArmTwice is statement, a count's statement of today's form or of refs's, with each
+// of its block-tuples arms, the store's links of document blocks, read twice: the control the
+// count's equality tests must fail on, since a seed whose tuples those arms count then counts each
+// twice. An ask's count holds two, one over the ask and one over its current parts. ok is false
+// where statement is no count's statement or holds no such arm.
 func WithBlockTupleArmTwice(statement string) (string, bool) {
 	if !strings.HasPrefix(statement, countHead) || !strings.HasSuffix(statement, countTail) {
 		return "", false
 	}
-	arms := strings.Split(statement[len(countHead):len(statement)-len(countTail)], " union all ")
-	found := -1
-	for index, arm := range arms {
-		if strings.Contains(arm, "graph_tuples") && strings.Contains(arm, "from_kind = 'block'") {
-			if found >= 0 {
-				return "", false
-			}
-			found = index
+	var arms []string
+	doubled := false
+	for _, arm := range strings.Split(statement[len(countHead):len(statement)-len(countTail)], " union all ") {
+		arms = append(arms, arm)
+		if strings.Contains(arm, "graph_tuples") && strings.Contains(arm, "from_kind = 'block'") &&
+			strings.Contains(arm, "block_ref_listed(block_pointer_targets(") {
+			arms = append(arms, arm)
+			doubled = true
 		}
 	}
-	if found < 0 {
+	if !doubled {
 		return "", false
 	}
-	arms = slices.Insert(arms, found+1, arms[found])
 	return countHead + strings.Join(arms, " union all ") + countTail, true
 }

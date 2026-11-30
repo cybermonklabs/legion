@@ -72,17 +72,21 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 	}
 	cut := asof.CutAt(now)
 
-	today := refs.CountStatement(func(_ string, toKind string, excludeKinds []string, one bool) string {
-		statement, ok := refstest.TodaysBacklinkCountSQL(toKind, excludeKinds, one)
+	// Each rewrite that cannot answer fails the test and sends the statement it was given, so the
+	// read still runs a statement and answers.
+	today := refs.CountStatement(func(statement string, toKind string, excludeKinds []string, one bool) string {
+		oracle, ok := refstest.TodaysBacklinkCountSQL(toKind, excludeKinds, one)
 		if !ok {
 			t.Errorf("the issue read counted %s excluding %v, a count today's statements do not hold", toKind, excludeKinds)
+			return statement
 		}
-		return statement
+		return oracle
 	})
 	twice := refs.CountStatement(func(statement string, toKind string, _ []string, _ bool) string {
 		doubled, ok := refstest.WithBlockTupleArmTwice(statement)
 		if !ok {
-			t.Errorf("the issue read's %s count holds no one block-tuples arm to read twice", toKind)
+			t.Errorf("the issue read's %s count holds no block-tuples arm to read twice", toKind)
+			return statement
 		}
 		return doubled
 	})
