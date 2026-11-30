@@ -10,10 +10,12 @@ body: |-
   and no `text`, so the bar shows nothing of it, and the model is told that no chart or table was
   drawn and the person did not see the reply, and to draw it with `draw_block` or answer without
   saying one is shown. A worker that starts again from the saved steps goes on past such a reply.
-  A reply flagged again, or on the run's last model call, ends the turn `done` with "No chart or
-  table was drawn for this answer." before its text. A reply the check for a missing plan holds
-  back is not checked for a block, and a new-issue run makes no such check. A check that draws no
-  answer leaves the reply to end the turn, with a warning that names the run and the cause. The
+  A reply flagged again, or where too little is left to mend it - the run's next model call would be
+  its last, which is offered no tool, or less than one model call's time is left - ends the turn
+  `done` with "No chart or table was drawn for this answer." before its text, so the person still
+  reads the answer. A reply the check for a missing plan holds back is not checked for a block, and
+  a new-issue run makes no such check. A check that draws no answer leaves the reply to end the
+  turn, with a warning that names the run and the cause. The
   `reply` frame of a reply the check was made for carries `block_check_ms` and
   `block_check_tokens`, what that check took; its time counts in the run's working time. The eval
   of the command bar (`going-eval run`) counts each block check as a check call of its turn, with

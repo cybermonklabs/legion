@@ -54,6 +54,11 @@ const modelCallTime = 5 * time.Minute
 // up its lease and counts its goroutine stuck.
 const watchdogGrace = 10 * time.Second
 
+// holdCallTime is the time one model call of a run takes: the p95 of such calls, rounded up to the
+// whole second. A guard holds a reply back only where the run has that much of its working time
+// left (holds), so the call after it can answer the person.
+const holdCallTime = 60 * time.Second
+
 // The codes of the reasons a bound of its level stops a run with; each run so stopped offers
 // Continue.
 const (
@@ -78,6 +83,16 @@ func (l Level) spent(name string, used agentwire.Budget) string {
 		return fmt.Sprintf("%s: this run worked the %s a %s run may%s; Continue starts a follow-up with a new budget", ReasonTimeBudget, l.Time, name, busy)
 	}
 	return ""
+}
+
+// holds reports whether a run of level that has spent used may hold a reply back (endProse) and
+// go on: the step after it is not the level's last model call, which is offered no tool to mend
+// the reply with, and holdCallTime of its working time is left, as request reckons what is left,
+// for that step to answer in. A run that may not ends its turn with the reply, the guard's
+// sentence before it, so the person still reads an answer.
+func (l Level) holds(used agentwire.Budget) bool {
+	left := l.Time - time.Duration(used.WorkingMS)*time.Millisecond
+	return used.Calls < l.Calls-1 && left >= holdCallTime
 }
 
 // busyWords is what a time stop adds where the pacer held the run's model calls for more than

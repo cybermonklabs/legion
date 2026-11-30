@@ -77,12 +77,13 @@
 // tokens (OUTPUT_TOKEN_BUDGET) with the tokens of that call, and each run stopped at its working
 // time (TIME_BUDGET) with how long the agent's pacer held its model calls, the checks the no-plan
 // guard and the block guard made of replies in prose, with the median and the p99 of the time
-// they added to the turns of each kind, the turns whose no-plan check was skipped and those the
-// guard decided on with no line from the decision model, and how many the run made, and the tasks
-// whose tries read the reference graph (GET /api/v1/references and an issue's and a document's
-// references), with how many tries of each did, to run again after a change to those routes. No
-// floor is given over a kind that holds an unjudged try, and the report's RESULT then says the run
-// is incomplete. Each failing or unjudged try keeps its database, which its line names. With
+// they added to the turns of each kind, the turns whose no-plan check was skipped and that made no
+// check of either guard, and those the guard decided on with no line from the decision model, and
+// how many the run made, and the tasks whose tries read the reference graph (GET
+// /api/v1/references and an issue's and a document's references), with how many tries of each
+// did, to run again after a change to those routes. No floor is given over a kind that holds an
+// unjudged try, and the report's RESULT then says the run is incomplete. Each failing or unjudged
+// try keeps its database, which its line names. With
 // --answers-out, run writes each try as one JSON line, with its answer, its level, its run's
 // working time and the pacer's hold of it, the turns its run ended, the output and reasoning
 // tokens of each of its model calls and the turn, time and tokens of each check of the no-plan

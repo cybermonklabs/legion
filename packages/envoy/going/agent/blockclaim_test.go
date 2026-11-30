@@ -1,14 +1,18 @@
 package agent
 
 import (
+	"encoding/json"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agent/agenttest"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // chartWords is the person's words of each run below, which the decision model Jev reads as Ask.
@@ -56,14 +60,21 @@ func newBlockServer(t *testing.T) (*fakeServer, agentwire.Client) {
 
 // scriptedSteps answers each step's model call of a run with the next of replies, in order, the
 // block guard's check with the verdict blockClaimFlagged, and the no-plan guard's with
-// noPlanPasses. A model call of a step past the last reply fails t.
+// noPlanPasses (scriptedChecks).
 func scriptedSteps(t *testing.T, replies ...agenttest.Reply) func(*agenttest.Request) agenttest.Reply {
+	return scriptedChecks(t, verdict(blockClaimFlagged), replies...)
+}
+
+// scriptedChecks answers each step's model call of a run with the next of replies, in order, the
+// block guard's check with block, and the no-plan guard's with noPlanPasses. A model call of a
+// step past the last reply fails t.
+func scriptedChecks(t *testing.T, block agenttest.Reply, replies ...agenttest.Reply) func(*agenttest.Request) agenttest.Reply {
 	var mu sync.Mutex
 	next := 0
 	return func(request *agenttest.Request) agenttest.Reply {
 		switch {
 		case strings.Contains(request.Text(), blockClaimPrompt):
-			return verdict(blockClaimFlagged)
+			return block
 		case isCheck(request):
 			return verdict(noPlanPasses)
 		}
@@ -148,7 +159,7 @@ func TestAReplyThatSaysABlockIsShownWhereNoneWasDrawnIsHeldBack(t *testing.T) {
 				if len(checks) != 1 || len(checkRequests(fake)) != 1 {
 					t.Fatalf("the run made %d block checks and %d checks in all, want the one block check of the held reply", len(checks), len(checkRequests(fake)))
 				}
-				if text := checks[0].Text(); !strings.Contains(text, chartWords) || !strings.Contains(text, row.prose) || strings.Contains(text, agenttest.Asked) {
+				if text := checks[0].Text(); !strings.Contains(text, checkText(chartWords, row.prose)) || strings.Contains(text, agenttest.Asked) {
 					t.Errorf("the block check is given %q, want the words and the reply, and not as a step gives the words", text)
 				}
 				if effort, tools := checks[0].Field("reasoning_effort"), checks[0].Field("tools"); effort != checkEffort || tools != nil {
@@ -230,6 +241,191 @@ func TestAReplyFlaggedTwiceEndsSayingNoBlockWasDrawn(t *testing.T) {
 	})
 }
 
+// TestABlockClaimIsHeldBackOnlyWhereACallCanMendIt: a reply held back leaves the person nothing
+// to read until a later step answers, so the block guard holds one back only where the run's level
+// leaves a step to mend it (Level.holds): a next model call that is offered tools, and
+// holdCallTime of the run's working time for it. A reply flagged with less ends the turn done with
+// the sentence that no chart or table was drawn before its text, in the saved reply and in the
+// frame the person reads; one flagged with that much is held back, and its next step answers.
+func TestABlockClaimIsHeldBackOnlyWhereACallCanMendIt(t *testing.T) {
+	t.Parallel()
+	const prose = "DEMO has 42 issues. The chart of them by status is beside this answer. Done is the largest group, and In progress is next."
+	const answer = "DEMO has 42 issues, most of them done or in progress."
+	for _, row := range holdRows() {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			server, client := newBlockServer(t)
+			run := jevRun(agentwire.LineAsk, chartWords)
+			run.BudgetUsed = row.used
+			script := []agenttest.Reply{{Text: prose}}
+			if row.held {
+				script = append(script, agenttest.Reply{Text: answer})
+			}
+			fake := workAfterJev(t, client, run, scriptedSteps(t, script...))
+			end, bodies := server.end(t)
+			if row.held {
+				if end.State != agentwire.StateDone || len(bodies) != 2 || !bodies[0].NoBlock || bodies[0].Text != prose || bodies[1].Text != answer {
+					t.Fatalf("the run ended %s with %q, saving %+v; want the reply held back and then the answer %q", end.State, end.Reason, bodies, answer)
+				}
+				return
+			}
+			want := blockClaimSaid + "\n\n" + prose
+			if end.State != agentwire.StateDone || len(bodies) != 1 || bodies[0].NoBlock || bodies[0].Text != want {
+				t.Fatalf("the run ended %s with %q, saving %+v; want done with the one reply %q, not held back", end.State, end.Reason, bodies, want)
+			}
+			if frame := server.lastReply(t); frame.Text != want || frame.NoBlock {
+				t.Errorf("the answer's frame is %+v, want %q, not held back", frame, want)
+			}
+			if steps, checks := len(stepRequests(fake)), len(fake.Matching(blockClaimPrompt)); steps != 1 || checks != 1 {
+				t.Errorf("the run made %d steps' calls and %d block checks, want the reply and its one check", steps, checks)
+			}
+		})
+	}
+}
+
+// TestAReplyTheBlockCheckPassesEndsTheTurnAsWritten: a reply that names a chart where its turn
+// drew none is checked, and one the check passes - it offers a chart and says none is shown -
+// ends the turn done as the model wrote it, with no step after it, its frame saying what the
+// check took.
+func TestAReplyTheBlockCheckPassesEndsTheTurnAsWritten(t *testing.T) {
+	t.Parallel()
+	const prose = "DEMO has 42 issues, most of them done or in progress. Ask for a chart of them by status if you want one."
+	server, client := newBlockServer(t)
+	fake := workAfterJev(t, client, jevRun(agentwire.LineAsk, chartWords), scriptedChecks(t, verdict(blockClaimPasses), agenttest.Reply{Text: prose}))
+	end, bodies := server.end(t)
+	if end.State != agentwire.StateDone || len(bodies) != 1 || bodies[0].Text != prose || bodies[0].NoBlock {
+		t.Fatalf("the run ended %s with %q, saving %+v; want done with the reply as written", end.State, end.Reason, bodies)
+	}
+	if frame := server.lastReply(t); frame.Text != prose || frame.NoBlock || frame.BlockCheckMS == nil || frame.BlockCheckTokens == nil {
+		t.Errorf("the answer's frame is %+v, want %q as written, not held back, with what its check took", frame, prose)
+	}
+	if steps, checks := len(stepRequests(fake)), len(fake.Matching(blockClaimPrompt)); steps != 1 || checks != 1 {
+		t.Errorf("the run made %d steps' calls and %d block checks, want the reply and its one check", steps, checks)
+	}
+}
+
+// TestARunRestartedAfterAReplyHeldForABlockGoesOn: a worker that starts from saved steps whose
+// last is a reply the block guard held back does not read it as the end of the turn (settled): it
+// makes the next step, whose model is given the reply and the note that no chart or table was
+// drawn. The turn already held a reply back, so a reply flagged after the restart ends the turn
+// saying no chart or table was drawn.
+func TestARunRestartedAfterAReplyHeldForABlockGoesOn(t *testing.T) {
+	t.Parallel()
+	const prose = "DEMO has 42 issues. The chart of them by status is beside this answer."
+	const answer = "DEMO has 42 issues, most of them done or in progress."
+	held, err := json.Marshal(modelBody{Text: prose, Calls: []toolCall{}, NoBlock: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted := func() *agentwire.ClaimedRun {
+		run := jevRun(agentwire.LineAsk, chartWords)
+		run.BudgetUsed = agentwire.Budget{Calls: 1}
+		run.History = []agentwire.SavedStep{{Step: 1, Kind: agentwire.StepModel, Body: held, Note: note(blockClaimSaid + " " + prose)}}
+		return run
+	}
+
+	t.Run("the next step answers", func(t *testing.T) {
+		t.Parallel()
+		server, client := newBlockServer(t)
+		fake := workAfterJev(t, client, restarted(), scriptedSteps(t, agenttest.Reply{Text: answer}))
+		end, bodies := server.end(t)
+		if end.State != agentwire.StateDone || len(bodies) != 1 || bodies[0].Text != answer || bodies[0].NoBlock {
+			t.Fatalf("the restarted run ended %s with %q, saving %+v; want done with the answer its next step wrote", end.State, end.Reason, bodies)
+		}
+		if steps := stepRequests(fake); len(steps) != 1 || !toldAfter(steps[0], prose, blockClaimNote) {
+			t.Errorf("the restarted run made %d steps' calls, want one given the held reply and the note after it", len(steps))
+		}
+	})
+
+	t.Run("a reply flagged again ends saying no block was drawn", func(t *testing.T) {
+		t.Parallel()
+		server, client := newBlockServer(t)
+		workAfterJev(t, client, restarted(), scriptedSteps(t, agenttest.Reply{Text: prose}))
+		end, bodies := server.end(t)
+		if want := blockClaimSaid + "\n\n" + prose; end.State != agentwire.StateDone || len(bodies) != 1 || bodies[0].Text != want || bodies[0].NoBlock {
+			t.Fatalf("the restarted run ended %s with %q, saving %+v; want done with %q: its turn held a reply back before", end.State, end.Reason, bodies, want)
+		}
+	})
+}
+
+// TestABlockCheckThatFailsEndsTheTurnAsBefore: a block check that draws no answer - the chat
+// model refuses it, or answers what does not read - flags nothing: the reply ends the turn done as
+// the model wrote it, and a warning names the run and the cause.
+func TestABlockCheckThatFailsEndsTheTurnAsBefore(t *testing.T) {
+	const prose = "DEMO has 42 issues. The chart of them by status is beside this answer."
+	for _, c := range []struct {
+		name  string
+		reply agenttest.Reply
+		cause string
+	}{
+		{name: "a check the model refuses", reply: agenttest.Reply{Status: http.StatusBadRequest}, cause: string(agentloop.FaultProviderError)},
+		{name: "a check whose answer does not read", reply: agenttest.Reply{Text: "It passes."}, cause: string(agentloop.FaultMalformed)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var log logtest.Buffer
+			logtest.SetDefault(t, slog.NewTextHandler(&log, nil))
+			server, client := newBlockServer(t)
+			fake := workAfterJev(t, client, jevRun(agentwire.LineAsk, chartWords), scriptedChecks(t, c.reply, agenttest.Reply{Text: prose}))
+			end, bodies := server.end(t)
+			if end.State != agentwire.StateDone || len(bodies) != 1 || bodies[0].Text != prose || bodies[0].NoBlock {
+				t.Fatalf("the run ended %s with %q, saving %+v; want done with the reply as written", end.State, end.Reason, bodies)
+			}
+			if frame := server.lastReply(t); frame.Text != prose || frame.NoBlock {
+				t.Errorf("the answer's frame is %+v, want %q as written, not held back", frame, prose)
+			}
+			if steps, checks := len(stepRequests(fake)), len(fake.Matching(blockClaimPrompt)); steps != 1 || checks == 0 {
+				t.Errorf("the run made %d steps' calls and %d block checks, want the reply and its check", steps, checks)
+			}
+			warned := log.Lines("the check of a reply that names a block failed")
+			if !strings.Contains(warned, "level=WARN") || !strings.Contains(warned, "run=run-1") || !strings.Contains(warned, c.cause) {
+				t.Errorf("the log holds %q, want a warning naming run-1 and the cause %s", warned, c.cause)
+			}
+		})
+	}
+}
+
+// TestTheBlockGuardReadsAnOlderStepByItsNote: a step older than the history's whole turns comes
+// with its note alone, by which the guard reads the turn (turnSoFar). A call_tool call of
+// draw_block there counts as drawn, so a reply that says the chart is beside it is not checked
+// and ends the turn as written. A model step whose note starts with the sentence that no chart or
+// table was drawn is a reply the block guard held back, so a reply flagged after it ends the turn
+// with that sentence before its text, and is not held back again.
+func TestTheBlockGuardReadsAnOlderStepByItsNote(t *testing.T) {
+	t.Parallel()
+	const prose = "DEMO has 42 issues. The chart of them by status is beside this answer."
+	const draw = `{"tool":"` + toolDrawBlock + `","arguments":{"kind":"chart","title":"` + drawnTitle + `","x":"status","y":"count"}}`
+	for _, row := range []struct {
+		name    string
+		history []agentwire.SavedStep
+		answer  string
+		checks  int
+	}{
+		{name: "a draw_block call", history: []agentwire.SavedStep{
+			{Step: 1, Kind: agentwire.StepModel, Note: note("Drawing the chart. [calls " + toolCallTool + "]")},
+			{Step: 2, Kind: agentwire.StepTool, Note: note(toolCallTool + " " + draw + ": " + drawnBlock)},
+		}, answer: prose},
+		{name: "a reply the guard held back", history: []agentwire.SavedStep{
+			{Step: 1, Kind: agentwire.StepModel, Note: note(blockClaimSaid + " " + prose)},
+		}, answer: blockClaimSaid + "\n\n" + prose, checks: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			server, client := newBlockServer(t)
+			run := jevRun(agentwire.LineAsk, chartWords)
+			run.BudgetUsed = agentwire.Budget{Calls: 1}
+			run.History = row.history
+			fake := workAfterJev(t, client, run, scriptedSteps(t, agenttest.Reply{Text: prose}))
+			end, bodies := server.end(t)
+			if end.State != agentwire.StateDone || len(bodies) != 1 || bodies[0].Text != row.answer || bodies[0].NoBlock {
+				t.Fatalf("the run ended %s with %q, saving %+v; want done with the one reply %q", end.State, end.Reason, bodies, row.answer)
+			}
+			if checks := len(fake.Matching(blockClaimPrompt)); checks != row.checks {
+				t.Errorf("the run made %d block checks, want %d", checks, row.checks)
+			}
+		})
+	}
+}
+
 // TestAReplyBesideABlockItsTurnDrewIsNotChecked: a reply that says the chart is beside it, in a
 // turn whose draw_block call the server drew, says what the person sees: no check is made, and the
 // reply ends the turn done as written, beside the block's frame.
@@ -260,7 +456,7 @@ func TestAReplyThatNamesNoBlockIsNotChecked(t *testing.T) {
 	t.Parallel()
 	for name, prose := range map[string]string{
 		"an answer in words":           "DEMO has 42 issues, most of them done or in progress.",
-		"the words only inside others": "The DEMO charter is stable, and its graphics work is plotted for next week.",
+		"the words only inside others": "The DEMO charter is stable, and its graphics subplot is tabled until next week.",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

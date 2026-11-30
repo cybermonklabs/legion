@@ -9,10 +9,12 @@ body: |-
   carries `no_plan` true and no `text`, so the bar shows nothing of it, and the model is told that
   nothing changed and that words asking for a change end with `propose_plan`, or with `ask_person`
   saying what stops the change. A worker that starts again from the saved steps goes on past such a
-  reply. A reply flagged again, or on the run's last model call, ends the turn `done` with "Nothing
-  changed, because no plan was proposed." before its text. A new-issue run's reply in prose is held
-  back the same way with no check, and its model is told to file the issue now. A check that draws
-  no answer leaves the reply to end the turn as before, with a warning that names the run and the
+  reply. A reply flagged again, or where too little is left to mend it - the run's next model call
+  would be its last, which is offered no tool, or less than one model call's time is left - ends the
+  turn `done` with "Nothing changed, because no plan was proposed." before its text, so the person
+  still reads the answer. A new-issue run's reply in prose is held back the same way with no check,
+  and its model is told to file the issue now. A check that draws no answer leaves the reply to end
+  the turn as before, with a warning that names the run and the
   cause. The check is charged to the pacer, its time to the run's working time and its output
   tokens to the run's tokens; it is no model call of the level. The last model call is told that,
   where the words ask for a change no plan proposed, the answer says nothing changed and why.
