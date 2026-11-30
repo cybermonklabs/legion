@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -221,13 +222,18 @@ func idleRigOtherIssues(rig *idleWakeRig, except idleRigIssue) []idleRigIssue {
 	return others
 }
 
-// idleRigAwaitIdleCandidates waits until each of these pods is one the idle release would take:
-// a live claim ready or idle (workflow's idleStateReleasable), standing in its pod and its
-// Sandbox. It is a wait and not a reading because a role the start of an earlier subtest
-// brought back is in the turn of the task that start gave it for a moment, and a pod in a turn
-// is one the idle rule keeps for a reason of its own — which would say nothing about the gate.
-// The pods are quiet by then, since every wait of this test back-dates the project's claim rows
-// (idleWakeRig.quiet), so the one thing left between them and a release is the listener gate.
+// idleRigAwaitIdleCandidates waits until each of these pods is one the idle release would take
+// (idleRigCandidate). It is a wait and not a reading because a role the start of an earlier
+// subtest brought back holds the task that start gave it until the turn of that task ends: a
+// claim that reads ready while that task still waits for its delivery, which needs the role's
+// process to answer the worker stream (a loaded run had its `negotiate_protocol` miss its
+// deadline and the task delivered a second later), takes its turn afterwards, and a pod with a
+// delivery waiting or a turn running is one the idle rule keeps for a reason of its own
+// (workflow's IdleHoldDelivery, IdleHoldInTurn), which would say nothing about the gate. Read on
+// the claim's state alone, the wait could pass in the moment before that delivery, and the turn
+// it started then decided the read after the release. The pods are quiet once that task is done,
+// since every wait of this test back-dates the project's claim rows (idleWakeRig.quiet), so the
+// one thing left between them and a release is the listener gate.
 func idleRigAwaitIdleCandidates(t *testing.T, rig *idleWakeRig, issues []idleRigIssue) {
 	t.Helper()
 	stood := "never read"
@@ -239,10 +245,8 @@ func idleRigAwaitIdleCandidates(t *testing.T, rig *idleWakeRig, issues []idleRig
 	idleRigEventually(t, "the rig's other pods standing as pods the idle release would take", func() bool {
 		claims := rig.api.claims()
 		for _, issue := range issues {
-			state := listedClaim(t, claims, rig.token(issue)).State
-			pod, sandbox := rig.kube.pod(issue.pod), rig.kube.sandbox(issue.pod) != nil
-			if !idleRigReleasable(state) || !pod || !sandbox {
-				stood = fmt.Sprintf("%s is %s with pod %t and sandbox %t", issue.key, state, pod, sandbox)
+			if candidate, read := idleRigCandidate(t, rig, claims, issue); !candidate {
+				stood = read
 				return false
 			}
 		}
@@ -257,13 +261,27 @@ func idleRigIdleCandidatesStand(t *testing.T, rig *idleWakeRig, issues []idleRig
 	t.Helper()
 	claims := rig.api.claims()
 	for _, issue := range issues {
-		state := listedClaim(t, claims, rig.token(issue)).State
-		pod, sandbox := rig.kube.pod(issue.pod), rig.kube.sandbox(issue.pod) != nil
-		if !idleRigReleasable(state) || !pod || !sandbox {
-			t.Errorf("after the release %s is %s with pod %t and sandbox %t, want the claim ready or idle in the pod it stood in: the gate the idle release reads is shut",
-				issue.key, state, pod, sandbox)
+		if candidate, read := idleRigCandidate(t, rig, claims, issue); !candidate {
+			t.Errorf("after the release %s, want the claim ready or idle holding no task, in the pod it stood in: the gate the idle release reads is shut",
+				read)
 		}
 	}
+}
+
+// idleRigCandidate is whether the issue's pod is one the idle release would take but for the
+// listener gate, and what it read: a live claim ready or idle (workflow's idleStateReleasable)
+// that holds no task (api.OperatorClaim.Pending, held from its queueing until the turn it starts
+// ends), standing in its pod and its Sandbox.
+func idleRigCandidate(t *testing.T, rig *idleWakeRig, claims []api.OperatorClaim, issue idleRigIssue) (bool, string) {
+	t.Helper()
+	listed := listedClaim(t, claims, rig.token(issue))
+	pod, sandbox := rig.kube.pod(issue.pod), rig.kube.sandbox(issue.pod) != nil
+	task := "no task"
+	if listed.Pending != nil {
+		task = fmt.Sprintf("task %s, queued %s", listed.Pending.ID, listed.Pending.QueuedAt.Format(time.RFC3339Nano))
+	}
+	read := fmt.Sprintf("%s is %s holding %s, with pod %t and sandbox %t", issue.key, listed.State, task, pod, sandbox)
+	return idleRigReleasable(listed.State) && listed.Pending == nil && pod && sandbox, read
 }
 
 // idleRigReleasable is whether a claim's state is one the idle release may suspend: an agent
