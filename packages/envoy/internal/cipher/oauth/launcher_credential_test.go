@@ -264,12 +264,14 @@ func TestAReadTradeMakesOrMovesNoLauncherCredential(t *testing.T) {
 	t.Run("a read trade after the sign-in's credential lapsed is refused until an ordinary trade renews it", func(t *testing.T) {
 		box := newKey(t)
 		// The sign-in's credential expires with the identity token its ordinary trade presents,
-		// here a few seconds away, so it lapses while the test runs.
-		lapsing := f.google.Mint(t, f.googleKey, map[string]any{
+		// here five minutes away: inside the fixture's fifteen-minute access lifetime, so the read
+		// token's expiry below shows the clamp to the credential's. The test then lapses the
+		// credential itself, in its row, rather than waiting for it to lapse.
+		identity := f.google.Mint(t, f.googleKey, map[string]any{
 			"iss": f.google.URL(), "sub": "109" + person, "aud": deviceAudience, "iat": time.Now().Add(-time.Minute).Unix(),
-			"exp": time.Now().Add(3 * time.Second).Unix(), "email": person, "email_verified": true, "hd": signInDomain,
+			"exp": time.Now().Add(5 * time.Minute).Unix(), "email": person, "email_verified": true, "hd": signInDomain,
 		})
-		status, body := f.exchange(t, signInForm(lapsing, f.machineToken(t, signInMachine, machineAudience, true), narrowedBoxSession), box)
+		status, body := f.exchange(t, signInForm(identity, f.machineToken(t, signInMachine, machineAudience, true), narrowedBoxSession), box)
 		accessTokenOf(t, status, body)
 		credential, _ := body[oauthwire.ExtraCredentialID].(string)
 		lapsesAt := func() time.Time {
@@ -291,7 +293,13 @@ func TestAReadTradeMakesOrMovesNoLauncherCredential(t *testing.T) {
 		if answer := f.introspected(t, first); answer.ExpiresAt > lapses.Unix() {
 			t.Errorf("the read token expires at %d, after the credential it names lapses at %d", answer.ExpiresAt, lapses.Unix())
 		}
-		time.Sleep(time.Until(lapses) + 100*time.Millisecond)
+		tag, err := f.pool.Exec(ctx, `update launcher_credentials set expires_at = now() - interval '1 minute' where id = $1`, credential)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := tag.RowsAffected(); n != 1 {
+			t.Fatalf("lapsing credential %s updated %d rows; want one", credential, n)
+		}
 		status, body = read()
 		refusedSaying(t, status, body, http.StatusBadRequest, "invalid_grant", "One ordinary trade of the sign-in renews it")
 		status, body = f.exchange(t, f.personTrade(t, narrowedBoxSession), box)
