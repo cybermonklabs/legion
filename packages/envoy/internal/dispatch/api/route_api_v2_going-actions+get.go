@@ -3,15 +3,15 @@ package api
 import (
 	"fmt"
 	"net/http"
-
-	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/going-actions", Auth: authAny, Versions: onlyV2,
+		Read: declaredRead("GET " + goingCataloguePath),
+		// The description names no count of the tool specs, as goingCatalogueDescription says.
 		Description: fmt.Sprintf("The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 "+
-			"routes: %d of the %d tool specs agents operate Dispatch with, "+
+			"routes: every tool spec agents operate Dispatch with that writes but %s, "+
 			"each carried whole - its own name (action), its own description, the arguments it takes (request), each "+
 			"with the bounds its spec states, min and max (a text's length in UTF-16 units, a list's count of items or a "+
 			"number's value, both left out where it states none), with "+
@@ -20,9 +20,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"the body a call of it sends beside the action's arguments, such as {\"state\": \"resolved\"} on PUT "+
 			"/api/v2/asks/{id}/state; an argument that picks between two routes of one action "+
 			"is sent to neither. "+
-			"It leaves out %s on purpose: %s. The actions are on one page unless the "+
+			"It leaves them out on purpose: %s. The actions are on one page unless the "+
 			"request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
-			len(goingToolRoutesV2), len(contracts.DispatchTools), goingToolsLeftOutNames(), goingToolsLeftOutReasons()),
+			goingToolsLeftOutNames(), goingToolsLeftOutReasons()),
 		Handler:  s.listGoingActionsV2,
 		Resource: "going-actions", Kind: kindCollection,
 		Query:    goingActionsV2Query{},

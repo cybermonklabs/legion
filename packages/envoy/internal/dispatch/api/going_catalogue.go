@@ -91,8 +91,8 @@ type goingToolRoute struct {
 // purpose, each with its reason, in the order the descriptions name them: the loop that proposes
 // operations on Dispatch's graph must never propose any of them, so goingToolRoutes names no row
 // for them. goingCatalogueDescription and the /api/v2 route's description build their sentence
-// from it (goingToolsLeftOutNames, goingToolsLeftOutReasons), as each builds its counts from what
-// the build holds, so a tool added here changes both and no prose copy is left behind.
+// from it (goingToolsLeftOutNames, goingToolsLeftOutReasons), so a tool added here changes both
+// and no prose copy is left behind.
 var goingToolsLeftOut = []struct{ Tool, Reason string }{
 	{"dispatch_review", "a review records an approval or a changes request in a person's name"},
 	{"dispatch_project_update", "dispatch_project_update turns a check of a project on or off (its proven-sessions setting)"},
