@@ -77,20 +77,24 @@ func recordGuardTLSTimeout(ctx context.Context, told guardTLSTimeout, stderr io.
 // handshake timeout's line from (tlstimeout.HostInLine): gh prints that line last, alone.
 const ghStderrTailBytes = 4 << 10
 
-// ghStderrTail is the standard error runGhChild hands gh where gh's output is the caller's and
-// this process's standard error is no terminal: every byte gh writes goes on to to at once, as
-// gh's own write to that descriptor would, and the last ghStderrTailBytes of them are kept. A
-// write to to that fails is dropped rather than handed back, so the copy goes on reading and gh
-// never blocks on a full pipe: gh meets what its own write would have, nothing more. Only exec's
-// copy goroutine writes it, and runGhChild reads kept once Wait has returned, which waits for that
-// goroutine.
+// ghStderrTail keeps the last ghStderrTailBytes of gh's standard error where gh's output is the
+// caller's and this process's standard error is no terminal (runGhChild). Where gh's standard
+// error goes through the stream copy's filter, it is handed what the filter passes on, beside the
+// caller's descriptor, with no to. Otherwise it is the standard error runGhChild hands gh: every
+// byte gh writes goes on to to at once, as gh's own write to that descriptor would, and a write to
+// to that fails is dropped rather than handed back, so the copy goes on reading and gh never
+// blocks on a full pipe: gh meets what its own write would have, nothing more. One goroutine
+// writes it, the stream copy's or exec's, and runGhChild reads kept once both Wait and the stream
+// copy's wait have returned, which wait for that goroutine.
 type ghStderrTail struct {
 	to   io.Writer
 	kept []byte
 }
 
 func (t *ghStderrTail) Write(p []byte) (int, error) {
-	_, _ = t.to.Write(p)
+	if t.to != nil {
+		_, _ = t.to.Write(p)
+	}
 	if len(p) >= ghStderrTailBytes {
 		t.kept = append(t.kept[:0], p[len(p)-ghStderrTailBytes:]...)
 		return len(p), nil
