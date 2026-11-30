@@ -259,24 +259,25 @@ func mainListingText(t *testing.T, sent string) string {
 
 // No shape of the listing reads more than main's text of the same request, or answers other bytes:
 // R4 of dispatch://INFRA-5609 makes a priority's list cheaper, and must make no other listing
-// dearer. On the corpus of production's counts (seedListCorpus), each request below is made of
-// the server, its answer is held to main's text's answer byte for byte (compareWithMergeBase), and
-// the statement it sent and main's text of the same statement (mainListingText) are each read with
-// the arguments it sent, under the plan made for them and under the generic plan
-// (countSpeedStatement): today's may read no more shared buffers than main's. Each count is the
-// fewest of six reads of one plan, so it repeats exactly while the plan does, and every shape read
-// at most 0.95 times main's buffers when the bound was set (build Job infra-5609-r4-proof-t9kdf,
-// 2026-11-28), so the bound is main's count itself with no allowance. Main's text was f04675be's
-// then; it is 8d354c25's since the listing's component terms took the byte order, and on this
-// corpus, which holds no component attachment, every shape read the same buffers as it (build Job
-// infra-1098-w5609-c1-checks-5m695, 2026-11-30). It was written against a variant of INFRA-5609
-// that read each matched issue back by its address, a buffer for each, and did not land: it read
-// production's unfiltered page of 50 at 3.3 times main's buffers (17,754 against 5,421). The
-// shapes are the dashboard's pages (every issue, the open ones, one project's), the unpaged list
-// of open issues, and the three a priority's page sends.
+// dearer. On the corpus of production's counts (seedListCorpus), with component attachments of
+// every kind (attachListCorpusComponents), each request below is made of the server, its answer is
+// held to main's text's answer byte for byte (compareWithMergeBase), and the statement it sent and
+// main's text of the same statement (mainListingText) are each read with the arguments it sent,
+// under the plan made for them and under the generic plan (countSpeedStatement): today's may read
+// no more shared buffers than main's. Each count is the fewest of six reads of one plan, so it
+// repeats exactly while the plan does, and every shape read at most 0.95 times main's buffers when
+// the bound was set (build Job infra-5609-r4-proof-t9kdf, 2026-11-28), so the bound is main's count
+// itself with no allowance. Main's text was f04675be's then; it is 8d354c25's since the listing's
+// component terms took the byte order, and the corpus carries the attachments since then, so the
+// reads of the byte-order terms are counted against those of main's collated terms. It was written
+// against a variant of INFRA-5609 that read each matched issue back by its address, a buffer for
+// each, and did not land: it read production's unfiltered page of 50 at 3.3 times main's buffers
+// (17,754 against 5,421). The shapes are the dashboard's pages (every issue, the open ones, one
+// project's), the unpaged list of open issues, and the three a priority's page sends.
 func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 	t.Parallel()
 	corpus := seedListCorpus(t)
+	attachListCorpusComponents(t, corpus)
 	trace := &speedTrace{}
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
 	custom := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_custom_plan", 4)}}

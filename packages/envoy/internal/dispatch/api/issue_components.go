@@ -168,15 +168,19 @@ var issueComponentsTerms = issueComponentsTermsWith(issueComponentsWalk, false)
 // issueComponentsWalk, or issueComponentsChainOf a walk the statement shares. It writes both forms
 // of the terms, and byteOrder picks one; the two answer the same rows:
 //
-//   - byteOrder false, which every statement but the listing's takes: the issue read
-//     (issueRowStatement, and issueRowStatementAtCut through issueComponentsTermsAtCut), the read of
-//     several issues (issueRowsStatement), the architecture tree and the delivery timeline's issue
-//     facts. comp_owner sorts the subjects' keys under the database's collation, and comp joins
-//     each owner to its members and groups them by the owner's row.
-//   - byteOrder true, which the listing's statements take (issueListingQuery: every listing of
-//     /api/v1 and /api/v2, pinned or not, paged or not, and at a cut): comp_owner sorts the keys in
-//     byte order (collate "C"), comp_members groups the members of those owners alone by owner key
-//     in byte order, and comp joins each owner to its group.
+//   - byteOrder false, the collated form: comp_owner sorts the subjects' keys under the database's
+//     collation, and comp joins each owner to its members and groups them by the owner's row. Every
+//     statement but the listing's takes it. The issue read (issueRowStatement, and
+//     issueRowStatementAtCut through issueComponentsTermsAtCut) takes it for the reason below. The
+//     read of several issues (issueRowsStatement), the architecture tree and the delivery
+//     timeline's issue facts sort many keys, so that reason does not cover them: they keep the
+//     collated form because this change did not measure them and left them as they were.
+//   - byteOrder true, the byte-order form, which the listing's statements take (issueListingQuery:
+//     every listing of /api/v1 and /api/v2, pinned or not, paged or not, and at a cut): comp_owner
+//     sorts the keys in byte order (collate "C"), comp_members groups the members of those owners
+//     alone by owner key in byte order, and comp joins each owner to its group. comp_owner is read
+//     twice here, by comp_members and by comp, so Postgres materializes it, one store for the
+//     statement, as is wanted: inlined, its distinct on would run twice.
 //
 // The answers are the same because the database's collation is deterministic: two keys are equal
 // under it exactly when their bytes are, so each subject's rows of the walk, and so its owner, are
@@ -285,15 +289,15 @@ func issueComponentsTermsAtCutWith(chain string, byteOrder bool) string {
 
 // issueComponentsTermsOn and issueComponentsTermsAtCutOn are issueComponentsTerms and
 // issueComponentsTermsAtCut over chain, the name of a refs.IssueChainTerm the statement defines
-// before them, as refs.IssueRepoTermsOn are IssueRepoTerms over one, in the order byteOrder picks
-// (issueComponentsTermsWith): the listing reads its rows' components so, in byte order
-// (issueListingQuery).
-func issueComponentsTermsOn(chain string, byteOrder bool) string {
-	return issueComponentsTermsWith(issueComponentsChainOf(chain), byteOrder)
+// before them, as refs.IssueRepoTermsOn are IssueRepoTerms over one, in byte order: the listing,
+// their one caller, reads its rows' components so (issueListingQuery), for the reason
+// issueComponentsTermsWith gives.
+func issueComponentsTermsOn(chain string) string {
+	return issueComponentsTermsWith(issueComponentsChainOf(chain), true)
 }
 
-func issueComponentsTermsAtCutOn(chain string, byteOrder bool) string {
-	return issueComponentsTermsAtCutWith(issueComponentsChainOf(chain), byteOrder)
+func issueComponentsTermsAtCutOn(chain string) string {
+	return issueComponentsTermsAtCutWith(issueComponentsChainOf(chain), true)
 }
 
 // issueComponentsJoin attaches issueComponentsTerms' answer to the issue aliased `i` in the

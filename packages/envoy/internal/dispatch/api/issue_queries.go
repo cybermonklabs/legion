@@ -185,7 +185,7 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 	)`, issueListOrder, parameter, parameter+1)
 		columns = "(select count(*) from filtered) as total, listed.in_page,\n\t       " + columns
 	}
-	terms := componentsOn(chain, true) + `, ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain)
+	terms := componentsOn(chain) + `, ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain)
 	if readAdvances {
 		terms = issueAdvancesTermsOn(chain, live) + `, ` + terms
 	}
@@ -446,8 +446,10 @@ var issueAdvancesWalk = `advances_chain as (
 // is a comparison of bytes: production's 5,715 rows of a priority's whole list sorted in about
 // 27 ms. The groups are the same, since en_US is deterministic and so holds two keys equal exactly
 // when their bytes are; the listing joins the answer back to its rows in the same collation
-// (issueListAdvancesJoin), because Postgres compares no two texts of different implicit
-// collations.
+// (issueListAdvancesJoin), which Postgres would also take without the clause: of two implicit
+// collations a non-default one wins over the database's default, and only two different
+// non-default ones conflict, the rule comp_members' join (issueComponentsTermsWith) relies on as
+// issueListAdvancesJoin could.
 func issueAdvancesChainOf(chain string) string {
 	return `advances_chain as not materialized (
 		select c.start collate "C" as start, c.key as issue_key, c.depth

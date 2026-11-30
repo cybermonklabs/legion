@@ -125,8 +125,10 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswers(t *testing.T) {
 // another project, where the walk stops. Every tenth issue's attachment is `none` and the others'
 // explicit: with one to three of the model's components, but every thirty-fifth with none of
 // them, and every fifteenth with a component a re-import retired besides, an `unknown` id. Two of
-// the ids, web-ui and webapp, sort one way under the database's collation and the other way in
-// byte order, so an array sorted in the wrong order shows.
+// the ids, web-ui and webapp, sort one way in byte order and the other way under a collation that
+// weighs punctuation last, such as glibc's en_US (CI's and production's), so there an array sorted
+// in the wrong order shows. It vacuums and analyzes the five tables it writes, which seedListCorpus
+// settled empty, as settleSpeedCorpus does every table.
 func attachListCorpusComponents(t *testing.T, corpus listCorpus) {
 	t.Helper()
 	for _, statement := range []string{
@@ -154,7 +156,10 @@ func attachListCorpusComponents(t *testing.T, corpus listCorpus) {
 			t.Fatalf("write the corpus's component attachments: %v", err)
 		}
 	}
-	settleSpeedCorpus(t, corpus.database)
+	if _, err := corpus.database.Pool.Exec(context.Background(),
+		"vacuum (analyze) architecture_sources, architecture_snapshots, components, issue_components, issue_component_members"); err != nil {
+		t.Fatalf("vacuum and analyze the corpus's component tables: %v", err)
+	}
 }
 
 // listAnswer is one listing answer: the bytes the route writes for it, its issues' keys in
