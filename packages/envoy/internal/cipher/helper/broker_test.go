@@ -703,14 +703,18 @@ func machineFilePath(t *testing.T) string {
 // loggedInBroker builds a Broker against f, logs it in against the fake's default "issued"
 // outcome, and waits for the credential to install, so a test can exercise Enroll/Renew/Revoke
 // without exercising Login itself. Each tune runs on the Broker before it logs in, so a field
-// it sets — a clock of the row's own, say — is set before any goroutine of the broker reads it;
-// where that clock is a fake, the login's first poll waits on it, and this moves it there
-// (fireFirstPoll).
+// it sets — a clock of the row's own, say — is set before any goroutine of the broker reads it.
+// Where no tune sets a clock, the Broker runs on a fake of its own that starts at the wall
+// clock's now. The login's first poll waits on that clock, and this moves it there once the
+// login has armed it (fireFirstPoll).
 func loggedInBroker(t *testing.T, f *fakeBroker, operator string, tune ...func(*Broker)) *Broker {
 	t.Helper()
 	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, operator), MachineFile: machineFilePath(t), HTTP: f.srv.Client()}
 	for _, apply := range tune {
 		apply(b)
+	}
+	if b.Clock == nil {
+		b.Clock = clocktest.New(time.Now())
 	}
 	t.Cleanup(b.Close)
 	if _, err := b.Login(context.Background(), "helper-host"); err != nil {
@@ -725,9 +729,10 @@ func loggedInBroker(t *testing.T, f *fakeBroker, operator string, tune ...func(*
 // testwait's margin before the test binary's deadline, so a host too loaded to reach cond within a
 // fixed span is not a failure: with a span of 5 s, a test process frozen 12 s at a time failed
 // TestASecondLapseWaitsAgainAndRevokesBothLapsedIDs here, though the helper did what the test
-// waited for. A login's first token poll comes a second after its device authorization (the
-// interval the fake names), on the Broker's clock, so a row that waits for an issued login waits
-// for that poll; where the Broker runs on a fake, the row moves it there first (fireFirstPoll).
+// waited for. A login's first token poll waits the interval the fake names on the Broker's clock,
+// so a row that waits here for an issued login waits for that poll. The helpers that log a Broker
+// in (loggedInBroker, loggedInBrokerLogging, rig.login) put it on a fake of its own and move that
+// fake to the poll once the login has armed it (fireFirstPoll), before they wait here.
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
 	waitUpTo(t, cond, "the condition the row waits on")

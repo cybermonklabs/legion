@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
 // fullDisk fails every machine-file save of b the way a full disk does (ENOSPC), while an
@@ -36,14 +37,16 @@ func fullDisk(b *Broker) (restore func()) {
 }
 
 // loggedInBrokerLogging is loggedInBroker with log set before the login starts, so the login's
-// own goroutines never race a later write of b.Log.
+// own goroutines never race a later write of b.Log. Its Broker runs on a fake of its own, which
+// it moves to the login's first poll (fireFirstPoll), as loggedInBroker does.
 func loggedInBrokerLogging(t *testing.T, f *fakeBroker, log *slog.Logger) *Broker {
 	t.Helper()
-	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Log: log}
+	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Log: log, Clock: clocktest.New(time.Now())}
 	t.Cleanup(b.Close)
 	if _, err := b.Login(context.Background(), "helper-host"); err != nil {
 		t.Fatalf("login: %v", err)
 	}
+	fireFirstPoll(t, b)
 	waitFor(t, func() bool { return b.LoginStatus().State == "issued" })
 	return b
 }
