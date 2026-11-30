@@ -1138,6 +1138,37 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	if fact.Role == claim.RoleArchitect {
 		return refused("ACCEPTANCE_IS_SIGN_OFF", fmt.Sprintf("the architect accepts %s with sign_off, not handoff_complete; this completion changed nothing", issue.Key)), nil
 	}
+	// The route judged the entry this completion is of on its own read of the role's row, before
+	// this lock (api's answerCompletion). An entry raised between that read and this transaction —
+	// a move back and the phase entered again, or a re-admission's promotion — would otherwise take
+	// the old turn's report as the new entry's: the transition below acts on the row as it stands
+	// now, a retro and a merge end with no record that says which entry's work a completion is
+	// (HANDOFF_NOT_NEW holds only the phases with one), a completion of a phase the role has left
+	// since would be recorded on the row over the run it stands on (leftItsPhase), and one of a task
+	// stopped since would be refused as late with its record written as the row's last one
+	// (spendLateHandoff). So the route's one rule (intake.EntryFence) is judged again here, first,
+	// on the row and the pull request this transaction reads, before any other answer reads the
+	// completion and before anything is written. A completion level with its row is none of the
+	// rule's (record.EntriesDiffer), and goes on as before.
+	//
+	// Its refusal is left unspent, as the route's writes nothing under the completion's key. That is
+	// not so the report applies later: the refusal tells the worker never to send this completion's
+	// record, commit or verdict again (intake.StaleEntryInstruction). It is so a retry of the same
+	// call, such as the one pi-shared's retryWhileDaemonRestarts sends after a dropped connection, is
+	// refused again rather than answered HANDOFF_ALREADY_RECORDED, "received", as a completion the
+	// daemon processed: the reason api's answerCompletion gives for refusing HANDOFF_STALE_GENERATION
+	// before the fact.
+	row, err := e.phaseRow(ctx, tx, fact.Issue, fact.Role)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	pr, err := e.store.PullRequestRow(ctx, tx, fact.Issue)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if refusal := intake.EntryFence(*issue, fact.Role, fact.Entry, row.Entry, row.EntryMovedBack, fact.Commit, pr, nil); refusal != nil {
+		return intake.Result{Refusal: refusal, Unspent: true}, nil
+	}
 	// A role can still be mid-turn in a phase the issue has left: the review event moves reviewing
 	// on, so a reviewer's own request for changes starts the implementer before the reviewer's
 	// handoff lands. Its completion is recorded on its own row and moves nothing (leftItsPhase),
@@ -1173,28 +1204,6 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	returnTo, refusal, err := e.returnToOf(ctx, tx, *issue, fact, reported)
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
-	}
-	row, err := e.phaseRow(ctx, tx, fact.Issue, fact.Role)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	pr, err := e.store.PullRequestRow(ctx, tx, fact.Issue)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	// The route judged the entry this completion is of on its own read of the role's row, before
-	// this lock (api's answerCompletion). An entry raised between that read and this transaction —
-	// a move back and the phase entered again, or a re-admission's promotion — would otherwise take
-	// the old turn's report as the new entry's: the transition below acts on the row as it stands
-	// now, a retro and a merge end with no record that says which entry's work a completion is
-	// (HANDOFF_NOT_NEW holds only the phases with one), and a completion of a phase the role has
-	// left since would be recorded on the row over the run it stands on (leftItsPhase). So the
-	// route's one rule (intake.EntryFence) is judged again here, on the row and the pull request
-	// this transaction read, before anything is written, and its refusal is left unspent, as the
-	// route's writes nothing, so the same report applies once it is the work of the entry that
-	// stands.
-	if refusal := intake.EntryFence(*issue, fact.Role, fact.Entry, row.Entry, row.EntryMovedBack, fact.Commit, pr, nil); refusal != nil {
-		return intake.Result{Refusal: refusal, Unspent: true}, nil
 	}
 	// A completion of the phase the issue stands in that is at the head a merge forward replaced
 	// reports code the pull request no longer stands on, and one that names no head once such a
@@ -3052,11 +3061,12 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// it is the one thing the entry fence cannot read from anywhere else: a phase re-entered by a
 	// move back asks for its work to be done again, and the completion of the entry before it
 	// does not answer for that however its commit reads (record.PhaseRow.EntryMovedBack,
-	// api/handoff.go). It is read here and not below because issue.Phase is moved onto row.To a
-	// few lines down, which would leave the start comparing a phase with itself; the start is
-	// handed it with the phase the move left (enter). A move back is one by the order of the walk's
-	// task (Walk.MovesBack), so a task in another order than today's counts its own moves back, and
-	// an issue with no plan rows counts by today's line.
+	// intake.EntryFence, which the completion route and the workflow's handoff both judge). It is
+	// read here and not below because issue.Phase is moved onto row.To a few lines down, which
+	// would leave the start comparing a phase with itself; the start is handed it with the phase
+	// the move left (enter). A move back is one by the order of the walk's task (Walk.MovesBack),
+	// so a task in another order than today's counts its own moves back, and an issue with no plan
+	// rows counts by today's line.
 	//
 	// A parent with an open Dispatch child starts no phase of planning through accepting
 	// (dispatch://INFRA-3320 R9): the guard reads its open children after the row is chosen
