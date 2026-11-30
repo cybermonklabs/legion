@@ -376,6 +376,16 @@ class FollowTest(unittest.TestCase):
             self.assertIn(term, request["filter"])
         self.assertEqual(self.path.read_text(), self.frames[0])
 
+    def test_a_pod_deleted_at_the_deadline_names_the_jobs_reason_after_cloud_logging(self):
+        # The deadline probe's second run: the Job controller deleted the pod before a read of
+        # its status, and Cloud Logging held no END.
+        self.states = [None]
+        self.streams = [self.live[:1]]
+        self.pages = [{"entries": [log_entry(0, self.frames[0])]}]
+        with self.assertRaisesRegex(MissingEndError, "line 2: missing END after Cloud Logging read; "
+                                                     "the Job: DeadlineExceeded"):
+            self.follow(job_failure=lambda: "DeadlineExceeded")
+
     def test_the_captured_cloud_logging_page_rebuilds_the_probe_run(self):
         # F9: entries:list for the probe Job's pod, one page as Cloud Logging answered it, with
         # the deployment's names replaced. The pod is gone, so the follower reads it alone.

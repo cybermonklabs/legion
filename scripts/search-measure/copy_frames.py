@@ -452,4 +452,9 @@ def follow(namespace, label, container, raw_log_path, logging_project, *, kubect
             save(line, replay=True)
             if reader.ended:
                 return reader.records
-        raise MissingEndError(len(reader.checksums) + 1, "missing END after Cloud Logging read")
+        message = "missing END after Cloud Logging read"
+        # The Job controller deletes the pod of a Job past its deadline, so the pod can be gone
+        # before a read of its status: the Job's own reason is then the one left to name.
+        if job_failure is not None and (job_reason := job_failure()):
+            message += f"; the Job: {job_reason}"
+        raise MissingEndError(len(reader.checksums) + 1, message)
