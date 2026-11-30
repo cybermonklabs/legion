@@ -5,13 +5,15 @@ body: |-
     one as an inline thread. The implementer then reads that commit and those threads once, at its
     last chance, in no phase: it accepts the commit, or it corrects the text in one commit that
     changes only text. The reviewer resolves the threads it opened and approves the head that the
-    answer leaves, and the architect holds its sign-off until then. No role records a pass at a
-    commit it made: at its last chance, the implementer names another agent's earlier result as
+    answer leaves, and the architect holds its sign-off until then. No role records a pass at its
+    own text commit: at its last chance, the implementer names another agent's earlier result as
     the pass that holds, never its own, with no run of the check. It runs a check only where its
-    read finds that the pass does not hold or cannot decide, and only at the reviewer's commit: in
-    the workspace where it stands there unchanged, else in a read-only `git archive` copy of that
-    commit outside the workspace. The pod-update message now tells the reviewer to push its
-    commits, as it tells every other role.
+    read finds that the pass does not hold or cannot decide, and only at the head that the
+    reviewer's commit, or its last repair, made: in the workspace where it stands there unchanged,
+    else in a read-only `git archive` copy of that head outside the workspace. A tester that tests
+    a reviewer's text commit, or the implementer's commit at its last chance, runs each check there
+    itself: a missing implementer pass there is no test failure. The pod-update message now tells
+    the reviewer to push its commits, as it tells every other role.
 time: 2026-11-25T04:16:13Z
 custom:
     Issue: pr2827

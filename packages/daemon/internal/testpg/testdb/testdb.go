@@ -8,8 +8,8 @@
 // changed none.
 //
 // Database is an empty database, as a URL a pgx pool opens (PoolBounded), and PlainDatabase the
-// same as a URL any other client reads. A test that needs the daemon's schema takes
-// internal/testpg's Clone or CloneStore instead, which copy a template that package migrated once.
+// same as a URL any other client reads. Template copies one initial schema into isolated
+// databases. internal/testpg's Clone and CloneStore use it with the daemon's migrations.
 //
 // This package imports no package of this module except internal/testwait, which imports none,
 // and nothing added here may import another: migrating the template needs internal/store, so
@@ -19,8 +19,7 @@
 //
 // DatabaseURL, Delayed, CommitFaults and PoolBounded are the rewrites of LEGION_TEST_PG_DSN a test
 // binary of this module makes, each through rewriteDSN; DatabaseURL's comment says which callers
-// make them and what the check refuses. RandomName is exported for internal/testpg alone, which
-// names its template and each clone of it with it.
+// make them and what the check refuses.
 package testdb
 
 import (
@@ -157,7 +156,7 @@ func create(dsn, prefix string) (string, func(context.Context) error, error) {
 // test's time would hold compilation that a Cloud SQL store never pays. The setting is the
 // database's, so it reaches every pool and process a test opens there, and it goes with the
 // database: no setting of the server changes. A clone does not copy its template's settings, so
-// every database here takes it when it is made (create, testpg's template and Clone; docs/testing.md,
+// every database here takes it when it is made (create and Template; docs/testing.md,
 // "A database a Go test creates").
 func WithoutJIT(name string) string {
 	return "alter database " + name + " set jit = off"
@@ -187,7 +186,7 @@ type Execer interface {
 //
 // Both refusals are retried until ctx ends. A caller supplies the test binary's bound: a test's
 // cleanup takes testwait.TeardownContext(t), which stays before go test's alarm and is finite
-// under -timeout 0; testpg.Main uses testwait.TeardownDeadline after m.Run has returned. That
+// under -timeout 0; Template.Main uses testwait.TeardownDeadline after m.Run has returned. That
 // lets a correct teardown survive machine load but still ends a holder that never leaves, naming
 // its backends. Any error that is not either refusal is the caller's at once.
 //
@@ -272,8 +271,7 @@ func dropDeadlineError(cause, err error, attempts int, reason, name, backends st
 		err, name, attempts, reason, name, backends, cause)
 }
 
-// RandomName is prefix with a random suffix, so two databases of one prefix never collide. It is
-// exported for internal/testpg, which names its template and each clone with it.
+// RandomName is prefix with a random suffix, so two databases of one prefix never collide.
 func RandomName(prefix string) (string, error) {
 	var suffix [8]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
@@ -285,8 +283,8 @@ func RandomName(prefix string) (string, error) {
 // DatabaseURL is the URL of database on the server dsn names: dsn with its path replaced and every
 // pool key taken out of its query (poolKeys), every other byte of the query kept. Its URL goes to
 // readers that are no pool, and PoolBounded puts the pool keys back for a pool. Every database a
-// test binary of this module names from LEGION_TEST_PG_DSN is named here — create above, and
-// internal/testpg's prepare and Clone — so one place reads each rewrite back, and no caller checks
+// test binary of this module names from LEGION_TEST_PG_DSN is named here — create above and
+// Template — so one place reads each rewrite back, and no caller checks
 // itself. The proxy URLs of Delayed and CommitFaults and PoolBounded's pool URL are the other
 // rewrites of a DSN this package makes, and they take the same check (rewriteDSN below). dsn is
 // what LEGION_TEST_PG_DSN holds, which every caller read from that variable, and a refusal names
@@ -359,8 +357,8 @@ func splitPoolPairs(rawQuery string) (pool, rest []string) {
 // key, or server itself. Every other byte of dsn's query is kept, since pgx reads it with its own
 // libpq-style parser (pgconn's parse_url.go), which decodes only %XX and keeps a `+`, where Go's
 // url.Values would write an encoded space back as `+` and drop a pair holding `;`. Only pgxpool
-// reads a pool key (poolKeys), so its URL goes only to pools: Database's, internal/testpg's Clone
-// and template's, and internal/daemon's and internal/store's testDSN. DatabaseURL's and
+// reads a pool key (poolKeys), so its URL goes only to pools: Database's, Template's,
+// internal/daemon's and internal/store's testDSN. DatabaseURL's and
 // PlainDatabase's, which an admin connection, psql and a scratch Dispatch are given, hold none.
 func PoolBounded(server, dsn string) (string, error) {
 	parsed, err := url.Parse(server)

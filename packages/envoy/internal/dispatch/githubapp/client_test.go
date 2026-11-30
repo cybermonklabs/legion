@@ -12,6 +12,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -22,6 +24,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -94,11 +97,17 @@ type fakeGitHub struct {
 	// DeliveryPermissions' tests; a repo absent from one of these maps gets "" (no permission).
 	actionsPermissions      map[string]string
 	pullRequestsPermissions map[string]string
-	// installationStatuses is the Commit statuses permission every installation lookup answers,
-	// and tokenPermissions the permissions every token mint answers: GitHub answers both, and the
-	// two can differ while a token minted before a grant changed lives.
-	installationStatuses string
-	tokenPermissions     map[string]string
+	// tokenPermissions is the permissions every token mint answers. GitHub answers them and the
+	// installation's grant apart, and the two can differ while a token minted before a grant
+	// changed lives.
+	tokenPermissions map[string]string
+	// tokenBodies records the body of every token mint, in order.
+	tokenBodies []string
+	// installationGranted, when non-nil, is the installation's whole grant: both installation
+	// lookup routes answer it, and a mint that asks for a permission beyond it answers GitHub's
+	// 422, as GitHub refuses such a mint whole. grantReads counts GET /app/installations/{id}.
+	installationGranted map[string]string
+	grantReads          int
 	// appInstallations, when non-nil, backs GET /app/installations, paginated at 100 per page; a
 	// nil value answers an empty list. appInstallationsCalls counts every call made, and
 	// appInstallationsRateLimitOnCall (1-indexed, 0 means never) makes that numbered call answer a
@@ -118,7 +127,7 @@ func (f *fakeGitHub) handler() http.Handler {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		permissions := map[string]string{}
+		permissions := map[string]string{"metadata": "read"}
 		if contents != "" {
 			permissions["contents"] = contents
 		}
@@ -128,8 +137,8 @@ func (f *fakeGitHub) handler() http.Handler {
 		if pullRequests := f.pullRequestsPermissions[name]; pullRequests != "" {
 			permissions["pull_requests"] = pullRequests
 		}
-		if f.installationStatuses != "" {
-			permissions["statuses"] = f.installationStatuses
+		if f.installationGranted != nil {
+			permissions = f.installationGranted
 		}
 		response := map[string]any{
 			"id":          f.installationID,
@@ -140,9 +149,45 @@ func (f *fakeGitHub) handler() http.Handler {
 			f.t.Errorf("encode installation: %v", err)
 		}
 	})
+	mux.HandleFunc("GET /app/installations/{id}", func(w http.ResponseWriter, r *http.Request) {
+		f.verifyAppJWT(r)
+		f.grantReads++
+		permissions := f.installationGranted
+		if permissions == nil {
+			permissions = map[string]string{
+				"actions": "read", "checks": "read", "contents": "read", "issues": "read",
+				"metadata": "read", "pull_requests": "read", "statuses": "read",
+			}
+		}
+		if err := json.NewEncoder(w).Encode(map[string]any{"id": f.installationID, "permissions": permissions}); err != nil {
+			f.t.Errorf("encode installation grant: %v", err)
+		}
+	})
 	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, r *http.Request) {
 		f.verifyAppJWT(r)
 		f.tokenMints++
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			f.t.Errorf("read the access_tokens body: %v", err)
+		}
+		f.tokenBodies = append(f.tokenBodies, string(body))
+		var asked struct {
+			Permissions map[string]string `json:"permissions"`
+		}
+		if err := json.Unmarshal(body, &asked); err != nil || len(asked.Permissions) == 0 {
+			f.t.Errorf("the access_tokens body %q names no permission: GitHub mints such a token with every permission the installation holds", body)
+		}
+		if f.installationGranted != nil {
+			for permission, access := range asked.Permissions {
+				held := f.installationGranted[permission]
+				if held != access && !(access == "read" && held == "write") {
+					w.Header().Set("Content-Type", "application/json; charset=utf-8")
+					w.WriteHeader(http.StatusUnprocessableEntity)
+					fmt.Fprint(w, `{"message":"The permissions requested are not granted to this installation.","documentation_url":"https://docs.github.com/rest/apps/apps#create-an-installation-access-token-for-an-app","status":"422"}`)
+					return
+				}
+			}
+		}
 		w.WriteHeader(http.StatusCreated)
 		if err := json.NewEncoder(w).Encode(map[string]any{
 			"token":       fmt.Sprintf("ghs_fake_%d_%d", f.installationID, f.tokenMints),
@@ -690,7 +735,7 @@ func TestAnErrorOfAnAnswerWithNoBodyEndsAtItsStatus(t *testing.T) {
 					case row.refuse:
 						w.WriteHeader(row.status)
 						fmt.Fprint(w, answer)
-					case "GET /repos/acme/web/installation":
+					case "GET /repos/acme/web/installation", "GET /app/installations/7":
 						fmt.Fprint(w, `{"id":7,"app_slug":"dispatch-test","permissions":{"contents":"read"}}`)
 					case "POST /app/installations/7/access_tokens":
 						w.WriteHeader(http.StatusCreated)
@@ -1071,6 +1116,287 @@ func TestTokenCachesUntilNearExpiry(t *testing.T) {
 	}
 	if fake.tokenMints != 2 {
 		t.Fatalf("token mints after expiry: got %d, want 2", fake.tokenMints)
+	}
+}
+
+// TestTokenAsksForReadsOnly: every mint posts only the supported reads the installation grants.
+// A token GitHub answers holding more than that mint asked for is refused: no token is handed
+// out, none is cached, the refused one is credited to no installation's scope, and no call made
+// with it is counted under its installation.
+func TestTokenAsksForReadsOnly(t *testing.T) {
+	const asked = `{"permissions":{"actions":"read","checks":"read","contents":"read","issues":"read","metadata":"read","pull_requests":"read","statuses":"read"}}`
+	// GitHub's answer to that body: the token holds what it asked for.
+	reads := map[string]string{
+		"actions": "read", "checks": "read", "contents": "read", "issues": "read",
+		"metadata": "read", "pull_requests": "read", "statuses": "read",
+	}
+	widened := func(permission, access string) map[string]string {
+		answered := maps.Clone(reads)
+		answered[permission] = access
+		return answered
+	}
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		name     string
+		answered map[string]string
+	}{
+		{"an answer holding the seven reads", reads},
+		{"an answer naming another permission at none, which holds nothing", widened("administration", "none")},
+	} {
+		t.Run("the mint posts the seven reads: "+tc.name, func(t *testing.T) {
+			fake := &fakeGitHub{t: t, installationID: 9, tokenExpiresAt: time.Now().Add(time.Hour), tokenPermissions: tc.answered}
+			client := newTestClient(t, fake)
+			token, err := client.Token(ctx, 9)
+			if err != nil || token == "" {
+				t.Fatalf("Token(9) = (%q, %v), want a token", token, err)
+			}
+			if len(fake.tokenBodies) != 1 || fake.tokenBodies[0] != asked {
+				t.Fatalf("the access_tokens bodies = %q, want one, exactly %s", fake.tokenBodies, asked)
+			}
+		})
+	}
+
+	t.Run("an installation without actions keeps its other reads", func(t *testing.T) {
+		grant := maps.Clone(reads)
+		delete(grant, "actions")
+		fake := &fakeGitHub{
+			t: t, installations: map[string]string{"acme/web": "read"}, installationID: 9,
+			tokenExpiresAt: time.Now().Add(time.Hour), installationGranted: grant, tokenPermissions: grant,
+		}
+		client := newTestClient(t, fake)
+		token, err := client.RepositoryToken(ctx, "acme", "web")
+		if err != nil || token == "" {
+			t.Fatalf("RepositoryToken(acme/web) = (%q, %v), want a token without actions", token, err)
+		}
+		const want = `{"permissions":{"checks":"read","contents":"read","issues":"read","metadata":"read","pull_requests":"read","statuses":"read"}}`
+		if len(fake.tokenBodies) != 1 || fake.tokenBodies[0] != want {
+			t.Fatalf("the access_tokens bodies = %q, want exactly %s", fake.tokenBodies, want)
+		}
+		if fake.grantReads != 0 {
+			t.Fatalf("grant reads by installation ID = %d, want none after the repository lookup", fake.grantReads)
+		}
+		if _, status, _, err := client.Read(ctx, token, "/repos/acme/web"); err != nil || status != http.StatusOK {
+			t.Fatalf("a repository read without actions: status %d, %v", status, err)
+		}
+	})
+
+	t.Run("refused: a read outside the installation's narrowed ask", func(t *testing.T) {
+		grant := maps.Clone(reads)
+		delete(grant, "statuses")
+		fake := &fakeGitHub{t: t, installationID: 9, tokenExpiresAt: time.Now().Add(time.Hour), installationGranted: grant, tokenPermissions: reads}
+		client := newTestClient(t, fake)
+		if token, err := client.Token(ctx, 9); err == nil || token != "" {
+			t.Fatalf("Token(9) = (%q, %v), want no token: statuses was not asked for", token, err)
+		}
+		if scope := client.TokenScope("ghs_fake_9_1"); scope != "" {
+			t.Fatalf("the refused token has scope %q, want none", scope)
+		}
+		fake.tokenPermissions = grant
+		if token, err := client.Token(ctx, 9); err != nil || token != "ghs_fake_9_2" {
+			t.Fatalf("the next Token(9) = (%q, %v), want a new, narrower token", token, err)
+		}
+		if fake.grantReads != 1 {
+			t.Fatalf("grant reads = %d, want one: the retry reuses the cached grant", fake.grantReads)
+		}
+	})
+
+	// GitHub answers a mint that names no permission with every permission the installation
+	// holds, so a grant that leaves none of the seven reads gets no mint at all.
+	t.Run("refused: an installation granting none of the seven reads", func(t *testing.T) {
+		fake := &fakeGitHub{
+			t: t, installationID: 9, tokenExpiresAt: time.Now().Add(time.Hour),
+			installationGranted: map[string]string{"administration": "write", "actions": "none", "workflows": "write"},
+			tokenPermissions:    map[string]string{"administration": "write", "workflows": "write"},
+		}
+		client := newTestClient(t, fake)
+		for range 2 {
+			token, err := client.Token(ctx, 9)
+			if err == nil || token != "" || !strings.Contains(err.Error(), "grants none of the reads") {
+				t.Fatalf("Token(9) = (%q, %v), want no token and a refusal naming the missing reads", token, err)
+			}
+		}
+		if fake.tokenMints != 0 || len(fake.tokenBodies) != 0 {
+			t.Fatalf("access_tokens calls = %d with bodies %q, want none", fake.tokenMints, fake.tokenBodies)
+		}
+		if fake.grantReads != 1 {
+			t.Fatalf("grant reads = %d, want one: the second refusal reuses the cached grant", fake.grantReads)
+		}
+	})
+
+	for _, tc := range []struct {
+		name     string
+		answered map[string]string
+		extra    string
+	}{
+		{"a permission the body did not name", widened("administration", "read"), "administration: read"},
+		{"a permission the body did not name, at no access word", widened("administration", ""), "administration at an access GitHub does not give"},
+		{"an empty permission name", widened("", "read"), "a permission whose name GitHub does not give"},
+		{"a named permission at write", widened("statuses", "write"), "statuses: write"},
+		{"a named permission at a level GitHub does not give", widened("contents", "maintain"), "contents at an access GitHub does not give"},
+		// An answer that is not GitHub's can name anything, the token among it, and a refusal
+		// never quotes a word that is not GitHub's own.
+		{"a permission named by the token", widened("ghs_fake_9_1", "write"), "a permission whose name GitHub does not give"},
+		{"a permission named by a JWT", widened("eyJhbGciOiJSUzI1NiJ9.e30.c2ln", "read"), "a permission whose name GitHub does not give"},
+		{"a named permission at the token", widened("contents", "ghs_fake_9_1"), "contents at an access GitHub does not give"},
+		{
+			"the installation's whole grant, which a mint whose body was dropped gets",
+			map[string]string{
+				"actions": "read", "checks": "write", "contents": "write", "issues": "write", "metadata": "read",
+				"pull_requests": "write", "statuses": "write", "workflows": "write",
+			},
+			"checks: write",
+		},
+	} {
+		t.Run("refused: "+tc.name, func(t *testing.T) {
+			fake := &fakeGitHub{t: t, installationID: 9, tokenExpiresAt: time.Now().Add(time.Hour), tokenPermissions: tc.answered}
+			client := newTestClient(t, fake)
+			token, err := client.Token(ctx, 9)
+			if err == nil || token != "" || !strings.Contains(err.Error(), tc.extra) {
+				t.Fatalf("Token(9) = (%q, %v), want no token and a refusal naming %s", token, err, tc.extra)
+			}
+			if strings.Contains(err.Error(), "ghs_fake") || strings.Contains(err.Error(), "eyJ") {
+				t.Fatalf("the refusal %q quotes the token or a JWT", err)
+			}
+			if scope := client.TokenScope("ghs_fake_9_1"); scope != "" {
+				t.Fatalf("the refused token is credited to scope %q, want none", scope)
+			}
+			fake.tokenPermissions = reads
+			again, err := client.Token(ctx, 9)
+			if err != nil || again != "ghs_fake_9_2" || fake.tokenMints != 2 {
+				t.Fatalf("the next Token(9) = (%q, %v) after %d mints, want a second mint's token: the refused one is not cached", again, err, fake.tokenMints)
+			}
+			if len(fake.tokenBodies) != 2 || fake.tokenBodies[0] != asked || fake.tokenBodies[1] != asked {
+				t.Fatalf("the access_tokens bodies = %q, want two, each exactly %s", fake.tokenBodies, asked)
+			}
+		})
+	}
+
+	// The rate reading counts the calls of each token the client minted under its installation
+	// (WithRateCounter). A refused token is registered with no installation, so a call made with
+	// it counts for none, while the call of the token minted next is counted.
+	t.Run("refused: the token is counted under no installation", func(t *testing.T) {
+		fake, client := startRateGitHub(t, WithRateCounter(githubrate.NewCounter()))
+		fake.answerGrant(`{"contents":"read","metadata":"read"}`)
+		fake.answerPermissions(`{"contents":"read","metadata":"read","statuses":"read"}`)
+		if token, err := client.Token(ctx, 7); err == nil || token != "" {
+			t.Fatalf("Token(7) = (%q, %v), want no token and a refusal", token, err)
+		}
+		if _, status, _, err := client.Read(ctx, "ghs_rate_7_1", "/repos/acme/web/pulls/1"); err != nil || status != http.StatusOK {
+			t.Fatalf("a read with the refused token: status %d, %v", status, err)
+		}
+		if core, graphql := client.OwnCalls(7); len(core) != 0 || len(graphql) != 0 {
+			t.Fatalf("installation 7's own calls after a read with the refused token are core %v and GraphQL %v, want none", core, graphql)
+		}
+		fake.answerPermissions(`{"contents":"read","metadata":"read"}`)
+		token, err := client.Token(ctx, 7)
+		if err != nil || token != "ghs_rate_7_2" {
+			t.Fatalf("the next Token(7) = (%q, %v), want the second mint's token", token, err)
+		}
+		if _, status, _, err := client.Read(ctx, token, "/repos/acme/web/pulls/1"); err != nil || status != http.StatusOK {
+			t.Fatalf("a read with the accepted token: status %d, %v", status, err)
+		}
+		if core, _ := client.OwnCalls(7); fmt.Sprint(core) != "map[other:1]" {
+			t.Fatalf("installation 7's own core calls after a read with the accepted token are %v, want map[other:1]", core)
+		}
+	})
+}
+
+// Every installation lookup can supply the mint's grant for ten minutes, including a forced
+// token refresh. At the grant's expiry, a mint refreshes it and asks for a read granted since.
+func TestTokenReusesFreshInstallationGrants(t *testing.T) {
+	for _, lookup := range []string{"repository", "list", "live list", "cold ID"} {
+		t.Run(lookup, func(t *testing.T) {
+			ctx := context.Background()
+			grant := map[string]string{"contents": "write", "metadata": "read", "actions": "none", "administration": "write"}
+			fake := &fakeGitHub{
+				t: t, installations: map[string]string{"acme/web": "read"}, installationID: 9,
+				tokenExpiresAt: time.Now().Add(time.Hour), installationGranted: grant,
+				tokenPermissions: map[string]string{"contents": "read", "metadata": "read"},
+				appInstallations: []map[string]any{{"id": 9, "permissions": grant}},
+			}
+			client := newTestClient(t, fake)
+			now := time.Now()
+			client.grants.now = func() time.Time { return now }
+			var err error
+			switch lookup {
+			case "repository":
+				_, err = client.Installed(ctx, "acme", "web")
+			case "list":
+				_, err = client.ListInstallations(ctx)
+			case "live list":
+				_, err = client.ReadInstallations(ctx)
+			}
+			if err != nil {
+				t.Fatalf("warm the grant cache: %v", err)
+			}
+			mint := func() {
+				t.Helper()
+				client.mu.Lock()
+				delete(client.tokens, 9)
+				client.mu.Unlock()
+				if token, err := client.Token(ctx, 9); err != nil || token == "" {
+					t.Fatalf("Token(9) = (%q, %v), want a token", token, err)
+				}
+			}
+			mint()
+			wantReads := 0
+			if lookup == "cold ID" {
+				wantReads = 1
+			}
+			fake.installationGranted = map[string]string{"contents": "write", "metadata": "read", "statuses": "write"}
+			now = now.Add(10*time.Minute - time.Nanosecond)
+			mint()
+			if fake.grantReads != wantReads {
+				t.Fatalf("ID grant lookups before ten minutes = %d, want %d", fake.grantReads, wantReads)
+			}
+			now = now.Add(time.Nanosecond)
+			mint()
+			if fake.grantReads != wantReads+1 {
+				t.Fatalf("ID grant lookups at ten minutes = %d, want %d", fake.grantReads, wantReads+1)
+			}
+			const before = `{"permissions":{"contents":"read","metadata":"read"}}`
+			const after = `{"permissions":{"contents":"read","metadata":"read","statuses":"read"}}`
+			if !reflect.DeepEqual(fake.tokenBodies, []string{before, before, after}) {
+				t.Fatalf("mint bodies = %q, want write grants narrowed to reads, then a refreshed grant with statuses", fake.tokenBodies)
+			}
+		})
+	}
+}
+
+// A grant can lose a read while the client still holds it, and GitHub then refuses the whole
+// mint. The client forgets that grant, as it forgets a repository's installation after a refused
+// mint, so the next mint reads the grant again and asks only for the reads left.
+func TestARefusedMintReadsTheGrantAgain(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeGitHub{
+		t: t, installations: map[string]string{"acme/web": "read"}, installationID: 9,
+		tokenExpiresAt: time.Now().Add(time.Hour),
+		installationGranted: map[string]string{
+			"actions": "read", "checks": "read", "contents": "read", "issues": "read",
+			"metadata": "read", "pull_requests": "read", "statuses": "read",
+		},
+		tokenPermissions: map[string]string{"contents": "read", "metadata": "read"},
+	}
+	client := newTestClient(t, fake)
+	if _, err := client.Installed(ctx, "acme", "web"); err != nil {
+		t.Fatalf("warm the grant cache: %v", err)
+	}
+	fake.installationGranted = map[string]string{"contents": "read", "metadata": "read"}
+	if token, err := client.Token(ctx, 9); err == nil || token != "" || !strings.Contains(err.Error(), "status 422") {
+		t.Fatalf("Token(9) with a grant that lost reads = (%q, %v), want no token and GitHub's 422", token, err)
+	}
+	token, err := client.Token(ctx, 9)
+	if err != nil || token != "ghs_fake_9_2" {
+		t.Fatalf("the next Token(9) = (%q, %v), want the second mint's token", token, err)
+	}
+	if fake.grantReads != 1 {
+		t.Fatalf("grant reads by installation ID = %d, want one, after the refused mint", fake.grantReads)
+	}
+	const stale = `{"permissions":{"actions":"read","checks":"read","contents":"read","issues":"read","metadata":"read","pull_requests":"read","statuses":"read"}}`
+	const fresh = `{"permissions":{"contents":"read","metadata":"read"}}`
+	if !reflect.DeepEqual(fake.tokenBodies, []string{stale, fresh}) {
+		t.Fatalf("mint bodies = %q, want the stale grant's reads, then the reads left", fake.tokenBodies)
 	}
 }
 

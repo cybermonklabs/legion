@@ -99,8 +99,8 @@ export interface RenderedMarkdown {
 }
 
 /** A surface's last pass over its rendered element, after the link pass has found each
- *  reference anchor and emptied it for its portal: it may style the element or add to it, and it
- *  leaves every anchor where the link pass put it. */
+ *  reference anchor and readied it for its portal (`collectReferenceAnchors`): it may style the
+ *  element or add to it, and it leaves every anchor where the link pass put it. */
 export type DecorateMarkdown = (element: HTMLElement) => void;
 
 /**
@@ -297,11 +297,15 @@ function inertLinks(
     if (!(reference.anchor instanceof HTMLAnchorElement)) {
       return reference;
     }
-    const host = replaced.get(reference.anchor);
-    if (host === undefined) {
+    const span = replaced.get(reference.anchor);
+    if (span === undefined) {
       throw new Error("A reference anchor is not a link of the body it was found in.");
     }
-    return { ...reference, anchor: host };
+    return {
+      ...reference,
+      anchor: span,
+      host: reference.host === reference.anchor ? span : reference.host,
+    };
   });
 }
 
@@ -762,10 +766,17 @@ export function useRenderedMarkdown(
     isFallback,
     isPending,
     portals: [
-      ...referenceAnchors.map(({ anchor, key, marked, reads, route, text }) =>
+      ...referenceAnchors.map(({ anchor, host, key, marked, reads, route, text, wordsKept }) =>
         createPortal(
-          <RefLink anchor={anchor} marked={marked} reads={reads} route={route} text={text} />,
-          anchor,
+          <RefLink
+            anchor={anchor}
+            marked={marked}
+            reads={reads}
+            route={route}
+            text={text}
+            wordsKept={wordsKept}
+          />,
+          host,
           key
         )
       ),
