@@ -472,6 +472,7 @@ test("posts every Stage 3 workflow request through its matching route", async ()
   type WorkflowClient = {
     readonly grant: (body: object) => Promise<unknown>;
     readonly handoffComplete: (body: object) => Promise<unknown>;
+    readonly reviewVerdict: (body: object) => Promise<unknown>;
     readonly issueStatus: (body: object) => Promise<unknown>;
     readonly pullRequestReviewer: (body: object) => Promise<unknown>;
     readonly pullRequestVerdict: (body: object) => Promise<unknown>;
@@ -531,6 +532,47 @@ test("posts every Stage 3 workflow request through its matching route", async ()
         returnTo: 1,
       },
       "handoff-complete.json",
+    ],
+    // A reviewer's completion of reviewing names its verdict, approve or changes, and the head it
+    // reviewed (entry 20261130095336 (step-verdicts)).
+    [
+      "handoffComplete",
+      "/legion/v1/handoff/complete",
+      {
+        grantId: "grant-208",
+        summary: "Reviewed; no finding stands.",
+        verdict: "approve",
+        commit: "c0de0000000000000000000000000000000000ff",
+        handoffId: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13",
+        handoffVersion: 1,
+      },
+      "handoff-complete.json",
+    ],
+    // A review step's verdict on a head that moved past review names the head; the reviewer's
+    // names no issue, since its grant names its own, and the owning architect's names the issue
+    // it accepted. The daemon answers an empty object.
+    [
+      "reviewVerdict",
+      "/legion/v1/review-verdict",
+      {
+        grantId: "grant-208",
+        verdict: "approve",
+        commit: "c0de0000000000000000000000000000000000ff",
+        summary: "The merge forward changes no code that runs.",
+      },
+      "review-verdict.json",
+    ],
+    [
+      "reviewVerdict",
+      "/legion/v1/review-verdict",
+      {
+        grantId: "grant-208",
+        verdict: "changes",
+        commit: "c0de0000000000000000000000000000000000ff",
+        issue: "LEGION-209",
+        summary: "The merge forward breaks the parser.",
+      },
+      "review-verdict.json",
     ],
     [
       "issueStatus",
@@ -684,6 +726,19 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       { grantId: "grant-208", to: "implementing", reason: "test failed" },
       "phase-backward.json",
     ],
+    // An architect's move out of accepting names the issue and the head it sends back.
+    [
+      "phaseBackward",
+      "/legion/v1/phase/backward",
+      {
+        grantId: "grant-208",
+        to: "testing",
+        reason: "the proof is thin",
+        issue: "LEGION-209",
+        commit: "c0ffee",
+      },
+      "phase-backward.json",
+    ],
     [
       "phaseRetry",
       "/legion/v1/phase/retry",
@@ -693,7 +748,7 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     [
       "signOff",
       "/legion/v1/signoff",
-      { grantId: "grant-208", issue: "LEGION-208" },
+      { grantId: "grant-208", issue: "LEGION-208", commit: "c0ffee" },
       "signoff.json",
     ],
     [
@@ -1049,7 +1104,7 @@ test("a refusal of a stale request is shown with its code and sentence after one
       operation: "signOff",
       retriedAs: "sign_off",
       route: "/legion/v1/signoff",
-      body: { grantId: "grant-208", issue: "LEGION-208" },
+      body: { grantId: "grant-208", issue: "LEGION-208", commit: "c0ffee" },
       sentence:
         "the sign-off was asked for generation 1 of LEGION-208, and LEGION-208 is on generation 2 now. Read the issue again before you sign it off. This sign-off changed nothing.",
     },
@@ -1058,7 +1113,7 @@ test("a refusal of a stale request is shown with its code and sentence after one
       operation: "signOff",
       retriedAs: "sign_off",
       route: "/legion/v1/signoff",
-      body: { grantId: "grant-208", issue: "LEGION-208" },
+      body: { grantId: "grant-208", issue: "LEGION-208", commit: "c0ffee" },
       sentence:
         "the sign-off was asked of run 1 of the step at place 2 of task a of LEGION-208, and LEGION-208 stands at run 2 of the step at place 2 of task a now. Read the evidence of the run that stands before you sign it off. This sign-off changed nothing.",
     },
@@ -1071,6 +1126,7 @@ test("a refusal of a stale request is shown with its code and sentence after one
         issue: "LEGION-208",
         to: "implementing",
         reason: "the review found no test of the refusal",
+        commit: "c0ffee",
       },
       sentence:
         "the backward move was asked for generation 1 of LEGION-208, and LEGION-208 is on generation 2 now. Read the issue again before you move it back. This move changed nothing.",
@@ -1084,6 +1140,7 @@ test("a refusal of a stale request is shown with its code and sentence after one
         issue: "LEGION-208",
         to: "implementing",
         reason: "the review found no test of the refusal",
+        commit: "c0ffee",
       },
       sentence:
         "the backward move was asked of run 1 of the step at place 2 of task a of LEGION-208, and LEGION-208 stands at no run of a step now. Read the run that stands before you move it back. This move changed nothing.",

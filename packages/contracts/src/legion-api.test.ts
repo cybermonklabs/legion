@@ -71,6 +71,7 @@ import {
   LegionRegisterResponse,
   LegionReleaseRecordsRequest,
   LegionReleaseRecordsResponse,
+  LegionReviewVerdictRequest,
   LegionRootCloseRequest,
   LegionSessionActivity,
   LegionSignOffRequest,
@@ -435,6 +436,15 @@ const schemas: Record<string, z.ZodType> = {
   // a name of the rating Go writes and the contract does not read fails the gate above, and the
   // case "the rated completion the daemon reads parses under the contract's names" below.
   "handoff-complete-request-rated.json": LegionHandoffCompleteRequest,
+  // `api.HandoffCompleteRequest` as the reviewer's completion of reviewing sends it (entry
+  // 20261130095336 (step-verdicts)): its verdict approve on the head its record names. Written by
+  // `internal/api`'s TestReviewerVerdictBodiesGolden, with the three below: the reviewer's verdict
+  // past review (`api.ReviewVerdictRequest`), the owner's, which names the issue it is for, and
+  // their empty answer.
+  "handoff-complete-request-reviewer.json": LegionHandoffCompleteRequest,
+  "review-verdict-request.json": LegionReviewVerdictRequest,
+  "review-verdict-request-owner.json": LegionReviewVerdictRequest,
+  "review-verdict.json": LegionEmptyResponse,
   // Nor this one: the daemon's verdict on each case of a rating, which internal/api's
   // TestPlanRatingCasesGolden posts as its raw body to the completion that ends a retro and writes
   // down as the route answered it, so that the case "the request schema takes exactly the ratings
@@ -2302,13 +2312,52 @@ test("the state says which contract it was built at", () => {
   expect(LegionStateResponse.parse(wrong).contract).toEqual({ caller: contract });
 });
 
-// An architect's backward move names the issue it moves from accepting; a phase worker's may
-// leave it out, since its grant names its own.
-test("a backward move may name its issue", () => {
+// An architect's backward move names the issue it moves from accepting and the head it sends back;
+// a phase worker's may leave both out, since its grant names its own issue and its move is no
+// verdict.
+test("a backward move may name its issue and its head", () => {
   const move = { grantId: "grant-208", to: "testing", reason: "the proof is thin" };
   expect(LegionPhaseBackwardRequest.safeParse(move).success).toBeTrue();
   expect(LegionPhaseBackwardRequest.safeParse({ ...move, issue: "LEGION-209" }).success).toBeTrue();
   expect(LegionPhaseBackwardRequest.safeParse({ ...move, issue: "" }).success).toBeFalse();
+  expect(
+    LegionPhaseBackwardRequest.safeParse({ ...move, issue: "LEGION-209", commit: "c0ffee" }).success
+  ).toBeTrue();
+  expect(LegionPhaseBackwardRequest.safeParse({ ...move, commit: "" }).success).toBeFalse();
+});
+
+// The owner's sign-off is its approve at the head it names (entry 20261130095336 (step-verdicts)).
+// The daemon still takes one that names no head from an older plugin, so the mirror does too, and
+// refuses a blank head.
+test("a sign-off may name the head it accepts", () => {
+  const signOff = { grantId: "grant-208", issue: "LEGION-208" };
+  expect(LegionSignOffRequest.safeParse({ ...signOff, commit: "c0ffee" }).success).toBeTrue();
+  expect(LegionSignOffRequest.safeParse(signOff).success).toBeTrue();
+  expect(LegionSignOffRequest.safeParse({ ...signOff, commit: "" }).success).toBeFalse();
+});
+
+// A review step's verdict past review takes the reviewer's two words alone, names its head, and
+// names an issue only where the architect sends it; a blank one of either is refused.
+test("a review verdict takes approve or changes on a named head", () => {
+  const verdict = {
+    grantId: "grant-208",
+    verdict: "approve",
+    commit: "c0ffee",
+    summary: "The merge forward changes no code that runs.",
+  };
+  expect(LegionReviewVerdictRequest.safeParse(verdict).success).toBeTrue();
+  expect(
+    LegionReviewVerdictRequest.safeParse({ ...verdict, verdict: "changes", issue: "LEGION-209" })
+      .success
+  ).toBeTrue();
+  for (const wrong of [
+    { ...verdict, verdict: "pass" },
+    { ...verdict, commit: "" },
+    { ...verdict, issue: "" },
+    { ...verdict, testedCommit: "c0ffee" },
+  ]) {
+    expect(LegionReviewVerdictRequest.safeParse(wrong).success).toBeFalse();
+  }
 });
 
 // Check c4: every schema the module exports whose name does not end in `Response` is a body the
@@ -2445,6 +2494,16 @@ test("every request the plugin sends parses and names its required fields", () =
       { grantId: "grant-208", to: "implementing", reason: "test failed" },
     ],
     [
+      "review verdict",
+      LegionReviewVerdictRequest,
+      {
+        grantId: "grant-208",
+        verdict: "approve",
+        commit: "c0ffee",
+        summary: "The merge forward changes no code that runs.",
+      },
+    ],
+    [
       "phase retry",
       LegionPhaseRetryRequest,
       { grantId: "grant-208", issue: "LEGION-208", decision: "retry" },
@@ -2454,7 +2513,11 @@ test("every request the plugin sends parses and names its required fields", () =
       LegionEscalateRequest,
       { grantId: "grant-208", issue: "LEGION-208", reason: "needs controller triage" },
     ],
-    ["signoff", LegionSignOffRequest, { grantId: "grant-208", issue: "LEGION-208" }],
+    [
+      "signoff",
+      LegionSignOffRequest,
+      { grantId: "grant-208", issue: "LEGION-208", commit: "c0ffee" },
+    ],
     [
       "root close",
       LegionRootCloseRequest,

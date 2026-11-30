@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { readFile } from "node:fs/promises"
 import { resolve } from "node:path"
-import type { LegionRole } from "@legion/contracts"
+import { LEGION_ROLES, type LegionRole } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import type { LegionPhase } from "@legion/contracts/legion-api"
 import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client"
@@ -9,6 +9,7 @@ import {
   type ClaimCapability,
   legionToolDescription,
   PHASE_OP_SENTENCES,
+  PHASE_OPS,
 } from "@legion/pi-shared/legion-phase-ops"
 import { stateAtPhase } from "@legion/pi-shared/test/daemon-state"
 import { withImageManifest } from "@legion/pi-shared/test/image-manifest"
@@ -104,6 +105,7 @@ async function daemon(
     "/legion/v1/state": state,
     "/legion/v1/grants": await daemonFixture("grant.json"),
     "/legion/v1/handoff/complete": await daemonFixture("handoff-complete.json"),
+    "/legion/v1/review-verdict": await daemonFixture("review-verdict.json"),
     "/legion/v1/phase/backward": {},
     "/legion/v1/claims/release-records": RELEASE_RECORDS,
   }
@@ -163,6 +165,11 @@ const implementer: ClaimCapability = {
 /** The branch-head lookup of a tool that must never signal readiness for an update. */
 const noBranchHead = async (): Promise<never> => {
   throw new Error("no branch-head lookup expected")
+}
+
+/** The handoff report of a tool that must never complete a phase. */
+const noHandoffReport = async (): Promise<never> => {
+  throw new Error("no handoff report expected")
 }
 
 const grantRequest = {
@@ -245,9 +252,13 @@ test("a named look of a running issue reaches the daemon through executeLegionTo
   })
 })
 
-test("declares the six phase-worker operations under one op, and names the Envoy publish tool as Claude Code shows it", () => {
+// The phase ops are defined once, in `PHASE_OPS`, and every host's `legion` tool serves that list:
+// this MCP tool and pi-legion's (`packages/pi-legion/src/tools.test.ts` holds the same of it), so
+// the two list the same phase ops, review_verdict among them.
+test("declares the phase ops, PHASE_OPS, under one op, and names the Envoy publish tool as Claude Code shows it", () => {
   const definition = legionToolDefinition()
   expect(definition.name).toBe("legion")
+  expect(definition.inputSchema.properties?.["op"]).toMatchObject({ enum: [...PHASE_OPS] })
   expect(definition.inputSchema).toMatchObject({
     properties: {
       op: {
@@ -257,22 +268,42 @@ test("declares the six phase-worker operations under one op, and names the Envoy
           "handoff_complete",
           "request_backward_move",
           "ready_for_update",
+          "review_verdict",
           "read_build",
         ],
       },
       issue: { type: "string" },
       since: { type: "string" },
       summary: { type: "string" },
-      verdict: { enum: ["pass", "pending", "fail"] },
+      verdict: { enum: ["pass", "pending", "fail", "approve", "changes"] },
       wake_at: { type: "string" },
       plan_rating: { type: "integer", minimum: 1, maximum: 5 },
       plan_reason: { type: "string" },
       return_to: { type: "integer", minimum: 1 },
       reason: { type: "string" },
+      commit: { type: "string" },
       round: { type: "string" },
     },
     required: ["op"],
   })
+  // The exact fields, in order (toMatchObject above admits extra keys).
+  expect(Object.keys(definition.inputSchema.properties ?? {})).toEqual([
+    "op",
+    "issue",
+    "since",
+    "summary",
+    "verdict",
+    "wake_at",
+    "check_opened_at",
+    "look_id",
+    "plan_rating",
+    "plan_reason",
+    "return_to",
+    "to",
+    "reason",
+    "commit",
+    "round",
+  ])
   // The texts this host passes the shared template: the Envoy publish tool by its name as Claude
   // Code shows it, and the phase-op sentences it puts before and after handoff_complete's
   // contract. Where the template places each is the template's own test
@@ -281,7 +312,10 @@ test("declares the six phase-worker operations under one op, and names the Envoy
     legionToolDescription({
       envoyPublish: "mcp__legion__envoy_publish",
       before: PHASE_OP_SENTENCES.readRecord + PHASE_OP_SENTENCES.readReleaseRecords,
-      after: PHASE_OP_SENTENCES.requestBackwardMove + PHASE_OP_SENTENCES.readBuild,
+      after:
+        PHASE_OP_SENTENCES.requestBackwardMove +
+        PHASE_OP_SENTENCES.reviewVerdict +
+        PHASE_OP_SENTENCES.readBuild,
     }),
   )
 })
@@ -560,7 +594,7 @@ test("refuses before the claim registered, an operation a phase worker has not, 
   await expect(
     executeLegionTool(runtime, { op: "set_status", issue: "LEGION-208" }),
   ).rejects.toThrow(
-    "op is one of read_record, read_release_records, handoff_complete, request_backward_move, ready_for_update, read_build",
+    "op is one of read_record, read_release_records, handoff_complete, request_backward_move, ready_for_update, review_verdict, read_build",
   )
   await expect(
     executeLegionTool(runtime, { op: "read_record", issue: "LEGION-208", summary: "x" }),
@@ -569,6 +603,86 @@ test("refuses before the claim registered, an operation a phase worker has not, 
     "handoff_complete requires summary",
   )
   expect(requests).toEqual([])
+})
+
+// The agent of each review step sends its verdict on a head that moved after that step passed
+// through this tool's review_verdict, the shared phase op: a fresh grant with the verdict, the head
+// and the summary, posted to `POST /legion/v1/review-verdict`. That agent is the reviewer, which
+// runs on Claude Code where `worker_backends` puts it there, and the architect that owns the issue
+// and runs its acceptance, whose call names the issue it accepted (this host's executor is the
+// shared one). Every other claim, the planner's, the implementer's, the tester's and the merger's,
+// is refused it by its role before any request.
+test("review_verdict posts a review step's agent's verdict and commit, and is refused to every other session before any request", async () => {
+  const head = "e".repeat(40)
+  const call = {
+    op: "review_verdict",
+    verdict: "approve",
+    commit: head,
+    summary: "The retro commit changes no code that runs.",
+  }
+  const reviewer: ClaimCapability = {
+    ...implementer,
+    sessionID: "ses_reviewer",
+    role: "reviewer",
+    claimToken: "legion-legion-legion-208-reviewer",
+  }
+  const owner: ClaimCapability = {
+    ...implementer,
+    sessionID: "ses_architect",
+    role: "architect",
+    claimToken: "legion-legion-legion-208-architect",
+  }
+  const runtimeOf = (daemon: LegionDaemonClient, claim: ClaimCapability) => ({
+    daemon,
+    claim: () => claim,
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+  })
+  const { client, requests } = await daemon()
+  await expect(executeLegionTool(runtimeOf(client, reviewer), call)).resolves.toEqual({})
+  await expect(
+    executeLegionTool(runtimeOf(client, owner), { ...call, issue: "LEGION-210" }),
+  ).resolves.toEqual({})
+  expect(requests).toEqual([
+    { ...grantRequest, body: { ...grantRequest.body, sessionId: "ses_reviewer" } },
+    {
+      method: "POST",
+      path: "/legion/v1/review-verdict",
+      body: {
+        grantId: "grant-for-one-command",
+        verdict: "approve",
+        commit: head,
+        summary: "The retro commit changes no code that runs.",
+      },
+    },
+    { ...grantRequest, body: { ...grantRequest.body, sessionId: "ses_architect" } },
+    {
+      method: "POST",
+      path: "/legion/v1/review-verdict",
+      body: {
+        grantId: "grant-for-one-command",
+        verdict: "approve",
+        commit: head,
+        issue: "LEGION-210",
+        summary: "The retro commit changes no code that runs.",
+      },
+    },
+  ])
+
+  // Every other claim is refused before any request: the stub records none of them.
+  const others = await daemon()
+  const roles = LEGION_ROLES.filter((each) => each !== "reviewer" && each !== "architect")
+  expect(roles).toEqual(["planner", "implementer", "tester", "merger"])
+  for (const role of roles) {
+    await expect(
+      executeLegionTool(runtimeOf(others.client, { ...implementer, role }), call),
+    ).rejects.toThrow(
+      new Error(
+        `review_verdict is the verdict of a review step's agent, the reviewer or the architect that owns the issue, and this session is the ${role}'s`,
+      ),
+    )
+  }
+  expect(others.requests).toEqual([])
 })
 
 // R6: a role reads which plugin build its own process runs. The build is this module's own

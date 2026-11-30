@@ -1,0 +1,6 @@
+{
+  "grantId": "grant-for-one-command",
+  "verdict": "approve",
+  "commit": "c0de0000000000000000000000000000000000ff",
+  "summary": "The merge forward changes no code that runs."
+}
