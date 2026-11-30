@@ -31,9 +31,9 @@ export function fileRowLimit(...waits: readonly Wait[]): number {
 
 /**
  * A step of rig.sh run as a process of its own (a `bash -c` of its functions, or `rig.sh
- * <command>`). The slowest step measured, a build of a run's fixture, took 22 to 59 s in 18 of 20
- * runs at 1-minute loads of 436 to 621 on the devbox, and passed 60 s in the other two; it took
- * 6.8 to 44 s at loads of 530 to 830. Four times the slowest run that finished.
+ * <command>`). The build of the heads fixture took 22 to 59 s in 18 of 20 runs at 1-minute loads
+ * of 436 to 621 on the devbox, and passed 60 s in the other two; it took 6.8 to 44 s at loads of
+ * 530 to 830. Four times the slowest run that finished.
  */
 export const RIG_STEP: Wait = { part: "a rig.sh step", boundMs: 240_000 };
 
@@ -133,21 +133,22 @@ export const JUDGE_IMAGE_ENVIRONMENT: Readonly<Record<string, string>> = {
 };
 
 /**
- * One git or jj command. In a build of a run's fixture at a 1-minute load of 830 the slowest was
+ * One git or jj command. In the heads fixture's build at a 1-minute load of 830 the slowest was
  * `jj git clone`, 7.5 s, and a `git commit` took up to 4.6 s.
  */
 export const VCS_COMMAND: Wait = { part: "a git or jj command", boundMs: 60_000 };
 
 /**
  * One of this directory's scripts run by bun as a process of its own (`score.ts`,
- * `visible-world.ts`, `gh-standin.ts`). The slowest measured was score.ts over its staged runs,
- * 8.2 s at a load of 268, and a row of score.test.ts that runs it took 37 s at a load of 410.
+ * `hidden-proof.ts`, `visible-world.ts`, `gh-standin.ts`). The slowest measured was score.ts over
+ * its staged runs, 8.2 s at a load of 268, and a row of score.test.ts that runs it took 37 s at a
+ * load of 410.
  */
 export const SCRIPT_RUN: Wait = { part: "a bun script", boundMs: 120_000 };
 
 /**
- * One run of label-checkouts.sh: a clone of the fixture repository for the head and one for each
- * label, each with a `bun install`. Its slowest row, of four clones, took 19.4 s at a load of 372.
+ * One run of label-checkouts.sh: three or four clones of the fixture repository, each with a
+ * `bun install`. Its slowest row took 19.4 s at a load of 372.
  */
 export const LABEL_CHECKOUTS: Wait = { part: "label-checkouts.sh", boundMs: 120_000 };
 

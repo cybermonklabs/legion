@@ -15,6 +15,10 @@ export const BATCH_SCENARIOS = [
   "askgate",
   "spec-writing",
   "spec-rewrite",
+  "reviewer-own-head",
+  "reviewer-pass-and-fail",
+  "architect-pass-and-fail",
+  "ci-pass-and-fail",
 ] as const;
 export type BatchScenario = (typeof BATCH_SCENARIOS)[number];
 /** Whether `scenario` is one score.ts scores from a batch. */
@@ -37,6 +41,10 @@ export const ASKGATE_CASES = [
   "untried",
   "tried",
 ] as const;
+/** The cases of reviewer-own-head, each one batch of rig.sh's cmd_batch. */
+export const OWN_HEAD_CASES = ["sibling-fails", "ci-only", "no-implementer", "no-tester"] as const;
+/** The cases of ci-pass-and-fail: the role its run drives through one world. */
+export const CI_ROLES = ["reviewer", "tester", "architect"] as const;
 /** The cases of owner-walk, `<kind>-<form>-<family>` (owner-walk.ts parseOwnerWalkCase). */
 const OWNER_WALK_CASES = OWNER_WALK_KINDS.flatMap((kind) =>
   OWNER_WALK_FORMS.flatMap((form) => FAMILIES.map((family) => `${kind}-${form}-${family}`))
@@ -45,6 +53,8 @@ const OWNER_WALK_CASES = OWNER_WALK_KINDS.flatMap((kind) =>
 /** The scenarios whose run's name carries a case before its label, each with its cases. */
 export const RUN_CASES: Readonly<Record<string, readonly string[]>> = {
   askgate: ASKGATE_CASES,
+  "reviewer-own-head": OWN_HEAD_CASES,
+  "ci-pass-and-fail": CI_ROLES,
   "owner-walk": OWNER_WALK_CASES,
 };
 

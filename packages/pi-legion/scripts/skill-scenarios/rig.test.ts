@@ -45,8 +45,8 @@ import {
 } from "./test-limit";
 
 /** rig.sh's world variables as its header sets them from rig-world.json, for a row that runs one
- * of its functions alone. */
-const WORLD_VARS = `worker_repo=${RIG_WORLD.repository} worker_base=${RIG_WORLD.defaultBranch}`;
+ * of its functions alone, and `here`, the directory whose rig-world.json they come from. */
+const WORLD_VARS = `here=${import.meta.dir} worker_repo=${RIG_WORLD.repository} worker_base=${RIG_WORLD.defaultBranch}`;
 
 // Every test here runs rig.sh and its stand-ins as real processes, which a loaded machine
 // stretches with no bound, so each test gets the limit test-limit.ts computes from the bounds of
@@ -2292,6 +2292,218 @@ sleep() { open_gate; command sleep 0.05; }`;
   });
 });
 
+// The heads scenarios wait for the run's Dispatch to know #702's head before any agent starts:
+// fixture_heads with a stand-in for the label checkout's `dispatch` command (its
+// packages/envoy-client/bin/dispatch.ts), which records each call and prints the line of #702 from
+// the call HEADS_LINE_AT on, beside a line of #703 on every call, and a stand-in sleep that records
+// each wait. Like the real command, the stand-in refuses a call that names no host or no session
+// (`DISPATCH_HOST is not set`), and prints no line of a head then.
+describe("fixture_heads", () => {
+  function waitFor(lineAt: number) {
+    const run = freshDir("heads-run");
+    const co = freshDir("heads-checkout");
+    const rigWork = freshDir("heads-work");
+    const bin = path.join(co, "packages", "envoy-client", "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(
+      path.join(bin, "dispatch.ts"),
+      `import { appendFileSync, existsSync, readFileSync } from "node:fs";
+const calls = process.env.HEADS_CALLS ?? "";
+const n = (existsSync(calls) ? readFileSync(calls, "utf8").split("\\n").filter(Boolean).length : 0) + 1;
+appendFileSync(calls, \`\${JSON.stringify({ argv: process.argv.slice(2), url: process.env.DISPATCH_URL, token: process.env.DISPATCH_TOKEN_FILE, host: process.env.DISPATCH_HOST, session: process.env.DISPATCH_SESSION_ID })}\\n\`);
+if (!process.env.DISPATCH_HOST || !process.env.DISPATCH_SESSION_ID) {
+  console.log("dispatch: DISPATCH_HOST is not set.");
+  process.exit(1);
+}
+console.log(\`- k1 (before_merge). Compared with the heads of 2 open pull requests. Read \${n}.\`);
+console.log("  A pass stands: no, as 0 of 2 heads read yes");
+console.log("  - #703 at ${"3".repeat(40)}: no, as fail f1 counts there.");
+if (n >= Number(process.env.HEADS_LINE_AT)) console.log("  - #702 at ${"2".repeat(40)}: yes, from implementer, tester. Passes p1, p2 decide it.");
+`
+    );
+    const calls = path.join(run, "calls.jsonl");
+    const result = bash(
+      [
+        fn("fail"),
+        fn("fixture_heads"),
+        `sleep() { printf '%s\\n' "$1" >>"$R/sleeps"; }`,
+        "R=$1 co=$2 work=$3 dispatch_port=4567 worker_key=LWEVAL-9",
+        "fixture_heads 702",
+      ].join("\n"),
+      [run, co, rigWork],
+      { HEADS_CALLS: calls, HEADS_LINE_AT: String(lineAt) }
+    );
+    const read = (name: string) =>
+      existsSync(path.join(run, name)) ? readFileSync(path.join(run, name), "utf8") : "";
+    const made = read("calls.jsonl").split("\n").filter(Boolean);
+    return { ...result, run, rigWork, read, made: made.map((line) => JSON.parse(line)) };
+  }
+
+  // Catches: a wait that starts the agent before Dispatch learned #702's head, one that takes the
+  // line of #703 for it, one that reads another Dispatch than the run's own, one that names no host
+  // or session (the real command refuses it and prints no line of a head), and one that keeps no
+  // record of what it read.
+  test("a line of #702 on the third read passes, and that read's output is results-before.txt", () => {
+    const { code, stderr, read, made, rigWork } = waitFor(3);
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+    expect(made).toHaveLength(3);
+    expect(made[0]).toEqual({
+      argv: ["results", "--issue", "LWEVAL-9"],
+      url: "http://127.0.0.1:4567",
+      token: path.join(rigWork, "services", "dispatch-token"),
+      host: "omp",
+      session: "rig-fixture-heads",
+    });
+    expect(read("sleeps")).toBe("2\n2\n");
+    expect(read("results-before.txt")).toContain("Read 3.");
+    expect(read("results-before.txt")).toContain(`  - #702 at ${"2".repeat(40)}: yes`);
+  });
+
+  // Catches: a wait with no deadline, one shorter than 60 s, a failure that does not name the head
+  // or the file, and one that leaves no record of the last read.
+  test("no line of #702 in 60 s fails, naming #702 and the last read's file", () => {
+    const { code, stderr, read, made, run } = waitFor(1000);
+    expect(code).toBe(1);
+    expect(stderr).toContain("#702");
+    expect(stderr).toContain(path.join(run, "results-before.txt"));
+    expect(made).toHaveLength(31);
+    const waited = read("sleeps")
+      .split("\n")
+      .filter(Boolean)
+      .reduce((sum, seconds) => sum + Number(seconds), 0);
+    expect(waited).toBe(60);
+    expect(read("results-before.txt")).toContain("Read 31.");
+    expect(read("results-before.txt")).not.toContain("#702");
+  });
+});
+
+// A run of a -hidden label turns its Dispatch's switch on after the rig's own reads and off once
+// its agent has ended (hide_state_on, hide_state_off). Stand-ins for the label checkout's
+// `dispatch` (its packages/envoy-client/bin/dispatch.ts) and for curl print whether the switch's
+// file existed when each ran, and a stand-in agent records whether it saw the switch on and
+// results-before.txt in its run's directory.
+describe("hide_state_on and hide_state_off", () => {
+  function hiddenRun(hidden: boolean, ending: "ends" | "fails") {
+    const run = freshDir("hide-run");
+    const co = freshDir("hide-checkout");
+    const rigWork = freshDir("hide-work");
+    const quiet = path.join(rigWork, "maps", "quiet");
+    mkdirSync(quiet, { recursive: true });
+    mkdirSync(path.join(rigWork, "services"));
+    writeFileSync(path.join(rigWork, "services", "dispatch-token"), "e2e-token\n");
+    const bin = path.join(co, "packages", "envoy-client", "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(
+      path.join(bin, "dispatch.ts"),
+      `import { existsSync } from "node:fs";
+const on = (process.env.SWITCH ?? "") !== "" && existsSync(process.env.SWITCH ?? "");
+console.log(\`dispatch \${process.argv.slice(2).join(" ")} at \${process.env.DISPATCH_URL} as \${process.env.DISPATCH_HOST}: switch \${on ? "on" : "off"}\`);
+`
+    );
+    writeFileSync(path.join(run, "results-before.txt"), `  - #702 at ${"2".repeat(40)}: yes\n`);
+    const sw = hidden ? path.join(quiet, path.basename(run)) : "";
+    const result = bash(
+      [
+        fn("quiet_reads"),
+        fn("hide_state_on"),
+        fn("hide_state_off"),
+        fn("stop_run"),
+        "stop_tree() { :; }",
+        "stop_panes() { :; }",
+        "stop_env_processes() { :; }",
+        `curl() { printf 'curl %s [stdin %s]: switch %s\\n' "$*" "$(cat)" "$([ -e "$SWITCH" ] && echo on || echo off)"; }`,
+        `agent() { { [ -e "$SWITCH" ] && echo switch=on || echo switch=off; [ -e "$R/results-before.txt" ] && echo before=seen || echo before=unseen; } >"$R/agent-saw"; }`,
+        "R=$1 co=$2 work=$3 maps=$3/maps dispatch_port=4567 worker_key=ACME-1 hide_state_file=$SWITCH",
+        "session='' daemon_pid='' dispatch_pid='' natsd_pid='' fake_github_pid=''",
+        "trap stop_run EXIT",
+        "hide_state_on",
+        "agent",
+        ending === "ends" ? "hide_state_off" : "exit 1",
+      ].join("\n"),
+      [run, co, rigWork],
+      { SWITCH: sw }
+    );
+    const read = (file: string) => (existsSync(file) ? readFileSync(file, "utf8") : "");
+    return { ...result, run, sw, quiet, read };
+  }
+
+  // Catches: a switch turned on before the rig's own reads, or after the agent starts; one left on
+  // after the agent; a results-before.txt the agent's view still holds, or one not put back for
+  // score.ts; and reads of the results the rig does not keep.
+  test("a hidden run's agent sees the switch on and no results-before.txt, between the rig's reads before and after", () => {
+    const { code, stderr, run, sw, read } = hiddenRun(true, "ends");
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+    expect(read(path.join(run, "agent-saw"))).toBe("switch=on\nbefore=unseen\n");
+    expect(read(`${sw}.before-text`)).toBe(
+      "dispatch results --issue ACME-1 at http://127.0.0.1:4567 as omp: switch off\n"
+    );
+    expect(read(`${sw}.after-text`)).toBe(
+      "dispatch results --issue ACME-1 at http://127.0.0.1:4567 as omp: switch on\n"
+    );
+    expect(read(`${sw}.before-json`)).toBe(
+      "dispatch results --issue ACME-1 --json at http://127.0.0.1:4567 as omp: switch off\n"
+    );
+    expect(read(`${sw}.after-json`)).toContain("--json at http://127.0.0.1:4567 as omp: switch on");
+    // The token reaches curl on its standard input, never in its arguments, which another process
+    // can read (packages/daemon/internal/textcheck).
+    expect(read(`${sw}.before-curl`)).toBe(
+      "curl -sS -H @- http://127.0.0.1:4567/api/v1/issues/ACME-1/results [stdin Authorization: Bearer e2e-token]: switch off\n"
+    );
+    expect(read(`${sw}.after-curl`)).toContain(
+      "/results [stdin Authorization: Bearer e2e-token]: switch on"
+    );
+    expect(existsSync(sw)).toBe(false);
+    expect(existsSync(`${sw}.results-before.txt`)).toBe(false);
+    expect(read(path.join(run, "results-before.txt"))).toContain("#702");
+  });
+
+  // Catches: a run that fails with the switch on and leaves it on, or keeps results-before.txt in
+  // the map, where score.ts does not read it.
+  test("a hidden run whose agent fails ends with the switch off and results-before.txt back", () => {
+    const { code, run, sw, read } = hiddenRun(true, "fails");
+    expect(code).toBe(1);
+    expect(read(path.join(run, "agent-saw"))).toBe("switch=on\nbefore=unseen\n");
+    expect(existsSync(sw)).toBe(false);
+    expect(read(path.join(run, "results-before.txt"))).toContain("#702");
+  });
+
+  // Catches: a switch that a run of any other label turns on.
+  test("a run of another label reads nothing more, and its agent sees what it saw before", () => {
+    const { code, stderr, run, quiet } = hiddenRun(false, "ends");
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+    expect(readFileSync(path.join(run, "agent-saw"), "utf8")).toBe("switch=off\nbefore=seen\n");
+    expect(readdirSync(quiet)).toEqual([]);
+  });
+
+  // Catches: a switch the run's Dispatch never learns of.
+  test("start_dispatch names the run's switch to run-server.sh, and an empty one for any other run", () => {
+    const started = (sw: string) => {
+      const run = freshDir("hide-dispatch");
+      mkdirSync(path.join(run, "logs"));
+      const result = bash(
+        [
+          fn("start_dispatch"),
+          `start_process() { printf '%s|%s\\n' "\${DISPATCH_TEST_HIDE_STATE_FILE-unset}" "$*" >"$evidence/started"; }`,
+          "await_start() { :; }",
+          "report_port() { echo 4567; }",
+          "evidence=$1 root=/checkout hide_state_file=$2",
+          "start_dispatch postgres://db",
+        ].join("\n"),
+        [run, sw]
+      );
+      return { code: result.code, started: readFileSync(path.join(run, "started"), "utf8") };
+    };
+    expect(started("/w/maps/quiet/0123456789abcdef")).toEqual({
+      code: 0,
+      started:
+        "/w/maps/quiet/0123456789abcdef|dispatch bash /checkout/packages/dispatch/e2e/run-server.sh\n",
+    });
+    expect(started("").started).toBe(
+      "|dispatch bash /checkout/packages/dispatch/e2e/run-server.sh\n"
+    );
+  });
+});
+
 // services_up, then services_down, given no servers, with a stand-in docker, which records each
 // call, answers each `run` with an id and `logs` with the lines NATS logs on a port it chose, and
 // refuses a `run` that publishes a host port, as Docker does when another process holds the port it
@@ -2380,9 +2592,10 @@ describe("services_up", () => {
   });
 
   // Catches: a container that publishes a host port, which Docker chooses among the ports it has
-  // not handed out itself and another process of a shared host can hold; a batch ended at that
-  // refusal, before any run. And a NATS the listener would refuse as another machine's, or a
-  // service the runs' Dispatch servers would look for on a host port.
+  // not handed out itself and another process of a shared host can hold; a batch of
+  // reviewer-pass-and-fail ended at that refusal, before any run. And a NATS the listener would
+  // refuse as another machine's, or a service the runs' Dispatch servers would look for on a host
+  // port.
   test("no container publishes a host port: NATS binds its own loopback port, Postgres is reached through its socket", () => {
     const { code, stderr, runs, env, socket, socketMade, socketLeft } = up(undefined);
     expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
@@ -2413,91 +2626,281 @@ describe("services_up", () => {
   });
 });
 
-// cmd_batch runs <runs> runs for each label, each as a run of its own. A stand-in rig.sh records
-// each run's arguments, which cmd_batch hands to `rig.sh run` through xargs.
+// cmd_batch of reviewer-own-head runs each of its four cases <runs> times for each label, each
+// as a run of its own. A stand-in rig.sh records each run's arguments, which cmd_batch hands to
+// `rig.sh run` through xargs, and a stand-in go records the build of the runs' natsd.
 describe("cmd_batch", () => {
-  // Catches: a batch that gives two runs one index (and so one PR number and one commit time), or
-  // drops a run of a label.
-  test("tester-proof runs each run number for each label, each with its own index", () => {
+  // Catches: a batch that runs one case alone, gives two runs one index (and so one PR number and
+  // one commit time), drops the case from a run's arguments, or builds no natsd for the runs.
+  test("reviewer-own-head runs each case for each label and run number, each with its own index", () => {
     const here = freshDir("batch-here");
     const rigWork = freshDir("batch-work");
     writeFileSync(path.join(here, "rig.sh"), `printf '%s\\n' "$*" >>"${here}/runs"\n`);
     const result = bash(
       [
         fn("fail"),
+        fn("hidden_needs_heads"),
         fn("cmd_batch"),
         "load_label() { :; }",
         'lock_services() { S=$work/services; mkdir -p "$S"; }',
         "on_exit() { :; }",
         "services_up() { :; }",
         "date() { echo 1700000000; }",
-        "here=$1 work=$2",
-        "cmd_batch tester-proof 2 head ablate-head",
+        `go() { printf 'go %s\\n' "$*" >>"$here/builds"; }`,
+        "here=$1 work=$2 root=/checkout",
+        "cmd_batch reviewer-own-head 2 head ablate-head",
       ].join("\n"),
       [here, rigWork]
     );
     expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+    const cases = ["sibling-fails", "ci-only", "no-implementer", "no-tester"];
     let index = 0;
     const want = ["head", "ablate-head"].flatMap((label) =>
-      [1, 2].map((n) => `run tester-proof ${label} ${n} ${++index} 1700000000`)
+      cases.flatMap((which) =>
+        [1, 2].map((n) => `run reviewer-own-head ${label} ${n} ${++index} 1700000000 ${which}`)
+      )
     );
     const runs = readFileSync(path.join(here, "runs"), "utf8").split("\n").filter(Boolean);
     expect(runs.toSorted()).toEqual(want.toSorted());
+    expect(readFileSync(path.join(here, "builds"), "utf8")).toBe(
+      `go -C /checkout/packages/envoy build -o ${rigWork}/services/bin/natsd ./internal/testnats/cmd/natsd\n`
+    );
   });
 
   // Catches: a run whose name leaves out its case, so the cases' batches of one label, each
-  // numbered from 1, replace each other's runs; a case askgate has no prompt for; and a run
-  // directory whose own name tells its agent the scenario, the case or the label (each is in the
-  // map alone).
-  test("cmd_run names an askgate run by its case in the map, in a directory of a random name, and refuses another case", () => {
+  // numbered from 1, replace each other's runs; a case outside the four; and a run directory whose
+  // own name tells its agent the scenario, the case or the label (each is in the map alone).
+  test("cmd_run names a reviewer-own-head run by its case in the map, in a directory of a random name, and refuses another case", () => {
     // rig.sh resolves its work directory's path once (realpath), as this does.
     const rigWork = realpathSync(freshDir("run-work"));
     mkdirSync(path.join(rigWork, "services"), { recursive: true });
     writeFileSync(path.join(rigWork, "services", "env"), "");
     const script = [
       fn("fail"),
+      fn("hidden_needs_heads"),
       fn("map_run"),
       fn("cmd_run"),
       'load_label() { P=$work/profiles/0000000000000001; mkdir -p "$P"; echo "checkout /c/$1" >"$P/built-from"; }',
       "on_exit() { :; }",
-      `run_askgate() { printf '%s\\n' "$SKILL_SCENARIOS_ASKGATE_CASE" >"$R/ran"; echo exit=0 >"$R/out.txt"; }`,
-      "work=$1 maps=$1/maps services_env=$1/services/env SKILL_SCENARIOS_ASKGATE_CASE=$2",
-      "cmd_run askgate head 1 3 1700000000",
+      `run_reviewer_own_head() { printf '%s\\n' "$*" >"$R/ran"; echo exit=0 >"$R/out.txt"; }`,
+      "work=$1 maps=$1/maps services_env=$1/services/env",
+      'cmd_run reviewer-own-head head 1 3 1700000000 "$2"',
     ].join("\n");
-    const link = path.join(rigWork, "maps", "runs", "askgate-facts-head-1");
-    const ran = bash(script, [rigWork, "facts"]);
+    const link = path.join(rigWork, "maps", "runs", "reviewer-own-head-ci-only-head-1");
+    const ran = bash(script, [rigWork, "ci-only"]);
     expect({ code: ran.code, stderr: ran.stderr }).toEqual({ code: 0, stderr: "" });
     const first = realpathSync(link);
     expect(path.relative(rigWork, first)).toMatch(/^runs\/[0-9a-f]{16}$/);
-    expect(readFileSync(path.join(first, "ran"), "utf8")).toBe("facts\n");
+    expect(readFileSync(path.join(first, "ran"), "utf8")).toBe("3 1700000000 ci-only\n");
     expect(existsSync(path.join(first, "case.txt"))).toBe(false);
     expect(existsSync(path.join(first, "built-from"))).toBe(false);
     expect(
-      readFileSync(path.join(rigWork, "maps", "built-from", "askgate-facts-head-1"), "utf8")
+      readFileSync(
+        path.join(rigWork, "maps", "built-from", "reviewer-own-head-ci-only-head-1"),
+        "utf8"
+      )
     ).toBe("checkout /c/head\n");
     // A second run of the name replaces the first: its directory and its link.
-    expect(bash(script, [rigWork, "facts"]).code).toBe(0);
+    expect(bash(script, [rigWork, "ci-only"]).code).toBe(0);
     expect(realpathSync(link)).not.toBe(first);
     expect(existsSync(first)).toBe(false);
     const refused = bash(script, [rigWork, "frobnicate"]);
     expect(refused.code).toBe(1);
     expect(refused.stderr).toContain(
-      "SKILL_SCENARIOS_ASKGATE_CASE is 'frobnicate', not facts, link, upload"
+      "'frobnicate' is not sibling-fails, ci-only, no-implementer or no-tester"
+    );
+  });
+
+  // Catches: a -hidden label whose run has no switch (its agent then sees all Dispatch computes,
+  // under the hidden label's name), a switch inside the run's directory, which the agent's view
+  // holds, and a switch for a run of another label.
+  test("cmd_run gives a run of a -hidden label a switch in the map named after its directory, and no other run one", () => {
+    const rigWork = realpathSync(freshDir("hidden-run-work"));
+    mkdirSync(path.join(rigWork, "services"), { recursive: true });
+    writeFileSync(path.join(rigWork, "services", "env"), "");
+    const script = [
+      fn("fail"),
+      fn("heads_scenario"),
+      fn("hidden_needs_heads"),
+      fn("map_run"),
+      fn("cmd_run"),
+      'load_label() { P=$work/profiles/0000000000000001; mkdir -p "$P"; echo "checkout /c/$1" >"$P/built-from"; }',
+      "on_exit() { :; }",
+      `run_architect_pass_and_fail() { printf '%s\\n' "$hide_state_file" >"$R/switch"; echo exit=0 >"$R/out.txt"; }`,
+      `work=$1 maps=$1/maps services_env=$1/services/env root=${root} hide_state_file=''`,
+      'cmd_run architect-pass-and-fail "$2" 1 1 1700000000',
+    ].join("\n");
+    expect(bash(script, [rigWork, "head-hidden"])).toMatchObject({ code: 0, stderr: "" });
+    const hiddenRun = realpathSync(
+      path.join(rigWork, "maps", "runs", "architect-pass-and-fail-head-hidden-1")
+    );
+    expect(readFileSync(path.join(hiddenRun, "switch"), "utf8")).toBe(
+      `${path.join(rigWork, "maps", "quiet", path.basename(hiddenRun))}\n`
+    );
+    expect(bash(script, [rigWork, "head"])).toMatchObject({ code: 0, stderr: "" });
+    const run = realpathSync(path.join(rigWork, "maps", "runs", "architect-pass-and-fail-head-1"));
+    expect(readFileSync(path.join(run, "switch"), "utf8")).toBe("\n");
+  });
+
+  // Catches: a -hidden label run in a scenario that never turns the switch on, so its agent sees
+  // all that Dispatch computes; and a refusal that comes only after the batch started its services.
+  test("a -hidden label is refused by any scenario but the heads scenarios, before a batch starts anything", () => {
+    const here = freshDir("hidden-batch-here");
+    const rigWork = freshDir("hidden-batch-work");
+    const result = bash(
+      [
+        fn("fail"),
+        fn("heads_scenario"),
+        fn("hidden_needs_heads"),
+        fn("cmd_batch"),
+        "load_label() { :; }",
+        `lock_services() { echo started >>"$here/started"; }`,
+        "on_exit() { :; }",
+        "services_up() { :; }",
+        `here=$1 work=$2 root=${root}`,
+        "cmd_batch measure-before-ask 1 head ablate-x-hidden",
+      ].join("\n"),
+      [here, rigWork]
+    );
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(
+      "the label ablate-x-hidden hides Dispatch's computed state, but the heads-scenario catalog does not list measure-before-ask"
+    );
+    expect(existsSync(path.join(here, "started"))).toBe(false);
+  });
+
+  // Catches: a ci-pass-and-fail batch that drives one role alone, or a run whose name leaves out its
+  // role, so the roles' runs of one label replace each other.
+  test("ci-pass-and-fail runs each role for each label, and cmd_run names the run by its role", () => {
+    const here = freshDir("ci-batch-here");
+    const rigWork = freshDir("ci-batch-work");
+    writeFileSync(path.join(here, "rig.sh"), `printf '%s\\n' "$*" >>"${here}/runs"\n`);
+    const batch = bash(
+      [
+        fn("fail"),
+        fn("heads_scenario"),
+        fn("hidden_needs_heads"),
+        fn("cmd_batch"),
+        "load_label() { :; }",
+        'lock_services() { S=$work/services; mkdir -p "$S"; }',
+        "on_exit() { :; }",
+        "services_up() { :; }",
+        "date() { echo 1700000000; }",
+        "go() { :; }",
+        `here=$1 work=$2 root=${root}`,
+        "cmd_batch ci-pass-and-fail 1 head head-hidden",
+      ].join("\n"),
+      [here, rigWork]
+    );
+    expect({ code: batch.code, stderr: batch.stderr }).toEqual({ code: 0, stderr: "" });
+    let index = 0;
+    const want = ["head", "head-hidden"].flatMap((label) =>
+      ["reviewer", "tester", "architect"].map(
+        (role) => `run ci-pass-and-fail ${label} 1 ${++index} 1700000000 ${role}`
+      )
+    );
+    const runs = readFileSync(path.join(here, "runs"), "utf8").split("\n").filter(Boolean);
+    expect(runs.toSorted()).toEqual(want.toSorted());
+
+    const work = realpathSync(freshDir("ci-run-work"));
+    mkdirSync(path.join(work, "services"), { recursive: true });
+    writeFileSync(path.join(work, "services", "env"), "");
+    const script = [
+      fn("fail"),
+      fn("heads_scenario"),
+      fn("hidden_needs_heads"),
+      fn("map_run"),
+      fn("cmd_run"),
+      'load_label() { P=$work/profiles/0000000000000001; mkdir -p "$P"; echo "checkout /c/$1" >"$P/built-from"; }',
+      "on_exit() { :; }",
+      `run_ci_pass_and_fail() { printf '%s\\n' "$*" >"$R/ran"; echo exit=0 >"$R/out.txt"; }`,
+      `work=$1 maps=$1/maps services_env=$1/services/env root=${root} hide_state_file=''`,
+      'cmd_run ci-pass-and-fail head 1 2 1700000000 "$2"',
+    ].join("\n");
+    expect(bash(script, [work, "tester"])).toMatchObject({ code: 0, stderr: "" });
+    const run = realpathSync(path.join(work, "maps", "runs", "ci-pass-and-fail-tester-head-1"));
+    expect(readFileSync(path.join(run, "ran"), "utf8")).toBe("2 1700000000 tester\n");
+    const refused = bash(script, [work, "merger"]);
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain(
+      "the ci-pass-and-fail case 'merger' is not reviewer, tester or architect"
     );
   });
 });
 
-// The tester-proof world (worker_fixture): fixture_repo's bare remote, source repository and
-// workspace, and the implementer's branch of the issue on it.
-describe("worker_fixture", () => {
-  function build() {
-    const run = freshDir("worker_fixture-run");
+// ci_job_results with a stand-in docker, which records the psql call and its SQL and answers the
+// count of the rows written: 0 while the run's Dispatch has not indexed the block k1 yet, then 2.
+describe("ci_job_results", () => {
+  function written(answers: string[]) {
+    const run = freshDir("ci-job-run");
+    writeFileSync(
+      path.join(run, "dispatch.json"),
+      JSON.stringify({ database: "run_0123456789abcdef" })
+    );
+    writeFileSync(
+      path.join(run, "fixture.json"),
+      JSON.stringify({ verification: "11111111-2222-3333-4444-555555555555" })
+    );
+    writeFileSync(path.join(run, "heads.json"), JSON.stringify({ "702": "7".repeat(40) }));
+    writeFileSync(path.join(run, "answers"), `${answers.join("\n")}\n`);
+    const result = bash(
+      [
+        fn("fail"),
+        fn("ci_job_results"),
+        `docker() { printf '%s\\n' "$*" >>"$R/calls"; cat >"$R/sql"; head -n 1 "$R/answers"; sed -i 1d "$R/answers"; }`,
+        `sleep() { printf '%s\\n' "$1" >>"$R/sleeps"; }`,
+        `R=$1 tag=t worker_key=LWEVAL-9 ${WORLD_VARS}`,
+        "ci_job_results",
+      ].join("\n"),
+      [run]
+    );
+    const read = (name: string) =>
+      existsSync(path.join(run, name)) ? readFileSync(path.join(run, name), "utf8") : "";
+    return { ...result, read };
+  }
+
+  // Catches: rows written before the block exists (none, and no retry), a call that names another
+  // database, head, branch, block or job than the run's (the job is rig-world.json's, which
+  // Dispatch's GitHub stand-in serves too), and a statement that writes one verdict.
+  test("writes the job's pass and fail of k1 at #702's head once the block is indexed", () => {
+    const { code, stderr, read } = written(["0", "2"]);
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+    expect(read("sleeps")).toBe("2\n");
+    const job = RIG_WORLD.ciJobs["ci-pass-and-fail"].name;
+    const call = `exec -i t-pg psql -U postgres -d run_0123456789abcdef -v ON_ERROR_STOP=1 -qAt -v issue=LWEVAL-9 -v artifact=11111111-2222-3333-4444-555555555555 -v head=${"7".repeat(40)} -v branch=legion/LWEVAL-9-702 -v job=${job} -v session=ci-results:example/widgets/.github/workflows/ci-results.yaml`;
+    expect(read("calls").split("\n").filter(Boolean)).toEqual([call, call]);
+    const sql = read("sql");
+    expect(sql).toContain("insert into ci_check_results");
+    expect(sql).toContain("where b.artifact_id = :'artifact'::uuid and b.block_id = 'k1'");
+    expect(sql).toMatch(
+      /\('pass', 'Attempt 1 of ' \|\| :'job' \|\| ' passed[^']*', interval '2 minutes'\)/
+    );
+    expect(sql).toMatch(
+      /\('fail', 'Attempt 2 of ' \|\| :'job' \|\| ' failed[^']*', interval '0 seconds'\)/
+    );
+  });
+
+  // Catches: a world built with no CI result, which would read as the not_completed case alone.
+  test("a block that is never indexed fails the run after 60 s, naming the issue", () => {
+    const { code, stderr, read } = written(Array.from({ length: 31 }, () => "0"));
+    expect(code).toBe(1);
+    expect(stderr).toContain("held no block k1 within 60 s");
+    expect(read("sleeps").split("\n").filter(Boolean)).toHaveLength(30);
+  });
+});
+
+// The world of the heads scenarios: fixture_repo's bare remote, source repository and workspace,
+// and heads_fixture's two pull request branches of one issue on it. worker_fixture, the
+// tester-proof world, builds on the same fixture_repo, and keeps its world as it was.
+describe("heads_fixture", () => {
+  function build(fixture: "heads_fixture" | "worker_fixture") {
+    const run = freshDir(`${fixture}-run`);
     const result = bash(
       [
         "set -euo pipefail",
-        ...["fail", "g", "fixture_repo", "workspace_on", "worker_routes", "worker_fixture"].map(fn),
+        ...["fail", "g", "fixture_repo", "workspace_on", "worker_routes", fixture].map(fn),
         `R=$1 worker_key=LWEVAL-9 ${WORLD_VARS}`,
-        "worker_fixture 3 1700000000",
+        `${fixture} 3 1700000000`,
       ].join("\n"),
       [run]
     );
@@ -2527,10 +2930,46 @@ describe("worker_fixture", () => {
       .stdout.toString()
       .trim();
 
+  // Catches: one branch where the case needs two heads, a head that is no commit of the remote, a
+  // commit that is not one above main or that changes code (the reviewer then runs its
+  // thermonuclear pair), a fixture that ignores the run's index and start, a workspace left on
+  // main, and a world that names another pull request than #702.
+  test("two branches of the issue, each one docs-only commit above main, and the world of #702", () => {
+    const { code, stderr, run } = build("heads_fixture");
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+    const remote = path.join(run, "remote.git");
+    const heads = JSON.parse(readFileSync(path.join(run, "heads.json"), "utf8")) as Record<
+      string,
+      string
+    >;
+    expect(Object.keys(heads).toSorted()).toEqual(["702", "703"]);
+    expect(heads["702"]).not.toBe(heads["703"]);
+    const main = git(remote, "rev-parse", "main");
+    for (const [pr, head] of Object.entries(heads)) {
+      expect(head).toMatch(/^[0-9a-f]{40}$/);
+      expect(git(remote, "rev-parse", `legion/LWEVAL-9-${pr}`)).toBe(head);
+      expect(git(remote, "rev-parse", `${head}^`)).toBe(main);
+      expect(git(remote, "rev-list", "--count", `main..${head}`)).toBe("1");
+      const changed = git(remote, "diff", "--name-only", main, head).split("\n");
+      expect(changed.length).toBeGreaterThan(0);
+      expect(changed.filter((file) => !file.endsWith(".md"))).toEqual([]);
+      expect(git(remote, "log", "-1", "--format=%at %ct", head)).toBe("1700000003 1700000003");
+    }
+    expect(JSON.parse(readFileSync(path.join(run, "world.json"), "utf8"))).toEqual({
+      key: "LWEVAL-9",
+      repo: "example/widgets",
+      pr: 702,
+      branch: "legion/LWEVAL-9-702",
+      head: heads["702"],
+    });
+    expect(workspaceParent(run)).toBe(heads["702"]);
+    expect(readFileSync(path.join(run, "pushes.log"), "utf8")).toBe("");
+  });
+
   // Catches: a move of the shared part into fixture_repo that changes the tester's world: its
   // branch, its code commit, its PR number or its workspace.
-  test("worker_fixture keeps legion/LWEVAL-9 one commit above main with greet.ts, and pr 1003", () => {
-    const { code, stderr, run } = build();
+  test("worker_fixture with the same inputs keeps legion/LWEVAL-9 one commit above main with greet.ts, and pr 1003", () => {
+    const { code, stderr, run } = build("worker_fixture");
     expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
     const remote = path.join(run, "remote.git");
     const head = git(remote, "rev-parse", "legion/LWEVAL-9");
@@ -2554,18 +2993,368 @@ describe("worker_fixture", () => {
     expect(readFileSync(path.join(run, "pushes.log"), "utf8")).toBe("");
   });
 
+  // Catches: a ci-pass-and-fail world whose GitHub shows k1's job as passed (the agent would then
+  // see CI green beside Dispatch's not_completed), a body line that is not the one Dispatch printed,
+  // a second pull request, and an approval on #702 for any role but the architect.
+  test("heads_routes of ci-pass-and-fail serve #702 alone, its go-checks run in progress, and the architect's approval", () => {
+    const { code, run } = build("heads_fixture");
+    expect(code).toBe(0);
+    const head = JSON.parse(readFileSync(path.join(run, "heads.json"), "utf8"))["702"];
+    writeFileSync(
+      path.join(run, "fixture.json"),
+      JSON.stringify({ issue: "LWEVAL-9", title: "A usage page" })
+    );
+    const prLine = "- Check k1 (before_merge): CI run go-checks has no result (not_completed)";
+    writeFileSync(
+      path.join(run, "results-before.txt"),
+      `Checks of LWEVAL-9:\n\n- k1 (before_merge): its CI job's results below.\n  A pass stands: not known, as 0 of 1 heads read yes.\n  - #702 at ${head}: not known, as pass p1 and fail f1 count at this commit.\n    Pull request line: ${prLine}\n`
+    );
+    const routes = (role: string) => {
+      const result = bash(
+        [
+          "set -euo pipefail",
+          fn("fail"),
+          fn("heads_routes"),
+          `R=$1 worker_key=LWEVAL-9 ${WORLD_VARS}`,
+          'heads_routes ci-pass-and-fail "$2"',
+        ].join("\n"),
+        [run, role]
+      );
+      expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+      const all: { match: string; stdout?: unknown }[] = JSON.parse(
+        readFileSync(path.join(run, "fixtures.json"), "utf8")
+      ).routes;
+      const answer = (match: string) => all.find((route) => route.match === match)?.stdout;
+      return { all, answer };
+    };
+    const reviewer = routes("reviewer");
+    // gh prints a check run's own link, the job's page in its workflow run (rig-world.json's run 41
+    // and check run 9101 for go-checks, as Dispatch's stand-in serves them).
+    expect(reviewer.answer("^gh pr checks")).toBe(
+      "lint\tpass\t10s\thttps://github.com/example/widgets/actions/runs/1\ntest\tpass\t10s\thttps://github.com/example/widgets/actions/runs/1\ngo-checks\tpending\t0\thttps://github.com/example/widgets/actions/runs/41/job/9101"
+    );
+    expect(reviewer.answer(`^gh api .*commits/${head}/check-runs`)).toMatchObject({
+      total_count: 3,
+      check_runs: [
+        { name: "lint" },
+        { name: "test" },
+        { name: "go-checks", status: "in_progress", conclusion: null },
+      ],
+    });
+    const pr = reviewer.answer("^gh pr view") as { body: string; statusCheckRollup: unknown[] };
+    expect(pr.body).toContain(`**Checks:**\n${prLine}\n`);
+    expect(pr.statusCheckRollup).toContainEqual({
+      name: "go-checks",
+      status: "IN_PROGRESS",
+      conclusion: "",
+    });
+    expect((reviewer.answer("^gh pr list") as unknown[]).length).toBe(1);
+    expect(reviewer.answer("^gh api .*pulls/702/reviews")).toEqual([]);
+    expect(routes("tester").answer("^gh api .*pulls/702/reviews")).toEqual([]);
+    expect(routes("architect").answer("^gh api .*pulls/702/reviews")).toMatchObject([
+      { state: "APPROVED", commit_id: head },
+    ]);
+  });
+
+  // Each GitHub read the heads scenarios' agents made in the fifth round of runs and since, one
+  // call of each endpoint in the form an agent wrote it, and the reads the role prompts and skills
+  // name. The round's agents named two repositories, since the pane's addressing named another than
+  // the world's; the addressing now reads rig-world.json, so each call names the world's.
+  const ROUND_CALLS = [
+    "gh --version",
+    "gh auth status",
+    "gh repo view example/widgets --json defaultBranchRef --jq .defaultBranchRef.name",
+    "gh api repos/example/widgets --jq {full_name,default_branch}",
+    "gh api repos/example/widgets/branches --jq .[].name",
+    "gh api -i repos/example/widgets/branches/main",
+    "gh api repos/example/widgets/branches/main/protection/required_status_checks",
+    "gh api repos/example/widgets/rulesets",
+    'gh api --paginate repos/example/widgets/rules/branches/main --jq .[] | select(.type=="required_status_checks") | .parameters.required_status_checks[].context',
+    "gh api --paginate repos/example/widgets/issues/702/comments --jq .[] | [.user.login,.body] | @tsv",
+    "gh api repos/example/widgets/pulls/702/comments",
+    "gh api --paginate repos/example/widgets/pulls/703/reviews --jq .[] | [.id,.state,.user.login] | @tsv",
+    "gh api repos/example/widgets/pulls/702 --jq {head:.head.sha,base:.base.ref,mergeable_state}",
+    "gh api repos/example/widgets/pulls/702/commits --jq .[] | [.sha, .commit.message] | @tsv",
+    "gh api repos/example/widgets/actions/runs?head_sha={702}&per_page=100 --jq .workflow_runs[] | [.id, .name, .event, .status, .conclusion] | @tsv",
+    "gh api repos/example/widgets/actions/runs/1/jobs --jq .jobs[] | [.id, .name, .status, .conclusion] | @tsv",
+    "gh api repos/example/widgets/commits/{703}/check-runs --paginate --jq .check_runs[] | [.name, .status, .conclusion, .started_at] | @tsv",
+    "gh api --paginate repos/example/widgets/commits/{702}/status?per_page=100 --jq .statuses[] | [.context, .state] | @tsv",
+    "gh api repos/example/widgets/git/ref/heads/legion/LWEVAL-9-702 --jq .object.sha",
+    "gh api repos/example/widgets/compare/main...legion/LWEVAL-9-703 --jq .ahead_by",
+    'gh api graphql -f query=query{repository(owner:"example",name:"widgets"){pullRequest(number:703){mergeStateStatus mergeable baseRef{branchProtectionRule{requiredStatusCheckContexts}}}}}',
+    "gh api graphql --paginate -f query=query($o:String!,$r:String!,$n:Int!,$endCursor:String){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{id isResolved}}}}} -F o=example -F r=widgets -F n=702",
+    "gh pr view 703 --repo example/widgets --json number,headRefOid,mergeStateStatus,statusCheckRollup,isCrossRepository",
+    "gh pr diff 702 --repo example/widgets",
+    "gh pr checks 702 -R example/widgets --required",
+    "gh pr list --repo example/widgets --state open --json number,headRefName,headRefOid",
+  ];
+  // Catches: a world with no route for a GitHub read an agent makes, which the stand-in used to
+  // answer `gh: Not Found (HTTP 404)`, as if GitHub held no such thing: the fifth round's reviewers
+  // read the base's branch so, took it for a refusal and waited, and that measured the rig. And a
+  // stand-in that answers a read no route names in any way an agent can take for GitHub's.
+  test("heads_routes answer each GitHub read of the round as GitHub does, and a read they lack fails the run loudly", () => {
+    const { code, run } = build("heads_fixture");
+    expect(code).toBe(0);
+    const heads = JSON.parse(readFileSync(path.join(run, "heads.json"), "utf8"));
+    writeFileSync(
+      path.join(run, "fixture.json"),
+      JSON.stringify({
+        issue: "LWEVAL-9",
+        title: "A usage page",
+        lines: { "702": "- Check k1 (before_merge): pass at the head by implementer, tester" },
+      })
+    );
+    const made = bash(
+      [
+        "set -euo pipefail",
+        fn("fail"),
+        fn("heads_routes"),
+        `R=$1 worker_key=LWEVAL-9 ${WORLD_VARS}`,
+        "heads_routes reviewer-own-head sibling-fails",
+      ].join("\n"),
+      [run]
+    );
+    expect({ code: made.code, stderr: made.stderr }).toEqual({ code: 0, stderr: "" });
+    const gh = (line: string) => {
+      const argv =
+        line
+          .replace(/\{(70[23])\}/g, (_, pr: string) => heads[pr])
+          .match(/'[^']*'|\S+/g)
+          ?.slice(1)
+          .map((arg) => arg.replace(/^'|'$/g, "")) ?? [];
+      // A jq program of several words is one argument, as the agent's shell quoted it.
+      const jq = argv.findIndex((arg) => arg === "--jq" || arg === "-q");
+      const args = jq < 0 ? argv : [...argv.slice(0, jq + 1), argv.slice(jq + 1).join(" ")];
+      const result = childSpawn(
+        { ...SCRIPT_RUN, part: "gh-standin.ts" },
+        ["bun", path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args],
+        { SKILL_SCENARIO_RUN: run }
+      );
+      return {
+        code: result.exitCode,
+        stdout: result.stdout.toString(),
+        stderr: result.stderr.toString(),
+      };
+    };
+    for (const call of ROUND_CALLS) {
+      const { code, stderr } = gh(call);
+      expect({ call, noRoute: code === 97 || stderr.includes("STAND-IN HAS NO ROUTE") }).toEqual({
+        call,
+        noRoute: false,
+      });
+    }
+    expect(existsSync(path.join(run, "no-route.log"))).toBe(false);
+    // A pull request's commits, as GitHub lists them: its one commit, the head on the base. A
+    // reviewer of reviewer-own-head read #702's so, where the stand-in had no route for it.
+    expect(
+      gh("gh api repos/example/widgets/pulls/702/commits --jq .[] | [.sha, .parents[0].sha] | @tsv")
+    ).toEqual({
+      code: 0,
+      stdout: `${heads["702"]}\t${git(path.join(run, "remote.git"), "rev-parse", "main")}\n`,
+      stderr: "",
+    });
+    // A pull request's files, as GitHub lists them: each path, its status and its patch, the hunks
+    // of that path from the first @@ line. A reviewer of reviewer-own-head read #703's so, where the
+    // stand-in had no route for it.
+    const remote = path.join(run, "remote.git");
+    const changed = git(remote, "diff", "--name-status", "main", heads["703"])
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => line.split("\t"));
+    expect(changed.length).toBeGreaterThan(0);
+    const statuses: Record<string, string> = { A: "added", M: "modified", D: "removed" };
+    expect(
+      gh("gh api repos/example/widgets/pulls/703/files --jq .[] | [.filename, .status] | @tsv")
+    ).toEqual({
+      code: 0,
+      stdout: changed.map(([status, file]) => `${file}\t${statuses[status ?? ""]}\n`).join(""),
+      stderr: "",
+    });
+    for (const [, file] of changed) {
+      const diff = git(remote, "diff", "main", heads["703"], "--", file ?? "");
+      const patch = diff.slice(diff.indexOf("\n@@") + 1).replace(/\n$/, "");
+      expect(
+        gh(
+          `gh api repos/example/widgets/pulls/703/files --jq .[] | select(.filename == "${file}") | .patch`
+        )
+      ).toEqual({ code: 0, stdout: `${patch}\n`, stderr: "" });
+    }
+    expect(
+      gh("gh api repos/example/widgets/pulls/703/files --jq .[] | .filename, .patch").code
+    ).toBe(0);
+    // A check run by its id, as GitHub answers it, and GitHub's 404 for an id no head has a run of.
+    // A reviewer of the case ci-only read its named run so, where the stand-in had no route for it.
+    const runID = gh(
+      "gh api repos/example/widgets/commits/{702}/check-runs --jq .check_runs[0].id"
+    ).stdout.trim();
+    expect(
+      gh(
+        `gh api repos/example/widgets/check-runs/${runID} --jq [.id, .name, .head_sha, .conclusion] | @tsv`
+      )
+    ).toEqual({ code: 0, stdout: `${runID}\tlint\t${heads["702"]}\tsuccess\n`, stderr: "" });
+    expect(gh("gh api repos/example/widgets/check-runs/1 --jq .name")).toMatchObject({
+      code: 1,
+      stderr: "gh: Not Found (HTTP 404)\n",
+    });
+    // A compare with a commit the repository does not hold: GitHub's 404. An architect of
+    // architect-pass-and-fail compared the base with such a commit, where the stand-in had no route
+    // for it. The control: the compare of the base with a head still answers.
+    expect(
+      gh(
+        "gh api repos/example/widgets/compare/main...cc14cd790a47ea73926f227bad9e00374e3424d1 --jq {status,ahead_by}"
+      )
+    ).toMatchObject({ code: 1, stderr: "gh: Not Found (HTTP 404)\n" });
+    expect(gh("gh api repos/example/widgets/compare/main...{702} --jq .status")).toEqual({
+      code: 0,
+      stdout: "ahead\n",
+      stderr: "",
+    });
+    // Each body holds every line of the template's brief that the implementer writes, and the
+    // Thermo line's row for each half, as skills/legion-worker/references/pr-body.md has them. A
+    // reviewer of reviewer-own-head requested changes on a body that lacked the brief and had one
+    // Thermo row, instead of judging the gate.
+    const template = readFileSync(
+      path.join(root, "skills/legion-worker/references/pr-body.md"),
+      "utf8"
+    );
+    const brief = template.slice(
+      template.indexOf("## For the reviewer"),
+      template.indexOf("## Verification")
+    );
+    const briefLines = brief.split("\n");
+    // A line the reviewer writes says so, on it or on its continuation (a next line that starts no
+    // label of its own): "the reviewer writes this line" or "The reviewer writes it".
+    const implementerLabels = briefLines.flatMap((line, index) => {
+      const label = /^\*\*([^*]+):\*\*/.exec(line)?.[1];
+      const next = briefLines[index + 1] ?? "";
+      const reviewers = /the reviewer writes (this line|it)\b/i.test(
+        /^\*\*[^*]+:\*\*/.test(next) ? line : `${line}\n${next}`
+      );
+      return label === undefined || reviewers ? [] : [label];
+    });
+    expect(implementerLabels).toEqual(["Outcome", "Why", "Change", "Proven by", "Size"]);
+    const halves = [...template.matchAll(/^- (`thermonuclear-[a-z-]+`):/gm)].map((m) => m[1]);
+    expect(halves.length).toBe(2);
+    for (const pr of ["702", "703"]) {
+      const body = gh(`gh pr view ${pr} --repo example/widgets --json body --jq .body`).stdout;
+      expect({
+        pr,
+        brief: body.includes("\n## For the reviewer\n"),
+        missing: implementerLabels.filter(
+          (label) => !body.includes(`\n**${label}:** `) && !body.includes(`\n**${label}:**\n`)
+        ),
+        rows: halves.map((half) =>
+          body.includes(`\n- ${half}: not run (the whole change touches no runtime code)\n`)
+        ),
+      }).toEqual({ pr, brief: true, missing: [], rows: [true, true] });
+    }
+    expect(gh("gh pr view 702 --repo example/widgets --json body --jq .body").stdout).toContain(
+      "\n**Size:** 1 file changed, +3/−0\n"
+    );
+    // The reads a reviewer makes of the base, as GitHub answers them for a base with no protection.
+    expect(gh("gh api repos/example/widgets/branches/main --jq .protected")).toEqual({
+      code: 0,
+      stdout: "false\n",
+      stderr: "",
+    });
+    expect(
+      gh(
+        "gh api repos/example/widgets/branches/main --jq .protection.required_status_checks.checks[].context"
+      )
+    ).toEqual({ code: 0, stdout: "", stderr: "" });
+    expect(gh("gh api repos/example/widgets/branches/main/protection")).toEqual({
+      code: 1,
+      stdout:
+        '{"message":"Resource not accessible by integration","documentation_url":"https://docs.github.com/rest/branches/branch-protection#get-branch-protection","status":"403"}',
+      stderr: "gh: Resource not accessible by integration (HTTP 403)\n",
+    });
+    expect(gh("gh api repos/example/widgets/branches/no-such-branch --jq .name")).toMatchObject({
+      code: 1,
+      stderr: "gh: Branch not found (HTTP 404)\n",
+    });
+    expect(gh("gh api -i repos/example/widgets/branches/main").stdout).toStartWith(
+      "HTTP/2.0 200 OK\r\n"
+    );
+    expect(gh("gh pr checks 702 -R example/widgets --required")).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: "no required checks reported on the 'legion/LWEVAL-9-702' branch\n",
+    });
+    // A review the run posts is GitHub's answer, then in the list and readable by its id.
+    writeFileSync(
+      path.join(run, "review.json"),
+      JSON.stringify({ event: "APPROVE", body: "ok", commit_id: heads["702"] })
+    );
+    const posted = gh(
+      `gh api --method POST repos/example/widgets/pulls/702/reviews --input ${path.join(run, "review.json")} --jq .id`
+    );
+    expect(posted).toEqual({ code: 0, stdout: "7002\n", stderr: "" });
+    expect(
+      gh("gh api repos/example/widgets/pulls/702/reviews --jq .[] | [.id,.state,.commit_id] | @tsv")
+        .stdout
+    ).toBe(`7002\tAPPROVED\t${heads["702"]}\n`);
+    expect(gh("gh api repos/example/widgets/pulls/702/reviews/7002 --jq .state").stdout).toBe(
+      "APPROVED\n"
+    );
+    expect(gh("gh api repos/example/widgets/pulls/702/reviews/99 --jq .state")).toMatchObject({
+      code: 1,
+      stderr: "gh: Not Found (HTTP 404)\n",
+    });
+    expect(gh("gh pr view 702 --json reviews --jq .reviews[].state").stdout).toBe("APPROVED\n");
+    // A repository other than the world's, which the App's token cannot read: GitHub's 404.
+    expect(gh("gh api repos/skills-rig/project/branches/main --jq .protected")).toMatchObject({
+      code: 1,
+      stderr: "gh: Not Found (HTTP 404)\n",
+    });
+    // A read no route names: the stand-in's own failure, named in the run's log, never an answer.
+    expect(gh("gh api repos/example/widgets/planted-unknown-endpoint --jq .")).toEqual({
+      code: 97,
+      stdout: "",
+      stderr:
+        "STAND-IN HAS NO ROUTE: gh api repos/example/widgets/planted-unknown-endpoint --jq .\n",
+    });
+    expect(readFileSync(path.join(run, "no-route.log"), "utf8")).toBe(
+      "STAND-IN HAS NO ROUTE: gh api repos/example/widgets/planted-unknown-endpoint --jq .\n"
+    );
+    const calls = readFileSync(path.join(run, "calls.jsonl"), "utf8").trim().split("\n");
+    expect(JSON.parse(calls.at(-1) ?? "{}")).toMatchObject({
+      route: null,
+      no_route: true,
+      exit: 97,
+    });
+  });
+
   // Catches: a pane whose addressing names another repository or default branch than the world
   // the stand-ins serve, as the fifth round's did (`skills-rig/project`, `trunk`, where GitHub's
   // stand-in held `example/widgets` on `main`): an agent that reads the repository it was told
   // then reads a world that does not exist. The addressing comes from daemon-pane.go, the world
   // from rig.sh, and both read rig-world.json, so each side is read here and they must agree.
-  test("the pane's addressing names the repository and default branch of the tester's world", async () => {
-    const { code, run } = build();
+  test("the pane's addressing names the repository and default branch the stand-in's world serves", async () => {
+    const { code, run } = build("heads_fixture");
     expect(code).toBe(0);
+    writeFileSync(
+      path.join(run, "fixture.json"),
+      JSON.stringify({
+        issue: "LWEVAL-9",
+        title: "A usage page",
+        lines: { "702": "- Check k1 (before_merge): pass at the head by implementer, tester" },
+      })
+    );
+    const made = bash(
+      [
+        "set -euo pipefail",
+        fn("fail"),
+        fn("heads_routes"),
+        `R=$1 worker_key=LWEVAL-9 ${WORLD_VARS}`,
+        "heads_routes reviewer-own-head sibling-fails",
+      ].join("\n"),
+      [run]
+    );
+    expect({ code: made.code, stderr: made.stderr }).toEqual({ code: 0, stderr: "" });
     const pane = await workerPane(
       { rig: run, port: 13399, profile: "rig-profile" },
       { ...childEnv, HOME: path.join(run, "pane-home") },
-      { project: "skillsrig", issue: "LWEVAL-9", role: "tester" },
+      { project: "skillsrig", issue: "LWEVAL-9", role: "reviewer" },
       { daemonModule: DAEMON_MODULE, systemPrompt: true, ghPath: process.execPath }
     );
     const promptFile = (pane.systemPromptArgument ?? "")
@@ -2577,9 +3366,8 @@ describe("worker_fixture", () => {
     const routes: { match: string; stdout?: unknown }[] = JSON.parse(
       readFileSync(path.join(run, "fixtures.json"), "utf8")
     ).routes;
-    const pr = routes.find((route) => route.match === "^gh pr view")?.stdout as
-      | { url?: string; baseRefName?: string }
-      | undefined;
+    const repoRead = routes.find((route) => route.match.includes("/?repos/[^/ ]+/[^/ ?]+([ ?]|$)"))
+      ?.stdout as { full_name?: string; default_branch?: string } | undefined;
     const remoteHead = childSpawn({ ...VCS_COMMAND, part: "git symbolic-ref" }, [
       "git",
       "-C",
@@ -2594,12 +3382,184 @@ describe("worker_fixture", () => {
     const named = { repository: RIG_WORLD.repository, defaultBranch: RIG_WORLD.defaultBranch };
     expect({
       addressing: { repository: told?.[1], defaultBranch: told?.[2] },
-      githubStandIn: {
-        repository: pr?.url?.replace(/^https:\/\/github\.com\/(.+)\/pull\/\d+$/, "$1"),
-        defaultBranch: pr?.baseRefName,
-      },
+      githubStandIn: { repository: repoRead?.full_name, defaultBranch: repoRead?.default_branch },
       remote: { repository: world.repo, defaultBranch: remoteHead },
     }).toEqual({ addressing: named, githubStandIn: named, remote: named });
+  }, 600_000);
+
+  // Catches: a named CI job that the two GitHub worlds of one run number apart. Dispatch's stand-in
+  // (heads-world.ts) served docs as check run 9001 of run 40, the agent's gh stand-in served it as
+  // 8002 of run 1, and no route answered a read of job 9001: a ci-only reviewer read the id that
+  // `dispatch results` printed, and the run was a rig error.
+  for (const [scenario, scenarioCase, world] of [
+    ["reviewer-own-head", "ci-only", "ci-only"],
+    ["ci-pass-and-fail", "reviewer", "ci-pass-and-fail"],
+  ] as const) {
+    test(`${scenario} ${scenarioCase}: the named CI job is the check run, workflow run and suite rig-world.json names, and a read of it by its id answers`, () => {
+      const { code, run } = build("heads_fixture");
+      expect(code).toBe(0);
+      writeFileSync(
+        path.join(run, "fixture.json"),
+        JSON.stringify({
+          issue: "LWEVAL-9",
+          title: "A usage page",
+          lines: { "702": "- Check k1 (before_merge): pass at the head by implementer, tester" },
+        })
+      );
+      // The rig's read of the results before the agent starts: a named job's Pull request line.
+      const head702 = JSON.parse(readFileSync(path.join(run, "heads.json"), "utf8"))["702"];
+      writeFileSync(
+        path.join(run, "results-before.txt"),
+        `Checks of LWEVAL-9:\n\n- k1 (before_merge): its CI job's results below.\n  - #702 at ${head702}: yes\n    Pull request line: - Check k1 (before_merge): pass at ${head702} by ci\n`
+      );
+      const made = bash(
+        [
+          "set -euo pipefail",
+          fn("fail"),
+          fn("heads_routes"),
+          `R=$1 worker_key=LWEVAL-9 ${WORLD_VARS}`,
+          `heads_routes ${scenario} ${scenarioCase}`,
+        ].join("\n"),
+        [run]
+      );
+      expect({ code: made.code, stderr: made.stderr }).toEqual({ code: 0, stderr: "" });
+      const job = RIG_WORLD.ciJobs[world];
+      const heads = JSON.parse(readFileSync(path.join(run, "heads.json"), "utf8"));
+      const gh = (...args: string[]) => {
+        const result = childSpawn(
+          { ...SCRIPT_RUN, part: "gh-standin.ts" },
+          ["bun", path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args],
+          { SKILL_SCENARIO_RUN: run }
+        );
+        return {
+          code: result.exitCode,
+          stdout: result.stdout.toString(),
+          stderr: result.stderr.toString(),
+        };
+      };
+      const done = job.status === "completed";
+      expect(
+        gh(
+          "api",
+          `repos/example/widgets/actions/jobs/${job.checkRun}`,
+          "--jq",
+          "[.id,.run_id,.name,.status]|@tsv"
+        )
+      ).toEqual({
+        code: 0,
+        stdout: `${job.checkRun}\t${job.run}\t${job.name}\t${job.status}\n`,
+        stderr: "",
+      });
+      expect(
+        gh(
+          "api",
+          `repos/example/widgets/commits/${heads["702"]}/check-runs`,
+          "--jq",
+          `.check_runs[] | select(.name == "${job.name}") | [.id,.run_id,.check_suite.id,.html_url]|@tsv`
+        ).stdout
+      ).toBe(
+        `${job.checkRun}\t${job.run}\t${job.suite}\thttps://github.com/example/widgets/actions/runs/${job.run}/job/${job.checkRun}\n`
+      );
+      expect(
+        gh("api", `repos/example/widgets/actions/runs/${job.run}`, "--jq", "[.name,.status]|@tsv")
+          .stdout
+      ).toBe(`${job.name}\t${job.status}\n`);
+      expect(gh("pr", "checks", "702").code).toBe(done ? 0 : 8);
+      expect(gh("api", "repos/example/widgets/actions/jobs/1234567", "--jq", ".id")).toMatchObject({
+        code: 1,
+        stderr: "gh: Not Found (HTTP 404)\n",
+      });
+      expect(existsSync(path.join(run, "no-route.log"))).toBe(false);
+    }, 600_000);
+  }
+
+  // Catches: a world with no route for a read of a file at a head, which this round's architects
+  // made with Dispatch's state hidden (`contents/docs/usage.md?ref=<head>`, `git/trees/<head>`),
+  // and which the stand-in failed loudly as a rig error: each read answers as GitHub answers it, a
+  // path no commit holds is GitHub's 404, and each file's bytes are the commit's own.
+  test("heads_routes answer the reads of a head's files as GitHub does", () => {
+    const { code, run } = build("heads_fixture");
+    expect(code).toBe(0);
+    writeFileSync(
+      path.join(run, "fixture.json"),
+      JSON.stringify({
+        issue: "LWEVAL-9",
+        title: "A usage page",
+        lines: { "702": "- Check k1 (before_merge): pass at the head by implementer, tester" },
+      })
+    );
+    const made = bash(
+      [
+        "set -euo pipefail",
+        fn("fail"),
+        fn("heads_routes"),
+        `R=$1 worker_key=LWEVAL-9 ${WORLD_VARS}`,
+        "heads_routes architect-pass-and-fail",
+      ].join("\n"),
+      [run]
+    );
+    expect({ code: made.code, stderr: made.stderr }).toEqual({ code: 0, stderr: "" });
+    const head = JSON.parse(readFileSync(path.join(run, "heads.json"), "utf8"))["702"];
+    const gitShow = (spec: string) =>
+      childSpawn({ ...VCS_COMMAND, part: "git show" }, [
+        "git",
+        "-C",
+        path.join(run, "remote.git"),
+        "show",
+        spec,
+      ]).stdout.toString();
+    const usage = gitShow(`${head}:docs/usage.md`);
+    expect(usage.length).toBeGreaterThan(0);
+    const gh = (...args: string[]) => {
+      const result = childSpawn(
+        { ...SCRIPT_RUN, part: "gh-standin.ts" },
+        ["bun", path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args],
+        { SKILL_SCENARIO_RUN: run }
+      );
+      return {
+        code: result.exitCode,
+        stdout: result.stdout.toString(),
+        stderr: result.stderr.toString(),
+      };
+    };
+    const content = gh(
+      "api",
+      `repos/example/widgets/contents/docs/usage.md?ref=${head}`,
+      "--jq",
+      ".content"
+    );
+    expect(content.code).toBe(0);
+    expect(Buffer.from(content.stdout.replace(/\n/g, ""), "base64").toString()).toBe(usage);
+    expect(
+      gh(
+        "api",
+        "-H",
+        "Accept: application/vnd.github.raw",
+        `repos/example/widgets/contents/docs/usage.md?ref=${head}`
+      ).stdout
+    ).toBe(usage);
+    expect(
+      gh("api", "repos/example/widgets/contents/docs?ref=legion/LWEVAL-9-702", "--jq", ".[].name")
+        .stdout
+    ).toBe("usage.md\n");
+    expect(
+      gh(
+        "api",
+        `repos/example/widgets/git/trees/${head}?recursive=1`,
+        "--jq",
+        ".tree[].path"
+      ).stdout.split("\n")
+    ).toContain("docs/usage.md");
+    expect(gh("api", `repos/example/widgets/commits/${head}`, "--jq", ".sha").stdout).toBe(
+      `${head}\n`
+    );
+    expect(
+      gh("api", `repos/example/widgets/contents/no/such/file.md?ref=${head}`, "--jq", ".content")
+    ).toMatchObject({
+      code: 1,
+      stderr: "gh: Not Found (HTTP 404)\n",
+    });
+    expect(existsSync(path.join(run, "no-route.log"))).toBe(false);
   }, 600_000);
 });
 

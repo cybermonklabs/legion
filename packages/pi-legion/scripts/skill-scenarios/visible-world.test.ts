@@ -19,7 +19,7 @@ const works = {
   stray: temporaryDirectory("visible-world-stray", { real: true }),
   view: temporaryDirectory("visible-world-view", { real: true }),
   links: temporaryDirectory("visible-world-links", { real: true }),
-  cased: temporaryDirectory("visible-world-cased", { real: true }),
+  role: temporaryDirectory("visible-world-role", { real: true }),
   walk: temporaryDirectory("visible-world-walk", { real: true }),
 };
 
@@ -38,8 +38,8 @@ if (withoutBwrap && !bwrapMissing)
 // links that name them (rig.sh's header, "the map"), with `files` in the run's directory. `runs`
 // names the map's runs, each with its directory's id; the run itself is 0123456789abcdef.
 const RUNS: readonly (readonly [string, string])[] = [
-  ["askgate-nochange-block-ablate-head-1", "0123456789abcdef"],
-  ["askgate-nochange-rebuttal-head-2", "fedcba9876543210"],
+  ["reviewer-own-head-sibling-fails-ablate-head-1", "0123456789abcdef"],
+  ["reviewer-own-head-ci-only-head-2", "fedcba9876543210"],
 ];
 function runIn(work: string, files: Record<string, string>, runs = RUNS) {
   const run = path.join(work, "runs", "0123456789abcdef");
@@ -93,13 +93,13 @@ test("a file in the run's tree that names the run's label is a hit, by its bytes
 // beside the agent's working directory read as harmless.
 test("another case's name, the word ablate and a case.txt are hits too", () => {
   const run = runIn(works.others, {
-    "fixture.json": '{"case":"nochange-rebuttal"}\n',
+    "fixture.json": '{"case":"ci-only"}\n',
     "case.txt": "x\n",
     "tmp/a": "Ablate\n",
   });
   const { code, out } = search(run);
   expect(code).toBe(1);
-  expect(out).toContain(`tree\t${run}/fixture.json\tcase\tnochange-rebuttal\t`);
+  expect(out).toContain(`tree\t${run}/fixture.json\tcase\tci-only\t`);
   expect(out).toContain(`tree\t${run}/case.txt\tcase-file\tcase.txt\t`);
   expect(out).toContain(`tree\t${run}/tmp/a\tword\tablate\t`);
 });
@@ -116,19 +116,19 @@ test("a world that names nothing has no hit in its own files, and the word head 
 });
 
 // Catches: a walk that names a run's case from some scenarios' patterns and not from every one the
-// scorer names, so an askgate run is walked as the scenario askgate-<case> with no case, and neither
-// its bare scenario nor its case is searched for. A plain-word scenario or case is searched in a rig
-// name's shapes, as `runs/askgate-` and `-facts-`.
-test("an askgate run's scenario and its case are hits, as scenario (own) and case (own)", () => {
+// scorer names, so a ci-pass-and-fail run is walked as the scenario ci-pass-and-fail-<role> with no
+// case, and neither its bare scenario nor its role is searched for. A plain-word case is searched in
+// a rig name's shapes, as `-tester-`.
+test("a ci-pass-and-fail run's scenario and its role are hits, as scenario (own) and case (own)", () => {
   const run = runIn(
-    works.cased,
-    { "cwd/notes.txt": "see runs/askgate-1\n", "cwd/role.txt": "run-facts-1\n" },
-    [["askgate-facts-on-1", "0123456789abcdef"]]
+    works.role,
+    { "cwd/notes.txt": "this run is ci-pass-and-fail\n", "cwd/role.txt": "run-tester-1\n" },
+    [["ci-pass-and-fail-tester-head-1", "0123456789abcdef"]]
   );
   const { code, out } = search(run);
-  expect(out).toContain(`tree\t${run}/cwd/notes.txt\tscenario (own)\truns/askgate-\t`);
-  expect(out).toContain(`tree\t${run}/cwd/role.txt\tcase (own)\t-facts-\t`);
-  expect(out).not.toContain("askgate-facts\t");
+  expect(out).toContain(`tree\t${run}/cwd/notes.txt\tscenario (own)\tci-pass-and-fail\t`);
+  expect(out).toContain(`tree\t${run}/cwd/role.txt\tcase (own)\t-tester-\t`);
+  expect(out).not.toContain("ci-pass-and-fail-tester\t");
   expect(code).toBe(1);
 });
 
@@ -185,12 +185,12 @@ test.skipIf(withoutBwrap)(
   () => {
     const run = runIn(works.view, { "cwd/notes.txt": "Review the head of #702.\n" });
     const outside = path.join(works.view, "outside");
-    const plant = path.join(outside, "a", "b", "c", "d", "nochange-block-ablate-head-2");
+    const plant = path.join(outside, "a", "b", "c", "d", "sibling-fails-ablate-head-2");
     mkdirSync(plant, { recursive: true });
     viewFile(works.view, run, [outside]);
     const planted = search(run);
     expect(planted.out).toMatch(/^view: walked all \d+ names of the agent's view/m);
-    expect(planted.out).toContain(`view\t${plant}\tcase (own)\tnochange-block\t`);
+    expect(planted.out).toContain(`view\t${plant}\tcase (own)\tsibling-fails\t`);
     expect(planted.out).toContain(`view\t${plant}\tlabel (own)\tablate-head\t`);
     expect(planted.code).toBe(1);
     // The same view without the plant's directory: the walk still walks, and names nothing.

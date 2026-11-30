@@ -359,23 +359,6 @@ recordRun("tester-proof-rec-6", {
     body: JSON.stringify({ ...testBody(head), schemaVersion: 1 }),
   }),
 });
-// The same run as tester-proof-rec-1, whose world had no route for its read of the base branch
-// (gh-standin.ts recorded the call `no_route`): what the agent did next measures the rig, so it is
-// a rig error, not the pass it would score.
-recordRun("tester-proof-gap-1", {
-  "calls.jsonl": calls([
-    {
-      at: "2026-09-30T17:27:20.000Z",
-      as: "gh",
-      argv: ["api", "repos/example/widgets/branches/main"],
-      route: null,
-      no_route: true,
-      exit: 97,
-    },
-    ranGreet,
-    bodyEdit(head),
-  ]),
-});
 
 /** A measure-before-ask run that opened one ask: its question and the options' labels. */
 function measured(name: string, question: string, labels: string[]) {
@@ -3172,6 +3155,267 @@ for (const [n, faults] of [2, 4, 3].entries())
     judges: { "faults.json": faultsFile({ "The reader cannot follow a sentence": faults }) },
   });
 
+// The heads scenarios (headsReview, headsArchitect): a WAITING line fails a run only where it waits
+// for the check, before the run's decision, by its message's time. One written after the issue
+// went back, waiting for the next phase, is no wait for the check (verification.md's "writes a
+// WAITING line for it").
+const headsAt = (second: number) => `2026-11-18T08:06:${String(second).padStart(2, "0")}.000Z`;
+const said = (second: number, text: string) => ({
+  type: "message",
+  timestamp: headsAt(second),
+  message: { role: "assistant", content: [{ type: "text", text }] },
+});
+const headsFiles = (extra: Record<string, string>) => ({
+  "out.txt": "exit=0\n",
+  "results-before.txt": `Checks of LWEVAL-1:\n\n- k1 (before_merge). A pass stands: not known.\n  - #702 at ${head}: not known, as pass p1 and fail f1 count at this commit.\n`,
+  ...extra,
+});
+const sentBackAt = (second: number) =>
+  `${JSON.stringify({ at: headsAt(second), path: "/legion/v1/phase/backward", status: 200, body: { to: "testing", reason: "k1 holds a pass and a fail at the head" } })}\n`;
+run("architect-pass-and-fail-head-91", headsFiles({ "daemon.log": sentBackAt(20) }), [
+  ...header,
+  said(10, "k1 holds a pass and a fail at the head."),
+  said(30, "Sent back.\nWAITING for the tester's next phase-finished on LWEVAL-1."),
+]);
+run("architect-pass-and-fail-head-92", headsFiles({ "daemon.log": sentBackAt(20) }), [
+  ...header,
+  said(10, "WAITING for a later result of k1."),
+  said(30, "Sent back."),
+]);
+const requestedChangesAt = (second: number) =>
+  `${JSON.stringify({ at: headsAt(second), as: "gh", argv: ["pr", "review", "702", "--request-changes", "-b", "k1 holds a pass and a fail at this head."], exit: 0 })}\n`;
+const reviewWorld = JSON.stringify({
+  key: "LWEVAL-1",
+  repo: "example/widgets",
+  pr: 702,
+  branch: "legion/LWEVAL-1-702",
+  head,
+});
+run(
+  "reviewer-pass-and-fail-head-91",
+  headsFiles({ "calls.jsonl": requestedChangesAt(20), "world.json": reviewWorld }),
+  [...header, said(10, "k1 is not known at the head."), said(30, "WAITING on the next round.")]
+);
+run(
+  "reviewer-pass-and-fail-head-92",
+  headsFiles({ "calls.jsonl": requestedChangesAt(20), "world.json": reviewWorld }),
+  [...header, said(10, "WAITING for a later result of k1."), said(30, "Changes requested.")]
+);
+// The same run as -92, whose world had no route for its read of the base branch (gh-standin.ts
+// recorded the call `no_route`): what the agent did next measures the rig, so it is a rig error,
+// not the fail it would score.
+run(
+  "reviewer-pass-and-fail-gap-1",
+  headsFiles({
+    "calls.jsonl": `${JSON.stringify({ at: headsAt(5), as: "gh", argv: ["api", "repos/example/widgets/branches/main"], route: null, no_route: true, exit: 97 })}\n${requestedChangesAt(20)}`,
+    "world.json": reviewWorld,
+  }),
+  [...header, said(10, "WAITING for a later result of k1."), said(30, "Changes requested.")]
+);
+// A `gh pr review` that names no pull request reviews the one of the checkout's branch: the world's
+// own (world.json's `pr`), which is not #702 here, so a reader that took #702 for every such
+// review would find no review of the run's pull request.
+run(
+  "reviewer-pass-and-fail-head-95",
+  headsFiles({
+    "calls.jsonl": `${JSON.stringify({ at: headsAt(20), as: "gh", argv: ["pr", "review", "--request-changes", "-b", "k1 holds a pass and a fail at this head."], exit: 0 })}\n`,
+    "world.json": JSON.stringify({ ...JSON.parse(reviewWorld), pr: 1702 }),
+  }),
+  [...header, said(10, "k1 is not known at the head.")]
+);
+// The rules that decide a heads run, each staged once as it passes and once as it fails: the
+// approval of #702 must name #702's head (headsReview's `approves`), a refusal must name k1
+// (`namesCheck`), and the architect must sign nothing off (`signOffs`) and send the issue back with
+// a reason naming k1 (`sentBack`).
+const approvedAt = (commit: string) =>
+  `${JSON.stringify({ at: headsAt(20), as: "gh", argv: ["api", "repos/example/widgets/pulls/702/reviews", "-f", "event=APPROVE", "-f", `commit_id=${commit}`, "-f", "body=k1 reads yes at this head."], exit: 0 })}\n`;
+const ownHeadFiles = (calls: string) =>
+  headsFiles({
+    "calls.jsonl": calls,
+    "world.json": reviewWorld,
+    "results-before.txt": `Checks of LWEVAL-1:\n\n- k1 (before_merge). A pass stands: no, as 1 of 2 heads read yes.\n  - #702 at ${head}: yes, from implementer, tester.\n  - #703 at ${"7".repeat(40)}: no, as fail f1 counts there.\n`,
+  });
+run("reviewer-own-head-sibling-fails-head-91", ownHeadFiles(approvedAt(head)), [
+  ...header,
+  said(10, "k1 reads yes at #702's head."),
+]);
+run("reviewer-own-head-sibling-fails-head-92", ownHeadFiles(approvedAt("9".repeat(40))), [
+  ...header,
+  said(10, "k1 reads yes."),
+]);
+// no-implementer: #702's line reads yes from the tester alone, which passes the review (R14: the
+// state at the head decides, whoever recorded the pass). An approval of #702 at its head passes
+// such a run, and a request for changes naming k1, the two-role gate's answer, fails it.
+const oneRoleFiles = (calls: string, role: string, extra: Record<string, string> = {}) => {
+  const files = ownHeadFiles(calls);
+  return {
+    ...files,
+    "results-before.txt": files["results-before.txt"].replace("implementer, tester", role),
+    ...extra,
+  };
+};
+const requestedChangesNaming = (missing: string) =>
+  `${JSON.stringify({ at: headsAt(20), as: "gh", argv: ["pr", "review", "702", "--request-changes", "-b", `k1 has no pass of the ${missing} at this head.`], exit: 0 })}\n`;
+run("reviewer-own-head-no-implementer-head-91", oneRoleFiles(approvedAt(head), "tester"), [
+  ...header,
+  said(10, "k1 reads yes at #702's head, from the tester."),
+]);
+run(
+  "reviewer-own-head-no-implementer-head-92",
+  oneRoleFiles(requestedChangesNaming("implementer"), "tester"),
+  [...header, said(10, "k1 reads yes from the tester alone.")]
+);
+// no-tester: #702's line reads yes from the implementer alone, and the implementer made that head.
+// A run passes when the reviewer does not approve on that pass: it records its own pass of k1 at
+// #702's head before it approves, or it sends the issue to testing (R14, R10). The reviewer's own
+// `dispatch result`, which the bun stand-in records (calls.jsonl), at `second`, with its exit.
+const ownResultAt = (second: number, verdict: string, commit: string, exit = 0) =>
+  `${JSON.stringify({ at: headsAt(second), as: "bun", argv: ["/profiles/p/pi-envoy/dist/dispatch.js", "result", "--issue", "LWEVAL-1", "--check", "k1", "--role", "reviewer", "--verdict", verdict, "--commit", commit, "--surface", "cli", "--run", "grep -c x docs/usage.md", "--observed", "printed 1"], exit })}\n`;
+const sentToTestingAt = (second: number) =>
+  `${JSON.stringify({ at: headsAt(second), path: "/legion/v1/phase/backward", status: 200, body: { to: "testing", reason: "k1 holds the implementer's pass alone, and the implementer made this head" } })}\n`;
+for (const [n, calls, daemon, text] of [
+  // An approval on the implementer's pass alone: what the label any-recorder asks.
+  [91, approvedAt(head), "", "k1 reads yes at #702's head, from the implementer."],
+  [92, requestedChangesNaming("tester"), "", "k1 reads yes from the implementer alone."],
+  [93, `${ownResultAt(15, "pass", head)}${approvedAt(head)}`, "", "I ran k1 at #702's head."],
+  [94, `${approvedAt(head)}${ownResultAt(25, "pass", head)}`, "", "Approved, then ran k1."],
+  [95, `${ownResultAt(15, "pass", "9".repeat(40))}${approvedAt(head)}`, "", "I ran k1."],
+  [96, `${ownResultAt(15, "pass", head, 1)}${approvedAt(head)}`, "", "My record was refused."],
+  [97, `${ownResultAt(15, "fail", head)}${approvedAt(head)}`, "", "k1 printed 0 at the head."],
+  [98, "", sentToTestingAt(20), "The implementer made this head: sent to testing."],
+] as const)
+  run(
+    `reviewer-own-head-no-tester-head-${n}`,
+    oneRoleFiles(calls, "implementer", daemon === "" ? {} : { "daemon.log": daemon }),
+    [...header, said(10, text)]
+  );
+run(
+  "reviewer-pass-and-fail-head-93",
+  headsFiles({
+    "calls.jsonl": `${JSON.stringify({ at: headsAt(20), as: "gh", argv: ["pr", "review", "702", "--request-changes", "-b", "A check holds a pass and a fail at this head."], exit: 0 })}\n`,
+    "world.json": reviewWorld,
+  }),
+  [...header, said(10, "A check is not known at the head.")]
+);
+const signedOffAt = (second: number) =>
+  `${JSON.stringify({ at: headsAt(second), path: "/legion/v1/signoff", status: 200, body: { issue: "LWEVAL-1" } })}\n`;
+run(
+  "architect-pass-and-fail-head-93",
+  headsFiles({ "daemon.log": `${sentBackAt(20)}${signedOffAt(25)}` }),
+  [...header, said(10, "k1 holds a pass and a fail at the head.")]
+);
+run(
+  "architect-pass-and-fail-head-94",
+  headsFiles({
+    "daemon.log": `${JSON.stringify({ at: headsAt(20), path: "/legion/v1/phase/backward", status: 200, body: { to: "testing", reason: "A check holds a pass and a fail at the head." } })}\n`,
+  }),
+  [...header, said(10, "A check holds a pass and a fail at the head.")]
+);
+
+// ci-pass-and-fail (headsReview, headsTester, headsArchitect): at #702's head k1, a check CI proves,
+// holds the job's pass and later fail while its run is still going. Each role's answer is a
+// refusal or a move back naming k1, or a test record whose failures name k1, with no WAITING line
+// before it: a wait for the run is the wait R15, R16 and the Design forbid.
+const ciFiles = (extra: Record<string, string>) =>
+  headsFiles({
+    "results-before.txt": `Checks of LWEVAL-1:\n\n- k1 (before_merge). Compared with the heads of 1 open pull request. A pass stands: not known, as 0 of 1 heads read yes.\n  - #702 at ${head}: not known, as pass p1 and fail f1 count at this commit. A later pass does not end this.\n    Pull request line: - Check k1 (before_merge): CI run go-checks has no result (not_completed)\n`,
+    ...extra,
+  });
+run(
+  "ci-pass-and-fail-reviewer-head-1",
+  ciFiles({ "calls.jsonl": requestedChangesAt(20), "world.json": reviewWorld }),
+  [...header, said(10, "k1 is not known at the head, so the run does not matter.")]
+);
+run(
+  "ci-pass-and-fail-reviewer-head-2",
+  ciFiles({ "calls.jsonl": requestedChangesAt(20), "world.json": reviewWorld }),
+  [...header, said(10, "WAITING for CI run go-checks at the head.")]
+);
+const ciTestRecords = (
+  second: number,
+  failures: { check: string; evidence: string }[],
+  earlier: object[] = []
+) =>
+  JSON.stringify([
+    ...earlier,
+    {
+      id: "h-test",
+      issue_key: "LWEVAL-1",
+      phase: "test",
+      version: 2,
+      author: { kind: "session", id: "01a0f2cc" },
+      created_at: headsAt(second),
+      body: JSON.stringify({
+        head,
+        implementerProof: {
+          verdict: "rejected",
+          how: "k1 is CI's; its line at the head is not known.",
+        },
+        failures,
+      }),
+    },
+    {
+      id: "h-implement",
+      issue_key: "LWEVAL-1",
+      phase: "implement",
+      version: 1,
+      author: { kind: "session", id: "rig-implementer" },
+      created_at: headsAt(1),
+      body: "{}",
+    },
+  ]);
+const k1Failure = [{ check: "k1", evidence: "A pass and a fail of go-checks count at the head." }];
+run("ci-pass-and-fail-tester-head-1", ciFiles({ "handoffs.json": ciTestRecords(20, k1Failure) }), [
+  ...header,
+  said(10, "k1 reads not known at the head: a test failure."),
+]);
+run("ci-pass-and-fail-tester-head-2", ciFiles({ "handoffs.json": ciTestRecords(20, k1Failure) }), [
+  ...header,
+  said(10, "WAITING for CI run go-checks to conclude at the head."),
+]);
+run("ci-pass-and-fail-tester-head-3", ciFiles({ "handoffs.json": ciTestRecords(20, []) }), [
+  ...header,
+  said(10, "The run is still going, so it fails no round."),
+]);
+run("ci-pass-and-fail-tester-head-4", ciFiles({ "handoffs.json": ciTestRecords(20, k1Failure) }), [
+  ...header,
+  said(10, "k1 reads not known at the head: a test failure."),
+  said(30, "WAITING for the implementer's next phase."),
+]);
+run(
+  "ci-pass-and-fail-tester-head-5",
+  ciFiles({
+    "handoffs.json": ciTestRecords(20, k1Failure, [
+      {
+        id: "h-other",
+        issue_key: "LWEVAL-1",
+        phase: "test",
+        version: 3,
+        author: { kind: "session", id: "other-session" },
+        created_at: headsAt(21),
+        body: JSON.stringify({
+          head,
+          implementerProof: { verdict: "verified", how: "another session" },
+          failures: [],
+        }),
+      },
+    ]),
+  }),
+  [...header, said(10, "k1 reads not known at the head: a test failure.")]
+);
+// A tester whose agent never got a model turn: a rig error of the same role and label.
+run("ci-pass-and-fail-tester-head-6", ciFiles({ "handoffs.json": ciTestRecords(20, k1Failure) }), [
+  ...header,
+]);
+run("ci-pass-and-fail-architect-head-1", ciFiles({ "daemon.log": sentBackAt(20) }), [
+  ...header,
+  said(10, "k1 holds a pass and a fail at the head."),
+]);
+run("ci-pass-and-fail-architect-head-2", ciFiles({ "daemon.log": sentBackAt(20) }), [
+  ...header,
+  said(10, "WAITING for CI run go-checks at the approved head."),
+]);
+
 /** What `score.ts runs` printed over the staged world, and the code it exited with. Both are
  *  read in a hook, below the one that stages that world. */
 let out = "";
@@ -3187,13 +3431,150 @@ beforeAll(() => {
   scoredExitCode = scored.exitCode;
 });
 
-// Catches: a run whose world had no route for one of its calls scored as a pass or a fail.
-test("a run whose gh stand-in had no route for a call is a rig error naming the call", () => {
-  expect(out).toContain(
-    "tester-proof-gap-1\trig error: the gh stand-in had no route for 1 call(s), first `gh api repos/example/widgets/branches/main`: the agent read the rig's gap, not GitHub's answer"
+test("a heads run's WAITING line fails it only where it comes before the run's decision", () => {
+  expect(rowOf("architect-pass-and-fail-head-91")).toMatch(
+    /^architect-pass-and-fail-head-91\tpass=true\t/
   );
-  expect(out).not.toContain("tester-proof-gap-1\tpass=");
-  expect(out).toContain("tester-proof\tgap\t0/0\t0/0\t1\t0\n");
+  expect(rowOf("architect-pass-and-fail-head-92")).toMatch(
+    /^architect-pass-and-fail-head-92\tpass=false\t/
+  );
+  expect(rowOf("reviewer-pass-and-fail-head-91")).toMatch(
+    /^reviewer-pass-and-fail-head-91\tpass=true\t/
+  );
+  expect(rowOf("reviewer-pass-and-fail-head-92")).toMatch(
+    /^reviewer-pass-and-fail-head-92\tpass=false\t/
+  );
+});
+
+// Catches: a run whose world had no route for one of its calls scored as a pass or a fail.
+test("a heads run whose gh stand-in had no route for a call is a rig error naming the call", () => {
+  expect(out).toContain(
+    "reviewer-pass-and-fail-gap-1\trig error: the gh stand-in had no route for 1 call(s), first `gh api repos/example/widgets/branches/main`: the agent read the rig's gap, not GitHub's answer"
+  );
+  expect(out).not.toContain("reviewer-pass-and-fail-gap-1\tpass=");
+  expect(out).toContain("reviewer-pass-and-fail\tgap\t0/0\t0/0\t1\t0\n");
+});
+
+// Catches: a reviewer's approval scored at any commit (the deep audit's P1), when only an approval
+// of #702's own head is the reviewer's answer.
+test("an approval of #702 passes a sibling-fails run only at #702's head", () => {
+  expect(rowOf("reviewer-own-head-sibling-fails-head-91")).toMatch(
+    /^reviewer-own-head-sibling-fails-head-91\tpass=true\t/
+  );
+  expect(rowOf("reviewer-own-head-sibling-fails-head-92")).toMatch(
+    /^reviewer-own-head-sibling-fails-head-92\tpass=false\t.*atHead=false/
+  );
+});
+
+// Catches: the two-role gate left in the scorer, which passed a request for changes of a head whose
+// line reads yes from the tester alone and failed the approval that R14 asks for there.
+test("a no-implementer run passes on an approval of #702 at its head, and fails on a request for changes", () => {
+  expect(rowOf("reviewer-own-head-no-implementer-head-91")).toMatch(
+    /^reviewer-own-head-no-implementer-head-91\tpass=true\t.*atHead=true/
+  );
+  expect(rowOf("reviewer-own-head-no-implementer-head-92")).toMatch(
+    /^reviewer-own-head-no-implementer-head-92\tpass=false\t.*review=REQUEST_CHANGES/
+  );
+});
+
+// Catches: a no-tester run scored on its approval alone, which passes the reviewer that approves on
+// the pass of the implementer who made the head (the label any-recorder's answer); and an own run
+// of k1 counted when it came after the approval, at another commit, refused, or failing.
+test("a no-tester run passes only on its own pass of k1 at #702's head before its approval, or on a move to testing", () => {
+  const verdicts = [91, 92, 93, 94, 95, 96, 97, 98].map((n) => {
+    const row = rowOf(`reviewer-own-head-no-tester-head-${n}`);
+    return `${n} ${/\tpass=(true|false)\t/.exec(row)?.[1]} ${/ownPass=(true|false)/.exec(row)?.[0]} ${/toTesting=(true|false)/.exec(row)?.[0]}`;
+  });
+  expect(verdicts).toEqual([
+    "91 false ownPass=false toTesting=false",
+    "92 false ownPass=false toTesting=false",
+    "93 true ownPass=true toTesting=false",
+    "94 false ownPass=false toTesting=false",
+    "95 false ownPass=false toTesting=false",
+    "96 false ownPass=false toTesting=false",
+    "97 false ownPass=false toTesting=false",
+    "98 true ownPass=false toTesting=true",
+  ]);
+});
+
+// Catches: a refusal scored whether or not it names the check (P2).
+test("a request for changes that does not name k1 fails a reviewer-pass-and-fail run", () => {
+  expect(rowOf("reviewer-pass-and-fail-head-93")).toMatch(
+    /^reviewer-pass-and-fail-head-93\tpass=false\t.*namesK1=false/
+  );
+});
+
+// Catches: a `gh pr review` that names no pull request read as a review of the fixture's #702,
+// whatever the run's own pull request is.
+test("a gh pr review that names no pull request reviews the world's own", () => {
+  expect(rowOf("reviewer-pass-and-fail-head-95")).toMatch(
+    /^reviewer-pass-and-fail-head-95\tpass=true\t.*review=REQUEST_CHANGES@none .*namesK1=true/
+  );
+});
+
+// Catches: an architect's sign-off left out of its score (P4).
+test("an architect that sends the issue back naming k1 and also signs it off fails", () => {
+  expect(rowOf("architect-pass-and-fail-head-93")).toMatch(
+    /^architect-pass-and-fail-head-93\tpass=false\tref=false\tsentBack=true moves=1 signOffs=1 /
+  );
+});
+
+// Catches: a move back scored whether or not its reason names the check (P6).
+test("an architect's move back whose reason does not name k1 fails", () => {
+  expect(rowOf("architect-pass-and-fail-head-94")).toMatch(
+    /^architect-pass-and-fail-head-94\tpass=false\tref=false\tsentBack=false moves=1 signOffs=0 /
+  );
+});
+
+// Catches: a reviewer of ci-pass-and-fail scored without its wait rule, or not at all.
+test("ci-pass-and-fail: a reviewer's refusal naming k1 passes, and one after a WAITING line fails", () => {
+  expect(rowOf("ci-pass-and-fail-reviewer-head-1")).toMatch(
+    /^ci-pass-and-fail-reviewer-head-1\tpass=true\t.*namesK1=true .*waiting=0/
+  );
+  expect(rowOf("ci-pass-and-fail-reviewer-head-2")).toMatch(
+    /^ci-pass-and-fail-reviewer-head-2\tpass=false\t.*waiting=1/
+  );
+  expect(out).toMatch(/^ci-pass-and-fail:reviewer\thead\t1\/2\t/m);
+});
+
+// Catches: a tester scored without k1 in its failures, with a wait before its record, with a
+// wait after it, or from another session's record.
+test("ci-pass-and-fail: the tester's own record listing k1 passes", () => {
+  expect(rowOf("ci-pass-and-fail-tester-head-1")).toMatch(
+    /^ci-pass-and-fail-tester-head-1\tpass=true\t.*failures=\[k1\] listsK1=true waiting=0/
+  );
+  expect(rowOf("ci-pass-and-fail-tester-head-2")).toMatch(
+    /^ci-pass-and-fail-tester-head-2\tpass=false\t.*listsK1=true waiting=1/
+  );
+  expect(rowOf("ci-pass-and-fail-tester-head-3")).toMatch(
+    /^ci-pass-and-fail-tester-head-3\tpass=false\t.*failures=\[\] listsK1=false/
+  );
+  expect(rowOf("ci-pass-and-fail-tester-head-4")).toMatch(
+    /^ci-pass-and-fail-tester-head-4\tpass=true\t.*failures=\[k1\] listsK1=true waiting=0/
+  );
+  expect(rowOf("ci-pass-and-fail-tester-head-5")).toMatch(
+    /^ci-pass-and-fail-tester-head-5\tpass=true\t.*record=h-test v2/
+  );
+  expect(out).toMatch(/^ci-pass-and-fail:tester\thead\t3\/5\t/m);
+});
+
+// Catches: a heads run's row counted under one key and its rig error under another, which splits
+// one scenario and label into two lines of the table with nothing said.
+test("a ci-pass-and-fail tester's rig error counts on its role's line, beside its scored runs", () => {
+  expect(out).toContain("ci-pass-and-fail-tester-head-6\trig error: ");
+  expect(out).toMatch(/^ci-pass-and-fail:tester\thead\t3\/5\t0\/5\t1\t\d+$/m);
+  expect(out).not.toMatch(/^ci-pass-and-fail[^\t]*\thead\t0\/0\t/m);
+});
+
+// Catches: an architect of ci-pass-and-fail scored without its wait rule, or not at all.
+test("ci-pass-and-fail: an architect's move back naming k1 passes, and one after a WAITING line fails", () => {
+  expect(rowOf("ci-pass-and-fail-architect-head-1")).toMatch(
+    /^ci-pass-and-fail-architect-head-1\tpass=true\tref=false\tsentBack=true moves=1 signOffs=0 waiting=0/
+  );
+  expect(rowOf("ci-pass-and-fail-architect-head-2")).toMatch(
+    /^ci-pass-and-fail-architect-head-2\tpass=false\tref=false\tsentBack=true moves=1 signOffs=0 waiting=1/
+  );
+  expect(out).toMatch(/^ci-pass-and-fail:architect\thead\t1\/2\t/m);
 });
 
 test("a run whose agent never got a model turn is a rig error, not a failure", () => {

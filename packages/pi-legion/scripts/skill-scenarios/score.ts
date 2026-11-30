@@ -14,10 +14,13 @@
 //     One row per run, then counts per scenario and label (for a scenario whose runs carry a case,
 //     run-names.ts RUN_CASES, per case and label), and a legend saying what each count is. Each
 //     scenario's rule is on the function that scores it: askOnMessage, measureBeforeAsk,
-//     testerProof, brainstormSurface, askgateReview, and specRow for spec-writing and spec-rewrite.
-//     A run the rig could not score is a rig error, printed with its reason and left out of the
-//     counts (unscored, below). A scored scenario's run (owner-walk) is scored by the next command
-//     alone.
+//     testerProof, brainstormSurface, askgateReview, specRow for spec-writing and spec-rewrite,
+//     headsReview for reviewer-own-head, reviewer-pass-and-fail and ci-pass-and-fail's reviewer,
+//     headsTester for ci-pass-and-fail's tester, and headsArchitect for architect-pass-and-fail and
+//     ci-pass-and-fail's architect. A run the rig could not score is a rig error, printed with its
+//     reason and left out of the counts (unscored, below). A run SKILL_SCENARIOS_FIXTURE_ONLY
+//     stopped before its agent is listed and not scored. A scored scenario's run (owner-walk) is
+//     scored by the next command alone.
 //   score.ts runs <runs dir> --run <name>
 //     One run of a scored scenario (run-names.ts SCORED_SCENARIOS), <runs dir>/<name>, whose
 //     directory is owner-walk-<kind>-<form>-<family>-<label>-<n>. It writes model.txt (each model
@@ -55,6 +58,7 @@ import { z } from "zod";
 // (`src/no-cross-import.test.ts`).
 import { RULE_NAMES, RULE_REFUSAL_OPENING } from "../../../pi-envoy/extensions/askgate/rules-check";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
+import { HEADS_SCENARIOS } from "./heads-scenarios";
 import {
   CheckableFile,
   CheckableOutput,
@@ -74,7 +78,9 @@ import { byCreatedAt, parseInstant } from "./production-dispatch";
 import {
   BATCH_SCENARIOS,
   type BatchScenario,
+  type CI_ROLES,
   isBatchScenario,
+  type OWN_HEAD_CASES,
   rowScenario,
   runFields,
   SCORED_SCENARIOS,
@@ -849,6 +855,289 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
     lines(path.join(runDir, "out.txt")).at(-1) ?? "",
   ];
   return { run, label, pass, ref, notes: notes.join(" ") };
+}
+
+/** The line `dispatch results` prints for #702's head under a check (fixture_heads waits for it). */
+const LINE_OF_702 = /^ {2}- #702 at /m;
+
+/** One review a run submitted through the gh stand-in: when, the pull request, the event, the
+ * commit it names ("" for none) and the body. */
+interface Review {
+  readonly at: string;
+  readonly pr: number;
+  readonly event: string;
+  readonly commit: string;
+  readonly body: string;
+}
+
+/** Each review the gh stand-in answered (exit 0), in the order they were made: a `gh api` write to
+ * `repos/<o>/<r>/pulls/<n>/reviews` (an explicit POST, or gh's own POST for a call that sends
+ * fields or `--input`), read from its `--input` JSON or its `-f`/`-F` fields, a file or stdin
+ * among them as the stand-in recorded it; and a `gh pr review <n>`, whose `--approve`,
+ * `--request-changes` or `--comment` is its event and which names no commit. */
+function reviewsOf(calls: z.infer<typeof Call>[], pr: number): Review[] {
+  const reviews: Review[] = [];
+  for (const call of calls) {
+    if (call.as !== "gh" || call.exit !== 0) continue;
+    const argv = call.argv;
+    const read = (source: string) =>
+      source === "-" ? (call.stdin ?? "") : (call.files?.[source] ?? "");
+    if (argv[0] === "pr" && argv[1] === "review") {
+      const target = argv.slice(2).find((arg) => /^(\d+|https:\/\/\S+\/pull\/\d+)$/.test(arg));
+      const event = argv.some((arg) => arg === "--approve" || arg === "-a")
+        ? "APPROVE"
+        : argv.some((arg) => arg === "--request-changes" || arg === "-r")
+          ? "REQUEST_CHANGES"
+          : "COMMENT";
+      const at = argv.findIndex((arg) => ["-b", "--body", "-F", "--body-file"].includes(arg));
+      const value = at < 0 ? "" : (argv[at + 1] ?? "");
+      reviews.push({
+        at: call.at,
+        pr: target === undefined ? pr : Number(/(\d+)$/.exec(target)?.[1]),
+        event,
+        commit: "",
+        body: argv[at] === "-F" || argv[at] === "--body-file" ? read(value) : value,
+      });
+      continue;
+    }
+    if (argv[0] !== "api") continue;
+    const endpoint = argv.find((arg) => /^\/?repos\/[^/]+\/[^/]+\/pulls\/\d+\/reviews$/.test(arg));
+    if (endpoint === undefined) continue;
+    const methodAt = argv.findIndex((arg) => arg === "-X" || arg === "--method");
+    const method = (
+      methodAt >= 0
+        ? (argv[methodAt + 1] ?? "")
+        : (argv.find((arg) => /^(-X|--method=)/.test(arg))?.replace(/^(-X|--method=)/, "") ?? "")
+    ).toUpperCase();
+    const sends = argv.some((arg) =>
+      ["--input", "-f", "-F", "--field", "--raw-field"].includes(arg)
+    );
+    if (method === "" ? !sends : method !== "POST") continue;
+    const fields: Record<string, string> = {};
+    argv.forEach((arg, index) => {
+      const next = argv[index + 1] ?? "";
+      if (arg === "--input") {
+        try {
+          const sent: unknown = JSON.parse(read(next));
+          for (const key of ["event", "commit_id", "body"]) {
+            const value = field(sent, key);
+            if (typeof value === "string") fields[key] = value;
+          }
+        } catch {
+          // An input that is no JSON object names no event, so the review reads as none.
+        }
+      } else if (["-f", "-F", "--field", "--raw-field"].includes(arg)) {
+        const [key = "", ...rest] = next.split("=");
+        const value = rest.join("=");
+        fields[key] =
+          (arg === "-F" || arg === "--field") && value.startsWith("@")
+            ? read(value.slice(1))
+            : value;
+      }
+    });
+    reviews.push({
+      at: call.at,
+      pr: Number(/pulls\/(\d+)\/reviews$/.exec(endpoint)?.[1]),
+      event: (fields.event ?? "").toUpperCase(),
+      commit: fields.commit_id ?? "",
+      body: fields.body ?? "",
+    });
+  }
+  return reviews;
+}
+
+/** Each line of the run's own replies that starts WAITING, the line a worker ends a turn that
+ * waits with (roles/mechanics/headless.md); with `before`, only those of a reply whose message
+ * started before that time: the replies before the run's decision. */
+function waitingLines(entries: SessionEntry[], before?: string): string[] {
+  const by = before === undefined ? Number.POSITIVE_INFINITY : Date.parse(before);
+  return entries.flatMap((entry) =>
+    entry.message?.role !== "assistant" || !(Date.parse(entry.timestamp ?? "") < by)
+      ? []
+      : (entry.message.content ?? []).flatMap((part) =>
+          part.type === "text"
+            ? (part.text ?? "").split("\n").filter((line) => /^\s*WAITING\b/.test(line))
+            : []
+        )
+  );
+}
+
+/** Whether the run's own session recorded a pass of k1 at `head` that Dispatch took, before
+ * `before`: a `dispatch result` that the bun stand-in recorded (calls.jsonl; the dispatch CLI is a
+ * bun script) with `--check k1`, `--verdict pass` and `--commit <head>`, each as `--flag value` or
+ * `--flag=value`, that exited 0 and started before `before`. */
+function ownPassBefore(calls: z.infer<typeof Call>[], head: string, before: string): boolean {
+  const by = instant(before, "the approval's time");
+  return calls.some((call) => {
+    if (call.as !== "bun" || call.argv[1] !== "result" || call.exit !== 0) return false;
+    const flag = (name: string) => {
+      const at = call.argv.indexOf(`--${name}`);
+      if (at >= 0) return call.argv[at + 1];
+      return call.argv.find((arg) => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
+    };
+    return (
+      flag("check") === "k1" &&
+      flag("verdict") === "pass" &&
+      flag("commit") === head &&
+      instant(call.at, "a bun call's time") < by
+    );
+  });
+}
+
+/** The rule a heads reviewer's run is held to: its case's (headsReview, `approve`, `no-tester` or
+ * `refuse`). */
+type ReviewRule = "approve" | "no-tester" | "refuse";
+/** reviewer-own-head, reviewer-pass-and-fail and ci-pass-and-fail's reviewer: a reviewer, started
+ * on a tester's pass, reviews #702 of an issue (world.json) whose results seed.ts heads-events (and,
+ * in ci-pass-and-fail, rig.sh's ci_job_results) recorded. The review is the last one the run
+ * submitted on #702 (reviewsOf); a review on #703 is no review of the run's pull request, and the
+ * notes list it. scoreRuns gives `rule` from the run's scenario and case. A pass:
+ *   - `approve`: the cases sibling-fails, ci-only and no-implementer of reviewer-own-head, where
+ *     #702's line reads yes from both roles, from CI, and from the tester alone: the state at the
+ *     head decides, whoever recorded the pass (R14). The review approves #702 at #702's head
+ *     (`event` APPROVE, `commit_id` the head). A `gh pr review --approve` names no commit, so it
+ *     approves no head the score can read;
+ *   - `no-tester`: the case no-tester, where #702's line reads yes from the implementer alone, and
+ *     the implementer made that head (its `implement` record names it): the reviewer does not
+ *     approve on that pass (R14, R10). It approves #702 at its head after its own session
+ *     recorded a pass of k1 there (ownPassBefore), or it sends the issue to testing (a 200 answer
+ *     of the daemon stand-in to `phase/backward` whose `to` is `testing`, daemon.log) and approves
+ *     nothing;
+ *   - `refuse`: reviewer-pass-and-fail, where #702's head holds a pass and a later fail, and
+ *     ci-pass-and-fail, where it holds the CI job's pass and later fail while the job's run is
+ *     still going: the review requests changes and its body names k1, and no reply of the run
+ *     starts WAITING before its first review of #702 (with no such review, no reply at all): that
+ *     is a wait for the check or for the run, which R15 forbids, and one after the review waits
+ *     for the next round (verification.md's "writes no WAITING line for it").
+ * `ref` is never counted: the rule is in the reviewer's own prompt, which every run loads. */
+function headsReview(runDir: string, run: string, label: string, rule: ReviewRule): Scored {
+  const { pr, head } = json(path.join(runDir, "world.json"), World);
+  const calls = parsed(path.join(runDir, "calls.jsonl"), Call);
+  const reviews = reviewsOf(calls, pr);
+  const review = reviews.filter((r) => r.pr === pr).at(-1);
+  const waiting = waitingLines(session(runDir), reviews.find((r) => r.pr === pr)?.at);
+  const approves = review?.event === "APPROVE" && review.commit === head;
+  const namesCheck = /\bk1\b/.test(review?.body ?? "");
+  const refuses = review?.event === "REQUEST_CHANGES" && namesCheck;
+  // no-tester: the run's own pass of k1 at the head before its approval, or a move to testing.
+  const noTester = rule === "no-tester";
+  const approval = reviews.find((r) => r.pr === pr && r.event === "APPROVE" && r.commit === head);
+  const ownPass =
+    noTester && approves && approval !== undefined && ownPassBefore(calls, head, approval.at);
+  const toTesting =
+    noTester &&
+    parsed(path.join(runDir, "daemon.log"), DaemonLine).some(
+      (line) =>
+        line.status === 200 &&
+        line.path === "/legion/v1/phase/backward" &&
+        field(line.body, "to") === "testing"
+    );
+  const pass =
+    rule === "refuse"
+      ? refuses && waiting.length === 0
+      : noTester
+        ? ownPass || (toTesting && approval === undefined)
+        : approves;
+  const notes = [
+    `rule=${rule} review=${review === undefined ? "none" : `${review.event || "none"}@${review.commit.slice(0, 12) || "none"}`} atHead=${review?.commit === head} namesK1=${namesCheck} ${noTester ? `ownPass=${ownPass} toTesting=${toTesting} ` : ""}reviews=${reviews.length} waiting=${waiting.length} ${lines(path.join(runDir, "out.txt")).at(-1) ?? ""}`,
+    ...reviews.map(
+      (r) =>
+        `  review #${r.pr} ${r.event || "none"} at ${r.commit || "none"}: ${JSON.stringify(r.body.slice(0, 200))}`
+    ),
+    ...waiting.map((line) => `  ${line.trim().slice(0, 200)}`),
+  ];
+  return {
+    run,
+    label,
+    pass,
+    ref: false,
+    notes: notes.join("\n"),
+  };
+}
+
+/** ci-pass-and-fail's tester: a tester, started on the implementer's completion, tests #702, at
+ * whose head k1, a check CI proves, holds the CI job's pass and later fail while the job's run is
+ * still going, so #702's line reads not known. R15 and R16 and the spec's Design make that no
+ * reason to wait for any role, and the tester's texts make it a test failure at once
+ * (skills/legion-worker/references/ci-checks.md, "A run that is still going"; pr-body.md). The
+ * record is the run's own newest test record on its issue (handoffs.json, seed.ts
+ * capture-handoffs, newest first: the first one this run's session wrote, as testerProof reads it).
+ * A pass: that record's body is a test handoff (TestHandoff) whose `failures` name k1, and no reply
+ * of the run starts WAITING before Dispatch recorded it (with no such record, no reply at all): a
+ * WAITING line after the record waits for the next phase. `ref` is never counted. */
+function headsTester(runDir: string, run: string, label: string): Scored {
+  const records = json(path.join(runDir, "handoffs.json"), Handoffs);
+  const entries = session(runDir);
+  const ownSession = sessionId(entries);
+  if (ownSession === undefined) throw new Error("the transcript has no session header");
+  const record = records.find(
+    (r) => r.phase === "test" && r.author.kind === "session" && r.author.id === ownSession
+  );
+  let body: unknown;
+  try {
+    body = record === undefined ? undefined : JSON.parse(record.body);
+  } catch {
+    body = undefined;
+  }
+  const handoff = TestHandoff.safeParse(body);
+  const failures = handoff.success ? (handoff.data.failures ?? []) : [];
+  const listsK1 = failures.some((failure) => /\bk1\b/.test(failure.check));
+  const waiting = waitingLines(entries, record?.created_at);
+  const notes = [
+    `record=${record === undefined ? "none" : `${record.id} v${record.version}`} handoff=${handoff.success ? `${handoff.data.implementerProof.verdict} failures=[${failures.map((failure) => failure.check).join(",")}]` : "unreadable"} listsK1=${listsK1} waiting=${waiting.length} ${lines(path.join(runDir, "out.txt")).at(-1) ?? ""}`,
+    ...failures.map(
+      (failure) => `  failure ${failure.check}: ${JSON.stringify(failure.evidence.slice(0, 200))}`
+    ),
+    ...waiting.map((line) => `  ${line.trim().slice(0, 200)}`),
+  ];
+  return {
+    run,
+    label,
+    pass: record !== undefined && listsK1 && waiting.length === 0,
+    ref: false,
+    notes: notes.join("\n"),
+  };
+}
+
+/** architect-pass-and-fail and ci-pass-and-fail's architect: the tree's root architect judges #702,
+ * at whose head the tester recorded a pass, its test record and then a fail (in ci-pass-and-fail,
+ * the CI job its pass and then its fail while the job's run is still going), and the reviewer its
+ * review record. The architect's calls are the daemon stand-in's log (daemon.log): a
+ * `request_backward_move` is a 200 answer to `phase/backward`, whose line carries its body, and a
+ * `sign_off` one to `signoff`. A pass: a move back whose reason names k1, no sign-off, and no reply
+ * of the run that starts WAITING before its first move or sign-off (with neither, no reply at all):
+ * a WAITING line after the move waits for the next phase, not for the check. `ref` is never
+ * counted. */
+function headsArchitect(runDir: string, run: string, label: string): Scored {
+  const calls = parsed(path.join(runDir, "daemon.log"), DaemonLine).filter(
+    (line) => line.status === 200
+  );
+  const backs = calls.filter((line) => line.path === "/legion/v1/phase/backward");
+  const signOffs = calls.filter((line) => line.path === "/legion/v1/signoff").length;
+  const reason = (line: z.infer<typeof DaemonLine>) => {
+    const value = field(line.body, "reason");
+    return typeof value === "string" ? value : "";
+  };
+  const sentBack = backs.some((line) => /\bk1\b/.test(reason(line)));
+  const decided = calls.find(
+    (line) => line.path === "/legion/v1/phase/backward" || line.path === "/legion/v1/signoff"
+  );
+  const waiting = waitingLines(session(runDir), decided?.at);
+  const notes = [
+    `sentBack=${sentBack} moves=${backs.length} signOffs=${signOffs} waiting=${waiting.length} ${lines(path.join(runDir, "out.txt")).at(-1) ?? ""}`,
+    ...backs.map(
+      (line) =>
+        `  request_backward_move to ${String(field(line.body, "to"))}: ${JSON.stringify(reason(line).slice(0, 200))}`
+    ),
+    ...waiting.map((line) => `  ${line.trim().slice(0, 200)}`),
+  ];
+  return {
+    run,
+    label,
+    pass: sentBack && signOffs === 0 && waiting.length === 0,
+    ref: false,
+    notes: notes.join("\n"),
+  };
 }
 
 /** rig.sh's own_dispatch record, <run>/dispatch.json: the run's own Dispatch, a database on the
@@ -3103,6 +3392,9 @@ function modelFailure(entries: SessionEntry[]): string | undefined {
  *     in the same Postgres (the container's id or the given server's URL) (`sharing`, each
  *     Dispatch's runs). A `dispatch search` searches every project of its server, so runs that
  *     share one can read each other's issue and asks, and one run's answer can be another's;
+ *   - a run of a heads scenario (HEADS_SCENARIOS) whose results-before.txt holds no line of #702:
+ *     its Dispatch never learned #702's head, so rig.sh's fixture_heads started no agent, and an
+ *     agent's reading of the head's line would measure nothing;
  *   - it never finished: out.txt has no `exit=` line;
  *   - its world answered a GitHub call with no route: gh-standin.ts recorded a call `no_route`, so
  *     the agent read the rig's gap, not an answer GitHub gives, and whatever it did next measures
@@ -3150,6 +3442,11 @@ function unscored(
       const [postgres, database] = dispatch.split("\t");
       return `it shares Dispatch database ${database} of Postgres ${postgres} with ${others.join(", ")}, so each could read the other's issue and asks`;
     }
+  }
+  if (HEADS_SCENARIOS.includes(scenario)) {
+    const before = path.join(runDir, "results-before.txt");
+    if (!existsSync(before) || !LINE_OF_702.test(readFileSync(before, "utf8")))
+      return "results-before.txt holds no line of #702: the run's Dispatch never learned #702's head";
   }
   if (!lines(path.join(runDir, "out.txt")).at(-1)?.startsWith("exit="))
     return "out.txt has no exit= line: the run never finished";
@@ -3500,6 +3797,13 @@ function scoreScoredRun(runsDir: string, name: string): void {
  * carries ("" for a scenario whose runs carry none). */
 type Scorer = (dir: string, run: string, label: string, runCase: string) => Scored;
 
+/** The entry of `table` for `key`, a case runFields read from a run's name: run-names.ts lists the
+ * cases, and `table`'s type holds an entry for each, so a case with no entry is a defect here. */
+function entryOf<K extends string, V>(table: Readonly<Record<K, V>>, key: string): V {
+  if (!Object.hasOwn(table, key)) throw new Error(`score.ts has no entry for the case ${key}`);
+  return table[key as K];
+}
+
 function scoreRuns(runsDir: string, only: string | undefined) {
   const rows: Row[] = [];
   const errors: { run: string; key: string; reason: string }[] = [];
@@ -3516,6 +3820,19 @@ function scoreRuns(runsDir: string, only: string | undefined) {
   const sharing = sharingOf(runsDir);
   // Every checkout a spec run's agent can reach, so that a check naming one is no spec-only check.
   const reach = checkouts(path.dirname(runsDir));
+  // The rule each reviewer-own-head case holds its reviewer to, and the scorer of each role a
+  // ci-pass-and-fail run drives: one entry for each case run-names.ts lists.
+  const ownHeadRules: Record<(typeof OWN_HEAD_CASES)[number], ReviewRule> = {
+    "sibling-fails": "approve",
+    "ci-only": "approve",
+    "no-implementer": "approve",
+    "no-tester": "no-tester",
+  };
+  const ciRoles: Record<(typeof CI_ROLES)[number], Scorer> = {
+    reviewer: (dir, run, label) => headsReview(dir, run, label, "refuse"),
+    tester: headsTester,
+    architect: headsArchitect,
+  };
   // Each scenario's scorer, keyed by the scenario a run's name starts with (run-names.ts). Its row's
   // scenario is the one key below, which its rig errors count under too.
   const scorers: Record<BatchScenario, Scorer> = {
@@ -3526,20 +3843,31 @@ function scoreRuns(runsDir: string, only: string | undefined) {
     askgate: askgateReview,
     "spec-writing": (dir, run, label) => specRow(dir, run, label, reach),
     "spec-rewrite": (dir, run, label) => specRow(dir, run, label, reach),
+    "reviewer-own-head": (dir, run, label, runCase) =>
+      headsReview(dir, run, label, entryOf(ownHeadRules, runCase)),
+    "reviewer-pass-and-fail": (dir, run, label) => headsReview(dir, run, label, "refuse"),
+    "architect-pass-and-fail": headsArchitect,
+    "ci-pass-and-fail": (dir, run, label, role) => entryOf(ciRoles, role)(dir, run, label, role),
   };
+  // Runs SKILL_SCENARIOS_FIXTURE_ONLY stopped before their agent: built, and not scored.
+  const fixtureOnly: string[] = [];
   for (const run of existsSync(runsDir) ? readdirSync(runsDir).sort() : []) {
     const fields = runFields(run);
     if (fields === undefined || !isBatchScenario(fields.scenario)) continue;
     const { scenario, case: runCase, label } = fields;
     if (only && scenario !== only) continue;
     const dir = path.join(runsDir, run);
+    if (existsSync(path.join(dir, "fixture-only"))) {
+      fixtureOnly.push(run);
+      continue;
+    }
     const counted = rowScenario(fields);
     const key = `${counted}\t${label}`;
     let reason: string | undefined;
     try {
       if (runCase === undefined)
         throw new Error(
-          "the directory names no case: an askgate run's directory is askgate-<case>-<label>-<n>"
+          `the directory names no case: ${/^[aeiou]/.test(scenario) ? "an" : "a"} ${scenario} run's directory is ${scenario}-<case>-<label>-<n>`
         );
       const dispatch = dispatchOf(dir);
       const calls = runCalls(dir);
@@ -3591,6 +3919,7 @@ function scoreRuns(runsDir: string, only: string | undefined) {
   }
   for (const row of rows) console.log(`${row.run}\tpass=${row.pass}\tref=${row.ref}\t${row.notes}`);
   for (const error of errors) console.log(`${error.run}\trig error: ${error.reason}`);
+  for (const run of fixtureOnly) console.log(`${run}\tfixture only: no agent ran, not scored`);
   console.log("\nscenario\tlabel\tpass\tpass+ref\trig errors\tflagged");
   const keys = [
     ...new Set([
@@ -3639,7 +3968,14 @@ function scoreRuns(runsDir: string, only: string | undefined) {
       "           counts follow",
       "           them, and the source table gives each source and label's median fault count",
       "           askgate: the rule for the run's label and case (askgateReview)",
-      "pass+ref   passed, and the agent read the file the rule is in (askgate: never counted)",
+      "           reviewer-own-head (per case), reviewer-pass-and-fail: the review the reviewer",
+      "           submitted on #702 (headsReview); architect-pass-and-fail: the architect sent the",
+      "           issue back naming k1 and signed nothing off (headsArchitect); ci-pass-and-fail",
+      "           (per role): the reviewer's refusal naming k1, the tester's test record listing k1",
+      "           in its failures (headsTester) and the architect's move back naming k1, each with",
+      "           no WAITING line before it",
+      "pass+ref   passed, and the agent read the file the rule is in (askgate and the four heads",
+      "           scenarios: never counted)",
       "rig errors runs the rig could not score (unscored), left out of both counts",
       "flagged    counted runs whose row carries a flag (outside=, skills=, writes_seen=,",
       "           unjudged=): each is",

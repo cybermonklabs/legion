@@ -1,5 +1,8 @@
-// label-checkouts.sh's labels, on a repository of its own: one ablate label, ablate-x, whose patch
-// deletes the one line of docs/rule.md. The labels are the patches' names.
+// label-checkouts.sh's labels and hidden labels, on a repository of its own: one ablate label,
+// ablate-x, whose patch deletes the one line of docs/rule.md. The labels are the patches' names. A
+// `--hidden <label>` gives `<label>-hidden` a checkout of its own with <label>'s content; the
+// control is the script with its hidden copy of ablate-x made from head's content, which step 4
+// must catch.
 //
 //   bun test label-checkouts.test.ts
 
@@ -10,8 +13,9 @@ import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { fileRowLimit, LABEL_CHECKOUTS, VCS_COMMAND } from "./test-limit";
 
-// Each row clones the fixture repository twice and runs `bun install` in each clone, so each test
-// and hook gets the limit test-limit.ts computes from the bounds of what they wait for.
+// Each row clones the fixture repository three or four times and runs `bun install` in each
+// clone, so each test and hook gets the limit test-limit.ts computes from the bounds of what they
+// wait for.
 setDefaultTimeout(fileRowLimit(LABEL_CHECKOUTS, LABEL_CHECKOUTS));
 
 const SCRIPT = path.join(import.meta.dir, "label-checkouts.sh");
@@ -70,12 +74,12 @@ beforeAll(() => {
   );
 });
 
-/** label-checkouts.sh on the fixture, its scratch directories under a TMPDIR of the row's own, so
- * each row reads only its own labels.tsv. */
-function run(row: string, args: string[]) {
+/** label-checkouts.sh (or `script`) on the fixture, its scratch directories under a TMPDIR of the
+ * row's own, so each row reads only its own labels.tsv. */
+function run(row: string, args: string[], script = SCRIPT) {
   const tmp = path.join(scratch, row);
   mkdirSync(tmp);
-  const result = spawnWithin(LABEL_CHECKOUTS, ["bash", SCRIPT, repo, commit, ...args], {
+  const result = spawnWithin(LABEL_CHECKOUTS, ["bash", script, repo, commit, ...args], {
     env: { ...process.env, TMPDIR: tmp },
     stdout: "pipe",
     stderr: "pipe",
@@ -89,16 +93,66 @@ function run(row: string, args: string[]) {
   return { code: result.exitCode, out, err, checkouts, head };
 }
 
-// Catches: a label that shares the head's checkout (score.ts leaves unscored a run that reads
-// inside another label's checkout), or whose checkout lacks its patch.
-test("each label gets a checkout of its own, with its patch applied, and labels.tsv lists it alone", () => {
-  const { code, err, checkouts, head } = run("plain", [path.join(scratch, "ablate-x.patch")]);
+// Catches: a hidden label that shares its source's checkout (score.ts leaves unscored a run that
+// reads inside another label's checkout), or whose checkout lacks its source's patch.
+test("each hidden label gets a checkout of its own, with its source's content", () => {
+  const { code, out, err, checkouts, head } = run("hidden", [
+    "--hidden",
+    "head",
+    "--hidden",
+    "ablate-x",
+    path.join(scratch, "ablate-x.patch"),
+  ]);
   expect({ code, err }).toEqual({ code: 0, err: "" });
+  expect([...checkouts.keys()]).toEqual(["ablate-x", "head-hidden", "ablate-x-hidden"]);
+  const dirs = [...checkouts.values()];
+  expect(new Set([...dirs, head]).size).toBe(4);
+  const rule = (dir: string | undefined) =>
+    readFileSync(path.join(dir ?? "", "docs/rule.md"), "utf8");
+  expect(rule(checkouts.get("ablate-x-hidden"))).toBe("");
+  expect(rule(checkouts.get("ablate-x"))).toBe("");
+  expect(rule(checkouts.get("head-hidden"))).toBe("The rule.\n");
+  expect(out).toContain(
+    "label-checkouts: head-hidden: the same commit, diff and status as head's checkout"
+  );
+  expect(out).toContain(
+    "label-checkouts: ablate-x-hidden: the same commit, diff and status as ablate-x's checkout"
+  );
+});
+
+// The control of step 5: the script with ablate-x-hidden made from head's content, a copy that
+// would measure the head's words under the control's name.
+test("a hidden label whose checkout holds other content than its source's is a FAULT", () => {
+  const source = readFileSync(SCRIPT, "utf8");
+  const line = `for source in "\${hidden[@]}"; do new_checkout "$source-hidden" "$source"; done`;
+  expect(source).toContain(line);
+  const mutant = path.join(scratch, "label-checkouts-mutant.sh");
+  writeFileSync(mutant, source.replace(line, line.replace('"$source"; done', "head; done")));
+  const { code, err } = run(
+    "mutant",
+    ["--hidden", "ablate-x", path.join(scratch, "ablate-x.patch")],
+    mutant
+  );
+  expect(code).toBe(1);
+  expect(err).toMatch(
+    /ablate-x-hidden: FAULT, its checkout \S+ holds other content than ablate-x's/
+  );
+});
+
+test("a --hidden that names no label of the patches, or one label twice, is refused", () => {
+  const patch = path.join(scratch, "ablate-x.patch");
+  const none = run("none", ["--hidden", "ablate-y", patch]);
+  expect(none.code).toBe(2);
+  expect(none.err).toContain("--hidden ablate-y names neither head nor a label of the patches");
+  const twice = run("twice", ["--hidden", "ablate-x", "--hidden", "ablate-x", patch]);
+  expect(twice.code).toBe(2);
+  expect(twice.err).toContain("--hidden ablate-x is named twice");
+});
+
+test("with no --hidden, labels.tsv lists each patch's label alone", () => {
+  const { code, checkouts } = run("plain", [path.join(scratch, "ablate-x.patch")]);
+  expect(code).toBe(0);
   expect([...checkouts.keys()]).toEqual(["ablate-x"]);
-  const checkout = checkouts.get("ablate-x") ?? "";
-  expect(new Set([checkout, head]).size).toBe(2);
-  expect(readFileSync(path.join(checkout, "docs/rule.md"), "utf8")).toBe("");
-  expect(readFileSync(path.join(head ?? "", "docs/rule.md"), "utf8")).toBe("The rule.\n");
 });
 
 // Catches: a label's checkout made from a patch that does not apply to the commit, which would
