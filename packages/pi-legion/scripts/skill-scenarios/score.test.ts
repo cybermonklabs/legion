@@ -30,8 +30,7 @@ setDefaultTimeout(fileRowLimit(...Array.from({ length: 7 }, () => VCS_COMMAND)))
 // links resolve to one. The world the hook below stages there is 1,355 directories and 3,649
 // files, made in that one hook and removed in the fixture's one `afterAll`, so it is on the memory
 // root (memoryRoot): on the dev box's shared disk the staging hook took 3,065 ms to 14,537 ms and
-// timed out against Bun's 5 s (dispatch://INFRA-4311). pushWork, a small git repository, stays
-// under tmpdir().
+// timed out against Bun's 5 s. pushWork, a small git repository, stays under tmpdir().
 const work = temporaryDirectory("skill-scenarios-score", { real: true, root: memoryRoot() });
 const runs = path.join(work, "runs");
 const mapRuns = path.join(work, "maps", "runs");

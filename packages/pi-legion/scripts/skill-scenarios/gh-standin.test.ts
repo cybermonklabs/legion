@@ -89,8 +89,8 @@ test("a body that is JSON gets the route's answer", () => {
 });
 
 // Catches: a stand-in that answers a call its world has no route for as GitHub's 404, which an
-// agent reads as GitHub saying the thing does not exist (the fifth round's reviewers read the base
-// branch so and waited), and one that fails such a call quietly, with nothing in the run's log.
+// agent reads as GitHub saying the thing does not exist (a reviewer told so of the base branch
+// waits for it), and one that fails such a call quietly, with nothing in the run's log.
 test("a call no route names fails loudly: exit 97, its line on stderr and in no-route.log, and a no_route record", () => {
   const { code, stdout, stderr, call } = gh(
     runs.unrouted,

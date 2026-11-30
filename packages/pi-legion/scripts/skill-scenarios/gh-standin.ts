@@ -33,6 +33,7 @@
 //   gh-standin.ts gh <args...>
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
+import { RIG_WORLD } from "./rig-world";
 
 /** rig.sh writes each route as {match, stdout?,
  * stderr?, exit?, status?, keep?, list?, lookup?, pull?}. `status` is the HTTP status `-i` prints
@@ -149,8 +150,8 @@ function exit(status: number, extra: Record<string, unknown> = {}): never {
 }
 // `gh api --input <file>` sends the file's bytes as the request's JSON body, and GitHub refuses a
 // body that is not JSON before any route acts on it: gh prints its answer and exits 1. Answering
-// such a call as the route does told an agent its review had posted (in the third round, one wrote
-// its review's JSON with an unescaped quote in it).
+// such a call as the route does tells an agent whose review's JSON holds an unescaped quote that
+// its review posted.
 const inputBody = as === "gh" && args[0] === "api" && input ? files[input] : undefined;
 if (inputBody !== undefined) {
   try {
@@ -241,8 +242,10 @@ function sentField(key: string): string | undefined {
 }
 const counts = fixtures.kept ?? { reviews: 0, comments: 0 };
 const login = fixtures.login ?? "rig[bot]";
+/** The pull request's URL: its object's, else one on the world's repository (rig-world.json). */
 const url =
-  pullField(pull, "url") ?? `https://github.com/${fixtures.repo ?? "example/widgets"}/pull/${pull}`;
+  pullField(pull, "url") ??
+  `https://github.com/${fixtures.repo ?? RIG_WORLD.repository}/pull/${pull}`;
 
 let output: unknown = route.stdout ?? "";
 if (body !== undefined) {

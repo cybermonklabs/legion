@@ -21,7 +21,7 @@ setDefaultTimeout(fileRowLimit());
 
 // On the memory root (memoryRoot): one row calls judgeRun six times on one run here, remaking each
 // judge's directory each time, and the removal takes 695 entries. On the dev box's shared disk that
-// row took 286 ms to 5,602 ms against Bun's 5 s, and 78 ms to 296 ms on tmpfs (dispatch://INFRA-4311).
+// row took 286 ms to 5,602 ms against Bun's 5 s, and 78 ms to 296 ms on tmpfs.
 const work = temporaryDirectory("skill-scenarios-judge", { root: memoryRoot() });
 beforeAll(() => {
   mkdirSync(path.join(work, "profiles", "head"), { recursive: true });

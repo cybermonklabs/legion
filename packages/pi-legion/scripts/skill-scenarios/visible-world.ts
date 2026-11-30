@@ -32,10 +32,12 @@
 // and with --live, while the run's agent runs:
 //   process    the environment and command line of each process that carries the run's
 //              SKILL_SCENARIO_RUN
-//   visible    the command line of each process the agent's own /proc shows, the names under
-//              <work> as the agent's mount namespace shows them (/proc/<pid>/root), whether its
-//              /tmp is its run's own tmp (the machine's is every run's), the names in its /var/tmp
-//              and /dev/shm, and whether each label's checkout is empty in its view
+//   visible    the command line and the environment of each process the agent's own /proc shows,
+//              its process 1 among them, which is bwrap's init and holds the environment bwrap
+//              was started with, while the command bwrap runs need hold none of it; the names
+//              under <work> as the agent's mount namespace shows them (/proc/<pid>/root), whether
+//              its /tmp is its run's own tmp (the machine's is every run's), the names in its
+//              /var/tmp and /dev/shm, and whether each label's checkout is empty in its view
 //   dispatch   the run's Dispatch database (pg_dump of the database its dispatch.json names), the
 //              store its `dispatch` commands read
 //
@@ -43,9 +45,12 @@
 // the term and the text around it. A label or case that is a plain word (`head`, `facts`) is
 // searched only in the shapes a rig name gives it (`profiles/head`, `skills-head`, `-head-3`), so
 // prose that says "head" is no hit. Exit 0: no hit. Exit 1: hits. Exit 2: a usage error. Exit 3:
-// no hit, and a channel could not see what it should have (no file under the run, no agent
-// process with --live, a view walk that did not finish, an agent root or a database it could not
-// read): it says UNKNOWN rather than clean.
+// no hit, and a place of the run's world went unread: it says UNKNOWN naming each such place
+// rather than clean. A place goes unread where there is no file under the run, where a file or a
+// directory could not be read or is over 64 MiB, where a git log failed, where --live found no
+// agent process, or a process's cmdline or environ, an agent root or a database it could not
+// read, where a view walk did not finish, and, without --live, the run's Dispatch database and
+// each place the view binds whose bytes nothing reads.
 import { execFileSync } from "node:child_process";
 import type { Dirent } from "node:fs";
 import {
@@ -227,6 +232,9 @@ const counts = new Map<string, number>();
 const count = (channel: string, n = 1) => counts.set(channel, (counts.get(channel) ?? 0) + n);
 /** Each place a channel could not see, printed as UNKNOWN: with no hit, the exit is 3. */
 const unknowns: string[] = [];
+/** The first line of what an error says, for an UNKNOWN that names a place nothing could read. */
+const reason = (error: unknown) =>
+  error instanceof Error ? error.message.split("\n")[0] : String(error);
 
 function search(channel: string, where: string, text: string, terms: Term[]) {
   for (const term of terms) {
@@ -252,32 +260,39 @@ function searchPath(channel: string, file: string, terms: Term[]) {
       hits.push(termHit(channel, file, term, "a file named case.txt"));
 }
 
-function readText(file: string): string | undefined {
+/** The bytes of `file`, or undefined where nothing read them: a file too large to read, or one no
+ *  read reached. Each is a place of the run's world that went unread, which `channel` names as
+ *  UNKNOWN. */
+function readText(file: string, channel: string): string | undefined {
   try {
-    if (statSync(file).size > MAX_FILE) {
-      count("skipped (over 64 MiB)");
+    const { size } = statSync(file);
+    if (size > MAX_FILE) {
+      unknowns.push(
+        `${channel}: ${file} is over 64 MiB (${size} bytes), so its bytes are not read`
+      );
       return undefined;
     }
     return readFileSync(file).toString("latin1");
-  } catch {
-    count("unreadable");
+  } catch (error) {
+    unknowns.push(`${channel}: cannot read ${file}: ${reason(error)}`);
     return undefined;
   }
 }
 
-/** Every file under `dir`, without following a link; each link's target is returned apart. */
-function walk(dir: string, files: string[], links: string[]) {
+/** Every file under `dir`, without following a link; each link's target is returned apart. A
+ *  directory it cannot list is UNKNOWN under `channel`: what that directory holds goes unread. */
+function walk(dir: string, files: string[], links: string[], channel: string) {
   let entries: Dirent[];
   try {
     entries = readdirSync(dir, { withFileTypes: true });
-  } catch {
-    count("unreadable");
+  } catch (error) {
+    unknowns.push(`${channel}: cannot list ${dir}: ${reason(error)}`);
     return;
   }
   for (const entry of entries) {
     const full = path.join(dir, entry.name);
     if (entry.isSymbolicLink()) links.push(full);
-    else if (entry.isDirectory()) walk(full, files, links);
+    else if (entry.isDirectory()) walk(full, files, links, channel);
     else if (entry.isFile()) files.push(full);
   }
 }
@@ -336,10 +351,16 @@ function hostPath(place: string, mounts: readonly Mount[]): string | undefined {
   return undefined;
 }
 
-function staticWorld(runDir: string, terms: Term[], mounts: readonly Mount[] | undefined) {
+/** The channels a run's own files answer, and the places whose bytes they read: the run's
+ *  directory and each place outside it the view holds that a link of the run points at. */
+function staticWorld(
+  runDir: string,
+  terms: Term[],
+  mounts: readonly Mount[] | undefined
+): { files: number; read: string[] } {
   const files: string[] = [];
   const links: string[] = [];
-  walk(runDir, files, links);
+  walk(runDir, files, links, "tree");
   for (const name of ["pane.env"]) {
     const file = path.join(runDir, name);
     if (existsSync(file)) {
@@ -358,7 +379,7 @@ function staticWorld(runDir: string, terms: Term[], mounts: readonly Mount[] | u
   for (const file of files) {
     const channel = file.startsWith(`${sessions}/`) ? "transcript" : "tree";
     searchPath(channel, file, terms);
-    const text = readText(file);
+    const text = readText(file, channel);
     if (text !== undefined) search(channel, file, text, terms);
     count(channel);
   }
@@ -384,6 +405,7 @@ function staticWorld(runDir: string, terms: Term[], mounts: readonly Mount[] | u
     unknowns.push(
       `plugins: no view file, so none of ${outside.size} places links point at is read`
     );
+  const read = [runDir];
   for (const place of outside) {
     if (mounts === undefined) break;
     const host = hostPath(place, mounts);
@@ -392,11 +414,17 @@ function staticWorld(runDir: string, terms: Term[], mounts: readonly Mount[] | u
       continue;
     }
     const inner: string[] = [];
-    if (statSync(host).isDirectory()) walk(realpathSync(host), inner, []);
-    else inner.push(host);
+    if (statSync(host).isDirectory()) {
+      const real = realpathSync(host);
+      read.push(real);
+      walk(real, inner, [], "plugins");
+    } else {
+      read.push(host);
+      inner.push(host);
+    }
     for (const file of inner) {
       searchPath("plugins", file, terms);
-      const text = readText(file);
+      const text = readText(file, "plugins");
       if (text !== undefined) search("plugins", file, text, terms);
       count("plugins");
     }
@@ -414,11 +442,29 @@ function staticWorld(runDir: string, terms: Term[], mounts: readonly Mount[] | u
       search("git", `${repo} (log)`, log, terms);
       search("git", `${repo} (refs)`, refs, terms);
       count("git");
-    } catch {
-      count("unreadable");
+    } catch (error) {
+      unknowns.push(`git: cannot read the log or the refs of ${repo}: ${reason(error)}`);
     }
   }
-  return files.length;
+  return { files: files.length, read };
+}
+
+/** Each place of the agent's view whose bytes nothing read, named as UNKNOWN: a bind under one of
+ *  `roots` — the label's profile (its key, its model key, its cache) or the batch's services —
+ *  that no walk of the places in `read` covers. The view walk matches such a place by its names
+ *  alone, and the bytes behind them stay unread. */
+function unreadBinds(mounts: readonly Mount[], roots: readonly string[], read: readonly string[]) {
+  const under = (place: string, dir: string) => place === dir || place.startsWith(`${dir}/`);
+  const named = new Set<string>();
+  for (const { dest, source } of mounts) {
+    if (source === undefined || named.has(source)) continue;
+    if (!roots.some((root) => under(source, root))) continue;
+    if (read.some((place) => under(source, place))) continue;
+    named.add(source);
+    unknowns.push(
+      `view: the view binds ${source} at ${dest}, whose bytes are not read: the view walk matches its names alone`
+    );
+  }
 }
 
 /** A rig work directory's own trees in a path: its map (<w>/maps/runs, profiles or built-from),
@@ -601,21 +647,26 @@ function liveWorld(
   if (agent !== undefined) {
     const root = `/proc/${agent}/root`;
     try {
+      // Its process 1 among them: bwrap's init, whose environment is the one bwrap was started
+      // with, which the command it runs need not hold.
       for (const pid of readdirSync(`${root}/proc`).filter((one) => /^\d+$/.test(one))) {
-        try {
-          search(
-            "visible",
-            `its /proc/${pid}/cmdline`,
-            readFileSync(`${root}/proc/${pid}/cmdline`).toString("latin1"),
-            terms
-          );
-          count("visible processes");
-        } catch {
-          // A process that ended between the listing and the read.
+        for (const name of ["cmdline", "environ"]) {
+          const where = `its /proc/${pid}/${name}`;
+          try {
+            search(
+              "visible",
+              where,
+              readFileSync(`${root}/proc/${pid}/${name}`).toString("latin1"),
+              terms
+            );
+          } catch (error) {
+            unknowns.push(`visible: cannot read ${where}: ${reason(error)}`);
+          }
         }
+        count("visible processes");
       }
-    } catch {
-      unknowns.push(`visible: cannot read ${root}/proc`);
+    } catch (error) {
+      unknowns.push(`visible: cannot read ${root}/proc: ${reason(error)}`);
     }
     const names: string[] = [];
     const list = (dir: string, depth: number) => {
@@ -702,9 +753,7 @@ function liveWorld(
         search("dispatch", `database ${database}`, dump, terms);
         count("dispatch bytes", dump.length);
       } catch (error) {
-        unknowns.push(
-          `dispatch: pg_dump of ${database} failed: ${error instanceof Error ? error.message.split("\n")[0] : error}`
-        );
+        unknowns.push(`dispatch: pg_dump of ${database} failed: ${reason(error)}`);
       }
     }
   }
@@ -735,14 +784,30 @@ if (import.meta.main) {
       `map: ${name} is no run name rig.sh writes (run-names.ts), so its scenario, case and label are not searched`
     );
   const viewFile = path.join(work, "views", path.basename(runDir));
-  const files = staticWorld(runDir, terms, existsSync(viewFile) ? mountsOf(viewFile) : undefined);
+  const mounts = existsSync(viewFile) ? mountsOf(viewFile) : undefined;
+  const { files, read } = staticWorld(runDir, terms, mounts);
   const seen = live ? liveWorld(runDir, work, terms, map) : undefined;
   // The trees of its own that the run's view holds: its directory and its label's profile.
-  const own = [runDir];
+  let profile: string | undefined;
   try {
-    own.push(realpathSync(path.join(work, "maps", "profiles", map.own.label)));
+    profile = realpathSync(path.join(work, "maps", "profiles", map.own.label));
   } catch {
     // A label whose profile was removed: the view walk then names any profile it sees.
+  }
+  const own = profile === undefined ? [runDir] : [runDir, profile];
+  if (!live) {
+    // What a run's world holds that only its running agent shows: the store its `dispatch`
+    // commands read, and the bytes behind the names the view binds of its label's profile and of
+    // its batch's services.
+    unknowns.push(
+      "dispatch: the run's Dispatch database is read only with --live: run --live while its agent runs"
+    );
+    if (mounts !== undefined)
+      unreadBinds(
+        mounts,
+        [...(profile === undefined ? [] : [profile]), path.join(work, "services")],
+        read
+      );
   }
   if (seen !== undefined) {
     if (seen.agent !== undefined)

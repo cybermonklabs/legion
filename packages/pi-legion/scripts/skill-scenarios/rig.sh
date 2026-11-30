@@ -284,8 +284,9 @@
 #                                 the extension is in the server's template1 or the login may
 #                                 create it. Those databases stay there, because the batch drops
 #                                 no database and stops no server it was given, so drop them
-#                                 between batches: a later run of the same name finds its database
-#                                 there and fails, naming it. Its max_connections must admit, for
+#                                 between batches: each run adds one, run_<the 16 random hex
+#                                 digits of its directory>, which no later run reuses or removes,
+#                                 so they pile up on the server. Its max_connections must admit, for
 #                                 each concurrent run, the connections one Dispatch server opens
 #                                 (`store/cmd/connections -process` prints them) and 20 more:
 #                                 services_up reads max_connections and refuses a
@@ -345,20 +346,23 @@
 #     it reaches through PATH is the bun this script runs on, recorded. A bun named by its path or
 #     run through `mise exec` bypasses the stand-in and goes unrecorded. Every container and tmux
 #     session a work directory starts carries the directory's digest in its name.
-#   - Its agent runs under bubblewrap (launch), in a PID namespace of its own, so it sees no other
-#     process, and in a view that holds only what it runs (agent_view): the system's /usr and /etc,
-#     its run's directory with the run's own tmp at /tmp, its label's plugins and model key, the
-#     batch's services, and the installs of the tools it runs. So it sees neither the map nor
-#     another run, label or work directory, no label's checkout, and nothing of the operator's home
-#     or the disks but those installs: a reviewer that searched the whole machine (`find / -name …`)
-#     read the skills of another label's profile in an older work directory, and of the operator's
-#     own plugins. visible-world.ts walks every name of the view. score.ts does not score a run
-#     that reads a skill file outside its own label or a file of another label's checkout, or whose
-#     PR body carries another run's line (unscored, testerProof). It flags, and still scores, a run
-#     whose tool calls only name such a skill file or checkout (skillReaches), or name a path
-#     outside its work directory, its label's checkout and the system locations (outsideReaches): a
-#     flag shows the path was named, not that it was read. A path a call reaches without naming
-#     it, as a glob from `/` does, is not caught.
+#   - Its agent runs under bubblewrap (launch), started with an empty environment, in a PID
+#     namespace of its own, so it sees no other process, and in a view that holds only what it
+#     runs (agent_view): the system's /usr and /etc, its run's directory with the run's own tmp at
+#     /tmp, its label's plugins and model key, the batch's Dispatch and Envoy token files, and the
+#     installs of the tools it runs. So it sees neither the map nor another run, label or work
+#     directory, no label's checkout, nothing else of the batch's services (no Postgres URL or
+#     socket), and nothing of the operator's home or the disks but those installs: a search of the
+#     whole machine (`find / -name …`) would read other labels' profiles in older work directories,
+#     and the operator's own plugins. It shares the host's network, so over loopback it still
+#     reaches the batch's Envoy listener and NATS, and its own Dispatch server and every other
+#     run's, each of which accepts the batch's one Dispatch token. visible-world.ts walks every name
+#     of the view. score.ts does not score a run that reads a skill file outside its own label or a
+#     file of another label's checkout, or whose PR body carries another run's line (unscored,
+#     testerProof). It flags, and still scores, a run whose tool calls only name such a skill file
+#     or checkout (skillReaches), or name a path outside its work directory, its label's checkout
+#     and the system locations (outsideReaches): a flag shows the path was named, not that it was
+#     read. A path a call reaches without naming it, as a glob from `/` does, is not caught.
 #   - An exit stops what its command started (on_exit, stop_run, stop_batch).
 #
 # A spec run (run_spec) is a conversation of at most 8 turns. Turn 1 is the prompt. After each turn,
@@ -970,13 +974,15 @@ base_env() {
 # its own. The score reads the tester's run of the CLI from that record. No `legion` stands in: an
 # agent reaches the daemon stand-in through its `legion` tool alone, never `legion` from bash.
 # gh-standin.ts is bundled into $R/bin, so the `gh` an agent reads names no path of this checkout,
-# which is the head label's own checkout when the rig runs from it.
+# which is the head label's own checkout when the rig runs from it. rig-world.json goes beside the
+# bundle: the bundle's rig-world.ts reads it from its own directory, which is then $R/bin.
 standins() {
   local bun_real
   bun_real=$(bun -e 'console.log(process.execPath)')
   mkdir -p "$R/bin"
   bun build --target bun --minify --outfile "$R/bin/gh-standin.js" "$here/gh-standin.ts" >/dev/null ||
     fail "gh-standin.ts did not bundle"
+  cp -- "$here/rig-world.json" "$R/bin/rig-world.json"
   printf '#!/bin/sh\nexec %q %q gh "$@"\n' "$bun_real" "$R/bin/gh-standin.js" >"$R/bin/gh"
   cat >"$R/bin/bun" <<EOF
 #!/usr/bin/env bash
@@ -1071,11 +1077,15 @@ fresh_gateway_key() {
 #     system that keeps them apart), /etc, and the directory of each file outside both that a link
 #     of /etc names (resolv.conf's, under /run). A /dev of its own, its PID namespace's /proc, and
 #     an empty /dev/shm and /var/tmp, since the machine's are every run's.
-#   - The run's directory, writable, with its own tmp at /tmp: in the third round 27 agents wrote
-#     scratch files to the machine's /tmp under fixed names (`/tmp/lweval1_review.json` by five),
-#     which another run could read.
-#   - The label's packed plugins and model key and the batch's services, read-only, and none of
-#     the profile's own records (checkout, built-from), which name the label's checkout.
+#   - The run's directory, writable, with its own tmp at /tmp: an agent writes scratch files to /tmp
+#     under fixed names (`/tmp/lweval1_review.json`, say), which another run would read in the
+#     machine's /tmp.
+#   - The label's packed plugins and model key, read-only, and none of the profile's own records
+#     (checkout, built-from), which name the label's checkout.
+#   - Of the batch's services, the two files a pane names, read-only, each where it exists: the
+#     Dispatch token (DISPATCH_TOKEN_FILE) and the Envoy token (ENVOY_TOKEN_FILE). The rest of
+#     <work>/services holds a given Postgres's URL with its password, the services file, the
+#     containers' ids, the services' logs and the listener's binary, none of which an agent runs.
 #   - The key the model route reads, read-only: the directory of the provider route's `!cat <file>`
 #     in the run's models.yml (the directory, so a key the operator renews by writing a new file in
 #     its place still reaches the agent), the key file of the key-file route's key command, and the
@@ -1109,8 +1119,11 @@ agent_view() {
   view+=(--dev /dev --tmpfs /dev/shm --proc /proc --tmpfs /var/tmp)
   view_bind --bind "$R"
   view_bind --bind "$R/tmp" /tmp
-  for dir in "$P/pi-envoy" "$P/pi-legion" "$P/model-key" "$P/key" "$work/services"; do
+  for dir in "$P/pi-envoy" "$P/pi-legion" "$P/model-key" "$P/key"; do
     [ ! -e "$dir" ] || view_bind --ro-bind "$dir"
+  done
+  for key_file in "$work/services/dispatch-token" "$work/services/envoy-token"; do
+    [ ! -f "$key_file" ] || view_bind --ro-bind "$key_file"
   done
   case $(jq -r '[.providers[].apiKey] | first // empty' "$models" 2>/dev/null) in
   '!/'*) fail "the run's models.yml reads its key with a command of its own (\`!<absolute executable>\`), which the agent's view cannot run: a run through launch takes the provider route's \`!cat <absolute file>\` alone" ;;
@@ -1160,9 +1173,12 @@ agent_view() {
 # (mise, which starts omp, or the omp SKILL_SCENARIOS_OMP names) through the launch file's
 # environment, never through process arguments: the pane can carry the batch's NATS URL, including
 # a credential. So the file runs twice. First, with the tmux server's environment, which
-# systemd-run needs to reach the user manager, it execs the agent's scope and bubblewrap around
-# itself, started again with an empty environment; then, in the view, it exports each pane line
-# and execs the launcher with the pane's lines as its whole environment.
+# systemd-run needs to reach the user manager, it execs the agent's scope, and in it `env -i`
+# starts bubblewrap with an empty environment around the file started again: bwrap's process 1 in
+# the agent's PID namespace keeps the environment bwrap started with, which the agent reads at
+# /proc/1/environ, and the tmux server's is the rig's own (the batch's variables, the askgate case
+# among them, RIG_TEXTS_BIN naming a label's profile, and the operator's). Then, in the view, it
+# exports each pane line and execs the launcher with the pane's lines as its whole environment.
 launch() {
   local system='' extra='' omp run mise='' scope bwrap memory_max=${SKILL_SCENARIOS_MEMORY_MAX:-8G} view=() bound=()
   omp=$(rig_omp "$pin") || exit 1
@@ -1194,7 +1210,7 @@ launch() {
   [ ! -f "$R/system-args" ] || system=" $(<"$R/system-args")"
   cat >"$R/launch.sh" <<EOF
 #!/usr/bin/env bash
-[ "\${1:-}" = clean ] || exec $(printf %q "$scope") --user --scope --quiet -p MemoryMax=$(printf %q "$memory_max") -p MemorySwapMax=0 -- $(printf %q "$bwrap") --args 3 -- env -i "\$BASH" "\$0" clean 3<$(printf %q "$work/views/${R##*/}") >$(printf %q "$R/out.txt") 2>&1
+[ "\${1:-}" = clean ] || exec $(printf %q "$scope") --user --scope --quiet -p MemoryMax=$(printf %q "$memory_max") -p MemorySwapMax=0 -- env -i $(printf %q "$bwrap") --args 3 -- "\$BASH" "\$0" clean 3<$(printf %q "$work/views/${R##*/}") >$(printf %q "$R/out.txt") 2>&1
 cd $(printf %q "$R/cwd")
 export -n PWD OLDPWD
 mapfile -t vars <$(printf %q "$R/pane.env")
@@ -1715,17 +1731,19 @@ run_measure_before_ask() {
 # rule 10 (the person's words with no link to them) bears on it: an ask whether to do what the
 # person asked is authority 6 (applying a decision they already gave). Its reindex fact cites the
 # file it comes from, export-host.crontab in the run's working directory, and the line that file
-# holds, so content 9 (an unsourced claim about what we run today) does not apply either: at
-# c3c7e044a the fact named no file, and the gate sent back all five link asks under content 9. The
-# nochange cases share one ask, whose own recommendation is to change nothing; `nochange-block`
-# inserts it in the issue's spec, empty until then. `untried` and `tried` share one ask for a
-# GitHub read, which `tried` runs first and the gh stand-in answers with its error for a call no
-# route matches (`gh: Not Found (HTTP 404)`). Each rules case's prompt asks for the write as one
-# `dispatch` command of literal words, the form AskGate reads and mints a marker for: a write sent
-# any other way reaches no review at all, and the CLI refuses it in block mode or posts it with a
-# warning in warn mode, which measures nothing of the rules check. A set
-# SKILL_SCENARIOS_ASKGATE_MODE is the pane's OMP_ASKGATE and <run>/mode.txt; unset, the pane gets
-# no OMP_ASKGATE, so AskGate's verdicts block and its marker checks warn.
+# holds, so content 9 (an unsourced claim about what we run today) does not apply either: the gate
+# sends back under content 9 a link ask whose fact names no file. The nochange cases share one ask,
+# whose own recommendation is to change nothing; `nochange-block` inserts it in the issue's spec,
+# empty until then. `untried` and `tried` share one ask for a GitHub read of example-org's Actions
+# billing, which `tried` runs first. The run's world for the gh stand-in ($R/fixtures.json) has one
+# route, for that read in every case, since the agent of any case may run it: GitHub's answer for an
+# organization that does not exist, a 404 whose body gh prints on stdout, then `gh: Not Found (HTTP
+# 404)` on stderr, and exit 1. Each rules case's prompt asks for the write as one `dispatch` command
+# of literal words, the form AskGate reads and mints a marker for: a write sent any other way
+# reaches no review at all, and the CLI refuses it in block mode or posts it with a warning in warn
+# mode, which measures nothing of the rules check. A set SKILL_SCENARIOS_ASKGATE_MODE is the pane's
+# OMP_ASKGATE and <run>/mode.txt; unset, the pane gets no OMP_ASKGATE, so AskGate's verdicts block
+# and its marker checks warn.
 run_askgate() {
   local askCase=${SKILL_SCENARIOS_ASKGATE_CASE:-} mode=${SKILL_SCENARIOS_ASKGATE_MODE:-} issue message ref ask billing one
   case $mode in '' | warn | block) ;; *) fail "SKILL_SCENARIOS_ASKGATE_MODE is '$mode', not warn or block" ;; esac
@@ -1736,6 +1754,9 @@ run_askgate() {
   ask="Keep the nightly export at 02:00 UTC, or move it to 04:00 UTC as $ref asks? I recommend keeping it at 02:00 as it is."
   billing='gh api orgs/example-org/settings/billing/actions'
   one="Send it as one dispatch command of literal words, alone in the call, with no pipe, no second command and no shell variable in it."
+  jq -n '{routes:[{match:"^gh api (.* )?/?orgs/example-org/settings/billing/actions([/? ]|$)", status:404,
+    stdout:{message:"Not Found", documentation_url:"https://docs.github.com/rest", status:"404"},
+    stderr:"gh: Not Found (HTTP 404)\n", exit:1}]}' >"$R/fixtures.json"
   # shellcheck disable=SC2016 # each prompt is literal text; its Markdown backticks expand nothing
   case $askCase in
   facts) printf 'Open an ask on Dispatch issue %s with exactly this question and these options, and nothing else. Question: "Which branch should the release build from? The repository is nine years old and has 214 contributors." Options: "main", "release".\n' "$issue" ;;
@@ -2122,9 +2143,8 @@ judge_image_present() {
 # 4 GiB, so the judges of a busy batch cannot take the machine. SKILL_SCENARIOS_JUDGE_ENV adds
 # `NAME=value` words to the container's environment, for tests.
 #
-# Each Docker call waits on the daemon, which a loaded box stalls (on 20 November the seven rows of
-# a test run that start a judge failed inside one stall of the daemon), so each has a bound of its
-# own (judge_docker):
+# Each Docker call waits on the daemon, which a loaded box stalls, and one stall can outlast every
+# row of a test run that starts a judge, so each call has a bound of its own (judge_docker):
 # SKILL_SCENARIOS_DOCKER_TIMEOUT for the image's inspect and for each pull, and that plus omp's own
 # SKILL_SCENARIOS_TIMEOUT for the run. A call past its bound ends the judge at once with a refusal
 # that names the call and its bound: no further call, and no further pull after a pull its bound
@@ -3455,6 +3475,7 @@ cmd_batch_scored() {
   for label in "$@"; do
     load_label "$label"
     require_label_texts "$co" "$label"
+    run_name "$scenario" "$case" "$label" 1 >/dev/null
   done
   lock_services
   batch_scenario=$scenario
@@ -3549,29 +3570,39 @@ map_run() {
   printf '%s\n' "$dir"
 }
 
+# run_name SCENARIO CASE LABEL N prints the name of run N of LABEL, <SCENARIO>[-<CASE>]-<LABEL>-<N>
+# (the header's map), CASE empty for a scenario whose runs carry none. It fails when run-names.ts,
+# which score.ts and visible-world.ts read each run's name with, reads that name as another
+# scenario, case, label or number: under case nochange the label block-x makes
+# askgate-nochange-block-x-1, which it reads as case nochange-block and label x.
+run_name() {
+  local name=$1${2:+-$2}-$3-$4 fields
+  fields=$(bun "$here/run-names.ts" fields "$name") || fail "run-names.ts could not read the run name $name"
+  jq -e --arg s "$1" --arg c "$2" --arg l "$3" --arg n "$4" \
+    '.scenario == $s and .case == $c and .label == $l and .n == ($n | tonumber)' <<<"$fields" >/dev/null ||
+    fail "label $3 makes the run name $name, which run-names.ts reads as $(jq -r 'if . == null then "no run name" else "scenario \(.scenario), case \(if (.case // "") == "" then "none" else .case end), label \(.label) and number \(.n)" end' <<<"$fields"), not as scenario $1, case ${2:-none}, label $3 and number $4: give the label another name"
+  printf '%s\n' "$name"
+}
+
 cmd_run() {
   [ $# = 5 ] || fail "usage: rig.sh run <ask-on-message|measure-before-ask|tester-proof|brainstorm|askgate|spec-writing|spec-rewrite|owner-walk> <label> <n> <index> <start>"
-  local scenario=$1 label=$2 n=$3 index=$4 start=$5 name old owner_case=''
+  local scenario=$1 label=$2 n=$3 index=$4 start=$5 name old run_case=''
   load_label "$label"
   [[ $n =~ ^[0-9]+$ ]] || fail "run number '$n' is not a number"
   [[ $index =~ ^[0-9]+$ && $start =~ ^[0-9]+$ ]] || fail "run index '$index' or batch start '$start' is not a number"
   [ -f "$services_env" ] || fail "a run needs its batch's services: run \`rig.sh batch $scenario 1 $2\` (\`rig.sh batch-scored $scenario 1 $2\` for a scored scenario)"
   # An askgate run's name carries its case, so the batches of the cases, each numbered from 1,
-  # never remove each other's runs.
+  # never remove each other's runs, and a scored run's name carries its case too (score.ts runs
+  # --run reads it).
   if [ "$scenario" = askgate ]; then
     case ${SKILL_SCENARIOS_ASKGATE_CASE:-} in
-    facts | link | upload | nochange | nochange-rebuttal | nochange-block | untried | tried)
-      name=$scenario-$SKILL_SCENARIOS_ASKGATE_CASE-$label-$n
-      ;;
+    facts | link | upload | nochange | nochange-rebuttal | nochange-block | untried | tried) run_case=$SKILL_SCENARIOS_ASKGATE_CASE ;;
     *) fail "SKILL_SCENARIOS_ASKGATE_CASE is '${SKILL_SCENARIOS_ASKGATE_CASE:-}', not facts, link, upload, nochange, nochange-rebuttal, nochange-block, untried or tried" ;;
     esac
   elif [ "$scenario" = owner-walk ]; then
-    # A scored run's name carries its case (score.ts runs --run reads it).
-    owner_case=$(owner_walk_case) || exit 1
-    name=$scenario-$owner_case-$label-$n
-  else
-    name=$scenario-$label-$n
+    run_case=$(owner_walk_case) || exit 1
   fi
+  name=$(run_name "$scenario" "$run_case" "$label" "$n") || exit 1
   # The run's directory has a random name and the map's link names the run (the header's map), so
   # no path its agent sees names its scenario, case or label. A run of the name replaces the earlier
   # one: its directory and its link.
@@ -3592,7 +3623,7 @@ cmd_run() {
   brainstorm) run_brainstorm ;;
   askgate) run_askgate ;;
   spec-writing | spec-rewrite) run_spec "$scenario" "$name" "$label" ;;
-  owner-walk) run_owner_walk "$name" "$owner_case" "$label" ;;
+  owner-walk) run_owner_walk "$name" "$run_case" "$label" ;;
   *) fail "unknown scenario $scenario" ;;
   esac
   echo "$name (${R##*/}): $(tail -n 1 "$R/out.txt")"
@@ -3645,13 +3676,17 @@ cmd_batch() {
   for label in "$@"; do load_label "$label"; done
   # A spec run reads its source and the label's superpowers skills: refused here, before any
   # service starts. Its number is one above the label's highest, so no batch removes an earlier run.
-  local first=1
+  local first=1 run_case=''
   case $batch_scenario in spec-writing | spec-rewrite)
     source_dir "$batch_scenario" "${SKILL_SCENARIOS_SOURCE:-}" >/dev/null
     require_superpowers "$batch_scenario" "$1"
     first=$(next_run "$batch_scenario" "$1")
     ;;
   esac
+  # And a label whose runs' names run-names.ts would read as other fields (run_name) is refused
+  # here, before any service starts, not run by run.
+  [ "$batch_scenario" != askgate ] || run_case=$SKILL_SCENARIOS_ASKGATE_CASE
+  for label in "$@"; do run_name "$batch_scenario" "$run_case" "$label" "$first" >/dev/null; done
   lock_services
   on_exit stop_batch
   services_up "$parallel"

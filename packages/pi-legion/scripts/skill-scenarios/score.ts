@@ -3383,10 +3383,12 @@ function flagOf(name: string, reaches: Reach[], note: string): { inline: string;
 }
 
 /** The directory a run had when it ran. rig.sh starts every agent in `<run dir>/cwd`, and its
- * session's header records that cwd, so a run scored from a copy (another work directory) still
- * reads its own paths as its own. `dir` is the run's own directory, the target of its link in the
- * map. A header whose cwd is not `…/runs/<that directory's name>/cwd`, or no header, gives `dir`
- * itself. */
+ * session's header records that cwd, so a run whose directory keeps its name in another work
+ * directory reads its own paths as its own. `dir` is the run's own directory, the target of its
+ * link in the map. A header whose cwd is not `…/runs/<that directory's name>/cwd`, or no header,
+ * gives `dir` itself: so does a run that `rig.sh restore-stored` put back, since it unpacks each
+ * run into a new directory of a random name (cmd_restore_stored, map_run), and the paths that
+ * run's transcript names in the directory it ran in are then not its own. */
 function ranAt(dir: string, entries: SessionEntry[]): string {
   const cwd = entries.find((entry) => entry.type === "session")?.cwd;
   return typeof cwd === "string" && cwd.endsWith(`/runs/${path.basename(dir)}/cwd`)
@@ -3419,13 +3421,13 @@ function sharingOf(runsDir: string): Map<string, string[]> {
   }
   return sharing;
 }
-/** The run's work directory and its own places, from the paths the run had when it ran, which its
- * transcripts name, never those of a copy scored elsewhere (ranAt), read from the run's own
- * directory: `dir`, the map's link resolved (a link to no directory is this run's rig error). Its
- * own places are its HOME (in its directory), its label's profile and checkout, each with a slash
- * after it. The label's profile is under the run's own work directory, named as the map's label
- * link beside the runs names it (<work>/maps/profiles/<label>, rig.sh's header, "the map"); a label
- * the map has no link for has no profile among its places. */
+/** The run's work directory and its own places, from the directory the run had when it ran, as its
+ * transcript's header names it (ranAt), read from the run's own directory: `dir`, the map's link
+ * resolved (a link to no directory is this run's rig error). Its own places are its HOME (in its
+ * directory), its label's profile and checkout, each with a slash after it. The label's profile is
+ * under the run's own work directory, named as the map's label link beside the runs names it
+ * (<work>/maps/profiles/<label>, rig.sh's header, "the map"); a label the map has no link for has
+ * no profile among its places. */
 function ownPlaces(
   dir: string,
   label: string,

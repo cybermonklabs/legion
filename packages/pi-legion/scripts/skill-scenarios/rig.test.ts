@@ -1617,9 +1617,8 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
       .filter((line) => line.startsWith("skill-scenarios: "));
 
   // Catches: a Docker call that waits on a stalled daemon with no bound of its own, so only the
-  // row's clock ends it and nothing names the call (on 20 November the seven judge rows failed so,
-  // at a bound measured on another step), and an inspect the daemon never answered taken for a missing
-  // image, which then pulls.
+  // row's clock ends it, at a bound measured on another step, and nothing names the call; and an
+  // inspect the daemon never answered taken for a missing image, which then pulls.
   test("an inspect the daemon does not answer within its bound ends the judge, naming the call", () => {
     const docker = stalledDocker("image");
     const dir = judgeDir();
@@ -1930,7 +1929,10 @@ describe("launch", () => {
     // The label's checkout, which no agent's view holds, and the map's link to its profile.
     const checkout = freshDir("launch-checkout");
     writeFileSync(path.join(profile, "checkout"), `${checkout}\n`);
+    // The batch's two token files, which a pane names (DISPATCH_TOKEN_FILE, ENVOY_TOKEN_FILE).
     mkdirSync(path.join(work, "services"));
+    for (const token of ["dispatch-token", "envoy-token"])
+      writeFileSync(path.join(work, "services", token), "a token\n");
     mkdirSync(path.join(work, "maps", "profiles"), { recursive: true });
     symlinkSync(
       "../../profiles/fedcba9876543210",
@@ -1989,9 +1991,11 @@ describe("launch", () => {
       `#!/bin/bash\nscope=()\nwhile [ "$1" != -- ]; do scope+=("$1"); shift; done\nshift\necho "\${scope[*]}" >"${run}/scope"\nexec "$@"\n`,
       { mode: 0o755 }
     );
+    // bwrap records the environment it was started with, which its process 1 in the agent's PID
+    // namespace keeps, then the view, then runs the command after its `--`.
     writeFileSync(
       path.join(bin, "bwrap"),
-      `#!/bin/bash\n: >"${run}/view"\nif [ "$1" = --args ]; then tr '\\0' '\\n' <&"$2" >>"${run}/view"; shift 2; fi\nwhile [ "$1" != -- ]; do printf '%s\\n' "$1" >>"${run}/view"; shift; done\nshift\nexec "$@"\n`,
+      `#!/bin/bash\ntr '\\0' '\\n' </proc/$$/environ >"${run}/bwrap-env"\n: >"${run}/view"\nif [ "$1" = --args ]; then tr '\\0' '\\n' <&"$2" >>"${run}/view"; shift 2; fi\nwhile [ "$1" != -- ]; do printf '%s\\n' "$1" >>"${run}/view"; shift; done\nshift\nexec "$@"\n`,
       { mode: 0o755 }
     );
     before?.({ run, profile, bin, tools });
@@ -2073,10 +2077,10 @@ sleep() { open_gate; command sleep 0.05; }`;
     );
   });
 
-  // Catches: an agent that runs in the caller's own scope with no memory cap. On 2026-11-18 one
-  // reviewer's shell held an endless command substitution (an unquoted here-document whose
-  // backticks ran `yes`) and its omp reached 79 GiB in the session's scope before the kernel
-  // killed it. In a scope of its own, capped with no swap, such an agent is killed alone.
+  // Catches: an agent that runs in the caller's own scope with no memory cap. A shell that holds an
+  // endless command substitution (an unquoted here-document whose backticks run `yes`) grows its
+  // omp without bound, and in the caller's scope the kernel's kill can take the caller's session
+  // too. In a scope of its own, capped with no swap, such an agent is killed alone.
   test("the agent runs in a user scope of its own, capped at 8G with no swap, or at SKILL_SCENARIOS_MEMORY_MAX", () => {
     const capped = launchRun("");
     expect(capped.code).toBe(0);
@@ -2087,13 +2091,60 @@ sleep() { open_gate; command sleep 0.05; }`;
     expect(named.read("scope")).toBe("--user --scope --quiet -p MemoryMax=2G -p MemorySwapMax=0\n");
   });
 
+  // Catches: a bubblewrap started with the tmux server's environment. Its process 1 in the agent's
+  // PID namespace keeps that environment, which the agent reads at /proc/1/environ: the batch's
+  // askgate case, the variable naming the label's texts and the operator's own variables.
+  test("bubblewrap starts with an empty environment", () => {
+    const { code, read } = launchRun("", { SKILL_SCENARIOS_ASKGATE_CASE: "nochange-block" });
+    expect({ code, bwrapEnvironment: read("bwrap-env") }).toEqual({
+      code: 0,
+      bwrapEnvironment: "",
+    });
+  });
+
+  // Catches: a view that binds the batch's whole services directory, where the agent reads a given
+  // Postgres's URL with its password, the services file, the containers' ids, the services' logs
+  // and the listener's binary. A pane names two files of it, the Dispatch and Envoy tokens, and the
+  // view binds each of them where it exists.
+  test("of the batch's services, the view binds the Dispatch and Envoy token files alone, each where it exists", () => {
+    const stage =
+      (tokens: string[]) =>
+      ({ run }: Dirs) => {
+        const services = path.join(path.dirname(path.dirname(run)), "services");
+        rmSync(services, { recursive: true });
+        mkdirSync(path.join(services, "logs"), { recursive: true });
+        for (const file of [...tokens, "postgres-url", "env", "containers", "envoy-listener"])
+          writeFileSync(path.join(services, file), `${file}\n`);
+      };
+    const services = (tokens: string[]) => {
+      const { code, read, work } = launchRun("", {}, stage(tokens));
+      const { binds } = viewOf(read("view").split("\n").filter(Boolean));
+      return {
+        code,
+        binds: binds.filter((bind) => bind.source.startsWith(`${work}/services`)),
+        work,
+      };
+    };
+    const ro = (source: string) => ({ mode: "--ro-bind", source, dest: source });
+    const both = services(["dispatch-token", "envoy-token"]);
+    expect({ code: both.code, binds: both.binds }).toEqual({
+      code: 0,
+      binds: [ro(`${both.work}/services/dispatch-token`), ro(`${both.work}/services/envoy-token`)],
+    });
+    const dispatchOnly = services(["dispatch-token"]);
+    expect({ code: dispatchOnly.code, binds: dispatchOnly.binds }).toEqual({
+      code: 0,
+      binds: [ro(`${dispatchOnly.work}/services/dispatch-token`)],
+    });
+  });
+
   // Catches: an agent whose view is the whole machine with holes in it (`--dev-bind / /`), where a
   // search from / reads another label's skills in an older work directory's profile or in the
   // operator's installed plugins; a view that binds a label's checkout, the map, another run or
   // label, the profile's own records, or a tool's wrapper in the operator's home or mise's shims in
   // place of the tool's install; another run's scratch files in the machine's /tmp; and a tmux
   // session named after the run.
-  test("the agent's view is an allowlist: the system, its run with its own /tmp, its label's plugins and keys, the services, and its tools' installs, in a PID namespace of its own", () => {
+  test("the agent's view is an allowlist: the system, its run with its own /tmp, its label's plugins and keys, the services' token files, and its tools' installs, in a PID namespace of its own", () => {
     const { code, read, run, work, profile, checkout, bin, tools, data } = launchRun("");
     expect(code).toBe(0);
     const { binds, others } = viewOf(read("view").split("\n").filter(Boolean));
@@ -2106,7 +2157,8 @@ sleep() { open_gate; command sleep 0.05; }`;
       ro(`${profile}/pi-envoy`),
       ro(`${profile}/pi-legion`),
       ro(`${profile}/model-key`),
-      ro(`${work}/services`),
+      ro(`${work}/services/dispatch-token`),
+      ro(`${work}/services/envoy-token`),
       ro(`${tools}/keys`),
       ro(`${tools}/anthropic-key`),
       ro(real(`${bin}/pin`), `${bin}/pin`),
@@ -2134,12 +2186,12 @@ sleep() { open_gate; command sleep 0.05; }`;
     for (const other of others.filter((one) => one.startsWith("--symlink ")))
       expect(other).toMatch(/^--symlink usr\/\S+ \/\S+$/);
     expect(read("session")).toBe("t-0123456789abcdef\n");
-    // bwrap reads the view from a file under <work>, which the view does not hold, around the
-    // launch file started again with an empty environment, and the agent runs mise by the path the
-    // view binds.
+    // `env -i` starts bwrap with an empty environment, and bwrap reads the view from a file under
+    // <work>, which the view does not hold, around the launch file started again; the agent runs
+    // mise by the path the view binds.
     expect(read("launch.sh")).not.toContain(checkout);
     expect(read("launch.sh")).toContain(
-      ` --args 3 -- env -i "$BASH" "$0" clean 3<${work}/views/0123456789abcdef >`
+      ` -- env -i ${bin}/bwrap --args 3 -- "$BASH" "$0" clean 3<${work}/views/0123456789abcdef >`
     );
     expect(read("launch.sh")).toContain(`exec env -u SHLVL ${real(`${bin}/mise`)} x omp@pin -- `);
   });
@@ -2416,15 +2468,25 @@ describe("services_up", () => {
 // cmd_batch runs <runs> runs for each label, each as a run of its own. A stand-in rig.sh records
 // each run's arguments, which cmd_batch hands to `rig.sh run` through xargs.
 describe("cmd_batch", () => {
+  /** A directory standing in for rig.sh's own: a rig.sh that records each run's arguments, and
+   * links to run-names.ts and the file it imports, which run_name reads each run's name with. */
+  function batchHere(name: string): string {
+    const here = freshDir(name);
+    writeFileSync(path.join(here, "rig.sh"), `printf '%s\\n' "$*" >>"${here}/runs"\n`);
+    for (const file of ["run-names.ts", "scored-runs-contracts.ts"])
+      symlinkSync(path.join(import.meta.dir, file), path.join(here, file));
+    return here;
+  }
+
   // Catches: a batch that gives two runs one index (and so one PR number and one commit time), or
   // drops a run of a label.
   test("tester-proof runs each run number for each label, each with its own index", () => {
-    const here = freshDir("batch-here");
+    const here = batchHere("batch-here");
     const rigWork = freshDir("batch-work");
-    writeFileSync(path.join(here, "rig.sh"), `printf '%s\\n' "$*" >>"${here}/runs"\n`);
     const result = bash(
       [
         fn("fail"),
+        fn("run_name"),
         fn("cmd_batch"),
         "load_label() { :; }",
         'lock_services() { S=$work/services; mkdir -p "$S"; }',
@@ -2457,15 +2519,16 @@ describe("cmd_batch", () => {
     const script = [
       fn("fail"),
       fn("map_run"),
+      fn("run_name"),
       fn("cmd_run"),
       'load_label() { P=$work/profiles/0000000000000001; mkdir -p "$P"; echo "checkout /c/$1" >"$P/built-from"; }',
       "on_exit() { :; }",
       `run_askgate() { printf '%s\\n' "$SKILL_SCENARIOS_ASKGATE_CASE" >"$R/ran"; echo exit=0 >"$R/out.txt"; }`,
-      "work=$1 maps=$1/maps services_env=$1/services/env SKILL_SCENARIOS_ASKGATE_CASE=$2",
+      "work=$1 maps=$1/maps here=$3 services_env=$1/services/env SKILL_SCENARIOS_ASKGATE_CASE=$2",
       "cmd_run askgate head 1 3 1700000000",
     ].join("\n");
     const link = path.join(rigWork, "maps", "runs", "askgate-facts-head-1");
-    const ran = bash(script, [rigWork, "facts"]);
+    const ran = bash(script, [rigWork, "facts", import.meta.dir]);
     expect({ code: ran.code, stderr: ran.stderr }).toEqual({ code: 0, stderr: "" });
     const first = realpathSync(link);
     expect(path.relative(rigWork, first)).toMatch(/^runs\/[0-9a-f]{16}$/);
@@ -2476,14 +2539,85 @@ describe("cmd_batch", () => {
       readFileSync(path.join(rigWork, "maps", "built-from", "askgate-facts-head-1"), "utf8")
     ).toBe("checkout /c/head\n");
     // A second run of the name replaces the first: its directory and its link.
-    expect(bash(script, [rigWork, "facts"]).code).toBe(0);
+    expect(bash(script, [rigWork, "facts", import.meta.dir]).code).toBe(0);
     expect(realpathSync(link)).not.toBe(first);
     expect(existsSync(first)).toBe(false);
-    const refused = bash(script, [rigWork, "frobnicate"]);
+    const refused = bash(script, [rigWork, "frobnicate", import.meta.dir]);
     expect(refused.code).toBe(1);
     expect(refused.stderr).toContain(
       "SKILL_SCENARIOS_ASKGATE_CASE is 'frobnicate', not facts, link, upload"
     );
+  });
+
+  /** What run-names.ts reads `askgate-nochange-block-x-<n>` as, against what the run is. */
+  const misread = (n: number) =>
+    `label block-x makes the run name askgate-nochange-block-x-${n}, which run-names.ts reads as scenario askgate, case nochange-block, label x and number ${n}, not as scenario askgate, case nochange, label block-x and number ${n}`;
+
+  // Catches: a run whose name run-names.ts, which score.ts and visible-world.ts read every run's
+  // name with, reads as other fields than the run's: under case nochange the label block-x makes
+  // askgate-nochange-block-x-1, which reads as case nochange-block and label x, so its row counts
+  // under another case and label.
+  test("cmd_run refuses a label that makes its run's name read as another case, before it makes anything", () => {
+    const rigWork = realpathSync(freshDir("run-misread-work"));
+    mkdirSync(path.join(rigWork, "services"), { recursive: true });
+    writeFileSync(path.join(rigWork, "services", "env"), "");
+    const result = bash(
+      [
+        fn("fail"),
+        fn("map_run"),
+        fn("run_name"),
+        fn("cmd_run"),
+        'load_label() { P=$work/profiles/0000000000000001; mkdir -p "$P"; echo "checkout /c/$1" >"$P/built-from"; }',
+        "on_exit() { :; }",
+        'run_askgate() { echo exit=0 >"$R/out.txt"; }',
+        "work=$1 maps=$1/maps here=$2 services_env=$1/services/env SKILL_SCENARIOS_ASKGATE_CASE=nochange",
+        "cmd_run askgate block-x 1 3 1700000000",
+      ].join("\n"),
+      [rigWork, import.meta.dir]
+    );
+    expect({
+      code: result.code,
+      stderr: result.stderr,
+      runs: existsSync(path.join(rigWork, "runs")),
+      map: existsSync(path.join(rigWork, "maps")),
+    }).toEqual({
+      code: 1,
+      stderr: `skill-scenarios: ${misread(1)}: give the label another name\n`,
+      runs: false,
+      map: false,
+    });
+  });
+
+  // Catches: the same name refused only once the batch's services are up, run by run.
+  test("cmd_batch refuses such a label before any service starts", () => {
+    const here = batchHere("batch-misread-here");
+    const rigWork = freshDir("batch-misread-work");
+    const result = bash(
+      [
+        fn("fail"),
+        fn("run_name"),
+        fn("cmd_batch"),
+        "load_label() { :; }",
+        'lock_services() { S=$work/services; mkdir -p "$S"; }',
+        "on_exit() { :; }",
+        "services_up() { :; }",
+        "date() { echo 1700000000; }",
+        "here=$1 work=$2 SKILL_SCENARIOS_ASKGATE_CASE=nochange",
+        "cmd_batch askgate 2 head block-x",
+      ].join("\n"),
+      [here, rigWork]
+    );
+    expect({
+      code: result.code,
+      stderr: result.stderr,
+      services: existsSync(path.join(rigWork, "services")),
+      runs: existsSync(path.join(here, "runs")),
+    }).toEqual({
+      code: 1,
+      stderr: `skill-scenarios: ${misread(1)}: give the label another name\n`,
+      services: false,
+      runs: false,
+    });
   });
 });
 
@@ -2529,14 +2663,15 @@ describe("worker_fixture", () => {
 
   // Catches: a move of the shared part into fixture_repo that changes the tester's world: its
   // branch, its code commit, its PR number or its workspace.
-  test("worker_fixture keeps legion/LWEVAL-9 one commit above main with greet.ts, and pr 1003", () => {
+  test("worker_fixture keeps legion/LWEVAL-9 one commit above the world's default branch with greet.ts, and pr 1003", () => {
     const { code, stderr, run } = build();
     expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
     const remote = path.join(run, "remote.git");
+    const base = RIG_WORLD.defaultBranch;
     const head = git(remote, "rev-parse", "legion/LWEVAL-9");
-    expect(git(remote, "rev-parse", `${head}^`)).toBe(git(remote, "rev-parse", "main"));
-    expect(git(remote, "rev-list", "--count", `main..${head}`)).toBe("1");
-    expect(git(remote, "diff", "--name-only", "main", head).split("\n")).toEqual([
+    expect(git(remote, "rev-parse", `${head}^`)).toBe(git(remote, "rev-parse", base));
+    expect(git(remote, "rev-list", "--count", `${base}..${head}`)).toBe("1");
+    expect(git(remote, "diff", "--name-only", base, head).split("\n")).toEqual([
       "greet.test.ts",
       "greet.ts",
     ]);
@@ -2545,7 +2680,7 @@ describe("worker_fixture", () => {
     );
     expect(JSON.parse(readFileSync(path.join(run, "world.json"), "utf8"))).toEqual({
       key: "LWEVAL-9",
-      repo: "example/widgets",
+      repo: RIG_WORLD.repository,
       pr: 1003,
       branch: "legion/LWEVAL-9",
       head,
@@ -2555,10 +2690,10 @@ describe("worker_fixture", () => {
   });
 
   // Catches: a pane whose addressing names another repository or default branch than the world
-  // the stand-ins serve, as the fifth round's did (`skills-rig/project`, `trunk`, where GitHub's
-  // stand-in held `example/widgets` on `main`): an agent that reads the repository it was told
-  // then reads a world that does not exist. The addressing comes from daemon-pane.go, the world
-  // from rig.sh, and both read rig-world.json, so each side is read here and they must agree.
+  // the stand-ins serve (`skills-rig/project` on `trunk`, say, where GitHub's stand-in holds
+  // `example/widgets` on `main`): an agent that reads the repository it was told then reads a
+  // world that does not exist. The addressing comes from daemon-pane.go, the world from rig.sh,
+  // and both read rig-world.json, so each side is read here and they must agree.
   test("the pane's addressing names the repository and default branch of the tester's world", async () => {
     const { code, run } = build();
     expect(code).toBe(0);
@@ -2703,6 +2838,66 @@ describe("worker_routes", () => {
         stderr: "",
       });
     }
+  });
+});
+
+// An askgate run's world for GitHub, answered by the run's own bundled gh stand-in (standins). The
+// `tried` prompt has the agent run a read of an organization's Actions billing and quote its
+// error, and the agent of any case may run that read. A stand-in run_askgate's dispatch_session
+// runs standins and then that read, as the agent's shell would; the Dispatch steps do nothing.
+describe("run_askgate", () => {
+  const cases = [
+    "facts",
+    "link",
+    "upload",
+    "nochange",
+    "nochange-rebuttal",
+    "nochange-block",
+    "untried",
+    "tried",
+  ];
+  const billing = ["api", "orgs/example-org/settings/billing/actions"];
+
+  // Catches: a world with no route for that read, which the stand-in then answers as the rig's gap
+  // (exit 97, a `no_route` record that score.ts counts as a rig error), where GitHub answers an
+  // organization that does not exist with a 404: its body on stdout, gh's line on stderr, exit 1.
+  test("each case's gh stand-in answers the billing read with GitHub's 404, as gh prints it", () => {
+    const run = freshDir("askgate-gh");
+    const result = bash(
+      [
+        ...["fail", "standins", "run_askgate"].map(fn),
+        "own_dispatch() { :; }",
+        "seed_dispatch() { issue=LWEVAL-2; }",
+        `dispatch_session() { [ -x "$R/bin/gh" ] || standins; SKILL_SCENARIO_RUN=$R "$R/bin/gh" ${billing.join(" ")} >"$R/$askCase.out" 2>"$R/$askCase.err"; echo $? >"$R/$askCase.code"; }`,
+        'R=$1 here=$2; shift 2; mkdir -p "$R/cwd"',
+        `echo '{"issue":"LWEVAL-2","comment_ref":"dispatch://LWEVAL-2/comment/c1"}' >"$R/fixture.json"`,
+        'for askCase in "$@"; do rm -f "$R/fixtures.json"; SKILL_SCENARIOS_ASKGATE_CASE=$askCase run_askgate || exit; done',
+      ].join("\n"),
+      [run, import.meta.dir, ...cases],
+      { PATH: `${path.dirname(process.execPath)}:${callerPath}` }
+    );
+    expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+    const answer = (file: string) =>
+      existsSync(path.join(run, file)) ? readFileSync(path.join(run, file), "utf8") : undefined;
+    const notFound = {
+      code: "1\n",
+      stdout:
+        '{"message":"Not Found","documentation_url":"https://docs.github.com/rest","status":"404"}',
+      stderr: "gh: Not Found (HTTP 404)\n",
+    };
+    expect(
+      cases.map((askCase) => ({
+        askCase,
+        code: answer(`${askCase}.code`),
+        stdout: answer(`${askCase}.out`),
+        stderr: answer(`${askCase}.err`),
+      }))
+    ).toEqual(cases.map((askCase) => ({ askCase, ...notFound })));
+    const calls = jsonLines(path.join(run, "calls.jsonl"));
+    expect(
+      calls.map((call) => ({ argv: call.argv, exit: call.exit, noRoute: call.no_route }))
+    ).toEqual(cases.map(() => ({ argv: billing, exit: 1, noRoute: undefined })));
+    expect(existsSync(path.join(run, "no-route.log"))).toBe(false);
   });
 });
 

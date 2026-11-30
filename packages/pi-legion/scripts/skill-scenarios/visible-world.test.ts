@@ -1,9 +1,21 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { lstatSync, mkdirSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { until } from "@legion/test-fixtures/wait";
 import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
 
 // Each row runs visible-world.ts as a process of its own, and the view rows walk a real bubblewrap
@@ -21,6 +33,9 @@ const works = {
   links: temporaryDirectory("visible-world-links", { real: true }),
   cased: temporaryDirectory("visible-world-cased", { real: true }),
   walk: temporaryDirectory("visible-world-walk", { real: true }),
+  live: temporaryDirectory("visible-world-live", { real: true }),
+  unread: temporaryDirectory("visible-world-unread", { real: true }),
+  bound: temporaryDirectory("visible-world-bound", { real: true }),
 };
 
 // The view rows walk a real bubblewrap view, which needs bwrap and a user namespace it may make
@@ -32,6 +47,14 @@ const withoutBwrap =
 if (withoutBwrap && !bwrapMissing)
   console.warn(
     "Skipped the view rows of visible-world.test.ts: bwrap cannot make its namespaces on this host."
+  );
+
+// The row that plants a file nothing can read needs a reader that a mode of 000 stops, which root
+// is not. Read once, so one warning names it for the whole file.
+const asRoot = (process.getuid?.() ?? 0) === 0;
+if (asRoot)
+  console.warn(
+    "Skipped the unreadable-file row of visible-world.test.ts: root reads a file whose mode is 000."
   );
 
 // A work directory laid out as rig.sh lays it out: runs and profiles of random names, and the map's
@@ -67,11 +90,12 @@ function runIn(work: string, files: Record<string, string>, runs = RUNS) {
   }
   return run;
 }
-const search = (run: string) => {
+const search = (run: string, ...flags: string[]) => {
   const result = spawnWithin({ ...SCRIPT_RUN, part: "visible-world.ts" }, [
     "bun",
     path.join(import.meta.dir, "visible-world.ts"),
     run,
+    ...flags,
   ]);
   return { code: result.exitCode, out: result.stdout.toString() };
 };
@@ -156,10 +180,10 @@ test("a run the map does not name is refused, not reported clean", () => {
   expect(search(stray).code).toBe(2);
 });
 
-/** A view file of the run, as launch writes it (<work>/views/<id>, NUL-separated bwrap arguments):
- *  the system's /usr and the links at / into it, so find runs, the run's directory, each of
- *  `binds`, and a /proc and /dev of its own. */
-function viewFile(work: string, run: string, binds: readonly string[]) {
+/** The bwrap arguments of a view of the run, as launch builds them (rig.sh's agent_view): the
+ *  system's /usr and the links at / into it, so find runs, the run's directory, each of `binds`,
+ *  and a /proc and /dev of its own. */
+function viewArgs(run: string, binds: readonly string[]): string[] {
   const view = ["--ro-bind", "/usr", "/usr"];
   for (const dir of ["/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32"]) {
     try {
@@ -172,8 +196,17 @@ function viewFile(work: string, run: string, binds: readonly string[]) {
   view.push("--bind", run, run);
   for (const bind of binds) view.push("--ro-bind", bind, bind);
   view.push("--proc", "/proc", "--dev", "/dev", "--unshare-pid", "--die-with-parent");
+  return view;
+}
+
+/** A view file of the run, as launch writes it (<work>/views/<id>, NUL-separated bwrap
+ *  arguments). */
+function viewFile(work: string, run: string, binds: readonly string[]) {
   mkdirSync(path.join(work, "views"), { recursive: true });
-  writeFileSync(path.join(work, "views", path.basename(run)), `${view.join("\0")}\0`);
+  writeFileSync(
+    path.join(work, "views", path.basename(run)),
+    `${viewArgs(run, binds).join("\0")}\0`
+  );
 }
 
 // Catches: a search that reads the run's own files and the names above it, and so reports clean
@@ -207,9 +240,9 @@ test.skipIf(withoutBwrap)(
 );
 
 // Catches: a search that reads every place a link of the run points at, the places the agent's
-// view does not hold among them, so that a link mise leaves in a run's state to the operator's home
-// reads all of the home (one such search held 36 GB before it was stopped), and one that names a
-// file the agent cannot read as a place it could learn its label from.
+// view does not hold among them, so that a link mise leaves in a run's state to the operator's
+// home reads the whole home, and one that names a file the agent cannot read as a place it could
+// learn its label from.
 test("the plugins channel reads a place a link points at only where the run's view holds it", () => {
   const run = runIn(works.links, {});
   const held = path.join(works.links, "held");
@@ -226,3 +259,130 @@ test("the plugins channel reads a place a link points at only where the run's vi
   expect(out).not.toContain(`${unheld}/notes.md`);
   expect(out).toMatch(/links to nothing the view holds 1\b/);
 });
+
+/** The process group of `pid`, field pgrp of /proc/<pid>/stat, read past the last `) ` of its
+ *  command's name. */
+const groupOf = (pid: number | "self"): number => {
+  const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+  return Number(stat.slice(stat.lastIndexOf(") ") + 2).split(" ")[2]);
+};
+
+/** Kill the sandbox's whole process group, which `setsid` made its own: bwrap's init, and with it
+ *  every process of its namespace. A group that is this process's own is never killed. */
+function killGroup(sandbox: Bun.Subprocess) {
+  let group = 0;
+  try {
+    group = groupOf(sandbox.pid);
+  } catch {
+    // The sandbox is already gone.
+  }
+  if (group > 1 && group !== groupOf("self")) process.kill(-group, "SIGKILL");
+  sandbox.kill("SIGKILL");
+}
+
+// Catches: a visible channel that reads the command line of each process the agent's /proc shows
+// and not its environment, so a term in the environment of its process 1 is no hit. bwrap's init
+// is that process 1, and it holds the environment bwrap was started with, which the command it
+// runs (under `env -i`) does not.
+test.skipIf(withoutBwrap)(
+  "the visible channel names a label in the environment of the agent's process 1",
+  async () => {
+    const run = runIn(works.live, { "tmp/keep": "x\n" });
+    const sandbox = Bun.spawn(
+      [
+        "setsid",
+        "env",
+        "-i",
+        `PATH=${process.env.PATH ?? ""}`,
+        "SKILL_SCENARIO_LABEL=ablate-head",
+        "bwrap",
+        ...viewArgs(run, []),
+        "--bind",
+        path.join(run, "tmp"),
+        "/tmp",
+        "--tmpfs",
+        "/var/tmp",
+        "--tmpfs",
+        "/dev/shm",
+        "--",
+        "env",
+        "-i",
+        `SKILL_SCENARIO_RUN=${run}`,
+        "bash",
+        "-c",
+        "exec -a omp sleep 120",
+      ],
+      { stdin: "ignore", stdout: "ignore", stderr: "pipe" }
+    );
+    try {
+      const marker = `SKILL_SCENARIO_RUN=${run}\0`;
+      await until(`a process of the sandbox to carry SKILL_SCENARIO_RUN=${run}`, () => {
+        if (sandbox.exitCode !== null)
+          throw new Error(`the sandbox exited ${sandbox.exitCode} before it ran its command`);
+        return readdirSync("/proc").some((pid) => {
+          if (!/^\d+$/.test(pid)) return false;
+          try {
+            return (
+              readFileSync(`/proc/${pid}/environ`).toString("latin1").includes(marker) &&
+              readFileSync(`/proc/${pid}/cmdline`, "latin1").includes("omp")
+            );
+          } catch {
+            return false;
+          }
+        });
+      });
+      const { code, out } = search(run, "--live");
+      expect(out).toContain("visible\tits /proc/1/environ\tlabel (own)\tablate-head\t");
+      expect(code).toBe(1);
+    } finally {
+      killGroup(sandbox);
+    }
+  }
+);
+
+// Catches: a walk that counts a file it cannot read and one too large to read and answers clean
+// all the same, and a static run that says nothing of the run's Dispatch database, whose bytes it
+// never reads.
+test.skipIf(asRoot)(
+  "a file the walk cannot read, one over 64 MiB and the Dispatch database are UNKNOWN",
+  () => {
+    const run = runIn(works.unread, { "cwd/locked.txt": "x\n" });
+    const locked = path.join(run, "cwd", "locked.txt");
+    chmodSync(locked, 0o000);
+    const big = path.join(run, "cwd", "big.bin");
+    writeFileSync(big, "");
+    truncateSync(big, 65 * 1024 * 1024);
+    const { code, out } = search(run);
+    expect(out).toContain(`UNKNOWN tree: cannot read ${locked}`);
+    expect(out).toContain(`UNKNOWN tree: ${big} is over 64 MiB`);
+    expect(out).toContain(
+      "UNKNOWN dispatch: the run's Dispatch database is read only with --live: run --live while its agent runs"
+    );
+    expect(code).toBe(3);
+  }
+);
+
+// Catches: a static run that answers clean on a view that binds the label's key and the batch's
+// services token, whose names the view walk matches and whose bytes nothing reads.
+test.skipIf(withoutBwrap)(
+  "the places the view binds under the label's profile and the batch's services are UNKNOWN",
+  () => {
+    const run = runIn(works.bound, {});
+    const key = path.join(
+      realpathSync(path.join(works.bound, "maps", "profiles", "ablate-head")),
+      "key"
+    );
+    mkdirSync(key, { recursive: true });
+    writeFileSync(path.join(key, "hawk-token"), "#!/bin/sh\n");
+    const token = path.join(works.bound, "services", "dispatch-token");
+    mkdirSync(path.dirname(token), { recursive: true });
+    writeFileSync(token, "a token\n");
+    viewFile(works.bound, run, [key, token]);
+    const { code, out } = search(run);
+    expect(out).toContain(`UNKNOWN view: the view binds ${key}`);
+    expect(out).toContain(`UNKNOWN view: the view binds ${token}`);
+    // The system the view binds so the agent runs at all is no place of its own world.
+    expect(out).not.toContain("UNKNOWN view: the view binds /usr");
+    expect(code).toBe(3);
+  }
+);

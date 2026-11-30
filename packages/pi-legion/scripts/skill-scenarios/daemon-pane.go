@@ -169,7 +169,8 @@ type paneRequest struct {
 	SystemPrompt bool `json:"systemPrompt"`
 	// Repository and DefaultBranch are the issue's repository (`owner/name`) and its default
 	// branch, rig-world.json's, the one source the stand-in's GitHub world reads too: the pane's
-	// addressing names them, and the gh bundle's one directory is the repository's owner.
+	// addressing names them, and the gh bundle's one directory is the repository's owner. That
+	// branch is not `main`, since the skills tell a worker never to assume one.
 	Repository    string `json:"repository"`
 	DefaultBranch string `json:"defaultBranch"`
 }

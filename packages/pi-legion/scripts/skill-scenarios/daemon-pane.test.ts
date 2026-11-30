@@ -271,3 +271,10 @@ test.skipIf(skip)(
   },
   DAEMON_PANE_GUARD_MS
 );
+
+// Catches: a world whose default branch is `main`, the name a worker may assume. The skills tell a
+// worker never to assume one, so on `main` a worker that guessed and a worker that read its
+// addressing score the same.
+test("the world's default branch is not `main`", () => {
+  expect(RIG_WORLD.defaultBranch).not.toBe("main");
+});
