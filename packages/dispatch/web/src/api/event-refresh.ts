@@ -1060,6 +1060,7 @@ export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | 
   "ask.resolved": "ask",
   "block.invalid": "none",
   "block.repaired": "none",
+  "check.state_changed": "none",
   "child.added": "none",
   "child.removed": "none",
   "child.status": "none",
@@ -1587,6 +1588,12 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     if (event.payload.issue !== key) {
       targets.push({ exact: true, queryKey: ["issue", event.payload.issue, "results"] });
     }
+    return targets;
+  }
+  // A check's new state at a head is on the check's issue, and the results read of that issue is
+  // the one read that carries each check's state at each head. The event names no other issue.
+  if (event.type === "check.state_changed") {
+    targets.push({ exact: true, queryKey: ["issue", key, "results"] });
     return targets;
   }
   // Attribution changes arrive at both issues. Deploy events name each affected result owner.
