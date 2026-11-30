@@ -618,6 +618,24 @@ describe("an editor constructed before its document arrives", () => {
       }
     });
   });
+
+  // The same re-run, with the first construction's batches landing before its host tears it
+  // down: the second has taken the root and hidden it by then, so the root is the second
+  // editor's, and the first one's batches leave it hidden and unmarked, for the second's own
+  // build to show and mark live.
+  test("leaves hidden a root a later construction took when it is bound", async () => {
+    await withDomWindow(async (window) => {
+      const first = await construct(window, paragraphs(8));
+      const second = await construct(window, paragraphs(8), first.root);
+      const handle = await first.construction.bind();
+      try {
+        expect(first.root.style.display).toBe("none");
+        expect(first.root.dataset.writePath).toBeUndefined();
+      } finally {
+        await Promise.all([handle.destroy(), second.construction.destroy()]);
+      }
+    });
+  });
 });
 
 describe("a reader's edit in a block the batches have built", () => {

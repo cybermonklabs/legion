@@ -947,8 +947,11 @@ async function theConstruction(
         betweenBatches: opts.betweenBatches,
         fragment: opts.ydoc.getXmlFragment('prosemirror'),
         live: () => {
-          show(root);
-          root.dataset.writePath = 'live';
+          // Only the root's own editor shows it or marks its write path (`rootsEditors`).
+          if (holdsRoot(root, claim)) {
+            show(root);
+            root.dataset.writePath = 'live';
+          }
         },
         onBatch: opts.onBatch,
         schema: editor.ctx.get(schemaCtx),
@@ -971,10 +974,9 @@ async function theConstruction(
     // The third task: the peer cursors. Installing them reconfigures the editor's whole plugin
     // set a second time, over a document that by now holds every block
     // (`installCollabCursorsWhenReady`), and measured at a desktop width on a 986-block
-    // document that is 266 ms of main thread. It used to run in the task the host's continuation
-    // runs in (when `createProofEditor` resolves) - the two together held the page for 465 ms of
-    // the build's last second, the longest task of the whole build - so the task boundary below
-    // is what keeps each of them its own.
+    // document that is 266 ms of main thread. In one task with the host's continuation (which
+    // runs when `createProofEditor` resolves) the two hold the page for 465 ms of the build's
+    // last second, the longest task of the build, so the task boundary below keeps each its own.
     await endOfTask();
     if (!alive) return handle;
 

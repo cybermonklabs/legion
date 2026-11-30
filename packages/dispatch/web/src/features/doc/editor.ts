@@ -26,7 +26,9 @@ export type {
 } from "@legion/proof-editor";
 
 export type EditorHandle = ProofEditorHandle;
-export type EditorConstruction = ProofEditorConstruction;
+/** The editor as `createEditor` hands it to its host before the build (`onConstructed`); `bind`
+ *  stays `createEditor`'s own. */
+export type EditorConstruction = Omit<ProofEditorConstruction, "bind">;
 export type EditorOptions = CreateProofEditorOptions & {
   /** Which block hosts a thread, and who to tell when its slot comes and goes, for the
    *  `AnchoredBlockView` `installTypedBlocks` mounts below. The reading pane passes one; a

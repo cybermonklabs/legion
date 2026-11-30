@@ -270,7 +270,6 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
     // The real `createEditor` hands its caller the construction before its build, which answers
     // the handle only after the last batch; the construction's calls are the handle's.
     const construction: EditorConstruction = {
-      bind: async () => handle,
       destroy: async () => {
         await handle.destroy();
       },

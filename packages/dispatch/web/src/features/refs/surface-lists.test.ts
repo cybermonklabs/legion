@@ -104,6 +104,11 @@ const SCANNED_ROOTS = ["packages/dispatch/web/src", "packages/proof-editor/src"]
  *  covered box mounts - rather than a box of its own, so the walk reads no box out of it. */
 const SHARED_FIELD = "packages/dispatch/web/src/features/conversation/MentionField.tsx";
 
+/** The editor library's own entry point. It supplies no writing box - `createProofEditor`
+ *  delegates to `constructProofEditor` - and only a host does, so the walk reads no box out of
+ *  it. */
+const EDITOR_LIBRARY = "packages/proof-editor/src/lib.ts";
+
 /** One construct of a box the walk looks for, as a file's syntax tree holds it
  *  (`constructSitesOf`), and the words a failure calls it by. */
 interface Construct {
@@ -629,20 +634,10 @@ interface Site {
 }
 
 /** Every site of a box's construct, in every scanned file but the shared field's own
- *  (`SHARED_FIELD`). */
+ *  (`SHARED_FIELD`) and the editor library's entry point (`EDITOR_LIBRARY`). */
 const WRITING_SITES = [...TREE_BY_FILE.values()]
-  .filter((tree) => tree.fileName !== SHARED_FIELD)
-  .flatMap((tree) => constructSitesOf(tree, WRITING_CONSTRUCTS))
-  // `createProofEditor` delegates to `constructProofEditor`; only a host supplies a writing box.
-  .filter(
-    (site) =>
-      !(
-        site.construct === EDITOR_MOUNT.name &&
-        site.file === "packages/proof-editor/src/lib.ts" &&
-        LINES_BY_FILE.get(site.file)?.[Number(site.at.slice(site.file.length + 1)) - 1]?.trim() ===
-          "const construction = await constructProofEditor(root, opts);"
-      )
-  );
+  .filter((tree) => tree.fileName !== SHARED_FIELD && tree.fileName !== EDITOR_LIBRARY)
+  .flatMap((tree) => constructSitesOf(tree, WRITING_CONSTRUCTS));
 
 const WRITING_FILES = new Set(DISPATCH_WRITING_BOXES.flatMap((row) => row.files));
 
