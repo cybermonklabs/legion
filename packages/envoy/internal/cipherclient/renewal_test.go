@@ -17,6 +17,7 @@ import (
 	"errors"
 	"log/slog"
 	"math"
+	"net/http"
 	"net/url"
 	"os"
 	"strconv"
@@ -414,9 +415,11 @@ func corpusSeconds(s float64) time.Duration { return time.Duration(s * float64(t
 // started at boot, before NTP has corrected the host's clock, is refused `invalid_dpop_proof`
 // by a broker whose skew window is 60 s; stopping there would leave it holding no launcher
 // credential, answering NO_CREDENTIAL to every register and sign, until somebody restarted it.
-// The loop is proved still waiting to trade again by its context ending it with no error, while
-// the control — a refusal that is the broker's final word — returns at once.
+// Each retry row proves the loop still waiting to trade again by its reaching the retry wait after
+// the refused trade, which this test's wait hook ends with no error, while the control — a refusal
+// that is the broker's final word — returns that refusal before any wait.
 func TestADPoPRefusalKeepsTheRenewalLoopTrading(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		code  string
 		stops bool
@@ -429,9 +432,16 @@ func TestADPoPRefusalKeepsTheRenewalLoopTrading(t *testing.T) {
 			broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
 				return 400, map[string]any{"error": tc.code, "error_description": "the proof was refused"}
 			})
-			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			// The loop's first wait is its retry wait after the refused trade (Client.sleep), and
+			// the hook ends the loop there; a final refusal returns before it.
+			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			err := refusalClient(t, broker).Run(ctx, func(context.Context, *Token) error {
+			client := refusalClient(t, broker)
+			client.after = func(time.Duration) <-chan time.Time {
+				cancel()
+				return nil
+			}
+			err := client.Run(ctx, func(context.Context, *Token) error {
 				t.Error("the loop handed its caller a token the broker refused to mint")
 				return nil
 			})
@@ -586,7 +596,7 @@ func messagesOf(records []slog.Record) []string {
 
 func refusalClient(t *testing.T, broker *stubBroker) *Client {
 	t.Helper()
-	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub()})
+	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), HTTP: &http.Client{Transport: ownTransport(t)}})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

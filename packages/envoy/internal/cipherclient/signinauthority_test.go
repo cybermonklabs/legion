@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // signInRig is a box: an issuer a person signs in at, a broker that mints their launcher
@@ -359,6 +360,7 @@ func TestARefusedCredentialIsTradedAgain(t *testing.T) {
 // The named revert: put a sync.Mutex back as mu, and each wait runs until the trade is let go,
 // which this test does only once it has failed.
 func TestAWaitBehindATradeEndsWithTheWaitersContext(t *testing.T) {
+	t.Parallel()
 	trading, release := make(chan struct{}), make(chan struct{})
 	rig := newSignInRig(t, func(n int, _ url.Values) (int, map[string]any) {
 		if n == 0 {
@@ -378,11 +380,7 @@ func TestAWaitBehindATradeEndsWithTheWaitersContext(t *testing.T) {
 		_, err := rig.authority.Current(context.Background())
 		traded <- err
 	}()
-	select {
-	case <-trading:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the first call never reached the broker with its trade")
-	}
+	testwait.Receive(t, "the first call's trade to reach the broker", trading)
 
 	const bound = 200 * time.Millisecond
 	waiters := []struct {

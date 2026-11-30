@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestAnInactiveTokenIsDroppedAndTradedAgain: a server that answers one 401
@@ -90,6 +92,7 @@ func TestAFailedTradeSendsNothing(t *testing.T) {
 // each request at once, presenting the token in hand, which is good for minutes yet, rather than
 // queue behind a renewal the request does not need.
 func TestATokenTransportPresentsTheLiveTokenWhileARenewalHangs(t *testing.T) {
+	t.Parallel()
 	hanging, release := make(chan struct{}), make(chan struct{})
 	var hang sync.Once
 	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
@@ -112,7 +115,7 @@ func TestATokenTransportPresentsTheLiveTokenWhileARenewalHangs(t *testing.T) {
 		mu.Unlock()
 		_, _ = io.WriteString(w, `{"kind":"agent"}`)
 	})
-	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub()})
+	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), HTTP: &http.Client{Transport: ownTransport(t)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,13 +125,9 @@ func TestATokenTransportPresentsTheLiveTokenWhileARenewalHangs(t *testing.T) {
 	// The renewal loop trades at once, the token in hand being inside its renewal window, and
 	// hangs there.
 	go func() { _ = client.Run(t.Context(), func(context.Context, *Token) error { return nil }) }()
-	select {
-	case <-hanging:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the renewal loop never asked the broker for the next token")
-	}
+	testwait.Receive(t, "the renewal loop's trade to reach the broker", hanging)
 
-	caller := &http.Client{Transport: NewTokenTransport(client, nil)}
+	caller := &http.Client{Transport: NewTokenTransport(client, ownTransport(t))}
 	const requests = 3
 	for range requests {
 		answered := make(chan error, 1)

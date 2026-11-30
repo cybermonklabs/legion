@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -439,10 +440,20 @@ func TestARedirectedDiscoveryPrintsWhereItEnded(t *testing.T) {
 // in the middle of it - prints as the read failure's class beside the issuer's setting, and
 // unwraps to that failure, never as a document that names another issuer, which would send the
 // reader after a mismatch that is not there. Nothing of the half-read body prints. A 200 whose
-// whole document names another issuer still prints as that mismatch: the control.
+// whole document names another issuer still prints as that mismatch: the control. The stalled
+// stand-in says when it has sent the half body, and the test fails when the deadline passed before
+// that: such a deadline ends the request before its body, not in the middle of it.
 func TestADiscoveryWhoseBodyFailsPrintsTheReadFailure(t *testing.T) {
+	t.Parallel()
 	const mismatch = "names another issuer or is not one"
 	half := `{"issuer":"echo of ` + printedSecret + `","device_authorization_endpoint":`
+	// Every flow of this test sends on a transport of the test's own.
+	client := &http.Client{Transport: ownTransport(t)}
+	flowAt := func(issuer string) *DeviceFlow {
+		flow := exampleFlow(issuer)
+		flow.HTTP = client
+		return flow
+	}
 	cut := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
 		conn, buffered, err := w.(http.Hijacker).Hijack()
 		if err != nil {
@@ -453,7 +464,7 @@ func TestADiscoveryWhoseBodyFailsPrintsTheReadFailure(t *testing.T) {
 		buffered.WriteString("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 4096\r\n\r\n" + half)
 		buffered.Flush()
 	})
-	_, err := exampleFlow(cut).Start(context.Background())
+	_, err := flowAt(cut).Start(context.Background())
 	if err == nil {
 		t.Fatal("Start read a discovery document whose connection was cut")
 	}
@@ -463,20 +474,26 @@ func TestADiscoveryWhoseBodyFailsPrintsTheReadFailure(t *testing.T) {
 		t.Errorf("the cut discovery = %q (errors.Is ErrUnexpectedEOF: %t), want the cut read it ended in", err, errors.Is(err, io.ErrUnexpectedEOF))
 	}
 
+	flushed := make(chan struct{})
+	var flush sync.Once
 	stalled := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Content-Length", "4096")
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte(half))
 		w.(http.Flusher).Flush()
-		select {
-		case <-r.Context().Done():
-		case <-time.After(30 * time.Second):
-		}
+		flush.Do(func() { close(flushed) })
+		// The client's deadline ends the request, and with it this context.
+		<-r.Context().Done()
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer cancel()
-	_, err = exampleFlow(stalled).Start(ctx)
+	_, err = flowAt(stalled).Start(ctx)
+	select {
+	case <-flushed:
+	default:
+		t.Fatalf("Start returned %v before the stalled stand-in flushed the half body: the deadline ended the request before the half body was sent, not in the middle of it", err)
+	}
 	if err == nil {
 		t.Fatal("Start read a discovery document whose deadline passed in the middle of its body")
 	}
@@ -490,7 +507,7 @@ func TestADiscoveryWhoseBodyFailsPrintsTheReadFailure(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"issuer":"https://another-issuer.example"}`))
 	})
-	_, err = exampleFlow(another).Start(context.Background())
+	_, err = flowAt(another).Start(context.Background())
 	if err == nil {
 		t.Fatal("Start read a discovery document that names another issuer")
 	}
