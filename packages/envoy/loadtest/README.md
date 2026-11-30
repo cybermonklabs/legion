@@ -4015,9 +4015,11 @@ branch head gets one from:
 gh workflow run release-envoy-listener.yaml --ref <branch>
 ```
 
-That run publishes `envoy:<sha>` of the branch head and releases nothing off main. `up` refuses a
-commit with no image before it creates anything. It names the commit and the newest first-parent
-ancestor on main that has an image.
+That run builds and smoke-tests the branch head's images, pushes nothing itself and releases nothing
+off main. Once it ends green, `.github/workflows/image-candidate.yaml` pushes its image as
+`envoy:<sha>`, a few minutes later; the image carries no attestation. `up` refuses a commit with no
+image before it creates anything. It names the commit and the newest first-parent ancestor on main
+that has an image.
 
 ### Clean up after a killed run
 

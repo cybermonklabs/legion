@@ -7,6 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/decisions", Auth: authAny, Versions: onlyV2,
+		Read: declaredRead("GET /api/v1/issues/{key}/decisions"),
 		Description: "The issue's decisions, read from the store as GET /api/v1/issues/{key}/decisions answers its " +
 			"decisions member: each live `decision` block node of any of its documents and each answered ask the issue " +
 			"asked, in the order of that read's entries, with its block, ref and text, its text_sha256 (a decision's " +

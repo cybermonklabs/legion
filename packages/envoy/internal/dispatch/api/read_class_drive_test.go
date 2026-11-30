@@ -328,7 +328,7 @@ func holdsReadAndNotApprove(answer map[string]any) string {
 func TestEveryGETRowHasADrive(t *testing.T) {
 	t.Parallel()
 	// Each GET route's pattern and class, as the read-only gate reads it: a route file's declared
-	// Read, and a routeRow mount's entry of v2ReadClasses (stampV2ReadClasses).
+	// Read, and a routeRow mount's own row's Read (mountRow).
 	patterns := map[string]string{}
 	classes := map[string]readWrites{}
 	var problems []string

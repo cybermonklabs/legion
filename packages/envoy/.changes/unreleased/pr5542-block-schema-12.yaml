@@ -12,9 +12,12 @@ body: |-
     name `typed block "reading"` and `attribute "shaped" of typed block "ask"`). A document that
     already holds one stays editable, and a stored version that holds one is read and drawn. The
     `invalid` attribute of `ask` is never written into markdown. This release creates `merges`,
-    which version 11 reads, so it follows a deployed release that reads it (legion-envoy-v35.61.0
-    or later, the first that holds #6114). It adds no element of version 12 to a document that
-    holds none, so a rollback from it to such a release stays safe. Store migration
+    which version 11 reads. It follows a deployed release of legion-envoy-v35.69.0 or later, for
+    two reasons. That release holds #6114, which reads `merges`. It also holds #6267's migration
+    `20261129073743_pull_request_window_facts`, whose `create sequence` takes the migration
+    census's size exemption from this release's type migration when both are pending in one
+    deploy. This release adds no element of version 12 to a document that holds none, so a
+    rollback from it to such a release stays safe. Store migration
     `20261129151022_graph_supertags_decision_reading` adds the new type and attribute nodes and
     moves every block type to version 12; it runs after `20261129030553`.
 time: 2026-11-29T15:10:22Z
