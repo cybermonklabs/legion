@@ -9,12 +9,16 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -97,7 +101,7 @@ func meaningPlanOf(
 	const q = "index test"
 	return planTreeOf(t, database, statement, searchMeaningQueryArguments(
 		searchParameters{text: q, project: project, limit: searchDefaultLimit},
-		queryVector(), embedder.Identity()), settings...)
+		queryVector(), searchMeaningFloor, embedder.Identity()), settings...)
 }
 
 // planTreeOf is the plan Postgres builds for statement bound to arguments, under settings. It
@@ -200,6 +204,113 @@ func TestTheCrossProjectQuestionStatementReadsTheHNSWIndex(t *testing.T) {
 	}
 	t.Logf("measured: with %d embedded ask window(s) of XPLOT, the cross-project statement plans %q on embeddings_cosine under %q",
 		windows, cosine.NodeType, cosine.Filter+cosine.IndexCond)
+}
+
+// TestEveryNewStoreArmReadsItsSetsIndex is TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan
+// for a set of the new store (dispatch://INFRA-5538, RC4, "each set its own size"): over a set at
+// 1,024 dimensions and text version 2, each of the five meaning arms of search's statement, the
+// related-item check's cross-project leg, and each meaning arm of the as-of statement in both of
+// its readings (ranksFirst) reads that set's own HNSW index (vectorsets.IndexStatements), which it
+// orders by the expression the index holds, reads embedding_set_rows by no sequential scan, and
+// reads neither embeddings nor an index of the other set of the new store beside it, at 1,536
+// dimensions, whose rows the corpus holds too. The plans are read with enable_seqscan and
+// enable_sort off, for the reason the test this follows gives: they prove that the statements'
+// shape lets the planner take the set's index.
+func TestEveryNewStoreArmReadsItsSetsIndex(t *testing.T) {
+	t.Parallel()
+	own := nextSetEmbedder{rest: 0.9}
+	other := setEmbedder{identity: "vertex:us-west1/gemini-embedding-001", dimension: 1536}
+	handler, database, deps, sets := vectorSetsServer(t, vectorsets.Setup{
+		Current: searchKey(nextSetKey, own, nextSetFloor),
+		Next:    searchKey(vectorsets.Key{Identity: other.identity, TextVersion: itemblocks.TextTwo, Dimension: 1536}, other, vectorsets.DefaultFloor),
+	})
+	set, beside := *sets.State().Current, *sets.State().Next
+	if set.Store != vectorsets.SetRowsStore || beside.Store != vectorsets.SetRowsStore {
+		t.Fatalf("registered %s and %s, want two sets of the new store", set, beside)
+	}
+	seedSearchCorpus(t, handler)
+	windowOwedOwners(t, deps)
+	embedSet(t, database, set, own, 0)
+	embedSet(t, database, beside, other, 0)
+	ctx := context.Background()
+	if err := vectorsets.BuildIndexes(ctx, database); err != nil {
+		t.Fatalf("build the sets' indexes: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, "analyze embedding_set_rows"); err != nil {
+		t.Fatalf("analyze embedding_set_rows: %v", err)
+	}
+	cosine := ""
+	for _, index := range vectorsets.IndexStatements(set) {
+		if strings.Contains(index.Statement, "using hnsw") {
+			cosine = index.Name
+		}
+	}
+	if cosine == "" {
+		t.Fatalf("%s has no HNSW index among %+v", set, vectorsets.IndexStatements(set))
+	}
+	besides := vectorsets.IndexNames(beside)
+	query := make([]float32, nextSetSize)
+	query[0] = 1
+	arguments := searchMeaningQueryArguments(searchParameters{text: "index test", limit: searchDefaultLimit}, query, nextSetFloor, nextSetIdentity)
+	settings := []string{"set local enable_seqscan = off", "set local enable_sort = off"}
+
+	// requireOwnIndex fails t unless the subtree of leg reads cosine and reads by no sequential
+	// scan of embedding_set_rows, no embeddings and no index of the set beside it.
+	requireOwnIndex := func(name string, leg *planNode, planJSON []byte) {
+		t.Helper()
+		if leg.find(func(node planNode) bool { return node.IndexName == cosine }) == nil {
+			t.Errorf("%s never reads %s, the HNSW index of %s:\n%s", name, cosine, set, planString(t, planJSON))
+		}
+		if leg.find(func(node planNode) bool {
+			return (node.NodeType == "Seq Scan" && node.Relation == "embedding_set_rows") || node.Relation == "embeddings" ||
+				slices.Contains(besides, node.IndexName)
+		}) != nil {
+			t.Errorf("%s reads embedding_set_rows by a sequential scan, reads embeddings, or reads an index of %s:\n%s", name, beside, planString(t, planJSON))
+		}
+	}
+	requireArms := func(name string, root planNode, planJSON []byte) {
+		t.Helper()
+		for _, kind := range []string{"issue", "document", "comment", "ask", "message"} {
+			alias := "meaning_" + kind + "_candidates"
+			leg := root.find(func(node planNode) bool { return node.Alias == alias })
+			if leg == nil {
+				t.Errorf("%s has no node for %s:\n%s", name, alias, planString(t, planJSON))
+				continue
+			}
+			requireOwnIndex(name+", "+alias, leg, planJSON)
+		}
+	}
+
+	root, planJSON := planTreeOf(t, database, searchKinds(0).statementsOf(set).meaningEvery, arguments, settings...)
+	requireArms("search's meaning statement", root, planJSON)
+
+	root, planJSON = planTreeOf(t, database, relatedMeaningStatementsOf(set).otherProjects, []any{
+		embed.Literal(query), "XPLAN", nextSetIdentity, nextSetFloor, contracts.SearchKindDepth,
+	}, settings...)
+	requireOwnIndex("the cross-project statement", &root, planJSON)
+
+	// The as-of arms' candidate CTEs are pulled up into the arms that read them, so the plan names
+	// no node by their alias: each arm is found by its walk's scan of embedding_set_rows, which
+	// tests the arm's window kind (searchAsOfWindows).
+	cut := asof.CutAt(time.Now())
+	for _, ranksFirst := range []bool{true, false} {
+		bound, err := asof.Bind(searchAsOfMeaningQuery(set, store.TextVersions{Cut: cut.Time()}, ranksFirst, ""), cut)
+		if err != nil {
+			t.Fatalf("bind the as-of meaning statement to %s: %v", cut, err)
+		}
+		root, planJSON = planTreeOf(t, database, bound, arguments, settings...)
+		name := fmt.Sprintf("the as-of meaning statement (ranksFirst %t)", ranksFirst)
+		requireOwnIndex(name, &root, planJSON)
+		for _, kind := range searchIndexedKinds {
+			test := "kind = '" + searchMeaningArmKinds[kind] + "'"
+			scan := root.find(func(node planNode) bool {
+				return node.Relation == "embedding_set_rows" && strings.Contains(strings.Join(node.conditions(), " "), test)
+			})
+			if scan == nil || scan.IndexName != cosine {
+				t.Errorf("%s: the %s arm's walk does not read %s through %s:\n%s", name, kind, set, cosine, planString(t, planJSON))
+			}
+		}
+	}
 }
 
 // TestTheScopedMeaningStatementReadsTheProjectIndex is the other half of the pair above, and
@@ -723,7 +834,7 @@ type meaningStatementPair struct {
 func (f documentSearchFixture) meaningStatementPairs() []meaningStatementPair {
 	search := func(project string) []any {
 		return searchMeaningQueryArguments(searchParameters{text: documentSearchWord, project: project, limit: searchDefaultLimit},
-			queryVector(), f.embedder.Identity())
+			queryVector(), searchMeaningFloor, f.embedder.Identity())
 	}
 	related := func(project string, excluding bool) []any {
 		word := documentSearchWord
@@ -864,7 +975,7 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 		return searchParameters{text: documentSearchWord, project: project, limit: searchDefaultLimit}
 	}
 	meaning := func(project string) []any {
-		return searchMeaningQueryArguments(subject(project), queryVector(), fixture.embedder.Identity())
+		return searchMeaningQueryArguments(subject(project), queryVector(), searchMeaningFloor, fixture.embedder.Identity())
 	}
 	for set := range searchKinds(len(searchStatementsByKinds)) {
 		var ranked []string

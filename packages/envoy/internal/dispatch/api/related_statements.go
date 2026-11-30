@@ -1,12 +1,16 @@
 package api
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
+)
 
 // This file holds the related-item check's own SQL: the eight statements it runs
 // (relatedKeywordQuery and relatedKeywordExcludingQuery, relatedMeaningQuery and
 // relatedMeaningExcludingQuery and the two project-scoped counterparts of each, paired into
-// relatedKeywordStatement, relatedMeaningStatement, relatedMeaningScopedStatement and
-// relatedMeaningJoinedStatement) and the fragments below that they are built from. Two
+// relatedKeywordStatement and the three meaning statements of relatedMeaningStatements) and the
+// fragments below that they are built from. Two
 // fragments they also read live elsewhere: relatedQOpener, which every one of them opens with
 // (related_terms.go), and relatedExcludedOwners, which the four excluding statements take
 // (related_excluded_owners.go). They sit here together, apart from the Go of the check that
@@ -27,35 +31,73 @@ var (
 	// acting credential to $12.
 	relatedKeywordExcludingQuery = relatedQOpener + relatedTermWeights(9) +
 		searchQueryBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(11), 12)
+	// relatedKeywordStatement is what relatedSearch runs for stage 1.
+	relatedKeywordStatement = relatedStatement{plain: relatedKeywordQuery, excluding: relatedKeywordExcludingQuery}
+
+	// relatedEmbeddingsMeaning is the check's meaning statements over the embeddings store's set,
+	// main's texts (relatedMeaningStatementsFor).
+	relatedEmbeddingsMeaning = relatedMeaningStatementsFor(searchEmbeddingsStore)
 	// relatedMeaningQuery is the check's stage 2: search's meaning query, which fuses the same
 	// keyword legs with the meaning arms, over the same lexemes and the text's embedding.
 	// Parameters: searchQueryMeaningBody's $1-$11, then $12 the lexemes, $13 their idf and $14
 	// the acting credential. It is composed three times, as search's own is: scoped on the
 	// candidate row's own `e.project_key = $2`, scoped on the owner each meaning arm joins, and
-	// unscoped, with no project predicate in any arm (meaningProjectScope).
-	relatedMeaningQuery = relatedQOpener + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", 14, meaningEveryProject)
-	relatedMeaningScopedQuery = relatedQOpener + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", 14, meaningOneProject)
-	relatedMeaningJoinedQuery = relatedQOpener + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", 14, meaningOneProjectJoined)
+	// unscoped, with no project predicate in any arm (meaningProjectScope). These and
+	// relatedOtherProjectsSQL are the statements over the embeddings store's set, by the names
+	// main gave them.
+	relatedMeaningQuery       = relatedEmbeddingsMeaning.every.plain
+	relatedMeaningScopedQuery = relatedEmbeddingsMeaning.scoped.plain
+	relatedMeaningJoinedQuery = relatedEmbeddingsMeaning.joined.plain
 	// relatedMeaningExcludingQuery is relatedMeaningQuery with the same filter, here over $14,
 	// which moves the acting credential to $15, and its two scoped counterparts.
-	relatedMeaningExcludingQuery = relatedQOpener + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), 15, meaningEveryProject)
-	relatedMeaningScopedExcludingQuery = relatedQOpener + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), 15, meaningOneProject)
-	relatedMeaningJoinedExcludingQuery = relatedQOpener + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), 15, meaningOneProjectJoined)
-	// relatedKeywordStatement and relatedMeaningStatement are what relatedSearch runs; a check
-	// that names a project runs relatedMeaningScopedStatement in place of the second once the
-	// embeddings project_key fill has finished, and relatedMeaningJoinedStatement until it has
-	// (relatedMeaningStatementFor).
-	relatedKeywordStatement       = relatedStatement{plain: relatedKeywordQuery, excluding: relatedKeywordExcludingQuery}
-	relatedMeaningStatement       = relatedStatement{plain: relatedMeaningQuery, excluding: relatedMeaningExcludingQuery}
-	relatedMeaningScopedStatement = relatedStatement{plain: relatedMeaningScopedQuery, excluding: relatedMeaningScopedExcludingQuery}
-	relatedMeaningJoinedStatement = relatedStatement{plain: relatedMeaningJoinedQuery, excluding: relatedMeaningJoinedExcludingQuery}
+	relatedMeaningExcludingQuery       = relatedEmbeddingsMeaning.every.excluding
+	relatedMeaningScopedExcludingQuery = relatedEmbeddingsMeaning.scoped.excluding
+	relatedMeaningJoinedExcludingQuery = relatedEmbeddingsMeaning.joined.excluding
+	// relatedOtherProjectsSQL is relatedOtherProjectsStatement over the embeddings store's set.
+	relatedOtherProjectsSQL = relatedEmbeddingsMeaning.otherProjects
 )
+
+// relatedMeaningStatements is the check's meaning statements over one vector set: the meaning
+// statement of each of the three project scopes (every, scoped and joined), which relatedSearch
+// runs for stage 2 (relatedMeaningStatementFor) - a check that names a project runs the scoped
+// one once the embeddings project_key fill has finished, and the joined one until it has - and
+// the cross-project leg's (relatedOtherProjectsStatement).
+type relatedMeaningStatements struct {
+	every, scoped, joined relatedStatement
+	otherProjects         string
+}
+
+// relatedMeaningStatementsFor renders the check's meaning statements over set: the meaning query
+// in each scope, plain and leaving out the owners the check excludes (relatedExcludedOwners over
+// $14, which moves the acting credential to $15), and the cross-project leg.
+func relatedMeaningStatementsFor(set vectorsets.Set) relatedMeaningStatements {
+	of := func(scope meaningProjectScope) relatedStatement {
+		return relatedStatement{
+			plain: relatedQOpener + relatedTermWeights(12) +
+				searchQueryMeaningBody(set, relatedKeywordLegs, relatedFusedSQL, "", 14, scope),
+			excluding: relatedQOpener + relatedTermWeights(12) +
+				searchQueryMeaningBody(set, relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), 15, scope),
+		}
+	}
+	return relatedMeaningStatements{
+		every:         of(meaningEveryProject),
+		scoped:        of(meaningOneProject),
+		joined:        of(meaningOneProjectJoined),
+		otherProjects: relatedOtherProjectsStatement(set),
+	}
+}
+
+// relatedMeaningStatementsOf is the check's meaning statements over set: the embeddings store's
+// (relatedEmbeddingsMeaning), or a set of the new store's, rendered on the first check that reads
+// the set and kept for the life of the process (searchSetStatementsOf), as search's are.
+func relatedMeaningStatementsOf(set vectorsets.Set) *relatedMeaningStatements {
+	if set.Store != vectorsets.SetRowsStore {
+		return &relatedEmbeddingsMeaning
+	}
+	own := searchSetStatementsOf(set)
+	own.relatedOnce.Do(func() { own.related = relatedMeaningStatementsFor(set) })
+	return &own.related
+}
 
 // relatedStatement is one of the check's two searches in both its shapes: the statement itself,
 // and the same statement with the exclusion filter over one further parameter. A check that

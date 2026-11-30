@@ -704,25 +704,42 @@ const DocumentWindowKind = "document_block"
 const WindowKinds = `('document_block', 'comment_block', 'message_block', 'ask_part')`
 
 // BlockEmbeddingStates is where meaning search stands on each block of the owner whose windows
-// are kind kind under ownerKey: model.BlockEmbedded for a block every window covering it holds
-// a vector of its current text for, model.BlockEmbeddingPending while one of them waits for its
-// vector. A block no window covers is in no entry of the map, which a reader of one block reads
-// as model.BlockNotEmbedded - a block the indexer puts in no window, and every block of an owner
-// whose windows are not written yet. The read names the window kinds as literals beside the
-// parameter, as every read and write of a window does (windowsStatement), so the planner can prove
-// embeddings_window_owner's partial predicate and reach the owner's rows through that index.
+// are kind kind under ownerKey, in the one vector set search reads: model.BlockEmbedded for a
+// block every window covering it holds a vector of its current text for,
+// model.BlockEmbeddingPending while one of them waits for its vector. A block no window covers is
+// in no entry of the map, which a reader of one block reads as model.BlockNotEmbedded - a block
+// the indexer puts in no window, and every block of an owner whose windows are not written yet.
+// The read names the window kinds as literals beside the parameter, as every read and write of a
+// window does (windowsStatement), so the planner can prove embeddings_window_owner's partial
+// predicate, or embedding_set_rows_window_owner's, and reach the owner's rows through that index.
+//
+// setID is the set's id where it is a set of the new store, whose rows embedding_set_rows holds
+// under that id (a literal, as every statement over that table names its set), and 0 for the
+// embeddings store's set, which is read in main's words, of every model. api passes the set of
+// the request's one snapshot of the sets (vectorsets.Sets.Snapshot), so a block reads embedded in
+// the set a search of it would read.
 //
 // It lives here, with the writes of the rows it reads, so the list of window kinds is held in
 // one place: this package's WindowKinds, migration 20261102233630's index predicate and the
 // column the two of them name.
-func BlockEmbeddingStates(ctx context.Context, q Queryer, kind, ownerKey string) (map[string]string, error) {
-	rows, err := q.Query(ctx, `
+func BlockEmbeddingStates(ctx context.Context, q Queryer, setID int64, kind, ownerKey string) (map[string]string, error) {
+	statement := `
 		select covered.block_id, bool_and(e.embedded_hash is not distinct from e.content_hash)
 		from embeddings e cross join unnest(e.covers) as covered(block_id)
-		where e.kind = $1 and e.kind in `+WindowKinds+`
+		where e.kind = $1 and e.kind in ` + WindowKinds + `
 		  and split_part(e.id, '#', 1) = $2
 		group by covered.block_id
-	`, kind, ownerKey)
+	`
+	if setID != 0 {
+		statement = `
+		select covered.block_id, bool_and(e.embedded_hash is not distinct from e.content_hash)
+		from embedding_set_rows e cross join unnest(e.covers) as covered(block_id)
+		where e.set_id = ` + strconv.FormatInt(setID, 10) + ` and e.kind = $1 and e.kind in ` + WindowKinds + `
+		  and split_part(e.id, '#', 1) = $2
+		group by covered.block_id
+	`
+	}
+	rows, err := q.Query(ctx, statement, kind, ownerKey)
 	if err != nil {
 		return nil, fmt.Errorf("read the embedding state of the blocks of %s %s: %w", kind, ownerKey, err)
 	}

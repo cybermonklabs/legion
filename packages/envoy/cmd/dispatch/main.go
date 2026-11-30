@@ -696,9 +696,12 @@ func main() {
 		embedder = client
 	}
 
-	// The vector sets this process's embedder fills (vectorsets.Register, migration
-	// 20261130135509): the current embedder, at main's text (text version 1) and size
-	// (embed.Dimension), which registers the embeddings store's set, and none with no embedder. A
+	// The vector sets this process's embedder fills and search reads (vectorsets.Register,
+	// migration 20261130135509): the current embedder, at main's text (text version 1), size
+	// (embed.Dimension) and floor (vectorsets.DefaultFloor), which registers the embeddings store's
+	// set, and none with no embedder. Search and the related-item check take one snapshot of these
+	// sets for each request (api.Deps.VectorSets): the set they read, the client that embeds their
+	// query, never wrapped for search, and its floor. A
 	// set of the new store that holds no counts, as a set restored from a night does, is recounted
 	// before the process serves, so no count of it is read before it is counted; every live set
 	// of the new store takes the indexes it lacks from the builder, which runs beside the rest of
@@ -708,7 +711,10 @@ func main() {
 	// through the deployment's owners.
 	var vectorSetup vectorsets.Setup
 	if embedder != nil {
-		vectorSetup.Current = &vectorsets.Key{Identity: embedder.Identity(), TextVersion: itemblocks.TextOne, Dimension: embed.Dimension}
+		vectorSetup.Current = &vectorsets.Key{
+			Identity: embedder.Identity(), TextVersion: itemblocks.TextOne, Dimension: embed.Dimension,
+			Embedder: embedder, Floor: vectorsets.DefaultFloor,
+		}
 	}
 	vectorSets, err := vectorsets.Register(ctx, database, vectorSetup)
 	if err != nil {
@@ -774,7 +780,6 @@ func main() {
 		ServerURL:      serverURL,
 		Docs:           documentService,
 		SpecForm:       &specForm,
-		Embedder:       embedder,
 		VectorSets:     vectorSets,
 		Events:         broker,
 		Renames:        renames,
@@ -1164,7 +1169,8 @@ func main() {
 	// server's embedding queue keeps coverage itself, so a later deploy that gives meaning search a
 	// place to embed needs no other wiring change and no person-run step to cover existing content.
 	// Each gets a rate-limited wrapper around its set's client, the current set's being the same
-	// client api.Deps holds unwrapped above (embedder, BuildAppContext's Embedder option): the
+	// client the current set's key holds unwrapped above (embedder, which api.Deps.VectorSets'
+	// snapshot hands search): the
 	// queues are the only embedqueue callers, and pacing only their calls - never a live search
 	// request's own query embedding, which always goes straight through the unwrapped client - is
 	// what keeps saturating background work from taking live search down with it (LEGION-549 round

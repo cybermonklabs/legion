@@ -112,7 +112,7 @@ python3 scripts/search-measure/load_fixture.py --corpus "$TMPDIR/corpus" \
 ```
 
 Then serve the fixture with no embedder.
-With no AWS region reaching the process, `embed.NewBedrock` fails, the server logs `meaning search unavailable`, and `s.deps.Embedder` is nil, which is the branch `runKeywordOnlyDegraded` serves:
+With no AWS region reaching the process, `embed.NewBedrock` fails, the server logs `meaning search unavailable`, and the set search reads has no embedder (`searchSnapshot` answers none), which is the branch `runKeywordOnlyDegraded` serves:
 
 ```bash
 env -u AWS_REGION -u AWS_DEFAULT_REGION -u AWS_CONFIG_FILE -u AWS_PROFILE \

@@ -9,15 +9,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 )
 
-// relatedOtherProjectsSQL reads the answered questions of the other projects for a related-item
-// check whose own write is a question (relatedInput.question). It is one statement of its own,
+// relatedOtherProjectsStatement reads the answered questions of the other projects for a
+// related-item check whose own write is a question (relatedInput.question), from the vector set
+// set (meaningSetFrom, meaningSetMatch, meaningSetDistance): main's text for the embeddings
+// store's set (relatedOtherProjectsSQL). It is one statement of its own,
 // not an arm of the check's fused statement, and it searches by meaning alone. The keyword leg
 // weighs each word against the document counts of one project, which search_term_stats holds per
 // project, so a word weighed against no corpus ranks nothing; a cosine needs no such counts.
 //
-// It reads the windows of embeddings of kind ask_part and joins asks as the same-project ask arm
+// It reads the set's windows of kind ask_part and joins asks as the same-project ask arm
 // joins them (meaning_ask_candidates in search.go), then issues and artifacts for the owner. A
 // row qualifies when the ask is a question, somebody answered it, the answer carries text, and
 // the ask belongs to another project than the one that asks. The project test has two parts, and
@@ -32,12 +35,12 @@ import (
 // a row never takes the place of a qualifying one.
 //
 // The candidate CTE takes searchWindowCandidates windows, as the same-project ask arm does: one
-// ask holds more than one window. The rows at or above searchMeaningFloor are then folded to the
+// ask holds more than one window. The rows at or above the set's floor are then folded to the
 // best window of each ask (distinct on), ordered by the score and cut to the depth every other
 // leg is read to (contracts.SearchKindDepth).
 //
 // Parameters: $1 the question's embedding (a vector literal), $2 the project that asks, $3 the
-// embedder's identity (embed.Embedder.Identity), $4 searchMeaningFloor, $5
+// embedder's identity (embed.Embedder.Identity), $4 the set's floor, $5
 // contracts.SearchKindDepth.
 //
 // Columns: the owner (an issue's key, title and status, or an owning project document's id, slug
@@ -45,7 +48,9 @@ import (
 // whether it is the issue's primary document, which the href reads), the ask's id, the ask's
 // typed block while that block is a node of the reference graph (askBlockNodeSQL), the ask's
 // state, its answer and its cosine score.
-var relatedOtherProjectsSQL = `with candidates as (
+func relatedOtherProjectsStatement(set vectorsets.Set) string {
+	distance := meaningSetDistance(set, "e", "$1::vector")
+	return `with candidates as (
   select k.id, k.issue_key, k.state, k.answer,
          case when k.issue_key is null then coalesce(k.artifact_id, k.block_artifact_id) end as owner_artifact_id,
          coalesce(k.artifact_id, k.block_artifact_id, ` + store.CastableUUID(`k.anchor->>'artifact_id'`) + `) as artifact_id,
@@ -54,17 +59,17 @@ var relatedOtherProjectsSQL = `with candidates as (
          coalesce(i.project_key, a.project_key) as project,
          a.slug as owner_slug, a.name as owner_name,
          e.id as window_id,
-         1 - (e.embedding <=> $1::vector) as r
-    from embeddings e
+         1 - (` + distance + `) as r
+    ` + meaningSetFrom(set, "e") + `
     join asks k on k.id = ` + windowItemUUID + `
     left join issues i on i.key = k.issue_key
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
-   where e.kind = 'ask_part' and e.embedding is not null and e.model = $3
+   where e.kind = 'ask_part' and e.embedding is not null and ` + meaningSetMatch(set, "e", "$3") + `
      and k.kind = 'question' and k.state = 'answered'
      and btrim(coalesce(k.answer->>'text', '')) <> ''
      and coalesce(i.project_key, a.project_key) is not null
      and coalesce(i.project_key, a.project_key) <> $2
-   order by e.embedding <=> $1::vector
+   order by ` + distance + `
    ` + searchWindowLimit + `
 ),
 best as (
@@ -80,13 +85,15 @@ select b.issue_key, b.issue_title, b.issue_status, b.owner_artifact_id::text, b.
  order by b.r desc, b.id
  limit $5
 `
+}
 
 // relatedOtherProjects reads the answered questions of the other projects that stand closest in
-// meaning to the text of a check whose write is a question. vector is the embedding the check has
-// already made of that text, project is the project that asks, and identity is the embedder's own
-// identity (embed.Embedder.Identity), which keeps the rows to the vectors of the one model: a
-// vector another model wrote lives in another space, and its cosine distance to this one means
-// nothing.
+// meaning to the text of a check whose write is a question. read is the check's one snapshot of
+// the vector sets (searchSnapshot), and vector the embedding its embedder has already made of that
+// text: the statement reads read's set (relatedMeaningStatementsOf), at read's floor, under the
+// embedder's identity, which keeps the rows to the vectors of the one model: a vector another
+// model wrote lives in another space, and its cosine distance to this one means nothing. project
+// is the project that asks.
 //
 // It runs in a read transaction of its own (beginMeaningScan, rolled back at the end, since it
 // writes nothing), so it reads the index on the settings every other meaning query reads it on:
@@ -105,7 +112,7 @@ select b.issue_key, b.issue_title, b.issue_status, b.owner_artifact_id::text, b.
 // (relatedMeaningStage). It is nil where the caller asked for no tree, which leaves every
 // answer's text_tree out, as a nil reader does on every other route.
 func (s *server) relatedOtherProjects(
-	ctx context.Context, vector []float32, project, identity string, reader *displayTreeReader,
+	ctx context.Context, read vectorsets.Snapshot, vector []float32, project string, reader *displayTreeReader,
 ) ([]model.SearchResult, error) {
 	// The test seam: a case holds this leg past its grace, or makes it fail, here (server
 	// beforeCrossProjectRead). Nothing but a test sets it.
@@ -119,8 +126,8 @@ func (s *server) relatedOtherProjects(
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	rows, err := tx.Query(ctx, relatedOtherProjectsSQL,
-		embed.Literal(vector), project, identity, searchMeaningFloor, contracts.SearchKindDepth)
+	rows, err := tx.Query(ctx, relatedMeaningStatementsOf(read.Set).otherProjects,
+		embed.Literal(vector), project, read.Embedder.Identity(), read.Floor, contracts.SearchKindDepth)
 	if err != nil {
 		return nil, fmt.Errorf("search the answered questions of other projects: %w", err)
 	}

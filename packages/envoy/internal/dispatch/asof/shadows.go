@@ -248,6 +248,12 @@ func equalFoldASCII(word, name string) bool {
 // machinery, which decides how a read runs. The relation inventory test of the shadows admits
 // these tables with no shadow.
 var MachineryTables = map[string]string{
+	"embedding_set_moves": "It records each move of search from one vector set to the next, with the counts read at that moment. " +
+		"Whether a move is recorded decides which set a meaning search reads (vectorsets.State.Read), " +
+		"and a meaning search at a cut reads the set that search reads now. It holds no Dispatch content.",
+	"embedding_sets": "It names each vector set: its store, the identity of its embedder, its text version and its size. " +
+		"With embedding_set_moves it decides which set a meaning search reads, and which statement reads it (api's searchKinds.statementsOf); " +
+		"a meaning search at a cut reads the set that search reads now. It holds no Dispatch content.",
 	"embeddings_project_key_backfill": "It records how far the fill of embeddings.project_key went. " +
 		"That progress selects the statement of a meaning search (api/search.go, meaningStatementFor). " +
 		"It holds no Dispatch content.",
@@ -280,6 +286,8 @@ var CutReadTables = map[string]string{
 		"for a version that document_indexed_versions holds.",
 	"document_indexed_versions": "Only the rows of the document's version at the cut.",
 	"document_search":           "Only the documents whose newest version at the cut is their present newest version.",
+	"embedding_set_rows": "Only the windows of items that did not change after the cut, " +
+		"embedded at or before the cut, of the one vector set that search reads now.",
 	"embeddings": "Only the windows of items that did not change after the cut, " +
 		"embedded at or before the cut.",
 	"graph_nodes": "Only a node's visibility, through the predicate refs.VisibleKind and refs.VisibleEnd bind: " +

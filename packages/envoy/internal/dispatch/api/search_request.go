@@ -350,12 +350,13 @@ func searchQueryArguments(parameters searchParameters) []any {
 }
 
 // searchMeaningQueryArguments binds searchQueryMeaning's: the base eight, the meaning leg's
-// three at $9-$11, the opener's own from $12, then the acting credential at
-// searchMeaningSeenParam, each appended to the one before it as relatedSearch appends the
+// three at $9-$11 (the query's vector, the floor of the set the statement reads and the identity
+// of the embedder that embedded the query), the opener's own from $12, then the acting credential
+// at searchMeaningSeenParam, each appended to the one before it as relatedSearch appends the
 // check's own, so that a parameter added to the base moves the opener's own along with them
 // rather than being bound in their place.
-func searchMeaningQueryArguments(parameters searchParameters, vector []float32, identity string) []any {
-	arguments := append(searchQueryBase(parameters), embed.Literal(vector), searchMeaningFloor, identity)
+func searchMeaningQueryArguments(parameters searchParameters, vector []float32, floor float64, identity string) []any {
+	arguments := append(searchQueryBase(parameters), embed.Literal(vector), floor, identity)
 	arguments = append(arguments, searchQOpenerArguments(parameters)...)
 	return append(arguments, refs.VisibilityArg(parameters.who))
 }

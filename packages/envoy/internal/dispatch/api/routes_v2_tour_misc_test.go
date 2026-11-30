@@ -354,7 +354,7 @@ func TestTheSeveralProjectMeaningStatementsKeepTheProjectsNamed(t *testing.T) {
 	parameters := searchParameters{text: "unmatched words", projects: []string{"MSVA", "MSVB"}, limit: searchDefaultLimit}
 	for name, statement := range map[string]string{"column": searchQueryMeaningSeveral, "joined": searchQueryMeaningSeveralJoined} {
 		rows, err := database.Pool.Query(context.Background(), statement,
-			searchMeaningQueryArguments(parameters, queryVector(), embedder.Identity())...)
+			searchMeaningQueryArguments(parameters, queryVector(), searchMeaningFloor, embedder.Identity())...)
 		if err != nil {
 			t.Fatalf("%s: run the statement: %v", name, err)
 		}

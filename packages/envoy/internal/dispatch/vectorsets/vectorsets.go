@@ -12,7 +12,8 @@
 // A process registers at boot (Register): each configured embedder becomes a key (its identity,
 // its text version, its size), and each key a catalog row. It keeps what it registered, and
 // whether search has moved from its current set to its next one, behind an atomic pointer (Sets,
-// State), which Reload reads again from the catalog.
+// State), which Reload reads again from the catalog; a search reads one Snapshot of it, the set
+// it reads with that set's embedder and floor.
 package vectorsets
 
 import (
@@ -24,6 +25,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -65,6 +67,17 @@ const (
 	embeddingsDimension   = 1536
 )
 
+// DefaultFloor is the floor of a set whose embedder is configured with none (Key.Floor): main's,
+// the lowest cosine similarity a meaning row may score to be ranked at all. Below it a row is noise,
+// not a weak match, and letting it through would put a row the query means nothing to on the page,
+// where every row is read as an answer. It was chosen from Cohere Embed v4 pairs on Dispatch's
+// corpus: true paraphrase matches scored 0.45-0.50, same-domain-different-issue near-misses
+// 0.34-0.40, and unrelated content topped out at 0.18 (one query, eight unrelated documents), so
+// 0.25 sits with a wide margin on both sides of that gap. Each model spreads its similarities
+// differently, so a set of another model or text takes the floor fitted for it (RC7 of
+// dispatch://INFRA-5538), and search reads each set at its own (Snapshot).
+const DefaultFloor = 0.25
+
 // Set is one row of the catalog, embedding_sets.
 type Set struct {
 	// ID is the set's id, which every statement over embedding_set_rows names as a literal.
@@ -89,12 +102,19 @@ func (s Set) String() string {
 	return fmt.Sprintf("vector set %d (%s, %s at text version %d and %d dimensions)", s.ID, s.Store, identity, s.TextVersion.Number(), s.Dimension)
 }
 
-// Key is one configured embedder as registration reads it: its identity, the text version it
-// embeds and its size.
+// Key is one configured embedder: its identity, the text version it embeds and its size, which
+// registration reads, and the client that embeds a search's query and the floor of its set, which
+// a search of its set reads with (Snapshot).
 type Key struct {
 	Identity    string
 	TextVersion itemblocks.TextVersion
 	Dimension   int
+	// Embedder embeds the query of a search that reads the key's set, under Identity. Nil where
+	// nothing searches the set with the key: search then answers by keywords alone.
+	Embedder embed.Embedder
+	// Floor is the lowest cosine similarity a meaning row of the key's set may score to be ranked:
+	// DefaultFloor, or the floor fitted for the set's model and text.
+	Floor float64
 }
 
 // Setup is the embedders a process is configured with: the current embedder, whose set search
@@ -121,22 +141,53 @@ func (s *State) Read() *Set {
 	return s.Current
 }
 
+// Snapshot is what one search reads with, taken from one load of a process's state (Sets.Snapshot):
+// the set search reads (State.Read), the embedder configured for that set, which embeds the query,
+// and the set's floor. A search and a related-item check each take one before they embed their
+// query, so the query's vector, the statement, the floor and every other read of the request name
+// one set, never a mix of two (RC4 of dispatch://INFRA-5538).
+type Snapshot struct {
+	// Set is the set search reads; the zero Set, the embeddings store's, with no current set.
+	Set Set
+	// Embedder embeds the query for Set; nil with no embedder configured for it, where search
+	// answers by keywords alone.
+	Embedder embed.Embedder
+	// Floor is Set's floor (Key.Floor).
+	Floor float64
+}
+
 // Sets is a process's registered sets: the State behind an atomic pointer, which Reload replaces.
 type Sets struct {
 	database          *store.Store
 	currentID, nextID int64
-	// identity is the current embedder's identity: the identity of the current set's vectors, which
-	// the embeddings store's catalog row does not name.
-	identity string
-	state    atomic.Pointer[State]
+	// current and next are the embedders the process registered its current and its next set for,
+	// the zero Key for none: their identities (the embeddings store's catalog row names none), and
+	// the clients and the floors search reads each set with (Snapshot).
+	current, next Key
+	state         atomic.Pointer[State]
 }
 
 // State is the state the last Register or Reload read.
 func (s *Sets) State() *State { return s.state.Load() }
 
+// Snapshot is what a search reads with now, from one load of the state: the set search reads, the
+// embedder of that set's key and the key's floor. Before a move it is the current set's, and from
+// the moment a Reload reads the move from the current set to the next one, the next set's.
+func (s *Sets) Snapshot() Snapshot {
+	state := s.state.Load()
+	if state == nil || state.Current == nil {
+		return Snapshot{}
+	}
+	read, key := state.Read(), s.current
+	if read != state.Current {
+		key = s.next
+	}
+	return Snapshot{Set: *read, Embedder: key.Embedder, Floor: key.Floor}
+}
+
 // CurrentIdentity is the identity of the current embedder the process registered, "" with none:
 // the identity its current set's vectors are of, the embeddings store's set's among them.
-func (s *Sets) CurrentIdentity() string { return s.identity }
+func (s *Sets) CurrentIdentity() string { return s.current.Identity }
 
 // IDs is the ids of the sets the process names, the current set's first, as
 // server_processes.vector_set_ids records them (processes.Instance.VectorSetIDs): empty, never
@@ -211,6 +262,10 @@ func Register(ctx context.Context, database *store.Store, setup Setup) (*Sets, e
 			return nil, fmt.Errorf("register the %s embedder %s's vector set: %d dimensions, where a set holds 1 to 2,000",
 				configured.role, configured.key.Identity, dimension)
 		}
+		if client := configured.key.Embedder; client != nil && client.Identity() != configured.key.Identity {
+			return nil, fmt.Errorf("register the %s embedder %s's vector set: its client embeds under the identity %s",
+				configured.role, configured.key.Identity, client.Identity())
+		}
 	}
 	sets := &Sets{database: database}
 	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
@@ -219,12 +274,13 @@ func Register(ctx context.Context, database *store.Store, setup Setup) (*Sets, e
 		}
 		var err error
 		if setup.Current != nil {
-			sets.identity = setup.Current.Identity
+			sets.current = *setup.Current
 			if sets.currentID, err = registerKey(ctx, tx, "current", *setup.Current, true); err != nil {
 				return err
 			}
 		}
 		if setup.Next != nil {
+			sets.next = *setup.Next
 			if sets.nextID, err = registerKey(ctx, tx, "next", *setup.Next, false); err != nil {
 				return err
 			}

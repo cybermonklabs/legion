@@ -7,8 +7,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 )
 
 // vectorSetRead matches one read of a vector set's store: the embeddings table, which holds the
@@ -123,10 +128,12 @@ const meaningReadersPath = "internal/dispatch/store/migrations/"
 // A SQL function is named by the migration that gives it its newest body (meaningReadersPath) and
 // its own name.
 //
-// Today each of them reads one set, the embeddings store's, which holds the vectors of
-// embedder_active's identity: the meaning arms bind that identity (`e.model = $11`), and the
-// queue, the coverage pass and the counts read every model's rows of that one table. The line
-// beside an entry is for the reader: nothing here compares it with the statement.
+// The meaning statements of search and of the related-item check are rendered for one set, the
+// one a request's snapshot of the sets reads (searchSnapshot): the embeddings store's, which holds
+// the vectors of every model and is read under the query embedder's identity (`e.model = $11`), or
+// a set of the new store, read under its id. The queue, the coverage pass and the counts read
+// every model's rows of the embeddings store, or one set of the new store. The line beside an
+// entry is for the reader: nothing here compares it with the statement.
 var vectorSetReaders = map[string]map[string]string{
 	"cmd/dispatch-seed/embeddings.go": {
 		"embeddedRows": "the embeddings store's set alone, at the seed's model: the first window by id of every other owner, which the seed gives a vector",
@@ -135,19 +142,11 @@ var vectorSetReaders = map[string]map[string]string{
 		"reportDistributions": "the embeddings store's set alone, of every model: the seed report's rows that hold a vector and owners with an embedded window, kind by kind",
 		"reportSubjects":      "the embeddings store's set alone: the statement the seed report prints for reading the subjects' query vector",
 	},
-	"internal/dispatch/api/related_other_projects.go": {
-		"relatedOtherProjectsSQL": "the embeddings store's set alone, at the configured identity (`e.model = $3`) and the floor $4: the related-item check's leg over other projects' asks",
-	},
-	"internal/dispatch/api/search.go": {
-		"searchQueryMeaningBodyIn":      "the embeddings store's set alone, at the configured identity (`e.model = $11`) and the floor $10: the issue, document, ask and message arms of every meaning statement of searchKinds.statements() and of the related-item check's meaning statements (related_statements.go)",
-		"searchMeaningCommentArm":       "the embeddings store's set alone, at the configured identity (`e.model = $11`) and the floor $10: the comment arm of those statements for a scope that joins nothing inside the candidate limit",
-		"searchMeaningCommentArmJoined": "the embeddings store's set alone, at the configured identity (`e.model = $11`) and the floor $10: the comment arm of those statements for a scope that joins the comment's owner inside the candidate limit (meaningProjectScope.joined)",
-	},
-	"internal/dispatch/api/search_as_of.go": {
-		"searchAsOfWindows": "the embeddings store's set alone, at the configured identity (`x.model = $11`), each window embedded at or before the cut: the window arms of the as-of meaning statements (searchAsOfMeaningQuery)",
+	"internal/dispatch/api/search_vector_sets.go": {
+		"meaningSetFrom": "the one set each meaning statement of search and of the related-item check is rendered for (searchKinds.statementsOf, searchAsOfMeaningQuery, relatedMeaningStatementsOf): the embeddings store's, in main's words, at the query embedder's identity (`e.model = $11`, the cross-project leg's `$3`), or one set of the new store, of embedding_set_rows under its id; the issue, document, comment, ask and message arms, the as-of windows walk and the cross-project leg all name the store through it",
 	},
 	"internal/dispatch/benchtime/subjects.go": {
-		"bindSubjects": "the embeddings store's set alone, at whatever model embedded the subject issue: the query vector and its model, which the benchmarks bind as a search's $9 and $11",
+		"bindSubjects": "the one set search reads on the database measured (movedSet): the embeddings store's, at whatever model embedded the subject issue, or the set of the new store the newest move went to, under its id: the query vector and its model, which the benchmarks bind as a search's $9 and $11",
 	},
 	"internal/dispatch/docs/block_index.go": {
 		"owners": "the embeddings store's set alone, of every model: the owner keys of one window kind's windows, which the whole-text retire pass walks",
@@ -181,7 +180,7 @@ var vectorSetReaders = map[string]map[string]string{
 		"scanPendingStatement":    "the one set the queue fills (embedqueue.Deps.Set): the embeddings store's, of every model, in main's words, or one set of the new store, of embedding_set_rows under its id; the pending rows due now, which the queue claims",
 	},
 	"internal/dispatch/refs/blocks.go": {
-		"BlockEmbeddingStates": "the embeddings store's set alone, of every model: whether each block an owner's windows cover is embedded at its current text, which api's artifacts.go and item_blocks.go answer",
+		"BlockEmbeddingStates": "the one set search reads (api's blockEmbeddingStates, from the request's snapshot of the sets): the embeddings store's, of every model, or one set of the new store, of embedding_set_rows under its id; whether each block an owner's windows cover is embedded at its current text, which api's artifacts.go and item_blocks.go answer",
 	},
 	"internal/dispatch/store/embedding_project_key_fill.go": {
 		"fillEmbeddingProjectKeysBatchQuery": "the embeddings store's set alone: the next batch of rows in key order, which the boot fill labels with their owner's project_key",
@@ -223,11 +222,15 @@ var vectorSetReaders = map[string]map[string]string{
 // verb is not read off the text, so a builder that renders a statement for a set names the
 // store's table in its own text.
 //
-// Task 6 of the plan gives each meaning producer a set to render for, and then adds the second
-// half: each meaning producer rendered for the embeddings store equals its golden byte for byte
-// (TestMainMeaningStatementsGolden's goldens, testdata/main_meaning_statements, and
-// embedqueue's TestMainCoverageStatementGolden), and rendered for a set of the new store at 1,024
-// dimensions it names embedding_set_rows, the set id as a literal, and no embeddings.
+// The second half is the set each meaning producer of search and of the related-item check reads
+// (meaningStatementsOf, every statement TestMainMeaningStatementsGolden holds): rendered for the
+// embeddings store's set, whatever the id of its catalog row, each equals its golden byte for byte
+// (testdata/main_meaning_statements), and rendered for a set of the new store at 1,024 dimensions
+// each reads embedding_set_rows alone, names the set's id as a literal in every read of it, orders
+// by the set's own vector expression, compares the bound identity with the set's, and names no
+// embeddings and no model column. The coverage route's statement of the embeddings store's set is
+// held to main's by embedqueue's TestMainCoverageStatementGolden; a set of the new store has a
+// statement of its own there (setCoverageStatement, on the census above).
 func TestEveryMeaningReaderReadsTheSetItNames(t *testing.T) {
 	t.Parallel()
 	sources := moduleSources(t)
@@ -313,6 +316,40 @@ func TestEveryMeaningReaderReadsTheSetItNames(t *testing.T) {
 	if len(stale) > 0 {
 		t.Errorf("a census entry answers no reader of a vector set's store, so it says nothing:\n\t%s\n"+
 			"Delete it, or name the symbol that reads the store now.", strings.Join(stale, "\n\t"))
+	}
+
+	const rewrite = "`cd packages/envoy && go test -count=1 -run '^TestMainMeaningStatementsGolden$' ./internal/dispatch/api/ -update` in a checkout of main holding that test alone"
+	embeddings := vectorsets.Set{ID: 3, Store: vectorsets.EmbeddingsStore, TextVersion: itemblocks.TextOne, Dimension: 1536}
+	mains := meaningStatementsOf(embeddings)
+	requireMainMeaningStatementsManifest(t, mains, mainMeaningStatementsManifestOf(mains), rewrite)
+
+	const identity = "azure:example.services.ai.azure.com/embed-v-5-0"
+	next := vectorsets.Set{ID: 4711, Store: vectorsets.SetRowsStore, Identity: identity, TextVersion: itemblocks.TextTwo, Dimension: 1024}
+	nexts := meaningStatementsOf(next)
+	setID := strconv.FormatInt(next.ID, 10)
+	embeddingsRead := regexp.MustCompile(`\bembeddings\b`)
+	for _, name := range slices.Sorted(maps.Keys(mains)) {
+		rendered, ok := nexts[name]
+		if !ok {
+			t.Errorf("%s has no form rendered for %s", name, next)
+			continue
+		}
+		text := sqlWhitespace.ReplaceAllString(strings.ToLower(rendered.text), " ")
+		reads, named := strings.Count(text, "from embedding_set_rows "), strings.Count(text, ".set_id = "+setID+" and ")
+		switch {
+		case reads == 0:
+			t.Errorf("%s (%s, %s) rendered for %s reads no embedding_set_rows:\n%s", name, rendered.set, rendered.form, next, rendered.text)
+		case reads != named:
+			t.Errorf("%s (%s, %s) rendered for %s reads embedding_set_rows %d times and names the set's id %s as a literal %d times:\n%s",
+				name, rendered.set, rendered.form, next, reads, setID, named, rendered.text)
+		case strings.Count(text, "::text = "+strings.ToLower(store.QuoteLiteral(identity))) != reads:
+			t.Errorf("%s (%s, %s) rendered for %s does not compare the bound identity with %s in each read:\n%s",
+				name, rendered.set, rendered.form, next, identity, rendered.text)
+		case !strings.Contains(text, "embedding::vector(1024)"):
+			t.Errorf("%s (%s, %s) rendered for %s orders by no vector at the set's size:\n%s", name, rendered.set, rendered.form, next, rendered.text)
+		case embeddingsRead.MatchString(text) || strings.Contains(text, ".model "):
+			t.Errorf("%s (%s, %s) rendered for %s names embeddings or a model column:\n%s", name, rendered.set, rendered.form, next, rendered.text)
+		}
 	}
 }
 

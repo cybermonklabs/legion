@@ -42,7 +42,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
@@ -156,10 +155,9 @@ type AppContextOptions struct {
 	// Docs is the document service, which BuildAppContext requires (api.NewDeps refuses none):
 	// its caller builds it and shuts it down once the router is done with it. See api.DepsInput.
 	Docs docs.API
-	// Embedder embeds a search request's query for meaning search (LEGION-549); nil turns it off.
-	Embedder embed.Embedder
-	// VectorSets is the vector sets this process registered (vectorsets.Register), which the
-	// coverage route counts; nil counts the embeddings store's set alone. See api.DepsInput.
+	// VectorSets is the vector sets this process registered (vectorsets.Register), each with its
+	// embedder and its floor, which search and the related-item check read one snapshot of for each
+	// request and the coverage route counts; nil turns meaning search off. See api.DepsInput.
 	VectorSets *vectorsets.Sets
 	// Answerer answers a going request's question (INFRA-1279); nil means no model is configured.
 	// cmd/dispatch builds it (newAnswerer). See api.DepsInput.
@@ -289,7 +287,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		EnvoyAccountTokenFile:  opts.EnvoyAccountTokenFile,
 		EnvoyGoogleAudience:    opts.EnvoyGoogleAudience,
 		Docs:                   opts.Docs,
-		Embedder:               opts.Embedder,
 		VectorSets:             opts.VectorSets,
 		Answerer:               opts.Answerer,
 		Events:                 opts.Events,

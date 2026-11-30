@@ -22,7 +22,7 @@ const embeddingDimensions = 1536
 // embeddingCentres is how many clusters the vectors are drawn around, and embeddingJitter how far
 // a row is drawn from its centre. Two random vectors of 1,536 dimensions are near orthogonal, so
 // vectors drawn uniformly score about zero against a random query and every meaning arm of search
-// would return nothing: below api/search.go's searchMeaningFloor of 0.25 a row never reaches the
+// would return nothing: below the set's floor, 0.25 by default (vectorsets.DefaultFloor), a row never reaches the
 // legs at all. A row drawn as normalise(centre + jitter * unit) scores about 1/sqrt(1+jitter^2)
 // against its centre - 0.89 at this jitter - and about zero against any other centre, so a query
 // taken from a centre finds that centre's rows and only those.

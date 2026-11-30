@@ -641,7 +641,7 @@ func (f meaningDocumentDateFixture) statements() []meaningDocumentArmStatement {
 					name: name, live: search.live, main: search.main, mainArm: search.mainArm, project: project, since: since,
 					arguments: searchMeaningQueryArguments(
 						searchParameters{text: word, project: project, limit: searchDefaultLimit, since: since},
-						queryVector(), f.embedder.Identity()),
+						queryVector(), searchMeaningFloor, f.embedder.Identity()),
 				})
 			}
 		}

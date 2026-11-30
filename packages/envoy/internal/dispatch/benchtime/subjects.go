@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -36,10 +37,18 @@ type Subjects struct {
 	AnchoredDocument string
 	// Sessions are five session ids the agents list reads the last activity of.
 	Sessions []string
-	// EmbeddingModel and QueryVector are the model of Issue's embedding and that embedding as a
-	// pgvector literal, which is the query vector of every meaning arm: a vector drawn around
-	// one of the seed's cluster centres scores above searchMeaningFloor, where a random one does
-	// not and the meaning arms would measure a search that found nothing.
+	// VectorSetID is the vector set the meaning arms read on the database measured, as a server
+	// of it reads it once its setup names that set (dispatch://INFRA-5538): the id of the set of
+	// the new store the newest move of search went to (embedding_set_moves), while its catalog row
+	// is not dropped, and 0 for the embeddings store's set, the one set main reads, as
+	// refs.BlockEmbeddingStates names a set. This package names no vectorsets.Set, since refs'
+	// tests import it and vectorsets imports refs. VectorSetDimension is that set's size.
+	VectorSetID        int64
+	VectorSetDimension int
+	// EmbeddingModel and QueryVector are the identity of Issue's vector in that set and that
+	// vector as a pgvector literal, which is the query vector of every meaning arm: a vector drawn
+	// around one of the seed's cluster centres scores above the set's floor, where a random one
+	// does not and the meaning arms would measure a search that found nothing.
 	EmbeddingModel string
 	QueryVector    string
 	// RareWord, MediumWord and CommonWord are words of the project at three frequencies, read
@@ -94,15 +103,16 @@ const (
 )
 
 // String is the one line a run records its subjects as. The query vector is given by its length
-// alone: it is 1,536 numbers, and what identifies it is the issue it is the embedding of.
+// alone: it is as many numbers as its set's size, and what identifies it is the issue it is the
+// embedding of and the set it was read from.
 func (s Subjects) String() string {
 	sessions := make([]string, 0, len(s.AnswerSessions))
 	for _, session := range s.AnswerSessions {
 		sessions = append(sessions, session.String())
 	}
 	return fmt.Sprintf(
-		"project=%s issue=%s anchored_document=%s sessions=%s model=%s query_vector=%d bytes of %s's embedding words=%s/%s/%s probe_lexemes=%d answers_since=%s answer_sessions=[%s]",
-		s.Project, s.Issue, s.AnchoredDocument, strings.Join(s.Sessions, ","),
+		"project=%s issue=%s anchored_document=%s sessions=%s vector_set=%d model=%s query_vector=%d bytes of %s's embedding words=%s/%s/%s probe_lexemes=%d answers_since=%s answer_sessions=[%s]",
+		s.Project, s.Issue, s.AnchoredDocument, strings.Join(s.Sessions, ","), s.VectorSetID,
 		s.EmbeddingModel, len(s.QueryVector), s.Issue, s.RareWord, s.MediumWord, s.CommonWord,
 		len(s.ProbeLexemes), s.AnswersSince.Format(time.RFC3339Nano), strings.Join(sessions, "; "))
 }
@@ -142,17 +152,32 @@ func bindSubjects(t *testing.T, conn *pgx.Conn) Subjects {
 	if len(subjects.Sessions) == 0 {
 		t.Fatal("the database holds no event written by a session, so the agents list has no subject")
 	}
-	// The vector and its model come from the one embeddings row, read by its primary key, so the
-	// model is the one that embedded this vector rather than whichever row a scan met first.
-	if err := conn.QueryRow(ctx, `
+	subjects.VectorSetID, subjects.VectorSetDimension, subjects.EmbeddingModel = movedSet(t, conn)
+	// The vector and its model come from the one row of the set, read by its primary key, so the
+	// model is the one that embedded this vector rather than whichever row a scan met first. A set
+	// of the new store names its identity, which its rows do not carry, and its id as a literal, as
+	// every statement over its rows names it.
+	set := "the embeddings store's vector set"
+	if subjects.VectorSetID != 0 {
+		set = "vector set " + strconv.FormatInt(subjects.VectorSetID, 10)
+		err = conn.QueryRow(ctx, `
+		select e.embedding::text
+		from embedding_set_rows e
+		where e.set_id = `+strconv.FormatInt(subjects.VectorSetID, 10)+` and e.kind = 'issue' and e.id = $1 and e.embedding is not null`,
+			subjects.Issue).Scan(&subjects.QueryVector)
+	} else {
+		subjects.VectorSetDimension = 1536
+		err = conn.QueryRow(ctx, `
 		select e.embedding::text, e.model
 		from embeddings e
 		where e.kind = 'issue' and e.id = $1 and e.embedding is not null and e.model is not null`,
-		subjects.Issue).Scan(&subjects.QueryVector, &subjects.EmbeddingModel); err != nil {
+			subjects.Issue).Scan(&subjects.QueryVector, &subjects.EmbeddingModel)
+	}
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			t.Fatalf("%s has no embedding, so no meaning arm has a query vector", subjects.Issue)
+			t.Fatalf("%s has no embedding in %s, so no meaning arm has a query vector", subjects.Issue, set)
 		}
-		t.Fatalf("read %s's embedding: %v", subjects.Issue, err)
+		t.Fatalf("read %s's embedding in %s: %v", subjects.Issue, set, err)
 	}
 	subjects.RareWord = word(t, conn, subjects.Project, "the rarest", `
 		select s.lexeme from search_term_stats s
@@ -209,6 +234,27 @@ func answerSubjects(t *testing.T, conn *pgx.Conn) (time.Time, []AnswerSession) {
 		}
 	}
 	return answers.Since, sessions
+}
+
+// movedSet is the vector set the meaning arms read on the database conn reads
+// (Subjects.VectorSetID): the id, the size and the identity of the set of the new store the newest
+// row of embedding_set_moves moved search to, while its catalog row is not dropped, and 0 with
+// none such, for the embeddings store's set, whose catalog row names no identity.
+func movedSet(t *testing.T, conn *pgx.Conn) (id int64, dimension int, identity string) {
+	t.Helper()
+	err := conn.QueryRow(context.Background(), `
+		select s.id, s.dimension, s.identity
+		from embedding_set_moves m join embedding_sets s on s.id = m.to_set_id
+		where s.dropped_at is null and s.store = 'embedding_set_rows'
+		order by m.moved_at desc, m.to_set_id desc
+		limit 1`).Scan(&id, &dimension, &identity)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return 0, 0, ""
+	case err != nil:
+		t.Fatalf("read the vector set search moved to: %v", err)
+	}
+	return id, dimension, identity
 }
 
 // word reads one of the three frequencies. A project whose term statistics are not built has no

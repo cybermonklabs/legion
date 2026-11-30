@@ -429,11 +429,11 @@ func TestRelatedCheckMeaningEmbedderFailingSearchesByKeywordsOnly(t *testing.T) 
 func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{delay: time.Minute}
-	handler, _, srv := meaningServer(t, embedder)
+	handler, database, srv := meaningServer(t, embedder)
 	createSuggestionProject(t, handler, "MSLOW")
 	key := createSearchIssue(t, handler, "MSLOW", "Nightly backups overrun their window", "")
 	recorded := newDeadlineEmbedder(embedder)
-	srv.deps.Embedder = recorded
+	srv.deps.VectorSets = mainVectorSets(t, database, recorded)
 	srv.suggestionTimeout = time.Hour
 
 	started := time.Now()

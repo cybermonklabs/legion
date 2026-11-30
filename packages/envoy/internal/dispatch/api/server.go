@@ -39,7 +39,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
@@ -120,15 +119,14 @@ type Deps struct {
 	// dispatch command reads the list the page reads and the API keeps no copy of the settings it
 	// is built from. nil, where neither list is set or no router built the API, names none.
 	WhoamiOrigins []string
-	// Embedder embeds a search request's query for meaning search (LEGION-549), and its Identity
-	// is the only one search compares queries with (INFRA-393); nil means Dispatch has no
-	// embedder, and search answers keyword-only on every request, always setting
-	// SearchResponse.Degraded.
-	Embedder embed.Embedder
-	// VectorSets is the vector sets this process registered (vectorsets.Register): the coverage
-	// route counts its current set, its next set and the newest move of search between sets
-	// (embedqueue.SetsCoverage). Nil, for a process or a test that registered none, counts the
-	// embeddings store's set under Embedder's identity, as before any set had a next one.
+	// VectorSets is the vector sets this process registered (vectorsets.Register), each with the
+	// embedder configured for it and its floor. A search and a related-item check take one
+	// snapshot of it before they embed their query (vectorsets.Sets.Snapshot): the set they read,
+	// the embedder that embeds the query (LEGION-549), whose identity is the only one the query is
+	// compared with (INFRA-393), and the set's floor. The coverage route counts its current set,
+	// its next set and the newest move of search between sets (embedqueue.SetsCoverage). Nil, or a
+	// set search reads with no embedder configured for it, means Dispatch has no embedder, and
+	// search answers keyword-only on every request, always setting SearchResponse.Degraded.
 	VectorSets *vectorsets.Sets
 	// Answerer answers one question from what Dispatch holds (INFRA-1279), for the three going
 	// routes; nil means the deployment configured no model, where a run is still recorded and
@@ -334,9 +332,8 @@ type DepsInput struct {
 	// nothing would hold a service it built to shut it down, and that service's compaction worker
 	// (startCompactionQueue) would run for the rest of the process.
 	Docs docs.API
-	// Embedder embeds a search request's query for meaning search (LEGION-549); nil turns it off.
-	Embedder embed.Embedder
-	// VectorSets is the vector sets this process registered; see Deps.VectorSets.
+	// VectorSets is the vector sets this process registered, each with its embedder and its floor;
+	// nil turns meaning search off. See Deps.VectorSets.
 	VectorSets *vectorsets.Sets
 	// Answerer answers a going request's question (INFRA-1279); nil means no model is
 	// configured. See Deps.Answerer; cmd/dispatch builds it (newAnswerer).
@@ -486,7 +483,6 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Origins:                origins,
 		WhoamiOrigins:          input.WhoamiOrigins,
 		Docs:                   input.Docs,
-		Embedder:               input.Embedder,
 		VectorSets:             input.VectorSets,
 		Answerer:               input.Answerer,
 		Envoy:                  envoyClient,
@@ -613,6 +609,12 @@ type server struct {
 	// duplicateBound), and a forced create whose check does not answer a short one, so a case's
 	// outcome is its own choice rather than its machine's speed.
 	duplicateBound time.Duration
+	// queryEmbedBound overrides searchEmbedTimeout, the bound on a search's or a related-item
+	// check's query embedding (embedQuery); zero, which every server the deployment builds leaves
+	// it, means searchEmbedTimeout. Only a test sets it: a case that holds a query's embedding
+	// while it records a move of search to the next vector set (TestNoSearchMixesTwoSets) holds it
+	// past any wall-clock bound.
+	queryEmbedBound time.Duration
 	// inboxStatementBound overrides the statement_timeout of the mark-all's and the dismissal's
 	// transactions (boundInboxStatements); zero, which every server the deployment builds leaves
 	// it, means inboxReadStatementTimeout. Only a test sets it (testServerOptions'

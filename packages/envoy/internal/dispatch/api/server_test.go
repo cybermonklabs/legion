@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -198,12 +199,16 @@ type testServerOptions struct {
 	// agentWatchInterval replaces how often an agent view re-arms its session (ten seconds), so a
 	// test of the re-arm need not wait one out.
 	agentWatchInterval time.Duration
-	// embedder wires meaning search (LEGION-549); nil (every test but the meaning search tests'
-	// own) is the deployment with no embedder configured, where search answers keyword-only.
+	// embedder wires meaning search (LEGION-549): the server's process registers it as its current
+	// embedder at main's text, size and floor, as cmd/dispatch registers its embedder
+	// (mainVectorSets), which puts its set in the embeddings store; nil (every test but the meaning
+	// search tests' own) is the deployment with no embedder configured, where search answers
+	// keyword-only.
 	embedder embed.Embedder
-	// vectorSets is the vector sets the server's process registered (vectorsets.Register), which
-	// the coverage route counts; nil (every test but the vector set tests' own) is a process that
-	// registered none, whose route counts the embeddings store's set under embedder's identity.
+	// vectorSets is the vector sets the server's process registered (vectorsets.Register), each
+	// key with its embedder and its floor, which search reads one snapshot of for each request and
+	// the coverage route counts, in embedder's place; nil (every test but the vector set tests' own)
+	// is a process that registered embedder's set alone, or none without an embedder.
 	vectorSets *vectorsets.Sets
 	// answerer answers a going request's question (INFRA-1279); nil (every test but the going
 	// routes' own) is the deployment with no model configured, where a run is recorded and its
@@ -390,6 +395,10 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	if database == nil {
 		database = storetest.Open(t)
 	}
+	vectorSets := options.vectorSets
+	if vectorSets == nil && options.embedder != nil {
+		vectorSets = mainVectorSets(t, database, options.embedder)
+	}
 	if options.tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.tracer, nil)}
 	}
@@ -469,8 +478,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		AgentSecretsTokenFile:  agentSecretsTokenFile,
 		AgentStream:            options.agentStream,
 		AgentPublisher:         agentPublisher,
-		Embedder:               options.embedder,
-		VectorSets:             options.vectorSets,
+		VectorSets:             vectorSets,
 		Answerer:               options.answerer,
 		Files:                  options.files,
 		DashboardEntry:         options.dashboardEntry,
@@ -504,6 +512,21 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	// so a test that did not wait for them would close its database under a worker still writing.
 	t.Cleanup(func() { waitBackgroundOf(t, served) })
 	return mux, database, deps, served
+}
+
+// mainVectorSets registers embedder on database as a process's current embedder at main's text,
+// size and floor, as cmd/dispatch registers its embedder: the embeddings store's set, read by
+// main's statements at vectorsets.DefaultFloor.
+func mainVectorSets(t testing.TB, database *store.Store, embedder embed.Embedder) *vectorsets.Sets {
+	t.Helper()
+	sets, err := vectorsets.Register(context.Background(), database, vectorsets.Setup{Current: &vectorsets.Key{
+		Identity: embedder.Identity(), TextVersion: itemblocks.TextOne, Dimension: embed.Dimension,
+		Embedder: embedder, Floor: vectorsets.DefaultFloor,
+	}})
+	if err != nil {
+		t.Fatalf("register the test server's embedder %s: %v", embedder.Identity(), err)
+	}
+	return sets
 }
 
 // waitBackgroundOf waits out served's background work at a test's end. A handler may be held on a

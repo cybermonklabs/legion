@@ -1356,7 +1356,8 @@ func (s *server) documentBlocks(ctx context.Context, artifactID string) ([]model
 
 // describeBlocks writes onto each block what the document's rows say about it, which its
 // rendering does not hold: the comments and asks anchored to it, a table's folded in from the
-// cells it holds, and where meaning search stands on it. The windows of a document's blocks are
+// cells it holds, and where meaning search stands on it in the vector set search reads
+// (blockEmbeddingStates). The windows of a document's blocks are
 // written under the artifact id; a block the live document holds and no window covers - a block
 // inside another, whose text its parent's window already holds, and every block of a version the
 // indexer has not windowed yet - reads as model.BlockNotEmbedded.
@@ -1365,7 +1366,7 @@ func (s *server) describeBlocks(ctx context.Context, artifactID string, blocks [
 	if err != nil {
 		return err
 	}
-	embedding, err := refs.BlockEmbeddingStates(ctx, s.deps.Store.Pool, refs.DocumentWindowKind, artifactID)
+	embedding, err := s.blockEmbeddingStates(ctx, refs.DocumentWindowKind, artifactID)
 	if err != nil {
 		return err
 	}

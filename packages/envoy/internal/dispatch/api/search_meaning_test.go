@@ -137,6 +137,12 @@ func queryVector() []float32 { return angledVector(1, 1) }
 // queryVector(), comfortably below searchMeaningFloor.
 func defaultVector() []float32 { return angledVector(0, 1) }
 
+// searchMeaningFloor is main's floor, which a search of the embeddings store's set binds at $10:
+// main's constant of the name, kept here as the value main binds (vectorsets.DefaultFloor is the
+// floor a test server's embedder is registered with, mainVectorSets), so a test that binds a
+// meaning statement itself binds it as main does.
+const searchMeaningFloor = 0.25
+
 // issueEmbeddingText is the text an issue created with a one-paragraph spec embeds (0140's
 // issue_embedding_text): its title, a blank line and its spec as the primary document stores it,
 // serialized markdown ending in a newline. A test keys an issue's vector by this, not by the title

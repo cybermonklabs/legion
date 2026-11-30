@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 )
 
 // A search at a past time, the cut (decision 8 of INFRA-4620's plan), runs statements of its own.
@@ -478,21 +479,24 @@ func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, exclude strin
 		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, searchSeenParam)
 }
 
-// searchAsOfMeaningQuery is searchQueryMeaning at the cut of versions: the same seventeen
-// parameters, over searchAsOfMeaningBody. It has one shape: each meaning arm joins its owner and
-// narrows by the project and the three filters inside its candidate limit, as the joined shape
-// does (meaningOneProjectJoined), which answers for every row whether or not the fill of
-// embeddings.project_key labelled it. ranksFirst chooses its keyword legs' reading of the posts, as
-// it does searchAsOfQuery's, and exclude is the kinds the search leaves out, as it is there.
-func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, exclude string) string {
+// searchAsOfMeaningQuery is searchQueryMeaning at the cut of versions, over the vector set set: the
+// same seventeen parameters, over searchAsOfMeaningBody. It has one shape: each meaning arm joins
+// its owner and narrows by the project and the three filters inside its candidate limit, as the
+// joined shape does (meaningOneProjectJoined), which answers for every row whether or not the fill
+// of embeddings.project_key labelled it. ranksFirst chooses its keyword legs' reading of the posts,
+// as it does searchAsOfQuery's, and exclude is the kinds the search leaves out, as it is there. A
+// search at a cut reads the set search reads now (runMeaningSearch): set is the embeddings store's
+// set, which main's text reads, or a set of the new store, which its windows walk reads in its
+// place (searchAsOfWindows).
+func searchAsOfMeaningQuery(set vectorsets.Set, versions store.TextVersions, ranksFirst bool, exclude string) string {
 	return searchQOpener(12) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam) +
-		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, exclude, searchMeaningSeenParam)
+		searchAsOfMeaningBody(set, searchAsOfLiteral(versions), ranksFirst, exclude, searchMeaningSeenParam)
 }
 
-// searchAsOfMeaningBody is searchQueryMeaningBody at the cut, a timestamptz literal: each meaning
-// arm keeps a window only when the window was embedded at or before the cut with the query's
-// model identity ($11), since a window embedded later was pending at the cut (D1), and only when
-// its item did not change after the cut. The item's version at the cut (text_versions) is
+// searchAsOfMeaningBody is searchQueryMeaningBody at the cut, a timestamptz literal, over set:
+// each meaning arm keeps a window only when the window was embedded at or before the cut with the
+// query's model identity ($11), since a window embedded later was pending at the cut (D1), and
+// only when its item did not change after the cut. The item's version at the cut (text_versions) is
 // compared with its present row, as text and version and never as vectors: an edit of case or
 // punctuation alone keeps the vector, and the fill lags, so the time a version ended is no
 // evidence.
@@ -516,11 +520,11 @@ func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, exclud
 // candidate CTEs do before their limits, so a node the acting person may not see takes no place
 // in the cut. exclude is the kinds the search leaves out (searchKinds.exclusion), applied where
 // the arms meet as searchQueryMeaningBody applies it.
-func searchAsOfMeaningBody(cut string, ranksFirst bool, exclude string, seen int) string {
+func searchAsOfMeaningBody(set vectorsets.Set, cut string, ranksFirst bool, exclude string, seen int) string {
 	project := meaningOneProjectJoined.candidateProject
 	return `meaning_issue_candidates as (
   select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at, w.distance
-    from ` + searchAsOfWindows("issue", cut, `e.id`, `
+    from ` + searchAsOfWindows(set, "issue", cut, `e.id`, `
                 from issues i
                 join text_versions v on v.kind = 'issue' and v.id = i.key
                 join public.issues present_issue on present_issue.key = i.key
@@ -535,7 +539,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, exclude string, seen int
 ` + searchMeaningIssueProjection + `meaning_document_candidates as (
   select a.issue_key, a.id, w.window_id, w.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
          coalesce(i.updated_at, v.created_at) as updated_at, w.distance
-    from ` + searchAsOfWindows("document_block", cut, windowOwnerUUID, `
+    from ` + searchAsOfWindows(set, "document_block", cut, windowOwnerUUID, `
                 from artifacts a
                 left join issues i on i.key = a.issue_key
                 join projects p on p.key = a.project_key
@@ -552,7 +556,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, exclude string, seen int
 ` + searchMeaningDocumentProjection + `meaning_comment_candidates as (
   select c.issue_key, c.artifact_id, c.anchor, c.id, w.window_id, w.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
          coalesce(i.updated_at, c.created_at) as updated_at, w.distance
-    from ` + searchAsOfWindows("comment_block", cut, windowItemUUID, `
+    from ` + searchAsOfWindows(set, "comment_block", cut, windowItemUUID, `
                 from comments c
                 join text_versions v on v.kind = 'comment' and v.id = c.id::text
                 join public.comments present_comment on present_comment.id = c.id
@@ -573,7 +577,7 @@ meaning_ask_candidates as (
   select k.issue_key, k.artifact_id, k.block_artifact_id, k.anchor, k.id, ` + askBlockNodeSQL + ` as block_id, w.window_id, w.covers,
          i.title as issue_title, i.status as issue_status,
          p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at, w.distance
-    from ` + searchAsOfWindows("ask_part", cut, windowItemUUID, `
+    from ` + searchAsOfWindows(set, "ask_part", cut, windowItemUUID, `
                 from asks k
                 join text_versions v on v.kind = 'ask' and v.id = k.id::text
                 join public.asks present_ask on present_ask.id = k.id
@@ -591,7 +595,7 @@ meaning_ask_candidates as (
 ),
 ` + searchMeaningAskProjection + `meaning_message_candidates as (
   select m.issue_key, m.id, w.window_id, w.covers, i.title as issue_title, i.status as issue_status, i.updated_at, w.distance
-    from ` + searchAsOfWindows("message_block", cut, windowItemUUID, `
+    from ` + searchAsOfWindows(set, "message_block", cut, windowItemUUID, `
                 from messages m
                 join text_versions v on v.kind = 'message' and v.id = m.id::text
                 join public.messages present_message on present_message.id = m.id
@@ -606,9 +610,10 @@ meaning_ask_candidates as (
 ` + searchMeaningMessageProjection + searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen)
 }
 
-// searchAsOfWindows is one meaning arm's walk at the cut, under the alias w: the windows of
-// embeddings of kind embedded at or before the cut with the query's model, nearest to the query's
-// embedding ($9) first, each kept only when check holds of it, until limit of them are kept. check
+// searchAsOfWindows is one meaning arm's walk at the cut, under the alias w: the windows of set
+// of kind embedded at or before the cut with the query's model (meaningSetFrom, meaningSetMatch),
+// nearest to the query's embedding ($9, meaningSetDistance) first, each kept only when check holds
+// of it, until limit of them are kept. check
 // is the from list and the where clause of a select over the window e: the window's item, its
 // version at the cut, its present row and the arm's filters, which the arm joined and filtered
 // before. Each kept window carries its id, its covers, its distance and item, an expression
@@ -640,14 +645,15 @@ meaning_ask_candidates as (
 // the ordered, limited select, the planner read the comments first, expecting 1 and getting
 // 1,478, and read all 2,796 comment windows again for each of them, so every search with meaning
 // at the corpus's newest event ended at searchStatementBound and answered 503 SEARCH_TIMEOUT.
-func searchAsOfWindows(kind, cut, item, check, limit string) string {
+func searchAsOfWindows(set vectorsets.Set, kind, cut, item, check, limit string) string {
+	distance := meaningSetDistance(set, "x", "$9::vector")
 	return `(
       select e.id as window_id, e.covers, ` + item + ` as item, e.distance
         from (
-          select x.id, x.covers, x.embedding <=> $9::vector as distance
-            from embeddings x
-           where x.kind = '` + kind + `' and x.embedding is not null and x.model = $11 and x.embedded_at <= ` + cut + `
-           order by x.embedding <=> $9::vector
+          select x.id, x.covers, ` + distance + ` as distance
+            ` + meaningSetFrom(set, "x") + `
+           where x.kind = '` + kind + `' and x.embedding is not null and ` + meaningSetMatch(set, "x", "$11") + ` and x.embedded_at <= ` + cut + `
+           order by ` + distance + `
           offset 0
         ) e
        where (select true` + check + `

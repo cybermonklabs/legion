@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 )
 
 // mainMeaningStatementsDir holds the goldens of the meaning statements of search and of the
@@ -44,11 +45,14 @@ type mainMeaningStatement struct {
 	asText          bool
 }
 
-// mainMeaningStatements is every statement that reads embeddings for search or for the
-// related-item check, by its form, the name of its full-text golden:
+// meaningStatementsOf is every statement that reads a vector set for search or for the
+// related-item check, each rendered for the vector set set, by its form, the name of its
+// full-text golden. Rendered for the embeddings store's set (mainMeaningStatements) each is main's
+// text, which TestMainMeaningStatementsGolden holds to its golden;
+// TestEveryMeaningReaderReadsTheSetItNames renders them for a set of the new store too.
 //
-//   - kinds-NN-<field>.sql: each meaning field of searchKinds(NN).statements(), for each of the 32
-//     indexes of searchStatementsByKinds (NN is the searchKinds value: bit i set leaves out
+//   - kinds-NN-<field>.sql: each meaning field of searchKinds(NN).statementsOf(set), for each of
+//     the 32 indexes of searchStatementsByKinds (NN is the searchKinds value: bit i set leaves out
 //     searchIndexedKinds[i]). runMeaningSearch picks one of the seven through meaningStatementFor,
 //     meaningStatementForSeveral and the Until branch.
 //   - asof-kinds-NN-ranksFirst.sql and asof-kinds-NN-readsWhole.sql: searchAsOfMeaningQuery for
@@ -56,18 +60,18 @@ type mainMeaningStatement struct {
 //     searchParameters.ranksFirstAtACut that runMeaningSearch passes it, at
 //     mainMeaningStatementsCut.
 //   - relatedMeaning*Query.sql: the six meaning statements of the related-item check
-//     (related_statements.go), the plain and the excluding text of each of relatedMeaningStatement,
-//     relatedMeaningScopedStatement and relatedMeaningJoinedStatement.
-//   - relatedOtherProjectsSQL.sql: the check's cross-project leg (related_other_projects.go).
+//     (related_statements.go), the plain and the excluding text of each of the three scopes of
+//     relatedMeaningStatementsOf(set).
+//   - relatedOtherProjectsSQL.sql: the check's cross-project leg (relatedOtherProjectsStatement).
 //
 // Set 00's forms and the related-item check's are kept as text (TestMainMeaningStatementsGolden
 // says why). The keyword statements (searchStatements' keyword fields, relatedKeywordQuery and
-// relatedKeywordExcludingQuery, searchAsOfQuery) read no embeddings and are not here.
-func mainMeaningStatements() map[string]mainMeaningStatement {
+// relatedKeywordExcludingQuery, searchAsOfQuery) read no vector set and are not here.
+func meaningStatementsOf(set vectorsets.Set) map[string]mainMeaningStatement {
 	statements := map[string]mainMeaningStatement{}
 	versions := store.TextVersions{Cut: mainMeaningStatementsCut}
-	for set := range searchKinds(len(searchStatementsByKinds)) {
-		own, asText, named := set.statements(), set == 0, fmt.Sprintf("set %02d", set)
+	for kinds := range searchKinds(len(searchStatementsByKinds)) {
+		own, asText, named := kinds.statementsOf(set), kinds == 0, fmt.Sprintf("set %02d", kinds)
 		for _, form := range []struct{ field, text string }{
 			{"meaningEvery", own.meaningEvery},
 			{"meaningScoped", own.meaningScoped},
@@ -77,25 +81,31 @@ func mainMeaningStatements() map[string]mainMeaningStatement {
 			{"meaningJoinedUntil", own.meaningJoinedUntil},
 			{"meaningSeveralJoinedUntil", own.meaningSeveralJoinedUntil},
 		} {
-			statements[fmt.Sprintf("kinds-%02d-%s.sql", set, form.field)] = mainMeaningStatement{named, form.field, form.text, asText}
+			statements[fmt.Sprintf("kinds-%02d-%s.sql", kinds, form.field)] = mainMeaningStatement{named, form.field, form.text, asText}
 		}
-		statements[fmt.Sprintf("asof-kinds-%02d-ranksFirst.sql", set)] =
-			mainMeaningStatement{named, "asOf ranksFirst", searchAsOfMeaningQuery(versions, true, set.exclusion()), asText}
-		statements[fmt.Sprintf("asof-kinds-%02d-readsWhole.sql", set)] =
-			mainMeaningStatement{named, "asOf readsWhole", searchAsOfMeaningQuery(versions, false, set.exclusion()), asText}
+		statements[fmt.Sprintf("asof-kinds-%02d-ranksFirst.sql", kinds)] =
+			mainMeaningStatement{named, "asOf ranksFirst", searchAsOfMeaningQuery(set, versions, true, kinds.exclusion()), asText}
+		statements[fmt.Sprintf("asof-kinds-%02d-readsWhole.sql", kinds)] =
+			mainMeaningStatement{named, "asOf readsWhole", searchAsOfMeaningQuery(set, versions, false, kinds.exclusion()), asText}
 	}
+	related := relatedMeaningStatementsOf(set)
 	for name, text := range map[string]string{
-		"relatedMeaningQuery":                relatedMeaningQuery,
-		"relatedMeaningScopedQuery":          relatedMeaningScopedQuery,
-		"relatedMeaningJoinedQuery":          relatedMeaningJoinedQuery,
-		"relatedMeaningExcludingQuery":       relatedMeaningExcludingQuery,
-		"relatedMeaningScopedExcludingQuery": relatedMeaningScopedExcludingQuery,
-		"relatedMeaningJoinedExcludingQuery": relatedMeaningJoinedExcludingQuery,
-		"relatedOtherProjectsSQL":            relatedOtherProjectsSQL,
+		"relatedMeaningQuery":                related.every.plain,
+		"relatedMeaningScopedQuery":          related.scoped.plain,
+		"relatedMeaningJoinedQuery":          related.joined.plain,
+		"relatedMeaningExcludingQuery":       related.every.excluding,
+		"relatedMeaningScopedExcludingQuery": related.scoped.excluding,
+		"relatedMeaningJoinedExcludingQuery": related.joined.excluding,
+		"relatedOtherProjectsSQL":            related.otherProjects,
 	} {
 		statements[name+".sql"] = mainMeaningStatement{"the related-item check", name, text, true}
 	}
 	return statements
+}
+
+// mainMeaningStatements is meaningStatementsOf the embeddings store's set: main's statements.
+func mainMeaningStatements() map[string]mainMeaningStatement {
+	return meaningStatementsOf(searchEmbeddingsStore)
 }
 
 // meaningStatementSum is the sha256 of a statement's text, in hex.

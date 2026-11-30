@@ -3058,7 +3058,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 								}
 								arguments, settings := searchQueryArguments(parameters), searchScanSettings(searchKeywordScan)
 								if statement.meaning {
-									arguments = searchMeaningQueryArguments(parameters, vectors[0], fixture.embedder.Identity())
+									arguments = searchMeaningQueryArguments(parameters, vectors[0], searchMeaningFloor, fixture.embedder.Identity())
 									settings = searchScanSettings(searchMeaningScan)
 								}
 								if statement.generic && project != every {
@@ -3185,9 +3185,9 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 					arguments, settings := searchQueryArguments(parameters), searchScanSettings(searchKeywordScan)
 					live := searchAsOfQuery(versions, statement.ranksFirst, parameters.kinds.exclusion())
 					if statement.meaning {
-						arguments = searchMeaningQueryArguments(parameters, vectors[0], w.embedder.Identity())
+						arguments = searchMeaningQueryArguments(parameters, vectors[0], searchMeaningFloor, w.embedder.Identity())
 						settings = searchScanSettings(searchMeaningScan)
-						live = searchAsOfMeaningQuery(versions, statement.ranksFirst, parameters.kinds.exclusion())
+						live = searchAsOfMeaningQuery(searchEmbeddingsStore, versions, statement.ranksFirst, parameters.kinds.exclusion())
 					}
 					main := mainAt588aAsOfStatement(statement.main, statement.meaning, cut.Time(), uint8(parameters.kinds))
 					want := readStatementAnswer(t, ctx, w.database, main, arguments, settings)

@@ -14,9 +14,10 @@ import (
 // items each kind search covers nothing of holds, then, with a next embedder configured, the same
 // counts of the next set alone, and the record of the newest move of search from one set to the
 // next (embedqueue.SetsCoverage), read from the counts the writes keep in one snapshot. The
-// identity is Deps.Embedder's, the client cmd/dispatch builds and never wraps for search, and the
-// sets are Deps.VectorSets', the ones this process registered; with no embedder configured the
-// identity is empty, the report's identity, place and model are null and nothing counts as current.
+// identity is the current embedder's, as this process registered it
+// (vectorsets.Sets.CurrentIdentity), and the sets are Deps.VectorSets', the ones this process
+// registered; with no embedder configured the identity is empty, the report's identity, place
+// and model are null and nothing counts as current.
 //
 // The statements run under a statement_timeout of their own (embedqueue.CoverageStatementTimeout,
 // 10 s), which ends them while the caller still waits - the coverage probe waits 30 s - and holds
@@ -34,12 +35,9 @@ func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	identity := ""
-	if s.deps.Embedder != nil {
-		identity = s.deps.Embedder.Identity()
-	}
 	var state *vectorsets.State
 	if s.deps.VectorSets != nil {
-		state = s.deps.VectorSets.State()
+		identity, state = s.deps.VectorSets.CurrentIdentity(), s.deps.VectorSets.State()
 	}
 	report, err := embedqueue.SetsCoverage(r.Context(), s.deps.Store, identity, state)
 	switch {
