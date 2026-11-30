@@ -29,19 +29,14 @@
         "scripts/conflicts/measure.ts",
         // scripts/dispatch/README.md gives its command.
         "scripts/dispatch/comment-delivery/report.ts",
-        // Each proof of scripts/e2e runs its client: handoff-records.sh, dispatch-broker.sh,
-        // dispatch-claimant-delivery.sh, owner-steps-client.sh, plan-pointer-drive.sh and
-        // verification-results.sh.
+        // packages/daemon/internal/daemon/handoff_records_live_test.go runs it.
         "scripts/e2e/completion-head.ts",
+        // Each proof of scripts/e2e runs its client: dispatch-broker.sh,
+        // dispatch-claimant-delivery.sh and verification-results.sh.
         "scripts/e2e/dispatch-broker-clients.ts",
         "scripts/e2e/dispatch-claimant-delivery.ts",
-        "scripts/e2e/owner-steps-client.ts",
-        "scripts/e2e/plan-pointer-drive.ts",
         "scripts/e2e/verification-results.ts",
-        // scripts/e2e/dispatch-session-settings.sh and scripts/e2e/dispatch-user-turns.sh.
-        "scripts/e2e/lib/dispatch-session-settings.ts",
-        "scripts/e2e/lib/dispatch-user-turns.ts",
-        // scripts/e2e/lib/operator-dispatch.sh.
+        // packages/envoy/scripts/e2e-api.sh.
         "scripts/e2e/lib/dispatch-live-events.ts",
         // scripts/e2e/stage4b-sandbox-tree.sh.
         "scripts/e2e/lib/secret-leaks.ts",
