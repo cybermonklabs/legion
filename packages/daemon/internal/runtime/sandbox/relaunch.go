@@ -90,20 +90,21 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // A live pod a round covers (roundCovers) that has merely drifted from the configuration — a
 // container on another image, the kind's reservation, an operator volume or mount, the disk size,
 // the ServiceAccount it runs as, the role's overlays, the secrets broker's enrollment, the session
-// store or the GitHub owners its gh volume projects a directory for (PodDrift) — is kept,
-// and this role is started in it.
-// Such a pod is replaced by an update round, which first asks every role in it to do the steps
-// of its update message (supervise.UpdateTask) and answer, and then ends the pod (ReplacePod):
-// replacing it at a launch would end every role's turn in it and delete the issue's disk with
-// everything unpushed on it (INFRA-484). A launch into a drifted pod is therefore an ordinary
-// launch, the install of a stale-plugin pair (spec.Plugins, LEGION-164) included, which brings
-// this launch's agent onto the current plugin without a fresh pod. Its role is started as the
-// kept pod was built, from the volumes and mounts of that pod's own stored template (keptBy,
-// keptPod) and not from the configuration as it now reads: two of those drift facets, the
-// broker's enrollment and the role's overlays, are named in the role's own start command, and a
-// process started against what its pod cannot carry refuses to run, never registers, and so
-// never answers the round that is to replace that pod. A pod whose template says nothing this
-// daemon can read is replaced at the launch instead, as every drifted pod was before the round.
+// store, its leak check digest or the GitHub owners its gh volume projects a directory for
+// (PodDrift) — is kept, whatever its age, and this role is started in it. Such a pod keeps working
+// until a release of it where its drift only drains, and is replaced by an update round where the
+// drift is of a kind that breaks it; the round first asks every role in it to do the steps of its
+// update message (supervise.UpdateTask) and answer, and then ends the pod (ReplacePod): replacing
+// it at a launch would end every role's turn in it and delete the issue's disk with everything
+// unpushed on it (INFRA-484). A launch into a drifted pod is therefore an ordinary launch, the
+// install of a stale-plugin pair (spec.Plugins, LEGION-164) included, which brings this launch's
+// agent onto the current plugin without a fresh pod. Its role is started as the kept pod was
+// built, from the volumes and mounts of that pod's own stored template (keptBy, keptPod) and not
+// from the configuration as it now reads: two of those drift facets, the broker's enrollment and
+// the role's overlays, are named in the role's own start command, and a process started against
+// what its pod cannot carry refuses to run, never registers, and so never answers a round. A pod
+// whose template says nothing this daemon can read is replaced at the launch instead, as every
+// drifted pod was before the round.
 //
 // Such a pod is kept unless the update round over it is over by the daemon's rule for a round with
 // no process in its pod (Options.RoundPodEnds, dispatch://INFRA-4109 R7): no role process runs in
@@ -199,12 +200,12 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 //
 // The other disk shape alone ends no live pod whose shape record drifts (shapeDrift). Each change
 // that moves an issue's disk shape moves that record too: keep_volume, the issue's sandbox, the
-// microVM block's storage class and the disk's size. So the pod's update round asks every role in
-// it to do the steps of its update message (supervise.UpdateTask) and then ends it (ReplacePod),
-// and the launch after the round, which finds no live pod, replaces the Sandbox. A live pod whose
-// record does not drift is replaced here, with its Sandbox: that is the cutover from the release
-// before the pod-owned disk. Every launch that replaces the pod, for any reason, replaces a Sandbox
-// of the other shape with it, so the Running patch never writes a pod that mounts a claim its
+// microVM block's storage class and the disk's size. Each of those drains, so the pod keeps
+// working on its own disk until a release of it (or a round for a kind that breaks ends it), and
+// the launch after that, which finds no live pod, replaces the Sandbox. A live pod whose record
+// does not drift is replaced here, with its Sandbox: that is the cutover from the release before
+// the pod-owned disk. Every launch that replaces the pod, for any reason, replaces a Sandbox of
+// the other shape with it, so the Running patch never writes a pod that mounts a claim its
 // Sandbox does not own.
 //
 // A launch resets a kept volume in the same way (volumeReset): it replaces the Sandbox, and with it
@@ -306,11 +307,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// message (supervise.UpdateTask), is what replaces it.
 	//
 	// A Sandbox of the other disk shape (replacement) ends a live pod only where the pod's shape
-	// record does not drift, the cutover from the release before the pod-owned disk. A drifted record
-	// opens the pod's update round, which ends the pod once every role in it has done the steps of
-	// its update message (ReplacePod). A pod that this launch replaces for any other reason takes
-	// such a Sandbox with it below. A reset comes with a pod that is not live: a pod whose init
-	// container failed, or no pod after ReplacePod or the release.
+	// record does not drift, the cutover from the release before the pod-owned disk. A drifted
+	// record keeps the pod working on its own disk until a release of it, the kinds a disk shape
+	// moves all draining. A pod that this launch replaces for any other reason takes such a Sandbox
+	// with it below. A reset comes with a pod that is not live: a pod whose init container failed,
+	// or no pod after ReplacePod or the release.
 	drifted := len(r.shapeDrift(s, l.shapeKey())) > 0
 	// moved is read of a live pod alone, as the expression below read it before: a pod that is not
 	// live may be no pod at all, and is replaced for that.
@@ -386,11 +387,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	if !replace {
 		// The pod is kept, so this role is started as that pod was built rather than as the
-		// configuration now reads (keptBy): a drifted pod the update round has not replaced yet
-		// carries neither an enrollment nor an overlay the configuration gained after it was
-		// created, and a start naming either would refuse to run, never register, and so never
-		// answer the round that is to replace it (INFRA-484). Where the stored template says
-		// nothing the daemon can read, it cannot tell what the pod carries, and the launch
+		// configuration now reads (keptBy): a drifted pod carries neither an enrollment nor an
+		// overlay the configuration gained after it was created, and a start naming either would
+		// refuse to run and never register — never working in a pod kept until its release, nor
+		// answering a round over drift that breaks the pod (INFRA-484). Where the stored template
+		// says nothing the daemon can read, it cannot tell what the pod carries, and the launch
 		// replaces the pod where it stands, which is what every launch into a drifted pod did
 		// before the round existed.
 		kept, readable := r.keptBy(s, string(pod.UID), l)
@@ -676,9 +677,10 @@ func (r *Runtime) launchTaken(ctx context.Context, l launch, s *sandbox, pod *co
 // its install hashes to). A launch that keeps such a pod
 // builds its start command from these rather than from the configuration as it now reads, so the
 // role is started as its pod was built (launcherCommand, roleOperatorEnv, mainEnvironment) and
-// runs degraded until the update round replaces the pod — able to do the steps of that round's
-// update message (supervise.UpdateTask) and answer it, where a start naming what its pod cannot
-// carry would refuse to run at all (keptPod, INFRA-484).
+// works without what the pod lacks — until a release of the pod where its drift only drains, or
+// its update round where a kind of it breaks, whose update message (supervise.UpdateTask) it can
+// do and answer — where a start naming what its pod cannot carry would refuse to run at all
+// (keptPod, INFRA-484).
 // The same enrollment decision writes the generation's address record (recordAddresses), so the
 // record says what the start said.
 //
@@ -795,10 +797,11 @@ func boundRanOut(parent, bounded context.Context, bound time.Duration, err error
 // suspension patch, or for a Sandbox already Suspended the patch of the reset mark, which a try
 // sends in its place (1); awaitPodGone's confirming Get, which may begin just before its deadline
 // (1); provision's token mint and its Secret upsert's Get, Delete and Create (4), and its
-// repository cache's ensure (cacheEnsureCalls); the Running patch (1); the stop of an earlier
-// generation (1); the address record patch (1); the Start frame (1) — 16, the cache's ensure apart.
+// repository cache's ensure (cacheEnsureCalls); the Running patch (1); awaitNewPod's confirming
+// Get, which may begin just before its deadline too (1); the stop of an earlier generation (1); the
+// address record patch (1); the Start frame (1) — 17, the cache's ensure apart.
 // A try that replaces its Sandbox for another disk shape or a reset of its kept volume
-// (replaceSupersededSandbox) still spends one call more, and so sets the count at 17: its
+// (replaceSupersededSandbox) still spends one call more, and so sets the count at 18: its
 // deleteStoredSandbox Get, the fenced Delete, awaitSandboxDeleted's confirming Get and the Create
 // (4) against the 3 of the 6 above that ensureSandbox's wait for a Sandbox being deleted spends.
 // That try never takes that wait: a Sandbox that ensureSandbox waited out is gone, and the one it
@@ -809,14 +812,14 @@ func boundRanOut(parent, bounded context.Context, bound time.Duration, err error
 // Only a try that does not replace its Sandbox sends it, because the Sandbox that a replacement
 // creates carries no record. And only a try whose Sandbox ensureSandbox found standing sends it,
 // for the same reason, so that try never spends the 3 calls of the wait for a Sandbox being
-// deleted. It thus spends 14 calls at the most, the cache's ensure apart, under the 17.
+// deleted. It thus spends 15 calls at the most, the cache's ensure apart, under the 18.
 // Per launcher role of the pod (relaunchRoleCalls, claim.Roles for an issue pod, the most any pod
 // has): launcherBound's Secret Get (1); writeLauncherSecrets' credential mint and its upsert's Get,
 // Delete and Create (4); bindLauncherSecrets' Get and Update, and both again on a conflict (4).
 var relaunchCalls = relaunchPodCalls + relaunchRoleCalls*len(claim.Roles)
 
 const (
-	relaunchPodCalls  = 17 + cacheEnsureCalls
+	relaunchPodCalls  = 18 + cacheEnsureCalls
 	relaunchRoleCalls = 9
 	// cacheEnsureCalls is one ensure of a repository's cache (ensureRepositoryCache) at its most:
 	// ensureCacheSandbox's Get and Create, the Get after a Create that found the name taken, and
@@ -1372,11 +1375,18 @@ func (r *Runtime) awaitPodGone(ctx context.Context, s *sandbox) (map[types.UID]b
 // bumps it on every spec write) and shows it Running, so nothing that reads the stores right
 // after the launch — a Probe, a Suspend — sees its pod and not its Sandbox, or any copy from before
 // the patch: the Suspended one it was created as, or, for a relaunch over a Running Sandbox, the
-// Running one from before the relaunch.
+// Running one from before the relaunch. The store can still hold a pod that the API server has
+// deleted or is deleting. So the wait reads the pod from the API server once before it takes it,
+// as awaitPodGone does before it says a pod is gone. A pod that the API server does not hold,
+// holds under another uid or is deleting joins old, and the wait goes on. After an eviction the
+// controller makes the pod again for the Running Sandbox. A relaunch whose store has not yet seen
+// that pod finds no live pod and suspends the Sandbox. When the controller deletes the pod before
+// awaitPodGone's read, old does not hold its uid, and after the Running patch the store can still
+// show it as it was made (TestARelaunchTakesNoPodThatTheAPIServerDeletedAndThePodStoreStillHolds).
 func (r *Runtime) awaitNewPod(ctx context.Context, s *sandbox, old map[types.UID]bool) (*corev1.Pod, error) {
 	var found *corev1.Pod
 	what := fmt.Sprintf("a new pod of sandbox %s and its Running patch in the Sandbox store", s.Name)
-	err := r.await(ctx, r.bootTimeout, what, func(context.Context) (bool, error) {
+	err := r.await(ctx, r.bootTimeout, what, func(ctx context.Context) (bool, error) {
 		pod := r.storedPod(s.Name)
 		if !ownedBy(pod, s.UID) || old[pod.UID] || pod.DeletionTimestamp != nil {
 			return false, nil
@@ -1386,6 +1396,14 @@ func (r *Runtime) awaitNewPod(ctx context.Context, s *sandbox, old map[types.UID
 			return false, err
 		}
 		if stored.Generation < s.Generation || stored.mode() != modeRunning {
+			return false, nil
+		}
+		held, err := r.kube.CoreV1().Pods(r.namespace).Get(ctx, s.Name, metav1.GetOptions{})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return false, err
+		}
+		if err != nil || held.UID != pod.UID || held.DeletionTimestamp != nil {
+			old[pod.UID] = true
 			return false, nil
 		}
 		found = pod

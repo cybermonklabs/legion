@@ -85,8 +85,8 @@ describe("the dispatch command surface", () => {
     }
   });
 
-  test("names map both ways for all 46 tools, and no two flags of one command collide", () => {
-    expect(dispatchToolSpecs).toHaveLength(46);
+  test("names map both ways for all 47 tools, and no two flags of one command collide", () => {
+    expect(dispatchToolSpecs).toHaveLength(47);
     for (const spec of dispatchToolSpecs) {
       expect(toolForCommand(commandName(spec.name))).toBe(spec.name);
       const flags = commandFlags(spec.name);
@@ -504,8 +504,8 @@ describe("the dispatch command surface", () => {
   // The same holds for every other value that names what a call is about or narrows what a read
   // answers: an empty commit records a result at no commit, an empty `--at` pins the read to no
   // commit and an issue list's empty `--parent` lists every issue of the project, each with no
-  // line, and an empty result id or comment id goes into the path. `issue-update --parent ""`
-  // clears the parent, as its flag says, so that command takes it.
+  // line, and an empty result id or comment id goes into the path. The issue-update executor
+  // maps `--parent ""` to null to preserve the command's existing clear behaviour.
   test("an empty --commit, --at, --retract, --comment or issue list --parent is refused, naming the flag", () => {
     const unset = (flag: string, noun: string) =>
       `${flag} is empty, so the call names no ${noun}: a variable that gives it may be empty or unset`;
@@ -689,8 +689,8 @@ describe("the dispatch command surface", () => {
   });
 
   // `dispatch issue --parent ""` made the issue with no parent and no line, as an empty variable
-  // writes it, so the create refuses it as the issue list does. `issue-update --parent ""` clears
-  // the parent, as its help says, so that command still takes it (the row above).
+  // writes it, so the create refuses it as the issue list does. The issue-update executor
+  // maps `--parent ""` to null (the row above).
   test("an empty --parent of dispatch issue is refused, naming the flag", () => {
     expect(
       parseCommand(["issue", "--project", "ACME", "--title", "A title", "--parent", ""], noFiles)
