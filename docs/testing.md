@@ -80,7 +80,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   It lists client connections alone, not leaf nodes, routes or gateways; it reads an in-process `*testnats.Server`, not a container; on a server that has dropped closed records past `max_closed_clients` it fails where `testwait.Until` ends, 30 s before the test binary's deadline; and it waits for no connection that has not been made yet, so a test that counts an operation's connections waits for that operation first.
   A reader of open connections alone keeps its own body, since a closed record's lateness does not reach it: `cmd/dispatch`'s `natsSubscribers`, which looks for live subscribers, and `packages/daemon/internal/testnats`'s `Connections`, which lists the open clients its drain and leak check read.
 
-- A test that a command line keeps the rules of a cobra command line takes `packages/envoy/clitest`, one body for both modules: `packages/daemon` can import it through its `replace` of `packages/envoy`, and it imports the standard library alone.
+- A test that a command line keeps the rules of a cobra command line takes `packages/envoy/clitest`, one body for both modules: `packages/daemon` can import it through its `replace` of `packages/envoy`, and it imports the standard library and `packages/envoy`'s `internal/clock` and `internal/testwait`, which import the standard library alone.
   `Conformance` runs the built binary, of any framework, and checks help on every command; a typo, an unknown flag at the root and on each command, an unknown shell for `completion` and an unknown topic for `help` that each exit 2, print the word they refuse, are no Go runtime crash and make no contact with its `Recorder`; a flag read after a positional; the completion script of each shell; and `__complete`.
   The package documentation is the whole list and the rule each check holds.
   It does not check what a command does with its arguments, its other exit codes or the shape of its tree, which each conversion's own tests hold, and it builds no binary: the caller hands it one.
@@ -1130,6 +1130,27 @@ A settlement timer's callback therefore holds the service and the room's state w
 `packages/envoy/internal/dispatch/docs` is the only package of this repository that registers a cleanup today, and no repository-wide check holds that true:
 `grep -rn "runtime.AddCleanup\|runtime.SetFinalizer" --include=*.go .` finds those two sites and nothing else.
 A `runtime.AddCleanup` or `runtime.SetFinalizer` added in another package puts `GODEBUG=checkfinalizers=1` on the go test line that already runs that package's tests, in the same pull request, rather than a job that runs them again; `.github/scripts/ci_job_reads.py`'s `CLEANUP_DETECTOR_PACKAGES` names the packages whose lines carry it.
+
+## The server `LEGION_TEST_PG_DSN` names
+
+The daemon's Go tests run against the server `LEGION_TEST_PG_DSN` names. CI's daemon-go jobs give
+them the pgvector row of `.github/ci-images.yaml` (`pgvector-2358fcba`, PostgreSQL 18.6 with
+pgvector), the `services:` Postgres of `.github/workflows/ci-job-daemon-go.yaml`, and 18 is Cloud
+SQL's major too. On a development box, start that image with the three lines the daemon's skip
+message prints (`testdb.SkipMessage`, `packages/daemon/internal/testpg/testdb/testdb.go`): a daemon
+test skips with it where `LEGION_TEST_PG_DSN` is unset, which `go test -v` shows, and its
+`docker run` line names the image by digest.
+
+In a Legion pod with a test database, `LEGION_TEST_PG_DSN` names the pod's own PostgreSQL 18
+([A test database in the pod](kubernetes.md#a-test-database-in-the-pod)).
+
+A server of another major is not the same test: it can plan a statement another way.
+`internal/record`'s `TestSessionOfTreeReadsTheClaimsAndTheirSessionsByTheirIndexes` passes on
+18.6 and fails on 16.16 and 17.11, whose planner has no B-tree skip scan and reads
+`claim_sessions` whole at the test's size. The daemon's three other tests
+that read a plan pass on all three servers. The PostgreSQL 16.16 row of
+`.github/ci-images.yaml` is the server `internal/ompsessions`' `TestTheClientHoldsUnderEveryLeftSetting`
+starts for itself; no test reads it through `LEGION_TEST_PG_DSN`.
 
 ## A database a Go test creates
 
