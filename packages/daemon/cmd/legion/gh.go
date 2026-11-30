@@ -398,7 +398,8 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	}
 	// The guard's own visibility read runs the real gh, the gh directory its repository routes to
 	// and the environment that ghVisibilityReadChild answers, the function the guard of this
-	// command runs its own reads with (ghGuardRead): the two never part.
+	// command runs its own reads with (ghGuardRead): the two never part. Its record names the
+	// repository and the owner of that directory as that guard's read names them (guardReads).
 	var childEnv []string
 	if mode == ghVisibilityCall {
 		readChild, err := ghVisibilityReadChild(env, os.Environ(), wrapper, visibilityRead)
@@ -406,6 +407,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			ghroute.PrintRefusal(stderr, err)
 			return 2
 		}
+		call.guardReads(visibilityRead, envValue(readChild.Env, "GH_CONFIG_DIR"))
 		gh, childEnv = readChild.Program, readChild.Env
 	} else {
 		dir := env["GH_CONFIG_DIR"]

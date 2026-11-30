@@ -562,16 +562,28 @@ func ghReadEnv(slug string) []string {
 // GhReadChild is the gh one of the guard's gh reads runs where the caller answers it
 // (Options.GhRead): Program, an absolute path, run with the read's arguments, gh's own name
 // aside, and Env, the whole environment it runs with, to which the guard adds nothing.
+//
+// Output, where it is not nil, reads what gh prints on its way to the guard: the guard hands it
+// the writer it reads gh's standard error into, and gh writes, in that writer's place, to the
+// writer Output answers, which passes on to the first every byte the guard is to read. The REST
+// read reads gh's standard output and standard error as one, and gh writes both through it; the
+// GraphQL read reads its standard error apart, and gh writes that alone through it (Guard.run).
+// The guard calls the end Output answers once gh has run, before it reads what gh printed, with
+// the status gh ran to: its exit code, 128+<signal> where a signal ended it, -1 where it never
+// started. cmd/legion's `legion gh` and `legion leak-check`
+// answer one that counts the read's requests from the lines GH_DEBUG adds, and takes those lines
+// out (their ghGuardRead).
 type GhReadChild struct {
 	Program string
 	Env     []string
+	Output  func(stderr io.Writer) (io.Writer, func(status int))
 }
 
 // ghReadChild is the child of the guard's gh read of slug whose arguments, gh's own name aside,
 // are args: `gh` from the base environment's PATH with ghReadEnv on top of the guard's own names,
-// and where the caller fills Options.GhRead, the program and the whole environment it answers for
-// slug, handed the environment that `gh` would have started from. An error is that answer's
-// refusal, and no gh runs.
+// and where the caller fills Options.GhRead, the program, the whole environment and the reader of
+// gh's output (GhReadChild.Output) it answers for slug, handed the environment that `gh` would
+// have started from. An error is that answer's refusal, and no gh runs.
 func (g *Guard) ghReadChild(slug string, args []string) (child, error) {
 	if g.opts.GhRead == nil {
 		return child{argv: append([]string{"gh"}, args...), env: ghReadEnv(slug)}, nil
@@ -580,7 +592,7 @@ func (g *Guard) ghReadChild(slug string, args []string) (child, error) {
 	if err != nil {
 		return child{}, err
 	}
-	return child{argv: append([]string{read.Program}, args...), environ: read.Env}, nil
+	return child{argv: append([]string{read.Program}, args...), environ: read.Env, output: read.Output}, nil
 }
 
 // ghReadRefused is the guard's REST read of slug that Options.GhRead refused with err before any

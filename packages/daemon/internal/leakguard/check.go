@@ -434,6 +434,10 @@ type child struct {
 	// (Guard.ghToken), and a git read of a push's records to quote git's error without the push's
 	// content (Guard.git). Nil answers the two together.
 	stderr io.Writer
+	// output, where it is not nil, is the reader of what a gh read that Options.GhRead answered
+	// prints (GhReadChild.Output, Guard.ghReadChild): run hands it the writer of the child's
+	// standard error, and the child writes to the writer it answers in that one's place.
+	output func(stderr io.Writer) (io.Writer, func(status int))
 }
 
 // program is where name is, read from the base environment's PATH rather than from this
@@ -455,6 +459,12 @@ func program(base []string, name string) string {
 // together unless c.stderr takes err. The error is a child that could not be run at all: one that
 // did not start, one the end of ctx stopped, which is a *stoppedError, or one a signal ended,
 // which has no status. A status is an answer, and no status is not.
+//
+// Where c.output is set, the child writes through the writer it answers for the writer of its
+// standard error: both streams, as one writer, where run reads them together, so exec still copies
+// them through one pipe and one goroutine writes printed; its standard error alone where c.stderr
+// takes it. The end c.output answers is called once the child has run, whatever it answered, with
+// the status the child ran to (endStatus), and before printed is read.
 func (g *Guard) run(ctx context.Context, c child) (int, string, error) {
 	cmd, killed := g.command(ctx, c)
 	var printed bytes.Buffer
@@ -462,8 +472,18 @@ func (g *Guard) run(ctx context.Context, c child) (int, string, error) {
 	if c.stderr != nil {
 		cmd.Stderr = c.stderr
 	}
+	end := func(int) {}
+	if c.output != nil {
+		var through io.Writer
+		through, end = c.output(cmd.Stderr)
+		if c.stderr == nil {
+			cmd.Stdout = through
+		}
+		cmd.Stderr = through
+	}
 	started := time.Now()
 	err := procgroup.Err(cmd.Run())
+	end(endStatus(cmd.ProcessState))
 	switch {
 	case killed():
 		return 0, printed.String(), stopped(ctx, c, started)
@@ -471,6 +491,19 @@ func (g *Guard) run(ctx context.Context, c child) (int, string, error) {
 		return 0, printed.String(), err
 	}
 	return cmd.ProcessState.ExitCode(), printed.String(), nil
+}
+
+// endStatus is the status a child ran to, as `legion gh` writes a call's (runGhChild): its exit
+// code, 128+<signal> for one a signal ended, and -1 for one that never started, whose ProcessState
+// is nil.
+func endStatus(state *os.ProcessState) int {
+	if state == nil {
+		return -1
+	}
+	if status, ok := state.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+		return 128 + int(status.Signal())
+	}
+	return state.ExitCode()
 }
 
 // command is c as a command under ctx, not yet started, in a process group of its own, and the

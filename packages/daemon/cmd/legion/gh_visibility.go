@@ -125,6 +125,15 @@ func ghVisibilityReadChild(env map[string]string, environ []string, wrapper stri
 // guard's read runs one gh process, the read itself, where it ran a `legion gh` first, whose start
 // cost a loaded pod about 0.6 s before its real gh started
 // (dispatch://INFRA-3562/artifact/measurement-md@v3, section 2).
+//
+// The read counts itself as that `legion gh` counted it. gh runs under GH_DEBUG, and what it
+// prints for the guard to read goes through ghDebugFilter first (leakguard.GhReadChild.Output),
+// which counts each request its request lines name and takes the lines GH_DEBUG adds out before
+// the guard reads the rest. The counts go to the read's own record (ghKindGuardRead,
+// ghCallRecord.guardReads), made of the environment the guard hands, which names the file of the
+// call that runs the guard where that call made one (ghGuardCountsVar, openGuardFile): at its end
+// the record hands them there (handGuardCounts), or writes its own line where no file is named,
+// and while it runs it writes one every ghCallReportEvery (startReporting).
 func ghGuardRead(env map[string]string) func(slug string, environ []string) (leakguard.GhReadChild, error) {
 	if env["LEGION_GH_PATH"] == "" {
 		return nil
@@ -148,8 +157,50 @@ func ghGuardRead(env map[string]string) func(slug string, environ []string) (lea
 		if err != nil {
 			return leakguard.GhReadChild{}, err
 		}
-		return ghVisibilityReadChild(readEnv, environ, wrapper, repo)
+		read, err := ghVisibilityReadChild(readEnv, environ, wrapper, repo)
+		if err != nil {
+			return leakguard.GhReadChild{}, err
+		}
+		read.Env = append(slices.Clone(read.Env), "GH_DEBUG="+ghDebugValue)
+		dir := envValue(read.Env, "GH_CONFIG_DIR")
+		read.Output = func(stderr io.Writer) (io.Writer, func(status int)) {
+			record := newGhCallRecord(readEnv)
+			record.guardReads(repo, dir)
+			filter := &ghDebugFilter{ghPasser: ghPasser{out: stderr}, state: ghRequestState{record: record}}
+			record.startReporting()
+			return ghDebugWriter{filter}, func(status int) {
+				filter.finish()
+				record.end(status)
+			}
+		}
+		return read, nil
 	}
+}
+
+// guardReads makes c the record of one of the guard's own visibility reads of repo, run with the
+// gh directory dir: no line of the call log and the command `api`. With no caller token it also
+// names the repository by the owner lowercased, as `legion gh` routes it, and the owner whose
+// installation's token the read runs with (ghCallOwner). Under the caller's GH_TOKEN or
+// GITHUB_TOKEN the read is routed by nothing (ghVisibilityReadChild), and its line names neither.
+// runGh's ghVisibilityCall mode and ghGuardRead's read, which the guard runs in this process,
+// both record the read here, so their lines never part.
+func (c *ghCallRecord) guardReads(repo ghrepo.Repository, dir string) {
+	c.kind, c.command = ghKindGuardRead, "api"
+	if ghroute.CallerToken(c.env) != "" {
+		return
+	}
+	owner := strings.ToLower(repo.Owner())
+	c.repository = owner + "/" + repo.Name()
+	c.owner = ghCallOwner(c.env, dir, owner)
+}
+
+// ghDebugWriter is the writer gh writes through to ghGuardRead's filter: each write is fed to it
+// whole, and taken whole.
+type ghDebugWriter struct{ filter *ghDebugFilter }
+
+func (w ghDebugWriter) Write(p []byte) (int, error) {
+	w.filter.feed(p)
+	return len(p), nil
 }
 
 // answerVisibilityRead answers the shared public leak check's own visibility read of repo
