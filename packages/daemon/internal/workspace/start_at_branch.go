@@ -75,6 +75,8 @@ func StartAtBranch(run func(args ...string) (string, error), jj, workspace, book
 	switch local, origin := rows.local, rows.origin; {
 	case local.conflict:
 		return runtime.StartedAt{}, conflictAtBranch(workspace, bookmark, local)
+	case origin.conflict:
+		return runtime.StartedAt{}, originConflictAtBranch(workspace, bookmark, origin)
 	case !local.present && origin.present && !origin.tracked:
 		return runtime.StartedAt{}, fmt.Errorf("Bookmark %s is not tracked in %s. The working copy did not move. Track origin's branch with %s.",
 			bookmark, workspace, wayOut(workspace, "bookmark", "track", originRow(bookmark)))
@@ -121,6 +123,16 @@ func conflictAtBranch(workspace, bookmark string, local bookmarkRow) error {
 		bookmark, listed(local.added), listed(local.removed), workspace,
 		wayOut(workspace, "bookmark", "set", jjString(bookmark), "-r", originRow(bookmark), "--allow-backwards"),
 		wayOut(workspace, "bookmark", "set", jjString(bookmark), "-r", "<commit>"))
+}
+
+// originConflictAtBranch refuses a conflicted origin row after the fetch: only concurrent fetches
+// leave one, and parseBookmarkRow would accept it with one added commit and one removed, so without
+// this the switch could start at origin's added commit though origin's branch no longer holds it. It
+// names the sides and the way out, as conflictAtBranch does for the local row.
+func originConflictAtBranch(workspace, bookmark string, origin bookmarkRow) error {
+	return fmt.Errorf("Remote bookmark %s@origin is conflicted. It adds %s and removes %s. The working copy of %s did not move. "+
+		"Only concurrent fetches leave the row conflicted; start again, and a later fetch settles it to origin's branch as it is then.",
+		bookmark, listed(origin.added), listed(origin.removed), workspace)
 }
 
 // fewCommits is the commits a refusal names, newest first: their count and the first

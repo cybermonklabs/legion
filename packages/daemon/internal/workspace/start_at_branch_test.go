@@ -368,3 +368,89 @@ func TestStartAtBranchRefusesALocalBookmarkThatNeverPushed(t *testing.T) {
 		t.Fatalf("the working copy's parents are %q after the refusal, want the unpushed commit %s", got, unpushed)
 	}
 }
+
+// A conflicted origin row, which only concurrent fetches leave, is refused with its sides and the
+// working copy does not move: parseBookmarkRow accepts such a row with one added commit and one
+// removed, and the switch would otherwise start at that added commit though origin's branch no
+// longer holds it.
+//
+// jj leaves the conflict of two divergent fetches on the local bookmark, never on the
+// remote-tracking row, and StartAtBranch fetches immediately before it reads, so its own fetch
+// settles the remote-tracking row to origin's single current value: no conflicted origin row
+// survives the fetch to the read (confirmed with jj 0.46). conflictedOriginRun answers that read
+// with the origin row such a race would leave, its conflict flag set, adding the merged head and
+// removing the pushed commit, the exact shape bookmarkRowTemplate prints, so the real switch runs
+// on the real parsed row.
+func TestStartAtBranchRefusesAConflictedOriginRow(t *testing.T) {
+	t.Parallel()
+	f := newBranchFixture(t)
+	pushed := f.read(nextBranch)
+	before := f.workingCopy()
+	merged := f.squashMerge()
+
+	run := conflictedOriginRun(f.runner(), merged, pushed)
+	started, err := StartAtBranch(run, f.jj, f.ws, nextBranch, "main")
+	if err == nil {
+		t.Fatalf("StartAtBranch = %+v, want a refusal: origin's row is conflicted, so origin's branch may not hold %s", started, merged)
+	}
+	for _, want := range []string{"Remote bookmark " + nextBranch + "@origin is conflicted.", merged, pushed, "did not move", "start again"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal %q does not say %q", err, want)
+		}
+	}
+	if got := f.workingCopy(); got != before {
+		t.Fatalf("the working copy is %s after the refusal, want %s", got, before)
+	}
+}
+
+// conflictedOriginRun wraps run so the one jj bookmark list StartAtBranch makes answers a conflicted
+// origin row, the conflict jj leaves on a bookmark after concurrent fetches, here adding merged and
+// removing pushed. Every other command runs for real.
+func conflictedOriginRun(run func(args ...string) (string, error), merged, pushed string) func(args ...string) (string, error) {
+	return func(args ...string) (string, error) {
+		out, err := run(args...)
+		if err != nil || len(args) < 3 || args[1] != "bookmark" || args[2] != "list" {
+			return out, err
+		}
+		lines := strings.Split(out, "\n")
+		for i, line := range lines {
+			if strings.HasPrefix(line, "origin|") {
+				lines[i] = "origin|1|1|1|" + merged + "|" + pushed
+			}
+		}
+		return strings.Join(lines, "\n"), nil
+	}
+}
+
+// leftBehindRevset must subtract the other workspaces' working copies, which WorkRevset counts, so a
+// start moves when @'s parent is another workspace's working-copy commit, with nothing at risk: that
+// commit stays counted through its working copy after the move. Before the fix the start refused it
+// as work only the working copy reached.
+func TestStartAtBranchMovesPastAnotherWorkspacesWorkingCopy(t *testing.T) {
+	t.Parallel()
+	f := newBranchFixture(t)
+	other := filepath.Join(f.root, "other")
+	f.run.Run(f.clone, f.jj, "workspace", "add", "-R", f.clone, "--name", "other", other)
+	f.writeIn(other, "other.txt")
+	otherWC := f.run.Run(other, f.jj, "log", "-R", other, "-r", "@", "--no-graph", "-T", "commit_id")
+	f.inWorkspace("new", otherWC)
+	old := f.workingCopy()
+	if parent := f.read("parents(@)"); parent != otherWC {
+		t.Fatalf("the working copy's parent is %q, want the other workspace's working copy %s", parent, otherWC)
+	}
+	merged := f.squashMerge()
+
+	started, err := f.start()
+	if err != nil {
+		t.Fatalf("StartAtBranch: %v", err)
+	}
+	if want := (runtime.StartedAt{Moved: true, From: old, At: merged}); started != want {
+		t.Fatalf("StartAtBranch = %+v, want %+v", started, want)
+	}
+	if got := f.read("parents(@)"); got != merged {
+		t.Fatalf("the working copy's parent is %q after the move, want main's head %s", got, merged)
+	}
+	if counted := f.work(); !slices.Contains(counted, otherWC) {
+		t.Fatalf("the work ReadWork counts after the move is %v, want the other workspace's working copy %s in it", counted, otherWC)
+	}
+}
