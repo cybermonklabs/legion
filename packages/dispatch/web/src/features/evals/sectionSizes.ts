@@ -48,23 +48,66 @@ import {
   type RoleChart,
 } from "./sectionCharts";
 import {
-  buttonLineHeight,
   type FlexItem,
   fixedItem,
   floorUnit,
+  lineAround,
   rowItem,
+  type TextKind,
   type TextLayout,
   textHeight,
   textItem,
   wrapRow,
 } from "./textLayout";
 
+/** The sizes the page's style sheet gives its controls whatever their classes (`styles.css`,
+ *  below 1280px: every button and every label holding a checkbox at least 44px tall, a button
+ *  at least 44px wide and laid out as an inline flex box that centres its words), as the
+ *  computed style of a bare button and label says: 0, 0, false and 0 where it gives none. */
+export interface Controls {
+  readonly buttonMinHeight: number;
+  readonly buttonMinWidth: number;
+  readonly buttonFlex: boolean;
+  readonly checkLabelMinHeight: number;
+}
+
 /** What a section's box is laid out at: one rem in CSS pixels (the root's font size), the width
- *  of the tab's column, which every section takes, and the words measured in the page's faces. */
+ *  of the tab's column, which every section takes, the words measured in the page's faces, and
+ *  the sizes the page gives its controls. */
 export interface BoxLayout {
   readonly rem: number;
   readonly width: number;
   readonly text: TextLayout;
+  readonly controls: Controls;
+}
+
+/** One part's figure a box was laid out with, by its kind (and its eval or job list). */
+export interface TracedPart {
+  readonly part: string;
+  readonly height: number;
+}
+
+/** Where the page holds `__evalsBoxParts` (the browser row's init script, `e2e/evals-tab.e2e.ts`),
+ *  the parts of the section whose box is being laid out, in the order they are laid out: the row
+ *  reads them beside the parts the section draws. Null on every other page. */
+let tracing: TracedPart[] | null = null;
+
+/** Starts the trace of section `id`'s box (`tracing`), for its next layout. */
+export function traceSection(id: string): void {
+  const page: object = globalThis;
+  const holder = "__evalsBoxParts" in page ? page.__evalsBoxParts : undefined;
+  if (typeof holder !== "object" || holder === null) {
+    tracing = null;
+    return;
+  }
+  tracing = [];
+  Reflect.set(holder, id, tracing);
+}
+
+/** `height`, the figure of `part`, written to the trace where one is kept. */
+function traced(part: string, height: number): number {
+  tracing?.push({ height, part });
+  return height;
 }
 
 /** The height the Legion measures' pick of the issues takes (its field is 30px tall, or 34px
@@ -122,8 +165,45 @@ export function stackHeight(parts: readonly number[], gap: number): number {
 
 /** A box's height (`TILE`) around `parts`, each a child of the box, an empty one too: its border,
  *  its padding, and its parts `gap-1` apart. */
-export function tileHeight(layout: BoxLayout, parts: readonly number[]): number {
-  return 2 * BORDER + REM.boxBlock * layout.rem + stackHeight(parts, REM.partGap * layout.rem);
+export function tileHeight(layout: BoxLayout, parts: readonly number[], slug: string): number {
+  return traced(
+    `tile ${slug}`,
+    2 * BORDER + REM.boxBlock * layout.rem + stackHeight(parts, REM.partGap * layout.rem)
+  );
+}
+
+/**
+ * A button of `text` in face `kind` as a flex item, or as the inline box a block holds, laid
+ * out at a width: below 1280px the page gives every button a floor of 44px each way and lays its
+ * words out as an inline flex box, centred in it (`styles.css`, `BoxLayout`'s `controls`); at
+ * and above it, as tall and as wide as its words. Its baseline is its first line's.
+ */
+function buttonItem(layout: BoxLayout, kind: TextKind, text: string): FlexItem {
+  const { controls } = layout;
+  const font = layout.text.fonts[kind];
+  return {
+    at: (width) => {
+      const words = layout.text.lines(kind, text, width) * font.lineHeight;
+      const height = Math.max(controls.buttonMinHeight, words);
+      const top = controls.buttonFlex ? (height - words) / 2 : 0;
+      return { above: top + font.above, height };
+    },
+    max: Math.max(controls.buttonMinWidth, layout.text.width(kind, text)),
+    min: () => Math.max(controls.buttonMinWidth, layout.text.minWidth(kind, text)),
+  };
+}
+
+/** A block in face `strut` that holds one button of `text` in face `kind` (`buttonItem`) and
+ *  nothing else, as a flex item: an eval's title in its caption or its "no data" line. */
+function buttonLine(layout: BoxLayout, strut: TextKind, kind: TextKind, text: string): FlexItem {
+  const button = buttonItem(layout, kind, text);
+  return {
+    ...button,
+    at: (width) => ({
+      above: 0,
+      height: lineAround(layout.text.fonts[strut], button.at(width)),
+    }),
+  };
 }
 
 /**
@@ -149,22 +229,29 @@ export function gridHeight(
   return stackHeight(rows, gap);
 }
 
-/** What a box draws where its eval holds no series the chart draws (`NoData`): its title, "no
- *  data", and, where it has one, what its series says of its input (`note`), `width` wide. */
+/** What a box draws where its eval holds no series the chart draws (`NoData`): its title (a
+ *  button that opens the eval's panel, where `button`), "no data", and, where it has one, what
+ *  its series says of its input (`note`), `width` wide. */
 export function noDataHeight(
   layout: BoxLayout,
   title: string,
   note: string | null,
-  width: number
+  width: number,
+  button = false
 ): number {
   const { text } = layout;
-  return stackHeight(
-    [
-      textHeight(text, "xs", title, width),
-      textHeight(text, "sm", NO_DATA, width),
-      ...(note === null ? [] : [textHeight(text, "xs", note, width)]),
-    ],
-    REM.partGap * layout.rem
+  return traced(
+    "nodata",
+    stackHeight(
+      [
+        button
+          ? buttonLine(layout, "xs", "xs", title).at(width).height
+          : textHeight(text, "xs", title, width),
+        textHeight(text, "sm", NO_DATA, width),
+        ...(note === null ? [] : [textHeight(text, "xs", note, width)]),
+      ],
+      REM.partGap * layout.rem
+    )
   );
 }
 
@@ -173,33 +260,35 @@ export function sectionNoDataHeight(layout: BoxLayout, width: number): number {
   return textHeight(layout.text, "sm", NO_DATA, width);
 }
 
-/** A chart's caption row (`EvalChart`), `width` wide: its title, which may wrap, then its
- *  Graph | Table toggle and its Compare box, which do not, as one row that wraps, its parts `gap-2`
- *  apart and centred on each line. */
+/** A chart's caption row (`EvalChart`), `width` wide: its title, a button that opens the eval's
+ *  panel and may wrap, then its Graph | Table toggle and its Compare box, which do not, as one
+ *  row that wraps, its parts `gap-2` apart and centred on each line. Below 1280px each button,
+ *  and the label that holds the checkbox, takes the page's floor (`BoxLayout`'s `controls`). */
 function captionHeight(layout: BoxLayout, model: ChartModel, width: number): number {
-  const { rem, text } = layout;
-  const toggle =
-    3 * BORDER +
-    4 * REM.modeInline * rem +
-    text.width("xsMedium", CONTROL_WORDS.graph) +
-    text.width("xsMedium", CONTROL_WORDS.table);
+  const { controls, rem, text } = layout;
+  const mode = (word: string) =>
+    Math.max(controls.buttonMinWidth, 2 * REM.modeInline * rem + text.width("xsMedium", word));
+  const toggle = 3 * BORDER + mode(CONTROL_WORDS.graph) + mode(CONTROL_WORDS.table);
   const items: FlexItem[] = [
-    textItem(text, "xs", model.title),
-    fixedItem(toggle, REM.modeButton * rem + 2 * BORDER),
+    buttonLine(layout, "xs", "xs", model.title),
+    fixedItem(toggle, Math.max(controls.buttonMinHeight, REM.modeButton * rem) + 2 * BORDER),
     ...(model.comparable
       ? [
           fixedItem(
             CHECKBOX + REM.partGap * rem + text.width("xs", CONTROL_WORDS.compare),
-            Math.max(CHECKBOX, text.fonts.xs.lineHeight)
+            Math.max(controls.checkLabelMinHeight, CHECKBOX, text.fonts.xs.lineHeight)
           ),
         ]
       : []),
   ];
-  return wrapRow(items, width, {
-    align: "center",
-    gapX: REM.gridGap * rem,
-    gapY: REM.gridGap * rem,
-  }).height;
+  return traced(
+    "caption",
+    wrapRow(items, width, {
+      align: "center",
+      gapX: REM.gridGap * rem,
+      gapY: REM.gridGap * rem,
+    }).height
+  );
 }
 
 /** One series' window figures (`SeriesFigures`), `width` wide: each figure its value, label and
@@ -229,11 +318,14 @@ function figuresHeight(
       note === null ? [] : [textItem(text, "xs", note)]
     ),
   ];
-  return wrapRow(items, width, {
-    align: "baseline",
-    gapX: REM.figureGap * rem,
-    gapY: REM.figureLineGap * rem,
-  }).height;
+  return traced(
+    "figures",
+    wrapRow(items, width, {
+      align: "baseline",
+      gapX: REM.figureGap * rem,
+      gapY: REM.figureLineGap * rem,
+    }).height
+  );
 }
 
 /** A category chart's bars of `series` (`CategoryBars`), `width` wide: each place's row, as tall
@@ -316,21 +408,29 @@ export function figureHeight(
   const { rem, text } = layout;
   const compare = model.comparable && model.compareRange !== null;
   const legend = compareLegend(model, compare);
-  return stackHeight(
-    [
-      captionHeight(layout, model, width),
-      ...model.series.map((series) => figuresHeight(layout, series, compare, width)),
-      ...(legend === null ? [] : [textHeight(text, "tiny", legend, width)]),
-      ...(GRAPHS.get(renderer)?.(layout, model, width) ?? []),
-    ],
-    REM.partGap * rem
+  return traced(
+    `figure ${model.name}`,
+    stackHeight(
+      [
+        captionHeight(layout, model, width),
+        ...model.series.map((series) => figuresHeight(layout, series, compare, width)),
+        ...(legend === null ? [] : [traced("legend", textHeight(text, "tiny", legend, width))]),
+        ...(GRAPHS.get(renderer)?.(layout, model, width) ?? []).map((graph) =>
+          traced("graph", graph)
+        ),
+      ],
+      REM.partGap * rem
+    )
   );
 }
 
-/** A Legion chart's headline link to the `count` issues it counts (`IssuesLink` in a line of the
- *  page's own face), `width` wide: none where it counts none. */
+/** A Legion chart's headline link to the `count` issues it counts (`IssuesLink`, a button of
+ *  `text-xs` words in a line of the page's own face), `width` wide: none where it counts none. */
 function headlineHeight(layout: BoxLayout, count: number, width: number): number {
-  return count === 0 ? 0 : buttonLineHeight(layout.text, "base", "xs", openWords(count), width);
+  return traced(
+    "headline",
+    count === 0 ? 0 : buttonLine(layout, "base", "xs", openWords(count)).at(width).height
+  );
 }
 
 /** One Legion chart's box (`LegionChart`), its parts `width` wide: its chart, or "no data", and
@@ -343,12 +443,16 @@ export function legionTileHeight(
   width: number
 ): number {
   const headline = model === null || chart.by === "role" ? null : legionHeadline(chart, model, cut);
-  return tileHeight(layout, [
-    model === null
-      ? noDataHeight(layout, chart.title, null, width)
-      : figureHeight(layout, model, legionRenderer(chart), width),
-    ...(headline === null ? [] : [headlineHeight(layout, headline.count, width)]),
-  ]);
+  return tileHeight(
+    layout,
+    [
+      model === null
+        ? noDataHeight(layout, chart.title, null, width)
+        : figureHeight(layout, model, legionRenderer(chart), width),
+      ...(headline === null ? [] : [headlineHeight(layout, headline.count, width)]),
+    ],
+    chart.slug
+  );
 }
 
 /** One CI eval's box (`CiChart`), its parts `width` wide: its timing chart, or "no data" with
@@ -360,11 +464,15 @@ export function ciTileHeight(
   title: string,
   width: number
 ): number {
-  return tileHeight(layout, [
-    model === null || !ciChartBegun(item)
-      ? noDataHeight(layout, title, model?.series[0]?.dataNote ?? null, width)
-      : figureHeight(layout, model, Timing, width),
-  ]);
+  return tileHeight(
+    layout,
+    [
+      model === null || !ciChartBegun(item)
+        ? noDataHeight(layout, title, model?.series[0]?.dataNote ?? null, width)
+        : figureHeight(layout, model, Timing, width),
+    ],
+    item.definition.slug
+  );
 }
 
 /** One delivery chart's box (`DeployChartBox`), its parts `width` wide: its chart, or "no data",
@@ -376,15 +484,19 @@ export function deployTileHeight(
   narrowing: Narrowing | null,
   width: number
 ): number {
-  return tileHeight(layout, [
-    model === null
-      ? noDataHeight(layout, chart.title, null, width)
-      : figureHeight(layout, model, chart.renderer, width),
-    ...(narrowing === null
-      ? []
-      : [textHeight(layout.text, "tiny", narrowingWords(narrowing), width)]),
-    TOGGLE_REM * layout.rem,
-  ]);
+  return tileHeight(
+    layout,
+    [
+      model === null
+        ? noDataHeight(layout, chart.title, null, width)
+        : figureHeight(layout, model, chart.renderer, width),
+      ...(narrowing === null
+        ? []
+        : [traced("narrowing", textHeight(layout.text, "tiny", narrowingWords(narrowing), width))]),
+      traced("toggle", TOGGLE_REM * layout.rem),
+    ],
+    chart.slug
+  );
 }
 
 /** One box of an eval no section draws by name (`EvalBox`), its parts `width` wide: its per-day
@@ -396,13 +508,17 @@ export function evalTileHeight(
   rows: boolean,
   width: number
 ): number {
-  return tileHeight(layout, [
-    model === null
-      ? noDataHeight(layout, evalName(item), null, width)
-      : figureHeight(layout, model, PerDayLine, width),
-    textHeight(layout.text, "tiny", evalFacts(item), width),
-    ...(rows ? [TOGGLE_REM * layout.rem] : []),
-  ]);
+  return tileHeight(
+    layout,
+    [
+      model === null
+        ? noDataHeight(layout, evalName(item), null, width, true)
+        : figureHeight(layout, model, PerDayLine, width),
+      traced("facts", textHeight(layout.text, "tiny", evalFacts(item), width)),
+      ...(rows ? [traced("toggle", TOGGLE_REM * layout.rem)] : []),
+    ],
+    item.definition.slug
+  );
 }
 
 /** One CI job list (`JobListContent`), `width` wide: its heading and its words, then its refusal
@@ -421,7 +537,7 @@ export function jobListHeight(
   const body = items.isError
     ? wrapRow(
         // QueryError's words and its Retry.
-        [textItem(text, "sm", jobListRefused(id)), textItem(text, "smMedium", "Retry")],
+        [textItem(text, "sm", jobListRefused(id)), buttonItem(layout, "smMedium", "Retry")],
         width,
         { align: "center", gapX: REM.ciGap * rem, gapY: REM.ciGap * rem }
       ).height
@@ -430,13 +546,16 @@ export function jobListHeight(
       : rows.length === 0
         ? textHeight(text, "xs", jobListEmpty(id, items.data), width)
         : jobTableHeight(rows.length);
-  return stackHeight(
-    [
-      textHeight(text, "smBold", title, width),
-      textHeight(text, "xs", jobListNote(id, items.data, windowTo), width),
-      body,
-    ],
-    REM.partGap * rem
+  return traced(
+    `jobs ${id}`,
+    stackHeight(
+      [
+        traced("heading", textHeight(text, "smBold", title, width)),
+        traced("note", textHeight(text, "xs", jobListNote(id, items.data, windowTo), width)),
+        traced("body", body),
+      ],
+      REM.partGap * rem
+    )
   );
 }
 

@@ -452,8 +452,9 @@ export function installTextLayout(width: number, { column = true } = {}): () => 
 
 /** What a section's box is laid out at in a column `width` px wide (`sectionSizes.ts`), as the
  *  tab reads it through `installTextLayout`'s stubs: each face as its classes set it
- *  (`faceOf`), its words measured on the stubbed canvas. For a row of the size functions alone. */
-export function boxLayout(width: number): BoxLayout {
+ *  (`faceOf`), its words measured on the stubbed canvas, and, where `floor`, the style sheet's
+ *  floor on its controls below 1280px (`styles.css`). For a row of the size functions alone. */
+export function boxLayout(width: number, { floor = false } = {}): BoxLayout {
   const rem = 16;
   const fonts = Object.fromEntries(
     (Object.entries(TEXT_CLASSES) as [TextKind, string][]).map(([kind, classes]) => {
@@ -473,7 +474,10 @@ export function boxLayout(width: number): BoxLayout {
     const { size, weight } = fontOf(font.font);
     return [...text].length * advance(size, weight);
   };
-  return { rem, text: textLayout(fonts, measure), width };
+  const controls = floor
+    ? { buttonFlex: true, buttonMinHeight: 44, buttonMinWidth: 44, checkLabelMinHeight: 44 }
+    : { buttonFlex: false, buttonMinHeight: 0, buttonMinWidth: 0, checkLabelMinHeight: 0 };
+  return { controls, rem, text: textLayout(fonts, measure), width };
 }
 
 /** A part of a drawn section, read off its markup: how wide it is at the most and at the least,

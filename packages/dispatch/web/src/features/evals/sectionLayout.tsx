@@ -8,7 +8,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
-import type { BoxLayout } from "./sectionSizes";
+import type { BoxLayout, Controls } from "./sectionSizes";
 import {
   layoutUnit,
   TEXT_CLASSES,
@@ -105,6 +105,50 @@ function measuredIn(column: HTMLElement): TextLayout {
   });
 }
 
+/** A length a computed style gives, in px: 0 for `auto` or none. */
+function pixels(value: string): number {
+  const length = Number.parseFloat(value);
+  return Number.isFinite(length) ? length : 0;
+}
+
+/** The sizes the page's style sheet gives a bare button and a label holding a checkbox
+ *  (`Controls`), read from stand-ins inside `column`, out of the flow and hidden, gone before the
+ *  next paint: at each reading, since the sheet's floor holds below a viewport width (1280px). */
+function readControls(column: HTMLElement): Controls {
+  const holder = document.createElement("div");
+  holder.setAttribute("aria-hidden", "true");
+  holder.style.position = "absolute";
+  holder.style.visibility = "hidden";
+  const button = document.createElement("button");
+  const label = document.createElement("label");
+  const box = document.createElement("input");
+  box.type = "checkbox";
+  label.append(box);
+  holder.append(button, label);
+  column.append(holder);
+  try {
+    const own = window.getComputedStyle(button);
+    return {
+      buttonFlex: own.display === "inline-flex",
+      buttonMinHeight: pixels(own.minHeight),
+      buttonMinWidth: pixels(own.minWidth),
+      checkLabelMinHeight: pixels(window.getComputedStyle(label).minHeight),
+    };
+  } finally {
+    holder.remove();
+  }
+}
+
+/** Whether two readings of the controls' sizes say the same. */
+function sameControls(a: Controls, b: Controls): boolean {
+  return (
+    a.buttonFlex === b.buttonFlex &&
+    a.buttonMinHeight === b.buttonMinHeight &&
+    a.buttonMinWidth === b.buttonMinWidth &&
+    a.checkLabelMinHeight === b.checkLabelMinHeight
+  );
+}
+
 /**
  * The tab's column (`className` its classes), which provides what the boxes of its sections are
  * laid out at (`useSectionLayout`): its own width, read as it is first laid out, before the
@@ -138,10 +182,14 @@ export function SectionColumn({
         text = { layout: measuredIn(element), rem };
       }
       const measured = text.layout;
+      const controls = readControls(element);
       setLayout((held) =>
-        held?.width === width && held.rem === rem && held.text === measured
+        held?.width === width &&
+        held.rem === rem &&
+        held.text === measured &&
+        sameControls(held.controls, controls)
           ? held
-          : { rem, text: measured, width }
+          : { controls, rem, text: measured, width }
       );
     };
     read(false);

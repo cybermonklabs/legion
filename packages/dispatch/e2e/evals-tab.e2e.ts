@@ -1159,8 +1159,73 @@ test("each section below the target cards draws at the height of the box it show
   page,
 }) => {
   await page.addInitScript(() => {
-    const heights: Record<string, { box?: number; drawn?: number }> = {};
-    Object.assign(window, { __evalsBoxHeights: heights });
+    const heights: Record<string, { box?: number; drawn?: number; parts?: [string, number][] }> =
+      {};
+    // The size functions write each part's figure of a section's box here (`sectionSizes.ts`'s
+    // `traceSection`), and the init script each part's height as the section first draws.
+    Object.assign(window, { __evalsBoxHeights: heights, __evalsBoxParts: {} });
+    const tall = (element: Element | undefined) => element?.getBoundingClientRect().height ?? 0;
+    /** The parts of a drawn section, by the names the size functions trace them under. */
+    const partsOf = (section: Element): [string, number][] => {
+      const parts: [string, number][] = [];
+      for (const tile of section.querySelectorAll("article[data-eval]")) {
+        const figure = tile.querySelector("figure");
+        const own = [...tile.children].filter(
+          (child) =>
+            !child.hasAttribute("data-narrowing") &&
+            !child.hasAttribute("data-eval-facts") &&
+            !child.hasAttribute("data-method") &&
+            !child.hasAttribute("data-eval-rows")
+        );
+        if (figure === null) {
+          const first = own[0]?.getBoundingClientRect();
+          const last = own.at(-1)?.getBoundingClientRect();
+          parts.push(["nodata", first && last ? last.bottom - first.top : 0]);
+        } else {
+          for (const [index, child] of [...figure.children].entries()) {
+            const name =
+              index === 0
+                ? "caption"
+                : child.hasAttribute("data-window-series")
+                  ? "figures"
+                  : child.hasAttribute("data-compare-legend")
+                    ? "legend"
+                    : "graph";
+            parts.push([name, tall(child)]);
+          }
+          parts.push([`figure ${figure.getAttribute("data-chart") ?? ""}`, tall(figure)]);
+          for (const child of own)
+            if (!child.contains(figure)) parts.push(["headline", tall(child)]);
+        }
+        for (const child of tile.children) {
+          if (child.hasAttribute("data-narrowing")) parts.push(["narrowing", tall(child)]);
+          else if (child.hasAttribute("data-eval-facts")) parts.push(["facts", tall(child)]);
+          else if (child.hasAttribute("data-method") || child.hasAttribute("data-eval-rows"))
+            parts.push(["toggle", tall(child)]);
+        }
+        // The tile's own height, from its first part to its last within its frame: a grid row
+        // stretches each of its tiles to its tallest.
+        const style = window.getComputedStyle(tile);
+        const frame = [
+          style.paddingTop,
+          style.paddingBottom,
+          style.borderTopWidth,
+          style.borderBottomWidth,
+        ].reduce((sum, side) => sum + Number.parseFloat(side), 0);
+        const first = tile.firstElementChild?.getBoundingClientRect();
+        const last = tile.lastElementChild?.getBoundingClientRect();
+        parts.push([
+          `tile ${tile.getAttribute("data-eval") ?? ""}`,
+          first && last ? last.bottom - first.top + frame : 0,
+        ]);
+      }
+      for (const list of section.querySelectorAll("[data-job-list]")) {
+        const [heading, note, body] = list.children;
+        parts.push(["heading", tall(heading)], ["note", tall(note)], ["body", tall(body)]);
+        parts.push([`jobs ${list.getAttribute("data-job-list") ?? ""}`, tall(list)]);
+      }
+      return parts;
+    };
     new MutationObserver(() => {
       for (const section of document.querySelectorAll<HTMLElement>("main [data-section]")) {
         const id = section.getAttribute("data-section") ?? "";
@@ -1172,8 +1237,10 @@ test("each section below the target cards draws at the height of the box it show
           section.getAttribute("data-drawn") === "true" &&
           seen.box !== undefined &&
           seen.drawn === undefined
-        )
+        ) {
           seen.drawn = height;
+          seen.parts = partsOf(section);
+        }
       }
     }).observe(document, { attributes: true, childList: true, subtree: true });
   });
@@ -1188,9 +1255,29 @@ test("each section below the target cards draws at the height of the box it show
     const recorded: unknown = await page.evaluate(() =>
       "__evalsBoxHeights" in window ? window.__evalsBoxHeights : null
     );
-    const heights = recorded as Record<string, { box?: number; drawn?: number }> | null;
+    const heights = recorded as Record<
+      string,
+      { box?: number; drawn?: number; parts?: [string, number][] }
+    > | null;
     const of = (side: "box" | "drawn") =>
       Object.fromEntries(BOXED_SECTIONS.map((id) => [id, heights?.[id]?.[side] ?? null]));
+    // Where a section is not its box's height, each part that differs: its figure in the box's
+    // layout (`sectionSizes.ts`) beside its height as the section first drew it.
+    const traced: unknown = await page.evaluate(() =>
+      "__evalsBoxParts" in window ? window.__evalsBoxParts : null
+    );
+    const boxParts = traced as Record<string, { part: string; height: number }[]> | null;
+    for (const id of BOXED_SECTIONS) {
+      const box = boxParts?.[id] ?? [];
+      const drawn = heights?.[id]?.parts ?? [];
+      const differing = drawn.flatMap(([part, height], index) => {
+        const figure = box.filter((one) => one.part === part)[
+          drawn.slice(0, index).filter(([name]) => name === part).length
+        ];
+        return figure?.height === height ? [] : [`${part}: box ${figure?.height} drawn ${height}`];
+      });
+      if (differing.length > 0) console.log(`at ${width} px, ${id}:\n  ${differing.join("\n  ")}`);
+    }
     // Each section showed its box before it drew, and drew at its height.
     expect(
       Object.values(of("box")).every((height) => height !== null && height > 0),

@@ -366,24 +366,15 @@ export function textHeight(
 }
 
 /**
- * The height of a block in face `strut` that holds one button of `text` in face `inner` and
- * nothing else, at `width`: the button stands on the block's one line, aligned by its first
- * line's baseline with the block's own (its strut), since Chromium lays a button out as a flex
- * container, whose baseline is its first line's; so the line is as tall as the taller of the two
- * above that baseline, and of the strut and the button's lines below it. No button, no line.
+ * The height of a block in face `strut` that holds one inline box laid out as `inline` (a
+ * button, its height and its baseline below its top) and nothing else: the box stands on the
+ * block's one line, aligned by its baseline with the block's own (its strut), so the line is as
+ * tall as the taller of the two above that baseline and of the two below it, as Chromium builds
+ * a line box.
  */
-export function buttonLineHeight(
-  layout: TextLayout,
-  strut: TextKind,
-  inner: TextKind,
-  text: string,
-  width: number
-): number {
-  const lines = layout.lines(inner, text, width);
-  if (lines === 0) return 0;
-  const outer = layout.fonts[strut];
-  const own = layout.fonts[inner];
-  const above = Math.max(outer.above, own.above);
-  const below = Math.max(outer.lineHeight - outer.above, lines * own.lineHeight - own.above);
-  return above + below;
+export function lineAround(strut: TextFont, inline: Laid): number {
+  return (
+    Math.max(strut.above, inline.above) +
+    Math.max(strut.lineHeight - strut.above, inline.height - inline.above)
+  );
 }

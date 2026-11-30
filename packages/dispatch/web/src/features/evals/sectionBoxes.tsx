@@ -64,6 +64,7 @@ import {
   sectionNoDataHeight,
   stackHeight,
   TOGGLE_REM,
+  traceSection,
 } from "./sectionSizes";
 import type { EvalsScope, EvalsViewState } from "./useEvalsViews";
 
@@ -479,6 +480,7 @@ function CiBox({
   });
   useHoldBox(lists.some((items) => items.data === undefined && !items.isError));
   if (layout === null) return null;
+  traceSection("ci");
   return <BoxOf id="ci" layout={layout} parts={ciParts(layout, views, lists, Date.now())} />;
 }
 
@@ -503,6 +505,7 @@ export const SectionBox = memo(function SectionBox({
   useHoldBox(layout === null);
   if (id === "ci") return <CiBox layout={layout} scope={scope} views={views} />;
   if (layout === null) return null;
+  traceSection(id);
   const now = Date.now();
   const parts =
     id === "legion"

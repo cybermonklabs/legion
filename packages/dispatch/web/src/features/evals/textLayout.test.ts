@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 
 import {
-  buttonLineHeight,
   countLines,
   type FlexItem,
   fixedItem,
+  lineAround,
   minContentWidth,
   piecesOf,
   rowItem,
@@ -147,14 +147,16 @@ test("a row of parts that is wider than its line shrinks each by its share of it
   expect(rowItem([long, b], 0, "baseline").max).toBe(100 + 50);
 });
 
-test("a button in a block of another face: the block's line as tall as its strut and the button, aligned by the button's first line's baseline", () => {
-  const text = textLayout(FONTS, (_, words) => width(words));
-  // One line: the block's 24 px strut holds the button's 16 px line.
-  expect(buttonLineHeight(text, "base", "xs", "Open the 3 issues", 200)).toBe(24);
-  // Two lines and three: the strut's 17 px above the baseline, then the button's lines below it.
-  expect(buttonLineHeight(text, "base", "xs", "Open the 3 issues", 100)).toBe(17 + 32 - 12);
-  expect(buttonLineHeight(text, "base", "xs", "Open the 3 issues", 60)).toBe(17 + 48 - 12);
-  expect(buttonLineHeight(text, "base", "xs", "", 60)).toBe(0);
+test("an inline box in a block of another face: the block's line as tall as its strut and the box, aligned by the box's baseline", () => {
+  const base = FONTS.base;
+  // One line of a button of 16 px lines, its baseline 12 px down: the block's 24 px strut holds it.
+  expect(lineAround(base, { above: 12, height: 16 })).toBe(24);
+  // Two lines and three: the strut's 17 px above the baseline, then the button below it.
+  expect(lineAround(base, { above: 12, height: 32 })).toBe(17 + 32 - 12);
+  expect(lineAround(base, { above: 12, height: 48 })).toBe(17 + 48 - 12);
+  // A button 44 px tall that centres its one line (the page's floor below 1280px): its baseline
+  // 14 + 12 px down, over the strut's 17.
+  expect(lineAround(base, { above: 26, height: 44 })).toBe(44);
 });
 
 test("a text layout measures each run of words once in a face, and counts each text's lines once a width", () => {

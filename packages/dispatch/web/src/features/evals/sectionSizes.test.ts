@@ -141,8 +141,8 @@ test("a category chart's bars: a row a place, a label wider than its 8rem column
 
 test("a box, a grid and a stack add their parts and their gaps", () => {
   const layout = boxLayout(1000);
-  expect(tileHeight(layout, [110])).toBe(18 + 110);
-  expect(tileHeight(layout, [110, 0])).toBe(18 + 110 + 4);
+  expect(tileHeight(layout, [110], "an-eval")).toBe(18 + 110);
+  expect(tileHeight(layout, [110, 0], "an-eval")).toBe(18 + 110 + 4);
   expect(stackHeight([], 8)).toBe(0);
   expect(stackHeight([36, 20], 8)).toBe(64);
   // "no data" under a title of one line, and of two at 100 px, with what its series says.
@@ -150,6 +150,10 @@ test("a box, a grid and a stack add their parts and their gaps", () => {
   expect(noDataHeight(layout, "Work time and more", "its input has not begun", 100)).toBe(
     32 + 4 + 20 + 4 + 32
   );
+  // Below 1280px the title is a button of the page's floor, 44 px tall, whatever its lines.
+  const floored = boxLayout(1000, { floor: true });
+  expect(noDataHeight(floored, "Work time", null, 300, true)).toBe(44 + 4 + 20);
+  expect(noDataHeight(floored, "Work time", null, 300)).toBe(16 + 4 + 20);
   // Two boxes a row from 42rem (672 px), each row as tall as its tallest; one a row below it.
   const tiles = [128, 150, 100].map((height) => () => height);
   expect(gridHeight(layout, 672, tiles)).toBe(150 + 8 + 100);
@@ -169,4 +173,18 @@ test("a box, a grid and a stack add their parts and their gaps", () => {
     },
   ]);
   expect(widths).toEqual([310, 338]);
+});
+
+test("below 1280px a caption's buttons and its Compare box take the page's 44 px floor", () => {
+  const layout = boxLayout(300, { floor: true });
+  const at = (title: string, width: number) =>
+    figureHeight(layout, model({ title }), PerDayBars, width) - (4 + 0 + 4 + 28);
+  // The title's button (44 px, its line centred), the toggle's (44 px in its 1 px border) and
+  // Compare's label (44 px) on one line: 44 + 8 + 101 + 8 + 59 px of 300.
+  expect(at("An eval", 300)).toBe(46);
+  // Each on a line of its own at 100 px.
+  expect(at("An eval", 100)).toBe(44 + 8 + 46 + 8 + 44);
+  // A title of three lines is taller than the floor: 48 px.
+  const long = Array.from({ length: 10 }, (_, index) => `word${index}`).join(" ");
+  expect(at(long, 150)).toBe(48 + 8 + 46 + 8 + 44);
 });
