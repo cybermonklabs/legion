@@ -2582,3 +2582,29 @@ func withState(review PullRequestReview, state string) PullRequestReview {
 	review.State = state
 	return review
 }
+
+// The merge_group envelope the listener publishes (dispatch://INFRA-6534's task T3) decodes to the
+// MergeGroup of the pull request its head_ref names, at the group's own commit: GitHub's merge_group
+// payload names a group by refs/heads/gh-readonly-queue/<base>/pr-<number>-<sha>
+// (packages/envoy/internal/webhook/testdata/merge_group_checks_requested.json). An envelope whose
+// head_ref names no pull request, as "queue" does, is no fact, and is the unnamed group the
+// consumer warns of on a verdict repository.
+func TestTheListenersMergeGroupEnvelopeDecodesToItsGroup(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.github.sjawhar.legion.merge_group"
+	envelope := func(ref string) []byte {
+		return []byte(`{"event_id":"merge-group-1","source":"github","source_event_id":"merge-group-1","dedupe_key":"github.merge-group-1","trace_id":"merge-group-1","issued_at":1795000000,"payload_summary":"merge_group checks_requested","topic":"` + subject + `","payload":"{\"kind\":\"merge_group\",\"action\":\"checks_requested\",\"repo\":\"sjawhar/legion\",\"head_sha\":\"group\",\"head_ref\":\"` + ref + `\",\"base_sha\":\"base\",\"base_ref\":\"refs/heads/main\"}"}`)
+	}
+	queued, err := decodeMessage(subject, "CAPTURE", capturedRepositories,
+		envelope("refs/heads/gh-readonly-queue/main/pr-1050-7f60bbfb57cb2a1d0e9f8a7b6c5d4e3f2a1b0c9d"))
+	want := MergeGroup{Repo: "sjawhar/legion", Number: 1050, Action: "checks_requested", HeadSHA: "group"}
+	if err != nil || !reflect.DeepEqual(queued.Fact, want) || len(queued.Unread) != 0 || queued.UnnamedGroup != nil {
+		t.Fatalf("the listener's merge_group envelope decoded to %#v (unread %v, unnamed %+v), %v; want %#v", queued.Fact, queued.Unread,
+			queued.UnnamedGroup, err, want)
+	}
+	unnamed, err := decodeMessage(subject, "CAPTURE", capturedRepositories, envelope("queue"))
+	if err != nil || unnamed.Fact != nil || unnamed.UnnamedGroup == nil || unnamed.UnnamedGroup.ref != "queue" || unnamed.UnnamedGroup.sha != "group" {
+		t.Fatalf("the envelope whose head_ref names no pull request decoded to %#v (unnamed %+v), %v; want no fact and the unnamed group of queue at group",
+			unnamed.Fact, unnamed.UnnamedGroup, err)
+	}
+}

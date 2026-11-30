@@ -803,7 +803,7 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 
 // settlementEnvelope is the checks envelope that settles state, issued at issuedAt.
 func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error) {
-	sum := renderSummary(state)
+	sum := SummaryOf(state)
 	payload, err := json.Marshal(sum)
 	if err != nil {
 		return contracts.Envelope{}, err
