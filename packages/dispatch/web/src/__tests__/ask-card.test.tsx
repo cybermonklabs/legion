@@ -1414,6 +1414,42 @@ for (const variant of ["full", "compact"] as const) {
   });
 }
 
+test("a form refusal keeps focus on the reason field when the reader moves there while Answer is pending", async () => {
+  const user = userEvent.setup();
+  const input = ask({
+    kind: "approval",
+    options: [{ label: "Approve" }, { label: "Request changes" }],
+  });
+  const refusal = Promise.withResolvers<Ask>();
+  const answerAsk = jest.fn(() => refusal.promise);
+  const { view } = renderCard(
+    <AskCard answerAsk={answerAsk} ask={input} getAskThread={emptyThread(input)} />
+  );
+
+  try {
+    const card = within(view.getByTestId("ask-ask-1"));
+    await user.click(await card.findByRole("radio", { name: "Approve" }));
+    const submit = card.getByRole("button", { name: "Answer" });
+    const reason = card.getByRole("textbox", { name: "Reason" });
+    await user.click(submit);
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    expect(submit).toHaveAttribute("aria-disabled", "true");
+    expect(submit).toHaveFocus();
+    await user.click(reason);
+    expect(reason).toHaveFocus();
+
+    await act(async () => {
+      refusal.reject(specFormRefusal());
+    });
+
+    expect((await card.findByRole("alert")).textContent).toBe(cardRefusal);
+    await card.findByRole("button", { name: "Answer" });
+    expect(reason).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
 // One page can show one approval request in two cards, as the issue page's Conversation tab and
 // its Needs you card do. Dispatch's refusal of Approve belongs to the request, so both cards show
 // it and pick Request changes with the reason. The focus stays in the card that the person
