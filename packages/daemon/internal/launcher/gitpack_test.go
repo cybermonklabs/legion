@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -183,13 +184,14 @@ func requireNoStart(t *testing.T, started string, log *lockedBuffer) {
 // leftRef is the keep ref whose lock a stand-in pack leaves under refs/jj.
 const leftRef = "k0"
 
-// leaveFiles is the part of a stand-in pack that leaves what a git a SIGKILL ended mid-pack
-// leaves, since no handler of git's ran: packed-refs.lock, which git closes as soon as it takes it
-// (git 2.47.3 refs/packed-backend.c, packed_refs_lock), packed-refs.new, and the lock of a ref
-// under refs/jj; then ready, which says all three are there. packed-refs itself it leaves as it
-// was. A git a SIGTERM ends removes its packed-refs.lock and packed-refs.new first, so every
-// stand-in that runs it dies by SIGKILL: it ignores SIGTERM, which leaves it to the stop's
-// SIGKILL, or kills itself.
+// leaveFiles is the part of a stand-in pack that leaves what a git ended mid-pack by a signal it
+// runs no handler for leaves (diedUnhandled): packed-refs.lock, which git closes as soon as it
+// takes it (git 2.47.3 refs/packed-backend.c, packed_refs_lock), packed-refs.new, and the lock of
+// a ref under refs/jj; then ready, which says all three are there. packed-refs itself it leaves
+// as it was. A git that SIGHUP, SIGINT, SIGQUIT, SIGPIPE or SIGTERM ends removes its
+// packed-refs.lock and packed-refs.new first, so every stand-in that runs it dies by a signal
+// outside those five: it ignores SIGTERM, which leaves it to the stop's SIGKILL, or kills itself
+// by SIGKILL or SIGABRT.
 func leaveFiles(ready string) string {
 	return ": > .git/packed-refs.lock\n: > .git/packed-refs.new\n: > .git/refs/jj/keep/" + leftRef + ".lock\n: > " + shellprefix.Literal(ready) + "\n"
 }
@@ -750,31 +752,37 @@ func TestRefPackLeavesARolesPackedRefsLockAfterTheStoppedPackDiedByTerm(t *testi
 	c.writeRefs("refs/heads/gone")
 	c.run.Run(c.clone, "git", "pack-refs", "--all")
 	c.writeRefs(keepRefs("k", 64)...)
-	dir := t.TempDir()
-	ready, held := filepath.Join(dir, "ready"), filepath.Join(dir, "held")
+	ready := filepath.Join(t.TempDir(), "ready")
 	log := &lockedBuffer{}
 	s := c.sweep(log, procRoot(t))
 	// Its packed-refs.lock and a prune lock under refs/jj, then a wait to be stopped. Its TERM trap
-	// is git's handler: it removes packed-refs.lock, and the stand-in then dies by SIGTERM. Between
-	// the two it waits for held, which the row writes once the role holds the lock, so the sweep
-	// reads the files only once the role's lock is there.
+	// is git's handler: it removes packed-refs.lock, and the stand-in then dies by SIGTERM at once.
 	jjLock := filepath.Join(c.gitDir, "refs", "jj", "keep", leftRef+".lock")
 	s.git = standInGit(t, ": > .git/packed-refs.lock\n: > .git/refs/jj/keep/"+leftRef+".lock\n"+
-		"trap 'rm -f .git/packed-refs.lock; until [ -e "+shellprefix.Literal(held)+" ]; do sleep 0.01; done; trap - TERM; kill -TERM $$' TERM\n"+
+		"trap 'rm -f .git/packed-refs.lock; trap - TERM; kill -TERM $$' TERM\n"+
 		": > "+shellprefix.Literal(ready)+"\n"+waitForever)
 	bound := newStandInBound()
 	s.expire = bound.expire
+	// The cleanup after the stop reads which files the pack left only once the role's prepare has
+	// answered, the moment the role's git holds the lock the pack's handler let go, however long
+	// the machine takes to get there (beforeLeftovers).
+	prepared := make(chan struct{})
+	var answered sync.Once
+	answer := func() { answered.Do(func() { close(prepared) }) }
+	s.beforeLeftovers = func() { <-prepared }
 	p := startPass(t, s, context.Background(), false, bound)
+	// Registered after startPass, so it runs before startPass's own cleanup waits for the pass: a
+	// row that fails before the role's prepare answers lets the cleanup read and the pass return.
+	t.Cleanup(answer)
 	awaitFile(t, ready)
 	// The role's git waits for the pack's lock, as a role's git does, and for longer than git's
-	// own 1 s (core.packedRefsTimeout), so a loaded machine cannot end its wait before the stop.
+	// own 1 s (core.packedRefsTimeout), so a loaded machine cannot end its wait before the pack's
+	// handler lets the lock go.
 	role := c.startRoleDelete("refs/heads/gone", "-c", "core.packedRefsTimeout=60000")
 
 	bound.end()
 	role.prepared(t)
-	if err := os.WriteFile(held, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	answer()
 	p.wait(t)
 	requireLine(t, log, stoppedLine(s, gitPackBound, "signal: terminated"))
 	requireRemoved(t, log, jjLock)
@@ -850,6 +858,36 @@ func TestRefPackCleansUpAfterADeathItDidNotCause(t *testing.T) {
 	c.requireListing(log, before)
 	if !s.packFailed {
 		t.Fatalf("a pack a signal ended left packFailed clear; the log:\n%s", log.String())
+	}
+}
+
+// A pack a crash ended (SIGABRT here; git's BUG() calls abort()) ran no handler of git's, as one a
+// SIGKILL ended ran none, so at a clock pass the packed-refs.lock and packed-refs.new it left are
+// its own and go with the lock under refs/jj; its line names the signal.
+func TestRefPackCleansUpAfterACrash(t *testing.T) {
+	t.Parallel()
+	c := newPackClone(t)
+	c.writeRefs(keepRefs("k", 64)...)
+	before := c.listing()
+	log := &lockedBuffer{}
+	s := c.sweep(log, procRoot(t, os.Getpid()))
+	// ulimit -c 0 keeps a core file out of the clone, the stand-in's working directory.
+	s.git = standInGit(t, leaveFiles(filepath.Join(t.TempDir(), "ready"))+"ulimit -c 0\nkill -ABRT $$\n")
+	s.pass(context.Background(), false)
+	// A kernel whose core_pattern pipes a dump to a program dumps whatever RLIMIT_CORE says, and
+	// Go's words for the end then add " (core dumped)".
+	crashed := func(ending string) string {
+		return fmt.Sprintf("launcher: the pack of the refs under refs/jj of the clone %q was ended by a signal the launcher did not send: %q", s.ws.Clone, ending)
+	}
+	if lines := strings.Split(log.String(), "\n"); !slices.Contains(lines, crashed("signal: aborted")) && !slices.Contains(lines, crashed("signal: aborted (core dumped)")) {
+		t.Fatalf("the log holds no line %q; it holds:\n%s", crashed("signal: aborted"), log.String())
+	}
+	for _, path := range c.leftFiles() {
+		requireRemoved(t, log, path)
+	}
+	c.requireListing(log, before)
+	if !s.packFailed {
+		t.Fatalf("a pack a crash ended left packFailed clear; the log:\n%s", log.String())
 	}
 }
 

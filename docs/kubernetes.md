@@ -7140,11 +7140,12 @@ reviewer, merger):
 
    - What a stopped pack left.
      git holds `packed-refs.lock` with no open file descriptor (`packed_refs_lock` in git 2.47.3's `refs/packed-backend.c`), so the read of `/proc` cannot tell the pack's lock from a role's.
-     On a signal it can catch, SIGTERM among them, git's handler removes each lock file it holds, `packed-refs.lock` and `packed-refs.new` among them, so a role's git can take `packed-refs.lock` between the pack's death by SIGTERM and the launcher's read.
+     git's signal handler runs on SIGHUP, SIGINT, SIGQUIT, SIGPIPE and SIGTERM only (`remove_tempfiles_on_signal`, set through `sigchain_push_common` in git 2.47.3's `tempfile.c`), and it removes each lock file git holds, `packed-refs.lock` and `packed-refs.new` among them, before git dies by that signal.
+     A role's git that waits for the pack's lock can take `packed-refs.lock` between such a death of the pack and the launcher's read.
      So the launcher reads which files the pack left from how the pack ended, from `packed-refs` and from the age of each file.
-     After a death by a signal git catches, a `packed-refs.lock` or `packed-refs.new` that is there at a clock pass is a role's, and it stays for the 15-minute rule; the first pass, where no role runs, removes them.
-     After a death by SIGKILL (the SIGKILL after the 1 s grace, or the kernel's out-of-memory kill), the launcher takes `packed-refs.lock` and `packed-refs.new` as the pack's when the file was written no earlier than 2 s before the pack started, and `packed-refs` is as the launcher read it right before the start, or newer than the file.
-     After either death, it takes as the pack's each `.lock` file under `refs/jj/` written no earlier than 2 s before the start.
+     After a death by one of those five signals, a `packed-refs.lock` or `packed-refs.new` that is there at a clock pass is a role's, and it stays for the 15-minute rule; the first pass, where no role runs, removes them.
+     After a death by any other signal, which runs no handler of git's (the SIGKILL after the 1 s grace, the kernel's out-of-memory kill, or a crash such as SIGABRT, SIGSEGV or SIGBUS), the launcher takes `packed-refs.lock` and `packed-refs.new` as the pack's when the file was written no earlier than 2 s before the pack started, and `packed-refs` is as the launcher read it right before the start, or newer than the file.
+     After a death by any signal, it takes as the pack's each `.lock` file under `refs/jj/` written no earlier than 2 s before the start.
      The walk that chooses these files runs behind the layout check of `internal/workspace` (`workspace.PackLeftoversOf`), and refuses a `.git/refs` or `.git/refs/jj` that is a symlink.
      It removes these files in the same pass, with the read of `/proc` and with no 15-minute guard: at the first pass at once, and at a clock pass after the second read 2 s later.
      After a pack that the container's stop ended, it uses the clock pass's rule, since roles can still run: it removes the files after the second read 2 s later, in at most 5 s.

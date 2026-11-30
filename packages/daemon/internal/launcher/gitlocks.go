@@ -123,15 +123,16 @@ const gitLockFirstPassBound = 30 * time.Second
 // gave the sweep its workspace, and held in ws. log is the launcher's own log line,
 // roleLog.linef, which carries no role prefix: the sweep belongs to no role.
 //
-// git, start, firstBound and expire are the pack's (gitpack.go): the program it runs, "git" from
-// the launcher's PATH, where a test puts a stand-in; the start it runs through, the launcher's pid
-// guard's, so PID 1's reaper leaves its exit to its own wait, which no default stands in for
-// (newGitLockSweep); the bound of the launcher's first pass, which a test shortens (every other
-// pack's is gitPackBound, which a test ends through expire); and the clock that ends each bound,
-// context.WithTimeout unless a test ends it at a fact of its own. packFailed and packSame are what
-// the pack remembers from one pass to the next: the pack of the pass before did not succeed, so
-// this one packs whatever the count; and the pack before left the count as it was, whose line was
-// written.
+// git, start, firstBound, expire and beforeLeftovers are the pack's (gitpack.go): the program it
+// runs, "git" from the launcher's PATH, where a test puts a stand-in; the start it runs through,
+// the launcher's pid guard's, so PID 1's reaper leaves its exit to its own wait, which no default
+// stands in for (newGitLockSweep); the bound of the launcher's first pass, which a test shortens
+// (every other pack's is gitPackBound, which a test ends through expire); the clock that ends each
+// bound, context.WithTimeout unless a test ends it at a fact of its own; and what the cleanup
+// after a pack a signal ended runs right before it reads which files that pack left, nothing
+// unless a test holds that read to a fact of its own. packFailed and packSame are what the pack
+// remembers from one pass to the next: the pack of the pass before did not succeed, so this one
+// packs whatever the count; and the pack before left the count as it was, whose line was written.
 //
 // mu serializes the passes, each with its pack, and the learning, so the pod's roles never sweep
 // or pack one clone twice at once and a role start that arrives while the first pass runs waits
@@ -153,6 +154,11 @@ type gitLockSweep struct {
 	// bound at a fact of a stand-in pack's run, which no load can move
 	// (testwait.StandInDeadline), as pluginGate.expire does in internal/daemon.
 	expire func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
+	// beforeLeftovers runs in the cleanup after a pack a signal ended, right before that cleanup
+	// reads which files the pack left (gitLockSweep.cleanUpAfter, workspace.PackLeftoversOf): nil
+	// runs nothing. Only a test sets it, to hold that read until a fact of the test's own run, such
+	// as a role's git holding the packed-refs.lock the stopped pack let go, which no load can move.
+	beforeLeftovers func()
 
 	// fromWorkDir says the launcher's own working directory gave the sweep its workspace. It is
 	// settled before the launcher serves any role and never written again, so learn reads it

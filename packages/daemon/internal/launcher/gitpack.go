@@ -28,10 +28,10 @@ import (
 // git writes the new packed-refs as packed-refs.new while it holds packed-refs.lock, renames it
 // over packed-refs, and deletes a loose ref only once packed-refs holds it, so a pack stopped at
 // any point leaves every ref readable at its commit. What a stopped pack can leave is the lock of
-// a loose ref it was pruning and, where a SIGKILL ended it and no handler of git's ran, its
-// packed-refs.lock and its packed-refs.new, each of which fails later writes of the roles' git
-// and jj; the sweep's 15-minute rule would leave them that long, so the pass that stopped the pack
-// removes them itself (cleanUpAfter).
+// a loose ref it was pruning and, where a signal git runs no handler for ended it (SIGKILL, or a
+// crash such as SIGABRT: diedUnhandled), its packed-refs.lock and its packed-refs.new, each of
+// which fails later writes of the roles' git and jj; the sweep's 15-minute rule would leave them
+// that long, so the pass the pack ran in removes them itself (cleanUpAfter).
 
 // gitPackThreshold is the loose count under refs/jj at which a clock pass packs. It is in the
 // range Gitaly, GitLab's git service, packs at for a packed-refs of 100 kB to 1 MB, about 1,000 to
@@ -101,8 +101,8 @@ func (s *gitLockSweep) bounded(ctx context.Context, d time.Duration) (context.Co
 // guard holds the clone at that start; the program is the sweep's git. It starts through the
 // sweep's start, the launcher's pid guard (newGitLockSweep), in a process group of its own, whose
 // stop at its bound's end is SIGTERM to the group, then SIGKILL after procgroup.StopGrace where
-// the group is still there (procgroup.Configure): git removes its own locks on a SIGTERM, and
-// SIGKILL runs no handler.
+// the group is still there (procgroup.Configure): git's handler removes its own lock files on the
+// SIGTERM, one of the five signals it is set for, and none runs on the SIGKILL (diedUnhandled).
 //
 // Each end writes a line, quoted as the sweep quotes its lines, since the clone's path is the
 // layout's and git's output names files a role wrote: a pack that lowered the count says by how
@@ -110,10 +110,10 @@ func (s *gitLockSweep) bounded(ctx context.Context, d time.Duration) (context.Co
 // pack: a broken ref, a file that is no ref) says so once while that lasts (packSame); and every
 // pack that did not succeed says how, each time — it did not start, it exited non-zero (with the
 // end of what it printed), its bound or the container's end stopped it, or a signal the launcher
-// did not send ended it (the kernel's out-of-memory kill). Each of those sets packFailed, so the
-// next pass packs whatever the count, and a signal's end is followed by the removal of the files
-// that pack left (cleanUpAfter), which is told whether that signal was SIGKILL (killedOutright);
-// an exit of 0 clears it.
+// did not send ended it (the kernel's out-of-memory kill, or a crash such as SIGABRT). Each of
+// those sets packFailed, so the next pass packs whatever the count, and a signal's end is followed
+// by the removal of the files that pack left (cleanUpAfter), which is told whether git runs no
+// handler for that signal (diedUnhandled); an exit of 0 clears it.
 func (s *gitLockSweep) pack(ctx, bounded context.Context, kind gitPassKind) {
 	gitDir := filepath.Join(s.ws.Clone, ".git")
 	jjRefs := filepath.Join(gitDir, "refs", "jj")
@@ -159,17 +159,17 @@ func (s *gitLockSweep) pack(ctx, bounded context.Context, kind gitPassKind) {
 	err = procgroup.Run(cmd, s.start)
 	took := s.now().Sub(started).Round(time.Millisecond)
 	ending := procgroup.Ended(err)
-	outright := killedOutright(cmd.ProcessState)
+	unhandled := diedUnhandled(cmd.ProcessState)
 	switch {
 	case killed() && ctx.Err() != nil:
 		failed("was stopped at the container's end (SIGTERM, then SIGKILL after %s), which ended it with %q", procgroup.StopGrace, ending)
-		s.cleanUpAfter(ctx, kind, true, outright, started, packedBefore)
+		s.cleanUpAfter(ctx, kind, true, unhandled, started, packedBefore)
 	case killed():
 		failed("was stopped at its bound of %s (SIGTERM, then SIGKILL after %s), which ended it with %q", bound, procgroup.StopGrace, ending)
-		s.cleanUpAfter(ctx, kind, false, outright, started, packedBefore)
+		s.cleanUpAfter(ctx, kind, false, unhandled, started, packedBefore)
 	case ending.Signal != "":
 		failed("was ended by a signal the launcher did not send: %q", ending.Signal)
-		s.cleanUpAfter(ctx, kind, false, outright, started, packedBefore)
+		s.cleanUpAfter(ctx, kind, false, unhandled, started, packedBefore)
 	case procgroup.Err(err) != nil:
 		failed("did not start: %q", err.Error())
 	case cmd.ProcessState.ExitCode() != 0:
@@ -196,23 +196,26 @@ func (s *gitLockSweep) pack(ctx, bounded context.Context, kind gitPassKind) {
 // pass's rule at once, since no role runs, and at a clock pass after the second read (recheck)
 // finds the same file and no holder, since roles run. It decides those of the files
 // workspace.PackLeftoversOf answers behind the layout guard that the pack left, by how it ended
-// and by their age (leftByPack); outright says SIGKILL ended it (killedOutright), so no handler
-// of git's removed its packed-refs.lock and packed-refs.new. It runs under the container's
-// context, ctx, and not the pack's bound, which has ended and which decide would stop on at once.
-// A pack the container's end stopped (ended) is cleaned up by the clock pass's rule, since roles
-// can still be running while the container stops, under a context of its own bounded at
-// gitPackEndBound, so the launcher's stop waits at most that long. A guard that refuses the
-// clone, or a /proc that cannot be read, removes nothing and writes the sweep's refusal line;
-// packFailed stays set, so the next pass packs and decides again, and every file left stays for
-// decide's 15-minute rule.
-func (s *gitLockSweep) cleanUpAfter(ctx context.Context, kind gitPassKind, ended, outright bool, started time.Time, packedBefore fs.FileInfo) {
+// and by their age (leftByPack); unhandled says a signal git runs no handler for ended it
+// (diedUnhandled), so no handler of git's removed its packed-refs.lock and packed-refs.new. It
+// runs under the container's context, ctx, and not the pack's bound, which has ended and which
+// decide would stop on at once. A pack the container's end stopped (ended) is cleaned up by the
+// clock pass's rule, since roles can still be running while the container stops, under a context
+// of its own bounded at gitPackEndBound, so the launcher's stop waits at most that long. A guard
+// that refuses the clone, or a /proc that cannot be read, removes nothing and writes the sweep's
+// refusal line; packFailed stays set, so the next pass packs and decides again, and every file
+// left stays for decide's 15-minute rule.
+func (s *gitLockSweep) cleanUpAfter(ctx context.Context, kind gitPassKind, ended, unhandled bool, started time.Time, packedBefore fs.FileInfo) {
+	if s.beforeLeftovers != nil {
+		s.beforeLeftovers()
+	}
 	paths, err := workspace.PackLeftoversOf(s.ws)
 	if err != nil {
 		s.refuse(fmt.Sprintf("the clone of %s: %v", s.ws.Dir, err))
 		return
 	}
 	first := kind != clockPass && !ended
-	left := leftByPack(paths, filepath.Join(s.ws.Clone, ".git"), started, packedBefore, first || outright)
+	left := leftByPack(paths, filepath.Join(s.ws.Clone, ".git"), started, packedBefore, first || unhandled)
 	if len(left) == 0 {
 		return
 	}
@@ -237,33 +240,34 @@ func (s *gitLockSweep) cleanUpAfter(ctx context.Context, kind gitPassKind, ended
 // packed-refs.new), so the sweep's /proc read cannot tell a role's live packed-refs.lock from the
 // pack's, and ownership is read from how the pack ended, from packed-refs and from each file's
 // age. git's signal handler removes every lock file it holds, packed-refs.lock and packed-refs.new
-// among them, on a signal it catches, SIGTERM among them, and git then dies by that signal; a
-// role's git that waits for the pack's lock (core.packedRefsTimeout, 1 s) can take it in the gap
-// between that death and this read. So at a clock pass, and in the cleanup after the container's
-// end, packedRefs holds only where SIGKILL ended the pack: after the stop's SIGTERM each of the
-// two that is there is a role's, and after every end but SIGKILL's they stay for decide's
-// 15-minute rule. Under the first pass's rule no role runs, and packedRefs holds whatever the end.
+// among them, on SIGHUP, SIGINT, SIGQUIT, SIGPIPE and SIGTERM alone, and git then dies by that
+// signal (diedUnhandled); a role's git that waits for the pack's lock (core.packedRefsTimeout,
+// 1 s) can take it in the gap between that death and this read. So at a clock pass, and in the
+// cleanup after the container's end, packedRefs holds only where a signal outside those five
+// ended the pack: after one of the five, the stop's SIGTERM among them, each of the two that is
+// there is a role's, and stays for decide's 15-minute rule. Under the first pass's rule no role
+// runs, and packedRefs holds whatever the end.
 //
-// After a SIGKILL, which runs no handler (the stop's, procgroup.StopGrace after its SIGTERM, or
-// the kernel's out-of-memory kill), packed-refs.lock and packed-refs.new are the pack's when they
-// are no older than its start less gitPackMargin, and packed-refs is as the start found it or
-// newer than the file. While the pack holds packed-refs.lock no other git can take it or replace
-// packed-refs, so an unchanged packed-refs is a pack that never let its lock go; a packed-refs
-// newer than the lock is the pack's own commit, a pack stopped between its commit and its unlock
-// (files_pack_refs: commit, then unlock, then prune). A packed-refs.lock newer than a changed
-// packed-refs is a role's, taken after the pack let its lock go, and stays for decide's 15-minute
-// rule. After either end, each lock under refs/jj no older than the start less the margin is the
-// pack's prune lock or the lock of one jj ref write, which jj holds for the length of that write
-// and which the /proc read and a clock pass's second read keep: a pack a SIGTERM stopped 1.5 s in
-// was measured to leave one.
+// After a signal git runs no handler for (the stop's SIGKILL, procgroup.StopGrace after its
+// SIGTERM; the kernel's out-of-memory kill; a crash such as SIGABRT, SIGSEGV or SIGBUS),
+// packed-refs.lock and packed-refs.new are the pack's when they are no older than its start less
+// gitPackMargin, and packed-refs is as the start found it or newer than the file. While the pack
+// holds packed-refs.lock no other git can take it or replace packed-refs, so an unchanged
+// packed-refs is a pack that never let its lock go; a packed-refs newer than the lock is the
+// pack's own commit, a pack stopped between its commit and its unlock (files_pack_refs: commit,
+// then unlock, then prune). A packed-refs.lock newer than a changed packed-refs is a role's, taken
+// after the pack let its lock go, and stays for decide's 15-minute rule. After any signal, each
+// lock under refs/jj no older than the start less the margin is the pack's prune lock or the lock
+// of one jj ref write, which jj holds for the length of that write and which the /proc read and a
+// clock pass's second read keep: a pack a SIGTERM stopped 1.5 s in was measured to leave one.
 //
 // Three rare cases defeat this. git can create packed-refs.lock in the instant the SIGTERM comes,
 // before its handler knows the file: the pack's own lock then stays 15 minutes. A role can rewrite
-// packed-refs after the read of packedBefore and before the pack takes its lock, and a SIGKILL
-// then end the pack: the pack's own lock then stays 15 minutes. And a signal git cannot catch, and
-// that the launcher did not send, can end the pack in its 1 s wait for a role's lock, which the
-// role then holds past the second read: the role's lock can then go. The /proc read stays in each
-// case, so a lock a process holds open stays.
+// packed-refs after the read of packedBefore and before the pack takes its lock, and a signal
+// outside the five then end the pack: the pack's own lock then stays 15 minutes. And a signal
+// outside the five that the launcher did not send can end the pack in its 1 s wait for a role's
+// lock, which the role then holds past the second read: the role's lock can then go. The /proc
+// read stays in each case, so a lock a process holds open stays.
 func leftByPack(paths []string, gitDir string, started time.Time, packedBefore fs.FileInfo, packedRefs bool) []string {
 	since := started.Add(-gitPackMargin)
 	packed := lstatOrNil(filepath.Join(gitDir, "packed-refs"))
@@ -281,17 +285,27 @@ func leftByPack(paths []string, gitDir string, started time.Time, packedBefore f
 	return left
 }
 
-// killedOutright says SIGKILL ended the process state is of: the stop's SIGKILL after
-// procgroup.StopGrace, or the kernel's out-of-memory kill. SIGKILL runs no handler, so after it
-// git's packed-refs.lock and packed-refs.new can still be there (leftByPack). It reads the wait
-// status itself, since procgroup.Ended names the signal in words alone; no state (a wait that
-// failed) is no such end.
-func killedOutright(state *os.ProcessState) bool {
+// diedUnhandled says a signal git runs no handler for ended the process state is of: any signal
+// but SIGHUP, SIGINT, SIGQUIT, SIGPIPE and SIGTERM, the five git's lock-file cleanup is set for
+// (git 2.47.3 tempfile.c: remove_tempfiles_on_signal, through sigchain_push_common). After any
+// other signal git's packed-refs.lock and packed-refs.new can still be there (leftByPack): SIGKILL
+// runs no handler, the stop's after procgroup.StopGrace or the kernel's out-of-memory kill, and a
+// crash such as SIGABRT (BUG() calls abort()), SIGSEGV or SIGBUS runs none either. It reads the
+// wait status itself, since procgroup.Ended names the signal in words alone; no state (a wait
+// that failed) and an exit are no such end.
+func diedUnhandled(state *os.ProcessState) bool {
 	if state == nil {
 		return false
 	}
 	status, ok := state.Sys().(syscall.WaitStatus)
-	return ok && status.Signaled() && status.Signal() == syscall.SIGKILL
+	if !ok || !status.Signaled() {
+		return false
+	}
+	switch status.Signal() {
+	case syscall.SIGHUP, syscall.SIGINT, syscall.SIGQUIT, syscall.SIGPIPE, syscall.SIGTERM:
+		return false
+	}
+	return true
 }
 
 // samePackedRefs says packed-refs now is packed-refs as it was: the same file by device and inode,
