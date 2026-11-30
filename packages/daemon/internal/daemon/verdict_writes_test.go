@@ -662,12 +662,17 @@ func TestLegionVerdictADismissedApprovalTakesItsSuccessBack(t *testing.T) {
 const otherProjectsLine = "verdict: the head is another project's issue branch, of whose steps this daemon holds none, so no verdict stands there"
 
 // A legion/<KEY> head of another project on a verdict repository holds no verdict here, since this
-// daemon holds no step of KEY's issue, and one line once per pull request says why. So a review of
-// that pull request, which no verdict reads, writes nothing and is not recorded, and with no run or
-// status of the App on the head nothing is written there.
+// daemon holds no step of KEY's issue, and one line once per pull request says why. A review of that
+// pull request is recorded as every deciding review of a verdict repository is: whether it counts
+// is decided from the pull request's head branch where a head is decided, not from what this
+// process has logged. So the review is recorded, and with no run or status of the App on the head
+// nothing is written there.
 func TestLegionVerdictAnotherProjectsIssueHeadIsLoggedNotWritten(t *testing.T) {
 	t.Parallel()
 	rig := newVerdictRig(t, nil, []config.VerdictRepository{widgetsEntry}, nothingSeeded)
+	rig.github.mu.Lock()
+	rig.github.pulls[91] = `{"number":91,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/OTHER-1","sha":"other-2","repo":{"full_name":"acme/widgets"}}}`
+	rig.github.mu.Unlock()
 	rig.apply(t, intake.PullRequestOpened{Repo: "acme/widgets", Number: 91, Branch: "legion/OTHER-1", HeadSHA: "other-1", Base: "main"})
 	rig.apply(t, intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 91, Branch: "legion/OTHER-1", Before: "other-1", HeadSHA: "other-2"})
 	rig.review(t, intake.OutsideReview{PullRequestReview: intake.PullRequestReview{Repo: "acme/widgets", Number: 91, ID: 5, State: "approved",
@@ -676,8 +681,8 @@ func TestLegionVerdictAnotherProjectsIssueHeadIsLoggedNotWritten(t *testing.T) {
 	if writes := rig.github.recorded(); len(writes) != 0 {
 		t.Fatalf("writes = %+v, want none on another project's issue branch", writes)
 	}
-	if reviews := verdictReviews(t, rig.pool, 91); len(reviews) != 0 {
-		t.Fatalf("the reviews recorded of pull request 91 = %+v, want none of another project's issue branch", reviews)
+	if reviews := verdictReviews(t, rig.pool, 91); len(reviews) != 1 || reviews[0].GitHubID != 5 || reviews[0].Head != "other-2" {
+		t.Fatalf("the reviews recorded of pull request 91 = %+v, want the approval at other-2", reviews)
 	}
 	lines := loggedMessages(t, rig.logs.String(), otherProjectsLine)
 	if len(lines) != 1 || lines[0]["repository"] != "acme/widgets" || lines[0]["pull_request"] != float64(91) || lines[0]["issue"] != "OTHER-1" {

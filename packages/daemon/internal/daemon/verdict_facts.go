@@ -35,10 +35,6 @@ func (h verdictFacts) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (i
 		return intake.Result{}, h.w.recordLegionReview(ctx, tx, fact)
 	case intake.ReviewDismissed:
 		return intake.Result{}, h.w.recordDismissal(ctx, tx, fact)
-	case intake.PullRequestOpened:
-		h.w.noteIssueBranch(ctx, fact.Repo, fact.Number, fact.Branch)
-	case intake.PullRequestSynchronized:
-		h.w.noteIssueBranch(ctx, fact.Repo, fact.Number, fact.Branch)
 	}
 	return intake.Result{}, nil
 }
@@ -62,12 +58,12 @@ func (w *workflowRuntime) recordOutsidePullRequest(ctx context.Context, tx pgx.T
 	return err
 }
 
-// recordOutsideReview records a review of an outside pull request of a verdict repository that a
-// verdict reads (an approval or a request for changes) at the commit it read, and asks, on the
-// commit, for a write on that commit. A review of a pull request whose head the writer knows to be
-// another project's issue branch records nothing.
+// recordOutsideReview records a review of a verdict repository's pull request that no record holds
+// that a verdict reads (an approval or a request for changes) at the commit it read, and asks, on the
+// commit, for a write on that commit. Whether the review counts is decided where its head is: a
+// head whose branch is a Legion issue's or a task's holds no approval as a verdict (decideVerdict).
 func (w *workflowRuntime) recordOutsideReview(ctx context.Context, tx pgx.Tx, fact intake.OutsideReview) error {
-	if !w.namesVerdictRepository(fact.Repo) || !fact.Decides() || w.verdicts.otherIssue(fact.Repo, fact.Number) != "" {
+	if !w.namesVerdictRepository(fact.Repo) || !fact.Decides() {
 		return nil
 	}
 	head, err := w.recordReview(ctx, tx, fact.Repo, fact.PullRequestReview)
@@ -163,14 +159,4 @@ func (w *workflowRuntime) recordReview(ctx context.Context, tx pgx.Tx, repo stri
 		Head: head, Author: review.Author, AuthorCanWrite: review.AuthorCanWrite, State: strings.ToLower(review.State),
 		SubmittedAt: review.SubmittedAt, RecordedAt: w.clockNow().UTC()})
 	return head, err
-}
-
-// noteIssueBranch logs, on the commit and once per pull request, a pull request of a verdict
-// repository whose head is another project's issue branch (noteOtherProject).
-func (w *workflowRuntime) noteIssueBranch(ctx context.Context, repo string, number int, branch string) {
-	key, issueBranch := claim.LegionBranchIssue(branch)
-	if !w.namesVerdictRepository(repo) || !issueBranch || claim.KeyOfProject(w.dispatchProject, key) {
-		return
-	}
-	store.OnCommit(ctx, func() { w.noteOtherProject(repo, number, key) })
 }

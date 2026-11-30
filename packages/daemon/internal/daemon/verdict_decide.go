@@ -397,10 +397,9 @@ func (w *workflowRuntime) renames() ghrepo.Renames {
 }
 
 // noteOtherProject logs, once per pull request, that its head is another project's issue branch,
-// where no verdict stands since this daemon holds no step of that issue (otherProjectsHead), and
-// keeps that issue for the pull request, so the next decision of it reads nothing.
+// where no verdict stands since this daemon holds no step of that issue (otherProjectsHead).
 func (w *workflowRuntime) noteOtherProject(repository string, number int, issue string) {
-	if w.verdicts.markForeign(repository, number, issue) {
+	if w.verdicts.markForeign(repository, number) {
 		w.log.Info(otherProjectsHead, "repository", repository, "pull_request", number, "issue", issue, "project", w.dispatchProject)
 	}
 }

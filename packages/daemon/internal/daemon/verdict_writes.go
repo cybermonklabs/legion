@@ -82,10 +82,9 @@ type verdictWriter struct {
 	pending map[string]int
 	ended   chan struct{}
 	wake    chan struct{}
-	// foreign is, by repository (lowercased) and number, each pull request whose head is another
-	// project's issue branch, with that issue, which the daemon has logged once and decides as a
-	// head no verdict stands at.
-	foreign map[string]string
+	// foreign is, by repository (lowercased) and number, each pull request the writer has logged
+	// once as a head of another project's issue branch (noteOtherProject). It decides nothing.
+	foreign map[string]bool
 	// limits is, by owner and budget, when the last rate limit GitHub answered the writer or the
 	// writers' sweep with there ends (hold). Only the implement App's installation on that owner
 	// met it, so it holds no call on another owner, and none of the review App's reads, which keep
@@ -188,7 +187,7 @@ func newVerdictWriter(entries []config.VerdictRepository, appID string, mint ver
 		}
 	}
 	return &verdictWriter{entries: entries, appID: id, mint: mint, bound: issueRead, pending: map[string]int{}, ended: make(chan struct{}),
-		wake: make(chan struct{}, 1), foreign: map[string]string{}, limits: map[rateLimitKey]time.Time{}, beneath: map[string]beneathStatus{}}
+		wake: make(chan struct{}, 1), foreign: map[string]bool{}, limits: map[rateLimitKey]time.Time{}, beneath: map[string]beneathStatus{}}
 }
 
 // hold records that GitHub's rate limit on budget stands on owner for another after, keeping the
@@ -390,27 +389,16 @@ func foreignKey(repository string, number int) string {
 	return strings.ToLower(repository) + "#" + strconv.Itoa(number)
 }
 
-// otherIssue is the other project's issue whose branch the pull request's head is, "" where the
-// writer knows of none.
-func (v *verdictWriter) otherIssue(repository string, number int) string {
-	if v == nil {
-		return ""
-	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	return v.foreign[foreignKey(repository, number)]
-}
-
-// markForeign records that the pull request's head is issue's branch, another project's, and says
-// whether this is the first time.
-func (v *verdictWriter) markForeign(repository string, number int, issue string) bool {
+// markForeign marks the pull request as logged once as a head of another project's issue branch,
+// and says whether this is the first time.
+func (v *verdictWriter) markForeign(repository string, number int) bool {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	key := foreignKey(repository, number)
-	if v.foreign[key] != "" {
+	if v.foreign[key] {
 		return false
 	}
-	v.foreign[key] = issue
+	v.foreign[key] = true
 	return true
 }
 
