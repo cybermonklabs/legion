@@ -2,16 +2,13 @@ package daemon
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -32,7 +29,7 @@ const (
 	statusWriteNotLandedLine = "api: a route did not write an issue status in Dispatch for its caller"
 )
 
-// INFRA-3109's proof that the daemon itself, and not only its handlers under a unit test, writes an
+// The proof that the daemon itself, and not only its handlers under a unit test, writes an
 // issue's status for a caller only on an issue of its own Dispatch project and only at the reading
 // the caller decided on, and logs each such write with its caller and, where it did not land, its
 // cause. It runs the real Dispatch server with its events on, a real Postgres, a real NATS, and a
@@ -111,7 +108,7 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	dispatchCall(t, baseURL, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository",
 		map[string]any{"repo": "acme/widgets"}, nil)
 
-	hold := &statusWriteHold{}
+	hold := &callHold{}
 	rt := fake.NewRuntime()
 	// A pods runtime provisions each claim's workspace itself, so the daemon clones nothing: these
 	// issues name a repository that exists only in this test's GitHub stand-in.
@@ -120,7 +117,7 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = blockersGitHub(t)
 	o.controllerFirstWake = time.Hour
-	o.statusWriteRead = hold.hook
+	o.statusWriteRead = hold.statusWriteHook
 	logs := &syncBuffer{}
 	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
 
@@ -326,7 +323,7 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	// 7. A release of two backlog children, held between its reading and its write of the second,
 	// over which a person moves the second to icebox: the first is written, the second refused.
 	firstAt, secondAt := scratchIssueOf(t, baseURL, first).LastSeq, scratchIssueOf(t, baseURL, second).LastSeq
-	reached, release := hold.arm(t, "release_children", second)
+	reached, release := hold.arm(t, statusWriteKey("release_children", second))
 	answer := sendHeld(t, d, "/legion/v1/waves/release", api.WaveReleaseRequest{GrantID: architectGrant(), Issues: []string{first, second}})
 	testwait.Receive(t, "release_children to hold its write of "+second, reached)
 	iced = movedByPerson(t, baseURL, second, "icebox")
@@ -364,7 +361,7 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 
 	// 9. A rerun held between its reading and its write, over which a person moves the child to
 	// icebox.
-	reached, release = hold.arm(t, "rerun_child", iceboxed)
+	reached, release = hold.arm(t, statusWriteKey("rerun_child", iceboxed))
 	answer = sendHeld(t, d, "/legion/v1/children/rerun", api.ChildRequest{GrantID: architectGrant(), Issue: iceboxed})
 	testwait.Receive(t, "rerun_child to hold its write of "+iceboxed, reached)
 	iceboxedAt := scratchIssueOf(t, baseURL, iceboxed).LastSeq
@@ -387,7 +384,7 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	// 10. A rerun held between its reading and its write, while the test stops the Dispatch process;
 	// then set_status while it is stopped. Each write fails before Dispatch answers.
 	address := strings.TrimPrefix(baseURL, "http://")
-	reached, release = hold.arm(t, "rerun_child", unreached)
+	reached, release = hold.arm(t, statusWriteKey("rerun_child", unreached))
 	answer = sendHeld(t, d, "/legion/v1/children/rerun", api.ChildRequest{GrantID: architectGrant(), Issue: unreached})
 	testwait.Receive(t, "rerun_child to hold its write of "+unreached, reached)
 	unreachedAt := scratchIssueOf(t, baseURL, unreached).LastSeq
@@ -482,92 +479,6 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	}
 }
 
-// statusWriteHold holds the status write of one route on one issue between the route's reading
-// and its write (overrides.statusWriteRead) until the test, which acts on Dispatch meanwhile,
-// releases it. Every other write passes at once.
-type statusWriteHold struct {
-	mu      sync.Mutex
-	route   string
-	issue   string
-	reached chan struct{}
-	release chan struct{}
-}
-
-// arm holds the next status write of route on issue: reached closes once the write is held, and
-// release lets it go. The test's end releases it too, before the daemon stops, so a row that fails
-// while it holds a write leaves no route waiting.
-func (h *statusWriteHold) arm(t *testing.T, route, issue string) (<-chan struct{}, func()) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.route, h.issue, h.reached, h.release = route, issue, make(chan struct{}), make(chan struct{})
-	release := h.release
-	var once sync.Once
-	let := func() { once.Do(func() { close(release) }) }
-	t.Cleanup(let)
-	return h.reached, let
-}
-
-func (h *statusWriteHold) hook(ctx context.Context, route, issue string) {
-	h.mu.Lock()
-	if h.issue == "" || h.route != route || h.issue != issue {
-		h.mu.Unlock()
-		return
-	}
-	reached, release := h.reached, h.release
-	h.route, h.issue = "", ""
-	h.mu.Unlock()
-	close(reached)
-	select {
-	case <-release:
-	case <-ctx.Done():
-	}
-}
-
-// routeAnswer is the daemon's answer to a request sendHeld sent.
-type routeAnswer struct {
-	status int
-	body   []byte
-	err    error
-}
-
-// refused requires the answer to be the daemon's refusal of what with status and code, and answers
-// its text.
-func (a routeAnswer) refused(t *testing.T, what string, status int, code string) string {
-	t.Helper()
-	if a.err != nil {
-		t.Fatalf("%s: %v", what, a.err)
-	}
-	return refusedAs(t, what, a.status, a.body, status, code)
-}
-
-// sendHeld posts body to the daemon's path from a goroutine of its own and answers on the channel it
-// returns once the daemon answers, so the test acts on Dispatch while the route waits at a held
-// write (statusWriteHold). The request ends with testwait.Context rather than the harness client's
-// ten seconds, since the stop of the Dispatch process happens inside it.
-func sendHeld(t *testing.T, d *daemon, path string, body any) <-chan routeAnswer {
-	t.Helper()
-	encoded, err := json.Marshal(body)
-	if err != nil {
-		t.Fatalf("encode the request to %s: %v", path, err)
-	}
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, d.base+path, bytes.NewReader(encoded))
-	if err != nil {
-		t.Fatalf("build the request to %s: %v", path, err)
-	}
-	answered := make(chan routeAnswer, 1)
-	go func() {
-		response, err := (&http.Client{Transport: d.transport}).Do(request)
-		if err != nil {
-			answered <- routeAnswer{err: err}
-			return
-		}
-		defer response.Body.Close()
-		read, err := io.ReadAll(response.Body)
-		answered <- routeAnswer{status: response.StatusCode, body: read, err: err}
-	}()
-	return answered
-}
-
 // refusedAs requires the daemon's answer status and body to be its refusal of what with wantStatus
 // and wantCode, and answers the refusal's text.
 func refusedAs(t *testing.T, what string, status int, body []byte, wantStatus int, wantCode string) string {
@@ -608,34 +519,6 @@ func wantStoppedDispatch(t *testing.T, what, text, issue, status, address string
 		!failedAtStoppedDispatch(strings.TrimPrefix(text, prefix), address) {
 		t.Fatalf("%s answered %q, want %q followed by an error naming %s and one of %q", what, text, prefix, address, stoppedDispatchCauses)
 	}
-}
-
-// scratchIssueOf is key as the scratch Dispatch shows it now.
-func scratchIssueOf(t *testing.T, baseURL, key string) scratchIssue {
-	t.Helper()
-	var read scratchIssue
-	dispatchCall(t, baseURL, http.MethodGet, "/api/v1/issues/"+key, nil, &read)
-	return read
-}
-
-// movedByPerson moves key to status as the person at the dashboard does, and answers the issue as
-// Dispatch shows it after the move.
-func movedByPerson(t *testing.T, baseURL, key, status string) scratchIssue {
-	t.Helper()
-	var moved scratchIssue
-	dispatchCall(t, baseURL, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": status}, &moved)
-	if moved.Status != status {
-		t.Fatalf("Dispatch answered the person's move of %s to %s with %s", key, status, moved.Status)
-	}
-	return moved
-}
-
-// scratchEventsOf is key's whole Dispatch event log, oldest first, read with the agent token.
-func scratchEventsOf(t *testing.T, baseURL, key string) []scratchEvent {
-	t.Helper()
-	var events []scratchEvent
-	dispatchCallAs(t, baseURL, http.MethodGet, "/api/v1/issues/"+key+"/events", nil, &events, asSession)
-	return events
 }
 
 // requireEventsUnchanged holds key's Dispatch event log to before, the log read before a call that
