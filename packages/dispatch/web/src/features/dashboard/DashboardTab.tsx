@@ -144,7 +144,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
           className={`space-y-6 rounded-xl border p-4 md:p-5 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
           ref={walkRoot}
         >
-          <PhaseTrack handoffs={handoffs ?? undefined} legion={legion} />
+          <PhaseTrack handoffs={handoffs ?? undefined} issueKey={issueKey} legion={legion} />
           <WaitingList
             decisionsDocument={decisionsDocumentId(issue.data?.artifacts, decisions.data)}
             drawn={drawn}

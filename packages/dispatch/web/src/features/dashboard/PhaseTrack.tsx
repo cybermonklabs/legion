@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { Link } from "react-router-dom";
 
 import type { HandoffSummary, LegionIssueResponse } from "../../api/types";
 import {
@@ -7,25 +8,39 @@ import {
   pageInkText,
   pageMutedText,
   pageQuietText,
+  pageRowHoverBg,
   pageStateText,
 } from "../../theme/classes";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, PHASE_WORDS } from "../issue-page/page-words";
+import { buildIssuePath } from "../refs/routes";
 import { phaseTrack, TRACK_STEPS, type TrackStep } from "./phase-track";
 import { roundCounts } from "./round-counts";
+
+/** A step's pill: its shape, and its palette, the ink where the state marks it. A step that is a
+ *  link wears it on the link and every other step on its `<li>`, so the two draw one pill. */
+function pillClasses(marked: boolean): string {
+  return `inline-flex items-center gap-1.5 rounded-full border px-2.5 text-xs leading-6 ${
+    marked ? `${pageInkBorder} font-semibold ${pageInkText}` : `${pageHairBorder} ${pageMutedText}`
+  }`;
+}
 
 /**
  * Dashboard's first part (dispatch://INFRA-5702/spec#b-r-track): the eight steps of Legion's
  * track, the step the issue's Legion state gives marked, Planning, Implementing, Testing and
  * Reviewing each with its count of rounds where it has one, and the words a phase draws beside
- * the track. An issue Legion does not run draws none of it. No step is a control
- * (dispatch://INFRA-5707 adds the press), and the track lists no handoff.
+ * the track. An issue Legion does not run draws none of it. A counted step that has a round is
+ * a link to its phase's newest handoff (`/issues/<KEY>/handoffs/<id>`), and every other step is
+ * its word alone; the track lists no handoff and reads no query of its own. Only a drawn link
+ * reads the router, so a track with no round draws with no router around it.
  */
 export function PhaseTrack({
   handoffs,
+  issueKey,
   legion,
 }: {
   handoffs: readonly Pick<HandoffSummary, "created_at" | "id" | "phase" | "version">[] | undefined;
+  issueKey: string;
   legion: LegionIssueResponse | undefined;
 }): ReactNode {
   const track = phaseTrack(legion);
@@ -44,27 +59,34 @@ export function PhaseTrack({
         <ol className="flex flex-wrap gap-1.5">
           {TRACK_STEPS.map((step) => {
             const marked = track.marked === step;
-            const count = rounds[step]?.count;
+            const round = rounds[step];
+            if (round === undefined) {
+              return (
+                <li
+                  aria-current={marked ? "step" : undefined}
+                  className={pillClasses(marked)}
+                  key={step}
+                  {...pageChrome}
+                >
+                  {PHASE_WORDS.steps[step]}
+                </li>
+              );
+            }
+            // The `<li>` lays its link out to fill it, and the row's stretch makes the `<li>` as
+            // tall as its line, so a link that takes the touch floor of `styles.css` and a plain
+            // step of one line draw one height.
             return (
-              <li
-                aria-current={marked ? "step" : undefined}
-                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 text-xs leading-6 ${
-                  marked
-                    ? `${pageInkBorder} font-semibold ${pageInkText}`
-                    : `${pageHairBorder} ${pageMutedText}`
-                }`}
-                key={step}
-                {...pageChrome}
-              >
-                {PHASE_WORDS.steps[step]}
-                {count === undefined ? null : (
-                  <>
-                    {" "}
-                    <span className={`tabular-nums ${pageQuietText}`} {...authorText}>
-                      {count}
-                    </span>
-                  </>
-                )}
+              <li aria-current={marked ? "step" : undefined} className="flex" key={step}>
+                <Link
+                  className={`${pillClasses(marked)} ${pageRowHoverBg} hover:underline`}
+                  to={buildIssuePath({ handoffId: round.latestId, key: issueKey, kind: "handoff" })}
+                  {...pageChrome}
+                >
+                  {PHASE_WORDS.steps[step]}{" "}
+                  <span className={`tabular-nums ${pageQuietText}`} {...authorText}>
+                    {round.count}
+                  </span>
+                </Link>
               </li>
             );
           })}

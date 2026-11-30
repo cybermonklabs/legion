@@ -7,9 +7,10 @@ import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
-import { myRepliesKey } from "../../api/queries";
+import { handoffsQuery, myRepliesKey } from "../../api/queries";
 import type {
   Comment,
+  HandoffSummary,
   IssueAskRow,
   IssueCoverage,
   IssueDecisions,
@@ -22,11 +23,15 @@ import { NoTooltips } from "../issue-page/NoTooltips";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PublishedReferenceNames } from "../refs/reference-names";
+import { EVENT_FRESH } from "../refs/reference-target";
+import { buildIssuePath } from "../refs/routes";
 import asksOpenBody from "./fixtures/asks-open.json";
 import changesBody from "./fixtures/changes.json";
 import coverageBody from "./fixtures/coverage.json";
 import decisionsBody from "./fixtures/decisions.json";
+import handoffsBody from "./fixtures/handoffs.json";
 import issueBody from "./fixtures/issue.json";
+import planningBody from "./fixtures/legion-issue/planning.json";
 import myRepliesBody from "./fixtures/my-replies.json";
 import { PhaseTrack } from "./PhaseTrack";
 import { useDashboardNames } from "./useDashboardNames";
@@ -452,7 +457,7 @@ test("L1: a live delta that moves the phase to testing marks Testing with no rel
   client.setQueryData(legionIssueQuery(KEY).queryKey, state("planning"));
   function Track(): ReactNode {
     const legion = useQuery({ ...legionIssueQuery(KEY), enabled: false }).data;
-    return <PhaseTrack handoffs={[]} legion={legion} />;
+    return <PhaseTrack handoffs={[]} issueKey={KEY} legion={legion} />;
   }
   const view = render(
     <AppProviders client={client}>
@@ -468,6 +473,80 @@ test("L1: a live delta that moves the phase to testing marks Testing with no rel
     });
     expect(reload).not.toHaveBeenCalled();
     expect(document.querySelector('[aria-current="step"]')?.textContent).toBe("Testing");
+  } finally {
+    view.unmount();
+  }
+});
+
+// The state table's S5 and S6 (S4 is P1 of `PhaseTrack.test.tsx`): in planning, with the captured
+// handoffs drawn, a newer `implement` round lands in `["handoffs", KEY]` as the `handoff.recorded`
+// event's refresh writes it (`api/event-refresh.ts`), with the fake client answering the list the
+// server would; then a live delta moves the phase to testing.
+test("L2: a newer handoff moves its step's link and count with no reload, and a move to testing keeps the links", async () => {
+  const store: { handoffs: HandoffSummary[] } = { handoffs: structuredClone(handoffsBody) };
+  spies.push(spyOn(api, "listHandoffs").mockImplementation(async () => store.handoffs));
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  spies.push(reload);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const inPlanning: LegionIssueResponse = planningBody;
+  client.setQueryData(legionIssueQuery(KEY).queryKey, inPlanning);
+  // The two reads as Dashboard reads them (`DashboardTab.tsx`).
+  function Track(): ReactNode {
+    const legion = useQuery({ ...legionIssueQuery(KEY), enabled: false }).data;
+    const handoffs = useQuery({ ...handoffsQuery(KEY), ...EVENT_FRESH }).data;
+    return <PhaseTrack handoffs={handoffs} issueKey={KEY} legion={legion} />;
+  }
+  const handoffPath = (id: string) => buildIssuePath({ handoffId: id, key: KEY, kind: "handoff" });
+  const links = () =>
+    screen.getAllByRole("link").map((link) => [link.textContent, link.getAttribute("href")]);
+  // The captured list's newest row of each phase, and the next `implement` round Legion writes:
+  // the captured newest `implement` row (version 27) with the version after it and an id of its own.
+  const implement27 = store.handoffs.find(
+    (handoff) => handoff.id === "2dda7916-dbc7-47af-8481-ff6f38e4cfeb"
+  );
+  if (implement27 === undefined) throw new Error("the captured list holds no implement version 27");
+  expect([implement27.phase, implement27.version]).toEqual(["implement", 27]);
+  const newer: HandoffSummary = {
+    ...implement27,
+    id: "7c0b9e5e-3f6a-4d21-9b8e-5a1f2c4d6e70",
+    version: implement27.version + 1,
+  };
+  const drawnBefore = [
+    ["Planning 2", handoffPath("ed43a395-0a8f-4775-8464-b7c699f8a813")],
+    ["Implementing 3", handoffPath(implement27.id)],
+    ["Testing 3", handoffPath("8a4cdddb-aeb5-4a9b-9c26-0a5812eba30f")],
+    ["Reviewing 2", handoffPath("aab45e67-5596-4da8-af57-59e41e262cb7")],
+  ];
+  const drawnAfter = drawnBefore.map(([name, href]) =>
+    name === "Implementing 3" ? ["Implementing 4", handoffPath(newer.id)] : [name, href]
+  );
+  const view = render(
+    <MemoryRouter>
+      <AppProviders client={client}>
+        <NoTooltips>
+          <Track />
+        </NoTooltips>
+      </AppProviders>
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() => expect(links()).toEqual(drawnBefore));
+    // S5: the server lists the newer round first, as it lists every phase's newest first.
+    store.handoffs = [newer, ...store.handoffs];
+    await refresh(client, ["handoffs", KEY]);
+    await waitFor(() => expect(links()).toEqual(drawnAfter));
+    expect(reload).not.toHaveBeenCalled();
+    // S6: the live delta moves the phase; the track marks Testing and keeps every link.
+    const inTesting: LegionIssueResponse = {
+      ...planningBody,
+      state: { ...planningBody.state, phase: "testing" },
+    };
+    act(() => {
+      client.setQueryData(legionIssueQuery(KEY).queryKey, inTesting);
+    });
+    expect(document.querySelector('[aria-current="step"]')?.textContent).toBe("Testing 3");
+    expect(links()).toEqual(drawnAfter);
+    expect(reload).not.toHaveBeenCalled();
   } finally {
     view.unmount();
   }
