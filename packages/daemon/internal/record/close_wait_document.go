@@ -43,12 +43,12 @@ type WaitCheck struct {
 // opening, open, not_run, defect, earlier_merge), the generation and the merge commit it is of,
 // and its outcome, or the time of its next look while it has none.
 type WaitProduction struct {
-	State      string     `json:"state"`
-	Generation uint64     `json:"generation"`
-	Merge      string     `json:"merge,omitempty"`
-	Outcome    string     `json:"outcome,omitempty"`
-	NextLookAt *time.Time `json:"nextLookAt,omitempty"`
-	Since      time.Time  `json:"since"`
+	State      string       `json:"state"`
+	Generation uint64       `json:"generation"`
+	MergeSHA   string       `json:"merge,omitempty"`
+	Outcome    CheckOutcome `json:"outcome,omitempty"`
+	NextLookAt *time.Time   `json:"nextLookAt,omitempty"`
+	Since      time.Time    `json:"since"`
 }
 
 // WaitIssue is an issue the close waits for: one beneath it in the workflow, or a child Dispatch

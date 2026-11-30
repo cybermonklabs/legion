@@ -20,19 +20,7 @@ func TestMarkBranchStartedRaisesTheMarkAndPutIssueKeepsIt(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
 	key := "LEGION-213"
-	read := func() *Issue {
-		t.Helper()
-		var got *Issue
-		inTx(t, st, func(tx pgx.Tx) {
-			var err error
-			got, err = records.Issue(ctx, tx, key)
-			must(t, err)
-		})
-		if got == nil {
-			t.Fatalf("issue %s has no record", key)
-		}
-		return got
-	}
+	read := func() *Issue { return readIssue(t, st, records, key) }
 	mark := func(generation uint64) {
 		t.Helper()
 		inTx(t, st, func(tx pgx.Tx) {

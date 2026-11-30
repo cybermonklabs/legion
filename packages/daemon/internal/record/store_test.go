@@ -85,6 +85,22 @@ func issueFixture(key string) Issue {
 	}
 }
 
+// readIssue reads the record of key through records, failing where none stands: the read that both
+// branch_started_test.go and claim_left_test.go run to watch one column of the issue across writes.
+func readIssue(t *testing.T, st *store.Store, records *Postgres, key string) *Issue {
+	t.Helper()
+	var got *Issue
+	inTx(t, st, func(tx pgx.Tx) {
+		var err error
+		got, err = records.Issue(context.Background(), tx, key)
+		must(t, err)
+	})
+	if got == nil {
+		t.Fatalf("issue %s has no record", key)
+	}
+	return got
+}
+
 // written is got with the movement taken off, after holding it to what PutIssue promises of that
 // column and of the merge: moved_at is not null and no write of the record names it (PutIssue's
 // own carve-out, which keeps a stale copy from writing a movement away), so a row read back always

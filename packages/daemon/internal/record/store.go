@@ -412,10 +412,6 @@ func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 	if len(issue.CloseWait) > 0 {
 		closeWait = []byte(issue.CloseWait)
 	}
-	var nextChange any
-	if issue.NextChange != 0 {
-		nextChange = int64(issue.NextChange)
-	}
 	// The answered document's three columns (awaiting_answered_version, awaiting_answered_artifact
 	// and awaiting_answered_step) are written with the answer's own moment beside them
 	// (awaiting_answered_document_at), because a daemon of an earlier release names none of the
@@ -434,7 +430,7 @@ func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 		close_wait_since, close_wait, closed_on_checks_at, next_change, next_change_follows, next_changes, merger_completion_owed, standing_told_at, tree_generation)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, nullif($15::text, ''), $16, $17, $18, $19, $20, $21, $22, $23, nullif($24::text, ''), nullif($25::text, ''), $26, $27,
 		coalesce($28::text[], '{}'), $29, nullif($30::text, ''), nullif($31::integer, 0), $32, nullif($33::text, ''), nullif($34::text, ''), nullif($35::text, ''),
-		$36, $37, $38, $39, nullif($40::text[], '{}'), $41, $42, $43, $44, $45, $46, $47, $48, $49, nullif($50::integer, 0), $51, $52, $53, $7)
+		$36, $37, $38, $39, nullif($40::text[], '{}'), $41, $42, $43, $44, $45, $46, $47, $48, nullif($49::bigint, 0), nullif($50::integer, 0), $51, $52, $53, $7)
 		on conflict (key) do update set tree = excluded.tree, project = excluded.project, title = excluded.title,
 		parent = excluded.parent, phase = excluded.phase, generation = excluded.generation,
 		status = excluded.status, rank = excluded.rank, handed_over = excluded.handed_over, taken_back = excluded.taken_back,
@@ -467,7 +463,7 @@ func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 		answeredDocument.Artifact, string(answeredDocument.Step), issue.ViewOf,
 		childrenWaitStart, childrenWaitTask, childrenWaitReason, childrenWaitSince, childrenWaitChildren, issue.ChildrenWaitedAt,
 		issue.Priority.Level(), issue.Resolved.Known, resolvedLevel, issue.Resolved.From,
-		issue.CloseWaitSince, closeWait, issue.ClosedOnChecksAt, nextChange, issue.NextChangeFollows, issue.NextChanges, issue.MergerCompletionOwed, issue.StandingToldAt}
+		issue.CloseWaitSince, closeWait, issue.ClosedOnChecksAt, int64(issue.NextChange), issue.NextChangeFollows, issue.NextChanges, issue.MergerCompletionOwed, issue.StandingToldAt}
 	// With the state events on (PublishState), the write is compared with the row it replaces:
 	// the observed columns are read with the row locked, so nothing moves them before the upsert,
 	// and the upsert returns them as Postgres stores them — its times at microseconds — so the
@@ -793,7 +789,7 @@ func scanIssue(row scanner) (*Issue, error) {
 	var childrenWaitChildren []string
 	var priority, resolvedPriority *int
 	var claimLeft []byte
-	var mergedAt, closeWaitSince, closedOnChecksAt, standingToldAt *time.Time
+	var mergedAt *time.Time
 	var closeWait []byte
 	var nextChange, branchStarted int64
 	if err := row.Scan(&issue.Key, &issue.Tree, &issue.Project, &issue.Title, &issue.Parent, &phaseValue, &generation, &issue.Status,
@@ -806,21 +802,23 @@ func scanIssue(row scanner) (*Issue, error) {
 		&issue.ViewOf, &childrenWaitStart, &childrenWaitTask, &childrenWaitReason, &childrenWaitSince, &childrenWaitChildren,
 		&childrenWaitedAt, &issue.MembersOwed, &priority, &issue.Resolved.Known, &resolvedPriority, &issue.Resolved.From,
 		&issue.Merge.Number, &issue.Merge.Head, &issue.Merge.SHA, &issue.Merge.Base, &issue.Merge.Repo, &mergedAt,
-		&closeWaitSince, &closeWait, &closedOnChecksAt, &nextChange, &issue.NextChangeFollows, &branchStarted, &issue.NextChanges, &issue.MergerCompletionOwed, &standingToldAt,
+		&issue.CloseWaitSince, &closeWait, &issue.ClosedOnChecksAt, &nextChange, &issue.NextChangeFollows, &branchStarted, &issue.NextChanges, &issue.MergerCompletionOwed, &issue.StandingToldAt,
 		&claimLeft); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)
-	issue.CloseWaitSince, issue.ClosedOnChecksAt, issue.StandingToldAt = utcOrNil(closeWaitSince), utcOrNil(closedOnChecksAt), utcOrNil(standingToldAt)
+	inUTC(issue.CloseWaitSince)
+	inUTC(issue.ClosedOnChecksAt)
+	inUTC(issue.StandingToldAt)
 	if len(closeWait) > 0 {
 		issue.CloseWait = json.RawMessage(closeWait)
 	}
 	if nextChange < 0 {
-		return nil, fmt.Errorf("issue %s has negative next change %d", issue.Key, nextChange)
+		return nil, fmt.Errorf("issue %s has negative next change %d: %w", issue.Key, nextChange, ErrIssueUnreadable)
 	}
 	issue.NextChange = uint64(nextChange)
 	if branchStarted < 0 {
-		return nil, fmt.Errorf("issue %s has negative branch start generation %d", issue.Key, branchStarted)
+		return nil, fmt.Errorf("issue %s has negative branch start generation %d: %w", issue.Key, branchStarted, ErrIssueUnreadable)
 	}
 	issue.BranchStartedGeneration = uint64(branchStarted)
 	// The columns' checks hold both to Dispatch's 0 to 3 or null, each of which DispatchPriority
@@ -890,19 +888,11 @@ func scanIssue(row scanner) (*Issue, error) {
 	return &issue, nil
 }
 
-// utcOrNil is *at in UTC, or nil for a null column.
-func utcOrNil(at *time.Time) *time.Time {
-	if at == nil {
-		return nil
-	}
-	utc := at.UTC()
-	return &utc
-}
-
 // ErrIssueUnreadable is a stored issue record no daemon can act on, which scanIssue refuses in Go:
-// a generation below zero, which issues' own CHECK keeps any write from storing. A write that
-// reads the record on its way, a project pause's stop among them (internal/daemon's stopTx), meets
-// it again for as long as the row holds it, so that write reads it as refused.
+// a generation, next change or branch start generation below zero, each of which the row's own
+// CHECK keeps any write from storing. A write that reads the record on its way, a project pause's
+// stop among them (internal/daemon's stopTx), meets it again for as long as the row holds it, so
+// that write reads it as refused.
 var ErrIssueUnreadable = errors.New("the stored issue record is unreadable")
 
 // phaseColumns is the columns of a phases row as scanPhase reads them, in its order.
@@ -3462,6 +3452,9 @@ func (s *Postgres) RecordClaimLeft(ctx context.Context, tx pgx.Tx, key string, l
 // every writer of an issues row does where its statement matches a row, and names no issue among
 // IssuesWritten, since the end of a step's run reads nothing of it.
 func (s *Postgres) MarkBranchStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error {
+	if generation > maxInt64 {
+		return fmt.Errorf("mark the start of %s's working copy at its branch: generation %d does not fit a bigint", issue, generation)
+	}
 	tag, err := tx.Exec(ctx, "update issues set branch_started_generation = $2 where key = $1 and branch_started_generation < $2",
 		issue, int64(generation))
 	if err != nil {

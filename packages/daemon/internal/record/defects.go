@@ -91,6 +91,10 @@ type CheckRead struct {
 const defectColumns = `id, issue, generation, kind, text, role, head, check_block, result_id, reported_at, coalesce(carried_by, 0),
 	merged_at, withdrawn_at, withdraw_reason`
 
+// openDefect selects a defect that still holds: no withdrawal ended it and no merged change
+// carried it.
+const openDefect = `withdrawn_at is null and merged_at is null`
+
 func (s *Postgres) PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int64, error) {
 	switch {
 	case defect.Issue == "":
@@ -102,62 +106,44 @@ func (s *Postgres) PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int
 	case defect.Generation > maxInt64 || defect.CarriedBy > maxInt64:
 		return 0, fmt.Errorf("record a defect of %s: generation %d or %d does not fit a bigint", defect.Issue, defect.Generation, defect.CarriedBy)
 	}
-	var carriedBy any
-	if defect.CarriedBy != 0 {
-		carriedBy = int64(defect.CarriedBy)
-	}
 	var id int64
 	if err := tx.QueryRow(ctx, `insert into defects (issue, generation, kind, text, role, head, check_block, result_id, reported_at, carried_by)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) returning id`,
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, nullif($10::bigint, 0)) returning id`,
 		defect.Issue, int64(defect.Generation), string(defect.Kind), defect.Text, string(defect.Role), defect.Head, defect.Check,
-		defect.Result, defect.ReportedAt, carriedBy).Scan(&id); err != nil {
+		defect.Result, defect.ReportedAt, int64(defect.CarriedBy)).Scan(&id); err != nil {
 		return 0, fmt.Errorf("record a %s defect of %s: %w", defect.Kind, defect.Issue, err)
 	}
 	return id, nil
 }
 
-func (s *Postgres) OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error) {
-	rows, err := tx.Query(ctx, "select "+defectColumns+` from defects
-		where issue = $1 and withdrawn_at is null and merged_at is null order by id`, issue)
+// queryDefects is every defect query answers, in its order, an empty read as []Defect{}; describe
+// names the read in an error.
+func queryDefects(ctx context.Context, tx pgx.Tx, describe, query string, args ...any) ([]Defect, error) {
+	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("read the open defects of %s: %w", issue, err)
+		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
-	defer rows.Close()
-	open := []Defect{}
-	for rows.Next() {
-		defect, err := scanDefect(rows)
-		if err != nil {
-			return nil, fmt.Errorf("read the open defects of %s: %w", issue, err)
-		}
-		open = append(open, defect)
+	defects, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Defect, error) { return scanDefect(row) })
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the open defects of %s: %w", issue, err)
+	if defects == nil {
+		return []Defect{}, nil
 	}
-	return open, nil
+	return defects, nil
+}
+
+func (s *Postgres) OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error) {
+	return queryDefects(ctx, tx, fmt.Sprintf("read the open defects of %s", issue),
+		"select "+defectColumns+" from defects where issue = $1 and "+openDefect+" order by id", issue)
 }
 
 // Defects is every reason of a next change the issue holds, of any kind and whatever its state,
 // oldest first: the one read of a check's whole history, so a check's fail whose deciding result an
 // earlier change already carried is recorded no second time.
 func (s *Postgres) Defects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error) {
-	rows, err := tx.Query(ctx, "select "+defectColumns+" from defects where issue = $1 order by id", issue)
-	if err != nil {
-		return nil, fmt.Errorf("read the defects of %s: %w", issue, err)
-	}
-	defer rows.Close()
-	held := []Defect{}
-	for rows.Next() {
-		defect, err := scanDefect(rows)
-		if err != nil {
-			return nil, fmt.Errorf("read the defects of %s: %w", issue, err)
-		}
-		held = append(held, defect)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the defects of %s: %w", issue, err)
-	}
-	return held, nil
+	return queryDefects(ctx, tx, fmt.Sprintf("read the defects of %s", issue),
+		"select "+defectColumns+" from defects where issue = $1 order by id", issue)
 }
 
 func (s *Postgres) Defect(ctx context.Context, tx pgx.Tx, issue string, id int64) (*Defect, error) {
@@ -189,23 +175,22 @@ func (s *Postgres) ClearWaitWithdrawals(ctx context.Context, tx pgx.Tx, issue st
 	if err := json.Unmarshal(encoded, &wait); err != nil {
 		return fmt.Errorf("read the stored wait of %s: %w", issue, err)
 	}
-	var kept []WaitWithdrawal
-	for _, withdrawn := range wait.Withdrawn {
-		if !slices.ContainsFunc(shown, func(said WaitWithdrawal) bool { return said.ID == withdrawn.ID && said.At.Equal(withdrawn.At) }) {
-			kept = append(kept, withdrawn)
-		}
-	}
-	if len(kept) == len(wait.Withdrawn) {
+	before := len(wait.Withdrawn)
+	wait.Withdrawn = slices.DeleteFunc(wait.Withdrawn, func(withdrawn WaitWithdrawal) bool {
+		return slices.ContainsFunc(shown, func(said WaitWithdrawal) bool { return said.ID == withdrawn.ID && said.At.Equal(withdrawn.At) })
+	})
+	if len(wait.Withdrawn) == before {
 		return nil
 	}
-	wait.Withdrawn = kept
 	cleared, err := json.Marshal(wait)
 	if err != nil {
 		return fmt.Errorf("write the stored wait of %s: %w", issue, err)
 	}
-	if _, err := tx.Exec(ctx, "update issues set close_wait = $2 where key = $1", issue, cleared); err != nil {
+	tag, err := tx.Exec(ctx, "update issues set close_wait = $2 where key = $1", issue, cleared)
+	if err != nil {
 		return fmt.Errorf("write the stored wait of %s: %w", issue, err)
 	}
+	noteRowsWritten(ctx, tag)
 	return nil
 }
 
@@ -214,8 +199,8 @@ func (s *Postgres) WithdrawDefect(ctx context.Context, tx pgx.Tx, issue string, 
 		return false, fmt.Errorf("withdraw defect %d of %s: a withdrawal says why", id, issue)
 	}
 	tag, err := tx.Exec(ctx, `update defects set withdrawn_at = $4, withdraw_reason = $3
-		where issue = $1 and id = $2 and kind = any($5) and withdrawn_at is null and merged_at is null`,
-		issue, id, reason, at, []string{string(DefectKindDefect), string(DefectKindRequest)})
+		where issue = $1 and id = $2 and kind in ('`+string(DefectKindDefect)+`', '`+string(DefectKindRequest)+`') and `+openDefect,
+		issue, id, reason, at)
 	if err != nil {
 		return false, fmt.Errorf("withdraw defect %d of %s: %w", id, issue, err)
 	}
@@ -230,7 +215,7 @@ func (s *Postgres) CarryDefects(ctx context.Context, tx pgx.Tx, issue string, ge
 		return nil
 	}
 	if _, err := tx.Exec(ctx, `update defects set carried_by = $2
-		where issue = $1 and id = any($3) and withdrawn_at is null and merged_at is null`, issue, int64(generation), ids); err != nil {
+		where issue = $1 and id = any($3) and `+openDefect, issue, int64(generation), ids); err != nil {
 		return fmt.Errorf("carry the defects %v of %s by generation %d: %w", ids, issue, generation, err)
 	}
 	return nil
@@ -241,7 +226,7 @@ func (s *Postgres) MergeDefects(ctx context.Context, tx pgx.Tx, issue string, ge
 		return fmt.Errorf("mark the defects of %s merged: generation %d does not fit a bigint", issue, generation)
 	}
 	if _, err := tx.Exec(ctx, `update defects set merged_at = $3
-		where issue = $1 and carried_by = $2 and withdrawn_at is null and merged_at is null`, issue, int64(generation), at); err != nil {
+		where issue = $1 and carried_by = $2 and `+openDefect, issue, int64(generation), at); err != nil {
 		return fmt.Errorf("mark the defects generation %d of %s carried merged: %w", generation, issue, err)
 	}
 	return nil
@@ -249,7 +234,7 @@ func (s *Postgres) MergeDefects(ctx context.Context, tx pgx.Tx, issue string, ge
 
 func (s *Postgres) CloseDefectsByPerson(ctx context.Context, tx pgx.Tx, issue string, at time.Time) (int64, error) {
 	tag, err := tx.Exec(ctx, `update defects set withdrawn_at = $2, withdraw_reason = $3
-		where issue = $1 and withdrawn_at is null and merged_at is null`, issue, at, DefectClosedByPerson)
+		where issue = $1 and `+openDefect, issue, at, DefectClosedByPerson)
 	if err != nil {
 		return 0, fmt.Errorf("mark the open defects of %s closed by a person: %w", issue, err)
 	}
@@ -260,9 +245,8 @@ func scanDefect(row scanner) (Defect, error) {
 	var defect Defect
 	var generation, carriedBy int64
 	var kind, role string
-	var mergedAt, withdrawnAt *time.Time
 	if err := row.Scan(&defect.ID, &defect.Issue, &generation, &kind, &defect.Text, &role, &defect.Head, &defect.Check, &defect.Result,
-		&defect.ReportedAt, &carriedBy, &mergedAt, &withdrawnAt, &defect.WithdrawReason); err != nil {
+		&defect.ReportedAt, &carriedBy, &defect.MergedAt, &defect.WithdrawnAt, &defect.WithdrawReason); err != nil {
 		return Defect{}, err
 	}
 	if generation < 0 || carriedBy < 0 {
@@ -271,7 +255,8 @@ func scanDefect(row scanner) (Defect, error) {
 	defect.Generation, defect.CarriedBy = uint64(generation), uint64(carriedBy)
 	defect.Kind, defect.Role = DefectKind(kind), claim.Role(role)
 	defect.ReportedAt = defect.ReportedAt.UTC()
-	defect.MergedAt, defect.WithdrawnAt = utcOrNil(mergedAt), utcOrNil(withdrawnAt)
+	inUTC(defect.MergedAt)
+	inUTC(defect.WithdrawnAt)
 	return defect, nil
 }
 
