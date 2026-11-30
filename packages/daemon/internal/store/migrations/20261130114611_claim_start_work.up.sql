@@ -13,10 +13,13 @@
 --
 -- The release before this one names each column it reads and writes (the claim store's
 -- claimSelect and upsertClaim), so it neither reads nor writes these two, and every row it inserts
--- takes the defaults. So after a rollback it never clears a start this release wrote either: its
--- launch of a process leaves the start standing on the row beside that process. At the
+-- takes the defaults. This paragraph is the case of a rollback that did not run the way back below,
+-- which drops both columns: the release before then never clears a start this release wrote, and
+-- its launch of a process leaves the start standing on the row beside that process. At the
 -- roll-forward the boot clears a start on a row that records a process (supervise.NormalizeClaim),
--- so such a start judges no later launch of that claim.
+-- so such a start judges no later launch of that claim. A row that release left launching with no
+-- process, in the middle of a relaunch after the death of a process it started, keeps its start,
+-- and the boot's relaunch of that launch is judged by a start the launch is not for.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last

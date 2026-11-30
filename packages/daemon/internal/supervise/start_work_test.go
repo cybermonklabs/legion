@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -31,10 +30,10 @@ func phaseHoldsAnswering(holds *bool, asked *int) func(*Deps) {
 
 // wantNoTimerFaults fails t where a timer's decision of the claims' machines logged a fault
 // (`supervise: timer`, fire), or answered that a decision moved a claim outside its row's end
-// states, which a timer's answer of a start left logs whole at Debug (fire).
+// states (errOutsideRow), which a timer's answer of a start left logs whole at Debug (fire).
 func (h *harness) wantNoTimerFaults() {
 	h.t.Helper()
-	if lines := append(h.logs.lines("supervise: timer"), h.logs.lines(", outside [")...); len(lines) != 0 {
+	if lines := append(h.logs.lines("supervise: timer"), h.logs.lines(errOutsideRow.Error())...); len(lines) != 0 {
 		h.t.Fatalf("the machines logged %d timer faults, want none: %v", len(lines), lines)
 	}
 }
@@ -233,19 +232,22 @@ func TestAParkedStartOfWorkTheIssueLeftStartsNoProcessAtItsTurn(t *testing.T) {
 // its ready is that one. A task of no phase is never put to the phase judge, and holds by it,
 // whatever that judge would answer of a phase, but a look's task is held to its look as its send
 // holds it (lookHolds): the launch goes on for an operator's task and for the task of a look that
-// holds. The controls are the same park over a newer task the issue has left as well — a task of
-// a phase it left, a look's whose look ended, a retro's wake its tree takes no more, a retro after
-// a close that is no longer open — each of which suspends the claim for the daemon with no process
-// started, as every park whose start's work the issue left does over a claim that holds no task
-// its send would deliver; a task of a phase is retired unsent with the suspension (settle), and one
-// of no phase waits on the suspended claim for its own send's fence.
+// holds. The controls are the same park over a newer task its send would drop as well
+// (pendingDrop) — a task of a phase the issue left, a look's whose look ended, a retro's wake its
+// tree takes no more, a retro after a close that is no longer open, an older daemon's ask of an
+// update round, the daemon's own delivery of a relaunch's record that no longer tells — each of
+// which suspends the claim for the daemon with no process started, as every park whose start's
+// work the issue left does over a claim that holds no task its send would deliver; a task of a
+// phase is retired unsent with the suspension (settle), and one of no phase waits on the suspended
+// claim for its own send's drop.
 //
 // The negative controls are the rule reverted (the `return false, nil` of startLeftWhileParked's
 // `if holds` branch deleted, so the case falls through to startLeft), under which the cases that
 // go on suspend the claim with no process started; pendingWorkHolds refusing every task of no
 // phase (`|| p.Phase == ""`), under which the claim that holds the operator's task is suspended
 // with no process started; and pendingWorkHolds asking the phase judge alone, under which the
-// look's, the retro wake's and the retro's tasks the issue left start a process.
+// look's, the retro wake's, the retro's and the update round's tasks start a process. The relaunch
+// record's delivery is no work of the claim's (HoldsWork) before any drop is asked.
 func TestAParkedBroughtBackStartGoesOnForTheNewerTaskItsClaimHolds(t *testing.T) {
 	look := CheckLook{Look: 2, OpenedAt: epoch}
 	lookTask := RequestDeliver{ID: "outbox:42", Row: 42, Task: "Production check of LEGION-209.", Generation: 1,
@@ -268,6 +270,10 @@ func TestAParkedBroughtBackStartGoesOnForTheNewerTaskItsClaimHolds(t *testing.T)
 			Task: "A retro's finding wakes the tree's architect."}, true, false, false},
 		{"the control: a retro after a close that is no longer open", RequestDeliver{ID: "outbox:44", Row: 44,
 			Task: "Continue Closed. Issue: LEGION-209. Phase: retro.", Generation: 1, RetroRun: 1}, true, false, false},
+		{"the control: an older daemon's ask of an update round", RequestDeliver{ID: updateTaskID("pod:r1"),
+			Task: "Push your work: the pod is updated next."}, true, true, false},
+		{"the control: the daemon's own delivery of a relaunch's record that no longer tells", RequestDeliver{ID: relaunchTaskID(),
+			Task: "Your last process ended while it worked."}, true, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			broughtBackHolds := true
@@ -391,9 +397,9 @@ func TestAFailedReadOfAParkedStartsWorkIsLoggedAsThatRead(t *testing.T) {
 // (startLeftWhileParked): a launch whose work the issue left, over a claim that holds no task,
 // starts no process, its claim is suspended for the daemon, and the pod goes to the next start
 // that waits. The grant's row allows that end (onPodStartTimer's suspended), so the grant's
-// decision answers the start left and nothing more, no row's error among it, which its timer logs
-// at Debug, and logs nothing at Error. The control is the same parked start whose work still holds
-// at the grant, which starts once while the next start waits.
+// decision answers the start left and nothing more, which its timer logs whole at Debug, with no
+// row's error among it (wantNoTimerFaults), and logs nothing at Error. The control is the same
+// parked start whose work still holds at the grant, which starts once while the next start waits.
 func TestAStartParkedAtThePodsGateIsJudgedAgainAtItsGrant(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -430,10 +436,6 @@ func TestAStartParkedAtThePodsGateIsJudgedAgainAtItsGrant(t *testing.T) {
 					got.State, got.SuspendedBy, got.Locator)
 			}
 			h.postsReturned()
-			answers := h.logs.lines("a timer's decision ended its launch for a start its issue left")
-			if len(answers) != 1 || strings.Contains(answers[0], "outside") {
-				t.Fatalf("the grant's decision answered %d times %v, want once, the start left with no row's error", len(answers), answers)
-			}
 			h.wantNoTimerFaults()
 		})
 	}
@@ -603,7 +605,7 @@ func TestAStartsNextTryAfterAFailedTryJudgesItsWorkAgain(t *testing.T) {
 					}
 					return
 				}
-				if !errors.Is(err, ErrStartLeft) || strings.Contains(err.Error(), "outside") || got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon {
+				if !errors.Is(err, ErrStartLeft) || errors.Is(err, errOutsideRow) || got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon {
 					t.Fatalf("%s = %v and the claim is %s by %q, want ErrStartLeft with no row's error and the claim suspended by the daemon", request.name, err, got.State, got.SuspendedBy)
 				}
 			})
@@ -685,7 +687,7 @@ func (j joinOf) Unwrap() []error { return j }
 // beside the suspension. nil and a join of nothing are no start left.
 func TestStartLeftAloneReadsAnAnswerOfTheStartLeftAndNothingMore(t *testing.T) {
 	left := fmt.Errorf("start of %s for phase testing of run 1: %w", testToken, ErrStartLeft)
-	outside := fmt.Errorf("supervise: row %q moved %s from %s to %s, outside %v", "launch", testToken, StateQueued, StateSuspended, []ClaimState{StateLaunching, StateFailed})
+	outside := fmt.Errorf("supervise: row %q moved %s from %s to %s, %w", "launch", testToken, StateQueued, StateSuspended, errOutsideRow)
 	written := errors.New("put claim: the store did not answer")
 	for _, tc := range []struct {
 		name string
@@ -715,9 +717,8 @@ func TestStartLeftAloneReadsAnAnswerOfTheStartLeftAndNothingMore(t *testing.T) {
 // tried again at the probe interval, which starts the process once the read answers: for the
 // start's work that holds, or for the task the claim holds.
 //
-// The negative control is startReadFailed's guard without its released launch (`&&
-// !m.claim.ReleasedLaunch()` deleted): the claim then stays queued with no process, and nothing
-// starts one.
+// The negative control is startReadFailed answering the read's error with no retryLaunchAtProbe:
+// the claim then stays queued with no process, and nothing starts one.
 func TestABootRelaunchWhoseReadFailedIsTriedAgainAtTheProbeInterval(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

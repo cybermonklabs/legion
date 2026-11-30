@@ -2659,12 +2659,18 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		return err
 	}
 	if to := m.claim.State; to != from && !slices.Contains(r.to, to) && (!held || to != StateSuspended) {
-		err = errors.Join(err, fmt.Errorf("supervise: row %q moved %s from %s to %s, outside %v",
-			r.name, m.claim.Token, from, to, r.to))
+		err = errors.Join(err, fmt.Errorf("supervise: row %q moved %s from %s to %s, %w %v",
+			r.name, m.claim.Token, from, to, errOutsideRow, r.to))
 	}
 	m.reparkWake(ctx, dropped)
 	return err
 }
+
+// errOutsideRow is the fault of a decision that moved its claim to a state its row does not name
+// among its ends (Machine.handle). The row's error wraps it, so a reader tells that fault apart
+// from the decision's own answer with errors.Is, whatever the error's other words, and a test that
+// reads the logs finds it by this text alone.
+var errOutsideRow = errors.New("outside the states its row names")
 
 // ReleaseUncertainLaunch is the only path out of the persisted uncertain-launch state. The daemon
 // calls it only after reconciliation proves the unrecorded predecessor absent or reaped; concurrent
@@ -3988,44 +3994,26 @@ func (m *Machine) startLeftWhileParked(ctx context.Context, kind WakeKind, again
 // startReadFailed ends a launch whose judge could not read the issue's record (startLeftWhileParked)
 // as relaunchRefused ends one the lifecycle recheck could not make, with the read's own line, which
 // names the start's work, so an operator reads the read's failure rather than a lifecycle check's,
-// and tries the launch again at the probe interval, under kind (retryLaunchAtProbe). It does so for
-// a claim left launching with no process and as much for a launch the previous daemon left, which
-// the boot released to queued (Claim.ReleasedLaunch): nothing else makes the boot's relaunch again
-// before the next restart, so a read that failed once would leave the claim queued with no process
-// until then. A rebuild's relaunch, written launching, is tried again the same way.
+// and tries the launch again at the probe interval, under kind (retryLaunchAtProbe).
 func (m *Machine) startReadFailed(ctx context.Context, kind WakeKind, again func(context.Context) error, line string, start StartWork, err error) error {
 	m.log.Warn(line, "phase", string(start.Phase), "generation", start.Generation, "error", err)
-	if m.claim.Locator != nil || (!slices.Contains(live, m.claim.State) && !m.claim.ReleasedLaunch()) {
-		return err
-	}
 	return m.retryLaunchAtProbe(ctx, kind, again, err)
 }
 
 // pendingWorkHolds is whether the claim holds a task its launch may go on for although the start
 // the launch waited for is of work its issue has left (startLeftWhileParked): a task that hands
 // the claim work (HoldsWork; a task of news alone hands none), that no turn has taken, and that
-// every fence its send drops a task by on a read of the issue's record still holds (sendPending):
-// its phase and run (phaseHolds), the production check look it was queued for (lookHolds), its
-// tree's taking of a retro's wake (retroWakeHolds) and the retro after a close it is of
-// (retroAfterCloseHolds). A launch that went on for a task its send then drops would start a
-// process for work that is gone. An operator's own task, which no fence names, holds. A claim
-// that holds no such task answers false. The error is a fence's read.
+// its send would deliver rather than drop (pendingDrop, the drops sendPending makes). A launch that
+// went on for a task its send then drops would start a process for work that is gone. An
+// operator's own task, which no drop names, holds. A claim that holds no such task answers false.
+// The error is a drop's read.
 func (m *Machine) pendingWorkHolds(ctx context.Context) (bool, error) {
 	p := m.claim.Pending
 	if !HoldsWork(p) || !p.ConfirmedAt.IsZero() {
 		return false, nil
 	}
-	holds, err := m.phaseHolds(ctx, *p)
-	if err == nil && holds {
-		holds, err = m.lookHolds(ctx, *p)
-	}
-	if err == nil && holds && p.RetroWake() {
-		holds, err = m.retroWakeHolds(ctx)
-	}
-	if err == nil && holds && p.RetroRun > 0 {
-		holds, err = m.retroAfterCloseHolds(ctx, *p)
-	}
-	return holds, err
+	drop, err := m.pendingDrop(ctx, *p)
+	return err == nil && drop == keepsTask, err
 }
 
 // startLeft ends a start's launch that waited and whose work the issue left during the wait, over
@@ -6344,12 +6332,14 @@ func NormalizeClaim(c *Claim) (enrollment *Enrollment, changed bool) {
 		c.SuspendedBy, changed = "", true
 	}
 	if c.Locator != nil && c.Start != (StartWork{}) {
-		// A daemon of the release before migration 20261130114611 never names the start's
-		// columns, so after a rollback a row it writes over a process it started keeps the start
-		// this release wrote, and the next try of a relaunch after that process's death would be
-		// judged by it (launchTries). Cleared at the boot's read of the row (internal/daemon's
-		// restore) and at the machine's claim writes (stored), the start judges no launch after
-		// the process the row records.
+		// A rollback that did not run the way back of migration 20261130114611 (its header) keeps
+		// the start's columns, and a daemon of the release before never names them, so a row it
+		// writes over a process it started keeps the start this release wrote, and the next try of
+		// a relaunch after that process's death would be judged by it (launchTries). Cleared at the
+		// boot's read of the row (internal/daemon's restore) and at the machine's claim writes
+		// (stored), that start judges no launch after the process a row records. A row that
+		// release left launching with no process, in the middle of such a relaunch, records none,
+		// so it keeps the old start, and the boot's relaunch of it is judged by that start.
 		c.Start, changed = StartWork{}, true
 	}
 	if c.Locator == nil {
