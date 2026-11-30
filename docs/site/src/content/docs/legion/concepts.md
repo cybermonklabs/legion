@@ -699,7 +699,9 @@ an issue whose plan has no reviewer step and a base that requires an approving r
 also tells the architect which review is missing. Nothing holds the head that merges to the head a
 reviewer approved: a repository that wants its newest push reviewed says so in its own rulesets.
 The merger's own merge of the base, below, is no exception: its new head needs no new review, and
-the merger merges it once the checks the repository requires pass.
+the merger merges it once the checks the repository requires pass. Where the base's own rules
+require an approving review and drop an approval on a push, or require an approval of the last
+push, the merger asks the reviewer for that approval and merges once it is given.
 
 When a merge fails, the decision is the merger's, on GitHub's own answer: wait for what GitHub
 waits for, merge again at the head it re-reads, or tell the architect what no worker can do — a
@@ -726,6 +728,22 @@ merger enqueues that head once more, says so on the issue, and the issue stays i
 head GitHub reports dirty conflicts with the base itself, which the merger merges forward; a merge
 state GitHub answers unknown is asked again on the merger's own backoff for up to five minutes and
 then read the same way.
+
+GitHub can also keep an entry in the queue as `UNMERGEABLE` and not take it out: with no merge
+group, or with a merge group on which a required check failed. Then no removal comes, the merge
+state can stay unknown for many minutes, and the daemon's two conflict reads find nothing. So at
+each read of its watch that gives `UNMERGEABLE`, the merger decides the cause itself, in its own
+turn, with `git merge-tree` of the head, in this order. A head that conflicts with the tip of the
+base: the merger takes the entry out, merges the base forward as above, and queues the new head
+once the required checks pass. A required check that failed on the entry's own merge group: the
+merger takes the entry out and decides it as a check that failed. A head that conflicts only with
+the merge group of an entry ahead: the merger makes no forward merge and keeps its entry in the
+queue while that entry is queued; once no entry ahead conflicts and its entry is still
+`UNMERGEABLE` with no merge group, it takes the entry out and queues the same head once more, the
+head's one further enqueue. A read that fails decides nothing until the next read. The merger
+records each of these acts in a comment on the issue whose first line starts
+`Merge queue entry UNMERGEABLE at <head>:`, and a removal that such a comment records is its own
+act, not a person's dequeue. The daemon adds no read, wake or timer for it.
 
 What closes the issue is the daemon's own reading of the merged pull request, by GitHub's webhook
 or by its own read: it writes `done`, whether the merger's completion arrived before that or after
