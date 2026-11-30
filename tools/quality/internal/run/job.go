@@ -372,6 +372,25 @@ func (e *executor) leftRunning(js *jobState) {
 	}
 }
 
+// keepGroup records the process group of the step identity, which has just ended, for the job's
+// end to check, when work of it still runs; and drops each kept group that has ended since. A
+// number is kept only while its group lives, so the job's end never signals one the kernel may
+// have given another group.
+func (js *jobState) keepGroup(identity string, pgid int) {
+	for id, p := range js.groups {
+		if !proc.GroupAlive(p) {
+			delete(js.groups, id)
+		}
+	}
+	if !proc.GroupAlive(pgid) {
+		return
+	}
+	if js.groups == nil {
+		js.groups = map[string]int{}
+	}
+	js.groups[identity] = pgid
+}
+
 // unread records a step the job does not run, so an expression that reads it is refused.
 func (js *jobState) unread(s *Step, why string) {
 	if s.ID == "" {
@@ -707,10 +726,7 @@ func (e *executor) script(js *jobState, s *Step, c Contexts, extraEnv map[string
 	js.mu.Lock()
 	res.Log = filepath.Join(js.logs, fmt.Sprintf("%03d-%s.log", len(js.results), sanitize(s.Display())))
 	js.results = append(js.results, res.Log)
-	if js.groups == nil {
-		js.groups = map[string]int{}
-	}
-	js.groups[res.Identity] = out.PID
+	js.keepGroup(res.Identity, out.PID)
 	js.mu.Unlock()
 	writeLog(res.Log, cmd, out)
 	effect, ferr := readFileCommands(fileCmd)
