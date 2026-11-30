@@ -467,7 +467,7 @@ const SCALE = new Set([0, 2, 4, 8, 12, 16, 24, 32]);
 const SIZES = new Set(["12px", "14px", "20px"]);
 
 /** The surfaces of R1 each audit reads, as the seed made them. */
-async function surfaces(page: Page, seeds: R1Seeds, width: number) {
+async function surfaces(page: Page, seeds: R1Seeds) {
   return [
     async () => openInboxItem(page, seeds.question.askId),
     async () => page.goto(`/issues/${seeds.root}`),
@@ -494,7 +494,7 @@ for (const width of WIDTHS) {
     const seeds = await seedR1Shapes();
     await at(page, width);
     const touch = test.info().project.use.hasTouch === true;
-    for (const open of await surfaces(page, seeds, width)) {
+    for (const open of await surfaces(page, seeds)) {
       await open();
       await page.waitForLoadState("networkidle");
       for (const control of await designControls(page)) {
@@ -510,7 +510,7 @@ for (const width of WIDTHS) {
   }) => {
     const seeds = await seedR1Shapes();
     await at(page, width);
-    for (const open of await surfaces(page, seeds, width)) {
+    for (const open of await surfaces(page, seeds)) {
       await open();
       await page.waitForLoadState("networkidle");
       const off = await page.evaluate((selector) => {
@@ -557,7 +557,7 @@ for (const width of WIDTHS) {
   }) => {
     const seeds = await seedR1Shapes();
     await at(page, width);
-    for (const open of await surfaces(page, seeds, width)) {
+    for (const open of await surfaces(page, seeds)) {
       await open();
       await page.waitForLoadState("networkidle");
       const sizes = await page.evaluate((selector) => {
@@ -583,7 +583,7 @@ for (const width of WIDTHS) {
   test(`audit: no surface scrolls sideways at ${width}${tags}`, async ({ page }) => {
     const seeds = await seedR1Shapes();
     await at(page, width);
-    for (const open of await surfaces(page, seeds, width)) {
+    for (const open of await surfaces(page, seeds)) {
       await open();
       // The header and the card are read once they are drawn, as the other audits read them: a
       // page still loading draws neither, and so holds no box to read.
