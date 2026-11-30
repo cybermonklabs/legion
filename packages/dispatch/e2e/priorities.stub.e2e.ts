@@ -146,7 +146,7 @@ test("the priorities page lists priority work in backlog or icebox and moves the
   const priorityRow = priorities.getByRole("row", { name: new RegExp(scene.priority) });
   const rowNames = () =>
     priorities
-      .locator("[data-issue-row]")
+      .locator("[data-priority-row]")
       .evaluateAll((rows) => rows.map((drawn) => drawn.getAttribute("aria-label") ?? ""));
   await loadWithStorage(page, `/priorities?p.f.${FORMER_COLUMN_ID}=${heldCount}`, {
     [PRIORITIES_KEY]: formerHiddenLayout,
