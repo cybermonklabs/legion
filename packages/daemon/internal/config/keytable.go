@@ -345,7 +345,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_background_hours", Default: "`4`", RequiredBy: "no",
-			Description: "How many hours the background work a phase worker's own session reports may stand before the daemon names that worker to its architect, once and with nothing sent; decimals allowed, and a value at or below `worker_silence_minutes` is refused.",
+			Description: "Hours before the daemon notifies the architect of reported background work or an activity hold on working-copy adoption. The notice does not release the hold. Decimals are allowed. The value must exceed `worker_silence_minutes`.",
 			Read:        reads(readHours, func(f *fileConfig, v *time.Duration) { f.WorkerBackground = v }),
 		},
 		{

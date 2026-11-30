@@ -3,6 +3,7 @@ package webhook
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -16,9 +17,8 @@ const BodyBudgetEnvVar = "ENVOY_WEBHOOK_BODY_BUDGET"
 // WebhookConfig holds parsed configuration for enabled webhook providers.
 // Nil pointer = provider not enabled.
 type WebhookConfig struct {
-	GitHub     *GitHubWebhook
-	Slack      *SlackWebhook
-	GhostWispr *GhostWisprWebhook
+	GitHub *GitHubWebhook
+	Slack  *SlackWebhook
 	// BodyBudget is the bytes of webhook body the listener holds at once across every route
 	// (BodyBudget), from BodyBudgetEnvVar: a positive whole number of bytes, DefaultBodyBudget
 	// when unset or blank.
@@ -46,14 +46,29 @@ type SlackWebhook struct {
 	Secret string
 }
 
-// GhostWisprWebhook holds Ghost Wispr-specific webhook configuration. Secret is never empty:
-// LoadWebhookConfig refuses the start when ENVOY_GHOSTWISPR_SIGNING_SECRET is empty.
-type GhostWisprWebhook struct {
-	Secret string
+// Provider is one webhook provider ENVOY_WEBHOOKS can name: its name, the variables a start that
+// names it must set, each to a value that is not blank, and how its configuration is read.
+type Provider struct {
+	Name     string
+	Required []string
+	load     func(cfg *WebhookConfig) error
 }
 
-// LoadWebhookConfig parses ENVOY_WEBHOOKS, validates required secrets and reads the body budget
-// (parseBodyBudget).
+// providers is every webhook provider ENVOY_WEBHOOKS takes. LoadWebhookConfig refuses any other
+// name, so a provider is an entry here and nowhere else.
+var providers = []Provider{
+	{Name: "github", Required: []string{"ENVOY_GITHUB_WEBHOOK_SECRET", "ENVOY_REVIEWER_APP_ID"}, load: loadGitHub},
+	{Name: "slack", Required: []string{"ENVOY_SLACK_SIGNING_SECRET"}, load: loadSlack},
+}
+
+// Providers is a copy of every webhook provider ENVOY_WEBHOOKS takes, in the order the table
+// lists them.
+func Providers() []Provider {
+	return slices.Clone(providers)
+}
+
+// LoadWebhookConfig parses ENVOY_WEBHOOKS, validates each named provider's required variables
+// and reads the body budget (parseBodyBudget).
 func LoadWebhookConfig() (*WebhookConfig, error) {
 	budget, err := parseBodyBudget(os.Getenv(BodyBudgetEnvVar))
 	if err != nil {
@@ -70,54 +85,52 @@ func LoadWebhookConfig() (*WebhookConfig, error) {
 		if p == "" {
 			continue
 		}
-		switch p {
-		case "github":
-			secret := strings.TrimSpace(os.Getenv("ENVOY_GITHUB_WEBHOOK_SECRET"))
-			if secret == "" {
-				return nil, fmt.Errorf("ENVOY_GITHUB_WEBHOOK_SECRET required when github enabled")
-			}
-			trigger := strings.TrimSpace(os.Getenv("ENVOY_GITHUB_MENTION_TRIGGER"))
-			if trigger == "" {
-				trigger = "@legion"
-			}
-			renames, err := ghrename.Parse(os.Getenv("ENVOY_GITHUB_REPOSITORY_RENAMES"))
-			if err != nil {
-				return nil, fmt.Errorf("ENVOY_GITHUB_REPOSITORY_RENAMES: %w", err)
-			}
-			reviewerAppID := strings.TrimSpace(os.Getenv("ENVOY_REVIEWER_APP_ID"))
-			if reviewerAppID == "" {
-				return nil, fmt.Errorf("ENVOY_REVIEWER_APP_ID required when github enabled")
-			}
-			// A verdict App id that is not a GitHub App's would match no suite and leave the
-			// filter off without a word, so it refuses the start; unset or blank is no verdict App.
-			verdictAppID := strings.TrimSpace(os.Getenv("ENVOY_VERDICT_APP_ID"))
-			if verdictAppID != "" && !contracts.IsGithubAppID(verdictAppID) {
-				return nil, fmt.Errorf("ENVOY_VERDICT_APP_ID %q is not a GitHub App id: a whole number above 0, with no leading zero; leave it unset for no verdict App", verdictAppID)
-			}
-			cfg.GitHub = &GitHubWebhook{
-				Secret:            secret,
-				MentionTrigger:    trigger,
-				ReviewerAppID:     reviewerAppID,
-				VerdictAppID:      verdictAppID,
-				RepositoryRenames: renames,
-			}
-		case "slack":
-			secret := strings.TrimSpace(os.Getenv("ENVOY_SLACK_SIGNING_SECRET"))
-			if secret == "" {
-				return nil, fmt.Errorf("ENVOY_SLACK_SIGNING_SECRET required when slack enabled")
-			}
-			cfg.Slack = &SlackWebhook{Secret: secret}
-		case "ghostwispr":
-			secret := strings.TrimSpace(os.Getenv("ENVOY_GHOSTWISPR_SIGNING_SECRET"))
-			if secret == "" {
-				return nil, fmt.Errorf("ENVOY_GHOSTWISPR_SIGNING_SECRET required when ghostwispr enabled")
-			}
-			cfg.GhostWispr = &GhostWisprWebhook{Secret: secret}
-		default:
+		i := slices.IndexFunc(providers, func(provider Provider) bool { return provider.Name == p })
+		if i < 0 {
 			return nil, fmt.Errorf("unknown webhook provider %q in ENVOY_WEBHOOKS", p)
+		}
+		for _, name := range providers[i].Required {
+			if strings.TrimSpace(os.Getenv(name)) == "" {
+				return nil, fmt.Errorf("%s required when %s enabled", name, p)
+			}
+		}
+		if err := providers[i].load(cfg); err != nil {
+			return nil, err
 		}
 	}
 	return cfg, nil
+}
+
+// loadGitHub reads the github provider's configuration, its required variables already checked.
+func loadGitHub(cfg *WebhookConfig) error {
+	trigger := strings.TrimSpace(os.Getenv("ENVOY_GITHUB_MENTION_TRIGGER"))
+	if trigger == "" {
+		trigger = "@legion"
+	}
+	renames, err := ghrename.Parse(os.Getenv("ENVOY_GITHUB_REPOSITORY_RENAMES"))
+	if err != nil {
+		return fmt.Errorf("ENVOY_GITHUB_REPOSITORY_RENAMES: %w", err)
+	}
+	// A verdict App id that is not a GitHub App's would match no suite and leave the filter off
+	// without a word, so it refuses the start; unset or blank is no verdict App.
+	verdictAppID := strings.TrimSpace(os.Getenv("ENVOY_VERDICT_APP_ID"))
+	if verdictAppID != "" && !contracts.IsGithubAppID(verdictAppID) {
+		return fmt.Errorf("ENVOY_VERDICT_APP_ID %q is not a GitHub App id: a whole number above 0, with no leading zero; leave it unset for no verdict App", verdictAppID)
+	}
+	cfg.GitHub = &GitHubWebhook{
+		Secret:            strings.TrimSpace(os.Getenv("ENVOY_GITHUB_WEBHOOK_SECRET")),
+		MentionTrigger:    trigger,
+		ReviewerAppID:     strings.TrimSpace(os.Getenv("ENVOY_REVIEWER_APP_ID")),
+		VerdictAppID:      verdictAppID,
+		RepositoryRenames: renames,
+	}
+	return nil
+}
+
+// loadSlack reads the slack provider's configuration, its required variable already checked.
+func loadSlack(cfg *WebhookConfig) error {
+	cfg.Slack = &SlackWebhook{Secret: strings.TrimSpace(os.Getenv("ENVOY_SLACK_SIGNING_SECRET"))}
+	return nil
 }
 
 // parseBodyBudget reads BodyBudgetEnvVar: unset or blank is DefaultBodyBudget, and otherwise a

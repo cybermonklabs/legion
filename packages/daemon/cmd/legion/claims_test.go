@@ -177,6 +177,14 @@ func (s *memoryClaims) ClaimByBootTokenHash(_ context.Context, hash []byte) (sup
 	return supervise.Claim{}, false, nil
 }
 
+// ReadClaim is the row of token, as the store's own read answers it; these rows keep no delivery.
+func (s *memoryClaims) ReadClaim(_ context.Context, token legionclaim.Token) (supervise.Claim, bool, error) {
+	s.rowsMu.Lock()
+	defer s.rowsMu.Unlock()
+	row, known := s.rows[token]
+	return row, known, nil
+}
+
 // The tree barrier is the store's, held to its own tests: here every tree is open at epoch 1, and
 // a close's cleanup releases the tree through the runtime at once. No tree is ever created here
 // (treelifecycle.Lifecycle.Created), so the open runs its created for none of them: this fake
@@ -945,7 +953,7 @@ func TestClaimsPrintsTheDaemonsRefusalAndFails(t *testing.T) {
 				return append(args, "--tree", "LEGION-208", "--issue", "LEGION-210", "--role", "controller",
 					"--prompt-file", writeFile(d.t, "controller.md", "Control."))
 			},
-			want: `the daemon answered 400 Bad Request: role "controller" is not a role`,
+			want: `the daemon answered 400 Bad Request: role "controller" is not one of architect, planner, implementer, tester, reviewer, merger`,
 		},
 		{
 			name: "a bearer the daemon does not hold",

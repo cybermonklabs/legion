@@ -536,6 +536,13 @@ type knownSessionsQuery struct {
 	ID []string `query:"id"`
 }
 
+// handoffBodiesQuery is GET /api/v1/issues/{key}/handoffs/bodies's query.
+type handoffBodiesQuery struct {
+	// IDs is the handoffs whose bodies to read, once, separated by commas: 1 to
+	// contracts.HandoffBodiesMaxIDs whole uuids, each named once (parseHandoffBodyIDs).
+	IDs string `query:"ids"`
+}
+
 // issueAsksQuery is GET /api/v1/issues/{key}/asks's query.
 type issueAsksQuery struct {
 	// State filters the list: all, open or answered.
