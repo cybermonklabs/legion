@@ -1674,10 +1674,11 @@ test("the spec is the document the issue names by its id, not the one flagged pr
   ]);
 });
 
-// The coverage read names a requirement by its words with every `://` word left out
-// (`api/results.go`'s `blockWords`), so the document a requirement cites is read from the
-// block's own source, which the reference read names it by. A document of no role is named by
-// the page's word for a document, never by its file name.
+// The coverage read names a requirement by its words with every link's target left out, a
+// `dispatch://` reference written as one among them (`api/results.go`'s `blockWords`), so the
+// document a requirement cites is read from the block's own source, which the reference read
+// names it by. A document of no role is named by the page's word for a document, never by its
+// file name.
 test("a requirement whose source cites a document carries its chip, whatever words name it", () => {
   const notes = artifact("artifact-notes", "notes-md", "notes.md");
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);
@@ -3561,10 +3562,11 @@ test("a node holds the server's reading of its text where its read sends one", (
   }
 });
 
-// The coverage read's and the results read's plain words leave out every
-// `dispatch://` word of a statement and a check, and a block's stored excerpt stops at 480 runes.
-// Each read also sends the server's reading of the whole text (`text_tree`), which keeps
-// every reference, and a node's words are that reading's (`nodeWords`).
+// The coverage read's and the results read's plain words of a statement and a check leave out
+// every link's target, a `dispatch://` reference written as one among them, and a block's stored
+// excerpt stops at 480 runes. Each read also sends the server's reading of the whole text
+// (`text_tree`), which keeps every reference, and a node's words are that reading's
+// (`nodeWords`): the plain words below stand for words that left a reference out.
 test("the words of a statement, a check and a block keep the references of their reading", () => {
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);
   const checks = artifact("artifact-verification", VERIFICATION, "verification.md");
