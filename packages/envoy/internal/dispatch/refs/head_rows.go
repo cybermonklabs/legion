@@ -473,7 +473,7 @@ var headRowsView = func() string {
 		union all
 		select moved.to_id, moves.hop + 1
 		from moves
-		cross join lateral (` + movedToStepSQL("moves.address", "true") + `) moved
+		cross join lateral (` + MovedToStepSQL("moves.address", "true") + `) moved
 		where moved.to_kind = '` + BlockNodeKind + `' and moves.hop < ` + fmt.Sprint(graphstore.MovedToHops) + `
 	), wanted (kind, address) as (
 		` + headWholeSQL(`node_kind, node_address`) + `

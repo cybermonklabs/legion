@@ -140,10 +140,11 @@ const textThreadsSQL = `
 // An address reaches a text, as refs.TreeMovedTo carries the address of a comment of the issue's
 // own to a node (resolveTextThreads), where it is one, and where it is the start of a walk of
 // moved_to tuples of at most graphstore.MovedToHops steps, each the newest standing moved_to of its
-// address (otherTextMovedToStep), that ends at a block of a text or at the same block id in a
-// document edited in that block's room (block_room_address, read as headRowsView reads it), the
-// end holding no such step of its own (ends): the walk is read back from its end, each step into
-// an address through graph_tuples_as_of_in and tested against that address's own step (reached).
+// address at the read's cut (refs.MovedToStepSQL), that ends at a block of a text or at the same
+// block id in a document edited in that block's room (block_room_address, read as headRowsView
+// reads it), the end holding no such step of its own (ends): the walk is read back from its end,
+// each step into an address through graph_tuples_as_of_in and tested against that address's own
+// step (reached).
 //
 // The heads are each first comment written by $2, of another issue, one that answers nothing,
 // that holds an anchor, and whose current anchored_in (textCommentAnchoredIn) names an address
@@ -196,7 +197,7 @@ var otherTextCommentsStatement = `
 			where texts.kind = '` + refs.BlockNodeKind + `' and document.ref_key is not null
 		) ended
 		where not exists (
-			select 1 from (` + otherTextMovedToStep("ended.id") + `
+			select 1 from (` + refs.MovedToStepSQL("ended.id", otherTextCutBound) + `
 			) step
 			where step.to_kind = '` + refs.BlockNodeKind + `')
 	),
@@ -211,7 +212,7 @@ var otherTextCommentsStatement = `
 			  and t.from_kind = '` + refs.BlockNodeKind + `' and t.seq <= $3 and ($4::timestamptz is null or t.at <= $4)
 			offset 0
 		) entering
-		cross join lateral (` + otherTextMovedToStep("entering.from_id") + `
+		cross join lateral (` + refs.MovedToStepSQL("entering.from_id", otherTextCutBound) + `
 		) step
 		where reached.hop < ` + fmt.Sprint(graphstore.MovedToHops) + `
 		  and step.to_kind = '` + refs.BlockNodeKind + `' and step.to_id = reached.id
@@ -249,23 +250,9 @@ var otherTextCommentsStatement = `
 	       array(select b.node_id from comment_blocks b where b.comment_id = m.id and b.position is not null order by b.position)
 	from members m join heads h on h.id = m.head`
 
-// otherTextMovedToStep is one step of a walk of the moved_to tuples from the block address the
-// SQL from names, at the read's cut, as refs.TreeMovedTo takes one (refs' movedToStepSQL): of its
-// moved_to tuples, the newest to each far end by time and then seq, kept while it asserts and ends
-// at a block or an ask, the newest of those, read through graph_tuples_as_of_out.
-func otherTextMovedToStep(from string) string {
-	return `
-				select held.to_kind, held.to_id from (
-					select distinct on (t.to_kind, t.to_id) t.to_kind, t.to_id, t.asserted, t.at, t.seq
-					from graph_tuples t
-					where t.from_kind = '` + refs.BlockNodeKind + `' and t.from_id = ` + from + ` and t.kind = '` + graphstore.TupleMovedTo + `'
-					  and t.to_kind <> '` + graphstore.KindValue + `' and t.seq <= $3 and ($4::timestamptz is null or t.at <= $4)
-					order by t.to_kind, t.to_id, t.at desc, t.seq desc
-				) held
-				where held.asserted and held.to_kind in ('` + refs.BlockNodeKind + `', '` + graphstore.KindAsk + `')
-				order by held.at desc, held.seq desc
-				limit 1`
-}
+// otherTextCutBound is the read's cut as otherTextCommentsStatement binds it, $3 its seq and $4
+// its time, null for the head's, as a bound of the moved_to step it takes (refs.MovedToStepSQL).
+const otherTextCutBound = `t.seq <= $3 and ($4::timestamptz is null or t.at <= $4)`
 
 // viewTextCommentsStatement is textCommentsStatement over the newest comments of threads on text
 // alone, which a view's read of its rows chooses from (chooseViewText): of every comment of a

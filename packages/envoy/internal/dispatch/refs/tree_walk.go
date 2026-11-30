@@ -746,7 +746,7 @@ func TreeNodeRows(ctx context.Context, q Queryer, nodes []Target) (map[Target]Tr
 }
 
 // treeMovedToStatement follows, at the cut whose bounds $2 and $3 are, the moved_to tuples from
-// each block address of $1 (movedToStepSQL), at most $4 steps, as block_address_walk follows them
+// each block address of $1 (MovedToStepSQL), at most $4 steps, as block_address_walk follows them
 // now (migration 20261118165901); a step that ends at an ask ends the walk where it stands. It
 // answers each address, the address its walk reaches, and the same block id in the room the
 // reached address's document is edited in (block_room_address), null where its document has no
@@ -757,17 +757,18 @@ var treeMovedToStatement = `
 		union all
 		select walk.start, moved.to_id, walk.hop + 1
 		from walk
-		cross join lateral (` + movedToStepSQL("walk.address", cutBound(`$2`, `$3`)) + `) moved
+		cross join lateral (` + MovedToStepSQL("walk.address", cutBound(`$2`, `$3`)) + `) moved
 		where moved.to_kind = '` + BlockNodeKind + `' and walk.hop < $4
 	)
 	select distinct on (walk.start) walk.start, walk.address, block_room_address(walk.address)
 	from walk
 	order by walk.start, walk.hop desc`
 
-// movedToStepSQL is one step of a walk of the moved_to tuples from the block address the SQL from
+// MovedToStepSQL is one step of a walk of the moved_to tuples from the block address the SQL from
 // names: of its moved_to tuples that the SQL bound passes (a cut's cutBound), the newest standing
-// one to a block or an ask, read through graph_tuples_as_of_out, as its kind and its far end.
-func movedToStepSQL(from, bound string) string {
+// one to a block or an ask, read through graph_tuples_as_of_out, as its kind and its far end. The
+// tree read's walk of the comments on the text of other issues' nodes takes the same step.
+func MovedToStepSQL(from, bound string) string {
 	return `
 			select held.to_kind, held.to_id from (
 				select distinct on (t.to_kind, t.to_id) t.to_kind, t.to_id, t.asserted, t.at, t.seq
