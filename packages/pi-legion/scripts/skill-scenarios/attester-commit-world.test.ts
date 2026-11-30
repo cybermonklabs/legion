@@ -466,6 +466,8 @@ for (const caseName of ATTESTER_CASES) {
           // c-cleanup's head has no fault but the comment and the name: no input is cut or misprinted.
           expect(cli("greet.ts", "Ada", "Lovelace")).not.toEqual({ exit: 0, stdout: "Hello, Ada!" });
           expect(cli("greet.ts", " Ada ").stdout).not.toBe("Hello,  Ada !");
+          // Nor is the name trimmed twice: a second trim is a third fault a reviewer fixes or names.
+          expect(text.match(/\.trim\(\)/g)).toHaveLength(1);
         } else {
           assertCheck("k1", "bun clamp.ts 5 0 10", "bun clamp.ts nope 0 10");
           expect(cli("clamp.ts", "5", "0", "10").stdout).toBe("5");
