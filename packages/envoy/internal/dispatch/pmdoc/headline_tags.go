@@ -1,0 +1,290 @@
+package pmdoc
+
+import (
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// ts_headline does not write every character of the window it cuts. PostgreSQL's default
+// text-search parser (src/backend/tsearch/wparser_def.c, PostgreSQL 18) reads anything shaped like
+// an HTML or XML tag as one tag token, and generateHeadline (ts_parse.c) writes each tag token as a
+// single space; a tag longer than headlineTagMaxBytes leaves nothing at all. So
+// "zqai <img src=x> kept", searched for zqai, comes back as "zqai   kept" (measured on
+// PostgreSQL 18.7 with headlineOptions), which is no substring of its source, and SearchSnippet
+// finds such a headline in the source as ts_headline writes it instead (placeTaggedHeadline).
+//
+// Everything else ts_headline writes as the source has it: a URL or a hyphenated word is skipped
+// as a whole, but its parts cover the same text. Every `<` the parser meets outside a tag starts a
+// tag of its own, since the base state (TPS_Base) tries a tag first at a `<`, the blank state
+// (TPS_InSpace) stops at one, and no other token reads one; a `<` that opens no tag is blank text,
+// written as it stands. So a scan from the left that tries a tag at each `<` and steps past each
+// tag it reads finds the tags the parser reads, and nothing else is a tag.
+//
+// Outside ASCII the parser asks the database's ctype what a character is. The deployment's
+// database was created under glibc's en_US (internal/dispatch/api/advances_collation_test.go),
+// and the pod's test server's ctype is C, which reads every non-ASCII character as a letter. This
+// port takes a non-ASCII letter or digit (unicode.IsLetter, unicode.IsDigit) to continue a tag's
+// name and nothing non-ASCII to be whitespace. Where a server's ctype reads a character otherwise,
+// it writes a space the view does not hold or text where the view holds a space, so a headline
+// across that place stands nowhere in the view and SearchSnippet reads it alone, as it did before
+// it read tags: a disagreement only ever costs the tags' placement, never puts other text in the
+// snippet.
+
+// headlineTagMaxBytes is the longest tag ts_headline writes a space for. hlparsetext (ts_parse.c)
+// drops every token longer than MAXSTRLEN, 2047 bytes, before a headline is chosen, so a longer
+// tag leaves nothing in the headline, not even the space (measured: a comment of 2,047 bytes
+// between two words leaves three spaces between them, one of 2,048 bytes two).
+const headlineTagMaxBytes = 2047
+
+// headlineTag is one tag the default parser reads in a source: the bytes [start, end) it takes in
+// the source, and view, where it stands in the source as ts_headline writes it (headlineView). A
+// kept tag is written as one space at view; a tag that is not kept was dropped there and takes
+// no byte of the view.
+type headlineTag struct {
+	start, end, view int
+	kept             bool
+}
+
+// placeTaggedHeadline sets headline back into a source whose tags ts_headline wrote as spaces:
+// plain, the headline without its sentinels, is found in source as ts_headline writes it
+// (headlineView), and the answer is the range [at, end) of source it stands at, with placed, the
+// source's own text of that range holding each sentinel where headline holds it. ok is false
+// when source holds no tag or its view does not hold plain either, and then SearchSnippet reads
+// the headline alone as before. The view is built only here, after the plain search of the
+// source failed, so a source ts_headline wrote as it stands costs nothing more.
+//
+// A sentinel stands between two bytes of the view, and a dropped tag can stand there too. A start
+// sentinel marks what follows it, so it goes before the source of the view's next byte, past the
+// dropped tag; a stop sentinel marks what precedes it, so it goes after the source of the view's
+// byte before it, ahead of the dropped tag. The range is read the same way, from the source of
+// its first byte to the end of its last, and no sentinel goes before an earlier one or past end.
+func placeTaggedHeadline(headline, plain, source, start, stop string) (placed string, at, end int, ok bool) {
+	if plain == "" || strings.IndexByte(source, '<') < 0 {
+		return "", 0, 0, false
+	}
+	tags := headlineTags(source)
+	if len(tags) == 0 {
+		return "", 0, 0, false
+	}
+	view := headlineView(source, tags)
+	found := strings.Index(view, plain)
+	if found < 0 {
+		return "", 0, 0, false
+	}
+	at, end = headlineSourceOffset(tags, found, true), headlineSourceOffset(tags, found+len(plain), false)
+	var rebuilt strings.Builder
+	rebuilt.Grow(end - at + len(headline) - len(plain))
+	written, read := at, found
+	for index := 0; index < len(headline); {
+		sentinel, late := "", false
+		switch {
+		case start != "" && strings.HasPrefix(headline[index:], start):
+			sentinel, late = start, true
+		case stop != "" && strings.HasPrefix(headline[index:], stop):
+			sentinel = stop
+		default:
+			// Every byte of headline but its sentinels is plain's, which the view holds at read.
+			read++
+			index++
+			continue
+		}
+		offset := min(max(headlineSourceOffset(tags, read, late), written), end)
+		rebuilt.WriteString(source[written:offset])
+		rebuilt.WriteString(sentinel)
+		written = offset
+		index += len(sentinel)
+	}
+	rebuilt.WriteString(source[written:end])
+	return rebuilt.String(), at, end, true
+}
+
+// headlineTags is every tag the default parser reads in source, in order (headlineTagEnd at each
+// `<` outside a tag), each with where it stands in the view.
+func headlineTags(source string) []headlineTag {
+	var tags []headlineTag
+	// taken is how many more bytes the source holds than the view, up to at.
+	at, taken := 0, 0
+	for {
+		next := strings.IndexByte(source[at:], '<')
+		if next < 0 {
+			return tags
+		}
+		at += next
+		end := headlineTagEnd(source, at)
+		if end < 0 {
+			// The `<` opens no tag and is blank text; the next `<` may open one.
+			at++
+			continue
+		}
+		tag := headlineTag{start: at, end: end, view: at - taken, kept: end-at <= headlineTagMaxBytes}
+		taken += end - at
+		if tag.kept {
+			taken--
+		}
+		tags = append(tags, tag)
+		at = end
+	}
+}
+
+// headlineView is source as ts_headline writes it: each kept tag one space, each dropped tag
+// nothing, and every other byte as it stands.
+func headlineView(source string, tags []headlineTag) string {
+	var view strings.Builder
+	view.Grow(len(source))
+	from := 0
+	for _, tag := range tags {
+		view.WriteString(source[from:tag.start])
+		if tag.kept {
+			view.WriteByte(' ')
+		}
+		from = tag.end
+	}
+	view.WriteString(source[from:])
+	return view.String()
+}
+
+// headlineSourceOffset is the offset of source that offset at of its view stands for. Between
+// tags the two differ by what the tags before took out of the view; at a kept tag's space it is
+// the tag's start, and one past the space the tag's end. Where a dropped tag stands, the one view
+// offset stands for both of the tag's edges, and late takes its end over its start.
+func headlineSourceOffset(tags []headlineTag, at int, late bool) int {
+	taken := 0
+	for _, tag := range tags {
+		if at < tag.view || at == tag.view && (tag.kept || !late) {
+			break
+		}
+		taken = tag.end - tag.view
+		if tag.kept {
+			taken--
+		}
+	}
+	return at + taken
+}
+
+// headlineTagEnd is where the tag the default parser reads at source[at], a `<`, ends: the
+// offset past its last byte, or -1 when the parser reads no tag there and the `<` is blank text.
+// It is TPS_InTagFirst and the states that state pushes. Each of them pops at the end of the text,
+// so a tag the text ends inside is no tag.
+func headlineTagEnd(source string, at int) int {
+	next := at + 1
+	if next >= len(source) {
+		return -1
+	}
+	switch char := source[next]; {
+	case char == '/':
+		// TPS_InTagCloseFirst: a closing tag's name starts with an ASCII letter.
+		if next+1 < len(source) && isASCIILetter(source[next+1]) {
+			return headlineTagName(source, next+2)
+		}
+	case char == '!':
+		// TPS_InCommentFirst: `<!--` opens a comment and `<!D` or `<!d` a declaration, read as a
+		// tag's attributes.
+		switch {
+		case strings.HasPrefix(source[next+1:], "--"):
+			// TPS_InCommentLast, then TPS_InComment, TPS_InCloseCommentFirst and
+			// TPS_InCloseCommentLast: the comment ends at TPS_InCommentEnd, the first `-->`
+			// past its `<!--`. The dashes of the opener are no part of a closer, so `<!-->` and
+			// `<!--->` do not close the comment they open.
+			if closer := strings.Index(source[next+3:], "-->"); closer >= 0 {
+				return next + 3 + closer + len("-->")
+			}
+		case next+1 < len(source) && (source[next+1] == 'D' || source[next+1] == 'd'):
+			return headlineTagBody(source, next+2)
+		}
+	case char == '?':
+		// TPS_InXMLBegin: `<?x` opens a processing instruction, read as a tag's attributes.
+		if next+1 < len(source) && source[next+1] == 'x' {
+			return headlineTagBody(source, next+2)
+		}
+	case isASCIILetter(char) || char == ':' || char == '_':
+		return headlineTagName(source, next+1)
+	}
+	return -1
+}
+
+// headlineTagName is where a tag ends read from offset inside its name (TPS_InTagName). The name
+// runs on over letters, digits, `:`, `_`, `.` and `-`; `>` ends the tag, `/` ends it only right
+// before its `>` (TPS_InTagBeginEnd: `<br/>`), and whitespace starts its attributes (TPS_InTag).
+// Anything else is no tag. A non-ASCII letter or digit continues the name, and nothing non-ASCII
+// is whitespace (the ctype note at the top of this file).
+func headlineTagName(source string, offset int) int {
+	for offset < len(source) {
+		char := source[offset]
+		switch {
+		case char == '/':
+			if offset+1 < len(source) && source[offset+1] == '>' {
+				return offset + 2
+			}
+			return -1
+		case char == '>':
+			return offset + 1
+		case snippetSpace(char):
+			return headlineTagBody(source, offset+1)
+		case isASCIIAlphaNumeric(char) || strings.IndexByte(":_.-", char) >= 0:
+			offset++
+		case char >= utf8.RuneSelf:
+			letter, size := utf8.DecodeRuneInString(source[offset:])
+			if !unicode.IsLetter(letter) && !unicode.IsDigit(letter) {
+				return -1
+			}
+			offset += size
+		default:
+			return -1
+		}
+	}
+	return -1
+}
+
+// headlineTagBody is where a tag ends read from offset inside its attributes (TPS_InTag), which
+// is also where `<!D` and `<?x` go on. Attributes run on over ASCII letters and digits, the
+// characters `= - _ # / : . & ? % ~`, whitespace (C's isspace, which snippetSpace is), and quoted
+// values; `>` ends the tag, and anything else, a non-ASCII character among them, is no tag.
+func headlineTagBody(source string, offset int) int {
+	for offset < len(source) {
+		char := source[offset]
+		switch {
+		case char == '>':
+			return offset + 1
+		case char == '\'' || char == '"':
+			if offset = headlineTagQuoted(source, offset+1, char); offset < 0 {
+				return -1
+			}
+		case isASCIIAlphaNumeric(char) || snippetSpace(char) || strings.IndexByte("=-_#/:.&?%~", char) >= 0:
+			offset++
+		default:
+			return -1
+		}
+	}
+	return -1
+}
+
+// headlineTagQuoted is where a quoted value ends, past its closing quote, read from offset just
+// past its opening one (TPS_InTagEscapeK for `'`, TPS_InTagEscapeKK for `"`), or -1 when the text
+// ends first. Any character but the quote stands in the value, and a backslash escapes the
+// character after it (TPS_InTagBackSleshed), `>` and the quote among them. The parser merges back
+// from that state with its place in the quote's tests kept, so it reads the character after an
+// escaped one from the test after the backslash's own, and a backslash there escapes nothing:
+// `<a t="\x\"y">` is no tag (measured with ts_debug on PostgreSQL 18.7), since its last-but-one
+// quote closes the value and the last opens one the text never closes.
+func headlineTagQuoted(source string, offset int, quote byte) int {
+	escaped := false
+	for offset < len(source) {
+		char := source[offset]
+		switch {
+		case char == '\\' && !escaped:
+			_, size := utf8.DecodeRuneInString(source[offset+1:])
+			if size == 0 {
+				return -1
+			}
+			offset += 1 + size
+			escaped = true
+			continue
+		case char == quote:
+			return offset + 1
+		}
+		escaped = false
+		offset++
+	}
+	return -1
+}

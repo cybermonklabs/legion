@@ -72,11 +72,21 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 // the code it is; the balancer never runs there, since it would take characters out of code.
 // Anywhere else the result is balanced when it is a cut of the source, and answered as it is when
 // it is the whole of it.
+//
+// The headline is found by the text ts_headline writes for the source: the source's own, but for
+// each tag its parser reads, which it writes as one space (placeTaggedHeadline), so
+// "zqai <img src=x> kept", which comes back as "zqai   kept" for zqai, is set back with its tag.
 func SearchSnippet(headline, source, start, stop string) string {
 	plain := strings.NewReplacer(start, "", stop, "").Replace(headline)
 	at := -1
 	if plain != "" {
 		at = strings.Index(source, plain)
+	}
+	end := at + len(plain)
+	if at < 0 {
+		if placed, from, to, ok := placeTaggedHeadline(headline, plain, source, start, stop); ok {
+			headline, at, end = placed, from, to
+		}
 	}
 	if at < 0 {
 		// A fallback for a source ts_headline did not read verbatim: with nothing to set the
@@ -87,7 +97,6 @@ func SearchSnippet(headline, source, start, stop string) string {
 		}
 		return BalanceCutMarkdown(headline)
 	}
-	end := at + len(plain)
 	if countWords(source) <= SearchSnippetWords {
 		return source[:at] + headline + source[end:]
 	}

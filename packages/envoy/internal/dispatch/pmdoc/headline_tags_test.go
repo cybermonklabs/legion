@@ -1,0 +1,231 @@
+package pmdoc
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+// A headline ts_headline wrote a tag of its source in is set back into the source with the tag
+// in place: the parser read the tag as one tag token, ts_headline wrote it as one space (or as
+// nothing when it is longer than 2047 bytes), and the headline is no substring of its source.
+// Each headline below is exactly what ts_headline answered for its source with search.go's
+// headlineOptions, measured on PostgreSQL 18.7; the checks beside each are what the snippet must
+// read as.
+func TestASearchSnippetKeepsTheTextItsHeadlineReadAsATag(t *testing.T) {
+	t.Parallel()
+	longComment := "<!-- " + strings.Repeat("x", 2100) + " -->"
+	for _, test := range []struct {
+		name, source, headline, want string
+		checks                       []func(t *testing.T, snippet string)
+	}{
+		{
+			// The tag is a space in the headline, which read alone as "zqai   kept".
+			name:     "a tag in a short body",
+			source:   "zqai <img src=x> kept",
+			headline: snippetStart + "zqai" + snippetStop + "   kept",
+			want:     snippetStart + "zqai" + snippetStop + " <img src=x> kept",
+			checks:   []func(*testing.T, string){readsText("zqai  kept"), readsHTML("<img src=x>")},
+		},
+		{
+			// The parser reads everything from `<!--` to `-->` as one comment, code spans and
+			// words alike, so the headline lost both spans' text and their inner backticks.
+			name:     "a comment's markers in two code spans",
+			source:   "Write `<!--` to open a comment and `-->` to close it",
+			headline: "Write ` ` to " + snippetStart + "close" + snippetStop,
+			want:     "Write `<!--` to open a comment and `-->` to " + snippetStart + "close" + snippetStop + " it",
+			checks:   []func(*testing.T, string){inCodeSpan("<!--"), inCodeSpan("-->")},
+		},
+		{
+			// The window starts past the opening backtick and `<b>`, inside the span.
+			name:     "tags in a code span",
+			source:   "Use `<b>bold</b>` for bold zqai text",
+			headline: "bold ` for bold " + snippetStart + "zqai" + snippetStop + " text",
+			want:     "Use `<b>bold</b>` for bold " + snippetStart + "zqai" + snippetStop + " text",
+			checks:   []func(*testing.T, string){inCodeSpan("<b>bold</b>")},
+		},
+		{
+			// The window starts inside a bold run and holds two tags: the widened cut keeps both,
+			// and the balancer drops the closer whose opener the cut left out.
+			name: "tags in a long body cut in the middle of prose",
+			source: "Some words open the comment before the bold part. **one two three four five six seven eight " +
+				"nine ten eleven twelve the new <b>gyroscope</b> rig today** and then the <img src=\"rig.png\" " +
+				"alt=\"rig\"> deploy goes out for the rest of the week until friday comes around again",
+			headline: "four five six seven eight nine ten eleven twelve the new  " + snippetStart + "gyroscope" +
+				snippetStop + "  rig today** and then the   deploy goes out for the rest",
+			want: "four five six seven eight nine ten eleven twelve the new <b>" + snippetStart + "gyroscope" +
+				snippetStop + "</b> rig today and then the <img src=\"rig.png\" alt=\"rig\"> deploy goes out for the rest",
+			checks: []func(*testing.T, string){readsNoBold, readsHTML("<b>", "</b>", `<img src="rig.png" alt="rig">`)},
+		},
+		{
+			// The window starts past the fence and past the `<p>` its first line opens with; each
+			// tag on the lines it holds is a space in the headline.
+			name: "tags in a fenced code block",
+			source: "We went over the whole plan for the next quarter with the platform team this morning and agreed " +
+				"on most of it before lunch.\n\n```html\n<div class=\"steps\">\n<p>step one alpha bravo charlie</p>\n" +
+				"<p>step two delta echo foxtrot</p>\n<p>step three golf hotel india</p>\n" +
+				"<div class=\"x\">run gyroscope calibrate now</div>\n<p>step four juliet kilo lima</p>\n" +
+				"<p>step five mike november oscar</p>\n</div>\n```\n\nThen report back to the platform team before " +
+				"the end of the week please.",
+			headline: "step two delta echo foxtrot \n step three golf hotel india \n run " + snippetStart + "gyroscope" +
+				snippetStop + " calibrate now \n step four juliet kilo lima \n step five mike november oscar",
+			want: "```html\n<p>step two delta echo foxtrot</p>\n<p>step three golf hotel india</p>\n<div class=\"x\">run " +
+				snippetStart + "gyroscope" + snippetStop + " calibrate now</div>\n<p>step four juliet kilo lima</p>\n" +
+				"<p>step five mike november oscar</p>",
+			checks: []func(*testing.T, string){inCodeBlock("gyroscope"), inCodeBlock(`<div class="x">run`)},
+		},
+		{
+			// A comment of 2,109 bytes is a token too long for ts_headline to write at all, so
+			// only the spaces around it stand between the two words.
+			name:     "a tag too long for ts_headline to write",
+			source:   "zqai " + longComment + " kept now",
+			headline: snippetStart + "zqai" + snippetStop + "  kept",
+			want:     snippetStart + "zqai" + snippetStop + " " + longComment + " kept now",
+			checks:   []func(*testing.T, string){readsText("zqai  kept now"), readsHTML(longComment)},
+		},
+		{
+			// `< 3 then` opens no tag and is the source's text; `<b>` and `</b>` are tags.
+			name:     "a `<` that opens no tag beside tags",
+			source:   "if 2 < 3 then <b>zqai</b> kept now",
+			headline: "then  " + snippetStart + "zqai" + snippetStop + "  kept",
+			want:     "if 2 < 3 then <b>" + snippetStart + "zqai" + snippetStop + "</b> kept now",
+			checks:   []func(*testing.T, string){readsText("if 2 < 3 then zqai kept now"), readsHTML("<b>", "</b>")},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop)
+			if got != test.want {
+				t.Fatalf("SearchSnippet(%q, %q) = %q, want %q", test.headline, test.source, got, test.want)
+			}
+			for _, check := range test.checks {
+				check(t, got)
+			}
+		})
+	}
+}
+
+// A headline the source's tags do not place either is read alone, exactly as one that was never
+// cut from its source. `zqai <a😀> kept`, searched for zqai, comes back as "zqai   kept" from the
+// pod's test server (measured on PostgreSQL 18.7 with headlineOptions), whose C ctype reads 😀 as
+// a letter and `<a😀>` as a tag; the port reads no tag there (headline_tags.go's ctype note), so
+// the headline stands nowhere in the source as the port writes it.
+func TestASearchSnippetItsTagsCannotPlaceIsReadAlone(t *testing.T) {
+	t.Parallel()
+	disagreed := snippetStart + "zqai" + snippetStop + "   kept"
+	if got := SearchSnippet(disagreed, "zqai <a😀> kept", snippetStart, snippetStop); got != disagreed {
+		t.Errorf("a headline the port's tags cannot place became %q, want it alone", got)
+	}
+	const elsewhere = "a <b>source</b> the headline was <img src=x> not cut from"
+	short := "bold and ** " + snippetStart + "anchor" + snippetStop + " here"
+	if got := SearchSnippet(short, elsewhere, snippetStart, snippetStop); got != short {
+		t.Errorf("a four-word headline was balanced: %q", got)
+	}
+	window := strings.Repeat("word ", 21) + "anchor** after the"
+	if got, want := SearchSnippet(window, elsewhere, snippetStart, snippetStop), strings.Replace(window, "**", "", 1); got != want {
+		t.Errorf("SearchSnippet(window) = %q, want %q", got, want)
+	}
+}
+
+// The tags SearchSnippet reads in a source are the ones PostgreSQL's default text-search parser
+// reads: each source below is one ts_debug('english', source) was asked about on PostgreSQL
+// 18.7, and tags is every token it typed as a tag. Every other `<` it read as blank text.
+func TestASnippetReadsAsATagWhatTheTextSearchParserReadsAsOne(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		source string
+		tags   []string
+	}{
+		{source: "a <img src=x> b", tags: []string{"<img src=x>"}},
+		{source: "a <a title='x > y'> b", tags: []string{"<a title='x > y'>"}},
+		{source: `a <a t="a\"b"> b`, tags: []string{`<a t="a\"b">`}},
+		{source: `a <a t='it\'s'> b`, tags: []string{`<a t='it\'s'>`}},
+		{source: "a <br/> b", tags: []string{"<br/>"}},
+		{source: "a <br /> b", tags: []string{"<br />"}},
+		{source: "a </a/> b", tags: []string{"</a/>"}},
+		{source: "a </a b> b", tags: []string{"</a b>"}},
+		{source: "a <a b> b", tags: []string{"<a b>"}},
+		{source: "a <a b=c d> b", tags: []string{"<a b=c d>"}},
+		{source: "a <a b=~%&?#> b", tags: []string{"<a b=~%&?#>"}},
+		{source: "a <a\thref=x> b", tags: []string{"<a\thref=x>"}},
+		{source: "a <a.b-c:d_e> b", tags: []string{"<a.b-c:d_e>"}},
+		{source: "a <:x> b", tags: []string{"<:x>"}},
+		{source: "a <_y> b", tags: []string{"<_y>"}},
+		{source: "a <!DOCTYPE html> b", tags: []string{"<!DOCTYPE html>"}},
+		{source: "a <!doctype html> b", tags: []string{"<!doctype html>"}},
+		{source: `a <?xml v="1"?> b`, tags: []string{`<?xml v="1"?>`}},
+		{source: "a <!-- c --> b", tags: []string{"<!-- c -->"}},
+		{source: "a <!-- c ---> b", tags: []string{"<!-- c --->"}},
+		{source: "a <!----> b", tags: []string{"<!---->"}},
+		// The dashes of `<!--` close nothing, so the comment runs on to the next `-->`.
+		{source: "a <!--->z --> b", tags: []string{"<!--->z -->"}},
+		{source: "a <!-->z --> b", tags: []string{"<!-->z -->"}},
+		{source: "a <!--->z b"},
+		// A backslash right after an escaped character escapes nothing.
+		{source: `a <a t="\x\y\"y"> b`, tags: []string{`<a t="\x\y\"y">`}},
+		{source: `a <a t="\x\"y"> b`},
+		// A `<` that opens no tag is text, and the next `<` may open one.
+		{source: "a <a <b> c", tags: []string{"<b>"}},
+		{source: "a <a/b> b"},
+		{source: "a <a/ > b"},
+		{source: "a </3> b"},
+		{source: "a <3b> b"},
+		{source: "a <b c=@> b"},
+		{source: "a <a&b> b"},
+		{source: "a <? x> b"},
+		{source: "a <?y> b"},
+		{source: "a <!e> b"},
+		// A tag the text ends inside is no tag.
+		{source: "a <b"},
+		{source: `a <a href="x"`},
+		{source: "a <!-- c"},
+		{source: `a <a t="x\`},
+		// Outside ASCII: a letter continues a name, and nothing but a quoted value holds one.
+		{source: "a <aé> b", tags: []string{"<aé>"}},
+		{source: `a <a t="é"> b`, tags: []string{`<a t="é">`}},
+		{source: "a <é> b"},
+		{source: "a <a t=é> b"},
+	} {
+		var read []string
+		for _, tag := range headlineTags(test.source) {
+			read = append(read, test.source[tag.start:tag.end])
+		}
+		if !slices.Equal(read, test.tags) {
+			t.Errorf("%q reads the tags %q, want %q", test.source, read, test.tags)
+		}
+	}
+	// A tag of 2,047 bytes is written as a space (measured: three spaces between zqai and kept), one
+	// of 2,048 as nothing (two).
+	for _, test := range []struct {
+		bytes int
+		kept  bool
+	}{{bytes: 2047, kept: true}, {bytes: 2048, kept: false}} {
+		comment := "<!-- " + strings.Repeat("x", test.bytes-len("<!--  -->")) + " -->"
+		tags := headlineTags("zqai " + comment + " kept now")
+		if len(tags) != 1 || tags[0].end-tags[0].start != test.bytes || tags[0].kept != test.kept {
+			t.Errorf("a comment of %d bytes reads as the tags %+v, want one kept=%v", test.bytes, tags, test.kept)
+		}
+	}
+}
+
+// readsHTML checks that the snippet's display read holds tags, in order, as its HTML nodes, which
+// is how it keeps a tag of the source outside code.
+func readsHTML(tags ...string) func(*testing.T, string) {
+	return func(t *testing.T, snippet string) {
+		t.Helper()
+		var read []string
+		var walk func(node *Node)
+		walk = func(node *Node) {
+			if node.Type == "html" {
+				value, _ := node.Attrs["value"].(string)
+				read = append(read, value)
+			}
+			for _, child := range node.Children {
+				walk(child)
+			}
+		}
+		walk(ReadForDisplay(snippet, DisplayLatest))
+		if !slices.Equal(read, tags) {
+			t.Errorf("%q reads the HTML %q, want %q", snippet, read, tags)
+		}
+	}
+}
