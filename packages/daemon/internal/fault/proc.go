@@ -18,12 +18,31 @@ const ProcBoundary Boundary = "proc"
 const (
 	// ProcRead is the volume guard's rule for refused reads of a process.
 	ProcRead Op = "proc_read"
+	// ProcScan covers the memory guard's scan reads.
+	ProcScan Op = "proc_scan"
 	// ProcAlive covers /proc liveness reads and Wait4.
 	ProcAlive Op = "proc_alive"
 	// ProcSignal covers raw kills (including signal-zero probes), process-handle
 	// signals and pidfd operations.
 	ProcSignal Op = "proc_signal"
 )
+
+// ProcScanClass classifies a failed memory-guard scan read.
+//
+// For a scan read, only an error matching fs.ErrNotExist is Gone. A missing
+// stat or smaps can be skipped, but a failed exe or ns/pid read needs a stat
+// reread even on ENOENT. On Linux a leader can exit and lose its exe link
+// while its other threads still hold memory; treating that ENOENT as death
+// dropped a live process without logging it (INFRA-3531 plan version 31).
+// A process can also exit between reads, and gVisor can answer EACCES for a
+// zombie's exe. The scan checks the stat for exit or PID reuse before it
+// counts a failed link read, or a smaps failure other than ENOENT, as unread.
+func ProcScanClass(err error) Class {
+	if errors.Is(err, fs.ErrNotExist) {
+		return Gone
+	}
+	return Transient
+}
 
 // ProcError sorts a failed /proc liveness read (ProcAlive) or pidfd operation
 // (ProcSignal). The kernel call matters: a wait can say ECHILD, and a process
@@ -261,6 +280,9 @@ func procOperations() []Operation {
 		{ProcBoundary, ProcRead, Log, []KnownError{
 			{"ENOENT or ESRCH on the read, Z or X with one thread, or missing process directory", Gone},
 			{"alive, still exiting after the wait, multiple threads or unreadable stat after a refused read", Permanent},
+		}},
+		{ProcBoundary, ProcScan, Log, []KnownError{
+			{"read error matching fs.ErrNotExist", Gone},
 		}},
 		{ProcBoundary, ProcAlive, Log, []KnownError{
 			{"ENOENT or ESRCH on a read; ECHILD or ESRCH on a wait", Gone},

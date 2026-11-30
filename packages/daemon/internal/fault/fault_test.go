@@ -73,6 +73,7 @@ func TestEveryPolicyOperationNamesItsRecipient(t *testing.T) {
 		fault.SchemaProbe:        {fault.PostgresBoundary, fault.Controller},
 		fault.SessionStoreRepair: {fault.PostgresBoundary, fault.Controller},
 		fault.ProcRead:           {fault.ProcBoundary, fault.Log},
+		fault.ProcScan:           {fault.ProcBoundary, fault.Log},
 		fault.ProcAlive:          {fault.ProcBoundary, fault.Log},
 		fault.ProcSignal:         {fault.ProcBoundary, fault.Log},
 		fault.Turn:               {fault.ProviderBoundary, fault.Architect},

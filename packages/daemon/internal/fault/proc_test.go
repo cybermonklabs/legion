@@ -136,6 +136,7 @@ func TestTheProcPolicyReadsEachStatALiveDyingAndDeadProcessGives(t *testing.T) {
 			}
 		})
 	}
+	t.Run("memory guard scan reads", testProcScanReads)
 	t.Run("probes waits and signals", testProcErrnos)
 }
 
@@ -183,6 +184,26 @@ func (f procCapture) linkError() error {
 		return unix.ENOENT
 	}
 	return nil
+}
+
+func testProcScanReads(t *testing.T) {
+	for _, row := range []struct {
+		err   error
+		class fault.Class
+	}{
+		{fs.ErrNotExist, fault.Gone},
+		{&fs.PathError{Op: "read", Path: "/proc/123/stat", Err: unix.ENOENT}, fault.Gone},
+		{errors.Join(syscall.ESRCH, fs.ErrNotExist), fault.Gone},
+		{syscall.ESRCH, fault.Transient},
+		{syscall.EACCES, fault.Transient},
+		{syscall.EPERM, fault.Transient},
+		{syscall.ENOTDIR, fault.Transient},
+	} {
+		err := fmt.Errorf("process: %w", row.err)
+		if got := fault.ProcScanClass(err); got != row.class {
+			t.Errorf("scan read %v = %v, want %v", err, got, row.class)
+		}
+	}
 }
 
 // testProcErrnos holds the meanings of an errno for a liveness probe, wait or
