@@ -697,8 +697,9 @@ func meaningDocumentArmOf(t *testing.T, statement string) (opener, arm string) {
 }
 
 // meaningDocumentArmRows runs statement's meaning_document_candidates alone, bound to arguments,
-// and answers its rows ordered by document and window. The CTE runs behind the statement's own
-// opener, and beside it a CTE that names every parameter cast to the type Postgres gives it in
+// and returns its rows ordered by document and window. similarity is the score expression for
+// that statement's candidate row shape. The arm runs behind the statement's opener, beside a CTE
+// that names every parameter cast to the type Postgres gives it in
 // the whole statement (statementLiterals): the CTE reads only some of them, and a parameter no
 // part of a statement reads has no type Postgres can bind it with. Nothing reads that CTE, so
 // it is planned away.
@@ -807,7 +808,7 @@ func TestTheMeaningDocumentArmAnswersMainsRowsAndDates(t *testing.T) {
 				}
 			}
 			want := meaningDocumentArmRows(t, connection, statement.main, "r", statement.arguments)
-			got := meaningDocumentArmRows(t, connection, statement.live, "1 - distance", statement.arguments)
+			got := meaningDocumentArmRows(t, connection, statement.live, searchMeaningSimilarity, statement.arguments)
 			if !slices.Equal(got, want) {
 				t.Errorf("this build's meaning document arm answered\n%v\nwant main's\n%v", got, want)
 			}
