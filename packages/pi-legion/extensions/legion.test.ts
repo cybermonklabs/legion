@@ -808,7 +808,7 @@ function hostTitleReader(
 }
 
 /** Lays out a `{ parentFile, childFile }` transcript pair matching OMP's own subagent
- * convention (oh-my-pi packages/coding-agent/src/session/session-manager.ts:554-574 at the
+ * convention (oh-my-pi packages/coding-agent/src/session/session-manager.ts:553-573 at the
  * pinned tag): the child's transcript sits inside a directory named after the parent's
  * transcript file, minus its `.jsonl` extension, so
  * `fs.existsSync(path.dirname(childFile) + ".jsonl")` finds `parentFile`. */
@@ -2298,7 +2298,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(activityReports(worker)).toHaveLength(0);
 
       // The host publishes the same reply after it decides whether to continue
-      // (`session/agent-session.ts:7218, 7260-7268, 7363-7378` at the pinned tag).
+      // (`session/agent-session.ts:7239, 7281-7282, 7389-7404` at the pinned tag).
       const messages = [stop.last_assistant_message];
       await worker.ends(
         row.willContinue === undefined ? { messages } : { messages, willContinue: row.willContinue }
@@ -2314,7 +2314,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     // The host sets a taken rung's hidden turn up with `before_agent_start`, whose prompt is the
     // rung's text, and runs that turn's pre-prompt compaction before its first request
-    // (`session/agent-session.ts:11623-11625, 11657-11666` at the pinned tag). The summary of
+    // (`session/agent-session.ts:11665-11667, 11699-11708` at the pinned tag). The summary of
     // that compaction would carry the refused turn to OpenAI again, so the hold stands until the
     // turn's first request (dispatch://INFRA-6514/comment/4d9c6fcc-b6da-4d6f-a674-b28601e84598).
     test("a ladder rung the host takes ends the hold at its first request, not as its turn starts", async () => {

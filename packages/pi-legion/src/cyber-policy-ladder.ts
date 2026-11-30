@@ -37,9 +37,9 @@ import { integerSetting, type StallLimitsLog } from "@legion/pi-shared/stall-lim
  *
  * Why this runs inside the turn. The daemon reads a prompt's outcome from Oh My Pi's
  * `prompt_result`, which the host writes at the first `agent_end` it marks `yielded`
- * (`modes/rpc/rpc-prompt-results.ts:159-170` at v18.18.6-sami.20261128-225428). A `session_stop`
+ * (`modes/rpc/rpc-prompt-results.ts:159-170` at v18.18.6-sami.20261130-161159). A `session_stop`
  * handler that answers a continuation the host takes makes it end the run with `willContinue`,
- * which it marks as not yielded (`session/agent-session.ts:7260-7268, 7211-7217`). This keeps the
+ * which it marks as not yielded (`session/agent-session.ts:7281-7282, 7232-7238`). This keeps the
  * prompt open across every rung and makes its result the last rung's. The host stops waiting for a
  * `session_stop` handler at 30 s without aborting it (`extensibility/extensions/runner.ts:152,
  * 1992-1997, 2039`), so each wait is at most `LONGEST_RUNG_WAIT_MS`, and once `SETTLE_BUDGET_MS`
@@ -52,10 +52,10 @@ import { integerSetting, type StallLimitsLog } from "@legion/pi-shared/stall-lim
  * both keep the refused text (`session/compact-modes.ts:40-57`). The summary covers the newest
  * turn group too, through a `session_before_compact` handler registered at the ladder's first
  * compaction. Oh My Pi has no way to remove a handler, and with one registered it runs no
- * background compaction (`session/session-maintenance.ts:2435, 2533, 2766`), so a pane that
+ * background compaction (`session/session-maintenance.ts:2470, 2568, 2801`), so a pane that
  * has climbed to this rung once compacts its sessions in the foreground from then on. A
  * compaction with nothing to compact rejects, and the host resumes the turn it aborted
- * (`session-maintenance.ts:1551-1558, 1871-1880`); that resumed turn is the rung's request. Any
+ * (`session-maintenance.ts:1586-1593, 1906-1915`); that resumed turn is the rung's request. Any
  * other failure resumes nothing, so the ladder starts a turn from inside the session (below).
  *
  * Why each rung's request reaches OpenAI. After a `cyber_policy` refusal Oh My Pi holds every call
@@ -64,30 +64,30 @@ import { integerSetting, type StallLimitsLog } from "@legion/pi-shared/stall-lim
  * a call it makes is held with no request sent. The hold is read in the provider stream
  * (`guardModelCall`, `ai/src/stream.ts:978, 1336`), through the guard `installCyberPolicyGuard`
  * adds (`cyber-policy-closure.ts:126-131`), after the `context` hook has built that request
- * (`prepareProviderCall` runs it as `transformContext`, `agent/src/agent-loop.ts:2085-2093` and
- * `sdk.ts:5180-5182`, before the `beforeModelCall` gates at `agent-loop.ts:1505-1508` and the
+ * (`prepareProviderCall` runs it as `transformContext`, `agent/src/agent-loop.ts:2087-2095` and
+ * `sdk.ts:5181-5183`, before the `beforeModelCall` gates at `agent-loop.ts:1507-1510` and the
  * stream). So the rung's own first request, which `request` knows by the host's hidden
  * continuation with the rung's text, sends one hidden message marked `origin: "outside"`: the
- * host ends the hold on that message before any wait (`session/agent-session.ts:12924`, reached
+ * host ends the hold on that message before any wait (`session/agent-session.ts:12972`, reached
  * at once from `pi.sendMessage`, `modes/runtime-init.ts:377-378`), before the request's own call
  * reads it. The `beforeModelCall` gates run after that hook and can still stop the request: the
- * cost cap (`session/agent-session.ts:4719-4724`), the usage-aware preflight (`:3287-3300`) or an
- * abort just after the hook (`agent/src/agent-loop.ts:1505-1530`). The hold is then ended with no
+ * cost cap (`session/agent-session.ts:4735-4740`), the usage-aware preflight (`:3294-3307`) or an
+ * abort just after the hook (`agent/src/agent-loop.ts:1507-1532`). The hold is then ended with no
  * request sent; the old pin ended it earlier still, when the plugin answered the rung. The
- * compaction is asked for with the same origin (`session/agent-session.ts:9653-9657`). A rung the
+ * compaction is asked for with the same origin (`session/agent-session.ts:9695-9699`). A rung the
  * host does not take sends no such request, so the hold stays on, as at the old pin. The rung's
  * hidden turn runs the host's pre-prompt compaction before that request
- * (`session/agent-session.ts:11657-11668`), under the hold: the host holds each request of that
+ * (`session/agent-session.ts:11699-11710`), under the hold: the host holds each request of that
  * compaction to an OpenAI route, which would carry the refused turn to OpenAI again. A held method
  * fails and the host tries the next one
- * (`session/session-maintenance.ts:6374-6393`); a local method (snapcompact, shake) or an armed
- * speculative summary can still compact with no request (`:5440-5447, 5810-5823`), and when every
- * method fails the compaction ends with its error (`:6395-6411`). Either way the turn goes on, and
+ * (`session/session-maintenance.ts:6418-6437`); a local method (snapcompact, shake) or an armed
+ * speculative summary can still compact with no request (`:5484-5491, 5854-5867`), and when every
+ * method fails the compaction ends with its error (`:6439-6455`). Either way the turn goes on, and
  * its first request ends the hold. A speculative summary that the pre-prompt check starts in the
- * background is not awaited (`:2961-2963, 2985`): if its request leaves after the rung's first
+ * background is not awaited (`:2996-2998, 3020`): if its request leaves after the rung's first
  * request ended the hold, that rung sends the refused turn twice, in an order the host decides. A
  * memory backend's recall for the turn's system prompt also comes before that first request
- * (`session/session-tools.ts:6220-6224`, reached from `session/agent-session.ts:11383`), so a
+ * (`session/session-tools.ts:6224-6228`, reached from `session/agent-session.ts:11425`), so a
  * recall that calls a held model is held for that turn: the local `mnemopi` backend with an OpenAI
  * embedding model does (`packages/mnemopi/src/core/embeddings.ts:442-446`), and Legion's roles
  * run `hindsight`, whose recall makes no model call the hold reads.
@@ -99,23 +99,23 @@ import { integerSetting, type StallLimitsLog } from "@legion/pi-shared/stall-lim
  *
  * A refused reply that carries a tool call gets no rung: it ends on the host's
  * `trailing-tool-call` route, where the host runs every `session_stop` handler and takes no
- * continuation (`session/agent-session.ts:886-897, 6555-6559, 7363-7378`), so its refusal
+ * continuation (`session/agent-session.ts:886-897, 6572-6576, 7389-7404`), so its refusal
  * reaches the daemon as before.
  *
  * A turn that ends while a background job's result is due gets its `session_stop` pass when
- * the wait ends with no wake (`#maybeFinishDeferredAgentEnd`, `session/agent-session.ts:7296-7324`
+ * the wait ends with no wake (`#maybeFinishDeferredAgentEnd`, `session/agent-session.ts:7330-7355`
  * at the pinned tag). It gets no rung: the host already published its end as `yielded`
- * (`#settleAgentEnd`, `:7205-7228`), and the prompt's result and the turn's outcome already
+ * (`#settleAgentEnd`, `:7226-7249`), and the prompt's result and the turn's outcome already
  * carry the refusal. The ladder knows that pass by its reply: the host hands the deferred pass the
- * run's own last assistant message (`:6183-6191, 7309-7315, 7367`), the object that ends the
+ * run's own last assistant message (`:6200-6208, 7341-7346, 7393`), the object that ends the
  * messages of the end it published yielded. A job's result that wakes the session starts a run of
  * its own, which ends on a reply of its own, so that run's pass can climb.
  *
  * On a route that refuses a continuation (`STOP_CONTINUATION`, `session/agent-session.ts:886-897`
- * at the pinned tag), and where the host's cap on continuations is reached (`:7389-7392`), the
- * host runs this handler and then takes no continuation (`:7374-7378`); the event does not say
+ * at the pinned tag), and where the host's cap on continuations is reached (`:7415-7418`), the
+ * host runs this handler and then takes no continuation (`:7400-7404`); the event does not say
  * which route it is, so a rung is answered all the same. The host then publishes the run's end
- * with no `willContinue` and the same reply object (`:7218, 7258-7268`), and that end tells the
+ * with no `willContinue` and the same reply object (`:7239, 7279-7282`), and that end tells the
  * ladder that its rung was not taken: the pass ends, and the extension sends the turn's activity
  * report there (`runEnded`). The rung acted before the host decided in one way only: a
  * weaker-model step on such a route stays until the model fallback returns the session to its
@@ -153,15 +153,15 @@ const CYBER_POLICY_RETRY_MESSAGE = {
 } as const;
 
 /** The continuation text of every rung but the second. The host needs a text to continue the turn
- * (`agent-session.ts:7384-7409`); this one is taken out of every request again, and it says what a
+ * (`agent-session.ts:7410-7439`); this one is taken out of every request again, and it says what a
  * model would need to read if it ever were sent. */
 export const CYBER_POLICY_CONTINUE = "Continue the task from where the refused request left off.";
 
-/** The host's `customType` for a `session_stop` continuation (`agent-session.ts:7399-7407`). */
+/** The host's `customType` for a `session_stop` continuation (`agent-session.ts:7428-7436`). */
 const SESSION_STOP_CONTINUATION = "session-stop-continuation";
 
 /** The name of the host's rejection of a compaction with nothing to compact, after which it resumes
- * the turn it aborted (`ManualCompactionNoOpError`, `session/session-maintenance.ts:451-456`). */
+ * the turn it aborted (`ManualCompactionNoOpError`, `session/session-maintenance.ts:484-489`). */
 const NOTHING_TO_COMPACT = "ManualCompactionNoOpError";
 
 /** The name of the host's rejection of a compaction someone stopped, an interrupt among them
@@ -271,7 +271,7 @@ export interface CyberPolicyLadder<Context extends CyberPolicyLadderContext> {
   ) => Promise<readonly unknown[] | undefined>;
   /** `turn_end`: a reply the provider gave ends the pass, so the next refusal starts a new one,
    * and so does an abort. The ladder's own compaction aborts its turn with the agent disconnected
-   * (`session/session-maintenance.ts:1443-1444`), so that abort sends no `turn_end`. */
+   * (`session/session-maintenance.ts:1478-1479`), so that abort sends no `turn_end`. */
   readonly turnEnded: (message: AgentEndMessage | undefined) => void;
   /** `agent_end`: an end the host published yielded while it waits on a background job keeps its
    * last assistant reply, the reply that run's deferred `session_stop` pass carries; any other end
@@ -300,7 +300,7 @@ function isLadderMessage(message: unknown): boolean {
 
 /** Whether a request is the first of a rung's continuation: the host starts that turn with its
  * hidden `session-stop-continuation` message, whose content is the rung's text, as the newest
- * input after the last reply (`session/agent-session.ts:7174-7187, 7398-7408, 12679-12702`). The
+ * input after the last reply (`session/agent-session.ts:7195-7208, 7425-7437, 12730-12750`). The
  * `context` hook is handed a copy of the messages (`extensibility/extensions/runner.ts:2563-2575`),
  * so the content is compared by value. */
 function carriesContinuation(messages: readonly unknown[], text: string): boolean {
@@ -389,7 +389,7 @@ export function createCyberPolicyLadder<Context extends CyberPolicyLadderContext
     spent = true;
   };
 
-  /** Input from outside the session: it ends the host's hold (`session/agent-session.ts:12924`).
+  /** Input from outside the session: it ends the host's hold (`session/agent-session.ts:12972`).
    * It is sent from the rung's own continuation request, once the host took the rung, and it waits
    * for the turn after that continuation, out of every request as before (`request`). */
   const endHold = (): void =>
@@ -432,7 +432,7 @@ export function createCyberPolicyLadder<Context extends CyberPolicyLadderContext
     const started = pass;
     // The synchronous part of the host's compaction aborts the agent, so the request this hook was
     // called for is never sent; the host resumes the turn once the summary is committed, or at
-    // once when there is nothing to compact (`session/session-maintenance.ts:1442-1449, 1871-1880`).
+    // once when there is nothing to compact (`session/session-maintenance.ts:1477-1484, 1906-1915`).
     compact({ origin: "outside", mode: "soft" }).then(
       () => {
         if (started !== pass) return;

@@ -268,7 +268,7 @@ test("a refusal that waits only on a background job's result is reported", async
 
 // The pinned host publishes a second, terminal `agent_end` for a run whose background wait ended
 // with no wake, or whose scheduled continuation was dropped (docs/rpc.md, "agent_end", at
-// v18.18.6-sami.20261128-225428). No run starts between the two, and the daemon counts one turn.
+// v18.18.6-sami.20261130-161159). No run starts between the two, and the daemon counts one turn.
 test("a republished async-wait end does not post another outcome", async () => {
   const { report, runStarted, stopPassed, posted, debugged } = rig();
   const reply = { role: "assistant", stopReason: "error", errorStatus: 503 };
@@ -327,7 +327,7 @@ test("a run stopped before appending a message posts its own outcome", async () 
 });
 
 // A job's result starts a run after the end the host published while it waited on that job, and
-// the host drops its saved end when the run starts (`session/agent-session.ts:5756-5761` at the
+// the host drops its saved end when the run starts (`session/agent-session.ts:5772-5778` at the
 // pinned tag). The cost cap can stop that run before its model call: its end carries the last
 // message of the end before it, and it is still the run's own end, not a republication.
 test("a run a job's result starts that appends no reply posts its own outcome", async () => {
@@ -456,7 +456,7 @@ test("a retry stopped before replying posts its own outcome even when its start 
 });
 
 // The same retry when the host defers its end on a background job: that end comes before any
-// `session_stop` pass (`session/agent-session.ts:7241-7257` at the pinned tag), and no start comes
+// `session_stop` pass (`session/agent-session.ts:7262-7278` at the pinned tag), and no start comes
 // between it and the end it retries. The earlier end already carried the same assistant message,
 // so the retry appended no reply.
 test("a deferred retry stopped before replying posts its own outcome even when its start arrived early", async () => {
@@ -690,7 +690,7 @@ test("a refused turn the host classes as OpenAI's cyber-policy refusal is report
 });
 
 // The host publishes the end of a run that appended no reply with the whole context, so its last
-// assistant message is the run before's (`session/agent-session.ts:7218` at the pinned tag). The
+// assistant message is the run before's (`session/agent-session.ts:7239` at the pinned tag). The
 // daemon fails a claim for a `cyber_policy` refusal of an unprompted turn, so that run must not
 // carry the earlier refusal: its `session_stop` pass, with no reply, says it has none.
 test("a run stopped before replying reports no earlier cyber-policy refusal", async () => {
