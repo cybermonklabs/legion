@@ -5852,7 +5852,8 @@ func (r *outbox) mergerWaitsForTheDesignGate(ctx context.Context, issue record.I
 // in the slot it runs in. So a start of its step is judged by the slot alone: a keyed agent that
 // runs it in the slot of another role (`implementer:a prober:a`) needs no slot named for it, which
 // no build and no drift gives the pod, and a wait for one would never end. The plan is read
-// (planRoleReader.of) only where the pod lacks the step's role and the slot is another name.
+// (supervisor.judgedRole, the daemon's one reading of runtime.JudgedRole) only where the slot
+// names another role than the step's.
 //
 // Its caller finishes, before it asks this, a start that carries no task of an agent the plan in
 // force names at no step (agentLeftItsPlan): no round opens for that agent's slot.
@@ -5882,17 +5883,9 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 	if !ok {
 		return nil
 	}
-	judged := role
-	if claim.Role(slot) != role {
-		if _, lacks := podRoles.PodLacksRole(issue.Key, role); lacks {
-			_, planned, err := planRoleOf(r.supervisor.store).of(ctx, issue.Key, role)
-			if err != nil {
-				return fmt.Errorf("start %s of %s: %w", role, issue.Key, err)
-			}
-			if planned {
-				judged = claim.Role(slot)
-			}
-		}
+	judged, err := r.supervisor.judgedRole(ctx, issue.Key, slot, role)
+	if err != nil {
+		return fmt.Errorf("start %s of %s: %w", role, issue.Key, err)
 	}
 	pod, lacking := livePodLacking(podRoles, issue.Key, slot, judged)
 	if lacking == "" {
@@ -6011,7 +6004,7 @@ func (r *outbox) startHeldByDecline(ctx context.Context, row record.OutboxRow, i
 		}); err != nil {
 			return "", false, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
 		}
-		began := olderWait(waitBegan(r.supervisor.deps.Runtime, r.supervisor, issue, pod, group, waiting[issue]), row.CreatedAt)
+		began := olderWait(waitBegan(ctx, r.supervisor.deps.Runtime, r.supervisor, issue, pod, group, waiting[issue]), row.CreatedAt)
 		if !declined.CheckedSince(began) {
 			return "", false, nil
 		}

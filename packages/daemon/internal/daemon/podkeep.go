@@ -154,7 +154,7 @@ type podWaiter struct {
 // (podWaitHeldTold), so a restart tells again; a restart also begins each such claim's wait again
 // (supervise.Claim.AwaitsPodSince), so the round opens first over a decline read before it.
 func (s *supervision) tellWaitHeld(ctx context.Context, issue, pod string, group []supervise.Claim, declined pods.IdleDecline) {
-	s.tellWaitOnce(ctx, issue, pod, podWaitHeld{pod: declined.PodUID, holder: declined.Reason, at: declined.At}, awaitingWaiters(s.runtime, issue, pod, group),
+	s.tellWaitOnce(ctx, issue, pod, podWaitHeld{pod: declined.PodUID, holder: declined.Reason, at: declined.At}, awaitingWaiters(ctx, s.runtime, s.supervisor, issue, pod, group),
 		func(roles []claim.Role, made string) string {
 			return podWaitDeclinedWords(issue, pod, roles, made, declined, true)
 		},
@@ -164,15 +164,22 @@ func (s *supervision) tellWaitHeld(ctx context.Context, issue, pod string, group
 // awaitingWaiters is each claim of group that records no process and whose launch waits on pod
 // (awaitsPod), by its token, in the group's order, with how pod, issue's pod, was made (podMade)
 // of what it lacks of the claim's slot and its step's role, as the runtime's refusal of its launch
-// named it (podLacking); of the claim's role where the runtime answers nothing it lacks.
-func awaitingWaiters(rt runtime.Runtime, issue, pod string, group []supervise.Claim) []podWaiter {
+// named it (podLacking of the role supervisor.judgedRole answers, the slot for a role the issue's
+// plan defines); of the claim's role where the runtime answers nothing it lacks. A read of the plan
+// that fails names what the pod lacks of the claim's role, with one log line.
+func awaitingWaiters(ctx context.Context, rt runtime.Runtime, sup *supervisor, issue, pod string, group []supervise.Claim) []podWaiter {
 	var waiters []podWaiter
 	for _, c := range group {
 		if !awaitsPod(c, pod) {
 			continue
 		}
 		slot := waitSlot(c.Token, c.Role)
-		waiters = append(waiters, podWaiter{key: string(c.Token), role: c.Role, made: podMade(slot, c.Role, podLacking(rt, issue, pod, slot, c.Role))})
+		judged, err := sup.judgedRole(ctx, issue, slot, c.Role)
+		if err != nil {
+			sup.log.Warn("supervise: read whether a claim that waits on its pod holds a role of its plan; its notice names what the pod lacks of its role",
+				"issue", issue, "claim", c.Token, "role", c.Role, "error", err)
+		}
+		waiters = append(waiters, podWaiter{key: string(c.Token), role: c.Role, made: podMade(slot, c.Role, podLacking(rt, issue, pod, slot, judged))})
 	}
 	return waiters
 }
@@ -248,7 +255,7 @@ func (s *supervision) tellWaitOnce(ctx context.Context, issue, pod string, holde
 func (s *supervision) tellPauseHeldWait(ctx context.Context, issue, pod string, group []supervise.Claim, waiting []record.WaitingClaim, holds podHolds) {
 	var waiters []podWaiter
 	for _, w := range waiting {
-		slot, lacking, credential := startWait(s.runtime, s.supervisor, issue, pod, w)
+		slot, lacking, credential := startWait(ctx, s.runtime, s.supervisor, issue, pod, w)
 		key := string(w.Token)
 		switch {
 		case lacking != "":
@@ -257,7 +264,7 @@ func (s *supervision) tellPauseHeldWait(ctx context.Context, issue, pod string, 
 			waiters = append(waiters, podWaiter{key: key, role: w.Role, made: "before " + launchersWaitedForCredential})
 		}
 	}
-	waiters = append(waiters, awaitingWaiters(s.runtime, issue, pod, group)...)
+	waiters = append(waiters, awaitingWaiters(ctx, s.runtime, s.supervisor, issue, pod, group)...)
 	standing := slices.IndexFunc(holds, func(h store.PausePodHold) bool { return h.EndedAt.IsZero() })
 	if len(waiters) == 0 || standing < 0 {
 		return

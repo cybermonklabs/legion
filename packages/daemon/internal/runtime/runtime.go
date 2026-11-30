@@ -548,9 +548,9 @@ type PlanSlotsDrift interface {
 // of the claim's agent" where the pod lacks one of two names; both where it lacks the two; and ""
 // where it holds both. An empty slot, a token that names no agent, asks the role alone. It is the
 // one decision of what a pod lacks: the outbox's start waits on it before it creates or re-roles a
-// claim, and the Sandbox runtime refuses a launch into a kept pod on it, each naming what it
-// answers. Each asks the slot for role where the step's role is one the issue's plan defines
-// (SpawnSpec.PlanRole), which has no pod resources of its own, so the slot alone is judged.
+// claim, the daemon's pod-update walk reads it of each start and claim that waits on the pod, and
+// the Sandbox runtime refuses a launch into a kept pod on it, each naming what it answers. Each
+// asks it of the role JudgedRole answers, so a role the issue's plan defines is judged by its slot.
 func PodLacks(lacks func(name claim.Role) bool, slot claim.Agent, role claim.Role) string {
 	lacksRole := lacks(role)
 	if claim.Role(slot) == role {
@@ -569,6 +569,20 @@ func PodLacks(lacks func(name claim.Role) bool, slot claim.Agent, role claim.Rol
 		return string(slot) + ", the slot of the claim's agent"
 	}
 	return ""
+}
+
+// JudgedRole is the role a pod is judged by (PodLacks) for a launch whose claim runs in slot on a
+// step of role: the slot itself where the issue's plan defines role (planned) and the claim runs in
+// a slot of another name, since a role of a plan has no launcher, Secret or volume of its own in a
+// pod and acts in the slot it runs in, so no pod is built with a slot named for it and no drift
+// gives it one; else role. Every reader of what a pod lacks asks it: the outbox's start
+// (internal/daemon's roleWaitsForItsPod), the pod-update walk's reading of a start or claim that
+// waits on the pod, and the Sandbox runtime's launch into a kept pod (SpawnSpec.PlanRole).
+func JudgedRole(planned bool, slot claim.Agent, role claim.Role) claim.Role {
+	if planned && slot != "" && claim.Role(slot) != role {
+		return claim.Role(slot)
+	}
+	return role
 }
 
 // IssuePodDriftReader reads the drift of the pod issue's Sandbox holds, asked by the issue alone,
