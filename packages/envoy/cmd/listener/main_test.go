@@ -359,7 +359,7 @@ func setupPublishTestClient(t *testing.T, options ...bus.ConnectOption) *bus.Cli
 // judges them.
 func setupSessionConsumers(t *testing.T, client *bus.Client) *sessionDelivery {
 	t.Helper()
-	delivery, err := connectSessionDelivery([]string{testnats.URL(t)}, bus.SessionConsumerInactiveThreshold, client, logging.NewWithWriter("test", io.Discard))
+	delivery, err := connectSessionDelivery([]string{testnats.URL(t)}, bus.SessionConsumerInactiveThreshold, client, allPublicView(), logging.NewWithWriter("test", io.Discard))
 	if err != nil {
 		t.Fatalf("open the session-consumer connection: %v", err)
 	}
@@ -4101,6 +4101,9 @@ func newListenerDeliveryHarnessOn(t *testing.T, client *bus.Client, sessionOptio
 		// at each call: the harness opens no session delivery, whose answer main.go wires. A rig
 		// that opens one sets its answer instead (crashRig).
 		consumerGrant: answeredBy(func(ctx context.Context) bool { return client.ProbeConsumerCalls(ctx) == nil }),
+		// The view of envoy_private_projects of a listener over no bucket of its own, every
+		// project public, as main's all-public listener reads it.
+		privateProjects: allPublicView(),
 	}
 	// The role lane's forwards run on the role forwarder, as main.go wires them: it is the one
 	// path those messages take. It is wired last, from the configuration above, so a test that

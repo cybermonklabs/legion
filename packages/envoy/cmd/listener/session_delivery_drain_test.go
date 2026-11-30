@@ -29,7 +29,7 @@ func TestTheSessionConsumerDrainSaysWhenTheShutdownLeftItNoTime(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			_, uri := testnats.Start(t)
 			logs := &logtest.Buffer{}
-			delivery, err := connectSessionDelivery([]string{uri}, time.Hour, nil, logging.NewWithWriter("session-drain", logs))
+			delivery, err := connectSessionDelivery([]string{uri}, time.Hour, nil, allPublicView(), logging.NewWithWriter("session-drain", logs))
 			if err != nil {
 				t.Fatalf("connect the session-consumer connection: %v", err)
 			}

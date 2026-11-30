@@ -59,7 +59,7 @@ func TestAMessageToAStoppedAgentWhoseInterestNamesThisListenerIsHandedToItsDaemo
 	wrapped := newLegionAgentRegistry(agents)
 	cfg.handoff = &legionHandoff{
 		client: cfg.client, registry: cfg.registry, sessions: cfg.sessions,
-		agents: wrapped, logger: logging.NewWithWriter("test", harness.logs),
+		agents: wrapped, logger: logging.NewWithWriter("test", harness.logs), privateProjects: cfg.privateProjects,
 	}
 	handler := durableTestHandler(t, cfg)
 

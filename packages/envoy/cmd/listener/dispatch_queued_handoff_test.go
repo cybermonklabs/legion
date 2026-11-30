@@ -73,7 +73,7 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 	cfg.unplaceableRetryWindow = aloneWindow
 	cfg.handoff = &legionHandoff{
 		client: cfg.client, registry: cfg.registry, sessions: cfg.sessions,
-		agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs),
+		agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs), privateProjects: cfg.privateProjects,
 	}
 	wakes := subscribeWakes(t, harness.client.Conn)
 	run := startEnvelopeDeliveryThrough(t, harness, jetStreamDeliveryHandler(cfg), target, item, 0)

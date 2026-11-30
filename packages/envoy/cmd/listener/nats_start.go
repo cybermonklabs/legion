@@ -123,8 +123,8 @@ func startFailureLine(err error, start *natsStart, environment func(string) (str
 // a refusal of the credential under the start's bound (natsStart.options), which /healthz reports
 // while it lasts, and forgotten once its connect gets in, before the check of the server's version
 // that follows it.
-func startSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, stream *bus.Client, logger *logging.Logger, edge *edgeGrant, start *natsStart) (*sessionDelivery, error) {
-	return connectSessionDelivery(cfg.NATSURLs, inactiveThreshold, stream, logger, append(edge.connectOptions(), start.options()...)...)
+func startSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, stream *bus.Client, view *privateProjects, logger *logging.Logger, edge *edgeGrant, start *natsStart) (*sessionDelivery, error) {
+	return connectSessionDelivery(cfg.NATSURLs, inactiveThreshold, stream, view, logger, append(edge.connectOptions(), start.options()...)...)
 }
 
 // healthz is next, answering /healthz, behind the start's own answer while it waits out a refusal

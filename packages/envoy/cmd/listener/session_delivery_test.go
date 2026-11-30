@@ -54,7 +54,7 @@ func newSessionConsumerRigOn(t *testing.T, client *bus.Client, url string, sessi
 	// deployment with these windows would give it.
 	delivery, err := connectSessionDelivery([]string{url},
 		inactiveThresholdFor(harness.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),
-		client, harness.config.logger)
+		client, harness.config.privateProjects, harness.config.logger)
 	if err != nil {
 		t.Fatalf("the session-consumer connection did not open: %v", err)
 	}
@@ -1183,7 +1183,7 @@ func TestSessionConsumerMessageRaisesNoExceptionOnTheDurablePath(t *testing.T) {
 	rig := newSessionConsumerRig(t)
 	exceptions := subscribeExceptionLanes(t, rig.harness.client.Conn)
 	control := listenerTestEnvelope("notifications.dispatch.issue.R.control", "probe-control")
-	if err := publishDeliveryException(rig.harness.client, nil, control, "", "delivery_failed", "ses_probe_control"); err != nil {
+	if err := publishDeliveryException(rig.harness.client, rig.harness.config.privateProjects, control, "", "delivery_failed", "ses_probe_control"); err != nil {
 		t.Fatalf("publish the probe's control exception: %v", err)
 	}
 	if _, err := exceptions.NextMsg(2 * time.Second); err != nil {

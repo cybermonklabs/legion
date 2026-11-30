@@ -142,11 +142,12 @@ func newRoleRouteRig(t *testing.T) *roleRouteRig {
 	routes := http.NewServeMux()
 	registerV1Routes(routes, cold, rigMachineID, listenerRigLogger(t, "cold listener"))
 	listener := apiAuth(listenerAPIAuth{
-		token:    rigSharedToken,
-		verifier: issuer.verifier,
-		accounts: []string{rigDispatchPrincipal, listenerListedSubject},
-		brokers:  tokens,
-		logger:   listenerRigLogger(t, "cold listener auth"),
+		token:           rigSharedToken,
+		verifier:        issuer.verifier,
+		accounts:        []string{rigDispatchPrincipal, listenerListedSubject},
+		brokers:         tokens,
+		privateProjects: allPublicView(),
+		logger:          listenerRigLogger(t, "cold listener auth"),
 	}, routes)
 	sends := &sendWatch{}
 	server := httptest.NewServer(sends.wrap(listener))

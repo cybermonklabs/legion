@@ -91,7 +91,7 @@ func edgeLBTokens(t *testing.T, brokerURL string, replay rfc9449.DPoPReplayStora
 
 // edgeLBAuth is the edge's admission of edgeLBProject over tokens.
 func edgeLBAuth(tokens *brokerTokens, logger *logging.Logger) listenerAPIAuth {
-	return listenerAPIAuth{brokers: tokens, edgeProjects: []string{edgeLBProject}, logger: logger}
+	return listenerAPIAuth{brokers: tokens, edgeProjects: []string{edgeLBProject}, privateProjects: allPublicView(), logger: logger}
 }
 
 // noContent is a route that serves every request it is handed.
@@ -241,7 +241,7 @@ func TestEdgeForwardedAddressRefusesWhatGoogleDidNotForward(t *testing.T) {
 func TestEdgeForwardedAddressIsReadByTheEdgeAlone(t *testing.T) {
 	t.Parallel()
 	sender := newEdgeLBSender(t, nil)
-	sender.handler = apiAuth(listenerAPIAuth{brokers: edgeLBTokens(t, sender.broker.Server.URL, &spentProofsInMemory{}),
+	sender.handler = apiAuth(listenerAPIAuth{brokers: edgeLBTokens(t, sender.broker.Server.URL, &spentProofsInMemory{}), privateProjects: allPublicView(),
 		logger: logging.NewWithWriter("test-machine", io.Discard)}, noContent)
 	for _, step := range []struct {
 		what        string

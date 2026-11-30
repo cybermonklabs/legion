@@ -246,7 +246,7 @@ func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySock
 	sockets.now = clock.now
 	routes := http.NewServeMux()
 	registerV1Routes(routes, &listenerDeps{client: client, relaySockets: sockets}, "edge-b", logger)
-	server := httptest.NewUnstartedServer(apiAuth(listenerAPIAuth{brokers: tokens, logger: logger}, routes))
+	server := httptest.NewUnstartedServer(apiAuth(listenerAPIAuth{brokers: tokens, privateProjects: allPublicView(), logger: logger}, routes))
 	if config.held != nil {
 		server.Listener = config.held.listen(server.Listener)
 	}

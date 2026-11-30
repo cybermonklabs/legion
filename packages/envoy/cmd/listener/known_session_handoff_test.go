@@ -59,7 +59,7 @@ func withLegionAgent(t *testing.T, d *listenerDeps, entry legionagents.Entry) *l
 	stateAnswering(t, agents, true)
 	wrapped := newLegionAgentRegistry(agents)
 	d.legionAgents = wrapped
-	d.handoff = &legionHandoff{client: d.client, registry: d.registry, sessions: d.sessions, agents: wrapped, logger: logging.New("known-session-handoff")}
+	d.handoff = &legionHandoff{client: d.client, registry: d.registry, sessions: d.sessions, agents: wrapped, logger: logging.New("known-session-handoff"), privateProjects: d.view()}
 	d.delivery.handoff = d.handoff
 	return agents
 }

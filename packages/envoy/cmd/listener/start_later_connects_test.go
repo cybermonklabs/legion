@@ -229,7 +229,7 @@ func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing
 		{
 			name: "the session-consumer connection",
 			connect: func(cfg config.Service, client *bus.Client, start *natsStart) (func(), error) {
-				delivery, err := startSessionDelivery(cfg, bus.SessionConsumerInactiveThreshold, client, logger, nil, start)
+				delivery, err := startSessionDelivery(cfg, bus.SessionConsumerInactiveThreshold, client, allPublicView(), logger, nil, start)
 				if err != nil {
 					return nil, err
 				}

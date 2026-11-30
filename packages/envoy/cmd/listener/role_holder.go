@@ -133,45 +133,48 @@ func (s leaderHolderSessions) Holder(ctx context.Context, sessionID string) (ses
 // receives it.
 func resolveRoleHolderFromLeaders(ctx context.Context, d *listenerDeps, role string) (roles.Resolution, error) {
 	resolved, err := roles.ResolveHolder(ctx, leaderRoleClaims{d.registry}, leaderHolderSessions{d.sessions, d.clk()}, role)
-	return seeingHolder(d.privateProjects, roleProject(role), resolved), err
+	return seeingHolder(d.view(), roleProject(role), resolved), err
 }
 
 // seeingHolder is resolved, a resolution of a role whose messages take project's form ("" for
-// none), with a live holder whose stored record does not see project, a closing or private project
-// as view reads it (entrySees), read as a holder that is not live: Lapsed, its holder, record and
-// state as the resolution read them (D10 of dispatch://INFRA-6179). So a role message such a holder
-// would never get - its token stopped listing the project, or the project's value stopped naming
-// its person, after it claimed the role - is kept for the role's next holder, as a role with no
-// live holder is (roleKeptReason), its kept copy is handed to no such holder, and no hand-off or
-// 200 names it. Every other resolution is returned as it is.
+// none), with a live holder whose stored record does not see project as view answers it
+// (projectAnswer.seenBy), a project that answers private or unknown, read as a holder that is not
+// live: Lapsed, its holder, record and state as the resolution read them. So a role message such a
+// holder would never get - its token stopped listing the project, or the project's value stopped
+// naming its person, after it claimed the role, or the view cannot tell yet - is kept for the
+// role's next holder, as a role with no live holder is (roleKeptReason), its kept copy is handed to
+// no such holder, and no hand-off or 200 names it. Every other resolution is returned as it is.
 func seeingHolder(view *privateProjects, project string, resolved roles.Resolution) roles.Resolution {
-	if resolved.State == roles.Live && project != "" && view.private(project) && !entrySees(view, resolved.Entry, project) {
+	if resolved.State != roles.Live || project == "" {
+		return resolved
+	}
+	if answer := view.project(project); !answer.public() && !answer.seenBy(resolved.Entry.Projects, resolved.Entry.Person) {
 		resolved.State = roles.Lapsed
 	}
 	return resolved
 }
 
 // privateRoleRefusal answers a claim of role, as the claim route names it, under r's verified
-// caller, and reports whether it did (D10 of dispatch://INFRA-6179): a claim of a role of a closing
-// or private project (contracts.CanonicalRole) by a session whose token does not see it
-// (seesProject: the token lists the project and the project's value passes its person) is refused
-// 403 role_not_in_project, as the edge refuses a claim of another project's role
-// (edgeRoleRefusal), and so is a claim that presented no broker token. A claim the view cannot
-// decide yet is 503 private_projects_unconfirmed (writeUnconfirmed): one of a closing or private
-// project's role while the view has failed closed, and any claim by a token that names a person
-// while the view is current and the limited-members key holds a value that is no record, on a
-// view that has seen no valid one (limitedMembersForged; S6). Every other claim is answered
-// nothing here.
-func privateRoleRefusal(w http.ResponseWriter, r *http.Request, view *privateProjects, role string) bool {
+// caller, and reports whether it did. A claim the view of envoy_private_projects (d.view) cannot
+// decide yet is 503 private_projects_unconfirmed (writeUnconfirmed): one of a role whose project
+// (contracts.CanonicalRole) answers unknown, whatever the copy last held, and any claim by a token
+// that names a person while the view cannot tell that person's limitation. A claim of a role of a
+// closing or private project by a session whose token does not see it (projectAnswer.seenBy: the
+// token lists the project and the project's value names its person) is refused 403
+// role_not_in_project, as the edge refuses a claim of another project's role (edgeRoleRefusal),
+// and so is a claim that presented no broker token. Every other claim is answered nothing here.
+func privateRoleRefusal(w http.ResponseWriter, r *http.Request, d *listenerDeps, role string) bool {
 	caller, _ := brokerCaller(r)
 	project, _, _ := contracts.CanonicalRole(role)
-	private := project != contracts.NoProject && view.private(project)
-	current := view.current()
-	if (private && !current) || (current && caller.Person != "" && view.limitedMembersForged()) {
+	answer := projectAnswer{project: project, state: projectPublic}
+	if project != contracts.NoProject {
+		answer = d.view().project(project)
+	}
+	if answer.state == projectUnknown || caller.Person != "" && d.view().limitation(caller.Person, caller.Projects).state == limitUnknown {
 		writeUnconfirmed(w, nil)
 		return true
 	}
-	if private && !seesProject(view, caller.Projects, caller.Person, project) {
+	if answer.state == projectPrivate && !answer.seenBy(caller.Projects, caller.Person) {
 		refuseEdge(http.StatusForbidden, edgeRoleNotInProject,
 			fmt.Sprintf("role %s is not claimed here: it works for %s, a closing or private project the claiming session does not see", role, project), "role").write(w)
 		return true

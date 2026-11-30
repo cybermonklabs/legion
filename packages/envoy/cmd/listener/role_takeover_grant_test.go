@@ -174,7 +174,7 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 			t.Fatalf("connect: %v", err)
 		}
 		t.Cleanup(client.Close)
-		m, err := connectSessionDelivery([]string{url}, 0, client, newListenerDeliveryHarnessOn(t, client).config.logger)
+		m, err := connectSessionDelivery([]string{url}, 0, client, allPublicView(), newListenerDeliveryHarnessOn(t, client).config.logger)
 		if err != nil {
 			t.Fatalf("open the session delivery: %v", err)
 		}

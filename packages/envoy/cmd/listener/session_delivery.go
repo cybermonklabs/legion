@@ -199,10 +199,10 @@ type sessionDelivery struct {
 	// one source of the session's private consumer filters (privateFilterProjects) and of the
 	// relay's private frames, and at the edge of every frame it relays (edge_frames.go).
 	admissions sessionAdmissions
-	// privateProjects is the listener's view of envoy_private_projects, which says which of an
-	// admission's projects are closing or private and whom each names (privateFilterProjects): main
-	// sets it to the view it starts before /v1 opens, and a nil view, a test's that builds a
-	// delivery without one, is an all-public listener whose filters hold no private form.
+	// privateProjects is the listener's view of envoy_private_projects, which answers each of an
+	// admission's projects public, private or unknown (privateFilterProjects) and each frame the
+	// relay weighs (sessionRelays.privateVerdict): connectSessionDelivery takes it, and refuses a
+	// delivery without one.
 	privateProjects *privateProjects
 	// marks is the last mark taken (mark).
 	marks atomic.Uint64
@@ -338,14 +338,12 @@ func (d *sessionDelivery) admit(r *http.Request, sessionID string) {
 }
 
 // seesProject reports whether a session whose verified token lists projects, for person ("" for a
-// token that names none), sees project as view reads it now (D7, D10 of dispatch://INFRA-6179): its
-// token lists project, and project is public or its closing or private value passes person
-// (privateProjects.passesPerson: a token naming no person passes where the project has a valid
-// value, and nobody passes a project whose key holds no valid value). The relay asks it of a
-// session's admission, the send route, the fan-out and a role's holder of a session's stored record
-// (entrySees).
+// token that names none), sees project as view answers it now (projectAnswer.seenBy): its token
+// lists project, and project answers public, or private with a value that names person. No session
+// sees a project that answers unknown. The relay asks it of a session's admission, the send route,
+// the fan-out and a role's holder of a session's stored record (entrySees).
 func seesProject(view *privateProjects, projects []string, person, project string) bool {
-	return slices.Contains(projects, project) && (!view.private(project) || view.passesPerson(person, project))
+	return view.project(project).seenBy(projects, person)
 }
 
 // entrySees is seesProject of the session whose stored record is entry
@@ -356,30 +354,31 @@ func entrySees(view *privateProjects, entry session.SessionEntry, project string
 	return seesProject(view, entry.Projects, entry.Person, project)
 }
 
-// privateFilterProjects is the projects whose private form sessionID's consumer filters on (D7 of
-// dispatch://INFRA-6179): each project the session's admission on this replica lists that the view
-// reads as closing or private and whose value passes the admission's person (passesPerson: the
-// admission lists each such project already, which is the rest of seesProject), none for a session
-// admitted with no broker token. A session this replica holds no admission of, as after its
-// restart until the session registers again, filters on every project's private form, "*", while
-// the view reads any project as closing or private, or is not current (it has had no answer yet, as
-// at a restart, or has failed closed), so cannot say none is: its consumer keeps every private
-// message on its topics that a filter set by an earlier admission holds, and its relay holds each of
-// them, unacknowledged, until the session's registration here admits it
-// (sessionRelays.privateVerdict), rather than a filter without them passing over each one for good.
-// On a current view that reads no project as closing or private, such a session filters on no
-// private form, as on main.
+// privateFilterProjects is the projects whose private form sessionID's consumer filters on: each
+// project the session's admission on this replica lists that the view answers private and whose
+// value names the admission's person, and each it lists that the view answers unknown, none for a
+// session admitted with no broker token. An unknown project's frames reach the relay, which holds
+// them unacknowledged until the view answers the project (sessionRelays.privateVerdict), so a
+// message stored in its private form while the view could not tell is delivered or withheld once
+// it can, rather than passed over for good by a filter without it. A session this replica holds
+// no admission of, as after its restart until the session registers again, filters on every
+// project's private form, "*", while any project answers other than public (the view has had no
+// answer yet, or is not current, or holds a key): its consumer keeps every private message on its
+// topics that a filter set by an earlier admission holds, and its relay holds each of them,
+// unacknowledged, until the session's registration here admits it. On a view that answers every
+// project public, such a session filters on no private form, as on main.
 func (m *sessionDelivery) privateFilterProjects(sessionID string) []string {
 	admission, admitted := m.admissions.admission(sessionID)
 	if !admitted {
-		if m.privateProjects.anyPrivate() || !m.privateProjects.current() {
+		if anyPrivate, anyUnknown := m.privateProjects.answers(); anyPrivate || anyUnknown {
 			return []string{"*"}
 		}
 		return nil
 	}
 	var projects []string
 	for _, project := range admission.projects {
-		if m.privateProjects.private(project) && m.privateProjects.passesPerson(admission.person, project) {
+		answer := m.privateProjects.project(project)
+		if answer.state == projectUnknown || answer.state == projectPrivate && answer.seenBy(admission.projects, admission.person) {
 			projects = append(projects, project)
 		}
 	}
@@ -443,14 +442,20 @@ func (d *sessionDelivery) resumeHeld(r *http.Request, sessionID string) {
 // (sessionDelivery.stream); no consumer filter is judged on it (sessionConsumerFilter). options
 // are the connection's own beside its name: in edge mode, the listener's inbox prefix
 // (edgeGrant.connectOptions), and, from main's start, the start's credential wait
-// (startSessionDelivery, natsStart.options).
+// (startSessionDelivery, natsStart.options). view is the listener's view of
+// envoy_private_projects, which decides the private filters of each session (privateFilterProjects)
+// and the relay's rule for each frame (sessionRelays.privateVerdict): a delivery without one is
+// refused before anything connects.
 //
 // Every session takes its messages from the consumer this connection manages, so a failure is
 // the whole start's: main ends the process with it, as it does for the live topics lane. main
 // opens it through startSessionDelivery, as a connect of the start, so a refusal of the
 // credential, as a hub that has yet to reload a new nkey on every server makes, is waited out
 // under the start's bound before it fails; any other failure ends the start as before.
-func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stream *bus.Client, logger *logging.Logger, options ...bus.ConnectOption) (*sessionDelivery, error) {
+func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stream *bus.Client, view *privateProjects, logger *logging.Logger, options ...bus.ConnectOption) (*sessionDelivery, error) {
+	if view == nil {
+		return nil, errors.New("a session delivery needs the view of envoy_private_projects")
+	}
 	consumers, err := bus.ConnectSessionConsumers(urls, inactiveThreshold, logger.Slog(), options...)
 	if err != nil {
 		return nil, err
@@ -486,7 +491,7 @@ func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stre
 	// it and one whose connection failed logs no threshold at all.
 	logger.Info("session consumer inactive threshold resolved; the server removes a session consumer this long after its last pull, which stands above the sweep's own bound",
 		slog.String("inactive_threshold", inactiveThreshold.String()))
-	return &sessionDelivery{consumers: consumers, stream: stream, logger: logger, now: time.Now}, nil
+	return &sessionDelivery{consumers: consumers, stream: stream, privateProjects: view, logger: logger, now: time.Now}, nil
 }
 
 // close closes the session-consumer connection, if one is open.

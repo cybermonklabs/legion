@@ -113,11 +113,12 @@ func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *
 	routes := http.NewServeMux()
 	routes.Handle("/v1/messages/publish", publishHandler(d, listenerRigLogger(t, "listener")))
 	listener := apiAuth(listenerAPIAuth{
-		token:    rigSharedToken,
-		verifier: issuer.verifier,
-		accounts: []string{rigDispatchPrincipal, listenerListedSubject},
-		brokers:  tokens,
-		logger:   listenerRigLogger(t, "listener auth"),
+		token:           rigSharedToken,
+		verifier:        issuer.verifier,
+		accounts:        []string{rigDispatchPrincipal, listenerListedSubject},
+		brokers:         tokens,
+		privateProjects: allPublicView(),
+		logger:          listenerRigLogger(t, "listener auth"),
 	}, routes)
 	dispatchToken := issuer.token(t, rigDispatchPrincipal)
 	body, err := json.Marshal(dispatchRolePublish(role))

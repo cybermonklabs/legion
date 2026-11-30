@@ -71,8 +71,7 @@ type legionHandoffTarget struct {
 
 // legionHandoff hands a stopped Legion agent's message to its daemon. A nil one hands nothing off.
 // privateProjects is the listener's view of envoy_private_projects, which says the form each
-// hand-off is stored in (inForm); main.go sets it to the view listenerDeps.privateProjects holds,
-// and a nil one stores every hand-off in the public form.
+// hand-off is stored in (inForm); newLegionHandoff takes it and refuses a hand-off without one.
 type legionHandoff struct {
 	client          *bus.Client
 	registry        *store.Registry
@@ -80,6 +79,16 @@ type legionHandoff struct {
 	agents          *legionAgentRegistry
 	logger          *logging.Logger
 	privateProjects *privateProjects
+}
+
+// newLegionHandoff is the hand-off main.go builds over its stores, its logger and view, the view
+// of envoy_private_projects its delivery configuration holds. A nil view is refused here, where
+// the hand-off is built.
+func newLegionHandoff(client *bus.Client, registry *store.Registry, sessions *session.SessionRegistry, agents *legionAgentRegistry, logger *logging.Logger, view *privateProjects) *legionHandoff {
+	if view == nil {
+		panic("listener: a Legion hand-off was built without the view of envoy_private_projects")
+	}
+	return &legionHandoff{client: client, registry: registry, sessions: sessions, agents: agents, logger: logger, privateProjects: view}
 }
 
 // legionHandedOff is a hand-off handOffToLegion published: the body, the subject it was published

@@ -243,9 +243,9 @@ type listenerDeliveryHandlerConfig struct {
 	keptDrainMax int
 	// privateProjects is the listener's view of envoy_private_projects (private_projects.go), which
 	// says the form each message this configuration forwards, keeps, copies or reports on is
-	// stored in (inForm, D8 of dispatch://INFRA-6179): main.go sets it to the view it starts, the
-	// one listenerDeps.privateProjects holds. A nil view, which a test that builds a config without
-	// one leaves, is an all-public listener: every message keeps its public subject.
+	// stored in (inForm), and which every /v1 route reads through listenerDeps.delivery. main.go
+	// sets it to the view it starts; the role forwarder refuses a configuration without one
+	// (wireRoleForwarder).
 	privateProjects *privateProjects
 }
 
@@ -278,18 +278,19 @@ func (cfg listenerDeliveryHandlerConfig) keptDrainBound() int {
 }
 
 // inForm is subject, a notification subject in its public form, in the form of project's
-// messages (D8 of dispatch://INFRA-6179): its private form, private.<project>.<subject>
-// (contracts.PrivateSubject), while view reads project as closing or private, and subject itself
-// for any other project, for no project ("") and on a nil view, an all-public listener. It is the
-// one place a writer of the listener decides a message's form, as the view reads it at the write:
-// the message's own subject and every copy of it - its forward, its kept copy, the kept lane's
-// cursor and expiry notice, its takeover and handover records, its hand-off, its wake and its
-// exception report. The envelope's own topic stays the public subject whatever the form.
+// messages as view answers project at the write (projectAnswer.form): subject itself for no
+// project ("") and for a project that answers public, and its private form,
+// private.<project>.<subject> (contracts.PrivateSubject), for one that answers private or unknown,
+// since a copy is never refused and so takes the private form while the view cannot tell. It is
+// the one place a writer of the listener decides a message's form: the message's own subject and
+// every copy of it - its forward, its kept copy, the kept lane's cursor and expiry notice, its
+// takeover and handover records, its hand-off, its wake and its exception report. The envelope's
+// own topic stays the public subject whatever the form.
 func inForm(view *privateProjects, project, subject string) string {
-	if project == "" || !view.private(project) {
+	if project == "" {
 		return subject
 	}
-	return contracts.PrivateSubject(project, subject)
+	return view.project(project).form(subject)
 }
 
 // roleProject is the project role, a role's claim key (store.RoleClaimKeyOf), works for
@@ -358,8 +359,12 @@ func publishOn(ctx context.Context, client *bus.Client, subject string, item con
 // returns cfg carrying it. The forwarder keeps the configuration it is built from by value, so a
 // caller wires it last, once every seam of cfg is set: a seam set after this is one the forwarder
 // does not have. It has no loop to stop; the role lane's drain waits for the forwards it holds
-// (roleLane.drain).
+// (roleLane.drain). A configuration without the view of envoy_private_projects is refused here,
+// where it is built, since every form it writes is the view's answer (inForm).
 func wireRoleForwarder(cfg listenerDeliveryHandlerConfig) listenerDeliveryHandlerConfig {
+	if cfg.privateProjects == nil {
+		panic("listener: a delivery configuration was built without the view of envoy_private_projects")
+	}
 	cfg.roleForwards = newRoleForwarder(cfg)
 	return cfg
 }

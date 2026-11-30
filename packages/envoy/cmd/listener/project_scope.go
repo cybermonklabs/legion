@@ -124,6 +124,10 @@ const (
 	edgeSessionNotInProject      = "session_not_in_project"
 	edgeLegionRegistryNotWritten = "legion_registry_not_written"
 	edgeSenderNotSession         = "sender_not_session"
+	// sendProjectNotHeld is a send from a token held to one project that names another project
+	// (sendHandler): every listener refuses it, since such a token's every send is a message of
+	// its own project.
+	sendProjectNotHeld = "send_project_not_held"
 )
 
 // edgeRefusal is one answer an edge rule gives a request it refuses.
@@ -877,14 +881,15 @@ func slackSubjectChannel(subject string) (channel string, ok bool) {
 // limitedTopicRule is the topic rule for a limited member's session held to projects (E of D9 of
 // dispatch://INFRA-6179): a GitHub topic passes, wildcards included, because GitHub events belong
 // to no project; a Slack topic passes only for one exact channel that a project of projects names
-// in view; every other topic follows edgeTopicRule.
+// in view while the view can tell each channel's project (slackChannel); every other topic follows
+// edgeTopicRule.
 func limitedTopicRule(sessionID string, projects []string, view *privateProjects, topic string) string {
 	switch {
 	case strings.HasPrefix(topic, contracts.GithubTopicPrefix):
 		return ""
 	case strings.HasPrefix(topic, slackTopicPrefix):
 		if channel, ok := slackSubjectChannel(topic); ok {
-			if project, ok := view.slackChannelProject(channel); ok && slices.Contains(projects, project) {
+			if project, ok, err := view.slackChannel(channel); err == nil && ok && slices.Contains(projects, project) {
 				return ""
 			}
 		}

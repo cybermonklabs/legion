@@ -246,15 +246,16 @@ func TestLimitedMemberListenerIsolation(t *testing.T) {
 		release := rig.holdConfirmations(t)
 		t.Cleanup(release)
 		rig.clock.advance(privatebucket.FailClosedAfter + time.Second)
-		testwait.Eventually(t, "the view to fail closed", func() bool { return !rig.view.current() })
+		testwait.Eventually(t, "the view to fail closed", func() bool { return !rig.viewCurrent() })
 
 		ev := dispatchComment(t, limitedPub, 10, "PUB event while failed closed")
 		seq := storeAsDispatch(t, rig, ev.Topic, ev)
 
-		// Full member still receives public frames in S4.
-		requireEnvoySubject(t, full, "PUB event to full member in S4", ev.EventID, ev.Topic)
-		// Limited member's frames are held unacknowledged in S4.
-		lim.requireNoFrame(t, ev.EventID, gateQuiet)
+		// While the view has failed closed it cannot tell who is limited, so the frames of every
+		// session whose token names a person, a full member's as a limited member's, are held
+		// unacknowledged in S4.
+		full.requireNoFrame(t, ev.EventID, gateQuiet)
+		lim.requireNoFrame(t, ev.EventID, 0)
 		info, err := rig.consumers.Info(context.Background(), failLimSession)
 		if err != nil {
 			t.Fatalf("read consumer of %s: %v", failLimSession, err)
@@ -266,6 +267,7 @@ func TestLimitedMemberListenerIsolation(t *testing.T) {
 		release()
 		rig.awaitCurrent(t)
 		requireEnvoySubject(t, lim, "held PUB event once confirmed again", ev.EventID, ev.Topic)
+		requireEnvoySubject(t, full, "held PUB event to full member once confirmed again", ev.EventID, ev.Topic)
 	})
 
 	t.Run("becomes_limited", func(t *testing.T) {

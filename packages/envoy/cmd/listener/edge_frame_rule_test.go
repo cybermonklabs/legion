@@ -88,7 +88,7 @@ func newScopeRigSocketReader(t *testing.T, cold bool) (*scopeRig, *edgeRepositor
 	rig.relays.setOwned(true)
 	edge.broker = ciphertokentest.NewStubBroker(t)
 	edge.caller = ciphertokentest.NewCaller(t)
-	edge.handler = apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, edge.broker), edgeProjects: projects, logger: logger}, rig.mux)
+	edge.handler = apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, edge.broker), edgeProjects: projects, privateProjects: rig.harness.config.privateProjects, logger: logger}, rig.mux)
 
 	socketReader := reader
 	if cold {
@@ -100,7 +100,7 @@ func newScopeRigSocketReader(t *testing.T, cold bool) (*scopeRig, *edgeRepositor
 	sockets.repositories = socketReader
 	routes := http.NewServeMux()
 	registerV1Routes(routes, &listenerDeps{client: rig.harness.client, relaySockets: sockets, repositories: socketReader}, "test-machine", logger)
-	server := httptest.NewServer(apiAuth(listenerAPIAuth{brokers: tokens, edgeProjects: projects, logger: logger}, routes))
+	server := httptest.NewServer(apiAuth(listenerAPIAuth{brokers: tokens, edgeProjects: projects, privateProjects: rig.harness.config.privateProjects, logger: logger}, routes))
 	t.Cleanup(server.Close)
 	t.Cleanup(sockets.stop)
 	// One whole pass of the repository refresh, so a GitHub frame of the project's repository
@@ -515,7 +515,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		}
 		// A listener in no edge mode, as the session's earlier process registered through: its
 		// registration and its claim of an INFRA role under a token listing INFRA.
-		plain := apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, rig.broker), logger: rig.harness.config.logger}, rig.mux)
+		plain := apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, rig.broker), privateProjects: rig.harness.config.privateProjects, logger: rig.harness.config.logger}, rig.mux)
 		infraToken := tokenOf("scope-infra-token", "INFRA")
 		for _, call := range []struct{ path, body string }{
 			{"/v1/interests/subscribe", consumerRegistration(session, "epoch-1")},

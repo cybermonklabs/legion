@@ -51,7 +51,7 @@ func unreadHandoffRig(t *testing.T, sessionID string, named bool, deny ...string
 	stateAnswering(t, agents, true)
 	harness.config.handoff = &legionHandoff{
 		client: harness.config.client, registry: harness.config.registry, sessions: harness.config.sessions,
-		agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs),
+		agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs), privateProjects: harness.config.privateProjects,
 	}
 	if err := server.Reload(t, sessionDirectGetDenied(deny...)); err != nil {
 		t.Fatalf("leave the session bucket's direct gets out of the grant: %v", err)

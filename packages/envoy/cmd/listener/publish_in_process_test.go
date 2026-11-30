@@ -668,7 +668,7 @@ func (rig *inProcessRig) stoppedAgentHandoff(t *testing.T) *legionHandoff {
 		t.Fatalf("state that the project answers: %v", err)
 	}
 	return &legionHandoff{client: rig.d.client, registry: rig.harness.registry, sessions: rig.harness.sessions,
-		agents: newLegionAgentRegistry(agents), logger: rig.logger}
+		agents: newLegionAgentRegistry(agents), logger: rig.logger, privateProjects: allPublicView()}
 }
 
 // The agent subject's give-up hands a message off within its window (handoffGiveUpWindow) and no
@@ -821,7 +821,9 @@ func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t 
 			thaw := rig.cluster.FreezeRoutes(t)
 			t.Cleanup(thaw)
 			other := make(chan error, 1)
-			go func() { other <- publishDeliveryException(rig.d.client, nil, item, "", reason, recipient) }()
+			go func() {
+				other <- publishDeliveryException(rig.d.client, cfg.privateProjects, item, "", reason, recipient)
+			}()
 			applied := make(chan struct{})
 			go func() {
 				defer close(applied)

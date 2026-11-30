@@ -981,20 +981,32 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
 			return
 		}
-		// The send's project (D8 of dispatch://INFRA-6179): the project its sender names, else the
-		// one project of a token held to one project. A send that names one waits on the view of
-		// envoy_private_projects, which says whether that project's messages take the private
-		// form: while the view has failed closed, it is the 503 private_projects_unconfirmed,
-		// before the sender limit's take or any read (refuseUnconfirmed). A send that names no
-		// project is served, and stored in the public form.
+		// The send's project: the one project of a token held to one project, which every send it
+		// makes is a message of, else the project its sender names. A send from such a token that
+		// names another project is refused 403 send_project_not_held, before anything is read or
+		// stored. The view of envoy_private_projects answers the send's project once, and that one
+		// answer decides both the 503 and the form: a project the view answers unknown is the 503
+		// private_projects_unconfirmed, before the sender limit's take or any read (refuseUnknown),
+		// one it answers private is stored in the private form, and a public one, or a send that
+		// names no project, in the public form.
 		project := strings.TrimSpace(request.Project)
-		if project == "" {
-			project = heldProject(r)
+		if held := heldProject(r); held != "" {
+			if project != "" && project != held {
+				refusal := refuseEdge(http.StatusForbidden, sendProjectNotHeld,
+					fmt.Sprintf("the token is held to project %s, so a send it makes is a message of %s and names no other project, not %s", held, held, project), "project")
+				record.refuseWith(w, refusal.status, outcomeNotInProject, refusal.body)
+				return
+			}
+			project = held
 		}
-		if project != "" && refuseUnconfirmed(w, d.privateProjects, record) {
+		answer := projectAnswer{state: projectPublic}
+		if project != "" {
+			answer = d.view().project(project)
+		}
+		if refuseUnknown(w, answer, record) {
 			return
 		}
-		subject := inForm(d.privateProjects, project, item.Topic)
+		subject := answer.form(item.Topic)
 		charge, admitted := d.senderLimit.admit(w, r, record, item)
 		if !admitted {
 			return
@@ -1027,13 +1039,13 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		// A send in the private form of a closing or private project reaches only a target that
-		// sees the project, by the projects and the person its stored record names (entrySees, D7
-		// of dispatch://INFRA-6179), so a target that does not is refused 403 before a wake is
+		// sees the project, by the projects and the person its stored record names
+		// (projectAnswer.seenBy), so a target that does not is refused 403 before a wake is
 		// reported or anything is stored, as the edge refuses a target it hides: no sender is told
 		// a message is stored that its target can never get. A record an earlier build wrote names
 		// no person and passes the person check here; the relay holds the frame to the session's
 		// admission all the same.
-		if err == nil && project != "" && d.privateProjects.private(project) && !entrySees(d.privateProjects, target, project) {
+		if err == nil && !answer.public() && !answer.seenBy(target.Projects, target.Person) {
 			refusal := refuseEdge(http.StatusForbidden, edgeSessionNotInProject,
 				fmt.Sprintf("session %s does not see project %s, a closing or private project, so a message of %s never reaches it", targetSession, project, project), "target_session")
 			record.refuseWith(w, refusal.status, outcomeNotInProject, refusal.body)
@@ -1607,12 +1619,14 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 		}
-		// A topic that names a project, public or not, waits on the view of
-		// envoy_private_projects, which says whether that project's messages take the private
-		// form: while the view has failed closed, such a publish is the 503
-		// private_projects_unconfirmed, before the sender limit's take, and a topic that names no
-		// project (a team topic) is served (refuseUnconfirmed).
-		if topicProject(request.Topic) != "" && refuseUnconfirmed(w, d.privateProjects, record) {
+		// A topic that names a project, public or not, is answered once by the view of
+		// envoy_private_projects, and that one answer decides both the 503 and the form: a project
+		// the view answers unknown is the 503 private_projects_unconfirmed, before the sender
+		// limit's take (refuseUnknown), one it answers private is stored in the private form, and a
+		// public one, or a topic that names no project (a team topic), in the public form. A role
+		// topic's copies take the form the role's project answers when each is written (roleForm).
+		answer := d.topicAnswer(request.Topic)
+		if refuseUnknown(w, answer, record) {
 			return
 		}
 		charge, admitted := d.senderLimit.admit(w, r, record, item)
@@ -1647,14 +1661,14 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// (recipientCounts), so taking them here costs any other publish below no JetStream
 		// request. Only this branch counts: a role send names its holder, and a refused topic
 		// reaches nobody.
-		recipients, connected := recipientCounts(r.Context(), d, item.Topic, item.SourceSession)
+		recipients, connected := recipientCounts(r.Context(), d, item.Topic, item.SourceSession, answer)
 		// The sender stamp's read and the publish take this one deadline, derived from the
 		// caller's own context, so this route too answers a bus it cannot reach rather than
 		// spending the caller's attempt.
 		ctx, cancel := context.WithDeadline(r.Context(), arrived.Add(sendRequestBudget))
 		defer cancel()
 		item.Sender = senderStamp(ctx, d.registry, d.sessions, item.SourceSession)
-		subject := inForm(d.privateProjects, topicProject(item.Topic), item.Topic)
+		subject := answer.form(item.Topic)
 		duplicate, err := publishHeld(ctx, d.client, publishOnClient(d.client), subject, record, senderOf(r, item), &item)
 		if err != nil {
 			record.refuseBusUnavailable(w, err)
@@ -2525,7 +2539,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// dispatch://INFRA-6179): any other is refused 403 as the edge refuses a claim of another
 		// project's role, and one the view of envoy_private_projects cannot decide yet is 503
 		// private_projects_unconfirmed.
-		if privateRoleRefusal(w, r, d.privateProjects, body.Role) {
+		if privateRoleRefusal(w, r, d, body.Role) {
 			return
 		}
 		// replaced is the session a claim that lands hands its unread messages over from, on a soft

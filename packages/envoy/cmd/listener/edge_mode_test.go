@@ -57,7 +57,7 @@ func TestEdgeAdmitsOnlyTokensOfItsProjects(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	logger := logging.NewWithWriter("test-machine", io.Discard)
-	handler := apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, broker), edgeProjects: projects, logger: logger}, next)
+	handler := apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, broker), edgeProjects: projects, privateProjects: allPublicView(), logger: logger}, next)
 	answer := func(session, scope string, projects ...string) ciphertoken.Introspection {
 		got := sessionAnswer(session, "outside@example.com", caller.JKT())
 		got.ProjectScope, got.Projects = scope, projects

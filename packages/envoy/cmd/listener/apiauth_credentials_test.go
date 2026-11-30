@@ -330,18 +330,19 @@ func TestEveryAdmittedRequestCountsItsCredential(t *testing.T) {
 	}
 	gate.open(routes)
 	closed := apiAuth(listenerAPIAuth{
-		token:    shared,
-		verifier: cluster.verifier,
-		google:   google.identities,
-		brokers:  listenerBrokerTokens(t, broker),
-		logger:   logger,
-		requests: requests,
-		route:    gate.route,
+		token:           shared,
+		verifier:        cluster.verifier,
+		google:          google.identities,
+		brokers:         listenerBrokerTokens(t, broker),
+		privateProjects: allPublicView(),
+		logger:          logger,
+		requests:        requests,
+		route:           gate.route,
 	}, gate)
 	open := apiAuth(listenerAPIAuth{logger: logger, requests: requests, route: gate.route}, gate)
 	// An open listener that takes broker tokens verifies one and counts it broker, never
 	// none_broker_token: that label is the open /v1 of a listener with no broker settings alone.
-	openWithBrokers := apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, broker), logger: logger, requests: requests, route: gate.route}, gate)
+	openWithBrokers := apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, broker), privateProjects: allPublicView(), logger: logger, requests: requests, route: gate.route}, gate)
 
 	rows := []struct {
 		credential string
@@ -643,7 +644,7 @@ func TestTheRouteLabelIsAPatternNeverAPath(t *testing.T) {
 	met := metrics.New()
 	logger := logging.NewWithWriter("test-machine", io.Discard)
 	gate := newStartingGate("v1", logger)
-	handler := v1API(listenerAPIAuth{logger: logger, requests: newListenerRequests(met), route: gate.route}, gate)
+	handler := v1API(listenerAPIAuth{privateProjects: allPublicView(), logger: logger, requests: newListenerRequests(met), route: gate.route}, gate)
 	outer := http.NewServeMux()
 	outer.Handle("/v1", handler)
 	outer.Handle("/v1/", handler)
@@ -783,7 +784,7 @@ func TestTheRouteLabelStaysBoundedForUnusualRequests(t *testing.T) {
 				routes.Handle("/v1/registry/", served)
 				gate.open(routes)
 			}
-			handler := v1API(listenerAPIAuth{token: tc.token, logger: logger, requests: newListenerRequests(met), route: gate.route}, gate)
+			handler := v1API(listenerAPIAuth{token: tc.token, privateProjects: allPublicView(), logger: logger, requests: newListenerRequests(met), route: gate.route}, gate)
 			outer := http.NewServeMux()
 			outer.Handle("/v1", handler)
 			outer.Handle("/v1/", handler)

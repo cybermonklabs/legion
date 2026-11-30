@@ -64,14 +64,14 @@ const recipientLaneReadTimeout = 500 * time.Millisecond
 // number a reader acts on: against 30 days of records a team topic almost never counts zero, so
 // recipients alone would never again tell a sender that nobody is there to read its message.
 //
-// A topic of a closing or private project (topicProject, privateProjects.private) is for the
-// sessions that see the project alone (D7 of dispatch://INFRA-6179), as the fan-out holds it
-// (entrySees): a session counts, in both numbers, only where the session registry's record of it
-// sees the project, and one the registry holds no record of is no recipient, since a
-// known-session record and an interest row name no projects. So the counts need the session copy
-// served, and a view of envoy_private_projects that is current, to say whether the topic's project
-// is closing or private at all: without either, both counts are left out, as for a cache that
-// cannot be served.
+// A topic of a project the view of envoy_private_projects answers private (answer, the publish
+// route's one answer for the topic's project) is for the sessions that see the project alone, as
+// the fan-out holds it (entrySees): a session counts, in both numbers, only where the session
+// registry's record of it sees the project, and one the registry holds no record of is no
+// recipient, since a known-session record and an interest row name no projects. So the counts of
+// such a topic need the session copy served: without it, both counts are left out, as for a cache
+// that cannot be served, and so they are for a project the view answers unknown, which the route
+// refuses before it counts.
 //
 // Every read here is of memory but one: each check reads its watcher's state alone, both matchers
 // answer from their caches' subject indexes and the session registry from its cache, so counting
@@ -81,15 +81,14 @@ const recipientLaneReadTimeout = 500 * time.Millisecond
 // recipientLaneReadTimeout of ctx (store.Registry.ReadLaneHolders), the read a filter built from a
 // stored row makes for it; a read that did not answer or failed leaves both counts out, as a cache
 // that cannot be served does.
-func recipientCounts(ctx context.Context, d *listenerDeps, topic, sender string) (recipients, connected *int) {
+func recipientCounts(ctx context.Context, d *listenerDeps, topic, sender string, answer projectAnswer) (recipients, connected *int) {
 	if !d.known.Opened() || d.registry.Servable() != nil {
 		return nil, nil
 	}
-	project := topicProject(topic)
-	if project != "" && !d.privateProjects.current() {
+	if answer.state == projectUnknown {
 		return nil, nil
 	}
-	private := project != "" && d.privateProjects.private(project)
+	private := answer.state == projectPrivate
 	if private && d.sessions.Servable() != nil {
 		return nil, nil
 	}
@@ -119,7 +118,7 @@ func recipientCounts(ctx context.Context, d *listenerDeps, topic, sender string)
 			return
 		}
 		if private {
-			if entry, err := d.sessions.Get(sessionID); err != nil || !entrySees(d.privateProjects, entry, project) {
+			if entry, err := d.sessions.Get(sessionID); err != nil || !answer.seenBy(entry.Projects, entry.Person) {
 				return
 			}
 		}

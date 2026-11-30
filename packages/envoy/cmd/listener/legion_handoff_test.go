@@ -75,7 +75,7 @@ func newHandoffRig(t *testing.T, liveWindow time.Duration) *handoffRig {
 	logs := &lockedBuffer{}
 	logger := logging.NewWithWriter("handoff-test", logs)
 	wrapped := newLegionAgentRegistry(agents)
-	handoff := &legionHandoff{client: client, registry: registry, sessions: sessions, agents: wrapped, logger: logger}
+	handoff := &legionHandoff{client: client, registry: registry, sessions: sessions, agents: wrapped, logger: logger, privateProjects: allPublicView()}
 	deps := &listenerDeps{client: client, registry: registry, sessions: sessions, legionAgents: wrapped, handoff: handoff}
 	mux := http.NewServeMux()
 	registerV1Routes(mux, deps, "handoff-test", logger)
@@ -688,7 +688,7 @@ func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWit
 	cfg := harness.config
 	cfg.handoff = &legionHandoff{
 		client: cfg.client, registry: cfg.registry, sessions: cfg.sessions,
-		agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs),
+		agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs), privateProjects: cfg.privateProjects,
 	}
 	wakes := subscribeWakes(t, harness.client.Conn)
 	handler := durableTestHandler(t, cfg)

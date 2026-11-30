@@ -41,8 +41,8 @@ func TestABucketRecreatedUnderTheWatchKeepsTheKeysItHeld(t *testing.T) {
 	testwait.Eventually(t, "the view's watch to read the recreated bucket whole", func() bool {
 		return watcher.Epoch() != epoch && watcher.Following()
 	})
-	if !rig.view.private(gatePrivate) {
-		t.Errorf("the view reads PRIV as public once its watch has read the recreated, still empty bucket (state %s); want PRIV's key kept for one reconcile period", rig.viewState())
+	if answer := rig.view.project(gatePrivate); answer.public() {
+		t.Errorf("the view answers PRIV public once its watch has read the recreated, still empty bucket (state %s); want PRIV's key kept for one reconcile period", rig.viewState())
 	}
 
 	sender := rig.token(gateSender, gateMember, gatePrivate)
@@ -60,5 +60,5 @@ func TestABucketRecreatedUnderTheWatchKeepsTheKeysItHeld(t *testing.T) {
 	// One reconcile period after the view found the new bucket, the bucket as Dispatch has made it
 	// stands: PRIV, which Dispatch never put again, reads public.
 	rig.clock.advance(privatebucket.ReconcileEvery + time.Second)
-	testwait.Eventually(t, "the view to read PRIV as public one reconcile period after it found the new bucket", func() bool { return !rig.view.private(gatePrivate) })
+	testwait.Eventually(t, "the view to read PRIV as public one reconcile period after it found the new bucket", func() bool { return rig.view.project(gatePrivate).public() })
 }

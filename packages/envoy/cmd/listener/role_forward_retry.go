@@ -68,7 +68,7 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 	}
 	late := fmt.Errorf("role %s: event %s was stored for its holder %s %s after that holder was resolved: %w",
 		s.role, s.item.EventID, cmp.Or(s.shown.Holder, "(none)"), storedAt.Sub(resolvedAt).Round(time.Second), roles.ErrForwardStoredTooLate)
-	withdrawn, err := withdrawLateForward(ctx, *s.d.delivery, frameRole(frame, s.role), s.holder, frame, seq)
+	withdrawn, err := withdrawLateForward(ctx, *s.d.delivery, frameRole(frame, s.role), privateProjectOf(s.agentSubject(s.holder)), s.holder, frame, seq)
 	switch {
 	case err != nil:
 		s.maybeStored(fmt.Errorf("%w: %v, and it could not be withdrawn: %v", errLateFrameUnsettled, late, err))
@@ -120,7 +120,7 @@ func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Env
 	if !read {
 		return held, false, true
 	}
-	withdrawn, err := lateFrameWithdrawn(ctx, *s.d.delivery, held, seq, storedAt, s.role)
+	withdrawn, err := lateFrameWithdrawn(ctx, *s.d.delivery, held, seq, storedAt, s.role, privateProjectOf(s.agentSubject(s.holder)))
 	if errors.Is(err, errLateFrameKeyConflict) {
 		s.record.holder = s.holder
 		s.record.refuse(s.w, http.StatusConflict, outcomeForwardKeyConflict, err.Error())
@@ -203,15 +203,16 @@ var errLateFrameKeyConflict = errors.New("the key names another role's withdrawn
 // role forward the stream holds at seq on a holder's agent subject, stored there at storedAt
 // (readStoredFrame), for a forward the stream answered a duplicate of it: the publish route's
 // (sendToRole) and the kept lane drain's (walkKeptRole). role is the role of the send or the lane
-// that met it, which names the frame's role where its topic names none (frameRole). A mark stands
-// only for a frame the stream stored late (frameStoredLate), so every other frame is not
-// withdrawn, at any age, with no read.
+// that met it, which names the frame's role where its topic names none (frameRole), and project
+// the project the subject the frame was stored on names in its private form (privateProjectOf),
+// "" for a public one: the frame's message's project. A mark stands only for a frame the stream
+// stored late (frameStoredLate), so every other frame is not withdrawn, at any age, with no read.
 //
 // For a late frame it publishes the frame's takeover copy (keepTakenRoleFrame) to the kept lane of
 // the frame's role, under the message id that the frame's mark, the session relay's copy and a
-// takeover pass's copy all take (takenFrameMsgID), in the form of that role's project as the view
-// reads it (roleForm), the form the frame's mark takes (withdrawLateForward), and the stream
-// decides by which it stored first:
+// takeover pass's copy all take (takenFrameMsgID), in the form of the frame's message's project
+// (copyForm, the role's own for a frame of no project), the form the frame's mark takes
+// (withdrawLateForward) and the relay's copy takes, and the stream decides by which it stored first:
 //   - It stores the copy: no mark can land after it, and the copy stands, which a handover of the
 //     lane hands the role's holder (startHandover). Not withdrawn.
 //   - It answers a duplicate: the message at the sequence it names (keptMarkAt) is the mark, which
@@ -227,7 +228,7 @@ var errLateFrameKeyConflict = errors.New("the key names another role's withdrawn
 // kept lane (natsgrant.Edge), so it settles no late frame. A failure to settle the frame returns
 // errLateFrameUnsettled. A mark for a different role returns errLateFrameKeyConflict. The publish
 // and read each have roleForwardTimeout, as the send's window may be ending.
-func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, seq uint64, storedAt time.Time, role string) (bool, error) {
+func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, seq uint64, storedAt time.Time, role, project string) (bool, error) {
 	if !frameStoredLate(frame, storedAt) {
 		return false, nil
 	}
@@ -246,7 +247,7 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		err = faults.lateCopyPublish(role, seq)
 	}
 	if err == nil {
-		ack, err = keepTakenRoleFrame(copyCtx, cfg, role, "", frame, seq)
+		ack, err = keepTakenRoleFrame(copyCtx, cfg, role, project, frame, seq)
 	}
 	if err != nil {
 		return false, fmt.Errorf("%w: %v", errLateFrameUnsettled, err)
@@ -259,7 +260,7 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			err = faults.lateMarkRead(role, ack.Sequence)
 		}
 		if err == nil {
-			withdrawn, err = keptMarkAt(readCtx, cfg, cfg.roleForm(role, bus.KeptRoleSubject(role)), ack.Sequence)
+			withdrawn, err = keptMarkAt(readCtx, cfg, cfg.copyForm(role, project, bus.KeptRoleSubject(role)), ack.Sequence)
 		}
 		if err != nil {
 			return false, fmt.Errorf("%w: %v", errLateFrameUnsettled, err)

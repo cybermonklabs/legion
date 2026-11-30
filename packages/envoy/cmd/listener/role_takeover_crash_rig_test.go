@@ -117,7 +117,7 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string) *crashRig {
 	*cfg = wireTestRoleForwarder(t, *cfg)
 	delivery, err := connectSessionDelivery([]string{listenerURL},
 		inactiveThresholdFor(rig.harness.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),
-		client, cfg.logger)
+		client, cfg.privateProjects, cfg.logger)
 	if err != nil {
 		t.Fatalf("the session-consumer connection did not open: %v", err)
 	}

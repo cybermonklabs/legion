@@ -706,8 +706,12 @@ const relayEdgeInFlight = 16
 // its own machine's, and no reply inbox (natsgrant.Edge). So the replica serving the socket
 // publishes the client's receipt on the owner's subject, which the owner alone reads. Its
 // consumers hold at most relayEdgeInFlight frames in flight; it is started before /v1 opens, so
-// before any consumer is created.
+// before any consumer is created. A delivery whose view of envoy_private_projects is not cfg's is
+// refused, since the relay weighs each frame by the one and copies it by the other.
 func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerConfig) (*sessionRelays, error) {
+	if delivery.privateProjects == nil || delivery.privateProjects != cfg.privateProjects {
+		return nil, errors.New("the session relays need one view of envoy_private_projects, on the session delivery and the delivery configuration alike")
+	}
 	inbox := delivery.consumers.NewInbox()
 	if cfg.edge != nil {
 		inbox = natsgrant.EdgeRelayReplyPrefix(cfg.machineID) + "." + nuid.Next()
@@ -1558,11 +1562,12 @@ func (m *sessionRelays) forgetRepositoryGap(sessionID string) {
 // event whose own repository a fresh answer of its token's projects names (edgeFrameVerdict); a
 // session this replica admitted no registration of withholds every frame unacknowledged
 // (withheldNotAdmitted). Every other listener withholds a frame only from a limited member's
-// session (privateProjects.limitedProjects), by the limited-member rule over the projects that
+// session (privateProjects.limitation), by the limited-member rule over the projects that
 // member is held to (limitedFrameVerdict); there a session this replica has not admitted withholds
 // nothing, since privateVerdict, before this, holds each of its frames while limited-members
-// limits anyone. A withheld message is acknowledged (acknowledgeWithheld) or given back
-// (giveBackWithheld) by the relay loop, which decides which.
+// may limit anyone. A frame of a session whose token names a person whose limitation the view
+// cannot tell is held, unacknowledged. A withheld message is acknowledged (acknowledgeWithheld) or
+// given back (giveBackWithheld) by the relay loop, which decides which.
 func (m *sessionRelays) edgeWithholds(sessionID string, admission sessionAdmission, admitted bool, msg bus.SessionMessage) frameVerdict {
 	if m.repositories != nil {
 		if !admitted {
@@ -1570,14 +1575,17 @@ func (m *sessionRelays) edgeWithholds(sessionID string, admission sessionAdmissi
 		}
 		return edgeFrameVerdict(m.repositories, sessionID, admission.projects, msg.Subject, msg.Data)
 	}
-	if m.delivery == nil || m.delivery.privateProjects == nil || !admitted {
+	if m.delivery == nil || !admitted {
 		return framePasses()
 	}
-	projects, limited := m.delivery.privateProjects.limitedProjects(admission.person, admission.projects)
-	if !limited {
-		return framePasses()
+	limit := m.delivery.privateProjects.limitation(admission.person, admission.projects)
+	switch {
+	case limit.state == limitLimited:
+		return limitedFrameVerdict(m.delivery.privateProjects, sessionID, limit.projects, msg.Subject, msg.Data)
+	case limit.state == limitUnknown && admission.person != "":
+		return frameHolds()
 	}
-	return limitedFrameVerdict(m.delivery.privateProjects, sessionID, projects, msg.Subject, msg.Data)
+	return framePasses()
 }
 
 // admission is this replica's admission of sessionID (sessionAdmissions.admission), and whether it
@@ -1685,58 +1693,55 @@ const (
 )
 
 // privateVerdict is the relay's rule for a frame stored on subject of a session this replica
-// admitted as admission (admitted false for one it holds no admission of; sessionAdmissions) (D6,
-// D7 of dispatch://INFRA-6179), read against that admission, never the session's stored record,
-// and against the view of envoy_private_projects as it reads now. It is checked at every frame,
-// whatever the session's consumer filters on, so a bucket change or a registration that no longer
-// gives the session a project stops that project's frames at once:
+// admitted as admission (admitted false for one it holds no admission of; sessionAdmissions),
+// read against that admission, never the session's stored record, and against the view of
+// envoy_private_projects's answers as they stand now. It is checked at every frame, whatever the
+// session's consumer filters on, so a bucket change or a registration that no longer gives the
+// session a project stops that project's frames at once:
 //
-//   - while limited-members may hold someone to the projects the person sees (limitsAnyone: its
-//     last valid value names at least one person, or the key holds a value that is no record and
-//     the view has no valid value of it), every frame of a session this replica has not admitted,
-//     public or private, is held: the relay cannot tell the session's person until it registers
-//     here (R2, D9); with no limited-members key, or a valid value that names nobody, such a
-//     session's public frames pass as on every listener;
-//   - while the limited-members key holds a value that is no record and the view has no valid
-//     value of it, every frame of an admitted session whose token names a person is held, and a
-//     session whose token names no person is served as usual;
-//   - while the view has failed closed, every frame of an admitted session whose person the last
-//     valid limited-members value names is held;
+//   - while the view cannot tell who is limited (limitation answers unknown: no answer yet, not
+//     current, lost, or a limited-members value that is no record with no valid value seen),
+//     every frame of a session this replica has not admitted, and of an admitted session whose
+//     token names a person, is held; a session whose token names no person is served as usual;
+//   - while the last valid limited-members value names at least one person, every frame of a
+//     session this replica has not admitted, public or private, is held: the relay cannot tell
+//     the session's person until it registers here; with no limited-members key, or a valid value
+//     that names nobody, such a session's public frames pass as on every listener;
 //   - a frame in no private form passes;
-//   - a frame in the private form of a project P is held while the view has failed closed, and
-//     while this replica holds no admission of the session (after its restart, until the session
-//     registers here);
-//   - it is withheld when the admission does not see P (seesProject): its token does not list P,
-//     or P's value does not pass its person; a role message is then kept for the role's next
-//     holder (keepWithheldRoleFrame), any other frame dropped (dropPrivateFrame);
+//   - a frame in the private form of a project P is held while this replica holds no admission of
+//     the session (after its restart, until the session registers here), and while P answers
+//     unknown;
+//   - it is withheld when the admission does not see P (projectAnswer.seenBy): its token does not
+//     list P, or P's value does not name its person; a role message is then kept for the role's
+//     next holder (keepWithheldRoleFrame), any other frame dropped (dropPrivateFrame);
 //   - and it passes otherwise.
 //
 // A held frame is weighed again when the consumer delivers it again, so it is relayed once the
-// view is confirmed again, or the session registers here.
+// view can answer, or the session registers here.
 func (m *sessionRelays) privateVerdict(admission sessionAdmission, admitted bool, subject string) privateFrameVerdict {
 	if m.delivery == nil {
 		return privateFramePass
 	}
 	view := m.delivery.privateProjects
-	if !admitted && view.limitsAnyone() {
+	limit := view.limitation(admission.person, admission.projects)
+	switch {
+	case limit.state == limitUnknown && (!admitted || admission.person != ""):
 		return privateFrameHold
-	}
-	if admitted && admission.person != "" && view.limitedMembersForged() {
+	case !admitted && limit.namesAnyone:
 		return privateFrameHold
-	}
-	current := view.current()
-	if !current && admitted && admission.person != "" {
-		if _, limited := view.limitedProjects(admission.person, admission.projects); limited {
-			return privateFrameHold
-		}
 	}
 	project := privateProjectOf(subject)
-	switch {
-	case project == "":
+	if project == "" {
 		return privateFramePass
-	case !current || !admitted:
+	}
+	if !admitted {
 		return privateFrameHold
-	case !seesProject(view, admission.projects, admission.person, project):
+	}
+	answer := view.project(project)
+	switch {
+	case answer.state == projectUnknown:
+		return privateFrameHold
+	case !answer.seenBy(admission.projects, admission.person):
 		return privateFrameDrop
 	}
 	return privateFramePass
@@ -1820,12 +1825,9 @@ const filterAfterPrivateProjects = "private projects change"
 // again before the loop took it is built once. The relay's own check of each frame reads the view
 // at once (privateVerdict), so a frame a filter still lets through meanwhile reaches no session
 // that does not see its project. main calls it once, after the delivery and the relays hold the
-// view; a nil view changes nothing.
+// view.
 func (m *sessionRelays) followPrivateProjects() {
 	view := m.delivery.privateProjects
-	if view == nil {
-		return
-	}
 	m.refilterWake = make(chan struct{}, 1)
 	view.onChange(func(change privateProjectsChange) {
 		if change.Key == privatebucket.LimitedMembersKey {

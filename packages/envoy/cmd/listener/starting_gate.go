@@ -119,8 +119,12 @@ func isListRead(r *http.Request) bool {
 }
 
 // v1API is /v1 as main mounts it: the closed gate's answer first (startingGate.ahead), then apiAuth
-// in front of the gate's routes.
+// in front of the gate's routes. An auth without the view of envoy_private_projects is refused
+// here, where /v1 is built, since apiAuth asks it of every person a broker token names.
 func v1API(auth listenerAPIAuth, gate *startingGate) http.Handler {
+	if auth.privateProjects == nil {
+		panic("listener: /v1 was built without the view of envoy_private_projects")
+	}
 	return gate.ahead(apiAuth(auth, gate))
 }
 

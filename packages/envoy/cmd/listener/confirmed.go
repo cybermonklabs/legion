@@ -391,7 +391,7 @@ func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 		return resolveRoleHolderFromLeaders(ctx, s.d, s.role)
 	}
 	resolved, err := roles.ResolveHolder(ctx, s.d.registry, roleHolderSessions{s.d.sessions, s.d.clk()}, s.role)
-	return seeingHolder(s.d.privateProjects, roleProject(s.role), resolved), err
+	return seeingHolder(s.d.view(), roleProject(s.role), resolved), err
 }
 
 // noHolder answers a role with no live holder. A Legion role whose newest session's daemon

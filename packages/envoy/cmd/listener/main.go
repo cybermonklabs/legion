@@ -130,11 +130,24 @@ type listenerDeps struct {
 	// left of the test binary's deadline here, so the budget does not count the test's work, which
 	// a loaded machine slows as it slows the bus.
 	registrationBudget time.Duration
-	// privateProjects is the listener's view of envoy_private_projects (private_projects.go):
-	// which projects are closing or private and who sees them. The publish and send routes answer
-	// a project's message 503 private_projects_unconfirmed while it has failed closed. nil, in a
-	// test that builds the handlers without it, is an all-public listener that is always current.
-	privateProjects *privateProjects
+}
+
+// view is the listener's view of envoy_private_projects (private_projects.go) the /v1 routes ask
+// each project's answer of: the one the delivery configuration holds
+// (listenerDeliveryHandlerConfig.privateProjects), so the routes and every delivery path read one
+// view, which the configuration cannot be built without (wireRoleForwarder).
+func (d *listenerDeps) view() *privateProjects {
+	return d.delivery.privateProjects
+}
+
+// topicAnswer is the view's one answer for the project topic names (topicProject), and public for
+// a topic that names none, whose messages have no private form.
+func (d *listenerDeps) topicAnswer(topic string) projectAnswer {
+	project := topicProject(topic)
+	if project == "" {
+		return projectAnswer{state: projectPublic}
+	}
+	return d.view().project(project)
 }
 
 // registrationBudgetOr is the registration's budget (registrationBudget): sendRequestBudget unless
@@ -936,9 +949,13 @@ const webhookBodyRefusedMetric = "envoy_webhook_body_refused_total"
 // names none, so the Slack route publishes each envelope once, on its own subject.
 //
 // The Slack route answers every event 503 private_projects_unconfirmed while view, the listener's
-// view of envoy_private_projects, has failed closed (refuseUnconfirmed): a channel's event may be
-// a private project's, which only a current view can tell. nil is an all-public listener.
+// view of envoy_private_projects, answers any project unknown (privateProjects.answers): a
+// channel's event may be that project's, which only an answer can tell. A route list without a
+// view is refused here, where it is built.
 func webhookRoutes(cfg *webhook.WebhookConfig, refused *metrics.Counter, view *privateProjects) []webhookRoute {
+	if view == nil {
+		panic("listener: the webhook routes were built without the view of envoy_private_projects")
+	}
 	bodies := webhook.NewBodyBudget(cfg.BodyBudget, refused)
 	var routes []webhookRoute
 	if github := cfg.GitHub; github != nil {
@@ -950,7 +967,8 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused *metrics.Counter, view *p
 		routes = append(routes, webhookRoute{"/webhook/slack", func(publisher webhook.SlackPublisher, _ *cistore.Store) http.Handler {
 			events := webhook.SlackHandler(slack.Secret, publisher, bodies, view.slackChannel)
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if refuseUnconfirmed(w, view, nil) {
+				if _, unknown := view.answers(); unknown {
+					writeUnconfirmed(w, nil)
 					return
 				}
 				events.ServeHTTP(w, r)
@@ -1718,7 +1736,7 @@ func runListener(credentialWait time.Duration) {
 	// it did before the hand-off existed.
 	var handoff *legionHandoff
 	if edge == nil {
-		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger, privateProjects: privateProjects}
+		handoff = newLegionHandoff(client, registry, sessions, legionAgents, logger, privateProjects)
 	}
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
@@ -1813,7 +1831,7 @@ func runListener(credentialWait time.Duration) {
 	// consumer the listener's own delete had not reached, and with it the only record of where
 	// that session's delivery stopped (inactiveThresholdFor, bus.ConnectSessionConsumers).
 	inactiveThreshold := inactiveThresholdFor(sessions, sessionReapInterval, sessionConsumerSweepInterval)
-	delivery, err := startSessionDelivery(cfg, inactiveThreshold, client, logger, edge, start)
+	delivery, err := startSessionDelivery(cfg, inactiveThreshold, client, privateProjects, logger, edge, start)
 	if err != nil {
 		start.stepFailed(logger, "session consumer connection failed: every session is delivered through a consumer of its own", err, os.LookupEnv)
 		client.Conn.Close()
@@ -1823,10 +1841,11 @@ func runListener(credentialWait time.Duration) {
 	// remembers a refusal for its episode (sessionDelivery.holdsConsumerGrant). The configuration
 	// and each copy made of it already hold the answer this sets.
 	deliveryConfig.consumerGrant.set(delivery.holdsConsumerGrant)
-	// The view of envoy_private_projects says which projects of each session's admission give it
-	// private consumer filters (sessionDelivery.withPrivateFilters) and which frames its relay
-	// holds (sessionRelays.privateVerdict); it is set before the relays start and /v1 opens.
-	delivery.privateProjects = privateProjects
+	// The session delivery holds the view of envoy_private_projects it was opened with, which says
+	// which projects of each session's admission give it private consumer filters
+	// (sessionDelivery.withPrivateFilters) and which frames its relay holds
+	// (sessionRelays.privateVerdict); the relays refuse a delivery whose view is not the
+	// configuration's (startSessionRelays).
 	// The relay hears registrations from the moment /v1 opens, and relays once this task holds its
 	// machine's durable binding (below). An edge listener's relay takes its receipts under its
 	// machine's receipt family (natsgrant.EdgeRelayReplyPrefix), on which the replica serving the
@@ -1921,7 +1940,6 @@ func runListener(credentialWait time.Duration) {
 		dispatchPrincipal:   dispatchPrincipal,
 		relaySockets:        sockets,
 		repositories:        repositories,
-		privateProjects:     privateProjects,
 	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
 

@@ -999,9 +999,10 @@ func isWithdrawnFrame(dedupeKey, msgID, keptSubject string) bool {
 // first (withdrawn); and 200 when a takeover's copy landed first (not withdrawn).
 //
 // It publishes the frame's withdrawal mark (withdrawnFrame) to role's kept lane, in the form of
-// role's project as the view reads it (roleForm), under the message id that a takeover pass's copy
-// and the session relay's copy of that frame take (takenFrameMsgID, keepTakenRoleFrame), which
-// they write in that same form. So the stream decides, in its own store of whichever
+// project, the project the subject the frame was stored on names in its private form, or of role's
+// own project for a frame of no project (copyForm), under the message id that a takeover pass's
+// copy and the session relay's copy of that frame take (takenFrameMsgID, keepTakenRoleFrame),
+// which they write in that same form. So the stream decides, in its own store of whichever
 // comes first, which one stands:
 //   - A mark stored first leaves no copy of the frame to store while the stream remembers the id
 //     (contracts.DeliveryDuplicateWindow, 72 hours, longer than any takeover record's life,
@@ -1025,10 +1026,10 @@ func isWithdrawnFrame(dedupeKey, msgID, keptSubject string) bool {
 // Nothing is deleted. The forward stays on its holder's subject, and the mark stays on the kept
 // lane, where the walk ends it with a line of its own (judgeKeptRoleCopy), so a later reader sees
 // both.
-func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, forwarded contracts.Envelope, seq uint64) (bool, error) {
+func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, project, holder string, forwarded contracts.Envelope, seq uint64) (bool, error) {
 	key := strings.TrimPrefix(forwarded.DedupeKey, contracts.RoleForwardDedupePrefix)
 	mark := withdrawnFrame(forwarded, key, seq)
-	subject := cfg.roleForm(role, bus.KeptRoleSubject(role))
+	subject := cfg.copyForm(role, project, bus.KeptRoleSubject(role))
 	msgID := takenFrameMsgID(key, subject, seq)
 	faults := cfg.takeoverFaults.faults()
 	if faults.beforeWithdraw != nil {

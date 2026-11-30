@@ -318,7 +318,7 @@ func reportRoleWake(d *listenerDeps, logger *logging.Logger, role string) {
 	if d == nil || role == "" {
 		return
 	}
-	d.wakes.report(logger, roleWakeSubject(d.privateProjects, role), wakeReport{Kind: wakeKindRole, Role: role})
+	d.wakes.report(logger, roleWakeSubject(d.view(), role), wakeReport{Kind: wakeKindRole, Role: role})
 }
 
 // reportAgentWake reports, off the send route's answer, that a message was sent to the agent

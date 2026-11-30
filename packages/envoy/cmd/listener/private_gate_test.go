@@ -132,17 +132,20 @@ func gateEvent(n int) string {
 //     to a holder that refuses it until its token stops listing PRIV is copied to the role's kept
 //     lane in PRIV's form, reaches that holder no more, and reaches the next holder that sees PRIV;
 //   - fail_closed_holds_frames: with the probe's answers held and the view's clock moved past
-//     privatebucket.FailClosedAfter (S4), a publish of PRIV is 503, the frames of PRIV the stream
-//     stores are held unacknowledged while a team frame is relayed, and once the view is confirmed
-//     again (S5) each held frame is relayed once and a publish of PRIV is 200;
+//     privatebucket.FailClosedAfter (S4), a publish of PRIV is 503, and to a session whose token
+//     lists PRIV and names no person (a token that names a person has every frame held while the
+//     view cannot tell who is limited) the frames of PRIV the stream stores are held
+//     unacknowledged while a team frame is relayed, and once the view is confirmed again (S5) each
+//     held frame is relayed once and a publish of PRIV is 200;
 //   - forged_project_value: a value shaped as a JetStream API answer on PRIV's key changes no
 //     delivery;
 //   - forged_new_key_fails_closed: a value that is no record on PUB's key, which has no valid
-//     value, makes PUB a private project whom nobody sees: its next publish is stored in PUB's
-//     private form, and a message of PUB reaches neither a session of a person nor a service;
+//     value, makes PUB answer unknown: its next publish is 503 and stored in neither form, each
+//     session whose token lists PUB filters on PUB's private form, and a message of PUB, which the
+//     relay holds, reaches neither a session of a person nor a service;
 //   - bucket_lost_fails_closed: the hub loses the bucket while the view holds PRIV's key, and the
 //     view fails closed rather than read no project as private: a publish of PRIV is 503 and the
-//     stream stores it in neither form, and limited-members reads as forged; once the bucket is
+//     stream stores it in neither form, and no person's limitation can be told; once the bucket is
 //     created again with PRIV's key, naming gateMember and gateOutsider, the view takes that value
 //     and is current, and a publish of PRIV is 200 and stored in PRIV's form;
 //   - empty_bucket_lost_reads_missing: a bucket the view holds no key of that the hub loses reads
@@ -150,10 +153,10 @@ func gateEvent(n int) string {
 //     in the public form;
 //   - recreated_empty_keeps_the_lost_keys: the hub loses the bucket while the view holds PRIV's
 //     key, and the bucket is created again empty, as Dispatch's reconcile creates it before it puts
-//     each key: once the view has read the new bucket whole it serves again, and it keeps PRIV's
-//     key from the lost bucket, so a publish of PRIV is 200 and stored in PRIV's form alone; one
-//     privatebucket.ReconcileEvery later on the view's clock, with still no key of PRIV, it reads
-//     PRIV as public.
+//     each key: once the view has read the new bucket whole it is current again, and PRIV, whose
+//     key it carries from the lost bucket, answers unknown, so a publish of PRIV is 503 and stored
+//     in neither form; one privatebucket.ReconcileEvery later on the view's clock, with still no
+//     key of PRIV, it answers PRIV public.
 //
 // The messages of PRIV the sessions follow are issue events, which Dispatch's outbox, not a
 // listener route, stores (storeEvent); the publish route's answers are read on a Legion notice of
@@ -273,7 +276,7 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 		// publish route refuses Dispatch's lane, the one family a session follows that names a
 		// project, so the count is read where the route reads it.
 		testwait.Eventually(t, "the known-session store to open", rig.deps.known.Opened)
-		recipients, connected := recipientCounts(t.Context(), rig.deps, gateEvent(8), gateSender)
+		recipients, connected := recipientCounts(t.Context(), rig.deps, gateEvent(8), gateSender, rig.deps.topicAnswer(gateEvent(8)))
 		if recipients == nil || *recipients != 1 || connected == nil || *connected != 1 {
 			t.Fatalf("a publish to %s counts recipients %s and connected %s; want 1 and 1, the follower that sees PRIV alone", gateEvent(8), countOf(recipients), countOf(connected))
 		}
@@ -466,11 +469,11 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 	})
 
 	t.Run("fail_closed_holds_frames", func(t *testing.T) {
-		held := rig.startSession(t, rig.token(gateFailClosed, gateMember, gatePrivate), gateFailClosed, gateTopic(13), gateTeamTopic)
+		held := rig.startSession(t, rig.token(gateFailClosed, "", gatePrivate), gateFailClosed, gateTopic(13), gateTeamTopic)
 		requirePrivateFilter(t, rig, gateFailClosed, gateTopic(13))
 		release := rig.holdConfirmations(t)
 		rig.clock.advance(privatebucket.FailClosedAfter + time.Second)
-		testwait.Eventually(t, "the view to fail closed", func() bool { return !rig.view.current() })
+		testwait.Eventually(t, "the view to fail closed", func() bool { return !rig.viewCurrent() })
 
 		refused := rig.post(t, senderToken, "/v1/messages/publish", publishFields(gateSender, gateNotice, "a publish of PRIV with the view failed closed"))
 		requireStatus(t, refused, http.StatusServiceUnavailable, "a publish of PRIV with the view failed closed")
@@ -527,14 +530,25 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 		service := rig.startSession(t, rig.token(gateNewService, "", gatePublic), gateNewService, followed)
 		rig.awaitApplied(t, rig.forgeValue(t, gatePublic, []byte(`{"project":"PUB","people":["member@example.com"]}`)))
 		before := rig.lastSeq(t)
-		event := publish(t, notice, "a publish of PUB once a value that is no record stands on PUB's key")
-		requireTopicStoredOnce(t, rig, before, "the publish of PUB", event, contracts.PrivateSubject(gatePublic, notice), notice)
+		refused := rig.post(t, senderToken, "/v1/messages/publish", publishFields(gateSender, notice, "a publish of PUB once a value that is no record stands on PUB's key"))
+		requireStatus(t, refused, http.StatusServiceUnavailable, "a publish of PUB once a value that is no record stands on PUB's key")
+		if code := answerCode(refused); code != privateProjectsUnconfirmedCode {
+			t.Fatalf("a publish of PUB with no valid value on its key answered code %q, want %q", code, privateProjectsUnconfirmedCode)
+		}
+		if stored := rig.subjectsOf(t, before, func(item contracts.Envelope) bool { return item.Topic == notice }); len(stored) != 0 {
+			t.Fatalf("the refused publish of PUB was stored on %v, want nothing in either form", stored)
+		}
 		item := newEnvelope("agent", issueEvent, "an event of PUB once a value that is no record stands on PUB's key")
 		storeAsDispatch(t, rig, contracts.PrivateSubject(gatePublic, issueEvent), item)
 		member.requireNoFrame(t, item.EventID, gateQuiet)
 		service.requireNoFrame(t, item.EventID, 0)
-		requireNoPrivateFilter(t, rig, gateNewMember)
-		requireNoPrivateFilter(t, rig, gateNewService)
+		// PUB answers unknown, so each session whose token lists it filters on its private form,
+		// and the relay holds the event rather than a filter passing over it for good.
+		for _, session := range []string{gateNewMember, gateNewService} {
+			testwait.Eventually(t, "the consumer of "+session+" to filter on PUB's private form", func() bool {
+				return slices.Contains(rig.filters(t, session), contracts.PrivateSubject(gatePublic, followed))
+			})
+		}
 	})
 
 	t.Run("bucket_lost_fails_closed", func(t *testing.T) {
@@ -556,17 +570,17 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 		if stored := rig.subjectsOf(t, before, func(item contracts.Envelope) bool { return item.Topic == gateNotice }); len(stored) != 0 {
 			t.Fatalf("the refused publish of PRIV with the bucket lost was stored on %v, want nothing in either form", stored)
 		}
-		if !rig.view.limitedMembersForged() {
-			t.Fatal("the view that lost its bucket reads limited-members as valid, want it read as forged")
+		if limit := rig.view.limitation(gateMember, []string{gatePrivate}); limit.state != limitUnknown {
+			t.Fatalf("the view that lost its bucket answers %s's limitation %d, want it unknown", gateMember, limit.state)
 		}
 
 		rig.createBucket(t)
 		rig.putValue(t, privatebucket.NewProject(gatePrivate, nil, []string{gateMember, gateOutsider}))
 		testwait.Eventually(t, "the view to be current with the recreated bucket's value of PRIV", func() bool {
-			return rig.view.current() && rig.view.passesPerson(gateOutsider, gatePrivate)
+			return rig.view.project(gatePrivate).seenBy([]string{gatePrivate}, gateOutsider)
 		})
-		if rig.view.limitedMembersForged() {
-			t.Fatal("the view reads limited-members as forged once the bucket answers again, want it read as absent")
+		if limit := rig.view.limitation(gateMember, []string{gatePrivate}); limit.state != limitNone {
+			t.Fatalf("the view answers %s's limitation %d once the bucket answers again, want no one limited", gateMember, limit.state)
 		}
 		before = rig.lastSeq(t)
 		event := publish(t, gateNotice, "a publish of PRIV once the bucket answers again")
@@ -587,7 +601,7 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 		// past it, so the view holds no key.
 		rig.clock.advance(privatebucket.ReconcileEvery + time.Second)
 		testwait.Eventually(t, "the view to watch the bucket, current and holding no key", func() bool {
-			if rig.view.anyPrivate() {
+			if anyPrivate, anyUnknown := rig.view.answers(); anyPrivate || anyUnknown {
 				return false
 			}
 			rig.view.mu.Lock()
@@ -598,9 +612,9 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 			t.Fatalf("delete the bucket: %v", err)
 		}
 		testwait.Eventually(t, "the view to read the deleted bucket as missing", func() bool { return rig.viewState() == privateProjectsMissing })
-		if !rig.view.current() || rig.view.limitedMembersForged() {
-			t.Fatalf("the view of a missing bucket it held no key of is current %t, reads limited-members as forged %t; want current and not forged",
-				rig.view.current(), rig.view.limitedMembersForged())
+		if limit := rig.view.limitation(gateMember, []string{gatePrivate}); !rig.viewCurrent() || limit.state != limitNone {
+			t.Fatalf("the view of a missing bucket it held no key of is current %t, answers %s's limitation %d; want current and no one limited",
+				rig.viewCurrent(), gateMember, limit.state)
 		}
 		const notice = "notifications.legion.pub.PUB-22"
 		before := rig.lastSeq(t)
@@ -613,7 +627,7 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 		rig.openOrCreateBucket(t)
 		rig.putValue(t, privatebucket.NewProject(gatePrivate, nil, []string{gateMember}))
 		testwait.Eventually(t, "the view to watch the bucket, current, with PRIV's key", func() bool {
-			return rig.viewState() == privateProjectsWatched && rig.view.current() && rig.view.private(gatePrivate)
+			return rig.viewState() == privateProjectsWatched && rig.view.project(gatePrivate).state == projectPrivate
 		})
 		if err := rig.adminJS.DeleteKeyValue(privatebucket.Bucket); err != nil {
 			t.Fatalf("delete the bucket: %v", err)
@@ -623,16 +637,24 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 		// The bucket is created again with no key, as the reconcile creates it before its puts.
 		rig.createBucket(t)
 		testwait.Eventually(t, "the view to read the recreated bucket whole and serve again", func() bool {
-			return rig.viewState() == privateProjectsWatched && rig.view.current()
+			return rig.viewState() == privateProjectsWatched && rig.viewCurrent()
 		})
+		// PRIV's key is carried from the lost bucket and the new one does not hold it, so PRIV
+		// answers unknown: its publish is refused, and stored in neither form.
+		if answer := rig.view.project(gatePrivate); answer.state != projectUnknown {
+			t.Fatalf("the view answers PRIV %s once its watch has read the recreated, still empty bucket, want unknown", answer.state)
+		}
 		before := rig.lastSeq(t)
-		event := publish(t, notice, "a publish of PRIV once the view has read the recreated bucket, before any put of PRIV")
-		requireTopicStoredOnce(t, rig, before, "a publish of PRIV before any put of PRIV in the recreated bucket", event, contracts.PrivateSubject(gatePrivate, notice), notice)
+		refused := rig.post(t, senderToken, "/v1/messages/publish", publishFields(gateSender, notice, "a publish of PRIV once the view has read the recreated bucket, before any put of PRIV"))
+		requireStatus(t, refused, http.StatusServiceUnavailable, "a publish of PRIV before any put of PRIV in the recreated bucket")
+		if stored := rig.subjectsOf(t, before, func(item contracts.Envelope) bool { return item.Topic == notice }); len(stored) != 0 {
+			t.Fatalf("the refused publish of PRIV was stored on %v, want nothing in either form", stored)
+		}
 
 		rig.clock.advance(privatebucket.ReconcileEvery + time.Second)
-		testwait.Eventually(t, "the view to read PRIV as public one reconcile period after it found the new bucket", func() bool { return !rig.view.private(gatePrivate) })
+		testwait.Eventually(t, "the view to read PRIV as public one reconcile period after it found the new bucket", func() bool { return rig.view.project(gatePrivate).public() })
 		before = rig.lastSeq(t)
-		event = publish(t, notice, "a publish of PRIV once the carry of the lost bucket's keys has ended")
+		event := publish(t, notice, "a publish of PRIV once the carry of the lost bucket's keys has ended")
 		requireTopicStoredOnce(t, rig, before, "a publish of PRIV once the carry has ended", event, notice, notice)
 	})
 }

@@ -150,7 +150,7 @@ func startAloneRig(t *testing.T) *aloneRig {
 	// The exception reader's control: an exception published on a session's agent subject lane
 	// reaches it, so a row that reads none on its own lane reads the listeners' silence.
 	control := listenerTestEnvelope(contracts.LegacyAgentSubject("ses_l1_exception_control"), "l1-exception-control")
-	if err := publishDeliveryException(rig.publisher, nil, control, "", "delivery_failed", ""); err != nil {
+	if err := publishDeliveryException(rig.publisher, allPublicView(), control, "", "delivery_failed", ""); err != nil {
 		t.Fatalf("control: publish an exception on %s's lane: %v", control.Topic, err)
 	}
 	lane := bus.ExceptionTopicPrefix + control.Topic

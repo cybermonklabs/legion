@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -76,6 +77,29 @@ func listenerPrivateEntries(grant natsgrant.Permissions) natsgrant.Permissions {
 	return grant
 }
 
+// privateRigPermissions is the permissions grant gives the listener user: this build's static
+// grant, the reads of the bucket beside it, and the private form beside those.
+func privateRigPermissions(grant privateRigGrant) natsgrant.Permissions {
+	permissions := natsgrant.Listener(privateRigMachine)
+	if grant == listenerBucketGrant || grant == listenerPrivateGrant {
+		permissions.Publish = append(permissions.Publish, natsgrant.KVRead(privatebucket.Bucket)...)
+	}
+	if grant == listenerPrivateGrant {
+		permissions = listenerPrivateEntries(permissions)
+	}
+	return permissions
+}
+
+// allPublicView is a view of envoy_private_projects settled as a listener that connects by an nkey
+// seed settles it (settleBySeed): it has never held a key, so it answers every project public and
+// limits no one, and it asks the hub for nothing. A test that builds the routes or a delivery over
+// no bucket of its own gives them this view, which answers as main's all-public listener does.
+func allPublicView() *privateProjects {
+	view := newPrivateProjects(logging.NewWithWriter("private-projects", io.Discard))
+	view.settleBySeed()
+	return view
+}
+
 // privateRigOptions is what a test chooses of its rig.
 type privateRigOptions struct {
 	// grant is the listener user's grant.
@@ -102,6 +126,7 @@ type privateRig struct {
 	adminURL    string
 	admin       *natsgo.Conn
 	adminJS     natsgo.JetStreamContext
+	server      *testnats.Server
 	view        *privateProjects
 	clock       *edgeClock
 	broker      *ciphertokentest.StubBroker
@@ -116,22 +141,17 @@ type privateRig struct {
 // holds every subject, and the listener over it, its view built and not yet started (startView):
 // until it starts, /v1 and the Slack route answer their gate's "service starting". The view is on
 // every copy of the listener's delivery configuration, as main.go puts it on the one it starts
-// from: the routes' (deps.delivery), the durable's and the role lane's (harness.config, whose
-// role forwarder and handlers are built again from it), the session relays' (relays.cfg) and the
-// session delivery's (deps.consumers, whose private filters it decides), each set before the
-// relays own the durable binding, and the relays follow its changes (followPrivateProjects), as
-// main.go wires them.
+// from: the routes' (deps.delivery, which every /v1 route reads it through), the durable's and the
+// role lane's (harness.config, whose role forwarder and handlers are built again from it), the
+// session relays' (relays.cfg) and the session delivery's (deps.consumers, whose private filters it
+// decides), each set before the relays own the durable binding, and the relays follow its changes
+// (followPrivateProjects), as main.go wires them. server is the hub, which a row restarts under
+// another grant (restartHub).
 func newPrivateRig(t *testing.T, options privateRigOptions) *privateRig {
 	t.Helper()
-	grant := natsgrant.Listener(privateRigMachine)
-	if options.grant == listenerBucketGrant || options.grant == listenerPrivateGrant {
-		grant.Publish = append(grant.Publish, natsgrant.KVRead(privatebucket.Bucket)...)
-	}
-	if options.grant == listenerPrivateGrant {
-		grant = listenerPrivateEntries(grant)
-	}
-	_, uri := testnats.StartConfig(t, privateRigConfig(grant), []string{"-js"}, false)
-	rig := &privateRig{adminURL: privateRigUser(t, uri, "admin"), clock: &edgeClock{}}
+	grant := privateRigPermissions(options.grant)
+	server, uri := testnats.StartConfig(t, privateRigConfig(grant), []string{"-js"}, false)
+	rig := &privateRig{adminURL: privateRigUser(t, uri, "admin"), clock: &edgeClock{}, server: server}
 	rig.admin = testnats.Connect(t, rig.adminURL)
 	t.Cleanup(rig.admin.Close)
 	js, err := rig.admin.JetStream(testnats.MaxWait(t))
@@ -163,7 +183,6 @@ func newPrivateRig(t *testing.T, options privateRigOptions) *privateRig {
 		known := openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
 		rig.deps.known, rig.deps.delivery.known, rig.harness.config.known, rig.relays.cfg.known = known, known, known, known
 	}
-	rig.deps.privateProjects = rig.view
 	rig.deps.delivery.privateProjects = rig.view
 	rig.relays.cfg.privateProjects = rig.view
 	rig.deps.consumers.privateProjects = rig.view
@@ -264,10 +283,34 @@ func (r *privateRig) viewState() privateProjectsState {
 	return r.view.state
 }
 
+// viewCurrent reports whether the view is current now (currentLocked).
+func (r *privateRig) viewCurrent() bool {
+	r.view.mu.Lock()
+	defer r.view.mu.Unlock()
+	return r.view.currentLocked()
+}
+
 // awaitCurrent waits for the view to be current: a refused one at once, else at its next confirmation.
 func (r *privateRig) awaitCurrent(t *testing.T) {
 	t.Helper()
-	testwait.Eventually(t, "the view of the bucket to be current", r.view.current)
+	testwait.Eventually(t, "the view of the bucket to be current", r.viewCurrent)
+}
+
+// restartHub restarts the hub under grant for the listener user, as an operator restarts a hub
+// after changing a grant: every connection of the listener drops and reconnects, and the view opens
+// the bucket again under the new grant (privateProjects.start's reconnect hook). The stream and the
+// bucket stay, on the same store. The hub's own user, whose test connection does not reconnect,
+// connects again.
+func (r *privateRig) restartHub(t *testing.T, grant privateRigGrant) {
+	t.Helper()
+	r.server.Restart(t, privateRigConfig(privateRigPermissions(grant)))
+	r.admin = testnats.Connect(t, r.adminURL)
+	t.Cleanup(r.admin.Close)
+	js, err := r.admin.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream as the hub's own user after the restart: %v", err)
+	}
+	r.adminJS = js
 }
 
 // awaitApplied waits until the view's copy has applied revision, a write's revision in the bucket.
@@ -538,8 +581,7 @@ func (r *privateRig) withLegionAgent(t *testing.T, entry legionagents.Entry) {
 		t.Fatalf("state that the Legion project %s answers: %v", entry.LegionProject, err)
 	}
 	r.deps.legionAgents = newLegionAgentRegistry(agents)
-	r.deps.handoff = &legionHandoff{client: r.deps.client, registry: r.deps.registry, sessions: r.deps.sessions, agents: r.deps.legionAgents,
-		logger: r.harness.config.logger, privateProjects: r.view}
+	r.deps.handoff = newLegionHandoff(r.deps.client, r.deps.registry, r.deps.sessions, r.deps.legionAgents, r.harness.config.logger, r.view)
 	r.deps.delivery.handoff = r.deps.handoff
 	r.harness.config.handoff = r.deps.handoff
 }

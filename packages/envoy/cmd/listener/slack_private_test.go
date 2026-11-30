@@ -157,7 +157,7 @@ func TestASlackEventOfAPrivateProjectsChannelReachesOnlyItsSessions(t *testing.T
 		release := rig.holdConfirmations(t)
 		t.Cleanup(release)
 		rig.clock.advance(privatebucket.FailClosedAfter + time.Second)
-		testwait.Eventually(t, "the view to fail closed", func() bool { return !rig.view.current() })
+		testwait.Eventually(t, "the view to fail closed", func() bool { return !rig.viewCurrent() })
 
 		before := rig.lastSeq(t)
 		for _, ch := range []string{slackPrivateChannel, slackPublicChannel} {
@@ -203,9 +203,13 @@ func TestSlackChannelInTwoProjectsTakesFirstByKeyAndLogsError(t *testing.T) {
 	put(1, privatebucket.NewProject("ZETA", []string{"C0SHARED"}, nil))
 	put(2, privatebucket.NewProject("ALPHA", []string{"C0SHARED"}, nil))
 
-	project, ok := view.slackChannelProject("C0SHARED")
-	if !ok || project != "ALPHA" {
-		t.Fatalf("slackChannelProject(C0SHARED) = (%q, %t), want (ALPHA, true)", project, ok)
+	// The view watches the copy the puts filled, confirmed now, so it answers each project.
+	view.mu.Lock()
+	view.state, view.confirmedAt = privateProjectsWatched, view.now()
+	view.mu.Unlock()
+	project, ok, err := view.slackChannel("C0SHARED")
+	if err != nil || !ok || project != "ALPHA" {
+		t.Fatalf("slackChannel(C0SHARED) = (%q, %t, %v), want (ALPHA, true, nil)", project, ok, err)
 	}
 	out := logged.String()
 	if !strings.Contains(out, `"level":"ERROR"`) || !strings.Contains(out, "C0SHARED") || !strings.Contains(out, "ALPHA") {

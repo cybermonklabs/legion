@@ -225,7 +225,7 @@ func newEdgeRigServing(t *testing.T, projects []string) *edgeRig {
 	rig.relays.setOwned(true)
 	edge.broker = ciphertokentest.NewStubBroker(t)
 	edge.caller = ciphertokentest.NewCaller(t)
-	edge.handler = apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, edge.broker), edgeProjects: projects, logger: logger}, rig.mux)
+	edge.handler = apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, edge.broker), edgeProjects: projects, privateProjects: rig.harness.config.privateProjects, logger: logger}, rig.mux)
 	return edge
 }
 

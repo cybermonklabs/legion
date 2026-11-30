@@ -146,9 +146,10 @@ func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects
 
 // limitedFrameVerdict is the per-session frame rule for a limited member's session held to
 // projects (E of D9 of dispatch://INFRA-6179): dispatchFrameWithheld with E, a GitHub frame passes
-// with no repository reader, a Slack frame passes only for a channel a project of E names in view,
-// a private-form frame unwraps its private.<P>. prefix only for P in E, and every other frame
-// follows edgeFrameVerdict.
+// with no repository reader, a Slack frame passes only for a channel a project of E names in view
+// and is held while the view cannot tell each channel's project (slackChannel), a private-form
+// frame unwraps its private.<P>. prefix only for P in E, and every other frame follows
+// edgeFrameVerdict.
 func limitedFrameVerdict(view *privateProjects, sessionID string, projects []string, subject string, data []byte) frameVerdict {
 	return frameVerdictFor(nil, view, true, sessionID, projects, subject, data)
 }
@@ -194,7 +195,10 @@ func frameVerdictFor(repositories *edgeRepositories, view *privateProjects, limi
 		if !ok {
 			return frameDrops(withheldProjectNotHeld)
 		}
-		slackProject, ok := view.slackChannelProject(channel)
+		slackProject, ok, err := view.slackChannel(channel)
+		if err != nil {
+			return frameHolds()
+		}
 		if !ok || !slices.Contains(projects, slackProject) || (privProject != "" && slackProject != privProject) {
 			return frameDrops(withheldProjectNotHeld)
 		}

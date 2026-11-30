@@ -114,8 +114,9 @@ const (
 //     it unread and relays it to no session, as it does the public hand-off of a send naming none;
 //   - closing_key_arrives: a publish of NEW is stored public until NEW's key is put, then private;
 //   - watch_silent_fails_closed: with the probe's answers held and the view's clock moved past
-//     privatebucket.FailClosedAfter, a publish of a project and a send naming a project are 503
-//     private_projects_unconfirmed, and a team publish is 200;
+//     privatebucket.FailClosedAfter, a publish of a project and a send naming a project, PRIV's
+//     and PUB's alike, are 503 private_projects_unconfirmed and the stream stores nothing of them,
+//     and a team publish is 200;
 //   - project_made_public: once PRIV's key is deleted, the next publish of PRIV is stored public;
 //   - bucket_created_with_key: on a hub with no bucket, a publish of NEW is stored public; once
 //     the bucket is created holding NEW's key, the view applies the key within
@@ -536,7 +537,8 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 	t.Run("watch_silent_fails_closed", func(t *testing.T) {
 		release := rig.holdConfirmations(t)
 		rig.clock.advance(privatebucket.FailClosedAfter + time.Second)
-		testwait.Eventually(t, "the view to fail closed", func() bool { return !rig.view.current() })
+		testwait.Eventually(t, "the view to fail closed", func() bool { return !rig.viewCurrent() })
+		before := rig.lastSeq(t)
 		for _, request := range []struct {
 			what   string
 			path   string
@@ -546,7 +548,8 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 		}{
 			{"a publish of PRIV", "/v1/messages/publish", publishFields(privateFormSender, "notifications.legion.priv.PRIV-1", "past the bound"), http.StatusServiceUnavailable, "private_projects_unconfirmed"},
 			{"a send naming PRIV", "/v1/messages/send", sendFields(privateFormSender, privateFormTarget, "past the bound", privateFormPrivate), http.StatusServiceUnavailable, "private_projects_unconfirmed"},
-			{"a team publish", "/v1/messages/publish", publishFields(privateFormSender, "notifications.team.pf-alpha", "past the bound"), http.StatusOK, ""},
+			{"a publish of PUB", "/v1/messages/publish", publishFields(privateFormSender, "notifications.legion.pub.PUB-1", "past the bound"), http.StatusServiceUnavailable, "private_projects_unconfirmed"},
+			{"a send naming PUB", "/v1/messages/send", sendFields(privateFormSender, privateFormTarget, "past the bound", privateFormPublic), http.StatusServiceUnavailable, "private_projects_unconfirmed"},
 		} {
 			answer := rig.post(t, senderToken, request.path, request.body)
 			requireStatus(t, answer, request.status, request.what+" with the view failed closed")
@@ -554,6 +557,11 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 				t.Fatalf("%s with the view failed closed answered code %q, want %q", request.what, code, request.code)
 			}
 		}
+		if stored := rig.storedSince(t, before); len(stored) != 0 {
+			t.Fatalf("the stream stored %v while the view had failed closed, want nothing of the refused publishes and sends", subjectsOf(stored))
+		}
+		team := rig.post(t, senderToken, "/v1/messages/publish", publishFields(privateFormSender, "notifications.team.pf-alpha", "past the bound"))
+		requireStatus(t, team, http.StatusOK, "a team publish with the view failed closed")
 		release()
 		rig.awaitCurrent(t)
 	})

@@ -35,7 +35,7 @@ func (r *edgeRig) sharedRoleClaims(t *testing.T) (bare, byToken http.Handler) {
 	logger := r.harness.config.logger
 	deps := withRoleClaimDrain(t, &listenerDeps{client: r.harness.client, registry: r.deps.registry, sessions: r.deps.sessions})
 	bare = roleSetHandler(deps, "shared-listener", logger)
-	return bare, apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, r.broker), logger: logger}, bare)
+	return bare, apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, r.broker), privateProjects: allPublicView(), logger: logger}, bare)
 }
 
 // claimThrough sends sessionID's claim of role to handler, under token when it is not empty, and
