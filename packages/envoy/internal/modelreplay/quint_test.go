@@ -14,7 +14,7 @@ func TestFindQuintRefusesVersionNotPinnedInYAML(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pinned, evaluatorVersion, err := readQuintPins(filepath.Join(root, pinsPath))
+	pinned, _, err := readQuintPins(filepath.Join(root, pinsPath))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,15 +30,6 @@ func TestFindQuintRefusesVersionNotPinnedInYAML(t *testing.T) {
 	}
 	t.Setenv("PATH", bin)
 	t.Setenv("QUINT_VERSION", actual)
-	home := t.TempDir()
-	evaluatorDir := filepath.Join(home, "rust-evaluator-v"+evaluatorVersion)
-	if err := os.Mkdir(evaluatorDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(evaluatorDir, "quint_evaluator"), nil, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("QUINT_HOME", home)
 
 	_, err = findQuint(t.Context())
 	if err == nil || !strings.Contains(err.Error(), `--version gave "`+actual+`", want pinned Quint `+pinned) {

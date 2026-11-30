@@ -2,7 +2,7 @@
 # .github/actions/install-model-tools/install.sh [--java] <tools dir>
 #
 # The action beside this script runs it in CI. To install the tools yourself, pass a directory of your choice.
-# Requires bash, curl, tar, and python3 with PyYAML (import yaml).
+# Requires Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later, curl, tar, and Python 3 with PyYAML.
 # This script installs Quint and its Rust evaluator. With --java, it also installs the Temurin JRE and Apalache.
 # Each tool comes from its row of .github/ci-tools.yaml through ci_tools_fetch, which checks the pinned digest.
 # Quint downloads its evaluator and Apalache without checking a checksum when it cannot find them.
@@ -15,6 +15,15 @@
 # same digest is not fetched again. This script never runs Java.
 set -euo pipefail
 
+if [[ $(uname -s) != Linux ]]; then
+  printf 'install-model-tools: Linux is required\n' >&2
+  exit 1
+fi
+if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 2) )); then
+  printf 'install-model-tools: bash 4.2 or later is required\n' >&2
+  exit 1
+fi
+
 with_java=false
 if [[ ${1:-} == --java ]]; then
   with_java=true
@@ -26,7 +35,7 @@ if [[ $# != 1 || -z ${1:-} || $1 == --* || $1 == *$'\n'* || $1 == *$'\r'* ]]; th
 fi
 
 missing=()
-for command_name in bash curl tar python3; do
+for command_name in curl sha256sum tar python3; do
   if ! command -v "$command_name" >/dev/null 2>&1; then
     missing+=("$command_name")
   fi
@@ -34,7 +43,7 @@ done
 if command -v python3 >/dev/null 2>&1 && ! python3 -B -c 'import yaml' >/dev/null 2>&1; then
   missing+=('PyYAML (python3 import yaml)')
 fi
-if (( ${#missing[@]} )); then
+if [[ -n ${missing[0]-} ]]; then
   printf 'install-model-tools: missing prerequisites: %s\n' "${missing[*]}" >&2
   exit 1
 fi
@@ -46,7 +55,7 @@ case "$machine" in
     evaluator_row=quint-evaluator
     jre_row=temurin-jre
     ;;
-  aarch64 | arm64)
+  aarch64)
     quint_row=quint-aarch64
     evaluator_row=quint-evaluator-aarch64
     jre_row=temurin-jre-aarch64

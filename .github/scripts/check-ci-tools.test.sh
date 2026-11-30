@@ -582,47 +582,85 @@ check "fails" "$(is "$status" 1)"
 check "names the file and the line it lacks" \
   "$(contains "$out" "^packages/envoy/loadtest/cluster/render-nats.sh${colon}1: this file declares no HELM=helm.sh/helm/v<major>/cmd/helm@v<version> line, and the helm row of .github/ci-tools.yaml carries what it pins\$")"
 
-echo "case: rule 2 — only the quint row's version moves"
-root=$(fixture pin-quint-version)
-mkdir -p "$root/$model_tools"
-ln -s "$script_dir/../../$model_tools/quint_bundles.py" "$root/$model_tools/quint_bundles.py"
-ln -s "$script_dir/../../$model_tools/install.sh" "$root/$model_tools/install.sh"
-PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir/../ci-tools.yaml" "$root" "$model_tools" <<'PY'
-from pathlib import Path
-import runpy
-import sys
+# quint_row <root> <name> <version> <digest>: appends a synthetic row for the pairing check.
+quint_row() {
+  local root=$1 name=$2 version=$3 digest=$4
+  local url="https://github.com/example/models/releases/download/v$version/$name-$version.tar.gz"
+  cat >> "$root/.github/ci-tools.yaml" <<YAML
 
-import yaml
+  - name: $name
+    version: $version
+    digest: $digest
+    digest_of: the release asset, whole
+    primary_source: github-release
+    primary: $url
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: $url
+    mirror_member: ""
+YAML
+}
 
-manifest, root, model_tools = map(Path, sys.argv[1:])
-fixture = root / ".github/ci-tools.yaml"
-names = runpy.run_path(str(root / model_tools / "quint_bundles.py"))["ROW_VERSIONS"]
-document = yaml.safe_load(fixture.read_text())
-document["tools"].extend(row for row in yaml.safe_load(manifest.read_text())["tools"] if row["name"] in names)
-fixture.write_text(yaml.safe_dump(document, sort_keys=False))
-PY
+# quint_fixture <name> [Quint version]: a tree with the five rows for quint_bundles.py's ROW_VERSIONS.
+quint_fixture() {
+  local root version=${2:-0.35.0}
+  root=$(fixture "$1")
+  mkdir -p "$root/$model_tools"
+  ln -s "$script_dir/../../$model_tools/quint_bundles.py" "$root/$model_tools/quint_bundles.py"
+  quint_row "$root" quint "$version" "$TOOL"
+  quint_row "$root" quint-aarch64 "$version" "$MISE"
+  quint_row "$root" quint-evaluator 0.8.0 "$JJ"
+  quint_row "$root" quint-evaluator-aarch64 0.8.0 "$BUN"
+  quint_row "$root" apalache 0.62.4 "$SOLO"
+  printf '%s\n' "$root"
+}
+
+echo "case: rule 2 — the Quint bundle agrees with the release pairing"
+root=$(quint_fixture pin-quint-agrees)
 run_gate "$root"
 check "passes with the matching Quint bundle" "$(is "$status" 0)"
-sed -i '/^- .*name: quint$/,/^  version:/s/^  version: .*/  version: 999.0.0/' "$root/.github/ci-tools.yaml"
+
+echo "case: rule 2 — the Quint version disagrees with the release pairing"
+root=$(quint_fixture pin-quint-version 999.0.0)
 run_gate "$root"
 check "refuses the Quint version change" "$(is "$status" 1)"
 check "names the quint row and the pairing file" \
-  "$(contains "$out" "the quint row's version is '999\\.0\\.0', but $model_tools/quint_bundles.py pins")"
+  "$(contains "$out" "the quint row's version is '999\\.0\\.0', but $model_tools/quint_bundles.py pins 0\\.35\\.0")"
 
-echo "case: the model tools installer refuses when curl is missing"
-bin="$work/missing-curl"
-mkdir -p "$bin"
-for command_name in bash dirname python3 tar uname; do
-  ln -s "$(command -v "$command_name")" "$bin/$command_name"
+# installer_fixture <name> <uname -s result>: a minimal tree that must never try to fetch.
+installer_fixture() {
+  local root="$work/$1"
+  mkdir -p "$root/bin" "$root/$model_tools" "$root/.github/scripts"
+  ln -s "$script_dir/../../$model_tools/install.sh" "$root/$model_tools/install.sh"
+  printf '%s\n' 'echo "sourced ci-tools.sh too early" >&2' 'return 99' > "$root/.github/scripts/ci-tools.sh"
+  printf '%s\n' '#!/bin/sh' "[ \"\$#\" = 1 ] && [ \"\$1\" = -s ] || exit 99" \
+    "printf '%s\\n' '$2'" > "$root/bin/uname"
+  chmod +x "$root/bin/uname"
+  printf '%s\n' "$root"
+}
+
+echo "case: the model tools installer refuses when curl and sha256sum are missing"
+root=$(installer_fixture missing-prerequisites Linux)
+for command_name in python3 tar; do
+  ln -s "$(command -v "$command_name")" "$root/bin/$command_name"
 done
-# Fail visibly if the installer sources the shared helper before the prerequisite check.
-printf '%s\n' 'echo "sourced ci-tools.sh too early" >&2' 'return 99' > "$root/.github/scripts/ci-tools.sh"
 status=0
-out=$(PATH="$bin" bash "$root/$model_tools/install.sh" "$work/not-installed" 2>&1) || status=$?
+out=$(PATH="$root/bin" "$BASH" "$root/$model_tools/install.sh" "$root/not-installed" 2>&1) || status=$?
 check "exits 1" "$(is "$status" 1)"
-check "prints only the missing curl diagnostic" \
-  "$(is "$out" 'install-model-tools: missing prerequisites: curl')"
-check "does not create an installation directory" "$(is "$([[ -e $work/not-installed ]] && echo yes || echo no)" no)"
+check "prints only the missing curl and sha256sum diagnostic" \
+  "$(is "$out" 'install-model-tools: missing prerequisites: curl sha256sum')"
+check "does not create an installation directory" "$(is "$([[ -e $root/not-installed ]] && echo yes || echo no)" no)"
+
+echo "case: the model tools installer refuses a non-Linux host"
+root=$(installer_fixture non-linux Darwin)
+status=0
+out=$(PATH="$root/bin" "$BASH" "$root/$model_tools/install.sh" "$root/not-installed" 2>&1) || status=$?
+check "exits 1" "$(is "$status" 1)"
+check "prints only the Linux requirement" "$(is "$out" 'install-model-tools: Linux is required')"
+check "does not create an installation directory" "$(is "$([[ -e $root/not-installed ]] && echo yes || echo no)" no)"
 
 echo "case: rule 1 — a second_url that does not hold its row's version"
 # The rule that holds a URL to the row's version reads every URL the row writes, so a second

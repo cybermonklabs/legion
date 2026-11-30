@@ -144,7 +144,7 @@ the repository root show how CI runs each.
 skip, except where `CI` is set, where they fail.
 
 `internal/modelreplay` tests need the pinned Quint and its Rust evaluator from `.github/ci-tools.yaml`.
-The installer requires `bash`, `curl`, `tar`, and `python3` with PyYAML (`import yaml`).
+The installer requires Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later, curl, tar, and Python 3 with PyYAML.
 From the repository root, run `bash .github/actions/install-model-tools/install.sh <tools dir>`.
 Add the directory of the printed `QUINT` to `PATH` and export the printed `QUINT_HOME`.
 The tests fail if Quint or its evaluator is missing.
