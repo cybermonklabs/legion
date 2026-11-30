@@ -1759,6 +1759,9 @@ func TestAdminInterestsHandler_RowsCarryAnExpiredSessionsLastHeartbeat(t *testin
 	wantLastSeen(t, "GET /v1/interests/"+expired, single[expired], beat)
 }
 
+// setupSessionsTest opens an interest registry and a session registry on one bus and seeds them
+// with interests and live sessions. Its session registry takes the time left to the shared give-up
+// (untilGiveUp), so no call a row needs answered ends at 10 s.
 func setupSessionsTest(t *testing.T, interests map[string][]string, live []string) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
@@ -1771,7 +1774,7 @@ func setupSessionsTest(t *testing.T, interests map[string][]string, live []strin
 		t.Fatalf("failed to create registry: %v", err)
 	}
 	waitForRegistry(t, registry)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("failed to create session registry: %v", err)
 	}
@@ -1851,9 +1854,7 @@ func waitForRegistry(t *testing.T, registry *store.Registry) {
 // the copy where it cannot answer after this wait, never before it.
 func waitForSessions(t *testing.T, sessions *session.SessionRegistry) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := sessions.WaitForCacheReady(ctx); err != nil {
+	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the session registry's cache: %v", err)
 	}
 }
@@ -4033,7 +4034,9 @@ func newListenerDeliveryHarness(t *testing.T) listenerDeliveryHarness {
 // newListenerDeliveryHarnessOn is newListenerDeliveryHarness over client, a listener's connection
 // to a server the test chose (one whose grant it sets, say), with sessionOptions on the session
 // registry it opens: a test that must cross a session window without waiting it out passes its
-// own clock and windows (session.WithSessionClock, session.WithSessionLiveWindow).
+// own clock and windows (session.WithSessionClock, session.WithSessionLiveWindow). Its session
+// registry takes the time left to the shared give-up (untilGiveUp) by default, so no call a row
+// needs answered ends at 10 s, while any session.WithSessionRequestWait in sessionOptions still wins.
 func newListenerDeliveryHarnessOn(t *testing.T, client *bus.Client, sessionOptions ...session.SessionRegistryOption) listenerDeliveryHarness {
 	t.Helper()
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
@@ -4044,7 +4047,10 @@ func newListenerDeliveryHarnessOn(t *testing.T, client *bus.Client, sessionOptio
 	// first read completes, the role claim view refuses RolesHeldBy and the session routes answer
 	// their refilling 503 (waitForRegistry, waitForSessions).
 	waitForRegistry(t, registry)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, append([]session.SessionRegistryOption{session.WithSessionReplicas(1)}, sessionOptions...)...)
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, append([]session.SessionRegistryOption{
+		session.WithSessionReplicas(1),
+		session.WithSessionRequestWait(untilGiveUp(t)),
+	}, sessionOptions...)...)
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}

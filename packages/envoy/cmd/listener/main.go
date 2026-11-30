@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -243,6 +244,31 @@ const defaultSessionReapInterval = time.Minute
 // not counted in passes, so the period does not move it; what the period decides is how long
 // after a holder is gone its role is free.
 const defaultRoleClaimReapInterval = 5 * time.Minute
+
+// storeRequestWaitBuild is a test build's JetStream request wait for the listener's session
+// registry (session.WithSessionRequestWait) and known-session store (session.WithKnownSessionServeWait),
+// as time.ParseDuration reads it, which the rigs that run the listener's binary set with
+// -ldflags "-X main.storeRequestWaitBuild=2h0m0s" (agent_subject_wake_test.go's aloneListenerBinary,
+// which new_durable_replay_test.go's rig builds too, and send_state_test.go's secondListenerBinary).
+// No shared test give-up reaches a child process, so those rigs set a value past every guard that
+// runs their rows, today envoy-go-race's 30-minute -timeout for cmd/listener
+// (.github/workflows/ci-job-envoy-go-race.yaml). It is empty in every deployed build, where both
+// stores keep their 10 s default.
+var storeRequestWaitBuild string
+
+// storeRequestWait is storeRequestWaitBuild when a test build set it, and 0 otherwise, which leaves
+// both stores at their 10 s default. A build that set it to anything but a positive duration is a
+// broken build, and stops.
+func storeRequestWait() time.Duration {
+	if storeRequestWaitBuild == "" {
+		return 0
+	}
+	wait, err := time.ParseDuration(storeRequestWaitBuild)
+	if err != nil || wait <= 0 {
+		panic("main.storeRequestWaitBuild is " + strconv.Quote(storeRequestWaitBuild) + ", which is no positive duration")
+	}
+	return wait
+}
 
 // warnIgnoredEnv writes one WARN naming an environment variable this listener no longer reads,
 // for each such variable present in the environment at all - an empty value is a variable an
@@ -1511,6 +1537,7 @@ func runListener(credentialWait time.Duration) {
 		session.WithSessionMaxAge(cfg.SessionMaxAge),
 		session.WithSessionLiveWindow(sessionLiveWindow),
 		session.WithSessionGoneHorizon(sessionGoneHorizon),
+		session.WithSessionRequestWait(storeRequestWait()),
 	)
 	if err != nil {
 		log.Fatal(err)
@@ -1575,6 +1602,7 @@ func runListener(credentialWait time.Duration) {
 		client.Conn,
 		session.WithKnownSessionReplicas(cfg.NATSReplicas),
 		session.WithKnownSessionLogger(logger.Slog()),
+		session.WithKnownSessionServeWait(storeRequestWait()),
 	)
 	if knownErr != nil {
 		logger.Error("the known-session store was not built; no session's 30-day record is written or read for the life of this listener",

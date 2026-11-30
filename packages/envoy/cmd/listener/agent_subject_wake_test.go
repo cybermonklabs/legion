@@ -57,6 +57,12 @@ const (
 	// before the row moves it. Twice aloneProcessWindow, it is past every guard that value is past,
 	// today envoy-go-race's 30-minute -timeout for cmd/listener, and moves with it.
 	aloneProcessAckWait = 2 * aloneProcessWindow
+	// processStoreRequestWait is the JetStream request wait for the session registry and the
+	// known-session store in the listener binaries these rigs start (storeRequestWaitBuild,
+	// aloneListenerBinary and send_state_test.go's secondListenerBinary): past every guard that
+	// runs these rows, today envoy-go-race's 30-minute -timeout for cmd/listener
+	// (.github/workflows/ci-job-envoy-go-race.yaml), so no store call a row needs answered ends at 10 s.
+	processStoreRequestWait = 2 * time.Hour
 	// aloneWindow is the agent wait of the rows that run the listener's delivery handler in this
 	// process (startAloneDelivery's cfg.unplaceableRetryWindow): a NAK delay the server times, short,
 	// since no row reads how long a redelivery took, only the delay the handler asked for.
@@ -425,7 +431,8 @@ func (r *processRig) readWakes(t *testing.T) {
 
 // aloneListenerBinary is the listener binary of aloneRig and replayRig: this tree's, built with
 // -ldflags "-X main.publishAckWaitBuild=<aloneProcessWindow>
-// -X main.consumerAckWaitBuild=<aloneProcessAckWait>". publishAckWaitBuild bounds a wake report
+// -X main.consumerAckWaitBuild=<aloneProcessAckWait>
+// -X main.storeRequestWaitBuild=<processStoreRequestWait>". publishAckWaitBuild bounds a wake report
 // attempt, and the main client's wait for the stream's acknowledgement of it, by an hour, longer
 // than any run of a test, where a deployment's are bounded by wakeReportAttempt and the bus's own
 // bound. A report the stream stored and acknowledged only after that bound would be sent back and
@@ -434,14 +441,17 @@ func (r *processRig) readWakes(t *testing.T) {
 // consumerAckWaitBuild makes the ack wait of the listener's durable aloneProcessAckWait, where a
 // deployment's is consumerAckWait, 60 s: a listener that held a delivery past 60 s would have the
 // server deliver it again, and that delivery would end the agent wait before the row moved it, so
-// row e would read a wake report stored before its session registered again. Built so, no row's
-// verdict depends on how soon an acknowledgement comes or how long a delivery's work takes. No
-// row reads either build value.
+// row e would read a wake report stored before its session registered again. storeRequestWaitBuild
+// sets the session registry's and known-session store's JetStream request wait to
+// processStoreRequestWait, so no bucket call during start or serving ends at 10 s. Built so, no
+// row's verdict depends on how soon an acknowledgement comes or how long a delivery's work takes.
+// No row reads any of these build values.
 func aloneListenerBinary(t *testing.T) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{
-		Name:  "envoy-listener",
-		Flags: []string{"-ldflags", "-X main.publishAckWaitBuild=" + aloneProcessWindow.String() + " -X main.consumerAckWaitBuild=" + aloneProcessAckWait.String()},
+		Name: "envoy-listener",
+		Flags: []string{"-ldflags", "-X main.publishAckWaitBuild=" + aloneProcessWindow.String() +
+			" -X main.consumerAckWaitBuild=" + aloneProcessAckWait.String() + " -X main.storeRequestWaitBuild=" + processStoreRequestWait.String()},
 	})
 }
 
@@ -903,7 +913,7 @@ func lateAcknowledgementRig(t *testing.T) (listenerDeliveryHarness, *bus.Client,
 		t.Fatalf("connect the listener's publishing client through the proxy: %v", err)
 	}
 	t.Cleanup(publisher.Close)
-	harness := newListenerDeliveryHarnessOn(t, client, session.WithSessionRequestWait(untilGiveUp(t)))
+	harness := newListenerDeliveryHarnessOn(t, client)
 	harness.config.client = publisher
 	return harness, client, proxy, watchAcks(t, uri)
 }
@@ -1211,7 +1221,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			t.Fatalf("connect the listener's user: %v", err)
 		}
 		t.Cleanup(client.Close)
-		harness := newListenerDeliveryHarnessOn(t, client, session.WithSessionRequestWait(untilGiveUp(t)))
+		harness := newListenerDeliveryHarnessOn(t, client)
 		acks := watchAcks(t, uri)
 		sessionID := "ses_l1_g_" + id.New()
 		refused, granted := make(chan struct{}), make(chan struct{})
@@ -1270,7 +1280,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			t.Fatalf("connect the listener's user: %v", err)
 		}
 		t.Cleanup(client.Close)
-		harness := newListenerDeliveryHarnessOn(t, client, session.WithSessionRequestWait(untilGiveUp(t)))
+		harness := newListenerDeliveryHarnessOn(t, client)
 		acks := watchAcks(t, uri)
 		sessionID := "ses_l1_h_" + id.New()
 		// Every delivery before the last is sent back at once, so the handler's one sight of the
@@ -1350,7 +1360,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 				t.Fatalf("connect the listener's user: %v", err)
 			}
 			t.Cleanup(client.Close)
-			harness := newListenerDeliveryHarnessOn(t, client, session.WithSessionRequestWait(untilGiveUp(t)))
+			harness := newListenerDeliveryHarnessOn(t, client)
 			harness.sessions.StopWatch()
 			harness.config.clock = fake
 			registrar, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))

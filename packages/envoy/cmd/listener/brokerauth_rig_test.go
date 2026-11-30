@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // brokerRig is a listener's /v1 as a deployment runs it, with every piece of the broker-token
@@ -53,7 +54,8 @@ type brokerRig struct {
 // newBrokerRig opens the stores on one bus, opens the spent-proof bucket through the very call
 // main makes, and mounts /v1 behind apiAuth with no bearer configured: an open listener, which
 // is what a dev box and the dev stack run, so the session binding below is proved where it has
-// to hold rather than behind a bearer that already keeps strangers out.
+// to hold rather than behind a bearer that already keeps strangers out. Its session registry takes
+// the time left to the shared give-up (untilGiveUp), so no call a row needs answered ends at 10 s.
 func newBrokerRig(t *testing.T) *brokerRig {
 	t.Helper()
 	client := setupPublishTestClient(t)
@@ -62,13 +64,11 @@ func newBrokerRig(t *testing.T) *brokerRig {
 		t.Fatalf("open the interest and role registry: %v", err)
 	}
 	waitForRegistry(t, registry)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
-	ready, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := sessions.WaitForCacheReady(ready); err != nil {
+	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("warm the session cache: %v", err)
 	}
 	// The rig mounts every v1 route, so it needs the delivery the real listener always carries:

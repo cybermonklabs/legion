@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -49,7 +48,7 @@ func unreadHandoffRig(t *testing.T, sessionID string, named bool, deny ...string
 		t.Fatalf("connect the listener's user: %v", err)
 	}
 	t.Cleanup(client.Close)
-	harness := newListenerDeliveryHarnessOn(t, client, session.WithSessionRequestWait(untilGiveUp(t)))
+	harness := newListenerDeliveryHarnessOn(t, client)
 	fake := clocktest.New(time.Unix(0, 0))
 	harness.config.clock = fake
 	harness.sessions.StopWatch()

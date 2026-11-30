@@ -291,7 +291,7 @@ type unplaceableDeliveryRun struct {
 // publish of a row here is acknowledged, or refused before anything is sent.
 func unplaceableHarness(t *testing.T) listenerDeliveryHarness {
 	t.Helper()
-	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t, bus.WithPublishAcknowledgementClock(unmovedClock())), session.WithSessionRequestWait(untilGiveUp(t)))
+	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t, bus.WithPublishAcknowledgementClock(unmovedClock())))
 	harness.config.clock = unmovedClock()
 	harness.config = wireTestRoleForwarder(t, harness.config)
 	harness.handler = durableTestHandler(t, harness.config)

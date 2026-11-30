@@ -279,7 +279,7 @@ func TestRemovingASessionsInterestsThroughTheAdminRouteEmptiesItsRecord(t *testi
 // record carry no check of their own for the store.
 func TestTheRoutesServeAListenerWithNoKnownSessionStore(t *testing.T) {
 	t.Parallel()
-	rig := newSessionConsumerRig(t, session.WithSessionRequestWait(untilGiveUp(t)))
+	rig := newSessionConsumerRig(t)
 	if rig.deps.known != nil {
 		t.Fatal("the deps hold a known-session store, so this test is not the listener without one")
 	}
@@ -331,7 +331,7 @@ func TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount(t *testing
 		return strings.Contains(line, "envoy nats async error") && strings.Contains(line, "Permissions Violation for Publish") && strings.Contains(line, lookup)
 	})
 
-	harness := newListenerDeliveryHarnessOn(t, client, session.WithSessionRequestWait(untilGiveUp(t)))
+	harness := newListenerDeliveryHarnessOn(t, client)
 	deps := harness.publishDeps(t)
 	deps.known = known
 	recipients, connected := recipientCounts(t.Context(), deps, "notifications.team.deploy-squad", "ses_sender")

@@ -60,12 +60,12 @@ func newKnownSessionRig(t *testing.T) *knownSessionRig {
 }
 
 // newKnownSessionRigOn is newKnownSessionRig over a listener connected to a server the test chose,
-// one whose grant it set among them. Its session registry and known-session store take the time
-// left to the shared give-up (session.WithSessionRequestWait, session.WithKnownSessionServeWait)
-// so no call its rows need answered ends at 10 s.
+// one whose grant it set among them. Its session registry (through newListenerDeliveryHarnessOn)
+// and known-session store (session.WithKnownSessionServeWait) take the time left to the shared
+// give-up, so no call its rows need answered ends at 10 s.
 func newKnownSessionRigOn(t *testing.T, client *bus.Client, url string) *knownSessionRig {
 	t.Helper()
-	rig := &knownSessionRig{sessionConsumerRig: newSessionConsumerRigOn(t, client, url, session.WithSessionRequestWait(untilGiveUp(t))), url: url, clock: &listenerClock{now: time.Now()}}
+	rig := &knownSessionRig{sessionConsumerRig: newSessionConsumerRigOn(t, client, url), url: url, clock: &listenerClock{now: time.Now()}}
 	rig.known = openKnownSessionsOn(t, client.Conn, rig.clock.Now, session.WithKnownSessionServeWait(untilGiveUp(t)))
 	// The routes read the deps they were built over at each request, so the store set here is the
 	// one every route below answers from. The confirmation record is the publish route's own, as
@@ -333,14 +333,27 @@ func (rig *knownSessionRig) storedOn(t *testing.T, subject string) uint64 {
 	return info.State.Subjects[subject]
 }
 
-// startSecondListener starts a second listener binary on the server uri names, as machine
-// another-machine, and waits until it reports healthy: it holds every subscription a listener
-// holds - its role lane, its relay reply inbox, its durable and its wake reports - so a probe that
-// any of them answered would read connected for a session nothing of which subscribes its relay
-// subject. env is added to its environment.
+// secondListenerBinary is the listener binary startSecondListener runs: this tree's, built once
+// per test binary through cmdtest.BuildCommand's cache with only
+// -ldflags "-X main.storeRequestWaitBuild=<processStoreRequestWait>", so its session registry and
+// known-session store wait past every guard that runs these rows rather than ending at 10 s while
+// the row waits for it healthy.
+func secondListenerBinary(t *testing.T) string {
+	t.Helper()
+	return cmdtest.BuildCommand(t, cmdtest.Command{
+		Name:  "envoy-listener",
+		Flags: []string{"-ldflags", "-X main.storeRequestWaitBuild=" + processStoreRequestWait.String()},
+	})
+}
+
+// startSecondListener starts a second listener binary (secondListenerBinary) on the server uri
+// names, as machine another-machine, and waits until it reports healthy: it holds every
+// subscription a listener holds - its role lane, its relay reply inbox, its durable and its wake
+// reports - so a probe that any of them answered would read connected for a session nothing of
+// which subscribes its relay subject. env is added to its environment.
 func startSecondListener(t *testing.T, uri string, env ...string) {
 	t.Helper()
-	second := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, "another-machine", env...)
+	second := startListenerProcess(t, secondListenerBinary(t), uri, "another-machine", env...)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the second listener's output:\n%s", second.Output.String())
