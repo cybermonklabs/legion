@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	sdk "github.com/1password/onepassword-sdk-go"
 
@@ -204,5 +205,34 @@ func TestAReadOfAnArchivedItemIsNotFound(t *testing.T) {
 	}
 	if words := failureWords(err, 0); strings.Contains(words, "active state") {
 		t.Errorf("the archived read is worded %q, which prints the SDK's text", words)
+	}
+}
+
+// TestTheIntegrationVersionIsOneTheSDKTakes: the SDK refuses to start, and so the store with it,
+// on an integration version past 20 characters or holding a character other than a letter, a
+// digit, '.', '-' or '_' (measured against the SDK). Each name buildversion.String gives a build,
+// a release tag past 20 characters and a devel build's "devel (<commit>, modified)" among them,
+// becomes one it takes, and keeps what tells builds apart.
+func TestTheIntegrationVersionIsOneTheSDKTakes(t *testing.T) {
+	const commit = "0123456789abcdef0123456789abcdef01234567"
+	for _, row := range []struct{ build, want string }{
+		{"devel", "devel"},
+		{"devel (" + commit + ")", "devel-0123456"},
+		{"devel (" + commit + ", modified)", "devel-0123456-m"},
+		{"legion-envoy-v1.2.3", "v1.2.3"},
+		{"legion-envoy-v1.10.12", "v1.10.12"},
+		{"legion-envoy-v1.2.3-rc.1+meta", "v1.2.3-rc.1-meta"},
+		{"a release name far past the twenty characters", "a-release-name-far-p"},
+		{"", "devel"},
+	} {
+		got := sdkIntegrationVersion(row.build)
+		if got != row.want {
+			t.Errorf("sdkIntegrationVersion(%q) = %q, want %q", row.build, got, row.want)
+		}
+		if len(got) > maxIntegrationVersion || strings.IndexFunc(got, func(r rune) bool {
+			return !(unicode.IsLetter(r) && r < unicode.MaxASCII || unicode.IsDigit(r) || strings.ContainsRune(".-_", r))
+		}) >= 0 {
+			t.Errorf("sdkIntegrationVersion(%q) = %q, which the SDK refuses", row.build, got)
+		}
 	}
 }

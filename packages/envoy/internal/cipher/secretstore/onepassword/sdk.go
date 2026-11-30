@@ -24,8 +24,42 @@ import (
 const sdkSupported = true
 
 // integrationName is the name the SDK client gives 1Password for its calls, beside the build's
-// version (buildversion.String).
+// version (sdkIntegrationVersion).
 const integrationName = "Cipher"
+
+// maxIntegrationVersion is the longest integration version the SDK takes.
+const maxIntegrationVersion = 20
+
+// sdkIntegrationVersion is v, buildversion.String()'s name of this build, in the form the SDK takes
+// as an integration version, whose refusal stops the store starting: at most 20 characters of
+// letters, digits, '.', '-' and '_' (measured against the SDK: it refused "devel (<commit>)" for its
+// length, its '(' and its space, "legion-envoy-v1.10.12" for its 21 characters, and a '+'). A
+// release tag drops its "legion-envoy-" prefix; a devel build keeps "devel", its commit's first
+// seven characters and "-m" for a changed checkout; any other character becomes '-', and the whole
+// is cut to 20.
+func sdkIntegrationVersion(v string) string {
+	v = strings.TrimPrefix(v, "legion-envoy-")
+	if rest, ok := strings.CutPrefix(v, "devel ("); ok {
+		revision, state, _ := strings.Cut(strings.TrimSuffix(rest, ")"), ",")
+		v = "devel-" + revision[:min(7, len(revision))]
+		if strings.TrimSpace(state) == "modified" {
+			v += "-m"
+		}
+	}
+	b := []byte(v)
+	for i, c := range b {
+		if !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '.' || c == '-' || c == '_') {
+			b[i] = '-'
+		}
+	}
+	if len(b) > maxIntegrationVersion {
+		b = b[:maxIntegrationVersion]
+	}
+	if len(b) == 0 {
+		return "devel"
+	}
+	return string(b)
+}
 
 // sdkClient is Client over the 1Password SDK, on one vault. client holds the SDK's Client itself,
 // not only its Items: the SDK releases its core's client when that value is collected.
@@ -39,7 +73,7 @@ type sdkClient struct {
 // SDK runs its core as WebAssembly in this process (extism on wazero), and its start may call
 // 1Password.
 func NewSDKClient(ctx context.Context, token, vault string) (Client, error) {
-	client, err := sdk.NewClient(ctx, sdk.WithServiceAccountToken(token), sdk.WithIntegrationInfo(integrationName, buildversion.String()))
+	client, err := sdk.NewClient(ctx, sdk.WithServiceAccountToken(token), sdk.WithIntegrationInfo(integrationName, sdkIntegrationVersion(buildversion.String())))
 	if err != nil {
 		return nil, fmt.Errorf("start the 1Password SDK: %w", sdkError(err))
 	}
