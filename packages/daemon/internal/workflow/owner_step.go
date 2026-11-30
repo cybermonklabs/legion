@@ -17,13 +17,15 @@ import (
 )
 
 // An owner's step is a step of the key owner, of any role, or a retro the owner does: the issue's
-// own architect (record.OwnerClaim) does it, and no worker runs it. On the default steps and on
-// each plan this release takes, the one such step is the acceptance `acceptance:owner`, which the
-// owner ends with sign_off or request_backward_move. Its start tells that architect the step once,
-// as the notice owner-step with the task a worker of the step would get (startStep, from every
-// start path: a transition, a task started again, a held retro, a return out of
-// awaiting_children and a re-admission's promotion), beside the reviewer's phase-finished at an
-// acceptance.
+// own architect (record.OwnerClaim) does it, and no worker runs it. A step of any role can carry
+// the key owner, at any place of the task, and the retro is the owner's where the task's last step
+// of the type implementation is the owner's or the task has none (Walk.OwnerAt); on the default
+// steps the one such step is the acceptance `acceptance:owner`. The owner ends a step with
+// complete_step, and its acceptance also with sign_off or request_backward_move. Its start tells
+// that architect the step once, as the notice owner-step with the task a worker of the step would
+// get (startStep, from every start path: a transition, a task started again, a held retro, a
+// return out of awaiting_children and a re-admission's promotion), beside the reviewer's
+// phase-finished at an acceptance.
 //
 // One notice can reach no turn: it can be dropped, refused at its publish, or delivered to an
 // agent that died or lost its session before it read it, and the release of the owner's pod then

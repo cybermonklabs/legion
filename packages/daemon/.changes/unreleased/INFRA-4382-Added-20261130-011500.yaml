@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+    Legion takes an owner's plan of one task whatever steps it names, through `register_plan` and
+    as a project's `default_steps`: the key `owner` on a step of any role, which the owner does
+    itself, told by an `owner-step` notice and reporting it with `complete_step`; `acceptance` with
+    no key, a fresh agent of the role `acceptance`, and `acceptance` with another key; a task with
+    no step `implementer`, which opens no pull request and is done when its retro ends, with no
+    merge; a step of the tester, the reviewer or `acceptance` before any step `implementer`; and a
+    step whose role is of the type implementation after the step `implementer`, whose agent does
+    the task's retro. Each was refused before ("This release of Legion does not carry it out
+    yet."). A plan of more than one task is still refused, and so is a step whose role neither the
+    deployment nor the plan defines. The release before refuses these plans as they are given and
+    as its loader reads `default_steps`, and runs one its rows already hold wrongly, so rolling
+    back below this release first parks each issue that holds such a task (docs/kubernetes.md,
+    "Rolling back the release whose owner does a step of any role").
+time: 2026-11-30T01:15:00Z
+custom:
+    Issue: INFRA-4382

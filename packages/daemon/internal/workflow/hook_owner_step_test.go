@@ -13,12 +13,13 @@ import (
 
 // A hook's prompt to a role the deployment defines reaches the worker on that role's step: at a
 // step the owner works (`critic:owner`), the owner's own claim (record.OwnerClaim), whatever the
-// role's phases row names. The row can name the architect above, which the start writes there while
-// the issue's own architect holds no role (ownerAgent), and which does not do the step, as a hook's
-// prompt to one of Legion's roles of a step reaches the owner where that step is the owner's
-// (workAgent). LEGION-209, a child back at the critic's step of `implementer critic:owner
-// acceptance` from its acceptance, whose critic row names LEGION-208's architect: the firing of a
-// hook that names the critic prompts LEGION-209's own architect.
+// role's phases row names, as a hook's prompt to one of Legion's roles of a step reaches the owner
+// where that step is the owner's (workAgent). No start writes another claim on that row (startAgent
+// names the owner whether its claim holds its role or not), so the first case seeds a row that
+// names the architect above, which does not do the step, to hold the prompt to the owner's claim
+// rather than to the row. LEGION-209, a child back at the critic's step of `implementer
+// critic:owner acceptance` from its acceptance, whose critic row names LEGION-208's architect: the
+// firing of a hook that names the critic prompts LEGION-209's own architect.
 //
 // The controls: the same child whose critic row names its own architect, which the prompt reaches
 // too, so the first case fails only where the prompt follows the row to the architect above; and

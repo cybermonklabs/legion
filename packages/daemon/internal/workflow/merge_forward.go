@@ -969,13 +969,13 @@ func (e *Engine) clearMergeForward(ctx context.Context, tx pgx.Tx, issue string)
 // which it tells beside the architect (record.MergeForwardMessage.Worker), since no phase names
 // that role. A reviewer step still to come reviews the head the issue stands at when it runs, so it
 // is asked nothing now. The review is addressed as the reviewer, to the claim of the agent of the
-// task's reviewer step (workAgent): the owner's own claim where that step's key is owner
-// (record.OwnerClaim), as every message to the worker of an owner's step is, and never the claim
-// the reviewer's phases row names, which can be the architect above (ownerAgent), an architect that
-// does not do the step. A task whose plan has no reviewer step stands on no review of the old head,
-// no reviewer step runs for it, and a merger told to wait for a reviewer's approval would wait for
-// good, so nothing is asked and the merger goes on at the new head. No message goes to a claim
-// whose slot is a role the deployment lost (lostSlot).
+// task's reviewer step (workAgent), the claim the start of that step names: the owner's own claim
+// where that step's key is owner (record.OwnerClaim), as every message to the worker of an owner's
+// step is, and never an architect above, which does not do the step. A task whose plan has no
+// reviewer step stands on no review of the old head, no reviewer step runs for it, and a merger
+// told to wait for a reviewer's approval would wait for good, so nothing is asked and the merger
+// goes on at the new head. No message goes to a claim whose slot is a role the deployment lost
+// (lostSlot).
 //
 // The review covers the landed (record.MergeForwardCovers, addressMergeForward), so a reviewer that
 // is also the worker of the step the issue stands at, the owner or one keyed agent at both, gets

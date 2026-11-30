@@ -66,9 +66,10 @@ type roleForReader struct {
 // where the role does not work the issue's), or reads only the places of a plan's steps, which
 // admitted never is (Walk.RoleAt, endsByWorkersVerdict, which reads the role of the step the
 // issue stands at and so answers false at admitted, where standingStep finds none, and
-// Engine.restartTask, which reads its task's first step: a planner's, an implementer's, or a
-// role's of the deployment or of the plan, as plan.Supported holds every task to an implementer
-// step with each tester, reviewer and acceptance step after it, and record.StoredPlan.Running,
+// Engine.restartTask, which reads the role of its task's first step, a step of any role, as
+// plan.Supported takes steps in any order: a worker's step starts that role, and a step whose
+// agent is the owner tells the owner its step (owner-step, Engine.start's startOwnersStep) and
+// starts no claim, so no architect starts there as a phase worker, and record.StoredPlan.Running,
 // which reads the step, the retro or the merge a running task stands at, and answers an error for
 // a task that stands at no act), or reads the
 // retro's role (Engine.tellRetroHeld and Engine.StartHeldRetro, which run only for a parent held
@@ -220,7 +221,8 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/workflow/owner_step.go", fn: "stoppedAtOwnersStep"}: {calls: 1, tests: []string{
 		"TestTheArchitectAboveStopsAnOwnerThatFailsAtEachStart"}},
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.restartTask"}: {calls: 1, tests: []string{
-		"TestATodoOnAStoppedRootStartsItsTaskAtStepOne", "TestARetryOfADeploymentStepRestartsItsRole"}},
+		"TestATodoOnAStoppedRootStartsItsTaskAtStepOne", "TestARetryOfADeploymentStepRestartsItsRole",
+		"TestAnOwnerStepIsToldToTheOwnerFromEachStartPath"}},
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.taskStopped"}: {calls: 1, tests: []string{
 		"TestStopTaskHoldsTheIssueAndStopsTheStep", "TestAStopReachesTheDeploymentRoleThatRuns"}},
 	{file: "internal/workflow/plan_stop.go", fn: "StoppedStepRole"}: {calls: 1, tests: []string{
