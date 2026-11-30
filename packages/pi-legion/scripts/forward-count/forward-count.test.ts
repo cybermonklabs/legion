@@ -2148,7 +2148,7 @@ esac`;
       },
     });
     const ret = collectedReturn(out);
-    expect(ret.at).toBe(second.ended_at);
+    expect(ret.at).toBe("2026-11-20T11:30:00Z");
     expect({ cursors, causes: ret.causes }).toEqual({
       cursors: [undefined],
       causes: [{ cause: "merge-blocked", state: "established", step: 6 }],
