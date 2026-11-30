@@ -44,16 +44,39 @@ func TestDispatchPayloadIsEventAgreesWithTheHostsReading(t *testing.T) {
 	}
 }
 
+const dispatchCommentEvent = `{"issue_key":"CORE-1","type":"comment.created","actor":{"kind":"user","id":"alice"},"payload":{"id":"c-1"}}`
+
 // TestDispatchPayloadIsEventRefusesAPrototypeKey holds the one place the Go reader is stricter
 // than the host's: a "__proto__" key at any depth, which zod's passthrough copies onto a prototype.
 func TestDispatchPayloadIsEventRefusesAPrototypeKey(t *testing.T) {
 	t.Parallel()
-	event := `{"issue_key":"CORE-1","type":"comment.created","actor":{"kind":"user","id":"alice"},"payload":{"id":"c-1"}}`
-	if !DispatchPayloadIsEvent([]byte(event)) {
-		t.Fatalf("control: DispatchPayloadIsEvent(%s) = false, want true", event)
+	if !DispatchPayloadIsEvent([]byte(dispatchCommentEvent)) {
+		t.Fatalf("control: DispatchPayloadIsEvent(%s) = false, want true", dispatchCommentEvent)
 	}
 	proto := `{"issue_key":"CORE-1","type":"comment.created","actor":{"kind":"user","id":"alice"},"payload":{"id":"c-1","__proto__":{"body":"PUB"}}}`
 	if DispatchPayloadIsEvent([]byte(proto)) {
 		t.Fatalf("DispatchPayloadIsEvent(%s) = true, want false", proto)
+	}
+}
+
+func TestDispatchPayloadIsEventRefusesAnythingButWhiteSpaceAfterItsValue(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name   string
+		suffix string
+		accept bool
+	}{
+		{"one value", "", true},
+		{"trailing white space", " \n \n", true},
+		{"stray bracket", "]", false},
+		{"stray brace", "}", false},
+		{"second value", " {}", false},
+		{"syntax error", " x", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := DispatchPayloadIsEvent([]byte(dispatchCommentEvent + test.suffix)); got != test.accept {
+				t.Fatalf("DispatchPayloadIsEvent = %t; want %t", got, test.accept)
+			}
+		})
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -102,7 +103,7 @@ func decodeRigPlanRequest(data []byte) (rigPlanRequest, error) {
 	if err := decoder.Decode(&req); err != nil {
 		return rigPlanRequest{}, err
 	}
-	if decoder.More() {
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return rigPlanRequest{}, errors.New("the request holds more than one JSON value")
 	}
 	if req.ArtifactID == "" || req.Version < 1 || req.LatestVersion < 1 {

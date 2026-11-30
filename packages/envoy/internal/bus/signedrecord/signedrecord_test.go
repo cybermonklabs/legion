@@ -492,3 +492,34 @@ func TestAValueThatIsNotJSONIsRefusedNamingNoPartOfIt(t *testing.T) {
 		t.Errorf("Canonical's error is %q: it holds part of the value, or names no byte", text)
 	}
 }
+
+func TestCanonicalRefusesAnythingButWhiteSpaceAfterItsValue(t *testing.T) {
+	const value = `{"b":2, "a":1}`
+	const canonical = `{"a":1,"b":2}`
+	const refusal = "signedrecord: a field that cannot be signed: the value holds more than one JSON value"
+	for _, test := range []struct {
+		name   string
+		suffix string
+		accept bool
+	}{
+		{"one value", "", true},
+		{"trailing white space", " \n \n", true},
+		{"stray bracket", "]", false},
+		{"stray brace", "}", false},
+		{"second value", " {}", false},
+		{"syntax error", " x", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := signedrecord.Canonical([]byte(value + test.suffix))
+			if test.accept {
+				if err != nil || string(got) != canonical {
+					t.Fatalf("Canonical = %q, %v; want %q and no error", got, err, canonical)
+				}
+				return
+			}
+			if !errors.Is(err, signedrecord.ErrBadField) || err.Error() != refusal {
+				t.Fatalf("Canonical = %q, %v; want ErrBadField with text %q", got, err, refusal)
+			}
+		})
+	}
+}

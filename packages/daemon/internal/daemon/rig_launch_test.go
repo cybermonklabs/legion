@@ -206,7 +206,7 @@ func decodeRigLaunchRequest(data []byte) (rigLaunchRequest, error) {
 	if err := decoder.Decode(&req); err != nil {
 		return rigLaunchRequest{}, err
 	}
-	if decoder.More() {
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return rigLaunchRequest{}, errors.New("the request holds more than one JSON value")
 	}
 	for name, path := range map[string]string{"stateDir": req.StateDir, "workspace": req.Workspace, "envoyTokenFile": req.EnvoyTokenFile,

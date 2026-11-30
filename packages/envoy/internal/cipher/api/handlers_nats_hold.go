@@ -191,18 +191,25 @@ func (s *server) writeHoldConflict(w http.ResponseWriter, status int, code, mess
 }
 
 // readHoldBody decodes r's body into v as readJSON does, at most maxJSONBodyBytes (413
-// too_large), no field v does not declare and nothing after the value (400 bad_request),
-// answering in the hold routes' refusal, whose message names the field and the kind of failure
-// (holdBodyFault), never a value the body holds.
+// too_large), no field v does not declare and nothing after the value but white space (400
+// bad_request), answering in the hold routes' refusal, whose message names the field and the kind
+// of failure (holdBodyFault), never a value the body holds.
 func readHoldBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
-	err := decoder.Decode(v)
-	if err == nil && decoder.More() {
-		err = errors.New("body must contain one JSON value")
-	}
 	var tooLarge *http.MaxBytesError
+	err := decoder.Decode(v)
+	if err == nil {
+		tail := decoder.Decode(&struct{}{})
+		switch {
+		case errors.Is(tail, io.EOF):
+		case errors.As(tail, &tooLarge):
+			err = tail
+		default:
+			err = errors.New("body must contain one JSON value")
+		}
+	}
 	switch {
 	case err == nil:
 		return true

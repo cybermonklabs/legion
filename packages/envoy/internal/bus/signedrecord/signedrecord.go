@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"sync"
@@ -135,11 +136,11 @@ func RecordsManifest(manifest []byte) []string {
 }
 
 // Canonical is value's canonical JSON: decoded, then encoded with its object keys sorted, no
-// whitespace, no HTML escaping, and each number as the text it was written in. jsonb keeps the
-// meaning of a value and its number text for every integer, so a value written and the value
-// Postgres gives back have one canonical form. Its error says where the value stops being JSON,
-// never what it holds: json's message for a syntax error holds a character of the input, and the
-// value is a record's.
+// whitespace, no HTML escaping, and each number as the text it was written in. A value with
+// anything but white space after its one JSON value has none. jsonb keeps the meaning of a value
+// and its number text for every integer, so a value written and the value Postgres gives back
+// have one canonical form. Its error says where the value stops being JSON, never what it holds:
+// json's message for a syntax error holds a character of the input, and the value is a record's.
 func Canonical(value []byte) ([]byte, error) {
 	decoder := json.NewDecoder(bytes.NewReader(value))
 	decoder.UseNumber()
@@ -151,7 +152,7 @@ func Canonical(value []byte) ([]byte, error) {
 		}
 		return nil, fmt.Errorf("%w: the value is not JSON", ErrBadField)
 	}
-	if decoder.More() {
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("%w: the value holds more than one JSON value", ErrBadField)
 	}
 	var out bytes.Buffer

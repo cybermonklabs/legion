@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -516,7 +517,7 @@ func TestMetricFiltersAreTheFiltersEachComponentRegisters(t *testing.T) {
 			decoder.DisallowUnknownFields()
 			var rendered []filter
 			require.NoError(t, decoder.Decode(&rendered))
-			require.False(t, decoder.More(), "one JSON value")
+			require.ErrorIs(t, decoder.Decode(&struct{}{}), io.EOF, "one JSON value")
 
 			var want []filter
 			for _, r := range registered(t, c.construct).Registrations() {

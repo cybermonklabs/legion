@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -251,7 +253,7 @@ func readRigWorldRequest(t *testing.T, path string) rigWorldRequest {
 	if err := decoder.Decode(&req); err != nil {
 		t.Fatalf("the world request %s: %v", path, err)
 	}
-	if decoder.More() {
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		t.Fatalf("the world request %s holds more than one JSON value", path)
 	}
 	return req

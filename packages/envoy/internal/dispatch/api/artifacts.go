@@ -1811,9 +1811,8 @@ func replaceTakes(member string) bool {
 // body says either: a decoded op's With is "" both for no with and for with "", which deletes the
 // match on purpose, a JSON null with is none, and a member model.EditOp does not declare decodes
 // to nothing. So a batch holding a replace reads body a second time, for each op's member names
-// alone (jsonMember). The decoder stops after body's one value, as the first read did
-// (readJSONBody, which accepts a value followed by a closing bracket or brace), so a body the
-// route accepted reads here too.
+// alone (jsonMember). The second read stops after that value. The first read (readJSONBody)
+// already refused anything but white space after it.
 func replaceFieldsRefusal(ops []model.EditOp, body []byte) error {
 	if !slices.ContainsFunc(ops, func(op model.EditOp) bool { return op.Op == "replace" }) {
 		return nil

@@ -175,7 +175,7 @@ func readLiveConfig() (liveConfig, error) {
 		if err := dec.Decode(&w); err != nil {
 			return c, fmt.Errorf("%s: %w", liveSettingsEnv, err)
 		}
-		if dec.More() {
+		if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 			return c, fmt.Errorf("%s holds more than one JSON object", liveSettingsEnv)
 		}
 		if err := w.Validate(); err != nil {

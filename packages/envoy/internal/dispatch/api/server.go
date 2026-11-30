@@ -2494,8 +2494,9 @@ func refuseUndeclaredMembers(value any, body []byte) error {
 }
 
 // readJSONBody decodes r's body, at most limit bytes of it, into value and returns the bytes it
-// read, for the caller to judge the members value does not declare by. A body past limit is
-// tooLarge, the 413 the route answers one with. A string the body holds anywhere that carries
+// read, for the caller to judge the members value does not declare by. Anything after the body's
+// one JSON value but white space is refused as a second value (INVALID_JSON). A body past limit
+// is tooLarge, the 413 the route answers one with. A string the body holds anywhere that carries
 // U+0000 is refused (unstorableJSON).
 func readJSONBody(r *http.Request, value any, limit int64, tooLarge *apiError) ([]byte, error) {
 	body, err := readJSONBodyAllowingNUL(r, value, limit, tooLarge)
@@ -2522,14 +2523,17 @@ func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 	r.Body = http.MaxBytesReader(maxBytesDiscarder{}, r.Body, limit)
 	var read bytes.Buffer
 	decoder := json.NewDecoder(io.TeeReader(r.Body, &read))
+	var maxBytes *http.MaxBytesError
 	if err := decoder.Decode(value); err != nil {
-		var maxBytes *http.MaxBytesError
 		if errors.As(err, &maxBytes) {
 			return nil, tooLarge
 		}
 		return nil, errorf(apicode.InvalidJSON, "invalid JSON body: %v", err)
 	}
-	if decoder.More() {
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		if errors.As(err, &maxBytes) {
+			return nil, tooLarge
+		}
 		return nil, errorf(apicode.InvalidJSON, "request body must contain one JSON value")
 	}
 	return read.Bytes(), nil

@@ -129,25 +129,23 @@ func TestAnUnauthenticatedReplaceCarryingAForeignMemberIsRefusedForItsIdentity(t
 	}
 }
 
-// The edit route reads a body as one JSON value, and a closing bracket or brace after it ends the
-// read rather than refusing it (readJSONBody). The second read of that body, which looks for each
-// replace's members, must stop after that value too: a read that met the bracket as text after
-// the value would answer 500 INTERNAL for a body the route had accepted. The replace's empty with
-// deletes its match as it does in any other body.
-func TestAnEditBodyEndingInAStrayBracketIsReadAsItsOneValue(t *testing.T) {
+// The edit route refuses a closing bracket after its one JSON value. It does not apply the replace,
+// which would otherwise delete the text its find matches.
+func TestAnEditBodyEndingInAStrayBracketIsRefused(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Stray bracket", "Intro.\n\nPlanning notes here.\n\nOutro.\n")
+	before := documentMarkdown(t, handler, issue.PrimaryArtifactID)
 	body := `{"ops":[{"op":"replace","find":" notes","with":""}],"actor":{"kind":"session","id":"session-0123456789abcdef"}}]`
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer agent-token")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusOK {
-		t.Fatalf("edit whose body ends in a stray bracket: status=%d body=%s, want 200", response.Code, response.Body.String())
+	if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_JSON" {
+		t.Fatalf("edit whose body ends in a stray bracket: status=%d body=%s, want 400 INVALID_JSON", response.Code, response.Body.String())
 	}
-	if after, want := documentMarkdown(t, handler, issue.PrimaryArtifactID), "Intro.\n\nPlanning here.\n\nOutro.\n"; after != want {
-		t.Fatalf("document after the replace = %q, want %q", after, want)
+	if after := documentMarkdown(t, handler, issue.PrimaryArtifactID); after != before {
+		t.Fatalf("document after the refused edit = %q, want %q unchanged", after, before)
 	}
 }

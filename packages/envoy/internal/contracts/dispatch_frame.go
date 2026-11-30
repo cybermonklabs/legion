@@ -10,7 +10,9 @@ package contracts
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"regexp"
 	"slices"
@@ -243,14 +245,15 @@ func jsonEqual(value, allowed any) bool {
 // message.created event with a message's - DispatchTargetedFrameSchema's refinement, which JSON
 // Schema cannot say, made here by hand - or, for a payload with no "delivery" key, an event whose
 // header holds. The union of the two delivery lines is read as zod reads it: a comment's line
-// first, then a message's, whose reading drops the comment's fields. A payload that is no JSON
-// encoding/json reads, or that holds a "__proto__" key at any depth, which JSON.parse reads as an
-// own key and zod's passthrough copies onto a prototype, is none.
+// first, then a message's, whose reading drops the comment's fields. A payload that is not one
+// JSON value encoding/json reads, with nothing after it but white space, or that holds a
+// "__proto__" key at any depth, which JSON.parse reads as an own key and zod's passthrough copies
+// onto a prototype, is none.
 func DispatchPayloadIsEvent(payload []byte) bool {
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.UseNumber()
 	var value any
-	if decoder.Decode(&value) != nil || decoder.More() || holdsPrototypeKey(value) {
+	if decoder.Decode(&value) != nil || !errors.Is(decoder.Decode(&struct{}{}), io.EOF) || holdsPrototypeKey(value) {
 		return false
 	}
 	frame, isObject := value.(map[string]any)
