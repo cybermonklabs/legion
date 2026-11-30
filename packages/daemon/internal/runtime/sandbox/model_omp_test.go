@@ -277,6 +277,41 @@ func TestTheResumedAgentRunsTheConfiguredModel(t *testing.T) {
 	}
 }
 
+// A pod's agent of a role that names its model runs that model, not the one the pod's overlay puts
+// on the `default` role: agentArgv names the spec's model where a spec that names none names
+// @default (runtime.SpawnSpec.OhMyPiModel). Measured on the pinned binary: a profile whose
+// `modelRoles.default` is one model, and the argv of a spec naming another answering with that
+// other model. The same launch of a spec that names no model is the control, and answers with the
+// role's.
+func TestAnAgentArgvNamingItsRolesModelRunsThatModel(t *testing.T) {
+	t.Parallel()
+	omp := testbin.OMP(t)
+	dir := t.TempDir()
+	home, work := filepath.Join(dir, "home"), filepath.Join(dir, "work")
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testbin.OMPHome(t, omp, home)
+	testbin.WriteOMPProfile(t, home,
+		"providers:\n  operator:\n    baseUrl: http://127.0.0.1:9\n    auth: apiKey\n    api: anthropic-messages\n"+
+			"    apiKey: unused\n    models:\n      - id: role-default\n        name: Role default\n      - id: checker\n        name: Checker\n",
+		"modelRoles:\n  default: operator/role-default\n")
+	environ := testbin.OMPEnviron(home)
+	for _, tc := range []struct{ model, want string }{
+		{"", "operator/role-default"},
+		{"operator/checker", "operator/checker"},
+	} {
+		argv := withPromptFile(t, launch{spec: runtime.SpawnSpec{Model: tc.model}}.agentArgv([]string{omp}), "The test's system prompt.")
+		stdout, stderr, err := runOmp(t, argv, work, environ, `{"type":"get_state","id":"1"}`+"\n")
+		if err != nil {
+			t.Fatalf("omp %s: %v\nstdout: %s\nstderr: %s", strings.Join(argv[1:], " "), err, stdout, stderr)
+		}
+		if got := testbin.StateModel(t, stdout); got != tc.want {
+			t.Errorf("the agent of a spec naming the model %q runs %s, want %s\nstderr: %s", tc.model, got, tc.want, stderr)
+		}
+	}
+}
+
 // A role's fallback chain still walks under the launch's explicit model: a chain is keyed by the
 // model string, and @default resolves to that same string, so `--model @default` costs the role
 // nothing it had. Measured on the pinned binary against one loopback server serving two

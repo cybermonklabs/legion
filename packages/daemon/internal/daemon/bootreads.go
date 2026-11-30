@@ -29,6 +29,7 @@ type bootReads struct {
 	instructions                          []byte             // nil when the configuration names none
 	variantInstructions                   []variantInstructions
 	hookPrompts                           map[string]string // the words of each hook whose prompt_file names a file, by hook name; nil while no hook names one
+	rolePrompts                           []rolePrompt      // the words of each role of `roles`, in the file's order
 	tmux                                  tmuxReads         // runtime: tmux
 	sandbox                               sandboxReads      // runtime: kubernetes
 }
@@ -43,6 +44,16 @@ type variantInstructions struct {
 	experiment string
 	variant    config.Variant
 	contents   []byte
+}
+
+// rolePrompt is the prompt file of a role of `roles` as boot read it: the role and the file's words
+// (config.ReadRolePrompt). Boot writes one copy per entry under the state directory
+// (writeInstructionsCopies, rolePromptCopy), each launch reads the file again into that
+// copy (instructionsCopies.refresh), and a launch of the role reads the copy
+// (prompts.Composer.ComposeStep), never the operator's file.
+type rolePrompt struct {
+	role  config.Role
+	words string
 }
 
 // readBoot is every refusal boot makes from the configuration, the daemon's environment (lookup,
@@ -138,12 +149,14 @@ func readBoot(cfg config.Config, lookup func(string) (string, bool), getenv func
 	}
 	// The prompt file of every role of `roles`, read and refused as a hook's is
 	// (config.ReadRolePrompt), so a missing, unreadable or empty one refuses boot, `legion config
-	// check` and `legion probe-boot` alike. Nothing launches such a role yet, so the words are read
-	// to be refused and kept nowhere.
+	// check` and `legion probe-boot` alike. Boot writes the words it read to the role's copy
+	// (writeInstructionsCopies), which each launch of the role reads.
 	for _, role := range cfg.Roles {
-		if _, err := config.ReadRolePrompt(role); err != nil {
+		words, err := config.ReadRolePrompt(role)
+		if err != nil {
 			return bootReads{}, err
 		}
+		r.rolePrompts = append(r.rolePrompts, rolePrompt{role: role, words: words})
 	}
 	// Every declared variant's instructions, read as the deployment's are and refused the same
 	// way, in the order the project's file declares the experiments

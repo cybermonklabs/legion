@@ -66,12 +66,11 @@ repository changes. Pods started after that read the new file.
 A running pod keeps the files it started with until it restarts, because `pod.yml` mounts both by
 `subPath`, which the kubelet never refreshes.
 A role of `roles` that names a `model` runs on that `model` in `legion.yaml`, in place of the
-`default` line.
+`default` line (`docs/deployment.md`, "Roles the deployment defines").
 
 `modelRoles.default` is the model of each role whose settings name no model, a resumed session
 included: each such launch names `--model @default`, Oh My Pi's own name for that role, so a role
 takes the model this file gives it now rather than the one its session saved when it started.
-A role of `roles` that names a `model` is launched with `--model` and that model instead.
 A settings set without that key is not refused anywhere: Oh My Pi reads `@default` as its own
 built-in chat role and the session starts, silently, on a model that is no model of this
 directory's and reachable from no pod.
