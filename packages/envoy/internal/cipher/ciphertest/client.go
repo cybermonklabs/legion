@@ -8,8 +8,13 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,17 +33,9 @@ import (
 // (cmd/cipherd's requestDeadline, 45 s) is what bounds a handler, and a dial that cannot connect
 // fails at once whatever the deadline.
 //
-// A device-code exchange takes the same bound. x/oauth2's DeviceAccessToken polls until the
-// device code expires (fifteen minutes here) whenever the broker answers authorization_pending or
-// slow_down, so an exchange that goes wrong in that direction ends at the deadline with what the
-// broker kept saying, rather than hanging its test out to the binary's own alarm.
-
-// pollInterval is the interval a Client's device-code exchange polls on, overriding the one the
-// device authorization answered: every code a test exchanges has already been approved, so the
-// first poll is the only one, and a second of it is all the delay a row should pay. The timer it
-// sets is x/oauth2's own (DeviceAccessToken's wait between polls), which no clock of Envoy's
-// reaches, and no row reads whether it fired.
-const pollInterval = 1
+// A device-code exchange is one token request, bounded by the binary's deadline less testwait's
+// margin like every other request. The broker answers authorization_pending at once if the code
+// has not been approved.
 
 // Client drives one broker over genuine HTTP: every URL it builds, signs and sends names
 // PublicURL, while every connection it opens goes to one process's real bound address. It is what
@@ -182,9 +179,9 @@ func (c *Client) deviceClient(t *testing.T, key *ecdsa.PrivateKey) (*oauth2.Conf
 // onDeadline sends a request that carries no deadline of its own on ctx, the test binary's
 // deadline less testwait's margin. x/oauth2's device authorization builds its request without the
 // context it is handed and only reads the client out of that context (retrieveDeviceAuth, in
-// deviceauth.go of x/oauth2 v0.37.0), so without this a broker that never answers a login would
-// hold the test past its binary's deadline. The token exchange already sends on its context, and
-// keeps it.
+// deviceauth.go of x/oauth2 v0.38.0), so without this a broker that never answers a login would
+// hold the test past its binary's deadline. RedeemDeviceCode builds the token request with its
+// context and keeps that deadline.
 type onDeadline struct {
 	ctx  context.Context
 	next http.RoundTripper
@@ -230,22 +227,97 @@ func (c *Client) ApproveMachineLogin(t *testing.T, person, code string) (credent
 	return decideMachineLogin(t, c.UI, person, code, true, " (at "+c.Addr+")")
 }
 
-// DeviceToken exchanges an approved device code for the machine's token pair, over a DPoP
-// transport signing with key exactly as the helper's own exchange does.
-//
-// It answers the exchange's error instead of failing t, unlike every other helper here, because
-// the rows it exists for are about what the loser of a race is told: two processes exchanging one
-// device code at the same moment, where exactly one wins and the other's refusal is the
-// observation, not a reason to end the test. A caller that expects an exchange to succeed fails t
-// on the error itself, naming it.
+// DeviceToken sends one request to exchange a device code for the machine's token pair, over a
+// DPoP transport signing with key. It returns the broker's refusal to the caller, so a test can
+// check what the loser of a race to redeem one code was told.
 func (c *Client) DeviceToken(t *testing.T, key *ecdsa.PrivateKey, da *oauth2.DeviceAuthResponse) (*oauth2.Token, error) {
 	t.Helper()
 	config, ctx := c.deviceClient(t, key)
-	// A copy, so polling faster than the broker asked for is this exchange's business and not a
-	// mutation of the device authorization its caller still holds and may exchange again.
-	poll := *da
-	poll.Interval = pollInterval
-	return config.DeviceAccessToken(ctx, &poll)
+	return RedeemDeviceCode(ctx, config, da)
+}
+
+// RedeemDeviceCode sends one device-code token request, the form x/oauth2's DeviceAccessToken
+// sends, on the *http.Client ctx carries under oauth2.HTTPClient, and answers what the broker
+// said. It is the one body a test sends a device code's token request with (the helpers of
+// dispatch://INFRA-6807 take it too). Every caller approves the code first unless the test checks
+// a refusal: authorization_pending and slow_down come back at once as *oauth2.RetrieveError, where
+// x/oauth2 would poll on, and a second request for one code within the broker's five-second
+// polling interval is answered slow_down.
+//
+// It reads the answer as x/oauth2's token exchange reads a JSON body, since the broker's token
+// endpoint answers in JSON alone: a refusal is the *oauth2.RetrieveError its callers read, with the
+// status, the body and the error fields, and a token keeps the whole answer as its Extra, where
+// credential_id is.
+func RedeemDeviceCode(ctx context.Context, config *oauth2.Config, da *oauth2.DeviceAuthResponse) (*oauth2.Token, error) {
+	form := url.Values{
+		"client_id":   {config.ClientID},
+		"grant_type":  {"urn:ietf:params:oauth:grant-type:device_code"},
+		"device_code": {da.DeviceCode},
+	}
+	if len(config.Scopes) > 0 {
+		form.Set("scope", strings.Join(config.Scopes, " "))
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, config.Endpoint.TokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	client, ok := ctx.Value(oauth2.HTTPClient).(*http.Client)
+	if !ok {
+		client = http.DefaultClient
+	}
+	response, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	response.Body.Close()
+	if err != nil {
+		return nil, fmt.Errorf("oauth2: cannot fetch token: %w", err)
+	}
+
+	failed := response.StatusCode < 200 || response.StatusCode > 299
+	var answer struct {
+		AccessToken      string      `json:"access_token"`
+		TokenType        string      `json:"token_type"`
+		RefreshToken     string      `json:"refresh_token"`
+		ExpiresIn        json.Number `json:"expires_in"`
+		ErrorCode        string      `json:"error"`
+		ErrorDescription string      `json:"error_description"`
+		ErrorURI         string      `json:"error_uri"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		if failed {
+			return nil, &oauth2.RetrieveError{Response: response, Body: body}
+		}
+		return nil, fmt.Errorf("oauth2: cannot parse token JSON: %w", err)
+	}
+	if failed || answer.ErrorCode != "" {
+		return nil, &oauth2.RetrieveError{
+			Response: response, Body: body, ErrorCode: answer.ErrorCode,
+			ErrorDescription: answer.ErrorDescription, ErrorURI: answer.ErrorURI,
+		}
+	}
+	if answer.AccessToken == "" {
+		return nil, errors.New("oauth2: server response missing access_token")
+	}
+	token := &oauth2.Token{
+		AccessToken: answer.AccessToken, TokenType: answer.TokenType, RefreshToken: answer.RefreshToken,
+	}
+	if answer.ExpiresIn != "" {
+		token.ExpiresIn, err = answer.ExpiresIn.Int64()
+		if err != nil {
+			return nil, fmt.Errorf("oauth2: cannot parse expires_in: %w", err)
+		}
+		if token.ExpiresIn > 0 {
+			token.Expiry = time.Now().Add(time.Duration(token.ExpiresIn) * time.Second)
+		}
+	}
+	var extra map[string]any
+	if err := json.Unmarshal(body, &extra); err != nil {
+		return nil, fmt.Errorf("oauth2: cannot parse token JSON: %w", err)
+	}
+	return token.WithExtra(extra), nil
 }
 
 // Refresh redeems token's refresh token for a fresh pair, over the same DPoP transport, as the
