@@ -105,7 +105,8 @@ stamp back from the binary and fails without it.
 
 ## Why the image is built one leg per platform
 
-Each image build runs one leg on each native platform. `docker` builds and smoke-tests Envoy.
+Each leg runs on a runner of its own architecture, so no build runs under emulation.
+`docker` builds and smoke-tests Envoy.
 `merge_window_docker` builds the conflict worker from the same revision with the same builder
 settings. Both push by digest. Each leg uploads its digest because a matrix job output would
 retain only one leg's value. The worker build, index and attestation are independent of Envoy's
@@ -177,9 +178,10 @@ image_index or of one failed leg still finds both legs' digests; the files are e
 The two index jobs use the same steps, each with its own image name and artifact prefix.
 Each joins its native manifests into a commit-tagged index and passes the index's digest to its
 attestation job. Only the Envoy index is an input to `release_publish`.
-The jobs hold package write but execute no dependency code. Each validates its two input digests
-and the created index digest before reporting it. They use the runner's `docker buildx
-imagetools`, so they do not check out the repository or set up a builder.
+The index jobs hold `packages: write` and run no dependency code, but their inputs come from jobs that ran dependency code.
+Each index job checks that the two build digests are SHA-256 digests with 64 lowercase hexadecimal digits before passing them to a command.
+It checks the index digest the same way before passing it to the attestation job.
+The jobs use the runner's `docker buildx imagetools`, so they do not check out the repository or set up a builder.
 
 ## What the image attestation proves, and why attest stays in this file
 
