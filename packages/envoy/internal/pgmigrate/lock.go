@@ -45,13 +45,17 @@ const LockTimeout = 5 * time.Second
 // Why the first lock is safe: SHARE UPDATE EXCLUSIVE conflicts with autovacuum's lock (and with
 // VACUUM, ANALYZE, CREATE INDEX [CONCURRENTLY], some ALTER TABLE forms and another migration),
 // never with ACCESS SHARE, ROW SHARE or ROW EXCLUSIVE, so a plain read or write never waits for
-// the first lock and can never be in a deadlock cycle with it. Once held, no autovacuum can start
-// on those tables (autovacuum skips a table whose lock it cannot take), so the migration's own
-// statements, even under a lock_timeout shorter than deadlock_timeout, such as 0066's 500 ms, are
-// not blocked by one. The cost: while the migration runs, the first lock blocks Dispatch's own
-// ANALYZE and create index concurrently in internal/dispatch/graphcensus/backfill.go, and a manual
-// VACUUM. An anti-wraparound autovacuum is not cancelled by Postgres: the first wait times out on
-// it, as any wait does.
+// the first lock and can never be in a deadlock cycle with it. Once it is held, no autovacuum holds
+// up the migration's own statements, even under a lock_timeout shorter than deadlock_timeout, such
+// as 0066's 500 ms: a routine autovacuum skips a table whose lock it cannot take at once
+// (VACOPT_SKIP_LOCKED), and an anti-wraparound one, which waits for that lock instead, waits
+// behind the first lock, and Postgres queues a stronger lock the runner then asks for on the table
+// ahead of a waiter whose request conflicts with a lock the runner holds. The cost: while the
+// migration runs, the first lock holds up Dispatch's own ANALYZE in
+// internal/dispatch/graphcensus/backfill.go, a manual VACUUM or ANALYZE, and another session's DDL
+// or index build on those tables. Postgres cancels none of those, nor an anti-wraparound
+// autovacuum: the first lock waits for each FirstLockTimeout an attempt, whatever lock_timeout the
+// migration sets for its own statements, and times out on one that outlasts it, as any wait does.
 const FirstLockTimeout = 2 * time.Second
 
 // IndexBuildLockTimeout bounds each lock wait of a non-transactional migration's concurrent index
@@ -60,12 +64,11 @@ const FirstLockTimeout = 2 * time.Second
 // for every transaction in its database whose snapshot is older than its own, and a DROP INDEX
 // CONCURRENTLY waits the same way for every transaction holding any lock on its table. Serving
 // pods run search statements of up to 15 s all the time (searchStatementBound in
-// internal/dispatch/api/search.go), so under LockTimeout's five seconds each attempt of a build
-// beside them gave up. Five minutes is above the longest statement production records, 165.2 s
-// (max_exec_time in pg_stat_statements, read on 2026-11-29). It does not bound a transaction: one
-// that runs several statements, or one of the serving process's loops whose transactions no
-// statement_timeout bounds, can outlast it, and the build then gives up as it did under five
-// seconds. It blocks no read or write: while it waits, a concurrent build or drop holds only SHARE
+// internal/dispatch/api/search.go), and production records statements of up to 165.2 s
+// (max_exec_time in pg_stat_statements), so the bound is five minutes, above both. It does not
+// bound a transaction: one that runs several statements, or one of the serving process's loops
+// whose transactions no statement_timeout bounds, can outlast it, and the build then gives up.
+// It blocks no read or write: while it waits, a concurrent build or drop holds only SHARE
 // UPDATE EXCLUSIVE on its table, which no plain read or write conflicts with, and the drop's last
 // ACCESS EXCLUSIVE is on an index no session can use any more. The cost is that it holds SHARE
 // UPDATE EXCLUSIVE longer, which holds up an autovacuum, an ANALYZE, another index build or DDL on
@@ -74,8 +77,7 @@ const FirstLockTimeout = 2 * time.Second
 // a timed-out one first drops its leftover. Three attempts that each give up on their first wait
 // take 15 min 6 s with the pauses (RetryLockTimeouts); waits that each run close to five minutes
 // can pass Dispatch's startup probe of 30 minutes (180 tries 10 s apart,
-// packages/envoy/infra/gcp/dispatch_kube.go), and the kubelet then restarts the pod, as it did
-// under five seconds.
+// packages/envoy/infra/gcp/dispatch_kube.go), and the kubelet then restarts the pod.
 const IndexBuildLockTimeout = 5 * time.Minute
 
 // diagnosisCleanupTimeout bounds the rollback and the close that end a diagnosis's connection,
@@ -133,6 +135,11 @@ type Locking struct {
 	IndexBuildTimeout time.Duration
 	// Clock is what the runner's timers run on; nil is clock.Real().
 	Clock clock.Clock
+	// firstLockMode is the mode Exec's first lock takes, as LOCK TABLE's IN … MODE clause writes
+	// it; empty is share update exclusive, production's (FirstLockTimeout says why). A test sets
+	// one that conflicts with a plain write, as the control of the rule that no plain write waits
+	// for the first lock (TestAUserWriteIsNeverCancelledByTheFirstLock).
+	firstLockMode string
 }
 
 // maxLockTimeout is the largest Timeout or IndexBuildTimeout a Locking takes, 2147483647 ms.
@@ -578,13 +585,24 @@ func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signI
 	return nil
 }
 
-// takeFirstLocks takes SHARE UPDATE EXCLUSIVE on each table of firstLockTables, in their order, in
-// one LOCK TABLE, which Postgres takes table by table in the order given, each wait bounded by
-// lock_timeout on its own. It waits under l's firstLockTimeout (FirstLockTimeout says why),
-// watched and diagnosed by watchExec as the migration's own statements are, and sets tx's
-// lock_timeout back to l's Timeout before returning.
+// takeFirstLocks takes SHARE UPDATE EXCLUSIVE (l's firstLockMode where a test sets one) on each
+// table of firstLockTables, in their order, in one LOCK TABLE, which Postgres takes table by table
+// in the order given, each wait bounded by lock_timeout on its own. It reads the catalog's foreign
+// keys only for a migration that drops a table, whose keys' tables firstLockNames adds. It waits
+// under l's firstLockTimeout (FirstLockTimeout says why), watched and diagnosed by watchExec as
+// the migration's own statements are, and sets tx's lock_timeout back to l's Timeout before
+// returning.
 func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
-	tables, err := firstLockTables(ctx, tx, migration, matchedTouches(readMigration(migration.SQL).code))
+	code := readMigration(migration.SQL).code
+	matches := matchedTouches(code)
+	var keys []foreignKey
+	if dropsTables(matches) {
+		var err error
+		if keys, err = foreignKeys(ctx, tx); err != nil {
+			return fmt.Errorf("migration %s: %w", migration.Name, err)
+		}
+	}
+	tables, err := firstLockTables(ctx, tx, migration, code, matches, keys)
 	if err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
@@ -603,7 +621,7 @@ func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migrat
 	for i, table := range tables {
 		qualified[i] = table.Qualified
 	}
-	lock := "lock table " + strings.Join(qualified, ", ") + " in share update exclusive mode"
+	lock := "lock table " + strings.Join(qualified, ", ") + " in " + cmp.Or(l.firstLockMode, "share update exclusive") + " mode"
 	err = l.watchExec(ctx, tx.Conn(), LockTimeoutError{Migration: migration.Name, FirstLock: true, Timeout: firstTimeout}, signIn, func(ctx context.Context) error {
 		_, err := tx.Exec(ctx, lock)
 		return err

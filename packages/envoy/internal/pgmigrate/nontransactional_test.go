@@ -473,15 +473,15 @@ func TestExecNonTransactionalRebuildsAfterATimedOutBuild(t *testing.T) {
 // so it holds its snapshot all that time; the build starts once pg_stat_activity shows the holder
 // inside its sleep (wait_event PgSleep) with that snapshot (backend_xmin), and waits for it as a
 // ShareLock on the holder's virtualxid, as it would for a search. The control is a second row
-// under an IndexBuildTimeout of 5 s, the five seconds a build waited under before
-// IndexBuildLockTimeout: its first attempt gives up on that virtualxid wait, queued behind the
-// holder, with a *LockTimeoutError naming the index build's 5s, and leaves the build's INVALID
-// index. Each row gets one attempt: an attempt that fails cancels the retry's context, so the retry
-// returns in its pause rather than try again once the holder has ended, and the error that comes
-// back is the first attempt's. The rows run in parallel, each on a database of its own, since a
-// build waits for the older snapshots of its own database alone. Both run on the wall clock: the
-// control's lock watch reads every 200 ms, a 25th of 5 s, and sees the wait, while the first row's
-// would first read at 12 s, after the holder has ended.
+// under an IndexBuildTimeout of 5 s, LockTimeout's length and shorter than the holder's statement:
+// its first attempt gives up on that virtualxid wait, queued behind the holder, with a
+// *LockTimeoutError naming the index build's 5s, and leaves the build's INVALID index. Each row
+// gets one attempt: an attempt that fails cancels the retry's context, so the retry returns in its
+// pause rather than try again once the holder has ended, and the error that comes back is the
+// first attempt's. The rows run in parallel, each on a database of its own, since a build waits
+// for the older snapshots of its own database alone. Both run on the wall clock: the control's
+// lock watch reads every 200 ms, a 25th of 5 s, and sees the wait, while the first row's would
+// first read at 12 s, after the holder has ended.
 func TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout(t *testing.T) {
 	t.Parallel()
 	const holdFor = 7 * time.Second

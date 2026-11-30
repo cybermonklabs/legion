@@ -3,16 +3,27 @@ body: |-
   A routine autovacuum no longer stops a deploy of a migration that waits 500 ms for its locks.
   Before a transactional migration's own statements, the migration runner (`pgmigrate.Exec`) now
   takes `SHARE UPDATE EXCLUSIVE` on each table the migration locks in a mode an autovacuum blocks
-  (each table that a statement other than an insert, an update or a delete names), one by one in
-  sorted order, under a `lock_timeout` of two seconds (`pgmigrate.FirstLockTimeout`). Two seconds
-  is longer than `deadlock_timeout` (1 s), so Postgres cancels a routine autovacuum that holds one
-  of those tables, and once the runner holds the lock no autovacuum starts on them. The lock
-  conflicts with no plain read or write, so no read or write waits for it or can be in a deadlock
-  with it; while the migration runs it holds up an `ANALYZE`, a `CREATE INDEX [CONCURRENTLY]` or a
-  manual `VACUUM` of those tables. The pre-deploy census (`pgmigrate.Census`) judges an autovacuum
-  on those tables against the two seconds, so it refuses one there only where it is, or may be,
-  anti-wraparound, which Postgres does not cancel. A non-transactional migration takes no first
-  lock. The runner's pause between attempts after a lock timeout now doubles: 2 s, then 4 s.
+  (each table that a statement other than an insert, an update or a delete names, the table of
+  each index a `drop index` drops, and each table a dropped table's foreign keys reference; not a
+  table that a `truncate … cascade` or a `drop table … cascade` reaches through its foreign key),
+  one by one in sorted order, under a `lock_timeout` of two seconds (`pgmigrate.FirstLockTimeout`).
+  Two seconds is longer than `deadlock_timeout` (1 s), so Postgres cancels a routine autovacuum
+  that holds one of those tables, and once the runner holds the lock no autovacuum holds up the
+  migration's own statements there. The lock conflicts with no plain read or write, so no read or
+  write waits for it or can be in a deadlock with it; while the migration runs it holds up an
+  `ANALYZE`, a `CREATE INDEX [CONCURRENTLY]`, another session's DDL or a manual `VACUUM` of those
+  tables. The pre-deploy census (`pgmigrate.Census`) judges an autovacuum on those tables against
+  the two seconds, so it refuses one there only where it is, or may be, anti-wraparound, which
+  Postgres does not cancel. A non-transactional migration takes no first lock. The runner's pause
+  between attempts after a lock timeout now doubles: 2 s, then 4 s.
+
+  A holder that Postgres does not cancel (a manual `VACUUM`, an `ANALYZE`, another session's DDL
+  or index build, an anti-wraparound autovacuum) of a first-locked table now gets a shorter wait.
+  The first lock waits two seconds an attempt, in the windows 0-2 s, 4-6 s and 10-12 s, where the
+  statements waited five seconds in the windows 0-5 s, 7-12 s and 14-19 s, so a holder that ends
+  between 12 s and 19 s now fails the boot where the runner outwaited it before. The broker's
+  runner, which makes one attempt, waits two seconds on such a holder where it waited five, and a
+  migration's own `SET LOCAL lock_timeout` no longer lengthens its wait on these holders.
 
   A concurrent index build (`-- pgmigrate:non-transactional`) now outwaits the statements of
   serving pods. It waits for every transaction whose snapshot is older than its own, and a

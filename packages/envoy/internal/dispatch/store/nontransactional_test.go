@@ -523,9 +523,9 @@ func TestWindowOwnerMigrationBuildsAValidPartialIndex(t *testing.T) {
 // INFRA-1973's own sequence at the layer that records a version: a concurrent build cancelled at
 // the runner's lock_timeout leaves an INVALID index of the migration's own name, and the retry
 // drops that leftover, builds the index again and records the migration's version. The store's
-// builds wait under pgmigrate.LockTimeout here (store.locking), the five seconds a build waited
-// under before pgmigrate.IndexBuildLockTimeout, so the first attempt times out behind the writer
-// within this test, as it did before the build's own bound.
+// builds wait under pgmigrate.LockTimeout here (store.locking), so the first attempt times out
+// behind the writer within this test, where pgmigrate.IndexBuildLockTimeout's five minutes would
+// wait the writer out.
 func TestMigrateRecordsTheVersionAfterATimedOutConcurrentBuild(t *testing.T) {
 	ctx := context.Background()
 	store, _ := migratedToOne(t)

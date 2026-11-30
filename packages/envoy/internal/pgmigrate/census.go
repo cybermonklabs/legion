@@ -419,7 +419,7 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		}
 		text := readMigration(migration.SQL)
 		matches := matchedTouches(text.code)
-		bounds, err := l.lockBoundsOf(ctx, tx, &entry, matches)
+		bounds, err := l.lockBoundsOf(ctx, tx, &entry, text.code, matches, keys)
 		if err != nil {
 			return nil, err
 		}
@@ -515,8 +515,8 @@ type lockBound struct {
 // bound of the runner's first lock (l's firstLockTimeout; FirstLockTimeout says why) and
 // firstLocked holds those tables' OIDs from firstLockTables, the same function Locking.Exec
 // calls. Non-transactional migrations, whose statements' bound is the index build's, and tables
-// the runner does not first-lock (such as tables reached only by a foreign key or through a
-// dropped index) are judged against statements.
+// the runner does not first-lock (such as a table a foreign key reaches from rows the migration
+// writes, or the table of an index it alters) are judged against statements.
 type lockBounds struct {
 	statements  lockBound
 	firstLock   lockBound
@@ -557,17 +557,18 @@ func readLockBound(ctx context.Context, tx pgx.Tx, setting string) (cancels bool
 	return cancels, nil, err
 }
 
-// lockBoundsOf reads the migration's lockBounds, given matches, its touches (matchedTouches): its
-// own statements' bound (lockBoundOf) and, for a transactional migration, the runner's first-lock
-// bound and table set (firstLockTables, as Locking.Exec reads them). FirstLockTimeout says why a
-// holder of a first-locked table is judged against the first lock's bound alone.
-func (l Locking) lockBoundsOf(ctx context.Context, tx pgx.Tx, entry *MigrationCensus, matches []touch) (lockBounds, error) {
+// lockBoundsOf reads the migration's lockBounds, given code, matches and keys as firstLockTables
+// takes them: its own statements' bound (lockBoundOf) and, for a transactional migration, the
+// runner's first-lock bound and table set (firstLockTables, as Locking.Exec reads them).
+// FirstLockTimeout says why a holder of a first-locked table is judged against the first lock's
+// bound alone.
+func (l Locking) lockBoundsOf(ctx context.Context, tx pgx.Tx, entry *MigrationCensus, code string, matches []touch, keys []foreignKey) (lockBounds, error) {
 	statements, err := l.lockBoundOf(ctx, tx, entry)
 	if err != nil {
 		return lockBounds{}, err
 	}
 	bounds := lockBounds{statements: statements}
-	tables, err := firstLockTables(ctx, tx, entry.Migration, matches)
+	tables, err := firstLockTables(ctx, tx, entry.Migration, code, matches, keys)
 	if err != nil {
 		return lockBounds{}, fmt.Errorf("census: %s: %w", entry.Migration.Name, err)
 	}
@@ -879,17 +880,7 @@ func lockHolders(ctx context.Context, tx pgx.Tx, oid uint32) ([]lockHolder, erro
 	if err := freshActivity(ctx, tx); err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(ctx, `
-		select a.pid, coalesce(a.usename, ''), coalesce(a.application_name, ''), coalesce(a.state, ''),
-			clock_timestamp() - a.xact_start,
-			coalesce(a.backend_type = 'autovacuum worker', a.usesysid is null) and bool_and(l.mode = 'ShareUpdateExclusiveLock'),
-			case when a.backend_type is not null then a.query like 'autovacuum: % (to prevent wraparound)' end
-		from pg_locks l join pg_stat_activity a on a.pid = l.pid
-		where l.granted and l.locktype = 'relation' and l.relation = $1
-			and l.database = (select oid from pg_database where datname = current_database())
-			and l.pid <> pg_backend_pid()
-		group by a.pid, a.usename, a.application_name, a.state, a.xact_start, a.backend_type, a.usesysid, a.query
-		order by 5 desc nulls last, 1`, oid)
+	rows, err := tx.Query(ctx, lockHoldersQuery, oid)
 	if err != nil {
 		return nil, err
 	}
@@ -899,6 +890,22 @@ func lockHolders(ctx context.Context, tx pgx.Tx, oid uint32) ([]lockHolder, erro
 		return h, err
 	})
 }
+
+// lockHoldersQuery is lockHolders' read of the sessions holding a granted lock on the table $1,
+// one row a session, in the order of a lockHolder's fields: pid, user, application, state, the
+// transaction's age, whether it is an autovacuum, and whether its activity marks it
+// anti-wraparound.
+const lockHoldersQuery = `
+	select a.pid, coalesce(a.usename, ''), coalesce(a.application_name, ''), coalesce(a.state, ''),
+		clock_timestamp() - a.xact_start,
+		coalesce(a.backend_type = 'autovacuum worker', a.usesysid is null) and bool_and(l.mode = 'ShareUpdateExclusiveLock'),
+		case when a.backend_type is not null then a.query like 'autovacuum: % (to prevent wraparound)' end
+	from pg_locks l join pg_stat_activity a on a.pid = l.pid
+	where l.granted and l.locktype = 'relation' and l.relation = $1
+		and l.database = (select oid from pg_database where datname = current_database())
+		and l.pid <> pg_backend_pid()
+	group by a.pid, a.usename, a.application_name, a.state, a.xact_start, a.backend_type, a.usesysid, a.query
+	order by 5 desc nulls last, 1`
 
 // freshActivity discards the copy of pg_stat_activity the census's transaction holds. Postgres
 // reads every session's activity the first time a transaction asks for any of it and serves that

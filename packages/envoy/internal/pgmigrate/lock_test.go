@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"reflect"
 	"slices"
@@ -1339,140 +1340,297 @@ func TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout(t *t
 // lock right after it took a_written's (firstLockNames' sorted order). (a) pg_locks shows both
 // locks granted on a_written at once. (b) A new write on another connection, in a transaction of
 // its own under a lock_timeout of 1 s, inserts into a_written and commits while the runner holds
-// its first lock, so that lock neither held it up for a second nor cancelled it, as a first lock
-// that conflicted with ROW EXCLUSIVE would. The first write then commits, and once b_held is
-// released (c) the migration applies, both triggers exist and both writes' rows are committed.
+// its first lock, so that lock neither held it up for a second nor cancelled it. The first write
+// then commits, and once b_held is released (c) the migration applies, both triggers exist and
+// both writes' rows are committed.
+//
+// The control is the same test with a first lock that conflicts with ROW EXCLUSIVE, SHARE ROW
+// EXCLUSIVE (Locking's firstLockMode), where each step fails: (a) the runner's lock on a_written is
+// not granted beside the first write but waits for it (pg_blocking_pids), and (b) the new write
+// waits behind that request (pg_blocking_pids names the runner) or is cancelled at its 1 s
+// lock_timeout. The new write's transaction begins and sets its lock_timeout before the runner
+// starts, so its insert is sent as soon as (a) holds, inside the 2 s the runner's request waits.
+// The control then ends both writes and the holder and waits for the runner to return, whatever
+// it returns.
 func TestAUserWriteIsNeverCancelledByTheFirstLock(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	url := testpg.URL(t)
-	runner := connect(t, ctx, url)
-	observer := connect(t, ctx, url)
-	if _, err := runner.Exec(ctx, "create table a_written (id integer); create table b_held (id integer)"); err != nil {
-		t.Fatal(err)
-	}
-	writerConn := connect(t, ctx, url)
-	writer, err := writerConn.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = writer.Rollback(context.Background()) })
-	if _, err := writer.Exec(ctx, "insert into a_written (id) values (1)"); err != nil {
-		t.Fatal(err)
-	}
-	holderConn := connect(t, ctx, url)
-	holder, err := holderConn.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if _, err := holder.Exec(ctx, "lock table b_held in share update exclusive mode"); err != nil {
-		t.Fatal(err)
-	}
-	migration := Migration{
-		Version: 1,
-		Name:    "0001_two_triggers.up.sql",
-		SQL: `set local lock_timeout = '500ms';
+	for _, row := range []struct {
+		name string
+		// mode is the mode of the runner's first lock (Locking's firstLockMode), empty for
+		// production's share update exclusive.
+		mode string
+		// conflicts says mode conflicts with the writes' ROW EXCLUSIVE: the row is the control.
+		conflicts bool
+	}{
+		{"share update exclusive, production's first lock", "", false},
+		{"control: a first lock in share row exclusive mode", "share row exclusive", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			url := testpg.URL(t)
+			runner := connect(t, ctx, url)
+			observer := connect(t, ctx, url)
+			if _, err := runner.Exec(ctx, "create table a_written (id integer); create table b_held (id integer)"); err != nil {
+				t.Fatal(err)
+			}
+			writerConn := connect(t, ctx, url)
+			writer, err := writerConn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = writer.Rollback(context.Background()) })
+			if _, err := writer.Exec(ctx, "insert into a_written (id) values (1)"); err != nil {
+				t.Fatal(err)
+			}
+			holderConn := connect(t, ctx, url)
+			holder, err := holderConn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+			if _, err := holder.Exec(ctx, "lock table b_held in share update exclusive mode"); err != nil {
+				t.Fatal(err)
+			}
+			// The new write's transaction, which locks no table until its insert.
+			newWriterConn := connect(t, ctx, url)
+			newWriter, err := newWriterConn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = newWriter.Rollback(context.Background()) })
+			if _, err := newWriter.Exec(ctx, "set local lock_timeout = '1s'"); err != nil {
+				t.Fatal(err)
+			}
+			migration := Migration{
+				Version: 1,
+				Name:    "0001_two_triggers.up.sql",
+				SQL: `set local lock_timeout = '500ms';
 create or replace function touched_noop() returns trigger language plpgsql as $$ begin return new; end $$;
 create trigger a_written_noop after insert on a_written for each statement execute function touched_noop();
 create trigger b_held_noop after insert on b_held for each statement execute function touched_noop();`,
-	}
-	fake := clocktest.New(time.Unix(0, 0).UTC())
-	done, attemptEnded := retryExec(ctx, Locking{Clock: fake}, runner, migration)
-	// Advance any retry pause once its attempt has returned, so a run whose first lock times out
-	// fails quickly instead of waiting on the fake clock.
-	stopAdvancing := make(chan struct{})
-	advancerDone := make(chan struct{})
-	go func() {
-		defer close(advancerDone)
-		for failed := 0; failed < LockTimeoutAttempts-1; {
-			select {
-			case <-stopAdvancing:
-				return
-			case <-attemptEnded:
-				failed++
-				for {
+			}
+			fake := clocktest.New(time.Unix(0, 0).UTC())
+			done, attemptEnded := retryExec(ctx, Locking{Clock: fake, firstLockMode: row.mode}, runner, migration)
+			// Advance any retry pause once its attempt has returned, so a run whose first lock times
+			// out fails quickly instead of waiting on the fake clock.
+			stopAdvancing := make(chan struct{})
+			advancerDone := make(chan struct{})
+			go func() {
+				defer close(advancerDone)
+				for failed := 0; failed < LockTimeoutAttempts-1; {
 					select {
 					case <-stopAdvancing:
 						return
+					case <-attemptEnded:
+						failed++
+						for {
+							select {
+							case <-stopAdvancing:
+								return
+							default:
+							}
+							now := fake.Now()
+							if armed := fake.Armed(); len(armed) > 0 {
+								fake.Advance(armed[0].Sub(now))
+								break
+							}
+							time.Sleep(5 * time.Millisecond)
+						}
+					}
+				}
+			}()
+			t.Cleanup(func() {
+				close(stopAdvancing)
+				<-advancerDone
+			})
+			runnerPID := runner.PgConn().PID()
+			writerPID := writerConn.PgConn().PID()
+			if row.conflicts {
+				// (a) The runner's SHARE ROW EXCLUSIVE on a_written waits for the writer's ROW
+				// EXCLUSIVE.
+				testwait.Until(t, "the runner's SHARE ROW EXCLUSIVE first lock on a_written to wait for the writer's ROW EXCLUSIVE", func() (bool, bool) {
+					select {
+					case err := <-done:
+						t.Fatalf("the runner returned before its SHARE ROW EXCLUSIVE first lock was seen waiting for the writer's ROW EXCLUSIVE: %v", err)
 					default:
 					}
-					now := fake.Now()
-					if armed := fake.Armed(); len(armed) > 0 {
-						fake.Advance(armed[0].Sub(now))
-						break
+					var waits bool
+					err := observer.QueryRow(ctx, `select
+						exists(select 1 from pg_locks where pid = $1 and relation = 'a_written'::regclass and mode = 'ShareRowExclusiveLock' and not granted)
+						and $2 = any(pg_blocking_pids($1))`,
+						runnerPID, writerPID).Scan(&waits)
+					if err != nil {
+						t.Fatal(err)
 					}
-					time.Sleep(5 * time.Millisecond)
-				}
+					return waits, waits
+				})
+			} else {
+				// (a) The runner's SHARE UPDATE EXCLUSIVE on a_written is granted while the writer's
+				// ROW EXCLUSIVE on a_written is still granted.
+				testwait.Until(t, "the runner's SHARE UPDATE EXCLUSIVE and the writer's ROW EXCLUSIVE both granted on a_written", func() (bool, bool) {
+					select {
+					case err := <-done:
+						t.Fatalf("the runner returned before its SHARE UPDATE EXCLUSIVE first lock was granted alongside the writer's ROW EXCLUSIVE: %v", err)
+					default:
+					}
+					var bothGranted bool
+					err := observer.QueryRow(ctx, `select
+						exists(select 1 from pg_locks where pid = $1 and relation = 'a_written'::regclass and mode = 'ShareUpdateExclusiveLock' and granted)
+						and exists(select 1 from pg_locks where pid = $2 and relation = 'a_written'::regclass and mode = 'RowExclusiveLock' and granted)`,
+						runnerPID, writerPID).Scan(&bothGranted)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return bothGranted, bothGranted
+				})
 			}
-		}
-	}()
-	t.Cleanup(func() {
-		close(stopAdvancing)
-		<-advancerDone
-	})
-	runnerPID := runner.PgConn().PID()
-	writerPID := writerConn.PgConn().PID()
-	// (a) The runner's SHARE UPDATE EXCLUSIVE on a_written is granted while the writer's ROW
-	// EXCLUSIVE on a_written is still granted.
-	testwait.Until(t, "the runner's SHARE UPDATE EXCLUSIVE and the writer's ROW EXCLUSIVE both granted on a_written", func() (bool, bool) {
-		select {
-		case err := <-done:
-			t.Fatalf("the runner returned before its SHARE UPDATE EXCLUSIVE first lock was granted alongside the writer's ROW EXCLUSIVE: %v", err)
-		default:
-		}
-		var bothGranted bool
-		err := observer.QueryRow(ctx, `select
-			exists(select 1 from pg_locks where pid = $1 and relation = 'a_written'::regclass and mode = 'ShareUpdateExclusiveLock' and granted)
-			and exists(select 1 from pg_locks where pid = $2 and relation = 'a_written'::regclass and mode = 'RowExclusiveLock' and granted)`,
-			runnerPID, writerPID).Scan(&bothGranted)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return bothGranted, bothGranted
-	})
-	// (b) A write that arrives after the first lock was granted, on another connection and in a
-	// transaction of its own, inserts and commits within a lock_timeout of 1 s.
-	newWriterConn := connect(t, ctx, url)
-	newWriter, err := newWriterConn.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
+			// (b) A write that arrives once (a) holds, on another connection and in a transaction of
+			// its own, inserts into a_written.
+			inserted := make(chan error, 1)
+			go func() {
+				_, err := newWriter.Exec(ctx, "insert into a_written (id) values (2)")
+				inserted <- err
+			}()
+			if row.conflicts {
+				newWriterPID := newWriterConn.PgConn().PID()
+				returned := false
+				verdict := testwait.Until(t, "the new write to wait behind the runner's SHARE ROW EXCLUSIVE first lock or be cancelled at its lock_timeout", func() (string, bool) {
+					select {
+					case err := <-inserted:
+						returned = true
+						var pgErr *pgconn.PgError
+						if !errors.As(err, &pgErr) || pgErr.Code != lockNotAvailable {
+							t.Fatalf("the new write's insert returned %v, want it to wait behind the runner's SHARE ROW EXCLUSIVE first lock or be cancelled with SQLSTATE %s", err, lockNotAvailable)
+						}
+						return "cancelled at its lock_timeout", true
+					default:
+					}
+					var blocked bool
+					if err := observer.QueryRow(ctx, "select $1 = any(pg_blocking_pids($2))", runnerPID, newWriterPID).Scan(&blocked); err != nil {
+						t.Fatal(err)
+					}
+					return "waiting behind the runner", blocked
+				})
+				t.Logf("the new write was %s", verdict)
+				if !returned {
+					t.Logf("the new write's insert returned %v", testwait.Receive(t, "the new write's insert to return", inserted))
+				}
+				for _, tx := range []pgx.Tx{newWriter, writer, holder} {
+					if err := tx.Rollback(ctx); err != nil {
+						t.Fatal(err)
+					}
+				}
+				t.Logf("with both writes and the holder ended, the runner returned %v", testwait.Receive(t, "RetryLockTimeouts to return", done))
+				return
+			}
+			if err := testwait.Receive(t, "the new write's insert to return", inserted); err != nil {
+				t.Fatalf("a new user write while the runner holds its first lock failed: %v", err)
+			}
+			if err := newWriter.Commit(ctx); err != nil {
+				t.Fatalf("a new user write's commit while the runner holds its first lock failed: %v", err)
+			}
+			if err := writer.Commit(ctx); err != nil {
+				t.Fatalf("user write commit failed: %v", err)
+			}
+			// Release the autovacuum-like holder on b_held so the runner's first lock finishes and
+			// the migration applies.
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatalf("release b_held holder: %v", err)
+			}
+			// (c) The migration applies and its effect exists.
+			if err := testwait.Receive(t, "RetryLockTimeouts + Exec to apply the migration", done); err != nil {
+				t.Fatalf("RetryLockTimeouts + Exec = %v, want nil", err)
+			}
+			var triggerCount int
+			if err := observer.QueryRow(ctx, `select count(*) from pg_trigger where tgname in ('a_written_noop', 'b_held_noop')`).Scan(&triggerCount); err != nil {
+				t.Fatal(err)
+			}
+			if triggerCount != 2 {
+				t.Errorf("found %d of 2 triggers after migration applied", triggerCount)
+			}
+			var writtenCount int
+			if err := observer.QueryRow(ctx, `select count(*) from a_written`).Scan(&writtenCount); err != nil {
+				t.Fatal(err)
+			}
+			if writtenCount != 2 {
+				t.Errorf("a_written has %d rows, want 2, one committed by each user write", writtenCount)
+			}
+		})
 	}
-	t.Cleanup(func() { _ = newWriter.Rollback(context.Background()) })
-	if _, err := newWriter.Exec(ctx, "set local lock_timeout = '1s'"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := newWriter.Exec(ctx, "insert into a_written (id) values (2)"); err != nil {
-		t.Fatalf("a new user write while the runner holds its first lock failed: %v", err)
-	}
-	if err := newWriter.Commit(ctx); err != nil {
-		t.Fatalf("a new user write's commit while the runner holds its first lock failed: %v", err)
-	}
-	if err := writer.Commit(ctx); err != nil {
-		t.Fatalf("user write commit failed: %v", err)
-	}
-	// Release the autovacuum-like holder on b_held so the runner's first lock finishes and the
-	// migration applies.
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("release b_held holder: %v", err)
-	}
-	// (c) The migration applies and its effect exists.
-	if err := testwait.Receive(t, "RetryLockTimeouts + Exec to apply the migration", done); err != nil {
-		t.Fatalf("RetryLockTimeouts + Exec = %v, want nil", err)
-	}
-	var triggerCount int
-	if err := observer.QueryRow(ctx, `select count(*) from pg_trigger where tgname in ('a_written_noop', 'b_held_noop')`).Scan(&triggerCount); err != nil {
-		t.Fatal(err)
-	}
-	if triggerCount != 2 {
-		t.Errorf("found %d of 2 triggers after migration applied", triggerCount)
-	}
-	var writtenCount int
-	if err := observer.QueryRow(ctx, `select count(*) from a_written`).Scan(&writtenCount); err != nil {
-		t.Fatal(err)
-	}
-	if writtenCount != 2 {
-		t.Errorf("a_written has %d rows, want 2, one committed by each user write", writtenCount)
+}
+
+// The runner's first lock, and the census's first-lock bound, take each table that two statement
+// forms lock ACCESS EXCLUSIVE without naming it: a plain drop index locks its index's table, and
+// a drop table locks each table its foreign keys reference as it drops them (firstLockNames).
+// Each row reads the tables the census judges against the first lock's bound (lockBoundsOf over
+// the catalog's foreign keys, as Census reads them), then applies the migration with Exec in a
+// transaction and reads, before its rollback, the tables its backend holds SHARE UPDATE EXCLUSIVE
+// on, which only the first lock takes: both are the index's table in one row, and the dropped
+// table and the table it references in the other.
+func TestTheFirstLockTakesTheTablesADropIndexAndADropTableLockWithoutNamingThem(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, fixture, sql string
+		// want names the tables both read.
+		want []string
+	}{
+		{"a plain drop index", "create table things (id integer, kind text); create index things_kind on things (kind)",
+			"drop index things_kind;", []string{"things"}},
+		{"a drop table", "create table parents (id integer primary key); create table children (id integer, parent integer references parents)",
+			"drop table children;", []string{"children", "parents"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			conn := connect(t, ctx, testpg.URL(t))
+			if _, err := conn.Exec(ctx, row.fixture); err != nil {
+				t.Fatal(err)
+			}
+			var want []uint32
+			if err := conn.QueryRow(ctx, "select array_agg(c.oid order by c.oid) from pg_class c where c.oid in (select to_regclass(u.name)::oid from unnest($1::text[]) as u(name))", row.want).Scan(&want); err != nil {
+				t.Fatal(err)
+			}
+			migration := Migration{Version: 1, Name: "0001_drop.up.sql", SQL: row.sql}
+			code := readMigration(migration.SQL).code
+
+			census, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+			if err != nil {
+				t.Fatal(err)
+			}
+			keys, err := foreignKeys(ctx, census)
+			if err != nil {
+				t.Fatal(err)
+			}
+			entry := &MigrationCensus{Migration: migration}
+			bounds, err := Locking{}.lockBoundsOf(ctx, census, entry, code, matchedTouches(code), keys)
+			if err != nil {
+				t.Fatalf("lockBoundsOf: %v", err)
+			}
+			if err := census.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if judged := slices.Sorted(maps.Keys(bounds.firstLocked)); !slices.Equal(judged, want) {
+				t.Errorf("the census judges the holders of the tables %v against the first lock's bound, want %v (%v)", judged, want, row.want)
+			}
+
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			if err := (Locking{Clock: clocktest.New(time.Unix(0, 0).UTC())}).Exec(ctx, tx, migration, nil); err != nil {
+				t.Fatalf("Exec: %v", err)
+			}
+			var locked []uint32
+			if err := tx.QueryRow(ctx, `select coalesce(array_agg(relation order by relation), '{}') from pg_locks
+				where pid = pg_backend_pid() and locktype = 'relation' and mode = 'ShareUpdateExclusiveLock'`).Scan(&locked); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(locked, want) {
+				t.Errorf("the runner's first lock took SHARE UPDATE EXCLUSIVE on the tables %v, want %v (%v)", locked, want, row.want)
+			}
+		})
 	}
 }
 

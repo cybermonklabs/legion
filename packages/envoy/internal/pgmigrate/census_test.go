@@ -417,24 +417,26 @@ func TestCensusAdmitsRoutineAutovacuumOnAFirstLockedTable(t *testing.T) {
 	routine := lockHolder{Session: Session{PID: 799, Autovacuum: true, XactAge: &old}, antiWraparound: &no}
 
 	txMigration := triggerMigration("things")
-	txTouches := matchedTouches(readMigration(txMigration.SQL).code)
+	txCode := readMigration(txMigration.SQL).code
+	txTouches := matchedTouches(txCode)
 	nonTxMigration := Migration{
 		Version:          2,
 		Name:             "0002_things_kind.up.sql",
 		NonTransactional: true,
 		SQL:              "-- pgmigrate:non-transactional\ncreate index concurrently if not exists things_kind on things (kind);",
 	}
+	nonTxCode := readMigration(nonTxMigration.SQL).code
 
 	entry := MigrationCensus{Migration: txMigration}
-	bounds, err := (Locking{}).lockBoundsOf(ctx, tx, &entry, txTouches)
+	bounds, err := (Locking{}).lockBoundsOf(ctx, tx, &entry, txCode, txTouches, nil)
 	if err != nil {
 		t.Fatalf("lockBoundsOf (transactional): %v", err)
 	}
 	if got := holderRefusal(routine, "things", false, bounds.forTable(thingsOID), time.Minute); got != "" {
 		t.Errorf("routine autovacuum on first-locked table of 500ms transactional migration: holderRefusal = %q, want admitted (\"\")", got)
 	}
-	// A table the runner does not first-lock (e.g. reached only by a foreign key) is still judged
-	// against the migration's own 500 ms statement bound.
+	// A table the runner does not first-lock (e.g. one a foreign key reaches from rows the
+	// migration writes) is still judged against the migration's own 500 ms statement bound.
 	otherBound := bounds.forTable(otherOID)
 	if got := holderRefusal(routine, "other", false, otherBound, time.Minute); !strings.Contains(got, "migration's lock_timeout of 500ms") {
 		t.Errorf("routine autovacuum on non-first-locked table: holderRefusal = %q, want migration lock_timeout refusal", got)
@@ -443,7 +445,7 @@ func TestCensusAdmitsRoutineAutovacuumOnAFirstLockedTable(t *testing.T) {
 	// A shorter Locking.Timeout shortens the first lock too; below deadlock_timeout the refusal
 	// names the first lock.
 	shortEntry := MigrationCensus{Migration: txMigration}
-	shortBounds, err := (Locking{Timeout: 500 * time.Millisecond}).lockBoundsOf(ctx, tx, &shortEntry, txTouches)
+	shortBounds, err := (Locking{Timeout: 500 * time.Millisecond}).lockBoundsOf(ctx, tx, &shortEntry, txCode, txTouches, nil)
 	if err != nil {
 		t.Fatalf("lockBoundsOf (short Locking): %v", err)
 	}
@@ -457,7 +459,7 @@ func TestCensusAdmitsRoutineAutovacuumOnAFirstLockedTable(t *testing.T) {
 	// Timeout alone does not shorten it.
 	for _, locking := range []Locking{{}, {Timeout: 500 * time.Millisecond}} {
 		buildEntry := MigrationCensus{Migration: nonTxMigration}
-		buildBounds, err := locking.lockBoundsOf(ctx, tx, &buildEntry, matchedTouches(readMigration(nonTxMigration.SQL).code))
+		buildBounds, err := locking.lockBoundsOf(ctx, tx, &buildEntry, nonTxCode, matchedTouches(nonTxCode), nil)
 		if err != nil {
 			t.Fatalf("lockBoundsOf (non-transactional, Timeout %v): %v", locking.Timeout, err)
 		}
@@ -471,11 +473,83 @@ func TestCensusAdmitsRoutineAutovacuumOnAFirstLockedTable(t *testing.T) {
 	}
 	// Under an IndexBuildTimeout of 500 ms it is judged against that bound and refused.
 	nonTxEntry := MigrationCensus{Migration: nonTxMigration}
-	nonTxBounds, err := (Locking{Timeout: 500 * time.Millisecond, IndexBuildTimeout: 500 * time.Millisecond}).lockBoundsOf(ctx, tx, &nonTxEntry, matchedTouches(readMigration(nonTxMigration.SQL).code))
+	nonTxBounds, err := (Locking{Timeout: 500 * time.Millisecond, IndexBuildTimeout: 500 * time.Millisecond}).lockBoundsOf(ctx, tx, &nonTxEntry, nonTxCode, matchedTouches(nonTxCode), nil)
 	if err != nil {
 		t.Fatalf("lockBoundsOf (non-transactional): %v", err)
 	}
 	if got := holderRefusal(routine, "things", false, nonTxBounds.forTable(thingsOID), time.Minute); !strings.Contains(got, "migration's lock_timeout of 500ms") {
 		t.Errorf("routine autovacuum on non-transactional migration under a 500ms IndexBuildTimeout: holderRefusal = %q, want deadlock_timeout refusal", got)
+	}
+}
+
+// routineAutovacuumHolder is a select of one row as lockHoldersQuery reads a session: an
+// autovacuum worker, pid 799, three hours into its transaction, whose activity Postgres shows and
+// does not mark anti-wraparound, which is a routine autovacuum.
+const routineAutovacuumHolder = `select 799, '', '', 'active', interval '3 hours', true, false`
+
+// censusTable judges a lock holder on a table the runner first-locks against the first lock's
+// bound (lockBounds.forTable): a routine autovacuum holding things, which a transactional
+// migration whose own statements wait 500 ms (triggerMigration) first-locks, is admitted, since
+// deadlock_timeout (1 s on the test server) is shorter than the first lock's 2 s. The bounds are
+// the ones the census reads for that migration (lockBoundsOf). No test can start an autovacuum on
+// demand, so the spy answers censusTable's read of the table's lock holders with one routine
+// autovacuum (routineAutovacuumHolder). The control is the same row with the first lock off, the
+// lockBounds the census reads where the runner first-locks none of the migration's tables:
+// censusTable judges the autovacuum against the statements' 500 ms, which deadlock_timeout is not
+// shorter than, and refuses it, naming that bound.
+func TestCensusTableAdmitsARoutineAutovacuumOnAFirstLockedTable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connect(t, ctx, testpg.URL(t))
+	if _, err := conn.Exec(ctx, "create table things (id integer); insert into things values (1)"); err != nil {
+		t.Fatal(err)
+	}
+	migration := triggerMigration("things")
+	code := readMigration(migration.SQL).code
+	for _, row := range []struct {
+		name string
+		// firstLock says the row keeps the first lock's bound the census read.
+		firstLock bool
+		// refusal is what the row's one refusal says, empty where the holder is admitted.
+		refusal string
+	}{
+		{"a first-locked table", true, ""},
+		{"control: the first lock off", false, "the migration's lock_timeout of 500ms"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			set, args := setConfig(true, Locking{}.censusSettings())
+			if _, err := tx.Exec(ctx, set, args...); err != nil {
+				t.Fatalf("set the census's settings: %v", err)
+			}
+			entry := &MigrationCensus{Migration: migration}
+			bounds, err := Locking{}.lockBoundsOf(ctx, tx, entry, code, matchedTouches(code), nil)
+			if err != nil {
+				t.Fatalf("lockBoundsOf: %v", err)
+			}
+			if bounds.statements.setting != "500ms" || bounds.statements.cancelsAutovacuum || bounds.firstLock.setting != "2000ms" || !bounds.firstLock.cancelsAutovacuum || len(bounds.firstLocked) != 1 {
+				t.Fatalf("the census reads the bounds %+v for %s, want its statements' 500ms, within which Postgres does not cancel an autovacuum, and the first lock's 2000ms, within which it does, on one table", bounds, migration.Name)
+			}
+			if !row.firstLock {
+				bounds = lockBounds{statements: bounds.statements}
+			}
+			spy := &spyTx{Tx: tx, holders: routineAutovacuumHolder}
+			if err := (Locking{}).censusTable(ctx, spy, TouchedTable{Name: "things"}, readBoundOptions(CensusTableLimit, CensusStatementTimeout), bounds, entry, &writeReading{}); err != nil {
+				t.Fatalf("censusTable: %v", err)
+			}
+			if len(entry.Tables) != 1 || len(entry.Tables[0].Holders) != 1 || !entry.Tables[0].Holders[0].Autovacuum {
+				t.Fatalf("censusTable read %+v, want things held by the spy's one autovacuum", entry.Tables)
+			}
+			switch {
+			case row.refusal == "" && len(entry.Refusals) != 0:
+				t.Errorf("censusTable refused a routine autovacuum on a first-locked table: %q, want it admitted", entry.Refusals)
+			case row.refusal != "" && (len(entry.Refusals) != 1 || !strings.Contains(entry.Refusals[0], row.refusal)):
+				t.Errorf("censusTable's refusals with the first lock off are %q, want one naming %q", entry.Refusals, row.refusal)
+			}
+		})
 	}
 }
