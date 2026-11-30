@@ -2,6 +2,7 @@ import { WRITE_KEY_HEADER } from "@legion/contracts";
 import { type CDPSession, expect, type Page, type Request, type Route } from "@playwright/test";
 
 import type { DispatchEvent } from "../web/src/api/types";
+import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { issuePage } from "./issue-page";
 import { treePath, treeReadRoute } from "./issue-page-t-tree";
 import type { ApiRequests } from "./traffic";
@@ -17,15 +18,16 @@ import type { ApiRequests } from "./traffic";
  * - **Key timing (`armKey`, `armTwoKeys`).** A capture-phase `keydown` listener records each armed
  *   press. The frame loop checks each end condition only after an outline DOM mutation follows
  *   that key's own press. The clock records the first eligible frame where the condition holds.
- * - **CPU slowdown.** Each slowed run times a fixed loop before its press. The slowed line
- *   reports the ratio to the unthrottled loop at that width. A ratio below 75% of the requested
- *   rate fails the row.
  * - **Requests (`window.fetch` wrapper).** Records every `/api/` request's method, URL, pathname,
  *   `Dispatch-Write-Key` header, `sentAt`, `answeredAt`, `status`, and for `GET …/tree?kind=prose`
  *   responses the node ids that carry a non-null `rank` and numeric `placement_seq`. Resource
  *   Timing `responseEnd` is resolved against `performance.getEntriesByType("resource")`.
  * - **Live socket frames (`window.WebSocket` wrapper).** Records every `type: "event"` frame on
  *   `/ws/live` with its `at`, `type`, `issueKey`, `actor`, `artifactId` and `writeKey`.
+ *
+ * - **CPU slowdown.** `calibrateCpu` times a fixed loop in a separate `page.evaluate` before each
+ *   slowed run. The slowed line reports the ratio to the unthrottled loop at that width.
+ *   A ratio below `CPU_RATIO_SHARE` times the requested rate fails the row.
  * - **Refusal & stability loops.** `watchRefusal412FirstEnd`, `watchRefusal412SecondEnd`,
  *   `watchRefusal409` and `expectRowStableFor` run inside `page.evaluate` on
  *   `requestAnimationFrame` so frame-accurate timing and 3 s stability checks pay no driver round
@@ -99,6 +101,9 @@ declare global {
 /** The gate bound for every change and refusal end: 200 ms at the fourth smallest of five runs. */
 export const GATE_MS = 200;
 
+/** Minimum measured CPU slowdown as a share of the requested rate. */
+const CPU_RATIO_SHARE = 0.75;
+
 /** How many runs each width takes. */
 export const RUNS = 5;
 
@@ -114,8 +119,16 @@ export const END_MS = 30_000;
 /** UUID pattern for `Dispatch-Write-Key` assertions. */
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
-/** The init script (`installChangeClock`). Runs in the browser, so it closes over nothing here. */
-function changeClock(writeKeyHeader: string): void {
+/** The init script (`installChangeClock`). Runs in the browser, so it closes over nothing here:
+ *  the outline's accessible name comes in with the header's, since from 1024 px up Graph also
+ *  draws the Contents list, a `role="tree"` of its own, before the outline. */
+function changeClock({
+  outlineLabel,
+  writeKeyHeader,
+}: {
+  readonly outlineLabel: string;
+  readonly writeKeyHeader: string;
+}): void {
   const order = ["Alt", "Control", "Meta", "Shift"];
   const chordOf = (key: string, held: readonly string[]): string =>
     [...order.filter((modifier) => held.includes(modifier)), key].join("+");
@@ -146,22 +159,27 @@ function changeClock(writeKeyHeader: string): void {
 
   performance.setResourceTimingBufferSize(100_000);
 
-  let outlineChangedAt: number | null = null;
-  let secondOutlineChangedAt: number | null = null;
+  let outlineChanged = false;
+  let secondOutlineChanged = false;
+  // Disconnect once all armed presses have opened their gates.
   const recordOutlineChange = (records: MutationRecord[]) => {
     if (records.length === 0) return;
-    const at = performance.now();
-    if (clock.pressAt !== null) outlineChangedAt ??= at;
-    if (clock.secondPressAt !== null) secondOutlineChangedAt ??= at;
+    if (clock.pressAt !== null) outlineChanged = true;
+    if (clock.secondPressAt !== null) secondOutlineChanged = true;
+    if (outlineChanged && (clock.secondChord === null || secondOutlineChanged)) {
+      outlineObserver.disconnect();
+    }
   };
   const outlineObserver = new MutationObserver(recordOutlineChange);
   const watchOutline = () => {
     outlineObserver.disconnect();
-    outlineChangedAt = null;
-    secondOutlineChangedAt = null;
+    outlineChanged = false;
+    secondOutlineChanged = false;
     // IssueTree has mounted by the time a press is armed, not when the init script runs.
-    const root = document.querySelector('[data-issue-page] [role="tree"]');
-    if (root === null) throw new Error("the change clock found no issue outline to observe");
+    const root = [
+      ...document.querySelectorAll<HTMLElement>('[data-issue-page] [role="tree"]'),
+    ].find((tree) => tree.getAttribute("aria-label") === outlineLabel);
+    if (root === undefined) throw new Error("the change clock found no issue outline to observe");
     outlineObserver.observe(root, {
       attributes: true,
       characterData: true,
@@ -189,11 +207,10 @@ function changeClock(writeKeyHeader: string): void {
       const frame = () => {
         if (clock.run !== run) return;
         const at = performance.now();
-        if (outlineChangedAt !== null) {
+        if (outlineChanged) {
           const answer = holds();
           if (answer === true) {
             clock.drawnAt = at;
-            outlineObserver.disconnect();
             ended.resolve();
             return;
           }
@@ -222,7 +239,7 @@ function changeClock(writeKeyHeader: string): void {
       const frame = () => {
         if (clock.run !== run) return;
         const at = performance.now();
-        if (outlineChangedAt !== null && clock.drawnAt === null) {
+        if (outlineChanged && clock.drawnAt === null) {
           const answer = firstHolds();
           if (answer === true) {
             clock.drawnAt = at;
@@ -231,7 +248,7 @@ function changeClock(writeKeyHeader: string): void {
             clock.held = answer;
           }
         }
-        if (secondOutlineChangedAt !== null && clock.secondDrawnAt === null) {
+        if (secondOutlineChanged && clock.secondDrawnAt === null) {
           const answer = secondHolds();
           if (answer === true) {
             clock.secondDrawnAt = at;
@@ -240,10 +257,7 @@ function changeClock(writeKeyHeader: string): void {
             clock.secondHeld = answer;
           }
         }
-        if (clock.drawnAt !== null && clock.secondDrawnAt !== null) {
-          outlineObserver.disconnect();
-          return;
-        }
+        if (clock.drawnAt !== null && clock.secondDrawnAt !== null) return;
         requestAnimationFrame(frame);
       };
       requestAnimationFrame(frame);
@@ -401,10 +415,12 @@ function changeClock(writeKeyHeader: string): void {
   window.WebSocket = TrackedWebSocket;
 }
 
-/** Installs the change clock and the request and socket recorders before navigation.
- * Each armed key waits for an outline mutation after its own press before checking any frame. */
+/** Installs the change clock and the request and socket recorders before navigation. */
 export async function installChangeClock(page: Page): Promise<void> {
-  await page.addInitScript(changeClock, WRITE_KEY_HEADER);
+  await page.addInitScript(changeClock, {
+    outlineLabel: CONTROL_LABELS.tree,
+    writeKeyHeader: WRITE_KEY_HEADER,
+  });
 }
 
 /** Plain string arguments handed into an `EndTest`. */
@@ -505,7 +521,7 @@ function readClock(page: Page): Promise<KeyReading> {
 }
 
 /**
- * Presses `chord` and times the first frame where `end` holds after an outline mutation.
+ * Presses `chord` and times the first frame where `end` holds (`EndTest`).
  * Fails with `failMessage` if that frame does not arrive within `END_MS` (with any route hold in place).
  */
 export async function timeKey(
@@ -539,7 +555,6 @@ export async function timeKey(
 
 /**
  * Presses `firstChord` and `secondChord` with no pause between them and reads both times.
- * Each key needs its own post-press outline mutation before its end condition can be checked.
  * Fails with `failMessage` if either end frame does not arrive within `END_MS`.
  */
 export async function timeTwoKeys(
@@ -1221,6 +1236,7 @@ async function calibrateCpu(page: Page): Promise<number> {
 export interface CpuThrottle {
   readonly baselineMs: number;
   readonly cdp: CDPSession;
+  readonly page: Page;
   readonly rate: number;
 }
 
@@ -1233,26 +1249,26 @@ export async function cpuThrottleAtWidth(
   if (cdp === undefined) return undefined;
   const baselineMs = await calibrateCpu(page);
   expect(baselineMs, "the unthrottled CPU loop took no measurable time").toBeGreaterThan(0);
-  return { baselineMs, cdp, rate };
+  return { baselineMs, cdp, page, rate };
 }
 
 /** Calibrates once before the timed act while Chromium is throttled.
- * A ratio below 75% of the requested rate fails the row without suppressing its readings.
+ * A ratio below `CPU_RATIO_SHARE` times the requested rate fails the row without suppressing
+ * its readings.
  * Resets the rate to 1 after the act. */
 export async function withCpuThrottle<T>(
-  page: Page,
   throttle: CpuThrottle | undefined,
   what: string,
   action: () => Promise<T>
 ): Promise<{ readonly reading: T; readonly ratio: number | null }> {
   if (throttle === undefined) return { reading: await action(), ratio: null };
-  const { baselineMs, cdp, rate } = throttle;
+  const { baselineMs, cdp, page, rate } = throttle;
   await cdp.send("Emulation.setCPUThrottlingRate", { rate });
   try {
     const ratio = (await calibrateCpu(page)) / baselineMs;
     expect
       .soft(ratio, `${what}: the requested ${rate}x CPU slowdown was not in force`)
-      .toBeGreaterThanOrEqual(0.75 * rate);
+      .toBeGreaterThanOrEqual(CPU_RATIO_SHARE * rate);
     return { reading: await action(), ratio };
   } finally {
     await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
@@ -1335,7 +1351,7 @@ export function logSlowedSpread(
 /** The words an owed act's readings are recorded in: the heading that says the act is recorded
  *  and gated nowhere, since with no row of the outline memoized at this base each press renders
  *  every drawn row. The bound holds at the head whose base memoizes them. */
-export const OWED_HEADING = "change-time owed, recorded, not gated";
+const OWED_HEADING = "change-time owed, recorded, not gated";
 
 /** Prints the ten readings of an owed act and asserts nothing of them. */
 export function logOwedSpread(

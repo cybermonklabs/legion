@@ -1,9 +1,8 @@
 /**
  * These rows time Graph's changes against the real stack. The server decides each write and each
  * refusal. The server writes the key on each event.
- * Each timed key needs an outline mutation after its own press before a frame can end the reading.
- * Each slowed run reports its measured CPU ratio. A ratio below 75% of the requested rate fails
- * the row. The slowed latency readings have no bound.
+ * Each slowed run reports its measured CPU ratio. A ratio below `CPU_RATIO_SHARE` times the
+ * requested rate fails the row. The slowed latency readings have no bound.
  */
 
 import type { Page } from "@playwright/test";
@@ -274,7 +273,7 @@ interface PressOptions {
   readonly throttle?: CpuThrottle;
 }
 
-/** Times the first frame that holds `end(arg)` after an outline mutation follows the press.
+/** Times the first frame where `end` holds (`EndTest`).
  * Holds `hold` around the press when given. Calibrates before a slowed press. */
 async function timeHeldKey(
   page: Page,
@@ -284,7 +283,7 @@ async function timeHeldKey(
   what: string,
   options: PressOptions = {}
 ): Promise<PressSample> {
-  const { reading, ratio } = await withCpuThrottle(page, options.throttle, what, async () => {
+  const { reading, ratio } = await withCpuThrottle(options.throttle, what, async () => {
     options.hold?.hold();
     try {
       return await timeKey(page, chord, end, arg, what, options.failMessage);
@@ -497,7 +496,7 @@ async function runMoveSuite(
         }
       };
       // Calibrate once for the pair so no work is inserted between the presses.
-      const { reading, ratio } = await withCpuThrottle(page, throttle, what, runTwo);
+      const { reading, ratio } = await withCpuThrottle(throttle, what, runTwo);
       results.twoKeysFirst[width.key].push({ ms: reading.first.pressToDrawn, ratio });
       results.twoKeysSecond[width.key].push({ ms: reading.second.pressToDrawn, ratio });
       await expectWrite200(sent, twoCount + 1, `${width.label} two move keys first PATCH ${run}`);
