@@ -94,3 +94,31 @@ func digestOf(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
 }
+
+// A broker that refuses the secret leaves the step incomplete, with the broker's own words: the
+// check never ran, so its exit is no verdict.
+func TestRefusedSecretIsIncompleteNotFailed(t *testing.T) {
+	dir := t.TempDir()
+	refusing := filepath.Join(dir, "agent-secrets")
+	if err := os.WriteFile(refusing, []byte("#!/bin/sh\necho 'agent-secrets: no agent secret has this name (UNKNOWN_SECRET)' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	workflow := routerWorkflow + `  private-names:
+    needs: changes
+    runs-on: x
+    steps:
+      # prepush: check
+      - name: Private names
+        env:
+          PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+        run: test -n "$PRIVATE_NAME_TERMS"
+`
+	root, plan := fixture(t, map[string]string{".github/workflows/ci.yaml": workflow})
+	res := executeWith(t, root, plan, map[string]string{"fast": "true", "slow": "false"}, func(o *run.ExecOptions, c *run.Contexts) {
+		o.Secret = BrokerSecrets(refusing, []string{"AGENT_SECRETS_URL=https://broker.example.invalid"})
+		c.Secrets = map[string]string{"PRIVATE_NAME_TERMS": ""}
+	})
+	if r := result(t, res, "Private names"); r.Status != run.StepIncomplete || !strings.Contains(r.Reason, "UNKNOWN_SECRET") {
+		t.Fatalf("with a refusing broker the step is %+v, want incomplete with the broker's refusal", r)
+	}
+}

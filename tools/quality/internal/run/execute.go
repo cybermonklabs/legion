@@ -93,6 +93,12 @@ func ExecuteCI(ctx context.Context, plan CIPlan, selection CISelection, opts Exe
 		if !n.needed {
 			continue
 		}
+		go func() {
+			for _, m := range n.needs {
+				<-m.done
+			}
+			close(n.needsDone)
+		}()
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -116,9 +122,11 @@ type executor struct {
 	sel   CISelection
 	opts  ExecOptions
 	slots chan struct{}
-	// tree is held shared by a check and alone by a preparation, so no check reads a tree a
-	// preparation is changing.
-	tree sync.RWMutex
+	// prep is held by each preparation: the jobs' installs and generators share this machine's
+	// tree, HOME and caches, where CI gives each job a runner of its own, so they run one at a
+	// time. A check takes no lock: it starts once its own job's preparations are done, beside
+	// another job's preparation.
+	prep sync.Mutex
 	mu   sync.Mutex
 	once map[string]*sharedStep
 	res  CIResult
@@ -138,8 +146,17 @@ type node struct {
 	callees      []*node
 	needed       bool
 	done         chan struct{}
+	// needsDone closes when every job n needs has ended; inputsReady when a call's inputs are all
+	// read. A job whose condition holds whatever its needs decide starts before needsDone, and
+	// each of its reads of what they decide waits for it.
+	needsDone   chan struct{}
+	inputsReady chan struct{}
 
-	// Written by the node's own goroutine before done closes.
+	// Written by the node's own goroutine before done closes; mu guards inputs, which a call
+	// that started early finishes after its needs end, and pending names those inputs.
+	mu         sync.Mutex
+	pending    map[string]bool
+	inputsErr  error
 	result     string
 	reason     string
 	outputs    map[string]string
@@ -159,7 +176,7 @@ func (e *executor) graph() ([]*node, error) {
 		byID := map[string]*node{}
 		var own []*node
 		for _, j := range wf.Jobs {
-			n := &node{key: prefix + wf.Path + "#" + j.ID, wf: wf, job: j, caller: caller, done: make(chan struct{})}
+			n := &node{key: prefix + wf.Path + "#" + j.ID, wf: wf, job: j, caller: caller, done: make(chan struct{}), needsDone: make(chan struct{}), inputsReady: make(chan struct{})}
 			n.display = j.ID
 			if caller != nil {
 				n.display = caller.display + " / " + j.ID
@@ -356,25 +373,39 @@ func globRegexp(p string) string {
 	return b.String()
 }
 
-// runNode waits for what n needs, decides whether it runs, and runs its steps.
+// runNode waits for what n needs, decides whether it runs, and runs its steps. A job whose
+// condition holds whatever its needs decide (earlyStart) starts without waiting for them; each of
+// its reads of their results waits (awaitReads).
 func (e *executor) runNode(ctx context.Context, n *node) {
 	defer close(n.done)
-	waitFor := slices.Clone(n.needs)
-	if n.caller != nil {
-		waitFor = append(waitFor, n.caller)
+	cancelled := func() {
+		n.result, n.reason = ResultCancelled, "cancelled: "+context.Cause(ctx).Error()
+		e.notRun(n, n.reason)
 	}
-	for _, m := range waitFor {
+	if n.caller != nil {
 		select {
-		case <-m.done:
+		case <-n.caller.done:
 		case <-ctx.Done():
-			n.result, n.reason = ResultCancelled, "cancelled: "+context.Cause(ctx).Error()
+			cancelled()
+			return
+		}
+		if n.caller.result != ResultSuccess {
+			n.result, n.reason = ResultSkipped, "the job that calls its workflow did not run: "+n.caller.reason
 			e.notRun(n, n.reason)
 			return
 		}
 	}
-	if n.caller != nil && n.caller.result != ResultSuccess {
-		n.result, n.reason = ResultSkipped, "the job that calls its workflow did not run: "+n.caller.reason
-		e.notRun(n, n.reason)
+	if !earlyStart(n.job.If) {
+		select {
+		case <-n.needsDone:
+		case <-ctx.Done():
+			cancelled()
+			return
+		}
+	}
+	if err := e.awaitReads(ctx, n, n.job.If); err != nil {
+		n.result, n.reason = ResultCancelled, err.Error()
+		e.incompleteJob(n, n.reason)
 		return
 	}
 	c, ci, err := e.jobContexts(n)
@@ -420,6 +451,47 @@ func (e *executor) runNode(ctx context.Context, n *node) {
 	e.runJob(ctx, n, c, ci)
 }
 
+// earlyStart reports whether a job's condition holds whatever the jobs it needs decide: it reads
+// none of them and calls always() or cancelled(), so no implicit success() reads their results.
+func earlyStart(cond string) bool {
+	c := strings.ToLower(cond)
+	return !strings.Contains(c, "needs.") && !strings.Contains(c, "success()") && !strings.Contains(c, "failure()") &&
+		(strings.Contains(c, "always()") || strings.Contains(c, "cancelled()"))
+}
+
+var inputRef = regexp.MustCompile(`inputs\.([A-Za-z0-9_-]+)`)
+
+// awaitReads waits until what text reads of n's needs and of its call's inputs is decided: the
+// jobs n needs have ended where text reads needs, and the call's inputs that read needs are read
+// where text reads one of them.
+func (e *executor) awaitReads(ctx context.Context, n *node, text string) error {
+	wait := func(ch <-chan struct{}) error {
+		select {
+		case <-ch:
+			return nil
+		case <-ctx.Done():
+			return fmt.Errorf("cancelled: %w", context.Cause(ctx))
+		}
+	}
+	if strings.Contains(text, "needs.") {
+		if err := wait(n.needsDone); err != nil {
+			return err
+		}
+	}
+	if n.caller == nil || len(n.caller.pending) == 0 {
+		return nil
+	}
+	for _, m := range inputRef.FindAllStringSubmatch(text, -1) {
+		if n.caller.pending[m[1]] {
+			if err := wait(n.caller.inputsReady); err != nil {
+				return err
+			}
+			return n.caller.inputsErr
+		}
+	}
+	return nil
+}
+
 // jobContexts is the contexts a job's condition and steps read: the run's own, with the job's
 // needs and inputs, in the local view and in CI's.
 func (e *executor) jobContexts(n *node) (Contexts, Contexts, error) {
@@ -434,6 +506,12 @@ func (e *executor) jobContexts(n *node) (Contexts, Contexts, error) {
 	ci.Needs = map[string]Need{}
 	status := ResultSuccess
 	for _, m := range n.needs {
+		select {
+		case <-m.done:
+		default:
+			// Not ended yet: a job that started early reads it only after awaitReads.
+			continue
+		}
 		c.Needs[m.job.ID] = Need{Outputs: m.outputs, Result: m.result}
 		ci.Needs[m.job.ID] = Need{Outputs: m.ciOutputs, Result: m.result}
 		if m.result != ResultSuccess {
@@ -442,36 +520,66 @@ func (e *executor) jobContexts(n *node) (Contexts, Contexts, error) {
 	}
 	c.JobStatus, ci.JobStatus = status, status
 	if n.caller != nil {
-		c.Inputs, ci.Inputs = n.caller.inputs, n.caller.ciInputs
+		n.caller.mu.Lock()
+		c.Inputs, ci.Inputs = maps.Clone(n.caller.inputs), maps.Clone(n.caller.ciInputs)
+		n.caller.mu.Unlock()
 		c.Secrets, ci.Secrets = n.caller.secrets, n.caller.secrets
+	} else {
+		c.NoInputs, ci.NoInputs = true, true
 	}
 	return c, ci, nil
 }
 
 // callInputs evaluates a reusable workflow call's `with:` and `secrets:` into its workflow's
-// inputs, each input's default where the call names none.
+// inputs, each input's default where the call names none. A call that started before its needs
+// ended leaves each input that reads them pending, and reads those once the needs end, closing
+// inputsReady; a call with none pending closes it at once.
 func (e *executor) callInputs(n *node, c, ci Contexts) error {
 	called := n.job.Called
 	n.inputs, n.ciInputs = map[string]any{}, map[string]any{}
-	for name, in := range called.Inputs {
-		for _, view := range []struct {
-			c   Contexts
-			out map[string]any
-		}{{c, n.inputs}, {ci, n.ciInputs}} {
+	n.pending = map[string]bool{}
+	needsEnded := false
+	select {
+	case <-n.needsDone:
+		needsEnded = true
+	default:
+	}
+	read := func(c, ci Contexts, names func(string) bool) (map[string]any, map[string]any, error) {
+		local, ciView := map[string]any{}, map[string]any{}
+		for name, in := range called.Inputs {
+			if !names(name) {
+				continue
+			}
 			raw, ok := lookupFold(n.job.With, name)
 			if !ok && in.Required {
-				return fmt.Errorf("the call passes no %s, which %s requires", name, called.Path)
+				return nil, nil, fmt.Errorf("the call passes no %s, which %s requires", name, called.Path)
 			}
 			if !ok {
 				raw = in.Default
 			}
-			v, err := Interpolate(raw, view.c)
-			if err != nil {
-				return fmt.Errorf("the call's input %s cannot be read: %w", name, err)
+			for _, view := range []struct {
+				c   Contexts
+				out map[string]any
+			}{{c, local}, {ci, ciView}} {
+				v, err := Interpolate(raw, view.c)
+				if err != nil {
+					return nil, nil, fmt.Errorf("the call's input %s cannot be read: %w", name, err)
+				}
+				view.out[name] = typedInput(v, in.Type)
 			}
-			view.out[name] = typedInput(v, in.Type)
+		}
+		return local, ciView, nil
+	}
+	for name := range called.Inputs {
+		if raw, _ := lookupFold(n.job.With, name); !needsEnded && strings.Contains(raw, "needs.") {
+			n.pending[name] = true
 		}
 	}
+	local, ciView, err := read(c, ci, func(name string) bool { return !n.pending[name] })
+	if err != nil {
+		return err
+	}
+	n.inputs, n.ciInputs = local, ciView
 	for name := range n.job.With {
 		if _, ok := lookupFoldInput(called.Inputs, name); !ok {
 			return fmt.Errorf("the call passes %s, which %s does not declare", name, called.Path)
@@ -490,6 +598,25 @@ func (e *executor) callInputs(n *node, c, ci Contexts) error {
 			n.secrets[name] = ref
 		}
 	}
+	if len(n.pending) == 0 {
+		close(n.inputsReady)
+		return nil
+	}
+	go func() {
+		defer close(n.inputsReady)
+		<-n.needsDone
+		c, ci, err := e.jobContexts(n)
+		if err == nil {
+			var local, ciView map[string]any
+			if local, ciView, err = read(c, ci, func(name string) bool { return n.pending[name] }); err == nil {
+				n.mu.Lock()
+				maps.Copy(n.inputs, local)
+				maps.Copy(n.ciInputs, ciView)
+				n.mu.Unlock()
+			}
+		}
+		n.inputsErr = err
+	}()
 	return nil
 }
 

@@ -32,8 +32,11 @@ type Contexts struct {
 	// a secret not named here is unknown.
 	Secrets map[string]string
 	Inputs  map[string]any
-	Needs   map[string]Need
-	Steps   map[string]StepState
+	// NoInputs is a workflow the event itself started, which has no inputs: every input reads
+	// as null.
+	NoInputs bool
+	Needs    map[string]Need
+	Steps    map[string]StepState
 	// Unread names each step id whose outputs and outcome this command did not produce, and why:
 	// a step outside its scope, which it never runs.
 	Unread map[string]string
@@ -375,7 +378,7 @@ func (c Contexts) resolve(expr, root string, path []segment) error {
 		if !named {
 			return nil
 		}
-		if _, ok := lookupFoldAny(c.Inputs, name); !ok {
+		if _, ok := lookupFoldAny(c.Inputs, name); !ok && !c.NoInputs {
 			return unknown(1, "is no input this workflow or action declares")
 		}
 		return nil

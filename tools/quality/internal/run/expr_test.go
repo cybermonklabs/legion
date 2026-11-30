@@ -135,3 +135,18 @@ func TestUnknownContextIsIncomplete(t *testing.T) {
 		t.Errorf("a held secret is refused: %v", err)
 	}
 }
+
+// A workflow a pull request starts has no inputs: each reads as null, as GitHub reads the
+// workflow_dispatch inputs of a run of another event.
+func TestInputsOfAPullRequestRunAreNull(t *testing.T) {
+	c := prContexts()
+	c.Inputs, c.NoInputs = nil, true
+	got, err := Interpolate("[${{ inputs.every-job }}]", c)
+	if err != nil || got != "[]" {
+		t.Fatalf("inputs.every-job of a pull request's run is %q, %v; want empty", got, err)
+	}
+	c.NoInputs = false
+	if _, err := Interpolate("${{ inputs.every-job }}", c); err == nil {
+		t.Fatal("an undeclared input of a called workflow is known")
+	}
+}

@@ -1,8 +1,13 @@
 package prepush
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"sync"
+	"time"
+
+	"github.com/sjawhar/legion/tools/quality/internal/proc"
 )
 
 // BrokerSecrets hands the named secrets to one step's command through the secrets broker's
@@ -13,10 +18,39 @@ import (
 // preparations and every other step never hold the value. The broker's agent tier grants it to
 // any session the deployment enrolled, so this keeps the value out of what does not ask for it;
 // it is no boundary against a process of the same identity that asks the broker itself.
+//
+// Each name is first asked for once with `bin NAME -- true`, which runs nothing that reads it: a
+// name the broker refuses makes the step incomplete with the broker's own words, never a check
+// whose exit is the client's.
 func BrokerSecrets(bin string, brokerEnv []string) func(names []string) ([]string, []string, error) {
+	var mu sync.Mutex
+	probed := map[string]error{}
+	probe := func(name string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if err, ok := probed[name]; ok {
+			return err
+		}
+		env := append([]string{"PATH=/usr/local/bin:/usr/bin:/bin"}, brokerEnv...)
+		res, err := proc.RunCommand(context.Background(), proc.Command{ID: "agent-secrets " + name, Args: []string{bin, name, "--", "true"}, Env: env, Timeout: 2 * time.Minute})
+		switch {
+		case err != nil:
+		case res.Incomplete != "":
+			err = fmt.Errorf("the secrets broker did not answer for %s: %s", name, res.Incomplete)
+		case res.ExitCode != 0:
+			err = fmt.Errorf("the secrets broker did not hand %s: %s", name, lastLines(res.Stderr, 3))
+		}
+		probed[name] = err
+		return err
+	}
 	return func(names []string) ([]string, []string, error) {
 		if bin == "" {
 			return nil, nil, fmt.Errorf("no secrets broker client is on this machine, so %s cannot be handed to the step", strings.Join(names, ", "))
+		}
+		for _, name := range names {
+			if err := probe(name); err != nil {
+				return nil, nil, err
+			}
 		}
 		wrap := append([]string{bin}, names...)
 		wrap = append(wrap, "--", "env")

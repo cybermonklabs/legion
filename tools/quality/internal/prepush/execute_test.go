@@ -325,8 +325,9 @@ func TestBackgroundFailureAndMissingCompletionCannotPass(t *testing.T) {
 	if res.Verdict != run.StepFailed {
 		t.Fatalf("verdict %s: %v", res.Verdict, res.Reasons)
 	}
-	// Without a completion, work still running at the job's end is incomplete, never passed.
-	root, plan = fixture(t, map[string]string{".github/workflows/ci.yaml": job})
+	// Without a completion, work still running at the job's end (past the grace a joined
+	// process has to exit) is incomplete, never passed.
+	root, plan = fixture(t, map[string]string{".github/workflows/ci.yaml": strings.Replace(job, "sleep 1;", "sleep 30;", 1)})
 	res = execute(t, root, plan, map[string]string{"fast": "true", "slow": "false"}, nil, 2)
 	if r := result(t, res, "Start a harness"); r.Status != run.StepIncomplete || !strings.Contains(r.Reason, "still ran") {
 		t.Fatalf("the step that left work running is %+v, want incomplete", r)

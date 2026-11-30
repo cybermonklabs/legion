@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"hash/crc32"
 	"maps"
 	"os"
 	"path/filepath"
@@ -58,13 +59,16 @@ type jobState struct {
 	groups map[string]int
 }
 
+// exitGrace is how long a job's end waits for what its steps started to exit by itself.
+var exitGrace = 3 * time.Second
+
 // runJob runs a selected job's steps: each preparation, completion and step that writes the
 // job's environment alone and in order, each check beside the checks around it once the steps
 // before it that it depends on are done, and nothing past the job's last check or completion
 // unless the job is needed only for what it computes.
 func (e *executor) runJob(ctx context.Context, n *node, local, ci Contexts) {
 	job := n.job
-	dir := filepath.Join(e.opts.Out, "jobs", sanitize(n.key))
+	dir := filepath.Join(e.opts.Out, "jobs", fmt.Sprintf("%s-%08x", sanitize(n.display), crc32.ChecksumIEEE([]byte(n.key))))
 	js := &jobState{n: n, local: local, ci: ci, env: map[string]string{}, tools: map[string]string{}, temp: filepath.Join(dir, "temp"), logs: filepath.Join(dir, "logs")}
 	for _, d := range []string{js.temp, js.logs} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -92,6 +96,15 @@ func (e *executor) runJob(ctx context.Context, n *node, local, ci Contexts) {
 	for _, c := range []*Contexts{&js.local, &js.ci} {
 		c.Runner = maps.Clone(c.Runner)
 		maps.Copy(c.Runner, runnerTemp)
+	}
+	jobText := ""
+	for _, layer := range []map[string]string{n.wf.Env, job.Env} {
+		for _, raw := range layer {
+			jobText += "\n" + raw
+		}
+	}
+	if !e.reads(ctx, js, jobText) {
+		return
 	}
 	for _, layer := range []map[string]string{n.wf.Env, job.Env} {
 		for k, raw := range layer {
@@ -131,9 +144,12 @@ func (e *executor) runJob(ctx context.Context, n *node, local, ci Contexts) {
 			running[s.ID] = done
 		}
 		barrier := s.Marker.Class != ClassCheck || writesJobState(s)
+		text := stepText(s)
 		if barrier {
 			waitAll()
-			e.step(js, s, i, true)
+			if e.reads(ctx, js, text) {
+				e.step(js, s, i)
+			}
 			close(done)
 			all = append(all, done)
 			continue
@@ -150,7 +166,9 @@ func (e *executor) runJob(ctx context.Context, n *node, local, ci Contexts) {
 			for _, d := range deps {
 				<-d
 			}
-			e.step(js, s, i, false)
+			if e.reads(ctx, js, text) {
+				e.step(js, s, i)
+			}
 		}()
 	}
 	waitAll()
@@ -163,6 +181,11 @@ func (e *executor) runJob(ctx context.Context, n *node, local, ci Contexts) {
 		n.result, n.reason = ResultFailure, js.failed
 	}
 	n.outputs, n.ciOutputs = map[string]string{}, map[string]string{}
+	outText := ""
+	for _, expr := range job.Outputs {
+		outText += "\n" + expr
+	}
+	e.reads(ctx, js, outText)
 	for name, expr := range job.Outputs {
 		v, err := Interpolate(expr, js.local)
 		if err != nil {
@@ -183,6 +206,41 @@ func (e *executor) runJob(ctx context.Context, n *node, local, ci Contexts) {
 // completion.
 func verdictStep(s *Step) bool {
 	return holdsVerdict([]*Step{s})
+}
+
+// stepText is every field of a step an expression can stand in.
+func stepText(s *Step) string {
+	text := s.If + "\n" + s.Run
+	for _, v := range s.Env {
+		text += "\n" + v
+	}
+	for _, v := range s.With {
+		text += "\n" + v
+	}
+	return text
+}
+
+// reads waits until what text reads of the job's needs and call inputs is decided, then refreshes
+// the job's view of them. It reports false, having made the job incomplete, when the wait ended
+// on a cancellation or the inputs could not be read.
+func (e *executor) reads(ctx context.Context, js *jobState, text string) bool {
+	if !strings.Contains(text, "needs.") && !strings.Contains(text, "inputs.") {
+		return true
+	}
+	if err := e.awaitReads(ctx, js.n, text); err != nil {
+		e.incompleteJob(js.n, err.Error())
+		return false
+	}
+	c, ci, err := e.jobContexts(js.n)
+	if err != nil {
+		e.incompleteJob(js.n, err.Error())
+		return false
+	}
+	js.mu.Lock()
+	defer js.mu.Unlock()
+	js.local.Needs, js.ci.Needs = c.Needs, ci.Needs
+	js.local.Inputs, js.ci.Inputs = c.Inputs, ci.Inputs
+	return true
 }
 
 // routeOutputs reads the router job's paths filter: its verdicts, CI's outputs, and the outputs
@@ -235,6 +293,12 @@ func (e *executor) routeOutputs(js *jobState) {
 // verdict was never read.
 func (e *executor) leftRunning(js *jobState) {
 	for identity, pgid := range js.groups {
+		// A process the job's last step joined may still be exiting; what still runs after
+		// exitGrace was left running.
+		deadline := time.Now().Add(exitGrace)
+		for proc.GroupAlive(pgid) && time.Now().Before(deadline) {
+			time.Sleep(50 * time.Millisecond)
+		}
 		if !proc.GroupAlive(pgid) {
 			continue
 		}
@@ -267,7 +331,7 @@ func (js *jobState) syncEnv() {
 }
 
 // step runs one step of the job and records it.
-func (e *executor) step(js *jobState, s *Step, index int, alone bool) {
+func (e *executor) step(js *jobState, s *Step, index int) {
 	js.mu.Lock()
 	local, ci := js.local.Clone(), js.ci.Clone()
 	status := ResultSuccess
@@ -281,7 +345,7 @@ func (e *executor) step(js *jobState, s *Step, index int, alone bool) {
 	if !js.n.selectedCI {
 		res.SelectedBy = "lane"
 	}
-	effect := e.runStep(js, s, index, local, ci, alone, &res)
+	effect := e.runStep(js, s, index, local, ci, &res)
 	js.mu.Lock()
 	defer js.mu.Unlock()
 	if s.ID != "" {
@@ -306,7 +370,7 @@ func (e *executor) step(js *jobState, s *Step, index int, alone bool) {
 }
 
 // runStep decides and runs one step, filling res, and returns its effect.
-func (e *executor) runStep(js *jobState, s *Step, index int, local, ci Contexts, alone bool, res *StepResult) stepEffect {
+func (e *executor) runStep(js *jobState, s *Step, index int, local, ci Contexts, res *StepResult) stepEffect {
 	run, err := Condition(s.If, local)
 	if err != nil {
 		res.Status, res.Reason = StepIncomplete, "its condition cannot be judged: "+err.Error()
@@ -340,12 +404,9 @@ func (e *executor) runStep(js *jobState, s *Step, index int, local, ci Contexts,
 		}
 	}
 	res.Advisory = advisory
-	if alone {
-		e.tree.Lock()
-		defer e.tree.Unlock()
-	} else {
-		e.tree.RLock()
-		defer e.tree.RUnlock()
+	if s.Marker.Class == ClassPrepare {
+		e.prep.Lock()
+		defer e.prep.Unlock()
 	}
 	var effect stepEffect
 	switch {
@@ -528,8 +589,8 @@ func (e *executor) script(js *jobState, s *Step, c Contexts, extraEnv map[string
 	res.Seconds = out.Finished.Sub(out.Started).Seconds()
 	code := out.ExitCode
 	res.ExitCode = &code
-	res.Log = filepath.Join(js.logs, fmt.Sprintf("%03d-%s.log", len(js.results), sanitize(s.Display())))
 	js.mu.Lock()
+	res.Log = filepath.Join(js.logs, fmt.Sprintf("%03d-%s.log", len(js.results), sanitize(s.Display())))
 	js.results = append(js.results, res.Log)
 	if js.groups == nil {
 		js.groups = map[string]int{}
