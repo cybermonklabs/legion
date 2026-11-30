@@ -39,7 +39,7 @@
 #
 # NO CASE REACHES THE NETWORK: every case is files, a stand-in gh, a stand-in `sleep`, a
 # stand-in `timeout` that four cases opt into call by call and that otherwise execs the real
-# one, and the script.
+# one, a stand-in `mktemp` that one case puts on its PATH, and the script.
 #
 # Run from anywhere: .github/scripts/dispatch-browser-run-reads.test.sh
 # CI runs it in ci.yaml's test job.
@@ -74,31 +74,6 @@ cat > "$work/bin/gh" <<GH
 # \`stderr.<n>\` for the n-th call, counting from 0, and that file answers in place of
 # \`stderr\` for that call alone.
 #
-# A case that writes \`kill-wrapper.<n>\` stages, for that call, a wrapper killed during the
-# attempt: the stand-in kills its own grandparent, which is the script's \`bash -c\` wrapper,
-# so that attempt's redirection has made \`stderr.<n>\` and nothing writes \`status.<n>\`. Two
-# things are what let that kill reach the wrapper. The pid comes out of field 4 of
-# \`/proc/<pid>/stat\`, the parent pid of this stand-in's own parent, so a host without
-# \`/proc\` cannot stage the case at all and is refused by name below; and the stand-in
-# \`timeout\` runs the real one with \`exec\`, so the process between gh and the wrapper is the
-# real \`timeout\` itself rather than a stand-in holding the wrapper one generation further
-# off. A kill that fails is this harness failing to stage the case and not the script
-# misbehaving, so it says that in its own words and exits 70, a status nothing else in this
-# file answers with. Those words reach the drive's output - the script's wrapper redirects
-# this stand-in's stderr to a file of its own and puts that file back on stderr afterwards -
-# and both cases that stage a kill check that they are not in it, so a kill that failed is
-# red under a name that says this harness could not stage the case.
-#
-# A case that wrote \`stderr.<n>\` for the same call gets that file printed before the kill,
-# which stages a killed wrapper whose gh had printed a status. The two numberings differ:
-# \`kill-wrapper.<n>\` and \`stderr.<n>\` count this stand-in's own calls from 0, while the
-# script's \`stderr.<n>\` and \`status.<n>\`, in its own work directory, are per-attempt files
-# counting from 1, so \`kill-wrapper.2\` is the attempt that leaves the script's \`stderr.3\`
-# and no \`status.3\` where the same drive wrote no \`stub-timeout.<n>\` file. An attempt the
-# stand-in \`timeout\` answers itself calls no gh, so each such attempt before this one moves
-# the attempt a \`kill-wrapper.<n>\` reaches one further on: the same drift the stand-in
-# \`timeout\`'s own head describes for \`stderr.<n>\`. No case in this file writes both.
-#
 # \`gh api rate_limit\`, which gh-read.sh's wait reads a spent budget's reset from, is answered
 # apart: it prints \`reset\` (what gh's \`--jq\` would print, the reset of a budget at 0, or 0) and
 # is recorded under \`rate-calls\`, not \`calls\`, so it neither counts as an attempt nor moves the
@@ -119,16 +94,6 @@ if [ "\${1:-}" = api ] && [ "\${2:-}" = rate_limit ]; then
 fi
 calls=\$(find "$work/calls" -maxdepth 1 -type f | wc -l)
 printf '%s\n' "\$*" > "$work/calls/call.\$calls"
-if [ -f "$work/kill-wrapper.\$calls" ]; then
-  [ ! -f "$work/stderr.\$calls" ] || cat "$work/stderr.\$calls" >&2
-  if ! kill -9 "\$(awk '{print \$4}' "/proc/\$PPID/stat")"; then
-    echo "dispatch-browser-run-reads.test.sh could not stage a killed wrapper: the kill of" \
-      "the wrapper this stand-in was run by failed, so what follows is this harness failing" \
-      "and not the script" >&2
-    exit 70
-  fi
-  exit 1
-fi
 if [ "\$((calls + 1))" -le "\$(cat "$work/refuse")" ]; then
   if [ -f "$work/stderr.\$calls" ]; then
     cat "$work/stderr.\$calls" >&2
@@ -169,19 +134,7 @@ real_timeout=$(type -P timeout) ||
   { echo "dispatch-browser-run-reads.test.sh needs timeout (GNU coreutils) on PATH" >&2
     exit 1; }
 
-# The kill the stand-in gh above stages reads the wrapper's pid out of `/proc/<pid>/stat`, so a
-# host without `/proc` is refused here by name too, in the same shape. Measured 2026-11-08 with
-# this guard taken off a scratch copy and the kill given a `/proc` path that is not there, the
-# awk cannot open the file, the kill is given no pid and fails, and both cases that stage a
-# killed wrapper go red: 6 checks fail, four in the first and two in the second. Two of those
-# reds name the staging, and none of them names the host this was run on, which is what this
-# line is for.
-[ -r /proc/self/stat ] ||
-  { echo "dispatch-browser-run-reads.test.sh needs /proc (Linux) for the cases that stage a" \
-      "killed wrapper" >&2
-    exit 1; }
-
-# The control's tracer, refused by name where there is none, in the shape of the guards above.
+# The control's tracer, refused by name where there is none, in the shape of the guard above.
 # GitHub's ubuntu-24.04-arm image, on which ci.yaml's test job runs this file, carries strace:
 # that job's log read on 2026-11-21 (image version 20261116.188.1) holds `strace is already the
 # newest version (6.8-0ubuntu2)`. So no step installs it, and an image without it fails here.
@@ -232,11 +185,11 @@ real_strace=$(type -P strace) ||
 #
 # Not listed, with why:
 # - timer_create, timer_settime, rt_sigsuspend, sigsuspend (i386), wait4, waitid and waitpid
-#   (i386): the drive's own `timeout` bounds - the control's 120 s, the ladder's 40 s around the
-#   wrapper and the wrapper's 30 s around gh - arm their clock with timer_settime and wait in
-#   rt_sigsuspend and wait4 (3, 3 and 56 of them traced at this head on 2026-11-21, in an x86_64
-#   gVisor pod), so a `timeout N cmd` wrapping a blocking command, or any blocking call a
-#   timer_create timer's signal ends, makes only calls the drive makes too, and is not seen.
+#   (i386): the drive's own `timeout` bounds - the control's 120 s and the ladder's 30 s around
+#   gh - arm their clock with timer_settime and wait in rt_sigsuspend and wait4 (3, 3 and 56 of
+#   them traced on 2026-11-21 in an x86_64 gVisor pod, when each attempt still carried a second
+#   bound inside the ladder's), so a `timeout N cmd` wrapping a blocking command, or any blocking
+#   call a timer_create timer's signal ends, makes only calls the drive makes too, and is not seen.
 # - read, readv, pread64, preadv, preadv2, write and its kin, recvfrom, recvmsg, accept, accept4,
 #   connect, sendto, sendmsg, sendmmsg, sendfile, splice, tee, vmsplice, msgrcv, msgsnd, semop,
 #   getrandom and ptrace: they wait on a pipe, a socket, a device, a queue or another process,
@@ -304,12 +257,14 @@ timed_waits() {
 }
 
 # The stand-in `timeout`, beside the stand-in `gh` and opted into per call. Each attempt of the
-# ladder calls `timeout` twice, because the attempt carries two bounds: the ladder's own 40 s
-# around the wrapper, and the wrapper's `timeout 30` around gh. This stand-in records the whole
-# argument list of both, one file per call, whether or not it stands in for that call, so
-# `timeout_calls` and `ladder_args` read the ladder's bound and `gh_bounds` and `gh_bound_args`
-# read the wrapper's, in every drive in this file. gh-read.sh's own rate_limit read is the one
-# call it does not record (the last paragraph here).
+# ladder calls `timeout` once: retry_fetch's own 30 s bound around gh, the one bound the attempt
+# carries. This stand-in records the whole argument list of each call, one file per call,
+# whether or not it stands in for that call: every call under `timeout-calls`, which
+# `timeout_calls` and `ladder_args` read, and a call whose command is gh under `gh-bounds` too,
+# which `gh_bounds` and `gh_bound_args` read, in every drive in this file. So a command put back
+# between the bound and gh, such as the `bash -c` wrapper the script ran until
+# dispatch://INFRA-2037, shows as a ladder bound that is no bound of gh's. gh-read.sh's own
+# rate_limit read is the one call it does not record (the last paragraph here).
 #
 # Standing in is what is opt-in, and the reason is not the recording: a stand-in every case
 # used would still catch a dropped bound through `timeout_calls`. It is that a call it stands
@@ -318,16 +273,13 @@ timed_waits() {
 # case in this file needs gh's answer: the page it writes, the stderr of the calls it refuses,
 # the arguments it records.
 #
-# It stands in for the wrapper's bound alone, never the ladder's, and the wrapper's is the one
-# the cases are about: a 124 the wrapper's own `timeout` returns is what writes 124 to that
-# attempt's status file, which is the only thing describe_attempt reads the bound off. The
-# call that is stood in for is picked by the command being bounded - `gh` is the wrapper's
-# bound and `bash` the ladder's - so a case asks for the bound of attempt n + 1 by writing
-# `$work/stub-timeout.<n>`, counting gh's bounds from 0. There is one of those per attempt,
-# whether this stand-in answers it or execs the real timeout, so `stub-timeout.<n>` names
-# attempt n + 1 and nothing drifts. An empty file is the bound firing, which is 124, and a
-# file holding a status is answered with that status instead, which is how the case about an
-# attempt exiting 127 is staged.
+# It stands in for a bound of gh alone: a 124 the helper's `timeout` returns is what the helper
+# writes to that attempt's status file, which is the only thing describe_attempt reads the bound
+# off. A case asks for the bound of attempt n + 1 by writing `$work/stub-timeout.<n>`, counting
+# gh's bounds from 0. There is one of those per attempt, whether this stand-in answers it or
+# execs the real timeout, so `stub-timeout.<n>` names attempt n + 1 and nothing drifts. An empty
+# file is the bound firing, which is 124, and a file holding a status is answered with that
+# status instead, which is how the case about an attempt exiting 127 is staged.
 #
 # The stand-in gh's `stderr.<n>` counts from 0 too and counts something else - gh's own calls,
 # which hold no call for an attempt this stand-in answered itself. So `stderr.<n>` names gh's
@@ -375,6 +327,30 @@ chmod +x "$work/bin/sleep"
 # The stand-in for the runner's per-job process, which gh-read.sh reads the job's start off: bash
 # under the name Runner.Worker (drive_limited runs the script under it).
 ln -s "$(type -P bash)" "$work/bin/Runner.Worker"
+
+# The stand-in `mktemp`, which only the case "the ladder made no attempt, so no attempt left a
+# status on record" puts on its PATH, in a directory of its own: it refuses the one template
+# retry_fetch makes its temporary files under, `${TMPDIR:-/tmp}/ci-retry.XXXXXX`, and runs the real
+# mktemp for every other call, the script's own work files and gh-read.sh's among them. That is
+# the technique of ci-tools.test.sh's "THE MKTEMP ON THESE CASES' PATH": a TMPDIR nothing can write
+# in would stop the script at its own `mktemp`, before any ladder, rather than the helper.
+real_mktemp=$(type -P mktemp) ||
+  { echo "dispatch-browser-run-reads.test.sh needs mktemp on PATH" >&2
+    exit 1; }
+mkdir -p "$work/bin-no-ladder"
+cat > "$work/bin-no-ladder/mktemp" <<MKTEMP
+#!/usr/bin/env bash
+for argument in "\$@"; do
+  case \$argument in
+    */ci-retry.XXXXXX)
+      echo "mktemp: failed to create file via template '\$argument': refused by the test's stand-in" >&2
+      exit 1
+      ;;
+  esac
+done
+exec $real_mktemp "\$@"
+MKTEMP
+chmod +x "$work/bin-no-ladder/mktemp"
 
 # page <id>|<name>|<conclusion>...: the page the stand-in answers with. `--slurp` collects the
 # pages into one array, so the answer is an array of page objects and each holds a `jobs` array.
@@ -440,13 +416,13 @@ outer_page() {
 # stand-in that refuses that many calls and then answers, and the happy page for the answer.
 # Any per-call `stderr.<n>` an earlier case wrote goes with it, so one case's faults never
 # answer another's call, and so do the stand-in `timeout`'s per-call `stub-timeout.<n>` files
-# and its two call logs, the stand-in gh's per-call `kill-wrapper.<n>` files, the stand-in
-# `sleep`'s record of the waits the last case's ladder made, and the job list a case wrote for
-# the stand-in to page, so a later case is answered from its own page.
+# and its two call logs, the stand-in `sleep`'s record of the waits the last case's ladder made,
+# and the job list a case wrote for the stand-in to page, so a later case is answered from its
+# own page.
 fixture() {
   rm -rf "$work/calls" "$work/out.json" "$work/timeout-calls" "$work/gh-bounds" "$work/sleeps" \
     "$work/rate-calls"
-  rm -f "$work"/stderr.* "$work"/stub-timeout.* "$work"/kill-wrapper.* "$work/run-jobs.json"
+  rm -f "$work"/stderr.* "$work"/stub-timeout.* "$work/run-jobs.json"
   mkdir -p "$work/calls" "$work/timeout-calls" "$work/gh-bounds" "$work/sleeps" "$work/rate-calls"
   printf '%s\n' "${1:-0}" > "$work/refuse"
   printf '%s\n' "${2:-HTTP 502}" > "$work/stderr"
@@ -706,24 +682,17 @@ check "the later attempts' too" \
   "$(is "$(grep -c '^error connecting to api.github.com$' <<<"$out" || true)" 4)"
 
 echo "case: an attempt the 30 s bound ended is reported as a timeout and not as a bare refusal"
-# The first of the three cases that read the script's own `timeout 30` as the bound firing,
-# through the stand-in timeout they opt into per call. When this case was written nothing else
-# in this file held the bound: `timeout 30` taken out of a scratch copy of the script on
-# 2026-11-08 failed no check. The two cases that stage a killed wrapper now fail without it
-# as well, the kill they stage reaching the wrapper only through the `timeout` process between
-# gh and the wrapper, and with `timeout 30` taken out of a scratch copy on 2026-11-08 26 checks
-# fail, in this case and the five after it, the two killed-wrapper cases among them. The
-# stand-in answers 124 at once, so this case costs none of the 150 s a hanging gh under the
-# real bound would, and it bites either way the bound could go - dropped, and the stand-in is
-# never called at all; changed, and the 30 it recorded is not a 30. The gh here would answer,
-# so the bound is the only thing that can fail this drive.
+# The first of the three cases that read retry_fetch's `timeout 30` as the bound firing,
+# through the stand-in timeout they opt into per call. The stand-in answers 124 at once, so this
+# case costs none of the 150 s a hanging gh under the real bound would, and it bites either way
+# the bound could go - dropped, and the stand-in is never called at all; changed, and the 30 it
+# recorded is not a 30. The gh here would answer, so the bound is the only thing that can fail
+# this drive.
 #
-# It is also where this file holds both of the attempt's bounds at once: the wrapper's 30 s
-# around gh, which is the one these cases stand in for, and the ladder's 40 s around the
-# wrapper, which the stand-in records and never answers for. The script's comment says why
-# the inner one has to be there - it is the only bound whose firing reaches that attempt's
-# status file, and so the only one describe_attempt can tell from a refusal gh printed no
-# status for.
+# It is also where this file holds that the attempt carries one bound, the helper's 30 s, with gh
+# the command it bounds and nothing between them: the helper writes the 124 that bound's
+# `timeout` returns to the attempt's status file, which is the only thing describe_attempt reads
+# the bound off.
 #
 # All five calls are asked for, so every attempt ends at the bound and the line has one thing
 # to say about all five. That is why this case alone holds nothing about which attempt the
@@ -741,10 +710,9 @@ check "with 30 seconds" "$(is "$(cut -d' ' -f1 <<<"$(gh_bound_args)")" 30)"
 check "and gh as the command it wraps" "$(is "$(cut -d' ' -f2 <<<"$(gh_bound_args)")" gh)"
 check "which is this run's attempt read itself" \
   "$(contains "$(gh_bound_args)" '^30 gh api --paginate --slurp repos/o/r/actions/runs/41/')"
-check "while the ladder bounds the wrapper around each of them, ten calls in all" \
-  "$(is "$(timeout_calls)" 10)"
-check "at 40 seconds, above the bound inside it" \
-  "$(contains "$(ladder_args)" '^40 bash -c ')"
+check "and makes no other bound, five calls in all" "$(is "$(timeout_calls)" 5)"
+check "the ladder's own, at 30 seconds around gh itself" \
+  "$(contains "$(ladder_args)" '^30 gh api ')"
 check "so no gh call is made outside the bound" "$(is "$(calls)" 0)"
 check "prints its own ::error:: line and the ladder's, and no third" "$(is "$(errors)" 2)"
 check "naming the bound that ended the attempt that decided the failure" \
@@ -753,12 +721,10 @@ check "and not the words an exit with no status of its own gets" \
   "$(is "$(contains "$(error_line)" 'printing no HTTP status')" false)"
 check "and says nothing of the earlier attempts, which ended the same way" \
   "$(is "$(contains "$(error_line)" 'where attempt')" false)"
-# The ladder reads any 124 as its own bound having fired, so the line it prints for an attempt
-# the inner bound ended names the outer bound's seconds. The refusal line above is read from
-# that attempt's own status file and names the bound that actually fired, which is why the two
-# say different seconds about the same attempt.
-check "while the ladder's own line reads that 124 as its own bound" \
-  "$(contains "$out" 'attempt 5 of 5 reached its 40s bound (exit 124)')"
+# The ladder's own line for an attempt its bound ended names that bound's seconds, the same 30 s
+# the refusal line above reads off that attempt's status file.
+check "while the ladder's own line names the same bound" \
+  "$(contains "$out" 'attempt 5 of 5 reached its 30s bound (exit 124)')"
 
 echo "case: the bound ended the first four attempts and the fifth answered a status"
 # What the line reports is what the attempt that decided the failure did, and that attempt is
@@ -770,8 +736,8 @@ echo "case: the bound ended the first four attempts and the fifth answered a sta
 # any attempt as the deciding one fails 3, all of them in this case. With this case and the
 # one after it taken out of the file, measured the same day, the second copy fails nothing
 # that is left, while the first is still caught in four later cases, failing 10 checks: three
-# where an earlier attempt answered a status and the last did not, two in the 127 case, three
-# in the first killed-wrapper case and two in the second.
+# where an earlier attempt answered a status and the last did not, two in the 127 case, and five
+# in the two cases of a killed wrapper, which went with that wrapper in dispatch://INFRA-2037.
 fixture 5 "HTTP 502"
 touch "$work/stub-timeout.0" "$work/stub-timeout.1" "$work/stub-timeout.2" \
   "$work/stub-timeout.3"
@@ -841,86 +807,33 @@ check "while the four that were answered a status are named with their own numbe
   "$(contains "$(error_line)" \
     'where attempt 1 answered HTTP 502 and attempt 2 answered HTTP 502 and attempt 3 answered HTTP 502 and attempt 4 answered HTTP 502')"
 
-echo "case: an attempt whose wrapper was killed leaves no exit status on record"
-# describe_attempt's fourth branch, the one shape no stand-in gh can reach by answering
-# differently: the wrapper writes `status.<n>` after gh returns, so leaving that file unwritten
-# needs a gh that does not return. The stand-in kills the wrapper instead, which is the shape
-# the branch exists for - the attempt's redirection has made `stderr.<n>`, gh has put nothing
-# on it, and nothing has written `status.<n>`.
-#
-# The lock is not an empty one: with the fourth branch removed, so that the third branch
-# prints the empty status it holds, this case reads `exited , printing no HTTP status` and the
-# suite fails 2 checks, both in this case, measured 2026-11-08.
-#
-# The kill is held as well, because a kill that does not reach the wrapper leaves a case that
-# holds nothing: the stand-in then says it could not stage the case and exits 70, the wrapper
-# writes that 70 to `status.5`, and the line reads `exited 70, printing no HTTP status`. With
-# the kill pointed at pid 999999 in a scratch copy on 2026-11-08, both cases that stage a
-# killed wrapper go red - four checks here and two in the one after it, 6 in all.
-#
-# The attempt is still counted, because the wrapper counts it before it runs gh, so the line
-# says five attempts and names the four that answered.
+echo "case: the ladder made no attempt, so no attempt left a status on record"
+# describe_attempt's fourth branch, reached the one way the script's input can reach it: a ladder
+# retry_fetch refused before its first attempt. The stand-in mktemp in bin-no-ladder refuses the
+# helper's own template and nothing else, so the helper says it could not make its temporary
+# directory or file and returns 2 without running gh, and nothing writes a file of any attempt.
+# The highest attempt number is then 0, and the line says attempt 0 left no exit status on record
+# and printed no HTTP status, in a ladder of 0 attempts.
 fixture 5 "HTTP 502"
-touch "$work/kill-wrapper.4"
-drive jobs "$work/out.json" "$caller"
-check "the harness staged the kill" \
-  "$(is "$(contains "$out" 'could not stage a killed wrapper')" false)"
+set +e
+out=$(PATH="$work/bin-no-ladder:$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
+  GITHUB_RUN_ATTEMPT=$run_attempt "$read_script" jobs "$work/out.json" "$caller" 2>&1)
+status=$?
+set -e
 check "fails the step" "$(is "$status" 1)"
 check "writes no out-file" "$(is "$(wrote_out_file)" no)"
-check "tried five times" "$(is "$(calls)" 5)"
-check "prints its own ::error:: line and the ladder's, and no third" "$(is "$(errors)" 2)"
-check "says the deciding attempt left no exit status on record and printed no HTTP status" \
+check "runs gh on no attempt" "$(is "$(calls)" 0)"
+check "and bounds no attempt either" "$(is "$(timeout_calls)" 0)"
+check "the helper says it could make no temporary directory or file, and so ran nothing" \
+  "$(contains "$out" "^::error::retry_fetch: no temporary .* could be made in ")"
+check "prints its own ::error:: line and the helper's, and no third" "$(is "$(errors)" 2)"
+check "says attempt 0 decided the failure, and left no exit status on record" \
   "$(contains "$(error_line)" \
-    'attempt 5, which decided the failure, left no exit status on record, printing no HTTP status')"
-check "and names no exit status for it, there being none to name" \
-  "$(is "$(contains "$(error_line)" 'decided the failure, exited')" false)"
-check "nor hands it a status an earlier attempt was answered" \
-  "$(is "$(contains "$(error_line)" 'decided the failure, answered HTTP 502')" false)"
-check "while the four that were answered are named, each with its own attempt number" \
-  "$(contains "$(error_line)" \
-    'where attempt 1 answered HTTP 502 and attempt 2 answered HTTP 502 and attempt 3 answered HTTP 502 and attempt 4 answered HTTP 502')"
-check "and the attempt the wrapper never finished is still counted" \
-  "$(contains "$(error_line)" 'the ladder made 5 attempts')"
-# What the ladder saw of that attempt, which is what holds the kill: a wrapper killed with
-# SIGKILL leaves the `timeout` above it exiting 137, and the ladder names that status on its
-# own line while nothing wrote `status.5` for the refusal line to read.
-check "and the ladder saw the killed wrapper exit 137" \
-  "$(contains "$out" 'attempt 5 of 5 failed (exit 137)')"
-
-echo "case: a killed wrapper whose gh had printed a status before it died"
-# The other half of that shape. The wrapper dies with no `status.<n>` written either way, but
-# here gh had already put `HTTP 503` on the stderr the redirection made, so that attempt is
-# described from its own stderr and the fourth branch is not what it gets. This case is what
-# holds the order of those two reads: measured 2026-11-08, a copy of describe_attempt asking
-# whether the status file is missing before it greps the stderr calls this attempt one that
-# left no exit status on record, and fails 2 checks, both in this case.
-#
-# The order is held only while the kill reaches the wrapper. A kill that failed leaves the
-# `HTTP 503` in `stderr.5` and a 70 in `status.5`, and the line still reads `answered HTTP
-# 503`, so this case holds the staging twice over: that the stand-in printed none of its own
-# words, and that nothing echoed `stderr.5` to the log, which the wrapper does after gh
-# returns and a killed wrapper never reaches.
-fixture 5 "HTTP 502"
-printf '%s\n' 'gh: Server Error (HTTP 503)' > "$work/stderr.4"
-touch "$work/kill-wrapper.4"
-drive jobs "$work/out.json" "$caller"
-check "the harness staged the kill" \
-  "$(is "$(contains "$out" 'could not stage a killed wrapper')" false)"
-check "and the killed wrapper never echoed the stderr its gh had written" \
-  "$(is "$(grep -c '^gh: Server Error (HTTP 503)$' <<<"$out" || true)" 0)"
-check "fails the step" "$(is "$status" 1)"
-check "writes no out-file" "$(is "$(wrote_out_file)" no)"
-check "tried five times" "$(is "$(calls)" 5)"
-check "prints its own ::error:: line and the ladder's, and no third" "$(is "$(errors)" 2)"
-check "reads the deciding attempt from the stderr its gh had written" \
-  "$(contains "$(error_line)" 'attempt 5, which decided the failure, answered HTTP 503')"
-check "rather than from the status file nothing wrote" \
-  "$(is "$(contains "$(error_line)" 'decided the failure, left no exit status')" false)"
-check "while the four earlier attempts keep the status they were answered" \
-  "$(contains "$(error_line)" \
-    'where attempt 1 answered HTTP 502 and attempt 2 answered HTTP 502 and attempt 3 answered HTTP 502 and attempt 4 answered HTTP 502')"
-check "and the attempt the wrapper never finished is still counted" \
-  "$(contains "$(error_line)" 'the ladder made 5 attempts')"
+    'attempt 0, which decided the failure, left no exit status on record, printing no HTTP status; the ladder made 0 attempts, all on run attempt 4\.')"
+check "names no earlier attempt, there being none" \
+  "$(is "$(contains "$(error_line)" 'where attempt')" false)"
+check "and no read of a file no attempt wrote reaches the log" \
+  "$(is "$(contains "$out" 'No such file or directory')" false)"
 
 echo "case: refused once, answered on the second attempt"
 fixture 1
@@ -943,7 +856,7 @@ echo "case: the negative control, a gh that answers at once"
 # waits out SO_LINGER, a terminal read that waits out a VTIME set by TCSETS, TCSETA or TCSETS2,
 # any of them after the answer, of any length - makes one of the calls TIMED_WAITS lists, so the
 # drive runs under strace and timed_waits must find none. The waits the comment above
-# TIMED_WAITS names as not seen pass, the two `timeout` bounds of retry_fetch's attempt among
+# TIMED_WAITS names as not seen pass, the `timeout` bound of retry_fetch's attempt among
 # them. The real `timeout 120` still bounds the drive, so a wait longer than that also ends it
 # with 124, which `exits 0` reads.
 fixture 0
@@ -1047,7 +960,7 @@ TRACE
 # read is retry_fetch's ladder run through gh-read.sh's gh_wait_reset. A paginated read leaves it
 # no answer of its own to read, so once the ladder's five attempts are refused it reads the spent
 # budget and its reset from `gh api rate_limit`, not from gh's words, and waits for the reset only
-# when the reset, one more ladder (5 x 40 + 150 = 350 s) and 30 s end before the job's limit. The
+# when the reset, one more ladder (5 x 30 + 150 = 300 s) and 30 s end before the job's limit. The
 # stand-in `sleep` records every wait, the ladder's and the reset's, and returns at once, so no
 # case waits either out; `waited` reads their seconds in the order they were asked.
 rate_limited="gh: API rate limit exceeded for installation (HTTP 403)"
@@ -1064,12 +977,42 @@ check "calls the jobs route six times: the ladder's five, refused, then one answ
   "$(is "$(calls)" 6)"
 check "writes the attempt that answered" "$(is "$(entries)" 7)"
 check "logs the wait, naming the reset, the ladder it runs again and the job's limit" \
-  "$(contains "$out" "^::warning::the API budget is spent until $(utc "$reset"); waiting [0-9]* s for it, then one more run of its ladder, 5 x 40 + 150 = 350 s, and 30 s after it, within this job's limit at ")"
+  "$(contains "$out" "^::warning::the API budget is spent until $(utc "$reset"); waiting [0-9]* s for it, then one more run of its ladder, 5 x 30 + 150 = 300 s, and 30 s after it, within this job's limit at ")"
 check "asks sleep for the ladder's four waits, then once for the seconds to a second past the reset" \
   "$([ "${#asked[@]}" -eq 5 ] && [ "${asked[*]:0:4}" = '10 20 40 80' ] && [ "${asked[4]}" -ge 15 ] &&
     [ "${asked[4]}" -le 21 ] && echo true || echo false)"
 check "prints no ::error:: line but the first ladder's exhaustion" \
   "$(is "$(errors)|$(error_line)" '1|')"
+
+echo "case: RATE_LIMITED, a wait whose second ladder is refused too: the refusal names attempt 10"
+# The first ladder is refused for the spent budget, gh_wait_reset waits for the reset and runs the
+# ladder again, and that ladder is refused at all five of its attempts too, here with HTTP 502
+# (the stand-in's calls 5 to 9). Both ladders are one read, so the line counts ten attempts and
+# names the tenth as the one that decided the failure, each attempt described from its own files:
+# the five of the first ladder, refused with 403, are named apart from the 502 that decided it.
+# The rate_limit route still shows the budget spent after the second ladder, so gh-read.sh adds
+# its own line that the budget is still spent after the wait.
+fixture 10 "$rate_limited"
+for n in 5 6 7 8 9; do printf '%s\n' 'gh: Server Error (HTTP 502)' > "$work/stderr.$n"; done
+reset=$(($(date +%s) + 20))
+echo "$reset" > "$work/reset"
+drive_limited JOB_TIMEOUT_MINUTES=10 -- jobs "$work/out.json" "$caller"
+read -r -a asked <<<"$(waited)"
+check "fails the step" "$(is "$status" 1)"
+check "writes no out-file" "$(is "$(wrote_out_file)" no)"
+check "calls the jobs route ten times: the ladder's five, then five more after the wait" \
+  "$(is "$(calls)" 10)"
+check "reads the reset from the rate_limit route after each ladder" "$(is "$(rate_calls)" 2)"
+check "logs the wait for the reset" \
+  "$(contains "$out" "^::warning::the API budget is spent until $(utc "$reset"); waiting [0-9]* s for it, then one more run of its ladder, ")"
+check "asks sleep for the ladder's four waits, the reset's, and the second ladder's four" \
+  "$([ "${#asked[@]}" -eq 9 ] && [ "${asked[*]:0:4}" = '10 20 40 80' ] &&
+    [ "${asked[*]:5:4}" = '10 20 40 80' ] && echo true || echo false)"
+check "gh-read.sh's own line says the budget is still spent after the wait" \
+  "$(contains "$out" '^::error::the API budget is still spent after the wait for its reset at ')"
+check "the read's own line names attempt 10 as the one that decided it, in a ladder of ten" \
+  "$(contains "$(error_line)" \
+    'attempt 10, which decided the failure, answered HTTP 502, where attempt 1 answered HTTP 403 and attempt 2 answered HTTP 403 and attempt 3 answered HTTP 403 and attempt 4 answered HTTP 403 and attempt 5 answered HTTP 403; the ladder made 10 attempts, all on run attempt 4\.')"
 
 echo "case: RATE_LIMITED, the reset and one more ladder past the job's limit: the read fails by name at once"
 fixture 5 "$rate_limited"
@@ -1080,14 +1023,15 @@ check "calls the jobs route five times: one ladder, and none after a wait past t
   "$(is "$(calls)" 5)"
 check "asks sleep for the ladder's four waits and nothing for the reset" "$(is "$(waited)" '10 20 40 80')"
 check "names the reset, the ladder and the job's limit they fall past" \
-  "$(contains "$out" "^::error::the API budget is spent until .*, and that time with one more run of its ladder, 5 x 40 + 150 = 350 s, and 30 s after it ends at .*, past this job's limit at ")"
+  "$(contains "$out" "^::error::the API budget is spent until .*, and that time with one more run of its ladder, 5 x 30 + 150 = 300 s, and 30 s after it ends at .*, past this job's limit at ")"
 check "and the read's own line names the attempt that decided it" \
   "$(contains "$out" "attempt 5, which decided the failure, answered HTTP 403")"
 check "writes no out-file" "$(is "$(wrote_out_file)" no)"
 
 echo "case: RATE_LIMITED, a reset before the job's limit but with no room for one more ladder: no wait"
 # 120 s to the reset fits a 5-minute job's limit with the 30 s margin a single call takes, and
-# does not with the ladder's 350 s on top: a margin that left the ladder out would wait here.
+# does not with the ladder's 300 s on top, 120 + 300 + 30 = 450 s: a margin that left the ladder
+# out would wait here.
 fixture 5 "$rate_limited"
 echo "$(($(date +%s) + 120))" > "$work/reset"
 drive_limited JOB_TIMEOUT_MINUTES=5 -- jobs "$work/out.json" "$caller"

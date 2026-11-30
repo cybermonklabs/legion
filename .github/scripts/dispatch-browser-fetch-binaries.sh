@@ -121,13 +121,15 @@ echo "artifact $name, id $id, the highest of the $held the run holds under that 
 # The attempts at the zip. retry_fetch runs the `bash -c` text below as its program, so the
 # attempts are the helper's five and no more. The text gets the work directory, the zip's path,
 # the artifact's address, size and digest, the two low-speed settings and the awk program above
-# as $1 to $8. It counts its own attempt in $work/attempts, because retry_fetch tells its command
-# nothing of which attempt it is. --location follows the API's redirect to the blob's signed
-# address; curl sends a header given with -H to the host it was given for and to no other, so the
-# token stays with the API. --continue-at - starts where the file on disk ends, which is byte 0
-# on the first attempt and after an attempt that deleted the zip. The text writes nothing on
-# standard output: its line goes to standard error, and curl's answer to the zip and to files of
-# the work directory.
+# as $1 to $8, and the number of its attempt in CI_RETRY_ATTEMPT, which retry_fetch gives each
+# attempt's command. --location follows the API's redirect to the blob's signed address; curl
+# sends a header given with -H to the host it was given for and to no other, so the token stays
+# with the API. --continue-at - starts where the file on disk ends, which is byte 0 on the first
+# attempt and after an attempt that deleted the zip. The text writes nothing on standard output:
+# its line goes to standard error, and curl's answer to the zip and to files of the work
+# directory. retry_fetch keeps each attempt's standard error and exit status in
+# $work/zip-attempts, the directory this call names in CI_RETRY_ATTEMPT_DIR (ci-retry.sh's
+# header), so the refusal below counts the attempts by the highest number there.
 #
 # THE BOUND, 150 s AN ATTEMPT, IS READ OFF THE ARTIFACT'S SIZE. The zip is about 107 MB. A read
 # held just above the speed limit of 1 MiB a second, which the low-speed bound never ends, takes
@@ -135,15 +137,26 @@ echo "artifact $name, id $id, the highest of the $held the run holds under that 
 # host, and each may spend its 10 s connect timeout, so such a read takes 122 s at most. curl's
 # own --max-time 140 ends the transfer above that, so an attempt that reaches it still prints its
 # line and leaves its bytes on disk. retry_fetch's 150 s is the backstop 10 s above it, for the
-# attempt's own work after curl, the digest of the zip and the second read of /proc, as
-# dispatch-browser-run-reads.sh keeps its ladder's bound 10 s above its inner one. An attempt that
-# either bound ends loses nothing, since the next attempt resumes at the byte it reached.
-printf '0' > "$work/attempts"
+# attempt's own work after curl, the digest of the zip and the second read of /proc. An attempt
+# that either bound ends loses nothing, since the next attempt resumes at the byte it reached.
+#
+# last_attempt <directory>: the highest <n> among the stderr.<n> and status.<n> retry_fetch kept in
+# that directory, which is the last attempt the ladder made; 0 where it holds none, a ladder
+# retry_fetch refused before its first attempt.
+last_attempt() {
+  local entry n=0
+  for entry in "$1"/stderr.* "$1"/status.*; do
+    entry=${entry##*.}
+    case $entry in '' | 0* | *[!0-9]*) continue ;; esac
+    [ "$entry" -le "$n" ] || n=$entry
+  done
+  echo "$n"
+}
+mkdir "$work/zip-attempts"
 zip="$work/$name.zip"
 # shellcheck disable=SC2016 # the shell retry_fetch runs expands $1 to $8 and its own variables
-if ! retry_fetch "the $name artifact" 150 -- bash -c '
-  attempt=$(( $(cat "$1/attempts") + 1 ))
-  printf "%s" "$attempt" > "$1/attempts"
+if ! CI_RETRY_ATTEMPT_DIR="$work/zip-attempts" retry_fetch "the $name artifact" 150 -- bash -c '
+  attempt=$CI_RETRY_ATTEMPT
   before=$(awk "$8" /proc/net/snmp 2> /dev/null) || before=unknown
   status=0
   curl -sS --fail --location --connect-timeout 10 --max-time 140 \
@@ -175,7 +188,7 @@ if ! retry_fetch "the $name artifact" 150 -- bash -c '
   fi
 ' fetch-attempt "$work" "$zip" "$url" "$size" "$digest" "$speed_limit" "$speed_time" \
   "$retransmitted"; then
-  echo "::error::the $name artifact was not read whole in $(cat "$work/attempts") attempts" \
+  echo "::error::the $name artifact was not read whole in $(last_attempt "$work/zip-attempts") attempts" \
     "($(stat -c %s "$zip" 2> /dev/null || echo 0) of $size bytes on disk, each attempt's line" \
     "above says how it ended): a failed read of the run's artifact, not a failed browser row" >&2
   exit 1

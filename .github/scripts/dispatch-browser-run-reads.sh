@@ -48,10 +48,10 @@
 # attempts 2, 3 and 4, although every browser row passed. Read again from a pod on 2026-11-28,
 # page 1 at 100 to a page answered HTTP 502 after 11 to 15 s and answered once, after 16.2 s; at
 # 50 to a page, each page answered, in 2.6 to 9.0 s, near that limit; at 30 to a page, each page
-# answered in 0.9 to 5.5 s, and the five pages together took 19 s, under the `timeout 30` that
-# bounds each attempt below. The size of a page changes the time of each request, not the time
-# of the whole list: a run with many more jobs takes more than 30 s at any size, and the refusal
-# line then says that the attempt stopped at its 30 s bound.
+# answered in 0.9 to 5.5 s, and the five pages together took 19 s, under the 30 s bound of each
+# attempt below. The size of a page changes the time of each request, not the time of the whole
+# list: a run with many more jobs takes more than 30 s at any size, and the refusal line then says
+# that the attempt stopped at its 30 s bound.
 #
 # Why no grouping is left. Over `filter=all` the filter ended
 # `group_by(.name) | map(max_by(.run_attempt) | …)`, which took the newest attempt of each name
@@ -67,16 +67,16 @@
 #
 # The read goes through the one retry ladder this repository's CI has,
 # `.github/scripts/ci-retry.sh#retry_fetch`, which the inline read had none of: five attempts,
-# with waits of 10, 20, 40 and 80 s between them, each attempt run under a 40 s bound. Inside
-# that bound the attempt bounds gh itself with `timeout 30`, because a host that accepts the
-# connection and then sends nothing would otherwise hang the step for as long as the job has;
-# the comment at the call says why the attempt carries both bounds and why the inner one is the
-# one that decides. The ladder runs through gh-read.sh's gh_wait_reset, which waits out a spent
-# API budget only when the wait and one more ladder fit within the step's STEP_TIMEOUT_MINUTES
-# and the job's JOB_TIMEOUT_MINUTES, then runs the ladder once more, and otherwise fails by name
-# at once: a rate limit lasts longer than the ladder's 150 s. A paginated read leaves it no answer
-# to read, so it reads the spent budget off GitHub's rate_limit route, and a secondary rate limit,
-# whose retry-after is in that unread answer, is one of the ladder's failed attempts.
+# with waits of 10, 20, 40 and 80 s between them, each attempt run under a 30 s bound, because a
+# host that accepts the connection and then sends nothing would otherwise hang the step for as
+# long as the job has. The helper keeps each attempt's stderr and exit status in a directory
+# this call names (the comment at the call says how they are read). The ladder runs through
+# gh-read.sh's gh_wait_reset, which waits out a spent API budget only when the wait and one more
+# ladder fit within the step's STEP_TIMEOUT_MINUTES and the job's JOB_TIMEOUT_MINUTES, then runs
+# the ladder once more, and otherwise fails by name at once: a rate limit lasts longer than the
+# ladder's 150 s. A paginated read leaves it no answer to read, so it reads the spent budget off
+# GitHub's rate_limit route, and a secondary rate limit, whose retry-after is in that unread
+# answer, is one of the ladder's failed attempts.
 # A read refused after the ladder names the endpoint, which attempt decided the failure - the
 # last one the ladder made - and what that attempt did, what each earlier attempt did where it
 # did something else, how many attempts that was and the run attempt, and says in those words
@@ -85,7 +85,8 @@
 # four, read from that attempt's own exit status and its own stderr and from no other attempt's:
 # it stopped at the 30 s bound, where `timeout` ended it and it exited 124; it answered the HTTP
 # status gh printed; it exited some other status, printing no status at all; or it left no exit
-# status on record, which is an attempt whose status file was never written.
+# status on record, which is attempt 0 of a ladder the helper refused before its first attempt,
+# the one ladder that leaves no file.
 #
 # Everything it reads comes from the process environment - GH_TOKEN, GITHUB_REPOSITORY,
 # GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, as Actions sets them and as the step "Reading one, the
@@ -127,52 +128,46 @@ need() {
   done
 }
 
+# last_attempt <attempt directory>: the highest <n> among the stderr.<n> and status.<n> retry_fetch
+# wrote there, which is the last attempt the ladder made, or 0 where it wrote none.
+last_attempt() {
+  local entry n=0
+  for entry in "$1"/stderr.* "$1"/status.*; do
+    entry=${entry##*.}
+    case $entry in '' | 0* | *[!0-9]*) continue ;; esac
+    [ "$entry" -le "$n" ] || n=$entry
+  done
+  echo "$n"
+}
+
 # describe_attempt <attempt directory> <attempt>: what one attempt of the ladder did, in the
 # words the refusal line uses, read from that attempt's own exit status and its own stderr and
 # from no other attempt's, in four branches and holding no ` and ` of its own: the line joins
 # one attempt's clause to the next with ` and `, so a clause holding one of its own reads as
-# two attempts. Exit status 124 is `timeout` having ended that attempt at the 30 s bound.
-# Otherwise the last `HTTP <n>` gh printed on that attempt's stderr is what that attempt was
-# answered. Otherwise the exit status that was recorded is named as it was recorded, rather
-# than the attempt being called refused: gh exits 1 where it was refused with no status of its
-# own - a resolution failure, a connection refused - but `timeout` exits 127 where it could not
-# run gh at all (`timeout: failed to run command 'gh'`) and the attempt exits 137 for a gh that
-# was killed, and nothing refused anything in either of those. Otherwise `status.<n>` holds
-# nothing, and the words state only what the two files do not hold: no exit status on record,
-# which is `status.<n>` unwritten, and no HTTP status printed, which is `stderr.<n>` holding
-# none. They name neither file, and they do not say the attempt did not exit: an attempt that
-# reaches this branch may well have exited. Measured 2026-11-08, with the wrapper of the fifth
-# of five attempts killed, that wrapper exited 137 and 137 is the status the ladder's attempt
-# saw - the ladder's own line for it reads `attempt 5 of 5 failed (exit 137)`, which the test
-# file's first killed-wrapper case holds - while nothing had written `status.5`.
+# two attempts. The directory is the one the call names in CI_RETRY_ATTEMPT_DIR, where
+# retry_fetch writes `status.<n>`, attempt <n>'s exit status, and `stderr.<n>`, what the attempt's
+# command wrote on stderr and nothing else (ci-retry.sh's header). Exit status 124 is `timeout`
+# having ended that attempt at the helper's 30 s bound, which the helper records as the 124 its
+# `timeout` returned. Otherwise the last `HTTP <n>` gh printed on that attempt's stderr is what
+# that attempt was answered. Otherwise the exit status that was recorded is named as it was
+# recorded, rather than the attempt being called refused: gh exits 1 where it was refused with no
+# status of its own - a resolution failure, a connection refused - but `timeout` exits 127 where
+# it could not run gh at all (`timeout: failed to run command 'gh'`) and 137 for a gh that was
+# killed, and nothing refused anything in either of those. Otherwise `status.<n>` holds nothing,
+# and the words state only what the two files do not hold: no exit status on record, which is
+# `status.<n>` unwritten, and no HTTP status printed, which is `stderr.<n>` holding none. They
+# name neither file, and they do not say the attempt did not exit.
 #
-# What keeps a missing `status.<n>` from ending this read is the `|| true` on the `cat`, not
-# the `2>/dev/null` beside it, which only keeps `cat: <dir>/status.5: No such file or
+# The helper writes both files for every attempt it makes, so what reaches the fourth branch is a
+# ladder it refused before its first attempt, over a fifo, a buffer or a token it could not make,
+# which leaves no file at all: the highest number is then 0, and the line reads `attempt 0, which
+# decided the failure, left no exit status on record, printing no HTTP status; the ladder made 0
+# attempts`. The test file's case "the ladder made no attempt, so no attempt left a status on
+# record" drives it. What keeps the missing `status.0` from ending this read is the `|| true` on
+# the `cat`, and the `2>/dev/null` beside it keeps `cat: <dir>/status.0: No such file or
 # directory` out of the job log. The `|| true` on the `grep` covers something else: under
 # `pipefail` a `grep` that matches nothing exits 1, which is any attempt whose stderr holds no
-# `HTTP` status. Measured 2026-11-08 against the test file beside this one: the `cat`'s
-# `|| true` taken off alone fails 8 checks, four in each of the two cases that stage a killed
-# wrapper; the `grep`'s taken off alone fails 12, eight of them in three cases where every
-# file exists; and both `2>/dev/null` taken off fail none, where a by-hand drive of a killed
-# wrapper against that last copy prints that one line beside the refusal line and the suite
-# prints neither.
-#
-# Two shapes reach the fourth branch. One is a wrapper killed during an attempt: the
-# redirection has made `stderr.<n>` and nothing has written `status.<n>`, and where gh had
-# printed a status on that stderr before the wrapper died, the attempt is described from it
-# rather than by these words. The test file's case "a killed wrapper whose gh had printed a
-# status before it died" is what holds that order: a copy asking whether the status file is
-# missing before it greps the stderr fails 2 checks, both in that case, measured 2026-11-08. The
-# other shape is a wrapper that never ran at all - driven 2026-11-08 with retry_fetch given a
-# command that does not exist, the line read `attempt 0, which decided the failure, left no
-# exit status on record, printing no HTTP status; the ladder made 0 attempts`, `attempts`
-# still holding the 0 it was initialised to.
-#
-# A wrapper killed before it counts its attempt is described by no branch of its own, and it
-# misnumbers the attempts that follow it as well as shortening the count: driven 2026-11-08
-# with the second of five wrappers killed before its count, the attempt that decided the
-# failure - the ladder's fifth - was described from its own files under the number 4, in a
-# line reading `the ladder made 4 attempts`.
+# `HTTP` status.
 describe_attempt() {
   local dir=$1 attempt=$2 attempt_status http
   attempt_status=$(cat "$dir/status.$attempt" 2>/dev/null || true)
@@ -205,36 +200,27 @@ case "$mode" in
     route="$route/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=30"
 
     pages=$(mktemp)
-    # One stderr file and one exit status per attempt, and a count of the attempts the ladder
-    # made. retry_fetch runs its five attempts itself and sends every attempt's stderr straight
-    # to this script's, with nothing between them, so one capture file cannot be taken apart
-    # again afterwards: this wrapper is what keeps the attempts apart. It counts the attempt,
-    # gives gh that attempt's own stderr file, writes that attempt's exit status beside it and
-    # then puts the stderr file back on stderr, so the job log still holds every attempt's
-    # words in order, as the inline read's did. The status is kept because the bound firing
-    # leaves no word of its own in gh's stderr - the attempt exits 124 - and the refusal line
-    # below has no other way to tell that case from a refusal gh printed no status for.
-    #
-    # Why the attempt carries two bounds, this wrapper's own `timeout 30` inside the ladder's
-    # 40. The inner one is what puts a 124 on that attempt's status file, and that file is the
-    # whole of how describe_attempt tells the bound firing from a refusal gh printed no status
-    # for. A bound left to the ladder alone fires on the wrapper, which is then killed before
-    # it writes anything: the attempt would reach the fourth branch and read as one that left
-    # no exit status on record - the words for a wrapper that died, put on a read that was
-    # merely slow, and a diagnosis gone. So the inner bound is the one that decides, and the
-    # ladder's is the backstop above it, ten seconds clear, for the wrapper hanging somewhere
-    # gh is not. That is the shape ci-caches.yaml's apt steps use, where
-    # `retry_fetch ... 95 -- sudo timeout 90` keeps the helper's bound five seconds above the
-    # inner one for the same reason. One bound cannot do both jobs: a kill the ladder makes is
-    # reported to the ladder and never to these files, and the ladder in turn reads any 124 as
-    # its own bound, so the line it prints for an attempt the inner bound ended reads `this
-    # run's attempt's jobs: attempt 5 of 5 reached its 40s bound (exit 124)` whichever bound
-    # fired. That line names neither the route nor the run attempt and cannot say which bound
-    # it was; the refusal line below reads the attempt's own status file, says the 30 s bound,
+    # One stderr file and one exit status per attempt, and the number of the last attempt the
+    # ladder made, all of them retry_fetch's: it writes `stderr.<n>` and `status.<n>` for attempt
+    # <n> in the directory this call names in CI_RETRY_ATTEMPT_DIR (ci-retry.sh's header), while
+    # every attempt's words still reach this script's stderr in order, as the inline read's did.
+    # Until dispatch://INFRA-2037 a wrapper of this script's own kept those files, because the
+    # helper sent every attempt's stderr straight on and one capture of it cannot be taken apart
+    # again. The status is kept because the bound firing leaves no word of its own in gh's stderr
+    # - the attempt exits 124 - and the refusal line below has no other way to tell that case from
+    # a refusal gh printed no status for. The helper records the 124 its own `timeout` returns, so
+    # its one bound of 30 s is the bound the refusal line names, and the helper's own line for such
+    # an attempt reads `this run's attempt's jobs: attempt 5 of 5 reached its 30s bound (exit
+    # 124)`. That line names neither the route nor the run attempt; the refusal line below does,
     # and is the one the merge job's readers are sent to. The test file holds both lines.
+    #
+    # gh_wait_reset runs the ladder a second time after a wait for a spent budget, and the helper
+    # numbers that run's attempts after the first run's in the same directory, 6 to 10, so the
+    # refusal line counts the attempts of both runs and names the last of them as the one that
+    # decided the failure.
     work=$(mktemp -d)
     trap 'rm -rf "$pages" "$work"' EXIT
-    printf '0' > "$work/attempts"
+    mkdir "$work/jobs-read"
     # The redirection is this shell's own and is applied once: retry_fetch buffers every
     # attempt's output and prints the successful attempt's alone, so no refused attempt's body
     # sits in front of the array in $pages. Every line the ladder writes of its own goes to
@@ -242,16 +228,9 @@ case "$mode" in
     # attempt, and an `::error::` line of its own once the fifth is refused. A refused read
     # therefore annotates the step twice, and the line below is the one that names the route,
     # the attempt that decided the failure and the run attempt.
-    if ! gh_wait_reset retry_fetch "this run's attempt's jobs" 40 -- bash -c '
-      attempt=$(( $(cat "$1/attempts") + 1 ))
-      printf "%s" "$attempt" > "$1/attempts"
-      timeout 30 gh api --paginate --slurp "$2" 2> "$1/stderr.$attempt"
-      status=$?
-      printf "%s" "$status" > "$1/status.$attempt"
-      cat "$1/stderr.$attempt" >&2
-      exit "$status"
-    ' bash "$work" "$route" > "$pages"; then
-      attempts=$(cat "$work/attempts")
+    if ! CI_RETRY_ATTEMPT_DIR="$work/jobs-read" gh_wait_reset retry_fetch "this run's attempt's jobs" 30 -- \
+      gh api --paginate --slurp "$route" > "$pages"; then
+      attempts=$(last_attempt "$work/jobs-read")
       # Every attempt is described from its own two files, and the line attributes each
       # description to the attempt it was read from. Two rounds of this lane's own fault are
       # why. Until 2026-11-08 one file held every attempt's stderr and the last match in it
@@ -287,10 +266,10 @@ case "$mode" in
       # out: such an attempt is reported as the bound and its status is not reported at all.
       # No test fixes this order either - measured 2026-11-08, a copy reading the stderr first
       # and the 124 second fails no check - so what holds it is this paragraph.
-      deciding=$(describe_attempt "$work" "$attempts")
+      deciding=$(describe_attempt "$work/jobs-read" "$attempts")
       earlier=""
       for ((n = 1; n < attempts; n++)); do
-        what=$(describe_attempt "$work" "$n")
+        what=$(describe_attempt "$work/jobs-read" "$n")
         if [ "$what" != "$deciding" ]; then
           if [ -z "$earlier" ]; then
             earlier="where attempt $n $what"

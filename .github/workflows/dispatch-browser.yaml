@@ -683,7 +683,7 @@ jobs:
       - name: Report a refused blob download as a refused read
         if: failure() && steps.download-blobs.conclusion == 'failure'
         # why: .github/ci-notes/dispatch-browser.md#the-merge-jobs-measured-steps-and-its-budget
-        # 5 x 40 + 150 = 350 s -> 6 min.
+        # 5 x 30 + 150 = 300 s -> 6 min.
         timeout-minutes: 6
         env:
           STEP_TIMEOUT_MINUTES: 6 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
@@ -710,10 +710,11 @@ jobs:
       - name: Reading one, the rows
         if: always()
         # why: .github/ci-notes/dispatch-browser.md#the-merge-jobs-measured-steps-and-its-budget
-        # 5 x 40 + 150 + 30 = 380 s, + (4 + 1) x 1.15 = 385.75 s -> 7 min.
+        # 5 x 30 + 150 + 30 = 330 s, + (4 + 1) x 1.15 = 335.75 s, whose least budget is 6 min; the
+        # step keeps its 7, since the Budgets note lets a step carry more than its least budget.
         # No rate-limit wait fits these 420 s: the first ladder's waits take 150 s, and gh-read.sh's
-        # margin for the jobs read is 350 + 30 = 380 s more, so a rate-limited jobs read fails by
-        # name after its one ladder.
+        # margin for the jobs read is 300 + 30 = 330 s more, 150 + 330 = 480 s in all, so a
+        # rate-limited jobs read fails by name after its one ladder.
         timeout-minutes: 7
         env:
           GH_TOKEN: ${{ github.token }}

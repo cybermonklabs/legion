@@ -111,24 +111,25 @@ read_refused() {
   exit 1
 }
 
-# ladder_words <what> <file>: the lines the command of the last attempt in that file wrote on
-# stderr, the blank ones left out. The file holds the stderr of `gh_wait_reset retry_fetch <what>
-# ...`, where each attempt's words sit inside a stop-commands block of their own, from
-# `::stop-commands::<token>` to `::<token>::` (the block ci-log-guard.sh writes), with
-# retry_fetch's own lines after it, and gh-read.sh puts a run it repeated inside a block of its
-# own too. So the words are the last block's lines, up to the line retry_fetch writes there
-# before a last attempt's stdout.
-ladder_words() {
-  awk -v stdout="$1: the last attempt wrote " '
-    /^::stop-commands::/ { token = substr($0, 18); open = 1; copy = 0; n = 0; next }
-    open && $0 == "::" token "::" { open = 0; next }
-    open && index($0, stdout) == 1 { copy = 1; next }
-    open && !copy && $0 !~ /^[[:space:]]*$/ { words[++n] = $0 }
-    END { for (i = 1; i <= n; i++) print words[i] }' "$2"
+# attempt_words <directory>: the lines the command of the ladder's last attempt wrote on stderr,
+# the blank ones left out, or none where the ladder made no attempt. The directory is the one a
+# call named in CI_RETRY_ATTEMPT_DIR, where retry_fetch keeps each attempt's stderr apart as
+# stderr.<n>, that attempt's words and nothing else: no line of retry_fetch's own and no marker of
+# its stop-commands blocks (ci-retry.sh's header). The file with the highest <n> is the last
+# attempt the ladder made, and after gh-read.sh's wait for a spent budget the last attempt of the
+# run gh_wait_reset ended on, since both of its runs of the ladder number into the one directory.
+attempt_words() {
+  local entry n=0
+  for entry in "$1"/stderr.* "$1"/status.*; do
+    entry=${entry##*.}
+    case $entry in '' | 0* | *[!0-9]*) continue ;; esac
+    [ "$entry" -le "$n" ] || n=$entry
+  done
+  [ "$n" -eq 0 ] || grep -v '^[[:space:]]*$' "$1/stderr.$n" || true
 }
 
 removal_act() {
-  local runs heads remote base first second tip head answer acts act id words said status=0 refused failed=''
+  local runs heads remote base first second tip head answer acts act id attempt_dir said status=0 refused failed=''
   local -a merged=()
   # merge-group-cancels.sh parses the branch name and the ref lines for the act and the decision
   # alike, and refuses a name that is no queue branch before any call.
@@ -175,7 +176,6 @@ removal_act() {
   elif [ "$status" != 0 ]; then
     exit "$status"
   fi
-  words=$(mktemp)
   while read -r act id; do
     [ "$act" = cancel ] || continue
     if [ "${DRY_RUN:-}" = 1 ]; then
@@ -185,16 +185,20 @@ removal_act() {
     # Logged before the call, so the log names every run the act tried to cancel; `cancelled
     # <id>`, after GitHub accepted it, is the line the report attributes this act's cancels by.
     echo "cancel $id"
+    # gh's words reach the log as the call makes them, and retry_fetch keeps each attempt's apart
+    # in a directory of this cancel's own, which attempt_words reads once the call has ended.
+    attempt_dir=$(mktemp -d)
     refused=0
-    gh_wait_reset --stderr "$words" retry_fetch "the force-cancel of run $id" 30 -- \
+    CI_RETRY_ATTEMPT_DIR="$attempt_dir" gh_wait_reset retry_fetch "the force-cancel of run $id" 30 -- \
       gh api --silent --method POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/force-cancel" \
       < /dev/null || refused=$?
-    cat "$words" >&2
     if [ "$refused" = 0 ]; then
+      rm -rf "$attempt_dir"
       echo "cancelled $id"
       continue
     fi
-    said=$(ladder_words "the force-cancel of run $id" "$words")
+    said=$(attempt_words "$attempt_dir")
+    rm -rf "$attempt_dir"
     if grep -q 'HTTP 409' <<<"$said"; then
       echo "::warning::force-cancel of run $id was answered 409: the run completed between the list and the call" >&2
     else
@@ -202,7 +206,6 @@ removal_act() {
       failed=1
     fi
   done <<<"$acts"
-  rm -f "$words"
   [ -z "$failed" ] || exit 1
 }
 
@@ -279,18 +282,19 @@ report_unknown() {
 }
 
 # report_read <what it reads> <file> <bound> <command>...: the command as retry_fetch's ladder,
-# each attempt bounded at <bound> seconds, run through gh_wait_reset, its stdout in the file. A
-# command GitHub still refused after the ladder ends the report UNKNOWN, naming the read and gh's
-# last words in the last attempt (ladder_words).
+# each attempt bounded at <bound> seconds, run through gh_wait_reset, its stdout in the file and
+# its stderr in the log as it comes. A command GitHub still refused after the ladder ends the
+# report UNKNOWN, naming the read and the last line of gh's words in the last attempt
+# (attempt_words), which retry_fetch keeps in a directory of this call's own under $report_dir.
 report_read() {
-  local what=$1 file=$2 bound=$3 words
+  local what=$1 file=$2 bound=$3 attempt_dir words
   shift 3
-  if gh_wait_reset retry_fetch "$what" "$bound" -- "$@" > "$file" 2> "$report_dir/words"; then
-    cat "$report_dir/words" >&2
+  attempt_dir=$(mktemp -d "$report_dir/read.XXXXXX")
+  if CI_RETRY_ATTEMPT_DIR="$attempt_dir" gh_wait_reset retry_fetch "$what" "$bound" -- "$@" > "$file"; then
+    rm -rf "$attempt_dir"
     return 0
   fi
-  cat "$report_dir/words" >&2
-  words=$(ladder_words "$what" "$report_dir/words" | tail -n 1) || true
+  words=$(attempt_words "$attempt_dir" | tail -n 1) || true
   report_unknown "$what refused: ${words:-gh printed nothing}"
 }
 

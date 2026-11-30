@@ -208,28 +208,44 @@ GRAPHQL
 # and so is each page of a review thread's later comments.
 # shellcheck source=.github/scripts/ci-retry.sh
 . "$script_dir/ci-retry.sh"
+# last_attempt <directory>: the highest <n> among the stderr.<n> and status.<n> retry_fetch kept in
+# that directory, named in CI_RETRY_ATTEMPT_DIR (ci-retry.sh's header), which is the last attempt
+# the ladder made; 0 where it holds none, a ladder retry_fetch refused before its first attempt.
+last_attempt() {
+  local entry n=0
+  for entry in "$1"/stderr.* "$1"/status.*; do
+    entry=${entry##*.}
+    case $entry in '' | 0* | *[!0-9]*) continue ;; esac
+    [ "$entry" -le "$n" ] || n=$entry
+  done
+  echo "$n"
+}
 # graphql <answer> <operation> <variables>: asks GitHub's GraphQL API that operation with those
 # variables (a JSON object) and writes the answer to <answer>, retry_fetch's ladder run through
 # gh_wait_reset. The request is a file, so every attempt, and the ladder gh_wait_reset runs again
 # after a wait for a spent GraphQL budget, sends it whole: an attempt after the first would find
-# stdin already read. Each attempt writes gh's own standard error to gh-error and then copies it
-# to its standard error, inside its block, where the log keeps it and gh_wait_reset reads a rate
-# limit's refusal in it, as the release read below does: --stderr would send every attempt's
-# lines, retry_fetch's own among them, to that file rather than to the log. So gh-error holds the
-# last attempt's words alone. An answer that carries any other error, which gh reports by
-# failing, on each of the ladder's attempts, or a budget the helper could not wait for (its own
-# ::error:: line names why), is refused by name, with the first line of those words.
+# stdin already read. gh's standard error goes straight to the log, inside each attempt's block,
+# where gh_wait_reset reads a rate limit's refusal in it, and retry_fetch keeps each attempt's
+# words apart in the directory this call names in CI_RETRY_ATTEMPT_DIR, a directory for each
+# call, so the refusal reads the words of the attempt with the highest number there, the last one
+# the ladder made (after a wait, the second ladder's last: both number into the one directory).
+# Until dispatch://INFRA-2037 each attempt was a wrapper that copied gh's words aside, because the
+# helper kept none, and --stderr is no way round that: it would send every attempt's lines,
+# retry_fetch's own among them, to one file rather than to the log. An answer that carries any
+# other error, which gh reports by failing, on each of the ladder's attempts, or a budget the
+# helper could not wait for (its own ::error:: line names why), is refused by name, with the first
+# line of those words, and with none where the ladder made no attempt.
 graphql() {
-  local answer=$1 operation=$2 variables=$3 query=$pr_query
+  local answer=$1 operation=$2 variables=$3 query=$pr_query attempt_dir last
   [ "$operation" = PrText ] || query=$thread_query
   jq -n --arg query "$query" --arg operation "$operation" --argjson variables "$variables" \
     '{query: $query, operationName: $operation, variables: $variables}' > "$work/request.json"
-  # shellcheck disable=SC2016 # the shell retry_fetch runs expands $1, $2 and $status
-  if ! gh_wait_reset retry_fetch "the $operation read of #$number" 30 -- bash -c \
-    'gh api graphql --input "$1" 2> "$2"; status=$?; cat "$2" >&2; exit "$status"' \
-    graphql-read "$work/request.json" "$work/gh-error" > "$answer"; then
+  attempt_dir=$(mktemp -d "$work/graphql.XXXXXX")
+  if ! CI_RETRY_ATTEMPT_DIR="$attempt_dir" gh_wait_reset retry_fetch "the $operation read of #$number" 30 -- \
+    gh api graphql --input "$work/request.json" > "$answer"; then
+    last=$(last_attempt "$attempt_dir")
     echo "::error::GitHub's GraphQL API did not answer the $operation read of #$number" \
-      "($(head -n 1 "$work/gh-error")), so its text cannot be checked" >&2
+      "($([ "$last" -eq 0 ] || head -n 1 "$attempt_dir/stderr.$last")), so its text cannot be checked" >&2
     exit 1
   fi
 }
@@ -611,22 +627,28 @@ else
       # empty line printf would write for it reaches nothing but that notice. `|| true` on the
       # status-line read below lets an answer with no status line at all reach the `no 200 status
       # line` UNKNOWN rather than end the script.
-      # Each attempt rewrites gh-error, so the last one's words are what UNKNOWN names: gh's last
-      # line of standard error, each control character a space. On an HTTP error that line usually
-      # carries gh's own `(HTTP <code>)`, and it can be a hint gh adds after it. gh alone writes
-      # gh-error, so no line of retry_fetch's own, and no marker of its stop-commands blocks, can be
-      # the line UNKNOWN names. The attempt then copies those words to its standard error, inside
-      # its block, where the log keeps them and gh_wait_reset reads a rate limit's refusal in them;
-      # it takes no --stderr here, which would send every attempt's lines, retry_fetch's own among
-      # them, to that file rather than to the log.
-      # shellcheck disable=SC2016 # the shell retry_fetch runs expands $1, $2, $response and the rest
-      if ! gh_wait_reset retry_fetch "the release of $tag" 30 -- bash -c \
-        'response=$(gh api "$1" -i 2> "$2"); status=$?; cat "$2" >&2
+      # The words UNKNOWN names are gh's last line of standard error in the ladder's last attempt,
+      # each control character a space: retry_fetch keeps each attempt's standard error apart in
+      # the directory this read names in CI_RETRY_ATTEMPT_DIR, a directory for each tag, and the
+      # attempt with the highest number there is the last one the ladder made (after a wait, the
+      # second ladder's last). On an HTTP error that line usually carries gh's own `(HTTP <code>)`,
+      # and it can be a hint gh adds after it. That file holds the command's standard error and
+      # nothing else, so no line of retry_fetch's own, and no marker of its stop-commands blocks,
+      # can be the line UNKNOWN names, while gh's words still reach the log inside each attempt's
+      # block, where gh_wait_reset reads a rate limit's refusal in them; --stderr would send every
+      # attempt's lines, retry_fetch's own among them, to one file rather than to the log. So the
+      # shell retry_fetch runs holds the 404 rule above and nothing else. A ladder that made no
+      # attempt leaves no file, and UNKNOWN then names no words.
+      # shellcheck disable=SC2016 # the shell retry_fetch runs expands $1, $response and the rest
+      attempt_dir=$(mktemp -d "$work/release-read.XXXXXX")
+      if ! CI_RETRY_ATTEMPT_DIR="$attempt_dir" gh_wait_reset retry_fetch "the release of $tag" 30 -- bash -c \
+        'response=$(gh api "$1" -i); status=$?
          [ -z "$response" ] || printf "%s\n" "$response"
          read -r proto code _ <<< "$response"
          [ "$status" -eq 0 ] || { [[ $proto == HTTP/* ]] && [ "$code" = 404 ]; } || exit "$status"' \
-        release-read "repos/$repository/releases/tags/$tag" "$work/gh-error" > "$work/response"; then
-        unknown "GitHub did not answer for the release of $tag ($(tail -n 1 "$work/gh-error" | tr -d '\n' | tr '[:cntrl:]' ' '))"
+        release-read "repos/$repository/releases/tags/$tag" > "$work/response"; then
+        last=$(last_attempt "$attempt_dir")
+        unknown "GitHub did not answer for the release of $tag ($([ "$last" -eq 0 ] || tail -n 1 "$attempt_dir/stderr.$last" | tr -d '\n' | tr '[:cntrl:]' ' '))"
         break
       fi
       read -r release_proto release_code _ < "$work/response" || true
