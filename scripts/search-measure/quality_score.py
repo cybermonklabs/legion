@@ -1,7 +1,50 @@
-"""Statistics for search-quality scores."""
+"""Score ranked search answers using one judge's grades."""
 
+import math
 import random
 from collections import Counter
+from dataclasses import dataclass
+from itertools import islice
+
+from quality_run import standing_request
+from quality_set import CLASSES, item_key
+
+TOP = 10
+GAINS = (0, 1, 3, 7)
+MEASURES = ("success@1", "success@3", "success@10", "MRR@10", "nDCG@10", "nDCG@10 (stored)")
+
+
+class ScoreRefused(ValueError):
+    """The supplied answers or judgments cannot be scored together."""
+
+
+class UngradedItems(ScoreRefused):
+    def __init__(self, pairs):
+        self.pairs = frozenset(pairs)
+        details = "\n".join(f"{qid} {key}" for qid, key in sorted(self.pairs))
+        super().__init__(f"Ungraded items ({len(self.pairs)}):\n{details}")
+
+
+@dataclass(frozen=True)
+class Estimate:
+    n: int
+    mean: float | None
+    lo: float | None
+    hi: float | None
+
+
+@dataclass
+class ScoredSide:
+    judge_id: str
+    seed: int
+    per_query: dict
+    first_relevant_rank: dict
+    degraded: int
+    failed: int
+    agreement: dict
+
+    def summarize(self, query_set):
+        return _summarize(query_set, self.per_query, self.seed)
 
 
 def weighted_kappa(a, b):
@@ -26,3 +69,144 @@ def boot_ci(values, n=2000, seed=7):
     size = len(values)
     means = sorted(sum(values[rng.randrange(size)] for _ in values) / size for _ in range(n))
     return sum(values) / size, means[int(0.025 * n)], means[int(0.975 * n) - 1]
+
+
+def _dcg(grades):
+    return sum(GAINS[grade] / math.log2(rank + 1) for rank, grade in enumerate(grades[:TOP], 1))
+
+
+def _ndcg(ranked, pool):
+    ideal = _dcg(sorted(pool.values(), reverse=True))
+    return _dcg(ranked) / ideal if ideal > 0 else None
+
+
+def score_runs(query_set, runs, judge_id, judgments, *, removed_owners=(), remove_items=(),
+               owner_of=None, seed=7):
+    """Score a label -> SavedRun mapping on one shared pool, returning label -> ScoredSide.
+
+    Judgments map (query id, item key) to grades. Include stored-pool grades from this judge,
+    not another judge's grades. owner_of resolves items not identified by the answers.
+    """
+    removed_owners, remove_items = set(removed_owners), set(remove_items)
+    lines = {label: {line["id"]: line for line in run.lines} for label, run in runs.items()}
+    queries = {query.id: query for query in query_set.queries}
+    owners = {}
+    for by_id in lines.values():
+        for qid, line in by_id.items():
+            if qid not in queries:
+                raise ScoreRefused(f"answer for query {qid} not in the set")
+            for result in line["results"]:
+                if result.get("owner"):
+                    owners[item_key(result["kind"], result["id"])] = result["owner"]
+
+    def kept(key):
+        if key in remove_items:
+            return False
+        if not removed_owners:
+            return True
+        if key.startswith("issue:"):
+            owner = key.split(":", 1)[1]
+        else:
+            if key not in owners:
+                owners[key] = owner_of(key) if owner_of else None
+            owner = owners[key]
+        return owner not in removed_owners
+
+    # Remove first, then take the top 10, so an item at rank 11 can move into the pool.
+    stored = {}
+    ranked = {label: {} for label in runs}
+    pools = {}
+    missing = set()
+    for qid, query in queries.items():
+        stored_keys = [key for key in query.pool if kept(key)]
+        keys = set(stored_keys)
+        for label, by_id in lines.items():
+            line = by_id.get(qid)
+            results = line["results"] if line and standing_request(line) is not None else []
+            keys_in_rank_order = (item_key(result["kind"], result["id"]) for result in results)
+            answer = list(islice(filter(kept, keys_in_rank_order), TOP))
+            ranked[label][qid] = answer
+            keys.update(answer)
+        grades = {key: judgments.get((qid, key)) for key in keys}
+        for key, grade in grades.items():
+            if grade is None:
+                missing.add((qid, key))
+            elif type(grade) is not int or not 0 <= grade <= 3:
+                raise ScoreRefused(f"{qid} {key}: expected a grade from 0 to 3")
+        pools[qid] = grades
+        stored[qid] = {key: grades[key] for key in stored_keys}
+    if missing:
+        raise UngradedItems(missing)
+
+    agreement = {}
+    for field, parts in (("opened", ("a", "c")), ("named", ("b",))):
+        known = [
+            grade for query in queries.values() if query.part in parts
+            for key in getattr(query, field)
+            if (grade := judgments.get((query.id, key))) is not None and kept(key)
+        ]
+        agreement[field] = (sum(grade >= 2 for grade in known), len(known))
+
+    scored = {}
+    for label, run in runs.items():
+        per_query, ranks = {}, {}
+        degraded = failed = 0
+        for qid in queries:
+            line = lines[label].get(qid)
+            request = standing_request(line) if line else None
+            failed += request is None
+            degraded += run.mode == "full" and request is not None and bool(request.get("degraded"))
+            keys = ranked[label][qid]
+            grades = [pools[qid][key] for key in keys]
+            rank = next((i for i, grade in enumerate(grades, 1) if grade >= 2), None)
+            ranks[qid] = rank
+            per_query[qid] = {
+                "success@1": float(rank == 1),
+                "success@3": float(rank is not None and rank <= 3),
+                "success@10": float(rank is not None),
+                "MRR@10": 1 / rank if rank else 0.0,
+                "nDCG@10": _ndcg(grades, pools[qid]),
+                # Keep rank positions, crediting only items in the stored pool.
+                "nDCG@10 (stored)": _ndcg([stored[qid].get(key, 0) for key in keys], stored[qid]),
+            }
+        scored[label] = ScoredSide(judge_id, seed, per_query, ranks, degraded, failed, agreement)
+    return scored
+
+
+def paired_differences(query_set, a, b, *, seed=None):
+    """Summarize b minus a on queries with both measures defined."""
+    if a.judge_id != b.judge_id:
+        raise ScoreRefused(f"cannot compare judges {a.judge_id} and {b.judge_id}")
+    if seed is None:
+        if a.seed != b.seed:
+            raise ScoreRefused("sides have different bootstrap seeds; specify a comparison seed")
+        seed = a.seed
+    differences = {}
+    for qid, left in a.per_query.items():
+        if qid not in b.per_query:
+            continue
+        right = b.per_query[qid]
+        differences[qid] = {name: right[name] - left[name]
+                            if None not in (left[name], right[name]) else None for name in MEASURES}
+    return _summarize(query_set, differences, seed)
+
+
+def _summarize(query_set, per_query, seed):
+    groups = {}
+    for part in ("a", "b", "c"):
+        rows = [query for query in query_set.queries if query.part == part]
+        if not rows:
+            continue
+        for query_class in (None, *CLASSES):
+            selected = [query for query in rows if query_class is None or query.query_class == query_class]
+            if not selected:
+                continue
+            for half, held_out in (("held-out", True), ("tuning", False), ("whole", None)):
+                ids = [query.id for query in selected if query.id in per_query
+                       and (held_out is None or query.held_out == held_out)]
+                estimates = {}
+                for name in MEASURES:
+                    values = [per_query[qid][name] for qid in ids if per_query[qid][name] is not None]
+                    estimates[name] = Estimate(len(values), *boot_ci(values, seed=seed))
+                groups[part, query_class, half] = estimates
+    return groups
