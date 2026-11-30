@@ -207,9 +207,10 @@ var builtinRoles = []RoleDef{
 }
 
 // RunsAs is the phase a step of role runs as: each of Legion's five roles of a step the phase
-// builtinRoles gives it, and every other name, a role of the deployment, the phase step, where the
-// role that works the step is the one the plan names for it. It reads the role's name and nothing
-// else, never its type: a role of the deployment whose type is review still runs as step.
+// builtinRoles gives it, and any other name the phase step, as a step of a role the deployment
+// defines runs, where the role that works the step is the one the plan names for it. It reads the
+// role's name and nothing else, never its type or whether a deployment defines it (Defines): a
+// role of the deployment whose type is review still runs as step.
 func RunsAs(role string) phase.Phase {
 	for _, builtin := range builtinRoles {
 		if builtin.Name == role {

@@ -80,11 +80,14 @@ func KeyOfProject(project, key string) bool {
 // so the write fails instead, and the caller's transaction rolls back.
 var ErrKeyOfAnotherProject = errors.New("the outbox row is keyed by another project's issue, whose rows only that project's daemon runs")
 
-// IsRoleName reports whether name is of the role grammar, `^[a-z][a-z0-9-]{0,31}$`: the grammar of
-// a role's name wherever the daemon reads one (config's roleWordShape among them), and the
-// grammar of Envoy's legionrole (packages/envoy/internal/legionrole/legionrole.go, Grammar), which
-// Dispatch's step record takes too. Each of Legion's six is of it, and so are the controller's
-// name and the sub-owner's.
+// IsRoleName reports whether name is of the role grammar, `^[a-z][a-z0-9-]{0,31}$`: the grammar
+// IsRole reads, and config's roleWordShape, which reads each role's name the settings give, and
+// the grammar of Envoy's legionrole (packages/envoy/internal/legionrole/legionrole.go, Grammar),
+// which Dispatch's step record takes too. A plan's step parser (plan.ParseSteps) reads a step's
+// role by its own word, plan's nameWord, which has no bound; plan.Validate refuses a step whose
+// role neither the deployment nor a role block of the plan defines, and plan.Supported refuses
+// every role block in this release, so no step of a role longer than 32 characters is taken.
+// Each of Legion's six is of the grammar, and so are the controller's name and the sub-owner's.
 func IsRoleName(name string) bool { return roleName.MatchString(name) }
 
 // IsRole reports whether a claim of an issue can be on role: a name of the role grammar

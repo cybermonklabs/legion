@@ -441,11 +441,12 @@ const maxNameLength = 63
 
 // SandboxName is the Sandbox and pod name for an issue, or for the project controller. Every role
 // claim of an issue shares it, and its one container; their generations live in each process
-// locator instead. A role claim's token is cut at its first four "-" (claim.Token.Cut), so the
-// project and issue token it keeps is the same whatever the role, a role with a "-" included.
-// The controller's token (claim.ControllerToken) ends in no workflow role and names its Sandbox
-// whole, `legion-<project>-controller`, which no issue's can be: an issue's part always ends in
-// `-<digits>`, and one past dnsName's length in a dash and eight hex digits.
+// locator instead. A role claim's token is cut into its issue's part and its role
+// (claim.Token.Cut), so the project and issue token it keeps is the same whatever the role, a role
+// with a "-" included. A token Cut does not split names its Sandbox whole: the controller's
+// (claim.ControllerToken), which ends in no workflow role, names `legion-<project>-controller`,
+// which no issue's can be: an issue's part always ends in `-<digits>`, and one past dnsName's
+// length in a dash and eight hex digits.
 func SandboxName(t claim.Token) string {
 	pod := string(t)
 	if issue, _, ok := t.Cut(); ok {
