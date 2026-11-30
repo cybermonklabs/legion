@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/natsgrant"
+
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -121,12 +123,12 @@ func didNotEndError(delivery uint64, recorded string) string {
 	return sentence + "; the last recorded error: " + recorded
 }
 
-// remadeFailures is, for each durable consumer createConsumer made again at a stored position in
-// this boot, the stream sequences of the open failures it had then. Such a consumer delivers
-// those messages again with a delivery count of 1, and this is what says one may have an open
-// failure for its success to delete (consumerRun.mayHaveFailed). It is read once, as the consumer
-// is made again, so the ordinary delivery costs no statement. SetRepositories can make the GitHub
-// consumer again while Run reads, so it is kept under mu.
+// remadeFailures tracks open failures read when createConsumer recreates a durable at its stored
+// position, keyed by consumer and stream sequence. The consumer can deliver those messages again with
+// a delivery count of 1, and this is what says one may have an open failure for its success to
+// delete (consumerRun.mayHaveFailed). It is read once, as the consumer is made, so the ordinary
+// delivery costs no statement. Run's opener can make a private consumer again while the other
+// consumers read and forget it, so it is kept under mu.
 type remadeFailures struct {
 	mu   sync.Mutex
 	seqs map[remadeFailure]struct{}
@@ -180,13 +182,15 @@ func readRemadeFailures(ctx context.Context, pool store.TxPool, project, consume
 	return nil
 }
 
-// consumerRun is what consumeMessage reads beside the message: the consumers' spec, the
-// repositories GitHub intake hears now, the pool, how long the stream keeps a message (its
-// MaxAge, 0 for ever), the issue names the consumer read (issueNames), the open failures of the
-// consumers made again in this boot (remadeFailures), and the checks settlements whose drop the
-// consumer logged (droppedSettlements).
+// consumerRun is what consumeMessage reads beside the message: the consumers' spec, the table's row
+// of the consumer that delivered it, the repositories GitHub intake hears now, the pool, how long
+// the stream keeps a message (natsgrant.NotificationStreamMaxAge, 0 for ever), the issue names the
+// consumer read (issueNames), the open failures of the consumers made again in this boot
+// (remadeFailures), and the checks settlements whose drop the consumer logged
+// (droppedSettlements).
 type consumerRun struct {
 	spec         ConsumerSpec
+	consumer     natsgrant.DaemonConsumer
 	repositories []ghrepo.Repository
 	pool         store.TxPool
 	maxAge       time.Duration
@@ -540,15 +544,18 @@ func (c *Consumers) sweepFailures(ctx context.Context) error {
 	}
 }
 
-// pass is one pass of the sweep over the three durable consumers.
+// pass is one pass of the sweep over every open consumer of the project's table: a private one
+// whose create has not gone through yet has no ack floor to read.
 func (s *failureSweep) pass(ctx context.Context) {
 	if s.previous == nil {
 		s.previous = map[string]sweptPass{}
 	}
-	project := s.consumers.spec.Project
-	for _, name := range []string{dispatchConsumerName(project), githubConsumerName(project), wakeConsumerName(project)} {
-		if pass, ok := s.sweepConsumer(ctx, name); ok {
-			s.previous[name] = pass
+	for _, consumer := range s.consumers.table {
+		if consumer.open() == nil {
+			continue
+		}
+		if pass, ok := s.sweepConsumer(ctx, consumer.Name); ok {
+			s.previous[consumer.Name] = pass
 		}
 	}
 }
@@ -561,7 +568,7 @@ func (s *failureSweep) sweepConsumer(ctx context.Context, name string) (sweptPas
 	spec := c.spec
 	at := spec.Now()
 	read, cancel := context.WithTimeout(ctx, consumerLagBound)
-	consumer, err := c.stream.Consumer(read, name)
+	consumer, err := c.js.Consumer(read, notificationStream, name)
 	cancel()
 	if err != nil {
 		if ctx.Err() == nil {

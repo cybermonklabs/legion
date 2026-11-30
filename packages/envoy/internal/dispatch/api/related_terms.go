@@ -511,7 +511,9 @@ type relatedTerms struct {
 // a spec can be thousands.
 //
 // Parameters: $1 project, $2 text, $3 excluded issue key (empty for none), $4 excluded document
-// artifact id (null for none), $5 the title.
+// artifact id (null for none), $5 the title. The ask arm joins an ask's document by a case over
+// its two document columns, as search's ask arms do (searchKeywordLegs), so artifacts keeps its
+// primary key under row security.
 const relatedTermsSQL = `
 with body as (
   select search_document_text($2::text) as text
@@ -541,7 +543,7 @@ own_items as (
   union all
   select k.search from asks k cross join totals t
     left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+    left join artifacts a on a.id = ` + askDocumentID + `
    where (k.issue_key = $3 or coalesce(k.artifact_id, k.block_artifact_id) = $4::uuid)
      and coalesce(i.project_key, a.project_key) = $1 and k.created_at <= t.refreshed_at
   union all
@@ -582,15 +584,19 @@ select l.lexeme, l.tf, quote_literal(l.lexeme),
 // documents through document_search (migration 20261101182447), the GIN-indexed vector of each
 // document's latest version, then comments, asks and messages.
 //
-// The document arm's lexeme test is a subquery of its own, which `offset 0` keeps the planner
-// from folding into the exists around it. Folded in, the arm is costed as the search for a
-// single row, for which a scan of the whole table starts cheapest, and that scan then detoasts
-// one document vector after another until it meets a match - a cost paid again for every lexeme
-// the arms before it leave unanswered, which is what made a probe of twenty rare words cost
-// seconds. Planned on its own the arm is costed for every document it matches, and there the
-// GIN index is cheapest, so each lexeme is answered from the index: on the measurement database
-// the probe reads tens of milliseconds at twenty rare lexemes where the release before this
-// change reads about ten seconds.
+// Each kind's match is its owner-run candidate function, the one search's keyword arms read
+// (searchKeywordLegs): under row security no index serves `@@`, which is not leakproof, so the
+// function reads the kind's GIN index as its owner, narrows by the project ($1), applies the
+// viewer rule of its table's policy, and answers keys, by which the exists reads each row under
+// row security and tests the exclusions. A function is planned on its own, for every row it
+// matches, so the document arm's lexeme test is costed for every document it matches and the GIN
+// index answers it, which `offset 0` held when the arm tested the vector itself: folded into the
+// exists around it, the arm was costed as the search for a single row, for which a scan of the
+// whole table starts cheapest, and that scan then detoasted one document vector after another
+// until it met a match - a cost paid again for every lexeme the arms before it left unanswered,
+// which made a probe of twenty rare words cost seconds. Answered from the index, the probe read
+// tens of milliseconds at twenty rare lexemes on the measurement database where the release before
+// that change read about ten seconds.
 //
 // An item on no document (an issue's comment or ask) is never the excluded document's, so the
 // document test applies only when $4 names one: `is distinct from` a null $4 would leave out
@@ -603,25 +609,20 @@ with probe as (
   select l.lexeme, quote_literal(l.lexeme)::tsquery as tq from unnest($2::text[]) l(lexeme)
 )
 select p.lexeme from probe p
- where exists (select 1 from issues i where i.search @@ p.tq and i.project_key = $1 and i.key <> $3)
-    or exists (select 1
-                 from (select v.artifact_id from document_search v where v.search @@ p.tq offset 0) v
-                 join artifacts a on a.id = v.artifact_id
-                where a.kind = 'doc' and a.project_key = $1
-                  and a.issue_key is distinct from $3 and a.id is distinct from $4::uuid)
-    or exists (select 1 from comments c
-                 left join issues i on i.key = c.issue_key
-                 left join artifacts a on a.id = c.artifact_id
-                where c.search @@ p.tq and coalesce(i.project_key, a.project_key) = $1
-                  and c.issue_key is distinct from $3 and ($4::uuid is null or c.artifact_id is distinct from $4::uuid))
-    or exists (select 1 from asks k
-                 left join issues i on i.key = k.issue_key
-                 left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
-                where k.search @@ p.tq and coalesce(i.project_key, a.project_key) = $1
-                  and k.issue_key is distinct from $3
+ where exists (select 1 from dispatch_issue_matches(p.tq, $1) found join issues i on i.key = found.key where i.key <> $3)
+    or exists (select 1 from dispatch_document_matches(p.tq, $1) found
+                 join artifacts a on a.id = found.artifact_id
+                where a.kind = 'doc' and a.issue_key is distinct from $3 and a.id is distinct from $4::uuid)
+    or exists (select 1 from dispatch_comment_matches(p.tq, $1) found
+                 join comments c on c.id = found.id
+                where c.issue_key is distinct from $3 and ($4::uuid is null or c.artifact_id is distinct from $4::uuid))
+    or exists (select 1 from dispatch_ask_matches(p.tq, $1) found
+                 join asks k on k.id = found.id
+                where k.issue_key is distinct from $3
                   and ($4::uuid is null or coalesce(k.artifact_id, k.block_artifact_id) is distinct from $4::uuid))
-    or exists (select 1 from messages m join issues i on i.key = m.issue_key
-                where m.search @@ p.tq and i.project_key = $1 and m.issue_key <> $3)`
+    or exists (select 1 from dispatch_issue_message_matches(p.tq, $1) found
+                 join messages m on m.id = found.id
+                where m.issue_key <> $3)`
 
 var (
 	// relatedDigitsLexeme is a lexeme of digits and separators alone: a number, a version, a date

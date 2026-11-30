@@ -234,14 +234,20 @@ var testSigningKey = auth.SingleSigningKey("signing-key")
 // appContextFor is routes.BuildAppContext as main calls it, with the signing key, the session store
 // and the request identity main builds for boot (requestIdentityFor) filled in, so a request
 // carrying signedIn's cookie is that person's. built.People is a store with no database unless the
-// case's requests record people (dev sign-in, a pool sign-in, header identity). A case that gives no
-// document service (built.Docs) gets one over the router's store, event broker, identity and
-// server URL, which is shut down once t ends.
+// case's requests record people (dev sign-in, a pool sign-in, header identity). built.Store, where
+// a case names one, is the case's own database: as main wires it, the API serves on that
+// database's request store (storetest.Request, the twin of the api package's testDeps), which
+// becomes built.Store, beside the database itself as built.System. A case that gives no document
+// service (built.Docs) gets one over the system store, event broker, identity and server URL,
+// which is shut down once t ends.
 func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions) (*routes.AppContext, error) {
 	t.Helper()
 	built.SigningKey = testSigningKey
 	if built.People == nil {
 		built.People = store.NewPgPeopleStore(nil, built.SigningKey, nil)
+	}
+	if built.Store != nil && built.System == nil {
+		built.Store, built.System = storetest.Request(t, built.Store), built.Store
 	}
 	built.Sessions = currentSessions{}
 	built.Identity = requestIdentityFor(boot, built.SigningKey, built.People, built.Sessions, built.SignIn)
@@ -251,7 +257,7 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 			options.Events = events.NewBroker()
 		}
 		origins := documentDeps(boot, options.ServerURL, docs.Deps{}).Origins
-		documents := docs.New(docs.Deps{Store: options.Store, Events: options.Events, Identity: options.Identity, Origins: origins})
+		documents := docs.New(docs.Deps{Store: options.System, Request: options.Store, Events: options.Events, Identity: options.Identity, Origins: origins})
 		t.Cleanup(func() {
 			if err := documents.Shutdown(context.Background()); err != nil {
 				t.Errorf("shut the document service down: %v", err)
@@ -1154,6 +1160,56 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Errorf("the metadata server was asked for audience %q, want envoy-listener", got)
 			}
 			refusedWith(t, map[string]string{"ENVOY_ACCOUNT_GOOGLE_AUDIENCE": "envoy-listener", "ENVOY_ACCOUNT_TOKEN_FILE": "/run/token"}, "ENVOY_ACCOUNT_GOOGLE_AUDIENCE")
+		},
+		"DISPATCH_ADMINS": func(t *testing.T) {
+			for _, value := range []string{"Admin@example.com", "admin", "admin@example.com,", "admin@example.com,,other@example.com"} {
+				refusedWith(t, map[string]string{"DISPATCH_ADMINS": value}, "DISPATCH_ADMINS must be a comma-separated list of lowercase emails")
+			}
+			database := storetest.Open(t)
+			for _, row := range []struct {
+				value, login, admin string
+			}{
+				{" admin@example.com, other@example.com ", "admin@example.com", "true"},
+				{" admin@example.com, other@example.com ", "other@example.com", "true"},
+				{" admin@example.com, other@example.com ", "stranger@example.com", "false"},
+				{"", "admin@example.com", "false"},
+			} {
+				boot := resolveWith(t, map[string]string{"DISPATCH_ADMINS": row.value})
+				handler := routerFor(t, boot, routes.AppContextOptions{Store: database})
+				response := httptest.NewRecorder()
+				request := signedIn(t, httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil), row.login)
+				handler.ServeHTTP(response, request)
+				if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"admin":`+row.admin) {
+					t.Errorf("DISPATCH_ADMINS=%q, whoami as %s: %d %s, want admin %s", row.value, row.login, response.Code, response.Body, row.admin)
+				}
+			}
+		},
+		"DISPATCH_ACCESS_ACCOUNTS": func(t *testing.T) {
+			want := []string{"system:serviceaccount:example:broker", "system:serviceaccount:example:listener"}
+			issuer := oidctest.New(t)
+			signing := issuer.PublishKey(t, "service-token-key")
+			database := storetest.Open(t)
+			for _, configured := range []bool{true, false} {
+				values := map[string]string{
+					"DISPATCH_OIDC_ISSUER": issuer.URL(), "DISPATCH_OIDC_AUDIENCE": "dispatch",
+				}
+				status := http.StatusForbidden
+				if configured {
+					values["DISPATCH_ACCESS_ACCOUNTS"] = " " + strings.Join(want, ", ") + " "
+					status = http.StatusOK
+				}
+				boot := resolveWith(t, values)
+				handler := routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: serviceTokenVerifier(boot)})
+				for _, subject := range want {
+					req := httptest.NewRequest(http.MethodGet, "/api/v1/access/person?person=someone@example.com", nil)
+					req.Header.Set("Authorization", "Bearer "+issuer.Mint(t, signing, issuer.Claims(subject, "dispatch")))
+					response := httptest.NewRecorder()
+					handler.ServeHTTP(response, req)
+					if response.Code != status {
+						t.Errorf("configured=%t, %s: status=%d body=%s, want %d", configured, subject, response.Code, response.Body, status)
+					}
+				}
+			}
 		},
 		"DISPATCH_PROJECT_OWNER_FALLBACK": func(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": " operator@example.com "}); boot.ProjectOwnerFallback != "operator@example.com" {

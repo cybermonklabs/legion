@@ -11,8 +11,8 @@
 // harness's listener client (loadtest/listenerclient), the refill rig
 // (internal/testnats/cmd/refillrig), and the Legion daemon's publisher, controller probe and agent
 // registry writer, which are another module and so need this package public. LegionHandoff is not
-// an HTTP body: the listener publishes it on the bus, and the daemon's hand-off reader
-// (internal/intake) decodes it.
+// an HTTP body: the listener publishes it on the bus, where the notification stream retains it;
+// no consumer in packages/daemon reads it today.
 //
 // It imports the standard library and httpoutage, which imports nothing else (deps_test.go), so a
 // client links nothing of the server by reading its bodies, and clients_test.go holds each of those
@@ -229,6 +229,14 @@ type SendRequest struct {
 	// a SourceSession and 404, with nothing kept, when it names none, as a role publish that names
 	// no source session is, its RoleRefusal carrying Code CodeRoleNotKept. Absent, nothing changes.
 	Role string `json:"role,omitempty"`
+	// Project names the project a send is for, when the sender knows it: Dispatch names the
+	// closing or private project of the event it delivers (a mention in a comment, a message on
+	// an issue), so the listener stores the message in that project's form,
+	// private.<P>.<S>, and keeps a role message under the same kept subject and id as Dispatch's
+	// outbox (D8 of dispatch://INFRA-6179). The listener reads its absence as no project, and the
+	// message then takes the form of the project its topic or its sender's token names, if any.
+	// packages/envoy-client's send body does not write it.
+	Project string `json:"project,omitempty"`
 }
 
 // PublishRequest is the body of POST /v1/messages/publish: a message for a topic, a role's among
@@ -937,8 +945,8 @@ type LegionProject struct {
 // place: the topic the message was for (the agent's own, or its role's), the agent session it is
 // for (the session addressed, or the role's newest), that session's role token and Legion project
 // token, and the envelope exactly as it would have been delivered to the agent. It is
-// LegionAgentHandoffSchema (packages/contracts/src/legion-handoff.ts), which the daemon's
-// hand-off reader decodes (intake.Handoff in packages/daemon).
+// LegionAgentHandoffSchema (packages/contracts/src/legion-handoff.ts). No consumer in
+// packages/daemon decodes it today.
 type LegionHandoff struct {
 	OriginalTopic string   `json:"original_topic"`
 	TargetSession string   `json:"target_session"`
@@ -949,10 +957,13 @@ type LegionHandoff struct {
 
 // LegionHandoffSubject is the subject the listener publishes a LegionHandoff for session on,
 // notifications.legion.<project>.agents.<session>, project being the Legion project token role
-// tokens carry (not the Dispatch project key). The notification stream retains it, and the
-// project's daemon reads every hand-off through one durable consumer filtered to
-// LegionHandoffSubject(project, ">") (intake.OpenHandoffs in packages/daemon). It is
-// legionAgentHandoffSubject in packages/contracts/src/legion-handoff.ts.
+// tokens carry (not the Dispatch project key). A closing or private Dispatch project's hand-off is
+// stored on its private form, private.<P>.notifications.legion.<project>.agents.<session>
+// (contracts.PrivateSubject, D8 of dispatch://INFRA-6179). The notification stream retains both
+// forms under the Legion lane, so every listener's durable takes each hand-off and acknowledges it
+// unread, relaying it to no session (cmd/listener's isLegionHandoffSubject); no consumer in
+// packages/daemon reads the subject today. It is legionAgentHandoffSubject in
+// packages/contracts/src/legion-handoff.ts.
 func LegionHandoffSubject(project, session string) string {
 	return "notifications.legion." + project + ".agents." + session
 }

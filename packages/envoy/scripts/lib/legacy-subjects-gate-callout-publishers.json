@@ -2,7 +2,7 @@
   "kinds": {
     "daemon": false,
     "dispatch": true,
-    "edge-listener": true,
+    "edge-listener": false,
     "jsread": false,
     "listener": true,
     "measure": false,

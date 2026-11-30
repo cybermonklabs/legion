@@ -449,10 +449,10 @@ func (s *server) postHistory(ctx context.Context, kind refs.ItemKind, id string,
 			limit $6 offset $7`
 	tallyRows := `post_body_history
 			where ` + column + ` = p.id`
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		rowsAtCut := asof.CommentHistoryRowsAtCut
+	if cut, atCut := asof.CutFrom(ctx); atCut {
+		rowsAtCut := asof.CommentHistoryRowsAtCut(cut)
 		if kind == refs.ItemMessage {
-			rowsAtCut = asof.MessageHistoryRowsAtCut
+			rowsAtCut = asof.MessageHistoryRowsAtCut(cut)
 		}
 		kept := `(
 				select id, body, edited_by, edited_at

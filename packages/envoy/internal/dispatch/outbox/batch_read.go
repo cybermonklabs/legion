@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -37,6 +38,13 @@ type pendingEvent struct {
 	refused map[string]string
 	slug    string
 	routing routing
+	// private is the event's project (event.Project) when the batch's read found it closing or
+	// private (access.ClosedToDeveloperBoxesSQL), and "" for a public one: every subject the batch
+	// sends the event on then takes that project's private form, private.<P>.<S>
+	// (contracts.InProjectForm, D8 of dispatch://INFRA-6179), while published_destinations and every
+	// key the batch orders its sends by keep S. The read comes after the event's write, so an
+	// event that commits after the closing state begins is never sent in the public form.
+	private string
 	// candidates are the owner's events that are due and that the batch's choice of owners found
 	// (readBatch), and windowSize how many of the owner's events the batch read before it kept the
 	// first batchSize due ones: a candidate a window read whole does not hold is one past it.
@@ -91,7 +99,13 @@ type routing struct {
 // Postgres does not flatten into a join, so each is one lookup of events_pkey: as a join, the
 // planner, which expects many more kept rows than a batch keeps, merges them with a walk of every
 // event's id.
-const readBatchSQL = `
+//
+// Projects is joined once, on its primary key, to the project of the event's owner as every reader
+// of the log reads it (eventProjectJoinSQL), since an issue's or a document's event has no
+// project_key of its own. That one row gives a project's own event its owner's last_seq (an
+// issue's or a document's comes first in the coalesce above), and every event whether its project
+// is closing or private (pendingEvent.private, privateProjectSQL), the last column.
+var readBatchSQL = `
 	with fresh as (
 		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at
 		from events
@@ -150,16 +164,29 @@ const readBatchSQL = `
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       coalesce(case when i.claimed_by ->> 'kind' = 'session' then i.claimed_by ->> 'id' end, ''),
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size
+	       r.window_size, coalesce(` + privateProjectSQL + `, '')
 	from ranked r
 	cross join lateral (select * from events where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id
 	left join issues ai on ai.key = ar.issue_key
-	left join projects p on p.key = e.project_key
+	left join ` + eventProjectJoinSQL + `
 	where r.sendable - r.due::int < $1
 	order by r.first, r.id
 `
+
+// eventProjectJoinSQL joins projects p, on its primary key, to the project of an event e as every
+// reader of the log reads it, coalesce(e.project_key, i.project_key, ar.project_key), over the
+// event's issue i and its document ar: an issue's or a document's event has no project_key of its
+// own. Each read that sends an event or a copy of it joins it (readBatchSQL, fallbackEventsQuery,
+// expiryPrivateProjectsQuery), each before privateProjectSQL reads p.
+const eventProjectJoinSQL = `projects p on p.key = coalesce(e.project_key, i.project_key, ar.project_key)`
+
+// privateProjectSQL is p's key when that project is closing or private
+// (access.ClosedToDeveloperBoxesSQL), and null otherwise, which each read turns into "": the project
+// whose private form every send of the event takes (D8 of dispatch://INFRA-6179), over the projects
+// row eventProjectJoinSQL joins.
+var privateProjectSQL = `case when ` + access.ClosedToDeveloperBoxesSQL("p") + ` then p.key end`
 
 // readBatch reads a batch (readBatchSQL), in owner order and each owner's events in id order. It
 // writes no row. stopped reports a row that failed to scan, which ends pgx's cursor: the rows after
@@ -213,6 +240,7 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			&item.nextAttempt,
 			&item.candidates,
 			&item.windowSize,
+			&item.private,
 		); err != nil {
 			// pgx scans positionally and treats a failure as fatal to the cursor, so this row ends
 			// the batch and rows.Err() below repeats the same error. e.id and the owner's last_seq

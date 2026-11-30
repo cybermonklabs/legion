@@ -304,7 +304,8 @@ func (s *server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Reque
 // model or upstream failure is a 200 whose row carries last_error: the HTTP call itself succeeded
 // and the source's previous projection is still up. Only a credential- or configuration-shaped
 // failure — no App key, no installation, no Contents: read, no such branch — is a 409 the caller
-// must act on.
+// must act on. A project the caller does not see answers as a project with no such source
+// (projectSeen), before the importer, which runs as the owner, reads it.
 func (s *server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -316,6 +317,15 @@ func (s *server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	repo := owner + "/" + name
+	seen, err := s.projectSeen(r.Context(), key)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !seen {
+		writeSourceNotFound(w, r, key, repo)
+		return
+	}
 	source, err := s.deps.Architecture.Sync(r.Context(), key, repo)
 	switch {
 	case err == nil:
@@ -377,13 +387,32 @@ func (s *server) syncSingularArchitectureSource(w http.ResponseWriter, r *http.R
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// syncProjectSources imports every source of the request's project and answers the rows in id
-// order, at least one. When there is nothing to answer it writes the error itself and reports
-// false: 404 SOURCE_NOT_FOUND for a project with no source, and the handler error for a failure
-// that could not be recorded on its row.
+// syncProjectSources imports every source of the request's project for a route of /api/v1, which
+// has not asked whether the caller sees the project: it asks projectSeen, then imports as
+// importProjectSources does, so a project the caller does not see is the 404 SOURCE_NOT_FOUND of
+// a project with no source.
 func (s *server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]model.ArchitectureSource, bool) {
+	seen, err := s.projectSeen(r.Context(), r.PathValue("key"))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
+	return s.importProjectSources(w, r, seen)
+}
+
+// importProjectSources imports every source of the request's project, when the caller sees it
+// (seen), and answers the rows in id order, at least one. When there is nothing to answer it
+// writes the error itself and reports false: 404 SOURCE_NOT_FOUND for a project with no source, or
+// one the caller does not see, and the handler error for a failure that could not be recorded on
+// its row. syncArchitectureV2 passes seen as true, having held the project to exist under the
+// caller's viewer (requireProjectV2).
+func (s *server) importProjectSources(w http.ResponseWriter, r *http.Request, seen bool) ([]model.ArchitectureSource, bool) {
 	key := r.PathValue("key")
-	results, err := s.deps.Architecture.SyncProject(r.Context(), key)
+	var results []architecture.SyncResult
+	var err error
+	if seen {
+		results, err = s.deps.Architecture.SyncProject(r.Context(), key)
+	}
 	if errors.Is(err, architecture.ErrNoSource) || (err == nil && len(results) == 0) {
 		writeError(w, r, apicode.SourceNotFound, "no architecture source configured for "+key)
 		return nil, false
@@ -401,6 +430,17 @@ func (s *server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]m
 		sources = append(sources, result.Source)
 	}
 	return sources, true
+}
+
+// projectSeen reads, under the request's viewer, whether a project the caller sees has the key. The
+// importer runs as the owner (plan D1), so a sync route asks this first and answers a project the
+// caller does not see as the importer answers a key no project has.
+func (s *server) projectSeen(ctx context.Context, key string) (bool, error) {
+	var seen bool
+	if err := s.deps.Store.Pool.QueryRow(ctx, `select exists (select 1 from projects where key = $1)`, key).Scan(&seen); err != nil {
+		return false, err
+	}
+	return seen, nil
 }
 
 func writeSourceNotFound(w http.ResponseWriter, r *http.Request, key, repo string) {

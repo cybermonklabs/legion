@@ -609,7 +609,9 @@ func TestARelayDropWithinTheBoundsCatchesTheSubscriptionUp(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	issue := createPlainIssue(t, handler, "TEST")
-	ctx, err := store.ForConcurrentRead(store.WithTransactionTracking(t.Context()))
+	// The subscription runs under the viewer a socket's context carries (withViewer): its replay
+	// reads the request store under that viewer and refuses a context that carries none.
+	ctx, err := store.ForConcurrentRead(store.WithTransactionTracking(asPerson(t, served, "alice")))
 	if err != nil {
 		t.Fatalf("mark the subscription's context for the pool: %v", err)
 	}
@@ -662,7 +664,7 @@ func TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	issue := createPlainIssue(t, handler, "TEST")
-	ctx, err := store.ForConcurrentRead(store.WithTransactionTracking(t.Context()))
+	ctx, err := store.ForConcurrentRead(store.WithTransactionTracking(asPerson(t, served, "alice")))
 	if err != nil {
 		t.Fatalf("mark the subscription's context for the pool: %v", err)
 	}
@@ -776,7 +778,7 @@ func TestAnEventCommittedDuringTheCatchUpIsSentOnce(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	issue := createPlainIssue(t, handler, "TEST")
-	ctx, err := store.ForConcurrentRead(store.WithTransactionTracking(t.Context()))
+	ctx, err := store.ForConcurrentRead(store.WithTransactionTracking(asPerson(t, served, "alice")))
 	if err != nil {
 		t.Fatalf("mark the subscription's context for the pool: %v", err)
 	}

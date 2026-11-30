@@ -586,12 +586,14 @@ func TestEveryIDRouteIsNamed(t *testing.T) {
 func routeProbePath(pattern string) string {
 	replacements := []struct{ from, to string }{
 		{"/projects/{key}", "/projects/TEST"},
+		{"/access-answers/{key}", "/access-answers/TEST"},
 		{"/issues/{key}", "/issues/TEST-1"},
 		{"/me/issues/{key}", "/me/issues/TEST-1"},
 		{"{id}", "00000000-0000-0000-0000-000000000001"},
 		{"{session_id}", "s1"},
 		{"{block_id}", "b1"},
 		{"{login}", "alice"},
+		{"{email}", "probe@example.com"},
 		{"{owner}", "owner"},
 		{"{repo}", "repo"},
 		{"{slug}", "spec"},
@@ -620,6 +622,8 @@ func routeProbeBody(route apiRoute) string {
 		return `{"state":"approved"}`
 	case "POST /api/v1/messages/{id}/reply", "POST /api/v1/comments/{id}/reply":
 		return `{"actor":{"kind":"session","id":"s1"},"attempt":1,"body":"probe"}`
+	case "PUT /api/v1/members/{email}", "PUT /api/v2/members/{email}":
+		return `{"member_kind":"full"}`
 	}
 	if probe, _, _, union := unionProbe(route, map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}}); union {
 		return probe
@@ -642,7 +646,7 @@ func authRefusal(response *httptest.ResponseRecorder) (bool, string) {
 		}
 		_ = json.Unmarshal(response.Body.Bytes(), &body)
 		switch body.Code {
-		case apicode.OAuthScopeRequired.V1Name(), "REPLY_FORBIDDEN", "ACCEPT_FORBIDDEN", "HANDOFF_FORBIDDEN":
+		case apicode.OAuthScopeRequired.V1Name(), apicode.AccessAccountRequired.V1Name(), "REPLY_FORBIDDEN", "ACCEPT_FORBIDDEN", "HANDOFF_FORBIDDEN":
 			return true, "403 " + body.Code
 		}
 	}
@@ -701,7 +705,11 @@ func personalTokenOwnedBy(t *testing.T, database *store.Store, owner string, sco
 // probe meets the check a priority of 0 makes.
 func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	issuer := newServiceTokenIssuer(t)
+	handler, database, _ := newTestServer(t, testServerOptions{
+		admins: []string{"alice"}, oidc: issuer.verifier(t), accessAccounts: []string{serviceTokenSubject},
+	})
+	service := issuer.mint(t, serviceTokenAudience)
 	personal := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove)
 	personOnly := personalTokenHolding(t, database, model.ScopePerson)
 	withP0 := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove, model.ScopeP0)
@@ -711,6 +719,11 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	probe := func(t *testing.T, route apiRoute, credential string) *httptest.ResponseRecorder {
 		t.Helper()
 		request := httptest.NewRequest(route.Method, routeProbePath(route.Pattern), bytes.NewReader([]byte(routeProbeBody(route))))
+		if accessAnswerPattern(route.Pattern) {
+			query := request.URL.Query()
+			query.Set("person", "alice")
+			request.URL.RawQuery = query.Encode()
+		}
 		request.Header.Set("Content-Type", "application/json")
 		switch credential {
 		case "cookie":
@@ -735,6 +748,10 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		response := probe(t, route, credential)
 		if refused, why := authRefusal(response); refused {
 			t.Fatalf("%s %s is %q but refuses a %s caller with %s: %s", route.Method, route.Pattern, route.Auth, credential, why, response.Body.String())
+		}
+		if (route.Pattern == "/api/v1/members" || route.Pattern == "/api/v1/members/{email}" ||
+			route.Pattern == "/api/v2/members" || route.Pattern == "/api/v2/members/{email}") && response.Code != http.StatusOK {
+			t.Fatalf("%s %s admitted an admin's %s credential but did not succeed: %d %s", route.Method, route.Pattern, credential, response.Code, response.Body.String())
 		}
 	}
 	expectRefused := func(t *testing.T, route apiRoute, credential string) {
@@ -774,9 +791,25 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 			case authBearer:
 				expectRefused(t, route, "anonymous")
 				expectRefused(t, route, "cookie")
-				expectAdmitted(t, route, "bearer")
+				if accessAnswerPattern(route.Pattern) {
+					expectRefused(t, route, "bearer")
+					expectRefused(t, route, personal)
+					expectAdmitted(t, route, service)
+				} else {
+					expectAdmitted(t, route, "bearer")
+				}
 			}
 		})
+	}
+}
+
+// accessAnswerPattern identifies the bearer rows that require an allowlisted service identity.
+func accessAnswerPattern(pattern string) bool {
+	switch pattern {
+	case "/api/v1/access/person", "/api/v1/access/projects/{key}", "/api/v2/access/person", "/api/v2/access-answers/{key}":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -881,6 +914,10 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		// The scope edit is the one route that was no row at all before INFRA-1017: it is the
 		// person's own, as the mint and the revoke beside it are.
 		"PATCH /api/v1/me/agent-tokens/{id}",
+		// The access routes name people or change who may see a project.
+		"PATCH /api/v1/projects/{key}/access",
+		"PUT /api/v1/projects/{key}/access/people/{email}",
+		"DELETE /api/v1/projects/{key}/access/people/{email}",
 	}
 	for _, name := range browserOnly {
 		route, declared := declaredRoute(name)

@@ -14,7 +14,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -100,15 +102,17 @@ func meaningPlanOf(
 		queryVector(), embedder.Identity()), settings...)
 }
 
-// planTreeOf is the plan Postgres builds for statement bound to arguments, under settings. It
-// runs in a transaction of its own, rolled back when the test ends, and answers the plan's root
-// node and the EXPLAIN output itself, which a failing test prints.
+// planTreeOf is the plan Postgres builds for statement bound to arguments, under settings, as the
+// request role runs it (plan D6): in a transaction of the database's request store
+// (storetest.Request) under searchPlanViewer, which has taken dispatch_app and the viewer's
+// settings before settings, rolled back when the test ends. It answers the plan's root node and
+// the EXPLAIN output itself, which a failing test prints.
 func planTreeOf(
 	t *testing.T, database *store.Store, statement string, arguments []any, settings ...string,
 ) (planNode, []byte) {
 	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
+	ctx := store.WithViewer(context.Background(), searchPlanViewer)
+	tx, err := storetest.Request(t, database).Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
@@ -380,15 +384,16 @@ func seesEveryRow(nodeType string) bool {
 // the table a scan reads, which is how a test asks what stands inside an arm's own limit
 // (TestTheScopedMeaningStatementReadsTheProjectIndex) rather than above it.
 type planNode struct {
-	NodeType    string     `json:"Node Type"`
-	Alias       string     `json:"Alias,omitempty"`
-	Relation    string     `json:"Relation Name,omitempty"`
-	IndexName   string     `json:"Index Name,omitempty"`
-	IndexCond   string     `json:"Index Cond,omitempty"`
-	RecheckCond string     `json:"Recheck Cond,omitempty"`
-	Filter      string     `json:"Filter,omitempty"`
-	JoinFilter  string     `json:"Join Filter,omitempty"`
-	Plans       []planNode `json:"Plans,omitempty"`
+	NodeType     string     `json:"Node Type"`
+	Alias        string     `json:"Alias,omitempty"`
+	Relation     string     `json:"Relation Name,omitempty"`
+	FunctionName string     `json:"Function Name,omitempty"`
+	IndexName    string     `json:"Index Name,omitempty"`
+	IndexCond    string     `json:"Index Cond,omitempty"`
+	RecheckCond  string     `json:"Recheck Cond,omitempty"`
+	Filter       string     `json:"Filter,omitempty"`
+	JoinFilter   string     `json:"Join Filter,omitempty"`
+	Plans        []planNode `json:"Plans,omitempty"`
 }
 
 // conditions are every condition the node carries, in no particular order.
@@ -441,6 +446,73 @@ func planString(t *testing.T, planJSON []byte) string {
 // reads (0010, and 20261108015800 takes its pending list off).
 const issuesSearchIndex = "issues_search"
 
+// searchPlanViewer is the viewer the plans of this file are read under as the request role: open,
+// in a deployment that holds a private project, so no policy takes its fast path. What a plan
+// reads does not move with the viewer, whose settings the policies read as the statement runs.
+var searchPlanViewer = model.Viewer{Open: true, AnyPrivate: true}
+
+// searchRequestRole is plan D2's settings statement for searchPlanViewer, written out whole, for a
+// plan read on a connection of the system pool's (a prepared statement's generic plan, which the
+// request pool, handing out no connection, cannot prepare): it takes dispatch_app and the
+// viewer's settings for the rest of the transaction, as the request pool's own statement does,
+// with each of the six settings that statement sends, the empty credential of a viewer with none.
+const searchRequestRole = `select set_config('role', 'dispatch_app', true), set_config('dispatch.viewer_sees', '', true),
+	set_config('dispatch.viewer_person', '', true), set_config('dispatch.viewer_open', 'true', true),
+	set_config('dispatch.viewer_session', '', true), set_config('dispatch.viewer_private', 'true', true),
+	set_config('dispatch.viewer_credential', '', true)`
+
+// requestPlanWithoutSeqScans is planWithoutSeqScans as the request role runs statement: in a
+// transaction of database's request store (storetest.Request) under searchPlanViewer.
+func requestPlanWithoutSeqScans(t *testing.T, database *store.Store, statement string, arguments ...any) json.RawMessage {
+	t.Helper()
+	ctx := store.WithViewer(context.Background(), searchPlanViewer)
+	tx, err := storetest.Request(t, database).Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the plan's transaction as the request role: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, "set local enable_seqscan = off"); err != nil {
+		t.Fatalf("disable sequential scans: %v", err)
+	}
+	var raw []byte
+	if err := tx.QueryRow(ctx, "explain (format json) "+statement, arguments...).Scan(&raw); err != nil {
+		t.Fatalf("explain the statement as the request role: %v", err)
+	}
+	return explaintest.OnePlan(t, raw)
+}
+
+// candidatePlanWithoutSeqScans is the plan of the body of function, an owner-run candidate
+// function of plan D6's form F3, as the function runs it: as its owner, bound to arguments, with
+// sequential scans off. A statement's own plan shows the function as a Function Scan and nothing
+// of what it reads, so a test of the index a read keeps reads it here; the body is read from
+// pg_proc, so it is the text the function runs.
+func candidatePlanWithoutSeqScans(t *testing.T, database *store.Store, function string, arguments ...any) json.RawMessage {
+	t.Helper()
+	return planWithoutSeqScans(t, database, lookupBody(t, database, function), arguments...)
+}
+
+// lookupBody is the body of the owner-run function, read from pg_proc: the statement the function
+// runs as its owner, which a plan test explains bound to the function's arguments.
+func lookupBody(t *testing.T, database *store.Store, function string) string {
+	t.Helper()
+	var body string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select p.prosrc from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = $1`, function).Scan(&body); err != nil {
+		t.Fatalf("read the body of %s: %v", function, err)
+	}
+	return body
+}
+
+// planCallsFunction reports whether the plan reads function through a Function Scan.
+func planCallsFunction(t *testing.T, plan json.RawMessage, function string) bool {
+	t.Helper()
+	var root planNode
+	if err := json.Unmarshal(plan, &root); err != nil {
+		t.Fatalf("decode the plan tree: %v", err)
+	}
+	return root.find(func(node planNode) bool { return node.FunctionName == function }) != nil
+}
+
 // The issue arm's vector match is an index condition of its own, which is what lets the planner
 // read issues_search for it. Before INFRA-1042 the arm made one predicate do two jobs -
 // `(i.search @@ q.tsq or i.key = any(q.own_keys))` - and the plan carried that OR whole, as a
@@ -449,11 +521,14 @@ const issuesSearchIndex = "issues_search"
 // index answers it; the issues the query names by key are a second arm, read through the
 // primary key.
 //
-// Two things are held. The vector match is read from issues_search under a condition naming
-// nothing but the match, and no condition anywhere in the plan tests the vector and the key
-// together, which is the shape that cost the arm its index.
+// Under row security the match is the arm's candidate function's (dispatch_issue_matches, plan
+// D6's form F3), since `@@` is not leakproof and no index serves it for the request role. Three
+// things are held. The statement, planned as the request role runs it, calls the function; the
+// function's body reads issues_search under a condition naming nothing but the match; and no
+// condition of either plan tests the vector and the key together, which is the shape that cost
+// the arm its index.
 //
-// Sequential scans are off for the plan, as every plan test in this package runs: a fixture of a
+// Sequential scans are off for the plans, as every plan test in this package runs: a fixture of a
 // handful of rows is read fastest whole whatever indexes exist, so this says the arm's shape
 // permits the index scan, which is the claim under test. What a corpus of production's size
 // makes the planner choose is scripts/search-measure's to measure.
@@ -463,54 +538,62 @@ func TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch(t *testing.T) {
 	createInteractionIssue(t, handler, "SRCH", "Navigation instruments", "The astrolabe measures altitude.\n")
 
 	parameters := searchParameters{text: "astrolabe", limit: searchDefaultLimit}
-	plan := planWithoutSeqScans(t, database, searchQuery, searchQueryArguments(parameters)...)
+	plan := requestPlanWithoutSeqScans(t, database, searchQuery, searchQueryArguments(parameters)...)
+	if !planCallsFunction(t, plan, "dispatch_issue_matches") {
+		t.Fatalf("the plan under the request role does not call dispatch_issue_matches, so the issue arm's match is not its candidate function's:\n%s", plan)
+	}
+	candidates := candidatePlanWithoutSeqScans(t, database, "dispatch_issue_matches", "'astrolabe'", "")
 
 	matched := false
-	for _, scan := range explaintest.IndexScans(t, plan) {
+	for _, scan := range explaintest.IndexScans(t, candidates) {
 		if scan.Index != issuesSearchIndex {
 			continue
 		}
 		matched = true
 		if !strings.Contains(scan.Cond, "@@") {
-			t.Errorf("%s is read under %q, want the tsquery match as its condition:\n%s", issuesSearchIndex, scan.Cond, plan)
+			t.Errorf("%s is read under %q, want the tsquery match as its condition:\n%s", issuesSearchIndex, scan.Cond, candidates)
 		}
 	}
 	if !matched {
-		t.Fatalf("no scan of the plan reads %s, so the issue arm's vector match is no index condition:\n%s",
-			issuesSearchIndex, plan)
+		t.Fatalf("no scan of dispatch_issue_matches' body reads %s, so the issue arm's vector match is no index condition:\n%s",
+			issuesSearchIndex, candidates)
 	}
 
-	var root planNode
-	if err := json.Unmarshal(plan, &root); err != nil {
-		t.Fatalf("decode the plan tree: %v", err)
-	}
-	both := root.find(func(node planNode) bool {
-		for _, condition := range node.conditions() {
-			if strings.Contains(condition, "@@") && strings.Contains(condition, "own_keys") {
-				return true
-			}
+	for _, read := range []json.RawMessage{plan, candidates} {
+		var root planNode
+		if err := json.Unmarshal(read, &root); err != nil {
+			t.Fatalf("decode the plan tree: %v", err)
 		}
-		return false
-	})
-	if both != nil {
-		t.Fatalf("the plan still tests the vector and the issue's key in one condition at %s, which no index serves:\n%s",
-			both.NodeType, plan)
+		both := root.find(func(node planNode) bool {
+			for _, condition := range node.conditions() {
+				if strings.Contains(condition, "@@") && strings.Contains(condition, "own_keys") {
+					return true
+				}
+			}
+			return false
+		})
+		if both != nil {
+			t.Fatalf("the plan still tests the vector and the issue's key in one condition at %s, which no index serves:\n%s",
+				both.NodeType, read)
+		}
 	}
 }
 
-// searchPlanSettings is what the plans of the search statements below are read under.
-// Sequential scans off alone is not enough, for the reason refs' planSettings gives: the planner
-// can still hash or merge a whole relation into a join, reading it under a node that carries no
-// index condition, so both are off as well, and what is left is the nested loop over an index
-// each arm is written for. Sorts are off for the reason
-// TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan gives: on a fixture's few rows a meaning
-// arm is read through embeddings_pkey and sorted whatever its shape, rather than ordered by the
-// HNSW index its shape permits. Incremental sorts are off with them, or the planner keeps a sort
-// off a `distinct on` by reading the table it is keyed on whole in that key's order (the comment
-// arm's comments, through comments_pkey) and sorting the rest of each group, where with both off
-// it sorts what it read through the arm's own index. So a plan says what the statement's shape
-// permits, not what a corpus's planner would choose.
+// searchPlanSettings is what the plans of the search statements below are read under. The
+// request role and searchPlanViewer's settings come first (searchRequestRole), so each plan is the
+// one a request runs under row security (plan D6). Sequential scans off alone is not enough, for
+// the reason refs' planSettings gives: the planner can still hash or merge a whole relation into a
+// join, reading it under a node that carries no index condition, so both are off as well, and
+// what is left is the nested loop over an index each arm is written for. Sorts are off for the
+// reason TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan gives: on a fixture's few rows a
+// meaning arm is read through embeddings_pkey and sorted whatever its shape, rather than ordered
+// by the HNSW index its shape permits. Incremental sorts are off with them, or the planner keeps a
+// sort off a `distinct on` by reading the table it is keyed on whole in that key's order (the
+// comment arm's comments, through comments_pkey) and sorting the rest of each group, where with
+// both off it sorts what it read through the arm's own index. So a plan says what the statement's
+// shape permits, not what a corpus's planner would choose.
 var searchPlanSettings = []string{
+	searchRequestRole,
 	"set local enable_seqscan = off",
 	"set local enable_hashjoin = off",
 	"set local enable_mergejoin = off",
@@ -828,12 +911,15 @@ var searchIndexScanTypes = []string{"Index Scan", "Index Only Scan", "Bitmap Ind
 // TestEverySearchStatementReadsEachGrowingTableThroughAnIndex holds that each of the four
 // statements a search runs, in each of the 32 sets of kinds searchKinds.statements builds them
 // for, in the generic plan a prepared statement settles on and in the plan with the values the
-// route binds, reads every table that grows with the data through an index condition
+// route binds, each as the request role runs it under row security (searchPlanSettings), reads
+// every table that grows with the data through an index condition
 // (explaintest.ScansWithoutIndexCond), and its meaning arms read no artifact_versions. Every
 // table the statements read grows with the data but projects, so the reads allowed without an
-// index condition are three: an HNSW Index Scan, which orders by a distance and takes no
-// condition (its "Order By" holds the distance); a Bitmap Index Scan of a GIN index, a keyword
-// arm's match; and a whole read of projects.
+// index condition are two: an HNSW Index Scan, which orders by a distance and takes no condition
+// (its "Order By" holds the distance), and a whole read of projects. A keyword arm's match is its
+// candidate function's (searchKeywordLegs), a Function Scan, which reads the arm's GIN index in a
+// plan of its own (TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch,
+// TestEveryDocumentArmSearchesTheDocumentSearchIndex); the arm reads each match by its key.
 //
 // The fixture is newDocumentSearchFixture's two thousand documents, and two thousand each of
 // issues, comments, asks and messages and ten thousand document blocks beside them
@@ -892,7 +978,6 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 						switch {
 						case relation == "projects":
 						case node.Type == "Index Scan" && method == "hnsw" && strings.Contains(node.OrderBy, "<=>"):
-						case node.Type == "Bitmap Index Scan" && method == "gin":
 						default:
 							t.Errorf("%s, %s plan: %s reads %s with no index condition (under %q)",
 								name, plan.mode, node, relation, node.Subplan)

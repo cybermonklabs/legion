@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/ghrename"
@@ -129,6 +130,11 @@ type listenerDeps struct {
 	// left of the test binary's deadline here, so the budget does not count the test's work, which
 	// a loaded machine slows as it slows the bus.
 	registrationBudget time.Duration
+	// privateProjects is the listener's view of envoy_private_projects (private_projects.go):
+	// which projects are closing or private and who sees them. The publish and send routes answer
+	// a project's message 503 private_projects_unconfirmed while it has failed closed. nil, in a
+	// test that builds the handlers without it, is an all-public listener that is always current.
+	privateProjects *privateProjects
 }
 
 // registrationBudgetOr is the registration's budget (registrationBudget): sendRequestBudget unless
@@ -545,17 +551,25 @@ func roleLaneInactive(lane *bus.Client) bool {
 }
 
 // checkRoleLane is the self-health probe's check of the role lane: errRoleLaneInactive while the
-// lane is inactive (roleLaneInactive). When the server refused the lane's subscription on a
-// connection that stays connected, the check first sends the subscription again
-// (bus.Client.ResendRefusedCore), in the shared queue group and then in the machine's. The server
-// applies a grant change by a reload of its configuration, which keeps the connection, so this
-// send is what brings the lane back after a reload gives the grant back. The probe reports the
-// lane as it found it, and the next probe reads the lane the send left.
+// lane is inactive (roleLaneInactive), as the probe found it. Every probe first sends again each of
+// the lane's subscriptions the server refused on a connection that stays connected
+// (bus.Client.ResendRefusedCore, which sends nothing when none is refused), in the shared queue
+// group and then in the machine's: the public role lane, and the private one
+// (private.*.notifications.role.>), whose refusal leaves the public lane serving and so the lane
+// active (D13 of dispatch://INFRA-6179). The server applies a grant change by a reload of its
+// configuration, which keeps the connection, so this send is what brings either back after a
+// reload gives its grant back. The probe reports the lane as it found it, and the next probe reads
+// the lane the send left; a failed send fails the probe only while the lane is inactive.
 func checkRoleLane(lane *bus.Client) error {
-	if !roleLaneInactive(lane) {
+	if lane == nil {
 		return nil
 	}
-	if err := lane.ResendRefusedCore(); err != nil {
+	inactive := roleLaneInactive(lane)
+	err := lane.ResendRefusedCore()
+	switch {
+	case !inactive:
+		return nil
+	case err != nil:
 		return fmt.Errorf("%w: sending it again failed: %w", errRoleLaneInactive, err)
 	}
 	return errRoleLaneInactive
@@ -902,7 +916,7 @@ func dependencyUnavailable(dependency string, err error) string {
 // main registers the paths: the routes answer 503 until they are.
 type webhookRoute struct {
 	path    string
-	handler func(webhook.Publisher, *cistore.Store) http.Handler
+	handler func(webhook.SlackPublisher, *cistore.Store) http.Handler
 }
 
 // webhookBodyRefusedMetric counts the webhook deliveries the body budget turned away with a 503
@@ -920,20 +934,43 @@ const webhookBodyRefusedMetric = "envoy_webhook_body_refused_total"
 // Every route publishes through the rename publisher, which costs the Slack route nothing: a pair
 // names a GitHub repository, and a subject that is not `notifications.github.<owner>.<name>.…`
 // names none, so the Slack route publishes each envelope once, on its own subject.
-func webhookRoutes(cfg *webhook.WebhookConfig, refused *metrics.Counter) []webhookRoute {
+//
+// The Slack route answers every event 503 private_projects_unconfirmed while view, the listener's
+// view of envoy_private_projects, has failed closed (refuseUnconfirmed): a channel's event may be
+// a private project's, which only a current view can tell. nil is an all-public listener.
+func webhookRoutes(cfg *webhook.WebhookConfig, refused *metrics.Counter, view *privateProjects) []webhookRoute {
 	bodies := webhook.NewBodyBudget(cfg.BodyBudget, refused)
 	var routes []webhookRoute
 	if github := cfg.GitHub; github != nil {
-		routes = append(routes, webhookRoute{"/webhook/github", func(publisher webhook.Publisher, ciStore *cistore.Store) http.Handler {
+		routes = append(routes, webhookRoute{"/webhook/github", func(publisher webhook.SlackPublisher, ciStore *cistore.Store) http.Handler {
 			return webhook.GitHubHandler(github.Secret, github.MentionTrigger, github.ReviewerAppID, github.VerdictAppID, publisher, ciStore, bodies)
 		}})
 	}
 	if slack := cfg.Slack; slack != nil {
-		routes = append(routes, webhookRoute{"/webhook/slack", func(publisher webhook.Publisher, _ *cistore.Store) http.Handler {
-			return webhook.SlackHandler(slack.Secret, publisher, bodies)
+		routes = append(routes, webhookRoute{"/webhook/slack", func(publisher webhook.SlackPublisher, _ *cistore.Store) http.Handler {
+			events := webhook.SlackHandler(slack.Secret, publisher, bodies, view.slackChannel)
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if refuseUnconfirmed(w, view, nil) {
+					return
+				}
+				events.ServeHTTP(w, r)
+			})
 		}})
 	}
 	return routes
+}
+
+// webhookPublisher is the webhook routes' webhook.SlackPublisher: their rename publisher alongside
+// the bus client, so a Slack event of a private project's channel can store its envelope on the
+// project's private subject (PublishStoredAs) while keeping item.Topic public, and GitHub events
+// still publish through the rename publisher.
+type webhookPublisher struct {
+	webhook.Publisher
+	client *bus.Client
+}
+
+func (p webhookPublisher) PublishStoredAs(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
+	return p.client.PublishStoredAs(ctx, subject, item, msgID)
 }
 
 // newHTTPServer is the listener's HTTP server over handler. Every route reads its header and body
@@ -954,7 +991,7 @@ func newHTTPServer(handler http.Handler) *http.Server {
 // (nil without the GitHub route) and opens the webhook gate onto them. A webhook waits on nothing
 // else, not even the interest and session caches /v1 waits on, and GitHub does not redeliver a
 // delivery refused while they warm.
-func openWebhooks(gate *startingGate, hooks []webhookRoute, publisher webhook.Publisher, ciStore *cistore.Store) {
+func openWebhooks(gate *startingGate, hooks []webhookRoute, publisher webhook.SlackPublisher, ciStore *cistore.Store) {
 	routes := http.NewServeMux()
 	for _, hook := range hooks {
 		routes.Handle(hook.path, hook.handler(publisher, ciStore))
@@ -1305,13 +1342,21 @@ func runListener(credentialWait time.Duration) {
 	// only /healthz reads. The webhook paths reach their gate bare. /v1 reaches its gate through
 	// v1API, which answers the closed gate before apiAuth judges any credential, so a starting
 	// listener spends no request's DPoP proof.
-	webhookGate, v1Gate := newStartingGate("webhook", logger), newStartingGate("v1", logger)
-	hooks := webhookRoutes(webhookCfg, met.NewCounter(webhookBodyRefusedMetric, "Webhook deliveries answered 503 because their body found no room in the listener's webhook body budget within the route's room wait, by route path"))
+	//
+	// Both gates also wait for the first answer of the listener's view of envoy_private_projects
+	// (private_projects.go), which starts once NATS is connected (Phase 5): a refusal, a missing
+	// bucket or its copy's first complete read. A request or a webhook event before it gets the
+	// gate's "service starting", never the view's fail-closed 503 private_projects_unconfirmed.
+	privateProjects := newPrivateProjects(logger)
+	webhookGate := newStartingGate("webhook", logger, privateProjects.answeredCh())
+	v1Gate := newStartingGate("v1", logger, privateProjects.answeredCh())
+	hooks := webhookRoutes(webhookCfg, met.NewCounter(webhookBodyRefusedMetric, "Webhook deliveries answered 503 because their body found no room in the listener's webhook body budget within the route's room wait, by route path"), privateProjects)
 	for _, hook := range hooks {
 		mux.Handle(hook.path, webhookGate)
 	}
 	// Serve /v1/* on the listener port for local plugin registration.
 	apiAuthConfig.requests = newListenerRequests(met)
+	apiAuthConfig.privateProjects = privateProjects
 	registerIssuerGauge(met, apiAuthConfig)
 	apiAuthConfig.route = v1Gate.route
 	v1Handler := v1API(apiAuthConfig, v1Gate)
@@ -1357,6 +1402,11 @@ func runListener(credentialWait time.Duration) {
 		// operator looks for in the hub's authorization (startFailureLine); err names the step.
 		log.Fatal(startFailureLine(err, start, os.LookupEnv))
 	}
+	// The view of envoy_private_projects starts on the connected client, beside the rest of the
+	// start, so its first answer, which both gates wait for, comes while the stores below open. An
+	// edge listener's grant refuses the bucket, which the view reads as no project closing or
+	// private (D15 of dispatch://INFRA-6179). The client's drain ends its watcher.
+	privateProjects.start(client)
 	// starting is the context the bucket opens below run under, and it is context.Background() on
 	// purpose: do not replace it with a context a signal ends. The opens wait on the cluster until
 	// it answers them (a bucket's create, a raise's copies, a member applying a create, a stream's
@@ -1426,7 +1476,7 @@ func runListener(credentialWait time.Duration) {
 	// carries the configured pairs, which the start-up line above names; a listener with no GitHub
 	// route configures none and publishes exactly what the client publishes.
 	publisher := ghrename.Publishing(client, renames, logger)
-	openWebhooks(webhookGate, hooks, publisher, ciStore)
+	openWebhooks(webhookGate, hooks, webhookPublisher{Publisher: publisher, client: client}, ciStore)
 	logger.Info("envoy-listener webhooks open (NATS connected)")
 
 	// The registry and its cache watcher log through the listener's own handler, so its role-restore
@@ -1668,7 +1718,7 @@ func runListener(credentialWait time.Duration) {
 	// it did before the hand-off existed.
 	var handoff *legionHandoff
 	if edge == nil {
-		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger}
+		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger, privateProjects: privateProjects}
 	}
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
@@ -1725,6 +1775,9 @@ func runListener(credentialWait time.Duration) {
 		// of this configuration reads, given its source below once the session delivery is open
 		// (consumerGrantAnswer).
 		consumerGrant: &consumerGrantAnswer{},
+		// The view of envoy_private_projects the routes read too, which says the form each
+		// message this configuration forwards, keeps, copies or reports on is stored in (inForm).
+		privateProjects: privateProjects,
 	}
 	// The role lane's forwards run off its handler (roleForwarder): the handler resolves each
 	// role message's holder and hands the forward over, and the forwards to one holder are
@@ -1770,6 +1823,10 @@ func runListener(credentialWait time.Duration) {
 	// remembers a refusal for its episode (sessionDelivery.holdsConsumerGrant). The configuration
 	// and each copy made of it already hold the answer this sets.
 	deliveryConfig.consumerGrant.set(delivery.holdsConsumerGrant)
+	// The view of envoy_private_projects says which projects of each session's admission give it
+	// private consumer filters (sessionDelivery.withPrivateFilters) and which frames its relay
+	// holds (sessionRelays.privateVerdict); it is set before the relays start and /v1 opens.
+	delivery.privateProjects = privateProjects
 	// The relay hears registrations from the moment /v1 opens, and relays once this task holds its
 	// machine's durable binding (below). An edge listener's relay takes its receipts under its
 	// machine's receipt family (natsgrant.EdgeRelayReplyPrefix), on which the replica serving the
@@ -1781,6 +1838,10 @@ func runListener(credentialWait time.Duration) {
 		client.Conn.Close()
 		os.Exit(1)
 	}
+	// A change of the view builds again the consumer filters of the sessions it touches
+	// (followPrivateProjects), so a bucket change that no longer gives a session a project takes
+	// that project's private filters away with no new registration.
+	relays.followPrivateProjects()
 	// An edge listener serves its sessions' relay sockets on a NATS connection of the sockets'
 	// own, as the main client's but for its name, whose slow consumers stay off the main
 	// connection's last error (confirmPublished reads it); every other listener serves none.
@@ -1860,6 +1921,7 @@ func runListener(credentialWait time.Duration) {
 		dispatchPrincipal:   dispatchPrincipal,
 		relaySockets:        sockets,
 		repositories:        repositories,
+		privateProjects:     privateProjects,
 	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
 

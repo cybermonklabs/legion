@@ -1,0 +1,1369 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// TestDispatchRLSReadsWritesAndSearch holds plan.md's trace rows of R1 and R3 for the API
+// (INFRA-6168): one world (newRLSWorld) whose server runs every request on the request store, as
+// dispatch_app under the caller's viewer, and the work before the viewer on the system store.
+// In it HUSH and VEIL are private and owned by alice; HUSH lists the group crew, whose limited
+// member is lena; VEIL and the public LIST list the limited member liam; una is a limited member
+// no list names; bob is a full member no list names. Each row drives the real HTTP surface with
+// real credentials: the sign-in (the test header identity), broker tokens, personal tokens and a
+// results token. A row that writes is placed after the rows that read what it could change.
+func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
+	t.Parallel()
+	w := newRLSWorld(t)
+	open, hush := w.content[rlsOpen], w.content[rlsHush]
+	bob := w.browser(rlsMember)
+	hidden := w.hiddenMarks(rlsHush, rlsVeil)
+
+	// R1: the single visibility rule (plan D8).
+	t.Run("limited_member_through_group_reads_project", func(t *testing.T) {
+		w.requireSight(t, "lena, a limited member of crew, which HUSH lists,", w.browser(rlsGrouped), rlsHush)
+		if projects := listedProjects(t, w.browser(rlsGrouped)); !slices.Equal(projects, []string{rlsHush}) {
+			t.Errorf("lena's projects are %v, want HUSH alone, which lists her group", projects)
+		}
+	})
+	t.Run("limited_member_listed_directly_reads_project", func(t *testing.T) {
+		w.requireSight(t, "liam, a limited member VEIL and LIST list,", w.browser(rlsListed), rlsVeil, rlsList)
+		if projects := listedProjects(t, w.browser(rlsListed)); !slices.Equal(projects, []string{rlsList, rlsVeil}) {
+			t.Errorf("liam's projects are %v, want LIST and VEIL, which list him", projects)
+		}
+	})
+	t.Run("limited_member_not_listed_reads_no_public_project", func(t *testing.T) {
+		if sees(t, w.browser(rlsListed), open.issue) {
+			t.Errorf("liam, a limited member, reads %s of the public project OPEN, which lists him nowhere", open.issue)
+		}
+		if !sees(t, bob, open.issue) {
+			t.Errorf("bob, a full member, does not read %s of the public project OPEN", open.issue)
+		}
+	})
+	// The architect's row (ruling on departure 6): an open viewer passes a public project by the
+	// project's own visibility, and that arm never passes a limited member's credential.
+	t.Run("a_limited_member_does_not_see_a_public_project_its_list_does_not_name", func(t *testing.T) {
+		w.requireSight(t, "una, a limited member no list names,", w.browser(rlsUnlisted))
+		if projects := listedProjects(t, w.browser(rlsUnlisted)); len(projects) != 0 {
+			t.Errorf("una's projects are %v, want none: a limited member sees a public project only where a list names it", projects)
+		}
+		w.requireSight(t, "una's broker token listing nothing", w.brokered(w.personToken(rlsUnlisted)))
+	})
+	t.Run("token_listing_none_sees_public_only", func(t *testing.T) {
+		w.requireSight(t, "alice's broker token listing nothing", w.brokered(w.personToken(rlsOwner)), rlsOpen, rlsList)
+	})
+	// Plan D6's owner lookups by a key (the architect's conditions on departures 20 to 22): each
+	// hands its statement keys alone, which the statement reads again under the caller's row
+	// security, so bob, who does not see HUSH, reads none of HUSH's rows through it. Each row is
+	// written as the owner in a transaction that is rolled back, and read as the owner and then as
+	// the request role under bob's viewer.
+	t.Run("the_session_asks_lookup_answers_no_ask_of_a_hidden_projects_session", func(t *testing.T) {
+		hush := w.content[rlsHush]
+		requireLookupHidesHush(t, w, "the agents list's open ask counts of HUSH's session",
+			[]string{fmt.Sprintf(`insert into asks (issue_key, author, question) values ('%s', jsonb_build_object('kind', 'session', 'id', '%s'), 'Which way?')`, hush.issue, hush.session)},
+			func(ctx context.Context, tx pgx.Tx) int {
+				return lookupRowCount(t, ctx, tx, agentOpenAskCountsQuery, []string{hush.session})
+			})
+	})
+	t.Run("the_anchored_asks_lookup_answers_no_ask_of_a_hidden_project", func(t *testing.T) {
+		hush, open := w.content[rlsHush], w.content[rlsOpen]
+		requireLookupHidesHush(t, w, "the graph_edges arm of the asks anchored to OPEN's spec",
+			[]string{fmt.Sprintf(`insert into asks (issue_key, author, question, anchor) values ('%s', '{"kind":"user","id":"alice"}', 'Anchored?', jsonb_build_object('artifact_id', '%s'))`, hush.issue, open.spec)},
+			func(ctx context.Context, tx pgx.Tx) int {
+				return lookupRowCount(t, ctx, tx, `select g.from_id from graph_edges g join asks k on k.id::text = g.from_id
+					where g.to_kind = 'artifact' and g.to_id = (select ref_key from artifacts where id = $1::uuid)
+					  and g.kind = 'anchored_to' and g.from_kind = 'ask' and k.issue_key = $2`, open.spec, hush.issue)
+			})
+	})
+	t.Run("the_anchored_comments_lookup_answers_no_comment_of_a_hidden_project", func(t *testing.T) {
+		hush, open := w.content[rlsHush], w.content[rlsOpen]
+		requireLookupHidesHush(t, w, "the graph_edges arm of the comments anchored to OPEN's spec",
+			[]string{fmt.Sprintf(`insert into comments (issue_key, author, body, anchor) values ('%s', '{"kind":"user","id":"alice"}', 'Anchored', jsonb_build_object('artifact_id', '%s'))`, hush.issue, open.spec)},
+			func(ctx context.Context, tx pgx.Tx) int {
+				return lookupRowCount(t, ctx, tx, `select g.from_id from graph_edges g join comments c on c.id::text = g.from_id
+					where g.to_kind = 'artifact' and g.to_id = (select ref_key from artifacts where id = $1::uuid)
+					  and g.kind = 'anchored_to' and g.from_kind = 'comment' and c.issue_key = $2`, open.spec, hush.issue)
+			})
+	})
+	t.Run("the_owner_windows_lookup_answers_no_window_of_a_hidden_document", func(t *testing.T) {
+		hush := w.content[rlsHush]
+		requireLookupHidesHush(t, w, "the block states of HUSH's spec",
+			[]string{fmt.Sprintf(`insert into embeddings (kind, id, text_snapshot, content_hash, covers, project_key) values ('%s', '%s#w1', 'Text', 'h', array['b1'], '%s')`, refs.DocumentWindowKind, hush.spec, rlsHush)},
+			func(ctx context.Context, tx pgx.Tx) int {
+				states, err := refs.BlockEmbeddingStates(ctx, tx, refs.DocumentWindowKind, hush.spec)
+				if err != nil {
+					t.Fatalf("read the block states of HUSH's spec: %v", err)
+				}
+				return len(states)
+			})
+	})
+	// Plan D6 group G's lookups: a stored head attributed to HUSH's issue, read by its repository
+	// and commit, by its repository and number, and by its repository and branch, and HUSH's
+	// issue's external link read by its URL.
+	hushHeads := func() []string {
+		hush := w.content[rlsHush]
+		return []string{fmt.Sprintf(`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
+			values ('Hush/Repo', 7, 'hushed-head', 'hushed-branch', 'main', 'merged', '%s')`, hush.issue)}
+	}
+	t.Run("the_heads_at_commit_lookup_answers_no_head_of_a_hidden_project", func(t *testing.T) {
+		requireLookupHidesHush(t, w, "HeadStoredAt of HUSH's pull request's head", hushHeads(), func(ctx context.Context, tx pgx.Tx) int {
+			stored, err := delivery.HeadStoredAt(ctx, tx, "hush/repo", "hushed-head", delivery.HeadAnswers{})
+			if err != nil {
+				t.Fatalf("read HeadStoredAt of HUSH's pull request's head: %v", err)
+			}
+			if stored {
+				return 1
+			}
+			return 0
+		})
+	})
+	t.Run("the_head_of_lookup_answers_no_head_of_a_hidden_project", func(t *testing.T) {
+		requireLookupHidesHush(t, w, "MergedPullRequestOf HUSH's pull request", hushHeads(), func(ctx context.Context, tx pgx.Tx) int {
+			_, found, err := delivery.MergedPullRequestOf(ctx, tx, "hush/repo", 7, delivery.HeadAnswers{})
+			if err != nil {
+				t.Fatalf("read MergedPullRequestOf HUSH's pull request: %v", err)
+			}
+			if found {
+				return 1
+			}
+			return 0
+		})
+	})
+	t.Run("the_heads_merged_from_lookup_answers_no_head_of_a_hidden_project", func(t *testing.T) {
+		requireLookupHidesHush(t, w, "LandingOf HUSH's pull request's branch", hushHeads(), func(ctx context.Context, tx pgx.Tx) int {
+			merged, err := delivery.LandingOf(ctx, tx, "hush/repo", "hushed-branch", delivery.HeadAnswers{})
+			if err != nil {
+				t.Fatalf("read LandingOf HUSH's pull request's branch: %v", err)
+			}
+			return len(merged)
+		})
+	})
+	t.Run("the_links_at_url_lookup_answers_no_link_of_a_hidden_project", func(t *testing.T) {
+		hush := w.content[rlsHush]
+		const url = "https://github.com/hush/repo/pull/7"
+		requireLookupHidesHush(t, w, "the external links of HUSH's issue at a pull request's URL",
+			[]string{fmt.Sprintf(`insert into issue_external_links (issue_key, url, kind) values ('%s', '%s', 'github_pull')`, hush.issue, url)},
+			func(ctx context.Context, tx pgx.Tx) int {
+				return lookupRowCount(t, ctx, tx, `select l.issue_key from issue_external_links l
+					where l.url in (select found.url from dispatch_issue_links_at_url($1::text[]) found)`, []string{url})
+			})
+	})
+	t.Run("token_listing_one_private_sees_it", func(t *testing.T) {
+		w.requireSight(t, "alice's broker token listing HUSH", w.brokered(w.personToken(rlsOwner, rlsHush)), rlsOpen, rlsHush, rlsList)
+	})
+	t.Run("token_listing_two_private_sees_both", func(t *testing.T) {
+		w.requireSight(t, "alice's broker token listing HUSH and VEIL", w.brokered(w.personToken(rlsOwner, rlsHush, rlsVeil)), rlsOpen, rlsHush, rlsVeil, rlsList)
+	})
+	t.Run("limited_members_token_list_keeps_public_projects_its_person_sees", func(t *testing.T) {
+		w.requireSight(t, "liam's broker token listing nothing", w.brokered(w.personToken(rlsListed)), rlsList)
+		w.requireSight(t, "liam's broker token listing VEIL", w.brokered(w.personToken(rlsListed, rlsVeil)), rlsVeil, rlsList)
+	})
+	t.Run("personal_token_listing_private_p_sees_p", func(t *testing.T) {
+		w.requireSight(t, "alice's personal token listing HUSH", w.personal(w.personalToken(t, rlsOwner, rlsHush)), rlsOpen, rlsHush, rlsList)
+	})
+	t.Run("the_same_personal_token_with_an_empty_list_does_not_see_p", func(t *testing.T) {
+		token := w.personalToken(t, rlsOwner, rlsHush)
+		if !sees(t, w.personal(token), hush.issue) {
+			t.Fatalf("alice's personal token listing HUSH does not read %s", hush.issue)
+		}
+		w.setTokenList(t, token)
+		w.requireSight(t, "the same personal token with its list emptied", w.personal(token), rlsOpen, rlsList)
+	})
+	t.Run("results_token_writes_only_its_project", func(t *testing.T) {
+		answer := resultsOnlyToken(w.caller.jkt, rlsOpen)
+		token := w.brokerToken(answer)
+		result := func(project string) *httptest.ResponseRecorder {
+			return w.presenting(t, token, http.MethodPost, "/api/v1/projects/"+project+"/results", passOf("k1"))
+		}
+		if other := result(rlsList); other.Code != http.StatusForbidden || !strings.Contains(other.Body.String(), apicode.ProjectScope.V1Name()) {
+			t.Errorf("the results token of OPEN writing LIST's results: status=%d body=%s, want 403 %s", other.Code, other.Body.String(), apicode.ProjectScope.V1Name())
+		}
+		answeredAsMissing(t, "the results token of OPEN writing a hidden project's results", result(rlsHush), result(rlsMissingProject), rlsHush, rlsMissingProject)
+		if own := result(rlsOpen); strings.Contains(own.Body.String(), apicode.ProjectScope.V1Name()) {
+			t.Errorf("the results token of OPEN writing OPEN's results is refused %s: %s", apicode.ProjectScope.V1Name(), own.Body.String())
+		}
+	})
+
+	// R3: reads.
+	t.Run("hidden_issue_artifact_comment_ask_message_project_read_answers_as_missing", func(t *testing.T) {
+		for _, read := range []struct{ kind, hidden, missing, hiddenName, missingName string }{
+			{"issue", "/api/v1/issues/" + hush.issue, "/api/v1/issues/" + rlsMissingIssue, hush.issue, rlsMissingIssue},
+			{"artifact", "/api/v1/artifacts/" + hush.spec, "", hush.spec, ""},
+			{"comment", "/api/v1/comments/" + hush.comment, "", hush.comment, ""},
+			{"ask", "/api/v1/asks/" + hush.ask, "", hush.ask, ""},
+			{"message", "/api/v1/messages/" + hush.message, "", hush.message, ""},
+			{"project", "/api/v1/projects/" + rlsHush + "/artifacts", "/api/v1/projects/" + rlsMissingProject + "/artifacts", rlsHush, rlsMissingProject},
+		} {
+			missing, missingName := read.missing, read.missingName
+			if missing == "" {
+				missingName = missingUUID()
+				missing = strings.Replace(read.hidden, read.hiddenName, missingName, 1)
+			}
+			answeredAsMissing(t, "bob's read of a hidden "+read.kind, bob(t, http.MethodGet, read.hidden, nil), bob(t, http.MethodGet, missing, nil), read.hiddenName, missingName)
+		}
+	})
+	t.Run("lists_hold_no_hidden_row", func(t *testing.T) {
+		for _, list := range []struct{ what, target, visible string }{
+			{"the issues", "/api/v1/issues", `"key":"` + open.issue + `"`},
+			{"the projects", "/api/v1/projects", `"key":"` + rlsOpen + `"`},
+			{"the inbox", "/api/v1/inbox", open.ask},
+			{"open asks", "/api/v1/asks/open?project=" + rlsOpen, open.ask},
+			{"the priorities", "/api/v1/priorities", open.priority},
+			// The sessions Dispatch holds a record of, of the two asked: the one that wrote only in
+			// HUSH has no row, as an id with no record has none.
+			{"known sessions", "/api/v1/agents/known?id=" + open.session + "&id=" + hush.session, open.session},
+			{"the event log", "/api/v1/events/log?after=0", `"issue_key":"` + open.issue + `"`},
+			{"alice's person page", "/api/v1/people/" + rlsOwner + "/nodes", open.comment},
+			{"replies", "/api/v1/me/replies", open.reply},
+		} {
+			response := bob(t, http.MethodGet, list.target, nil)
+			if response.Code != http.StatusOK {
+				t.Errorf("bob's GET %s: status=%d body=%s", list.target, response.Code, cutBody(response.Body.String()))
+				continue
+			}
+			requireNothingHidden(t, "bob's "+list.what, response.Body.String(), hidden)
+			requireHolds(t, "bob's "+list.what, response.Body.String(), list.visible)
+		}
+		hiddenAsks := bob(t, http.MethodGet, "/api/v1/asks/open?project="+rlsHush, nil)
+		missingAsks := bob(t, http.MethodGet, "/api/v1/asks/open?project="+rlsMissingProject, nil)
+		hiddenAsks.Body = bytes.NewBufferString(strings.ReplaceAll(hiddenAsks.Body.String(), rlsHush, rlsMissingProject))
+		if difference := allPublicDifference(hiddenAsks, missingAsks, []volatileMember{{"as_of", readTime}}); difference != "" {
+			t.Errorf("bob's open asks of a hidden project answer otherwise than a missing project's: %s", difference)
+		}
+		// A priority belongs to no project (plan D4), so bob reads HUSH's priority, but not the work
+		// under it: the open issue of HUSH that advances it is counted for alice and not for bob.
+		workUnder := func(login, priority string) int {
+			t.Helper()
+			read := decodeBody[model.Priorities](t, w.asOK(t, login, http.MethodGet, "/api/v1/priorities", nil, http.StatusOK))
+			for _, row := range read.Priorities {
+				if row.ID == priority {
+					open := 0
+					for _, count := range row.Work.ByStatus {
+						open += count
+					}
+					return open
+				}
+			}
+			t.Fatalf("%s's priorities do not list %s", login, priority)
+			return 0
+		}
+		if bobs, alices := workUnder(rlsMember, hush.priority), workUnder(rlsOwner, hush.priority); bobs != 0 || alices == 0 {
+			t.Errorf("the open issues under HUSH's priority %s count %d for bob and %d for alice, want none for bob and HUSH's issue for alice",
+				hush.priority, bobs, alices)
+		}
+	})
+	t.Run("counts_hold_no_hidden_row", func(t *testing.T) {
+		var visible int
+		if err := w.database.Pool.QueryRow(context.Background(), `select count(*) from issues where project_key = any($1)`,
+			[]string{rlsOpen, rlsList}).Scan(&visible); err != nil {
+			t.Fatalf("count the issues of the projects bob sees: %v", err)
+		}
+		page := bob(t, http.MethodGet, "/api/v1/issues?limit=200&offset=0", nil)
+		if page.Code != http.StatusOK {
+			t.Fatalf("bob's issue page: status=%d body=%s", page.Code, page.Body.String())
+		}
+		if total := decodeBody[model.IssueSummaryPage](t, page).Total; total != visible {
+			t.Errorf("bob's issue list totals %d issues, want the %d of OPEN and LIST", total, visible)
+		}
+		type issueCounts struct {
+			CommentCount      int `json:"comment_count"`
+			ReferencedByCount int `json:"referenced_by_count"`
+		}
+		read := func(login string) issueCounts {
+			response := w.asOK(t, login, http.MethodGet, "/api/v1/issues/"+open.issue, nil, http.StatusOK)
+			return decodeBody[issueCounts](t, response)
+		}
+		bobs, alices := read(rlsMember), read(rlsOwner)
+		if bobs.ReferencedByCount != alices.ReferencedByCount-1 {
+			t.Errorf("%s counts %d backlinks for bob and %d for alice, want one fewer for bob: HUSH's remark cites it", open.issue, bobs.ReferencedByCount, alices.ReferencedByCount)
+		}
+		var comments int
+		if err := w.database.Pool.QueryRow(context.Background(), `select count(*) from comments where issue_key = $1`, open.issue).Scan(&comments); err != nil {
+			t.Fatalf("count %s's comments: %v", open.issue, err)
+		}
+		if bobs.CommentCount != comments {
+			t.Errorf("%s counts %d comments for bob, want its %d", open.issue, bobs.CommentCount, comments)
+		}
+	})
+	// Plan D4's search coverage counters (class PC; departure 16,
+	// dispatch://INFRA-6168/comment/13cf7988-37c2-4a4b-8e81-b56aaf9f6284): the counts are kept by
+	// project, and the route sums the rows its caller's row security passes. Each reader's totals,
+	// its issues' items and its document versions are held to those of the projects it sees,
+	// counted from their rows as the owner: alice, who sees every project, reads HUSH's and VEIL's;
+	// bob, who sees OPEN and LIST, reads none of them; lena, a limited member HUSH's list names
+	// through her group, reads HUSH's alone. The two open viewers also read the items of no project
+	// ('').
+	t.Run("search_coverage_totals_count_only_the_projects_the_viewer_sees", func(t *testing.T) {
+		ctx := context.Background()
+		fillCoverageCounts(t, w.database)
+		windowKinds := []string{"document_block", "comment_block", "message_block", "ask_part"}
+		totals := map[string]int64{}
+		for _, reader := range []struct {
+			login    string
+			projects []string
+		}{
+			{rlsOwner, []string{rlsOpen, rlsHush, rlsVeil, rlsList, ""}},
+			{rlsMember, []string{rlsOpen, rlsList, ""}},
+			{rlsGrouped, []string{rlsHush}},
+		} {
+			var issues, windows, versions int64
+			if err := w.database.Pool.QueryRow(ctx, `
+				select (select count(*) from issues where project_key = any($1)),
+				       (select count(*) from embeddings where kind = any($2) and coalesce(project_key, '') = any($1) and text_snapshot ~ '[^[:space:]]'),
+				       (select count(*) from artifact_versions v join artifacts a on a.id = v.artifact_id where coalesce(a.project_key, '') = any($1))`,
+				reader.projects, windowKinds).Scan(&issues, &windows, &versions); err != nil {
+				t.Fatalf("count the items of %v: %v", reader.projects, err)
+			}
+			report := decodeBody[model.SearchCoverage](t, w.asOK(t, reader.login, http.MethodGet, "/api/v1/search/coverage", nil, http.StatusOK))
+			if report.Total.Items != issues+windows || report.Kinds.Issue.Items != issues {
+				t.Errorf("%s's search coverage totals %d items, %d of them issues, want the %d of %q, %d of them issues",
+					reader.login, report.Total.Items, report.Kinds.Issue.Items, issues+windows, reader.projects, issues)
+			}
+			for _, kind := range report.NotIndexed {
+				if kind.Kind == "document_version" && kind.Items != versions {
+					t.Errorf("%s's search coverage counts %d document versions, want the %d of %q", reader.login, kind.Items, versions, reader.projects)
+				}
+			}
+			totals[reader.login] = report.Total.Items
+		}
+		if totals[rlsOwner] <= totals[rlsMember] || totals[rlsGrouped] == 0 {
+			t.Errorf("the totals are alice %d, bob %d, lena %d: want alice's above bob's by HUSH's and VEIL's items and lena's HUSH's, or the row proves nothing",
+				totals[rlsOwner], totals[rlsMember], totals[rlsGrouped])
+		}
+	})
+	// An item of no project counts under project_key '', whose rows pass an open viewer and not a
+	// limited member's credential (the architect's answer, comment 13cf7988, question 1): while HUSH
+	// and VEIL are private, the window of a message on no issue, written as its writer writes one
+	// (embeddings_enqueue_window), moves bob's message blocks by one and lena's by none.
+	t.Run("search_coverage_totals_count_an_item_of_no_project_for_an_open_viewer_only", func(t *testing.T) {
+		ctx := context.Background()
+		fillCoverageCounts(t, w.database)
+		messageBlocks := func(login string) int64 {
+			t.Helper()
+			return decodeBody[model.SearchCoverage](t, w.asOK(t, login, http.MethodGet, "/api/v1/search/coverage", nil, http.StatusOK)).Kinds.MessageBlock.Items
+		}
+		bobsBefore, lenasBefore := messageBlocks(rlsMember), messageBlocks(rlsGrouped)
+		var message string
+		if err := w.database.Pool.QueryRow(ctx, `
+			insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'A message on no issue', 'session:ses_lone0001')
+			returning id::text`).Scan(&message); err != nil {
+			t.Fatalf("write a message on no issue: %v", err)
+		}
+		window := "message/" + message + "#b1"
+		if _, err := w.database.Pool.Exec(ctx, `select embeddings_enqueue_window('message_block', $1, 'A message on no issue', '{b1}')`, window); err != nil {
+			t.Fatalf("write the window of the message on no issue: %v", err)
+		}
+		t.Cleanup(func() {
+			if _, err := w.database.Pool.Exec(context.Background(), `delete from embeddings where kind = 'message_block' and id = $1`, window); err != nil {
+				t.Errorf("delete the window of the message on no issue: %v", err)
+			}
+		})
+		var project *string
+		if err := w.database.Pool.QueryRow(ctx, `select project_key from embeddings where kind = 'message_block' and id = $1`, window).Scan(&project); err != nil || project != nil {
+			t.Fatalf("the window of the message on no issue holds project %v (%v), want none, or the row proves nothing", deref(project), err)
+		}
+		if bobs, lenas := messageBlocks(rlsMember), messageBlocks(rlsGrouped); bobs != bobsBefore+1 || lenas != lenasBefore {
+			t.Errorf("the window of a message on no issue moved bob's message blocks from %d to %d and lena's from %d to %d, want bob's by one and lena's by none",
+				bobsBefore, bobs, lenasBefore, lenas)
+		}
+	})
+	t.Run("keyword_search_holds_no_hidden_match", func(t *testing.T) {
+		// The cut is taken first and the keyword index of past text filled after it, so the fill
+		// has reached the cut (textversions.FillToHorizon).
+		at := databaseNow(t, w.database.Pool).UTC()
+		fillTextVersionsPast(t, w.database, asof.CutAt(at))
+		cut := at.Format(time.RFC3339Nano)
+		for _, search := range []struct{ what, target string }{
+			{"the keyword search", "/api/v1/search?q=" + rlsCommonWord + "&limit=50"},
+			{"the keyword search at a past time", "/api/v1/search/results?q=" + rlsCommonWord + "&limit=50&as_of=" + url.QueryEscape(cut)},
+		} {
+			response := bob(t, http.MethodGet, search.target, nil)
+			if response.Code != http.StatusOK {
+				t.Errorf("bob's %s: status=%d body=%s", search.what, response.Code, cutBody(response.Body.String()))
+				continue
+			}
+			requireNothingHidden(t, "bob's "+search.what, response.Body.String(), hidden)
+			kinds := map[string]bool{}
+			for _, result := range decodeBody[model.SearchResponse](t, response).Results {
+				kinds[result.Kind] = true
+			}
+			for _, kind := range []string{"issue", "comment", "ask", "message", "document"} {
+				if !kinds[kind] {
+					t.Errorf("bob's %s answers no %s of OPEN, so its %s arm proves nothing: %s", search.what, kind, kind, cutBody(response.Body.String()))
+				}
+			}
+		}
+	})
+	t.Run("meaning_search_holds_no_hidden_match", func(t *testing.T) {
+		target := "/api/v1/search?q=" + url.QueryEscape(rlsMeaningQuery) + "&limit=50"
+		for _, reader := range []struct {
+			login  string
+			marks  []string
+			holds  string
+			hidden bool
+		}{{rlsMember, hidden, open.issue, false}, {rlsOwner, nil, hush.issue, true}} {
+			response := w.asOK(t, reader.login, http.MethodGet, target, nil, http.StatusOK)
+			found := decodeBody[model.SearchResponse](t, response)
+			if found.Degraded != "" {
+				t.Fatalf("%s's meaning search answered degraded %q: the meaning leg did not run", reader.login, found.Degraded)
+			}
+			requireNothingHidden(t, reader.login+"'s meaning search", response.Body.String(), reader.marks)
+			requireHolds(t, reader.login+"'s meaning search", response.Body.String(), reader.holds)
+		}
+	})
+	t.Run("graph_edges_holds_no_hidden_edge", func(t *testing.T) {
+		target := "/api/v1/references?to=" + url.QueryEscape("dispatch://"+open.issue) + "&since=0"
+		requireNothingHidden(t, "bob's backlinks of "+open.issue, w.asOK(t, rlsMember, http.MethodGet, target, nil, http.StatusOK).Body.String(), hidden)
+		requireHolds(t, "alice's backlinks of "+open.issue, w.asOK(t, rlsOwner, http.MethodGet, target, nil, http.StatusOK).Body.String(), hush.cite)
+	})
+	t.Run("references_hold_no_hidden_source", func(t *testing.T) {
+		target := "/api/v1/issues/" + open.issue + "/references"
+		requireNothingHidden(t, "bob's references of "+open.issue, w.asOK(t, rlsMember, http.MethodGet, target, nil, http.StatusOK).Body.String(), hidden)
+		requireHolds(t, "alice's references of "+open.issue, w.asOK(t, rlsOwner, http.MethodGet, target, nil, http.StatusOK).Body.String(), hush.cite)
+	})
+	t.Run("graph_reads_hold_no_hidden_node", func(t *testing.T) {
+		ref := func(key string) string { return url.QueryEscape("dispatch://" + key) }
+		for _, read := range []struct{ what, hidden, missing string }{
+			{"the reference targets", "/api/v1/reference-targets?ref=" + ref(hush.issue) + "&ref=" + ref(open.issue), "/api/v1/reference-targets?ref=" + ref(rlsMissingIssue) + "&ref=" + ref(open.issue)},
+			{"the block links", "/api/v1/block-links?from=" + ref(hush.issue+"/spec") + "&to=" + ref(open.issue+"/spec"), "/api/v1/block-links?from=" + ref(rlsMissingIssue+"/spec") + "&to=" + ref(open.issue+"/spec")},
+			{"the node's backlinks", "/api/v1/references?to=" + ref(hush.issue), "/api/v1/references?to=" + ref(rlsMissingIssue)},
+		} {
+			answeredAsMissing(t, "bob's read of "+read.what+" of a hidden node", bob(t, http.MethodGet, read.hidden, nil), bob(t, http.MethodGet, read.missing, nil), hush.issue, rlsMissingIssue)
+		}
+		missing := missingUUID()
+		answeredAsMissing(t, "bob's read of a hidden document's references", bob(t, http.MethodGet, "/api/v1/artifacts/"+hush.spec+"/references", nil),
+			bob(t, http.MethodGet, "/api/v1/artifacts/"+missing+"/references", nil), hush.spec, missing)
+	})
+	t.Run("related_and_duplicate_advice_names_no_hidden_issue", func(t *testing.T) {
+		query := "?" + url.Values{"title": {"The " + hush.word + " " + rlsCommonWord + " issue"}, "text": {"The " + hush.word + " " + rlsCommonWord + " spec."}}.Encode()
+		answeredAsMissing(t, "bob's related advice of a hidden project", bob(t, http.MethodGet, "/api/v1/projects/"+rlsHush+"/related"+query, nil),
+			bob(t, http.MethodGet, "/api/v1/projects/"+rlsMissingProject+"/related"+query, nil), rlsHush, rlsMissingProject)
+		answeredAsMissing(t, "bob's near-copy checks of a hidden project", bob(t, http.MethodGet, "/api/v1/near-copy-checks?project="+rlsHush, nil),
+			bob(t, http.MethodGet, "/api/v1/near-copy-checks?project="+rlsMissingProject, nil), rlsHush, rlsMissingProject)
+		related := bob(t, http.MethodGet, "/api/v1/projects/"+rlsOpen+"/related"+query, nil)
+		if related.Code != http.StatusOK {
+			t.Fatalf("bob's related advice of OPEN: status=%d body=%s", related.Code, related.Body.String())
+		}
+		if strings.Contains(related.Body.String(), rlsHush+"-") {
+			t.Errorf("bob's related advice of OPEN names an issue of HUSH: %s", cutBody(related.Body.String()))
+		}
+	})
+	t.Run("legion_board_holds_no_hidden_project", func(t *testing.T) {
+		nameLegionDaemon(t, w.handler, rlsHush, "http://legion-hush.internal:13370")
+		nameLegionDaemon(t, w.handler, rlsOpen, "http://legion-open.internal:13370")
+		answeredAsMissing(t, "bob's board of a hidden project", bob(t, http.MethodGet, "/api/v1/projects/"+rlsHush+"/legion/board", nil),
+			bob(t, http.MethodGet, "/api/v1/projects/"+rlsMissingProject+"/legion/board", nil), rlsHush, rlsMissingProject)
+		board := bob(t, http.MethodGet, "/api/v1/projects/"+rlsOpen+"/legion/board", nil)
+		if board.Code != http.StatusOK {
+			t.Fatalf("bob's board of OPEN: status=%d body=%s", board.Code, board.Body.String())
+		}
+		requireNothingHidden(t, "bob's board of OPEN", board.Body.String(), hidden)
+	})
+	t.Run("viewer_resolved_once_per_request", func(t *testing.T) {
+		recorder := &storetest.StatementRecorder{}
+		traced := newRLSServer(t, w.database, rlsServerConfig{system: storetest.TracedStore(t, w.database, recorder)})
+		resolutions := func() int {
+			count := 0
+			for _, statement := range recorder.Statements() {
+				if statement == access.VisibleProjectsSQL() {
+					count++
+				}
+			}
+			return count
+		}
+		for _, request := range []struct {
+			method, target string
+			body           any
+			status         int
+		}{
+			{http.MethodGet, "/api/v1/issues/" + open.issue, nil, http.StatusOK},
+			{http.MethodPost, "/api/v1/issues/" + open.issue + "/comments", map[string]any{"body": "One more remark."}, http.StatusCreated},
+		} {
+			before := resolutions()
+			traced.asOK(t, rlsMember, request.method, request.target, request.body, request.status)
+			if got := resolutions() - before; got != 1 {
+				t.Errorf("%s %s resolved bob's viewer %d times on the system store (access.Resolve), want once", request.method, request.target, got)
+			}
+		}
+	})
+	t.Run("a_request_context_carries_no_system_work_mark", func(t *testing.T) {
+		// Each wrapper a request's context is made by: the route table's (routeContext), the
+		// websockets' (trackTransactions) and the live socket's whole chain (liveSocketHandler).
+		// A request whose base context carries the system-work mark reaches a handler whose
+		// context carries none, so a statement it sends on the request store with no viewer is
+		// refused (store.ErrNoViewer) rather than run on the system pool as the owner.
+		for _, wrapper := range []struct {
+			what string
+			wrap func(http.HandlerFunc) http.Handler
+		}{
+			{"routeContext", func(probe http.HandlerFunc) http.Handler { return routeContext(probe) }},
+			{"trackTransactions", func(probe http.HandlerFunc) http.Handler { return trackTransactions(probe) }},
+			{"liveSocketHandler", func(probe http.HandlerFunc) http.Handler { return w.served.liveSocketHandler(probe) }},
+		} {
+			var err error
+			ran := false
+			probe := func(rw http.ResponseWriter, r *http.Request) {
+				ran = true
+				_, err = w.deps.Store.Pool.Exec(r.Context(), `select 1`)
+				rw.WriteHeader(http.StatusNoContent)
+			}
+			request := withPerson(httptest.NewRequestWithContext(store.WithSystemWork(t.Context()), http.MethodGet, liveSocketPattern, nil), rlsMember)
+			wrapper.wrap(probe).ServeHTTP(httptest.NewRecorder(), request)
+			if !ran {
+				t.Errorf("%s did not run the probe", wrapper.what)
+				continue
+			}
+			if !errors.Is(err, store.ErrNoViewer) {
+				t.Errorf("a statement with no viewer behind %s, on a request whose base context is marked as system work, answered %v, want store.ErrNoViewer", wrapper.what, err)
+			}
+		}
+	})
+
+	// R3: writes.
+	t.Run("hidden_update_answers_as_missing", func(t *testing.T) {
+		missing := missingUUID()
+		answeredAsMissing(t, "bob's retitle of a hidden issue", bob(t, http.MethodPatch, "/api/v1/issues/"+hush.issue, map[string]any{"title": "Bob's retitle"}),
+			bob(t, http.MethodPatch, "/api/v1/issues/"+rlsMissingIssue, map[string]any{"title": "Bob's retitle"}), hush.issue, rlsMissingIssue)
+		answeredAsMissing(t, "bob's edit of his own comment on a hidden issue", bob(t, http.MethodPatch, "/api/v1/comments/"+hush.bobComment, map[string]any{"body": "Bob's edit."}),
+			bob(t, http.MethodPatch, "/api/v1/comments/"+missing, map[string]any{"body": "Bob's edit."}), hush.bobComment, missing)
+		var title, body string
+		if err := w.database.Pool.QueryRow(context.Background(), `select (select title from issues where key = $1), (select body from comments where id = $2::uuid)`,
+			hush.issue, hush.bobComment).Scan(&title, &body); err != nil {
+			t.Fatalf("read the hidden issue and comment: %v", err)
+		}
+		if strings.Contains(title, "Bob's") || strings.Contains(body, "Bob's edit") {
+			t.Errorf("bob's refused updates wrote the hidden rows: title %q, comment %q", title, body)
+		}
+	})
+	t.Run("hidden_delete_answers_as_missing", func(t *testing.T) {
+		missing := missingUUID()
+		answeredAsMissing(t, "bob's delete of his own comment on a hidden issue", bob(t, http.MethodDelete, "/api/v1/comments/"+hush.bobDoomed, nil),
+			bob(t, http.MethodDelete, "/api/v1/comments/"+missing, nil), hush.bobDoomed, missing)
+		var deleted bool
+		if err := w.database.Pool.QueryRow(context.Background(), `select deleted_at is not null from comments where id = $1::uuid`, hush.bobDoomed).Scan(&deleted); err != nil {
+			t.Fatalf("read the hidden comment: %v", err)
+		}
+		if deleted {
+			t.Errorf("bob's refused delete deleted the hidden comment %s", hush.bobDoomed)
+		}
+	})
+	t.Run("insert_under_a_hidden_parent_answers_as_missing", func(t *testing.T) {
+		counts := func() string {
+			var held string
+			if err := w.database.Pool.QueryRow(context.Background(), `
+				select (select count(*) from comments where issue_key = $1) || ' comments, ' || (select count(*) from issues where project_key = $2) || ' issues'
+			`, hush.issue, rlsHush).Scan(&held); err != nil {
+				t.Fatalf("count the hidden project's rows: %v", err)
+			}
+			return held
+		}
+		before := counts()
+		answeredAsMissing(t, "bob's comment on a hidden issue", bob(t, http.MethodPost, "/api/v1/issues/"+hush.issue+"/comments", map[string]any{"body": "Bob's remark."}),
+			bob(t, http.MethodPost, "/api/v1/issues/"+rlsMissingIssue+"/comments", map[string]any{"body": "Bob's remark."}), hush.issue, rlsMissingIssue)
+		answeredAsMissing(t, "bob's issue filed into a hidden project",
+			bob(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": rlsHush, "title": "Bob's issue", "force": true}),
+			bob(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": rlsMissingProject, "title": "Bob's issue", "force": true}), rlsHush, rlsMissingProject)
+		if after := counts(); after != before {
+			t.Errorf("bob's refused inserts changed the hidden project from %s to %s", before, after)
+		}
+	})
+	t.Run("an_update_or_upsert_moving_a_row_into_a_hidden_project_answers_as_missing", func(t *testing.T) {
+		// Bob wrote his state of HUSH's session's conversation while HUSH was public. The session
+		// wrote only in HUSH, so bob reads it no more, and his upsert of that row meets its
+		// existing row under the policy's USING expression: PostgreSQL answers 42501 "new row
+		// violates row-level security policy (USING expression)", which is the answer of a row
+		// that is not there (writeHandlerError, plan D9), never a 500 and never a write.
+		var before time.Time
+		read := func() time.Time {
+			var cleared time.Time
+			if err := w.database.Pool.QueryRow(context.Background(), `select cleared_before from user_agent_state where login = $1 and session_id = $2`,
+				rlsMember, hush.session).Scan(&cleared); err != nil {
+				t.Fatalf("read bob's state of %s: %v", hush.session, err)
+			}
+			return cleared
+		}
+		before = read()
+		response := bob(t, http.MethodPut, "/api/v1/me/agents/"+hush.session+"/state", map[string]any{"cleared_before": cutAtNow(t, w.database)})
+		missing := httptest.NewRecorder()
+		w.served.writeHandlerError(missing, nil, pgx.ErrNoRows)
+		if response.Code != missing.Code || response.Body.String() != missing.Body.String() {
+			t.Errorf("bob's upsert of his state of a hidden session answered %d %s, want the missing row's %d %s",
+				response.Code, response.Body.String(), missing.Code, missing.Body.String())
+		}
+		if after := read(); !after.Equal(before) {
+			t.Errorf("bob's refused upsert moved his state of %s from %s to %s", hush.session, before, after)
+		}
+	})
+	t.Run("scoped_broker_token_gets_project_scope_for_hidden_as_for_missing", func(t *testing.T) {
+		answer := liveNamedToken(w.caller.jkt)
+		answer.Projects = []string{rlsOpen}
+		token := w.brokerToken(answer)
+		comment := func(issue string) *httptest.ResponseRecorder {
+			return w.presenting(t, token, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A remark."})
+		}
+		hidden, missing := comment(hush.issue), comment(rlsMissingIssue)
+		if hidden.Code != http.StatusForbidden || !strings.Contains(hidden.Body.String(), apicode.ProjectScope.V1Name()) {
+			t.Errorf("the token naming OPEN commenting on %s: status=%d body=%s, want 403 %s", hush.issue, hidden.Code, hidden.Body.String(), apicode.ProjectScope.V1Name())
+		}
+		answeredAsMissing(t, "the token naming OPEN commenting on a hidden issue", hidden, missing, hush.issue, rlsMissingIssue)
+	})
+	t.Run("a_hidden_id_prefix_answers_as_missing_not_ambiguous", func(t *testing.T) {
+		// A comment of HUSH whose id starts as OPEN's remark's does: the short id both carry
+		// names OPEN's remark alone for bob, who does not see HUSH, and is ambiguous for alice.
+		shared := open.comment[:sharedCommentLength]
+		var twin string
+		if err := w.database.Pool.QueryRow(context.Background(), `select $1 || substr(gen_random_uuid()::text, $2)`, shared, sharedCommentLength+1).Scan(&twin); err != nil {
+			t.Fatalf("draw the twin's id: %v", err)
+		}
+		if _, err := w.database.Pool.Exec(context.Background(), `
+			insert into comments (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}', $3)
+		`, twin, hush.issue, "A "+hush.word+" "+rlsCommonWord+" twin."); err != nil {
+			t.Fatalf("write HUSH's twin comment: %v", err)
+		}
+		read := bob(t, http.MethodGet, "/api/v1/comments/"+shared, nil)
+		if read.Code != http.StatusOK || !strings.Contains(read.Body.String(), open.comment) {
+			t.Errorf("bob's read of the short id %s: status=%d body=%s, want OPEN's remark %s", shared, read.Code, cutBody(read.Body.String()), open.comment)
+		}
+		if both := w.as(t, rlsOwner, http.MethodGet, "/api/v1/comments/"+shared, nil); both.Code != http.StatusConflict {
+			t.Errorf("alice's read of the short id %s both comments carry: status=%d body=%s, want 409", shared, both.Code, cutBody(both.Body.String()))
+		}
+		own := hush.comment[:sharedCommentLength]
+		var nobody string
+		for _, candidate := range []string{"ffffffff-ffff", "eeeeeeee-eeee", "dddddddd-dddd"} {
+			var held bool
+			if err := w.database.Pool.QueryRow(context.Background(), `select exists (select 1 from comments where id::text like $1 || '%')`, candidate).Scan(&held); err != nil {
+				t.Fatalf("read whether a comment carries %s: %v", candidate, err)
+			}
+			if !held {
+				nobody = candidate
+				break
+			}
+		}
+		answeredAsMissing(t, "bob's read of a short id only HUSH's remark carries", bob(t, http.MethodGet, "/api/v1/comments/"+own, nil),
+			bob(t, http.MethodGet, "/api/v1/comments/"+nobody, nil), own, nobody)
+	})
+	t.Run("delivery_reads_hold_no_hidden_pull_request_or_repository_run", func(t *testing.T) {
+		// The deploy repository is HUSH's alone: only an issue of HUSH resolves to it, so its runs
+		// and its pull requests are rows of a repository bob does not see (the repository rule).
+		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
+		if _, err := delivery.PutSettings(t.Context(), w.database.Pool, pipelineSettings(), model.Actor{Kind: "system", ID: "test"}); err != nil {
+			t.Fatalf("seed the delivery settings: %v", err)
+		}
+		now := time.Now().UTC().Truncate(time.Second)
+		const run = 9401
+		at := now.Add(-10 * time.Hour)
+		seedPipelineRun(t, w.database.Pool, delivery.DeliveryRun{
+			RunID: run, Kind: delivery.DeliveryRunKindDeploy, StartedAt: at, CompletedAt: new(at.Add(10 * time.Minute)),
+			Conclusion: new(delivery.DeliveryRunConclusionSuccess), HeadBranch: new("main"), Event: new("push"),
+		}, []pipelineFixtureJob{{name: "widgets-release / widgets-release", conclusion: "success", start: at, end: at.Add(5 * time.Minute)}})
+		merged, issue := at.Add(-time.Hour), hush.issue
+		if err := delivery.UpsertPullRequest(t.Context(), w.database.Pool, delivery.DeliveryPullRequest{
+			Repo: "acme/widgets", Number: 77, Title: "The " + hush.word + " " + rlsCommonWord + " pull request", Author: "octocat",
+			URL: "https://github.com/acme/widgets/pull/77", CreatedAt: &merged, MergedAt: &merged, IssueKey: &issue,
+		}); err != nil {
+			t.Fatalf("seed the hidden pull request: %v", err)
+		}
+		window := url.Values{"from": {at.Add(-time.Hour).Format(time.RFC3339)}, "to": {at.Add(time.Hour).Format(time.RFC3339)}}.Encode()
+		marks := append(slices.Clone(hidden), "/actions/runs/9401", "/pull/77")
+		for _, read := range []string{"/api/v1/delivery/timeline?" + window, "/api/v1/delivery/measures?" + window, "/api/v1/delivery/pipeline?at=" + url.QueryEscape(now.Format(time.RFC3339))} {
+			response := bob(t, http.MethodGet, read, nil)
+			if response.Code != http.StatusOK {
+				t.Errorf("bob's GET %s: status=%d body=%s", read, response.Code, cutBody(response.Body.String()))
+				continue
+			}
+			requireNothingHidden(t, "bob's "+read, response.Body.String(), marks)
+		}
+		w.asOK(t, rlsOwner, http.MethodGet, "/api/v1/delivery/runs/9401", nil, http.StatusOK)
+		answeredAsMissing(t, "bob's read of a run of a hidden repository", bob(t, http.MethodGet, "/api/v1/delivery/runs/9401", nil),
+			bob(t, http.MethodGet, "/api/v1/delivery/runs/9499", nil), "9401", "9499")
+	})
+	t.Run("a_cycle_through_a_hidden_issue_is_still_refused", func(t *testing.T) {
+		file := func(project, title string) string {
+			return createdIssue(t, "file "+title, w.as(t, rlsOwner, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": title, "force": true})).Key
+		}
+		head, tail := file(rlsOpen, "The head of a wait"), file(rlsOpen, "The tail of a wait")
+		middle := file(rlsHush, "The hidden middle of a wait")
+		w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+head, map[string]any{"blocked_by": []string{middle}}, http.StatusOK)
+		w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+middle, map[string]any{"blocked_by": []string{tail}}, http.StatusOK)
+		closing := bob(t, http.MethodPatch, "/api/v1/issues/"+tail, map[string]any{"blocked_by": []string{head}})
+		if code, _ := refusalOf(t, closing); closing.Code != http.StatusConflict || code != "DEPENDENCY_CYCLE" {
+			t.Fatalf("bob's link closing a ring through %s: status=%d body=%s, want 409 DEPENDENCY_CYCLE", middle, closing.Code, closing.Body.String())
+		}
+		if strings.Contains(closing.Body.String(), middle) {
+			t.Errorf("the refusal names the hidden issue %s: %s", middle, closing.Body.String())
+		}
+		var links int
+		if err := w.database.Pool.QueryRow(context.Background(), `select count(*) from issue_links where issue_key = $1`, tail).Scan(&links); err != nil {
+			t.Fatalf("count %s's links: %v", tail, err)
+		}
+		if links != 0 {
+			t.Errorf("the refused link left %d links of %s, want none", links, tail)
+		}
+	})
+	t.Run("architecture_sync_of_a_hidden_project_answers_as_missing", func(t *testing.T) {
+		// HUSH and OPEN each read an architecture source through a GitHub App at a fake GitHub,
+		// as architecture_source_test.go's servers do, so a sync of either has a source to read:
+		// bob's sync of OPEN is taken, and his sync of HUSH answers as a project nobody holds, on
+		// each of the three sync routes, before the importer, which runs as the owner, reads it.
+		fake := twoSourceFake()
+		options := architectureAppOptions(t, fake)
+		server := newRLSServer(t, w.database, rlsServerConfig{app: options.app, githubAPIBase: options.githubAPIBase})
+		sources := map[string]string{rlsHush: "legion/arch", rlsOpen: "acme/infra"}
+		for _, project := range []string{rlsHush, rlsOpen} {
+			server.asOK(t, rlsOwner, http.MethodPut, sourcePath(project, sources[project]), map[string]any{"branch": "main"}, http.StatusOK)
+		}
+		for _, route := range []string{"/architecture-source/sync", "/architecture-sources/sync", "/architecture-sources/" + sources[rlsHush] + "/sync"} {
+			if synced := server.as(t, rlsMember, http.MethodPost, "/api/v1/projects/"+rlsOpen+strings.Replace(route, sources[rlsHush], sources[rlsOpen], 1), nil); synced.Code != http.StatusOK {
+				t.Errorf("bob's sync %s of OPEN, which reads a source: status=%d body=%s, want 200", route, synced.Code, cutBody(synced.Body.String()))
+			}
+			answeredAsMissing(t, "bob's sync "+route+" of a hidden project", server.as(t, rlsMember, http.MethodPost, "/api/v1/projects/"+rlsHush+route, nil),
+				server.as(t, rlsMember, http.MethodPost, "/api/v1/projects/"+rlsMissingProject+route, nil), rlsHush, rlsMissingProject)
+		}
+	})
+	t.Run("a_document_cited_only_from_a_hidden_project_is_still_refused_removal", func(t *testing.T) {
+		cited := emptyDocument(t, w.handler, open.issue, "Cited from a hidden project")
+		uncited := emptyDocument(t, w.handler, open.issue, "Cited from nowhere")
+		createThreadComment(t, w.handler, hush.issue, map[string]any{
+			"body": "The " + hush.word + " " + rlsCommonWord + " cites dispatch://" + open.issue + "/artifact/" + cited.Slug + ".",
+		}, rlsOwner)
+		refused := bob(t, http.MethodDelete, "/api/v1/artifacts/"+cited.ID, nil)
+		if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "ARTIFACT_NOT_UNTOUCHED" {
+			t.Errorf("bob's removal of a document HUSH's remark cites: status=%d body=%s, want 409 ARTIFACT_NOT_UNTOUCHED", refused.Code, refused.Body.String())
+		}
+		requireNothingHidden(t, "the refusal", refused.Body.String(), append(slices.Clone(hidden), rlsHush+"-"))
+		if removed := bob(t, http.MethodDelete, "/api/v1/artifacts/"+uncited.ID, nil); removed.Code != http.StatusNoContent {
+			t.Errorf("bob's removal of a document nothing cites: status=%d body=%s, want 204", removed.Code, removed.Body.String())
+		}
+		var still bool
+		if err := w.database.Pool.QueryRow(context.Background(), `select exists (select 1 from artifacts where id = $1::uuid)`, cited.ID).Scan(&still); err != nil {
+			t.Fatalf("read the cited document: %v", err)
+		}
+		if !still {
+			t.Errorf("the cited document %s is gone", cited.ID)
+		}
+	})
+	t.Run("a_missing_grant_is_a_500_not_a_404", func(t *testing.T) {
+		// A database of its own, since the grant this row takes away would break every row after
+		// it: dispatch_app may not insert a comment there, which is a 42501 that is no row
+		// security's, so the write answers 500 INTERNAL and not the 404 of a row that is not there.
+		database := storetest.Open(t)
+		seedPeople(t, database, rlsOwner)
+		server := newRLSServer(t, database, rlsServerConfig{})
+		server.asOK(t, rlsOwner, http.MethodPost, "/api/v1/projects", map[string]any{"key": "GRANT", "name": "Grant"}, http.StatusCreated)
+		issue := createdIssue(t, "file the grant's issue", server.as(t, rlsOwner, http.MethodPost, "/api/v1/issues", map[string]any{"project": "GRANT", "title": "A remark nobody may make", "force": true}))
+		if _, err := database.Pool.Exec(context.Background(), `revoke insert on comments from dispatch_app`); err != nil {
+			t.Fatalf("take dispatch_app's insert on comments away: %v", err)
+		}
+		response := server.as(t, rlsOwner, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "A remark."})
+		if code, _ := refusalOf(t, response); response.Code != http.StatusInternalServerError || code != apicode.InternalError.V1Name() {
+			t.Errorf("a comment dispatch_app may not insert: status=%d body=%s, want 500 %s", response.Code, response.Body.String(), apicode.InternalError.V1Name())
+		}
+	})
+
+	// The owner-run rules of plan D4 that no route reaches on its own (dispatch_node_visible,
+	// dispatch_tuple_end_visible, dispatch_broadcast_visible, dispatch_workflow_node_visible and
+	// dispatch_message_visible), each read through the request store under a viewer while HUSH and
+	// VEIL are private. alice sees every project; bob, an open full member, sees OPEN and LIST.
+	ctx := context.Background()
+	aliceSees := model.Viewer{Person: rlsOwner, Open: true, Sees: []string{rlsHush, rlsList, rlsOpen, rlsVeil}, AnyPrivate: true}
+	bobSees := model.Viewer{Person: rlsMember, Open: true, Sees: []string{rlsList, rlsOpen}, AnyPrivate: true}
+	countAs := func(t *testing.T, viewer model.Viewer, sql string, args ...any) int {
+		t.Helper()
+		var count int
+		if err := w.deps.Store.Pool.QueryRow(store.WithViewer(ctx, viewer), sql, args...).Scan(&count); err != nil {
+			t.Fatalf("count under %s's viewer: %v", viewer.Person, err)
+		}
+		return count
+	}
+	seed := func(t *testing.T, sql string, args ...any) {
+		t.Helper()
+		if _, err := w.database.Pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("seed (%s): %v", strings.Join(strings.Fields(sql), " "), err)
+		}
+	}
+	seedSessions := func(t *testing.T) {
+		t.Helper()
+		seed(t, `insert into session_projects (session_id, project_key, first_at) values ($1, $2, now()), ($3, $4, now()) on conflict do nothing`,
+			open.session, rlsOpen, hush.session, rlsHush)
+	}
+
+	t.Run("person_session_and_role_nodes_stay_visible_to_the_viewers_their_clauses_admit_while_a_project_is_private", func(t *testing.T) {
+		seedSessions(t)
+		seed(t, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key) values
+			('issue', $1, 'issue', 'project', 'live', now(), '{}', 0, $2),
+			('person', 'rls-dora', 'person', 'project', 'live', now(), '{}', 0, null),
+			('session', $3, 'session', 'project', 'live', now(), '{}', 0, null),
+			('session', $4, 'session', 'project', 'live', now(), '{}', 0, null),
+			('role', 'rls-role-open', 'role', 'project', 'live', now(), '{}', 0, null),
+			('role', 'rls-role-hush', 'role', 'project', 'live', now(), '{}', 0, null)
+			on conflict do nothing`, open.issue, rlsOpen, open.session, hush.session)
+		seed(t, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) values
+			('role', 'rls-role-open', 'held_by', 'session', $2, now(), '{}', 0),
+			('role', 'rls-role-hush', 'held_by', 'session', $3, now(), '{}', 0),
+			('issue', $1, 'authored_by', 'person', 'rls-dora', now(), '{}', 0),
+			('issue', $1, 'delivered_to', 'session', $3, now(), '{}', 0)`, open.issue, open.session, hush.session)
+		seenNodes := `select count(*) from graph_nodes where (kind, id) in (('person', 'rls-dora'), ('session', $1), ('role', 'rls-role-open'))`
+		hiddenNodes := `select count(*) from graph_nodes where (kind, id) in (('session', $1), ('role', 'rls-role-hush'))`
+		seenTuples := `select count(*) from graph_tuples where from_id = 'rls-role-open' or (from_id = $1 and to_id = 'rls-dora')`
+		hiddenTuples := `select count(*) from graph_tuples where from_id = 'rls-role-hush' or (from_id = $1 and kind = 'delivered_to' and to_id = $2)`
+		for _, read := range []struct {
+			viewer                                   model.Viewer
+			nodes, hiddenNodes, tuples, hiddenTuples int
+		}{{bobSees, 3, 0, 2, 0}, {aliceSees, 3, 2, 2, 2}} {
+			got := []int{
+				countAs(t, read.viewer, seenNodes, open.session), countAs(t, read.viewer, hiddenNodes, hush.session),
+				countAs(t, read.viewer, seenTuples, open.issue), countAs(t, read.viewer, hiddenTuples, open.issue, hush.session),
+			}
+			if want := []int{read.nodes, read.hiddenNodes, read.tuples, read.hiddenTuples}; !slices.Equal(got, want) {
+				t.Errorf("%s reads [the person, OPEN's session and its role; HUSH's session and the role only it holds; the tuples ending at the first; at the second] %v times, want %v",
+					read.viewer.Person, got, want)
+			}
+		}
+	})
+
+	t.Run("with_no_private_project_the_node_rule_function_is_called_for_no_row", func(t *testing.T) {
+		// The node rules are replaced, in a transaction rolled back at the end, by functions that
+		// refuse every call, and the graph is read as dispatch_app with viewer_private false: the
+		// fast path answers every row before either is called. The same read with viewer_private
+		// true calls them, which shows the replacement is the function the policies call.
+		tx, err := w.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, `
+			create or replace function public.dispatch_node_visible(node_kind text, node_id text, node_project text, node_parties text[]) returns boolean
+			language plpgsql as $$ begin raise exception 'dispatch_node_visible was called'; end $$;
+			create or replace function public.dispatch_tuple_end_visible(end_kind text, end_id text) returns boolean
+			language plpgsql as $$ begin raise exception 'dispatch_tuple_end_visible was called'; end $$`); err != nil {
+			t.Fatalf("replace the node rules with refusing functions: %v", err)
+		}
+		read := func(private string) (nodes, tuples int, err error) {
+			nested, err := tx.Begin(ctx)
+			if err != nil {
+				return 0, 0, err
+			}
+			defer func() { _ = nested.Rollback(ctx) }()
+			// Plan D2's settings sent by hand, in the transaction that replaced the node rules as
+			// the owner, which a request store's transaction cannot be: every setting of a viewer
+			// with no credential, viewer_private the read's own.
+			if _, err := nested.Exec(ctx, `select set_config('role', 'dispatch_app', true), set_config('dispatch.viewer_sees', '', true),
+				set_config('dispatch.viewer_person', $1, true), set_config('dispatch.viewer_open', 'true', true),
+				set_config('dispatch.viewer_session', '', true), set_config('dispatch.viewer_private', $2, true),
+				set_config('dispatch.viewer_credential', '', true)`, rlsMember, private); err != nil {
+				return 0, 0, err
+			}
+			err = nested.QueryRow(ctx, `select (select count(*) from graph_nodes), (select count(*) from graph_tuples)`).Scan(&nodes, &tuples)
+			return nodes, tuples, err
+		}
+		nodes, tuples, err := read("false")
+		if err != nil {
+			t.Fatalf("with no private project the graph read as dispatch_app called a node rule: %v", err)
+		}
+		if nodes == 0 || tuples == 0 {
+			t.Fatalf("the graph read as dispatch_app holds %d nodes and %d tuples, so the read proves nothing", nodes, tuples)
+		}
+		if _, _, err := read("true"); err == nil || !strings.Contains(err.Error(), "was called") {
+			t.Errorf("with a private project the graph read answered %v, want the refusing node rule's error: the replacement is not what the policies call", err)
+		}
+	})
+
+	t.Run("a_viewer_whose_broadcast_clause_refuses_reads_no_broadcast", func(t *testing.T) {
+		seedSessions(t)
+		seed(t, `insert into broadcasts (id, author, body, delivery, created_at) values
+			('00000000-0000-4000-8000-00000000b001', '{"kind":"user","id":"alice"}', 'to both', 'btw', now()),
+			('00000000-0000-4000-8000-00000000b002', '{"kind":"user","id":"alice"}', 'to OPEN', 'btw', now())`)
+		seed(t, `insert into messages (id, author, body, target, broadcast_id, broadcast_position, created_at) values
+			('00000000-0000-4000-8000-00000000b011', '{"kind":"user","id":"alice"}', 'to both', 'session:' || $1, '00000000-0000-4000-8000-00000000b001', 0, now()),
+			('00000000-0000-4000-8000-00000000b012', '{"kind":"user","id":"alice"}', 'to both', 'session:' || $2, '00000000-0000-4000-8000-00000000b001', 1, now()),
+			('00000000-0000-4000-8000-00000000b021', '{"kind":"user","id":"alice"}', 'to OPEN', 'session:' || $1, '00000000-0000-4000-8000-00000000b002', 0, now())`,
+			open.session, hush.session)
+		const both = `select count(*) from broadcasts where id = '00000000-0000-4000-8000-00000000b001'`
+		const toOpen = `select count(*) from broadcasts where id = '00000000-0000-4000-8000-00000000b002'`
+		if refused, read := countAs(t, bobSees, both), countAs(t, bobSees, toOpen); refused != 0 || read != 1 {
+			t.Errorf("bob, who does not see HUSH's session a copy went to, reads that broadcast %d times (want 0) and the one to OPEN's alone %d (want 1)", refused, read)
+		}
+		if read := countAs(t, aliceSees, both); read != 1 {
+			t.Errorf("alice, who sent it and sees every session it went to, reads the broadcast %d times, want 1", read)
+		}
+	})
+
+	t.Run("a_workflow_node_insert_and_its_update_pass_in_one_transaction_and_a_viewer_who_cannot_see_its_issue_reads_no_node", func(t *testing.T) {
+		viewed := store.WithViewer(ctx, aliceSees)
+		tx, err := w.deps.Store.Pool.Begin(viewed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		const node = `00000000-0000-4000-8000-00000000e001`
+		if _, err := tx.Exec(viewed, `insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			values ('step', $1, 'step', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0)`, node); err != nil {
+			t.Fatalf("alice's insert of a step that names no issue yet: %v", err)
+		}
+		var held []byte
+		if err := tx.QueryRow(viewed, `select attributes from workflow_nodes where kind = 'step' and id = $1 for update`, node).Scan(&held); err != nil {
+			t.Fatalf("alice's read of the step she just inserted: %v", err)
+		}
+		if tag, err := tx.Exec(viewed, `update workflow_nodes set attributes = attributes || jsonb_build_object('issue', $2::text) where kind = 'step' and id = $1`, node, hush.issue); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("alice's update stating the step's issue %s: %v, %d rows", hush.issue, err, tag.RowsAffected())
+		}
+		if err := tx.Commit(viewed); err != nil {
+			t.Fatal(err)
+		}
+		const read = `select count(*) from workflow_nodes where id = '00000000-0000-4000-8000-00000000e001'`
+		if hidden, seen := countAs(t, bobSees, read), countAs(t, aliceSees, read); hidden != 0 || seen != 1 {
+			t.Errorf("the step of %s reads %d times for bob (want 0) and %d for alice (want 1)", hush.issue, hidden, seen)
+		}
+	})
+
+	t.Run("a_viewer_neither_sender_nor_recipient_reads_neither_the_message_nor_its_node", func(t *testing.T) {
+		seedSessions(t)
+		// alice's credential proved HUSH's session (session_owners), so its content rule passes her.
+		seed(t, `insert into session_owners (session_id, login, first_at) values ($1, $2, now()) on conflict do nothing`, hush.session, rlsOwner)
+		const message = `00000000-0000-4000-8000-00000000d101`
+		if _, err := w.deps.Store.Pool.Exec(store.WithViewer(ctx, aliceSees), `insert into messages (id, author, body, target, created_at)
+			values ($1, '{"kind":"user","id":"alice"}', 'a direct message', 'session:' || $2, now())`, message, hush.session); err != nil {
+			t.Fatalf("alice's insert of a message on no issue whose node is not written yet: %v", err)
+		}
+		seed(t, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
+			values ('message', $1, 'message', 'project', 'live', now(), '{}', 0, array['person:alice', 'session:' || $2])`, message, hush.session)
+		const messages = `select count(*) from messages where id = '00000000-0000-4000-8000-00000000d101'`
+		const nodes = `select count(*) from graph_nodes where kind = 'message' and id = '00000000-0000-4000-8000-00000000d101'`
+		if hidden, hiddenNode := countAs(t, bobSees, messages), countAs(t, bobSees, nodes); hidden != 0 || hiddenNode != 0 {
+			t.Errorf("bob, neither sender nor recipient, reads the message %d times and its node %d, want neither", hidden, hiddenNode)
+		}
+		if seen, seenNode := countAs(t, aliceSees, messages), countAs(t, aliceSees, nodes); seen != 1 || seenNode != 1 {
+			t.Errorf("alice, its sender, reads the message %d times and its node %d, want each once", seen, seenNode)
+		}
+	})
+
+	t.Run("a_message_whose_node_is_not_written_yet_passes_its_writer_by_the_canonical_login", func(t *testing.T) {
+		// A message on no issue whose node is not written yet passes by the parties its own author
+		// and target give it (dispatch_message_visible), its author a person by the canonical login
+		// (dispatch_canonical_login), the one access.Resolve names the viewer's person by
+		// (model.CanonicalLogin). This author's login holds a non-ASCII capital, which lower()
+		// would fold, and a no-break space after it, which a btrim of ASCII space would keep; the
+		// message names no target, so its one party is that person. The writer's viewer, a limited
+		// member's, which no other arm of the party rule passes, reads it, and bob's does not.
+		const message = `00000000-0000-4000-8000-00000000d201`
+		const login = "\u00d6laf@example.com\u00a0"
+		seed(t, `insert into messages (id, author, body, target, created_at)
+			values ($1, jsonb_build_object('kind', 'user', 'id', $2::text), 'a note no session holds yet', '', now())`, message, login)
+		const read = `select count(*) from messages where id = '00000000-0000-4000-8000-00000000d201'`
+		writer := model.Viewer{Person: model.CanonicalLogin(login), AnyPrivate: true}
+		other := model.Viewer{Person: rlsMember, AnyPrivate: true}
+		if seen, hidden := countAs(t, writer, read), countAs(t, other, read); seen != 1 || hidden != 0 {
+			t.Errorf("the message %q wrote reads %d times for the writer's viewer %q (want 1) and %d for %s's (want 0)", login, seen, writer.Person, hidden, other.Person)
+		}
+	})
+
+	// D4's going rule and plan departure 15: a going request about every project ('') or about a
+	// key no project holds passes only to its own author, the viewer's caller
+	// (dispatch.viewer_credential) compared as goingRunIsTheCallers compares a run's reader with
+	// the run's author. Each run is asked through a server whose model searches HUSH's word and
+	// OPEN's and answers an item and a text for each hit (rlsGoingAnswerer), while HUSH and VEIL
+	// are private.
+	issuer := newServiceTokenIssuer(t)
+	goingServer := newRLSServer(t, w.database, rlsServerConfig{
+		embedder: w.embedder, broker: w.broker, oidc: issuer.verifier(t),
+		answerer: rlsGoingAnswerer{queries: []string{rlsWord[rlsHush], rlsWord[rlsOpen]}},
+	})
+	browserOn := func(login string) rlsSend {
+		return func(t *testing.T, method, target string, body any) *httptest.ResponseRecorder {
+			t.Helper()
+			return goingServer.as(t, login, method, target, body)
+		}
+	}
+	brokeredOn := func(token string) rlsSend {
+		return func(t *testing.T, method, target string, body any) *httptest.ResponseRecorder {
+			t.Helper()
+			return goingServer.serve(t, w.caller.presenting(t, method, target, token, body))
+		}
+	}
+	bearerOn := func(token string) rlsSend {
+		return func(t *testing.T, method, target string, body any) *httptest.ResponseRecorder {
+			t.Helper()
+			return goingServer.bearer(t, token, method, target, body)
+		}
+	}
+	// brokerSession is a broker token of bob's, bound to the world's caller, proving session.
+	brokerSession := func(session string) string {
+		answer := personScopedTokenAnswer(w.caller.jkt)
+		answer.Person, answer.Session = rlsMember, session
+		return w.brokerToken(answer)
+	}
+	// askEvery asks a question about every project as send's caller, who, waits until its run has
+	// stored its ending, and answers the run's id.
+	askEvery := func(t *testing.T, who string, send rlsSend) string {
+		t.Helper()
+		asked := send(t, http.MethodPost, "/api/v1/going/requests", map[string]any{"words": "What is going on, asked by " + who + "?", "project": ""})
+		if asked.Code != http.StatusCreated {
+			t.Fatalf("%s's question about every project: status=%d body=%s, want 201", who, asked.Code, asked.Body.String())
+		}
+		id := decodeBody[askedRun](t, asked).ID
+		goingFrames(t, w.database, id)
+		return id
+	}
+	// readsBack fails t unless send's caller, who, reads the run id back from its stream to its
+	// end, or, with reads false, unless it is answered as for a run nobody holds.
+	readsBack := func(t *testing.T, who string, send rlsSend, id string, reads bool) {
+		t.Helper()
+		stream := send(t, http.MethodGet, "/api/v1/going/requests/"+id+"/stream", nil)
+		if reads {
+			if stream.Code != http.StatusOK || !strings.Contains(stream.Body.String(), "event: "+contracts.GoingEventEnd) {
+				t.Errorf("%s's stream of the run %s: status=%d body=%s, want its frames to its end", who, id, stream.Code, cutBody(stream.Body.String()))
+			}
+			return
+		}
+		if code, _ := refusalOf(t, stream); stream.Code != http.StatusNotFound || code != apicode.GoingRequestNotFound.V1Name() {
+			t.Errorf("%s's stream of the run %s: status=%d body=%s, want 404 %s", who, id, stream.Code, cutBody(stream.Body.String()), apicode.GoingRequestNotFound.V1Name())
+		}
+	}
+	// goingRowsAs is what the request store reads of the run id under a viewer whose caller is
+	// credential, while projects are private: its request, its frames and its posts.
+	goingRowsAs := func(t *testing.T, credential *model.CallerCredential, id string) [3]int {
+		t.Helper()
+		var rows [3]int
+		viewer := model.Viewer{Open: true, AnyPrivate: true, Credential: credential}
+		if err := w.deps.Store.Pool.QueryRow(store.WithViewer(ctx, viewer), `
+			select (select count(*) from going_requests where id = $1::uuid), (select count(*) from going_events where request_id = $1::uuid),
+				(select count(*) from going_request_posts where request_id = $1::uuid)`, id).Scan(&rows[0], &rows[1], &rows[2]); err != nil {
+			t.Fatalf("read the run %s under a viewer: %v", id, err)
+		}
+		return rows
+	}
+
+	t.Run("a_going_run_about_every_project_names_nothing_of_a_project_its_author_cannot_see", func(t *testing.T) {
+		// bob does not see HUSH, and alice does. Each asks about every project, and each run's model
+		// searches HUSH's word and OPEN's: alice's run finds HUSH's issue and remark, so bob's would
+		// find them too were the run's reads, on the copy of the request's context the run keeps
+		// (createGoingRequest's context.WithoutCancel), not under his viewer. bob's run's frames and
+		// posts name nothing of HUSH and VEIL, and hold OPEN's issue and remark.
+		marks := append(slices.Clone(hidden), rlsHush+"-", rlsVeil+"-")
+		bobs := askEvery(t, "bob", browserOn(rlsMember))
+		frames, posts := goingFrames(t, w.database, bobs), goingPosts(t, w.database, bobs)
+		requireNothingHidden(t, "bob's run's frames", frames, marks)
+		requireNothingHidden(t, "bob's run's posts", posts, marks)
+		requireHolds(t, "bob's run's frames", frames, open.issue)
+		requireHolds(t, "bob's run's posts", posts, open.comment)
+		alices := askEvery(t, "alice", browserOn(rlsOwner))
+		requireHolds(t, "alice's run's frames", goingFrames(t, w.database, alices), hush.issue)
+		requireHolds(t, "alice's run's posts", goingPosts(t, w.database, alices), hush.comment)
+	})
+	t.Run("a_going_request_about_every_project_is_accepted_and_read_back_by_each_credential_kind", func(t *testing.T) {
+		for _, kind := range []struct {
+			name string
+			send rlsSend
+		}{
+			{"a_person_at_a_browser", browserOn(rlsMember)},
+			{"a_broker_session", brokeredOn(brokerSession("ses_0c0c0c0c0c0c"))},
+			{"a_personal_token", bearerOn(w.personalToken(t, rlsMember))},
+			{"a_workload", bearerOn(issuer.mint(t, serviceTokenAudience))},
+		} {
+			t.Run(kind.name, func(t *testing.T) {
+				readsBack(t, kind.name, kind.send, askEvery(t, kind.name, kind.send), true)
+			})
+		}
+	})
+	t.Run("a_going_request_about_every_project_passes_only_to_its_author", func(t *testing.T) {
+		// alice's personal token asks about every project. Every other credential, a personal token
+		// of another owner and the deployment's shared token among them, is answered as for a run
+		// nobody holds, and reads neither the request nor its frames and posts under row security.
+		run := askEvery(t, "alice's personal token", bearerOn(w.personalToken(t, rlsOwner)))
+		if own := goingRowsAs(t, goingAuthorOf(t, w.database, run), run); own[0] != 1 || own[1] == 0 || own[2] == 0 {
+			t.Fatalf("alice's personal token reads [the request, its frames, its posts] of its own run %v times, want the request and some of each", own)
+		}
+		for _, other := range []struct {
+			name       string
+			send       rlsSend
+			credential *model.CallerCredential
+		}{
+			{"bob's personal token", bearerOn(w.personalToken(t, rlsMember)), &model.CallerCredential{Kind: "session", Owner: new(rlsMember)}},
+			{"the deployment's shared token", bearerOn("agent-token"), &model.CallerCredential{}},
+			{"alice at a browser", browserOn(rlsOwner), &model.CallerCredential{Kind: "user", ID: rlsOwner}},
+			{"a broker session of bob's", brokeredOn(brokerSession("ses_0d0d0d0d0d0d")), &model.CallerCredential{Kind: "session", ID: "ses_0d0d0d0d0d0d", Owner: new(rlsMember)}},
+			{"a workload", bearerOn(issuer.mint(t, serviceTokenAudience)), &model.CallerCredential{Service: new(serviceTokenSubject)}},
+		} {
+			readsBack(t, other.name, other.send, run, false)
+			if rows := goingRowsAs(t, other.credential, run); rows != [3]int{} {
+				t.Errorf("%s reads [the request, its frames, its posts] of alice's personal token's run %v times, want none", other.name, rows)
+			}
+		}
+	})
+	t.Run("a_going_run_is_read_back_only_as_SameCredential_decides", func(t *testing.T) {
+		// The architect's row (dispatch://INFRA-6168/comment/2dca33f1-dfc0-46f4-8fd2-9714d18b5017):
+		// bob at a browser and bob's personal token do not read each other's run; two broker
+		// sessions of bob's with different ids do not read each other's run; two personal tokens of
+		// bob's each read the other's run, as on main. Each reader's credential is the author its
+		// own run records, which is the caller its viewer carried.
+		type credential struct {
+			name string
+			send rlsSend
+			run  string
+		}
+		browser := &credential{name: "bob at a browser", send: browserOn(rlsMember)}
+		first := &credential{name: "bob's first personal token", send: bearerOn(w.personalToken(t, rlsMember))}
+		second := &credential{name: "bob's second personal token", send: bearerOn(w.personalToken(t, rlsMember))}
+		sessionA := &credential{name: "bob's broker session ses_0a0a0a0a0a0a", send: brokeredOn(brokerSession("ses_0a0a0a0a0a0a"))}
+		sessionB := &credential{name: "bob's broker session ses_0b0b0b0b0b0b", send: brokeredOn(brokerSession("ses_0b0b0b0b0b0b"))}
+		for _, asker := range []*credential{browser, first, second, sessionA, sessionB} {
+			asker.run = askEvery(t, asker.name, asker.send)
+		}
+		for _, pair := range []struct {
+			reader, author *credential
+			reads          bool
+		}{
+			{first, browser, false}, {browser, first, false},
+			{sessionB, sessionA, false}, {sessionA, sessionB, false},
+			{second, first, true}, {first, second, true},
+		} {
+			readsBack(t, pair.reader.name, pair.reader.send, pair.author.run, pair.reads)
+			if rows := goingRowsAs(t, goingAuthorOf(t, w.database, pair.reader.run), pair.author.run); (rows[0] == 1) != pair.reads || (rows[1] > 0) != pair.reads {
+				t.Errorf("%s reads [the request, its frames, its posts] of %s's run %v times under row security, want them read %t", pair.reader.name, pair.author.name, rows, pair.reads)
+			}
+		}
+	})
+	t.Run("the_going_author_rule_answers_as_goingRunIsTheCallers", func(t *testing.T) {
+		// Every author and caller of every credential kind, logins in another case or with white
+		// space around them, a sign that Postgres's lower() would fold and model.CanonicalLogin does
+		// not, and session ids and workloads that differ in one byte: under dispatch_app the rule's
+		// answer for a run about every project, or about a key no project holds, is
+		// goingRunIsTheCallers' for each pair; with the caller's credential '' or never set, no
+		// author passes, the viewer's person and session notwithstanding.
+		actors := []model.Actor{
+			{Kind: "user", ID: "bob"}, {Kind: "user", ID: " Bob\t"}, {Kind: "user", ID: "\u00a0BOB\u3000"},
+			{Kind: "user", ID: "kate"}, {Kind: "user", ID: "\u212aate"}, {Kind: "user", ID: "bob", Owner: new("bob")},
+			{Kind: "session", ID: "ses_a1"}, {Kind: "session", ID: "SES_A1"}, {Kind: "session", ID: " ses_a1"},
+			{Kind: "session", ID: "ses_a1", Owner: new("bob")}, {Kind: "session", ID: "ses_b2", Owner: new("bob")},
+			{Kind: "session", Owner: new("bob")}, {Kind: "session", Owner: new(" BOB\u2003")}, {Kind: "session", Owner: new("carol")},
+			{Kind: "session", Owner: new("")},
+			{Service: new("system:serviceaccount:legion:worker")}, {Service: new("system:serviceaccount:legion:Worker")},
+			{},
+		}
+		authors := make([]string, len(actors))
+		for index, actor := range actors {
+			encoded, err := json.Marshal(actor)
+			if err != nil {
+				t.Fatalf("encode %+v: %v", actor, err)
+			}
+			authors[index] = string(encoded)
+		}
+		const rule = `select array_agg(dispatch_going_request_visible($2, author::jsonb) order by at)
+			from unnest($1::text[]) with ordinality as listed (author, at)`
+		for _, project := range []string{"", rlsMissingProject} {
+			for _, caller := range actors {
+				var answers []bool
+				viewer := model.Viewer{Open: true, AnyPrivate: true, Credential: model.CallerCredentialOf(caller)}
+				if err := w.deps.Store.Pool.QueryRow(store.WithViewer(ctx, viewer), rule, authors, project).Scan(&answers); err != nil {
+					t.Fatalf("ask the going rule as %+v: %v", caller, err)
+				}
+				for index, author := range actors {
+					if want := goingRunIsTheCallers(author, caller); answers[index] != want {
+						t.Errorf("the going rule answers %t for a run about %q of %s read by %+v, want %t as goingRunIsTheCallers answers",
+							answers[index], project, authors[index], *model.CallerCredentialOf(caller), want)
+					}
+				}
+			}
+		}
+
+		// The caller's credential '' (a viewer that carries none) and never set (a connection of its
+		// own, on which no transaction set it), with the viewer's person bob and session ses_a1.
+		var answers []bool
+		if err := w.deps.Store.Pool.QueryRow(store.WithViewer(ctx, model.Viewer{Person: "bob", Session: "ses_a1", Open: true, AnyPrivate: true}),
+			rule, authors, "").Scan(&answers); err != nil {
+			t.Fatalf("ask the going rule with the credential '': %v", err)
+		}
+		if slices.Contains(answers, true) {
+			t.Errorf("with the credential '' the going rule passes the authors %v of %v, want none", answers, authors)
+		}
+		connection, err := pgx.ConnectConfig(ctx, w.database.Pool.Config().ConnConfig.Copy())
+		if err != nil {
+			t.Fatalf("open a connection of its own: %v", err)
+		}
+		defer connection.Close(ctx)
+		tx, err := connection.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		defer tx.Rollback(ctx)
+		// Every setting of plan D2 but dispatch.viewer_credential, which this case leaves unset
+		// on purpose: it is the reader's answer with the credential never set that it holds.
+		if _, err := tx.Exec(ctx, `select set_config('role', 'dispatch_app', true), set_config('dispatch.viewer_sees', '', true),
+			set_config('dispatch.viewer_person', 'bob', true), set_config('dispatch.viewer_open', 'true', true),
+			set_config('dispatch.viewer_session', 'ses_a1', true), set_config('dispatch.viewer_private', 'true', true)`); err != nil {
+			t.Fatalf("send every setting but the credential: %v", err)
+		}
+		var unset bool
+		if err := tx.QueryRow(ctx, `select dispatch_viewer_credential() is null, (`+rule+`)`, authors, "").Scan(&unset, &answers); err != nil {
+			t.Fatalf("ask the going rule with the credential unset: %v", err)
+		}
+		if !unset || slices.Contains(answers, true) {
+			t.Errorf("with the credential never set the reader answers null %t and the going rule passes the authors %v of %v, want null and none", unset, answers, authors)
+		}
+
+		// The rule compares each login by dispatch_canonical_login, the one login fold of the rules,
+		// whose body is graphcensus.CanonicalLoginSQL (store.TestDispatchCanonicalLoginIsCanonicalLoginSQL),
+		// and by no second spelling of it.
+		var source string
+		if err := w.database.Pool.QueryRow(ctx, `select prosrc from pg_proc where proname = 'dispatch_going_request_visible' and pronamespace = 'public'::regnamespace`).Scan(&source); err != nil {
+			t.Fatalf("read dispatch_going_request_visible: %v", err)
+		}
+		logins := []string{"coalesce($2->>'id', '')", "coalesce(caller.credential->>'id', '')", "$2->>'owner'", "caller.credential->>'owner'"}
+		for _, login := range logins {
+			if folded := "public.dispatch_canonical_login(" + login + ")"; !strings.Contains(source, folded) {
+				t.Errorf("dispatch_going_request_visible does not compare %s as dispatch_canonical_login folds it (%s):\n%s", login, folded, source)
+			}
+		}
+		if folds := strings.Count(source, "dispatch_canonical_login("); folds != len(logins) || strings.Contains(source, "translate(") {
+			t.Errorf("dispatch_going_request_visible folds a login %d times, want the %d of dispatch_canonical_login and no other spelling:\n%s", folds, len(logins), source)
+		}
+	})
+}
+
+// rlsGoingAnswerer is the model of the going rows of TestDispatchRLSReadsWritesAndSearch: it
+// searches each of its queries through the run's search, reads the bodies of what each found
+// through the run's body read, which records the comments and messages among them as the run's
+// posts, and answers an item frame for each hit and a text frame of each body it read, then its
+// end, so a run's frames and posts name what its reads found and nothing else.
+type rlsGoingAnswerer struct{ queries []string }
+
+func (a rlsGoingAnswerer) Run(ctx context.Context, request going.Request, emit func(going.Event) error) error {
+	items := 0
+	for _, query := range a.queries {
+		hits, err := request.Search(ctx, query)
+		if err != nil {
+			return emit(going.Fault(contracts.GoingErrorAnswerFailed))
+		}
+		bodies, err := request.Bodies(ctx, hits)
+		if err != nil {
+			return emit(going.Fault(contracts.GoingErrorAnswerFailed))
+		}
+		for _, hit := range hits {
+			if err := emit(going.Item(hit)); err != nil {
+				return err
+			}
+			items++
+			if body, read := bodies[hit.Key()]; read {
+				if err := emit(going.Text(body)); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return emit(going.End(0, items))
+}
+
+// goingFrames waits until the going run id has stored its ending and answers every frame it holds,
+// one line each, "<name> <data>", read as the owner.
+func goingFrames(t *testing.T, database *store.Store, id string) string {
+	t.Helper()
+	return testwait.Until(t, "the going run "+id+" to store its ending", func() (string, bool) {
+		var ended bool
+		var frames string
+		if err := database.Pool.QueryRow(context.Background(), `
+			select coalesce(bool_or(name = any($2::text[])), false), coalesce(string_agg(name || ' ' || data::text, E'\n' order by sequence), '')
+			from going_events where request_id = $1::uuid
+		`, id, []string{contracts.GoingEventEnd, contracts.GoingEventError}).Scan(&ended, &frames); err != nil {
+			t.Fatalf("read the going run %s's frames: %v", id, err)
+		}
+		return frames, ended
+	})
+}
+
+// goingPosts is the id of every comment and message the going run id recorded as read for its
+// model, joined with spaces, read as the owner.
+func goingPosts(t *testing.T, database *store.Store, id string) string {
+	t.Helper()
+	var posts string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select coalesce(string_agg(coalesce(comment_id::text, message_id::text), ' '), '') from going_request_posts where request_id = $1::uuid
+	`, id).Scan(&posts); err != nil {
+		t.Fatalf("read the going run %s's posts: %v", id, err)
+	}
+	return posts
+}
+
+// goingAuthorOf is the caller that asked the going run id as its row records it (the actor the
+// POST records, model.Actor.Recorded), which is the credential the caller's viewer carried.
+func goingAuthorOf(t *testing.T, database *store.Store, id string) *model.CallerCredential {
+	t.Helper()
+	var author []byte
+	if err := database.Pool.QueryRow(context.Background(), `select author from going_requests where id = $1::uuid`, id).Scan(&author); err != nil {
+		t.Fatalf("read the author of the going run %s: %v", id, err)
+	}
+	var actor model.Actor
+	if err := json.Unmarshal(author, &actor); err != nil {
+		t.Fatalf("decode the author %s of the going run %s: %v", author, id, err)
+	}
+	return model.CallerCredentialOf(actor)
+}
+
+// requireLookupHidesHush writes writes and reads with read in one transaction the world's request
+// store begins under bob's viewer, who does not see HUSH (the begin sends the request
+// role and his settings), rolled back at the end: the writes, then the read as the owner
+// (setLocalRole), which must read one row or more, and then the read as the request role, which
+// must read none. what names the read.
+func requireLookupHidesHush(t *testing.T, w *rlsWorld, what string, writes []string, read func(ctx context.Context, tx pgx.Tx) int) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := w.deps.Store.Pool.Begin(store.WithViewer(ctx, model.Viewer{Person: rlsMember, Open: true, AnyPrivate: true}))
+	if err != nil {
+		t.Fatalf("begin the transaction of %s under bob's viewer: %v", what, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	setLocalRole(t, tx, "none")
+	for _, write := range writes {
+		if _, err := tx.Exec(ctx, write); err != nil {
+			t.Fatalf("write the rows of %s (%s): %v", what, write, err)
+		}
+	}
+	if owner := read(ctx, tx); owner == 0 {
+		t.Fatalf("%s as the owner reads no row, so the read under bob's viewer would show nothing", what)
+	}
+	setLocalRole(t, tx, store.RequestRole)
+	if bob := read(ctx, tx); bob != 0 {
+		t.Errorf("%s under bob's viewer, who does not see HUSH, reads %d of HUSH's rows through the owner lookup, want none", what, bob)
+	}
+}
+
+// lookupRowCount is how many rows statement, bound to arguments, answers on tx.
+func lookupRowCount(t *testing.T, ctx context.Context, tx pgx.Tx, statement string, arguments ...any) int {
+	t.Helper()
+	rows, err := tx.Query(ctx, statement, arguments...)
+	if err != nil {
+		t.Fatalf("run %s: %v", statement, err)
+	}
+	count := 0
+	for rows.Next() {
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read %s: %v", statement, err)
+	}
+	return count
+}

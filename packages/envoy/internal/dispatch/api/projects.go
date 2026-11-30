@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -8,9 +9,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // projectListQuery counts every project's open asks in one grouped read, in place of a subquery
@@ -23,19 +26,19 @@ const projectListQuery = `
 	`
 
 // projectOpenAsksJoin joins each project row `p` to its open asks' count, open_asks.total, in one
-// grouped read: an ask belongs to the project of its issue, else of its document, as the inbox
-// reads it, and a project with no open ask has no row of that count, which a coalesce reads as 0.
-// GET /api/v1/projects and the /api/v2 reads of projects (projectV2Query) read the count through
-// it alike.
+// grouped read: an ask belongs to the project of its issue, else of its document
+// (ownerProjectKey), as the inbox reads it, and a project with no open ask has no row of that
+// count, which a coalesce reads as 0. GET /api/v1/projects and the /api/v2 reads of projects
+// (projectV2Query) read the count through it alike.
 const projectOpenAsksJoin = `
 		left join (
-			select coalesce(i.project_key, ar.project_key) as project_key, count(*) as total
+			select ` + ownerProjectKey + ` as project_key, count(*) as total
 			from asks a
 			left join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
 			where a.state = 'open'
 			  and (i.key is null or i.closed_at is null)
-			group by coalesce(i.project_key, ar.project_key)
+			group by ` + ownerProjectKey + `
 		) open_asks on open_asks.project_key = p.key`
 
 // projectRowQuery reads one project as GET /api/v1/projects lists it (projectListQuery), so the
@@ -179,6 +182,21 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		return createdProject{}, false
 	}
 	defer tx.Rollback(r.Context())
+	// The insert makes the default assignee the owner. Lock the project before checking
+	// eligibility so this grant and a downgrade take the project and people locks in order.
+	if err := store.LockOwner(r.Context(), tx, store.ProjectOwner(input.Key)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return createdProject{}, false
+	}
+	if _, err := access.OwnerAllowed(r.Context(), tx, projectDefault); err != nil {
+		if errors.Is(err, access.ErrOwnerNotAllowed) {
+			writeError(w, r, apicode.OwnerNotAllowed,
+				"The default assignee becomes the project's owner. Choose a full member who has signed in.")
+		} else {
+			s.writeHandlerError(w, r, err)
+		}
+		return createdProject{}, false
+	}
 	var created createdProject
 	if err := tx.QueryRow(r.Context(), `
 		insert into projects (key, name, default_assignee) values ($1, $2, $3)

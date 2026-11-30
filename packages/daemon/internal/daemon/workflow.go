@@ -113,17 +113,17 @@ type workflowRuntime struct {
 	// own ordering, and internal/daemon runs under the race detector in CI
 	// (.github/workflows/ci.yaml, the step "Test the concurrent packages under the race
 	// detector").
-	conn      atomic.Pointer[nats.Conn]
-	consumers *intake.Consumers
-	// setRepositories replaces the repositories GitHub intake hears, the one route the runtime
-	// reaches that stream call by (updateSubscription). The boot leaves it nil, which means
-	// w.consumers.SetRepositories: the boot opens the consumers (connect) before anything that
-	// hears a repository runs — a fact that records an issue, a launch, the refresher's backfill —
-	// so no caller asks whether they are open. A test sets it to a stand-in, since consumers is the
-	// concrete *intake.Consumers: a test of the heard set's publication, which has to hold the call
-	// while it proves no transaction waits on it (INFRA-3169), and a test whose runtime opens no
-	// consumers and whose launch or backfill hears a repository (hearsNothing).
-	setRepositories func(ctx context.Context, repositories []ghrepo.Repository) error
+	conn atomic.Pointer[nats.Conn]
+	// serviceToken is whether conn presents the daemon's service token (natsauth.ConnectService)
+	// rather than a seed or no credential (natsauth.Connect): run subscribes the role exceptions'
+	// private lane for the daemon's project on such a connection alone
+	// (natsauth.SubscribeRoleExceptions). connect writes it beside conn, on run's own goroutine
+	// while the daemon boots, before run starts.
+	serviceToken bool
+	consumers    *intake.Consumers
+	// setRepositories replaces the GitHub decoder's in-memory repository set in tests that
+	// open no consumers. The daemon leaves it nil and uses w.consumers.SetRepositories.
+	setRepositories func(repositories []ghrepo.Repository) error
 	outbox          *outbox
 	// outboxWake is the outbox as the records' wake reaches it (wakeOutbox): the records are built
 	// at open, before the outbox exists, and the facts the boot applies before attach write rows
@@ -272,29 +272,22 @@ type workflowRuntime struct {
 	recoveryHeldSince    time.Time
 	recoveryBoundChecked bool
 	recheckAfter         func(time.Duration) <-chan time.Time
-	// rereadWake, recoverWake, heardWake, heldWake, liveWake and followWake are the refresher's
-	// wakes, one request held at most each (wake): a bad answer kept outside the refresher (its
-	// second job's clock), a repository left unread or answered again (its third,
-	// recoverRepositories), a consumer update JetStream refused (its fourth, republishHeard), a
-	// default branch held through a rate limit (its fifth, rereadHeldBranches), a write that can
-	// change the live records (its sixth, refreshLive), and a follow asked for (its seventh,
+	// rereadWake, recoverWake, heldWake, liveWake and followWake are the refresher's wakes, one
+	// request held at most each (wake): a bad answer kept outside the refresher (its second
+	// job's clock), a repository left unread or answered again (its third, recoverRepositories),
+	// a default branch held through a rate limit (its fourth, rereadHeldBranches), a write that
+	// can change the live records (its fifth, refreshLive), and a follow asked for (its sixth,
 	// followRecorded). heldReads is each repository whose default branch is held through a rate
 	// limit, by its lowercased <owner>/<name>, with the limit's end
 	// (heldThroughLimit), under heldMu. backfillPending marks a record the backfill left without
 	// its repository columns, which the second job tries again (backfillLater).
-	rereadWake, recoverWake, heardWake, heldWake, liveWake, followWake chan struct{}
-	heldMu                                                             sync.Mutex
-	heldReads                                                          map[string]limitedRead
-	backfillPending                                                    atomic.Bool
-	// heard is what GitHub intake hears (heardRepositories): the boot's set (heardAtBoot), each
-	// repository a record first names, a launch works or the refresher's backfill writes on a
-	// record added to it with no read of the records (hearOrPend, hearRepository), and the whole set
-	// published again after JetStream refused an addition (republishHeard). Every write holds
-	// heardMu, and publishes a set that holds every repository the one before it held; a recording
-	// reads it with no lock at all, so one whose repository it names waits on nothing
-	// (hearRepository, which says why reading it without the lock is sound).
-	// heardPending marks a consumer update JetStream refused, and heardMissed is each repository
-	// whose own addition it refused, under heardMu, which the refresher's next publication adds.
+	rereadWake, recoverWake, heldWake, liveWake, followWake chan struct{}
+	heldMu                                                  sync.Mutex
+	heldReads                                               map[string]limitedRead
+	backfillPending                                         atomic.Bool
+	// heard is the repository set the GitHub decoder accepts. It starts with the boot's set
+	// (heardAtBoot). Records, launches and backfills can add repositories without reading the
+	// records again. Writers hold heardMu. Readers use the set without a lock (hearRepository).
 	// unread is each repository whose GitHub reads a preparation could not make (leaveUnread) or
 	// the boot's listing did not make (leaveForRecovery), lowercased, with why, under
 	// recoveringMu: while any is, the refresher recovers again of its own and so reads GitHub again
@@ -309,8 +302,6 @@ type workflowRuntime struct {
 	// a repository cache of (cacheRepositories), published for the sweep to read without a lock.
 	heardMu      sync.Mutex
 	heard        atomic.Pointer[[]ghrepo.Repository]
-	heardPending atomic.Bool
-	heardMissed  []ghrepo.Repository
 	unread       map[string]string
 	unreadMarks  map[string]uint64
 	unreadMarked uint64
@@ -837,7 +828,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: daemonDispatchClient(cfg, dispatchTransport, release), repositories: repos,
 		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, log: log,
 		failed:     make(chan error, 1),
-		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
+		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1),
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1),
 		readied: newWakeSet[claim.Token](), handedOff: newWakeSet[string](), mergeStates: newWakeSet[string](),
 		mergeStateRunning: map[string]*mergeStateRun{}, baseWake: newWakeSet[string](), etags: githubrest.NewETags(etagBytes),
@@ -1542,7 +1533,8 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	options := []nats.Option{natsauth.LogEvents(w.log), natsauth.ReconnectForever()}
 	var conn *nats.Conn
 	var err error
-	if nc.credential.Source() == natsauth.SourceServiceToken {
+	serviceToken := nc.credential.Source() == natsauth.SourceServiceToken
+	if serviceToken {
 		file, setting, _ := nc.credential.ServiceToken()
 		conn, err = natsauth.ConnectService(cfg.NatsURLs, file, setting, name, options...)
 	} else {
@@ -1552,6 +1544,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		return fmt.Errorf("connect Envoy NATS: %w", err)
 	}
 	w.conn.Store(conn)
+	w.serviceToken = serviceToken
 	js, err := jetstream.New(conn)
 	if err != nil {
 		conn.Close()
@@ -3096,7 +3089,7 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		// A notice the listener accepted but could not forward is queued again (outbox.rehold).
 		// Each re-hold runs on the subscription's own goroutine, beside every lane of the outbox,
 		// so it takes a mark of its own rather than the one this goroutine waits on.
-		sub, err := subscribeNoticeExceptions(w.conn.Load(), func(data []byte) {
+		subscriptions, err := natsauth.SubscribeRoleExceptions(w.conn.Load(), w.dispatchProject, w.serviceToken, func(data []byte) {
 			if err := w.outbox.rehold(store.ForConcurrentWorker(running), data); err != nil {
 				w.log.Error("role-lane exception not re-held", "error", err)
 			}
@@ -3105,7 +3098,11 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 			return err
 		}
 		<-running.Done()
-		return sub.Unsubscribe()
+		unsubscribed := make([]error, 0, len(subscriptions))
+		for _, sub := range subscriptions {
+			unsubscribed = append(unsubscribed, sub.Unsubscribe())
+		}
+		return errors.Join(unsubscribed...)
 	})
 	group.Go(func() error {
 		select {
@@ -3152,10 +3149,10 @@ type positionReader interface {
 // strength of an error.
 // The event id folds in the project and this boot (bootID): processed_events is one table
 // shared by every project's daemon, and a stream a later boot recreates would otherwise repeat an
-// earlier boot's (ack floor, idle) pairs and have its own release swallowed as a duplicate of one
+// earlier boot's positions and have its own release swallowed as a duplicate of one
 // that ran under the old boot. It folds in the hold too, admission's count of its holds and the
 // target the hold waits for: a repository's recovery can hold again in the same boot (the boot's
-// hold is not the only one), and its release can read the same (ack floor, idle) as an earlier
+// hold is not the only one), and its release can read the same position as an earlier
 // hold's, which would otherwise be applied as that earlier release's duplicate, or skipped as
 // the reading last applied, and the hold never released.
 func (w *workflowRuntime) pollHoldRelease(ctx context.Context) {
@@ -3224,13 +3221,21 @@ func (w *workflowRuntime) pollHoldReleaseWith(ctx context.Context, reader positi
 		if waiting := time.Since(heldSince); waiting >= warnAfter && time.Since(warnedAt) >= warnEvery {
 			warnedAt = time.Now()
 			w.log.Warn("admission: a hold has not released", "waiting", waiting.Round(time.Second),
-				"target", w.admission.Target(), "ack_floor", position.AckFloorStream)
+				"target", w.admission.Target(), "ack_floor", position.AckFloorStream,
+				"unread", position.Unread, "catch_up_pending", position.CatchUpPending)
 		}
 		hold := w.admission.Holds()
 		if haveLast && position == last && hold == lastHold {
 			continue
 		}
 		eventID := fmt.Sprintf("dispatch-position:%s:%s:%d:%d:%d:%t", w.dispatchProject, w.bootID, hold, w.admission.Target(), position.AckFloorStream, position.Idle)
+		// No suffix means all filters were read and none of the omitted filters is catching up.
+		if position.Unread {
+			eventID += ":unread"
+		}
+		if position.CatchUpPending {
+			eventID += ":catch-up"
+		}
 		if _, err := intake.ApplyFact(ctx, w.pool, "dispatch", eventID, position, w.handlers...); err != nil {
 			w.log.Warn("apply Dispatch consumer position failed", "error", err)
 			continue

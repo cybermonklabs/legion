@@ -103,9 +103,8 @@ func TestRequireAudiences(t *testing.T) {
 	require.NoError(t, RequireAudiences(nil, "", ""))
 }
 
-// An edge listener's entry needs its kind's audience as every service's does: the auth service
-// answers its connection with the edge's grant, so a start that could not verify its token is
-// refused, naming the entry, and with both audiences set none is refused.
+// TestRequireAudiencesHoldsAnEdgeListenerToItsAudience checks that startup still requires the
+// matching NATS audience for edge listener entries. Connect-time refusal is a separate check.
 func TestRequireAudiencesHoldsAnEdgeListenerToItsAudience(t *testing.T) {
 	services, err := config.ParseNATSServices("edge-listener/edge-a/PRIV=" + edgeAccount +
 		" edge-listener/edge-g/OTHER=google:example-edge@example-project.iam.gserviceaccount.com")

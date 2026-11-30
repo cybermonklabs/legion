@@ -139,8 +139,10 @@ func secondHookProcess(t *testing.T, database *store.Store) *httptest.Server {
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: second, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	stores := testDeps(t, second)
 	deps, err := NewDeps(DepsInput{
-		Store:            second,
+		Store:            stores.Store,
+		System:           stores.System,
 		Identity:         headerIdentity(second),
 		AgentTokens:      sharedAgentTokens(t, "agent-token"),
 		ServerURL:        "https://dispatch.example",
@@ -155,7 +157,9 @@ func secondHookProcess(t *testing.T, database *store.Store) *httptest.Server {
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
 	t.Cleanup(served.waitBackground)
-	listening, stop := context.WithCancel(t.Context())
+	// The wait a hook call makes for its own lock (testHookFanout.call), under the viewer of the
+	// call's caller, alice.
+	listening, stop := context.WithCancel(store.WithViewer(t.Context(), personViewer(t, second, "alice")))
 	defer stop()
 	took := make(chan error, 1)
 	go func() {

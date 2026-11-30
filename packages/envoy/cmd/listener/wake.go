@@ -127,7 +127,8 @@ func wakeReportEnvelope(logger *logging.Logger, report wakeReport, eventID, dedu
 	return item, true
 }
 
-// publishWakeReport publishes one report on bus.LegionWakeTopic, retrying until the stream
+// publishWakeReport publishes one report on subject - bus.LegionWakeTopic, or its private form for
+// a role of a closing or private project (roleWakeSubject) - retrying until the stream
 // acknowledges it, the server refuses it under the listener's grant (bus.ErrPublishDenied, which
 // the server gives again however often it is sent, so a retry would only hold one of
 // wakeReportsInFlight's slots until the budget ran out), the whole report's budget runs out, or ctx
@@ -140,7 +141,7 @@ func wakeReportEnvelope(logger *logging.Logger, report wakeReport, eventID, dedu
 // taken no second time (its mark's key is the report's event id, which every attempt of one report
 // carries, and the role and agent reports of one message carry the same name whichever attempt the
 // daemon reads).
-func publishWakeReport(lifetime context.Context, client *bus.Client, logger *logging.Logger, report wakeReport) {
+func publishWakeReport(lifetime context.Context, client *bus.Client, logger *logging.Logger, subject string, report wakeReport) {
 	if client == nil {
 		return
 	}
@@ -153,7 +154,7 @@ func publishWakeReport(lifetime context.Context, client *bus.Client, logger *log
 	ctx, cancel := context.WithTimeout(lifetime, wakeReportBudget)
 	defer cancel()
 	for attempt, wait := 1, wakeReportRetry; ; attempt++ {
-		if err := publishWithinBudget(ctx, client, item); err == nil {
+		if err := publishWithinBudget(ctx, client, subject, item); err == nil {
 			logger.Info("legion wake report published", slog.String("kind", report.Kind),
 				slog.String("role", report.Role), slog.String("session", report.Session), slog.Int("attempts", attempt))
 			return
@@ -186,7 +187,8 @@ func publishWakeReport(lifetime context.Context, client *bus.Client, logger *log
 // and a report the stream did not store sends the message back, so the next delivery tries again.
 // It makes one attempt, and each attempt is a report with an event id of its own: the daemon takes
 // the first wake of a released role and no second one (TakePodWake). A report wakeReportEnvelope
-// cannot build answers an error, as one the stream did not store does.
+// cannot build answers an error, as one the stream did not store does. An agent wake names a
+// session and no project, so it is stored in the public form whatever the message's form.
 func storeAgentWake(client *bus.Client, logger *logging.Logger, sessionID string) error {
 	eventID := id.New()
 	report := wakeReport{Kind: wakeKindAgent, Session: sessionID, At: contracts.NowMillis()}
@@ -194,15 +196,26 @@ func storeAgentWake(client *bus.Client, logger *logging.Logger, sessionID string
 	if !ok {
 		return errors.New("the agent wake report of session " + sessionID + " could not be built")
 	}
-	return publishWithinBudget(context.Background(), client, item)
+	return publishWithinBudget(context.Background(), client, bus.LegionWakeTopic, item)
 }
 
-// publishWithinBudget makes one publish attempt, bounded by wakeReportAttempt and by what is
-// left of the report's whole budget.
-func publishWithinBudget(budget context.Context, client *bus.Client, item contracts.Envelope) error {
+// publishWithinBudget makes one publish attempt of item on subject (publishOn), bounded by
+// wakeReportAttempt and by what is left of the report's whole budget.
+func publishWithinBudget(budget context.Context, client *bus.Client, subject string, item contracts.Envelope) error {
 	ctx, cancel := context.WithTimeout(budget, wakeReportAttempt)
 	defer cancel()
-	return client.PublishWithin(ctx, item)
+	_, err := publishOn(ctx, client, subject, item)
+	return err
+}
+
+// roleWakeSubject is the subject the routes' wake report of role is stored on (reportRoleWake):
+// bus.LegionWakeTopic in the form of role's project as view reads it (inForm, roleProject), so the
+// wake of a role of a closing or private project is stored on private.<P>.notifications.legion.wake
+// (D8 of dispatch://INFRA-6179), its envelope's topic still bus.LegionWakeTopic. It is
+// listenerDeliveryHandlerConfig.roleForm of that topic for a caller that holds the view alone; the
+// sweep, which holds the configuration, asks roleForm.
+func roleWakeSubject(view *privateProjects, role string) string {
+	return inForm(view, roleProject(role), bus.LegionWakeTopic)
 }
 
 // sweptRoleWakeID is the message id and the dedupe key of the sweep's wake report of role at now:
@@ -213,17 +226,19 @@ func sweptRoleWakeID(role string, now time.Time) string {
 }
 
 // publishSweptRoleWake publishes role's wake report from the sweep (raiseKeptRoleWake), dated now,
-// the listener's clock: one attempt, bounded by wakeReportAttempt and by lifetime, under the
-// message id and the dedupe key of the interval now falls in (sweptRoleWakeID), and an event id
-// made from that key (keyedEventID), so the stream stores one report for a role in each interval
-// across every listener. A listener whose report the stream already held logs it as already
-// stored and not as published, so a count of published lines is a count of stored reports. A
-// report that did not reach the stream is logged and not retried: the next sweep raises it again
-// while no live session holds the role and its kept lane still holds a copy that wakes it
-// (raiseKeptRoleWake, keptLaneWakesItsRole). A report the bus refuses before it sends anything,
-// because the deployed stream, as the listener's client last read its subjects, does not capture
-// bus.LegionWakeTopic (bus.ErrSubjectNotDeployed, bus.Client.PublishStoredAck), is such a report.
-func publishSweptRoleWake(lifetime context.Context, client *bus.Client, logger *logging.Logger, role string, now time.Time) {
+// the listener's clock, on subject (bus.LegionWakeTopic in the form of role's project, roleForm):
+// one attempt, bounded by wakeReportAttempt and by lifetime, under the message id and the dedupe
+// key of the interval now falls in (sweptRoleWakeID), and an event id made from that key
+// (keyedEventID), so the stream stores one report for a role in each interval across every
+// listener, whichever form each listener's view stored it in. A listener whose report the stream
+// already held logs it as already stored and not as published, so a count of published lines is a
+// count of stored reports. A report that did not reach the stream is logged and not retried: the
+// next sweep raises it again while no live session holds the role and its kept lane still holds a
+// copy that wakes it (raiseKeptRoleWake, keptLaneWakesItsRole). A report the bus refuses before it
+// sends anything, because the deployed stream, as the listener's client last read its subjects,
+// does not capture subject (bus.ErrSubjectNotDeployed, bus.Client.PublishStoredAck), is such a
+// report.
+func publishSweptRoleWake(lifetime context.Context, client *bus.Client, logger *logging.Logger, subject, role string, now time.Time) {
 	if client == nil {
 		return
 	}
@@ -235,7 +250,7 @@ func publishSweptRoleWake(lifetime context.Context, client *bus.Client, logger *
 	}
 	ctx, cancel := context.WithTimeout(lifetime, wakeReportAttempt)
 	defer cancel()
-	ack, err := client.PublishStoredAck(ctx, bus.LegionWakeTopic, item, key)
+	ack, err := client.PublishStoredAck(ctx, subject, item, key)
 	switch {
 	case err != nil:
 		logger.Warn("legion wake report not published", slog.String("kind", report.Kind),
@@ -273,11 +288,11 @@ func newWakeReporter(lifetime context.Context, client *bus.Client) *wakeReporter
 	return &wakeReporter{lifetime: lifetime, client: client, slots: make(chan struct{}, wakeReportsInFlight)}
 }
 
-// report publishes one report off the caller's path. The caller is writing a 404 the report
-// owes nothing, and every role send that no holder and no daemon took raises one — including
-// the common case where no daemon holds a released claim of that role at all — so publishing it
-// inline would put the report's retries in front of each of those 404s.
-func (r *wakeReporter) report(logger *logging.Logger, report wakeReport) {
+// report publishes one report on subject off the caller's path. The caller is writing a 404 the
+// report owes nothing, and every role send that no holder and no daemon took raises one —
+// including the common case where no daemon holds a released claim of that role at all — so
+// publishing it inline would put the report's retries in front of each of those 404s.
+func (r *wakeReporter) report(logger *logging.Logger, subject string, report wakeReport) {
 	if r == nil || r.client == nil {
 		return
 	}
@@ -291,27 +306,29 @@ func (r *wakeReporter) report(logger *logging.Logger, report wakeReport) {
 	}
 	go func() {
 		defer func() { <-r.slots }()
-		publishWakeReport(r.lifetime, r.client, logger, report)
+		publishWakeReport(r.lifetime, r.client, logger, subject, report)
 	}()
 }
 
 // reportRoleWake reports that a message was published to role, no live session held it, and no
 // daemon took it. The role is the claim token a Legion role topic is named by, which is what the
-// daemon matches its own released claims on.
+// daemon matches its own released claims on. The report is stored in the form of role's project
+// (roleWakeSubject), as the message it is raised for is.
 func reportRoleWake(d *listenerDeps, logger *logging.Logger, role string) {
 	if d == nil || role == "" {
 		return
 	}
-	d.wakes.report(logger, wakeReport{Kind: wakeKindRole, Role: role})
+	d.wakes.report(logger, roleWakeSubject(d.privateProjects, role), wakeReport{Kind: wakeKindRole, Role: role})
 }
 
 // reportAgentWake reports, off the send route's answer, that a message was sent to the agent
-// subject of sessionID while the session had no record, and no daemon took it.
+// subject of sessionID while the session had no record, and no daemon took it. It names a session
+// and no project, so it is stored in the public form whatever the message's form.
 func reportAgentWake(wakes *wakeReporter, logger *logging.Logger, sessionID string) {
 	if sessionID == "" {
 		return
 	}
-	wakes.report(logger, wakeReport{Kind: wakeKindAgent, Session: sessionID})
+	wakes.report(logger, bus.LegionWakeTopic, wakeReport{Kind: wakeKindAgent, Session: sessionID})
 }
 
 // startListenerReadyReports publishes this listener's liveness report at once and every
@@ -324,7 +341,7 @@ func startListenerReadyReports(ctx context.Context, client *bus.Client, logger *
 		interval = listenerReadyInterval
 	}
 	go func() {
-		publishWakeReport(ctx, client, logger, wakeReport{Kind: wakeKindReady})
+		publishWakeReport(ctx, client, logger, bus.LegionWakeTopic, wakeReport{Kind: wakeKindReady})
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
@@ -332,7 +349,7 @@ func startListenerReadyReports(ctx context.Context, client *bus.Client, logger *
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				publishWakeReport(ctx, client, logger, wakeReport{Kind: wakeKindReady})
+				publishWakeReport(ctx, client, logger, bus.LegionWakeTopic, wakeReport{Kind: wakeKindReady})
 			}
 		}
 	}()

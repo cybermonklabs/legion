@@ -147,9 +147,9 @@ func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T
 		item := contracts.MessageEnvelope(contracts.Message{Text: "in process"}, "notifications.team.in-process", bus.PublishDedupePrefix+uuid.NewString())
 		ctx, cancel := context.WithTimeout(context.Background(), 4*inProcessPause)
 		defer cancel()
-		_, err := publishHeld(ctx, nil, func(context.Context, contracts.Envelope) (bus.StoredAck, error) {
+		_, err := publishHeld(ctx, nil, func(context.Context, string, contracts.Envelope) (bus.StoredAck, error) {
 			return bus.StoredAck{}, inProcess
-		}, &requestRecord{}, requestSender{}, &item)
+		}, item.Topic, &requestRecord{}, requestSender{}, &item)
 		return err
 	}
 	// unread is the error publishHeld answers a duplicate verdict at sequence 7, a resend's where
@@ -157,9 +157,9 @@ func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T
 	unread := func(resent bool) error {
 		item := contracts.MessageEnvelope(contracts.Message{Text: "resent"}, "notifications.team.resent-unread", bus.PublishDedupePrefix+uuid.NewString())
 		reader := &standInReader{stored: &bus.StoredMessage{Sequence: 8, Subject: item.Topic}}
-		_, err := publishHeld(context.Background(), reader, func(context.Context, contracts.Envelope) (bus.StoredAck, error) {
+		_, err := publishHeld(context.Background(), reader, func(context.Context, string, contracts.Envelope) (bus.StoredAck, error) {
 			return bus.StoredAck{Sequence: 7, Duplicate: true, Resent: resent}, nil
-		}, &requestRecord{}, requestSender{}, &item)
+		}, item.Topic, &requestRecord{}, requestSender{}, &item)
 		return err
 	}
 	for _, row := range []struct {

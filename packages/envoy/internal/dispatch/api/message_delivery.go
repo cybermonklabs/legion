@@ -332,6 +332,11 @@ type pendingMessageDelivery struct {
 	// frame is built from it and the send carries its body, so neither carries text an edit or a
 	// delete that committed while the claim waited on its lock took away.
 	message model.Message
+	// project is the project of the message's issue, read with the message under the claim's lock
+	// (recordPendingMessageDelivery), and "" for a message of no issue: the send names it when it
+	// is closing or private, and a copy Dispatch queues itself takes its private form then
+	// (sendResolvedDelivery, queueForUnknownSession).
+	project string
 }
 
 // messageDeliveryRoute is what a targeted send resolves against the listener: the session a
@@ -405,9 +410,14 @@ func (s *server) recordPendingMessageDelivery(
 	// The issue is locked before the message row and the attempt rows, the order every other
 	// message transaction takes them in, so the two halves of a delivery cannot deadlock
 	// against each other. It is also the receipt owner a supersede below appends against. A
-	// closed issue still takes a delivery, so the lock refuses nothing.
+	// closed issue still takes a delivery, so the lock refuses nothing. Its project_key is read
+	// plainly in the statement after the advisory owner lock (store.LockOwnerAndRead), rather
+	// than inside the message row's FOR NO KEY UPDATE below, so no locking statement names
+	// issues (TestNoForUpdateOnOwnerTables) and the transaction takes no xid before the lock.
+	var project string
 	if message.IssueKey != nil {
-		if _, err := s.lockIssue(ctx, tx, *message.IssueKey); err != nil {
+		if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(*message.IssueKey),
+			`select project_key from issues where key = $1`, []any{*message.IssueKey}, &project); err != nil {
 			return pendingMessageDelivery{}, err
 		}
 	}
@@ -440,7 +450,7 @@ func (s *server) recordPendingMessageDelivery(
 	if resumeAttempt == 0 && deleted {
 		return pendingMessageDelivery{}, deletedPostError(refs.ItemMessage)
 	}
-	pending := pendingMessageDelivery{resolved: resolved}
+	pending := pendingMessageDelivery{resolved: resolved, project: project}
 	if resumeAttempt > 0 {
 		// A bound sender takes its own attempt or nothing. The row must still be pending, still
 		// in the mode this send resolved for, and free (nobody else inside the claim lease) -
@@ -469,9 +479,11 @@ func (s *server) recordPendingMessageDelivery(
 			if deleted {
 				return pendingMessageDelivery{}, errAttemptNotPending
 			}
-			return s.openFirstMessageDeliveryAttempt(
+			opened, err := s.openFirstMessageDeliveryAttempt(
 				ctx, tx, message, target, actor, resolved, replyThread, resumeAttempt,
 			)
+			opened.project = project
+			return opened, err
 		}
 		if err != nil {
 			return pendingMessageDelivery{}, err
@@ -889,6 +901,7 @@ func (s *server) deliverMessageResuming(
 		func() string {
 			outcome = s.sendResolvedDelivery(
 				ctx, pending.resolved, messageTarget(message.Target), message.Body, key, pending.urgency, wanted, pending.frame, connectedOnly,
+				pending.project,
 			)
 			return outcome.failure
 		},

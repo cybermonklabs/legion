@@ -936,18 +936,25 @@ What each part is for:
   store and its key, and have the database reachable from the pods, before the daemon boots.
 - **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
-- **`nats_daemon_service_token_file`** (optional) names the file of the daemon's own projected
-  ServiceAccount token, which its NATS connection presents in place of a seed, as user `service`,
-  to a hub whose connections the [Secrets Broker](/legion/broker/)'s NATS auth service admits.
-  Mount the token for the broker's `BROKER_NATS_K8S_AUDIENCE`, for at most 3600 seconds, and list
-  the daemon's account under a `daemon/-/*` entry of the broker's `BROKER_NATS_SERVICES`. The
-  daemon reads the file again at each connect. The key outranks the variable
-  `NATS_DAEMON_SERVICE_TOKEN_FILE`. Either one beside a setting of the daemon's own seed
-  (`nats_daemon_nkey_seed_file`, `NATS_DAEMON_NKEY_SEED_FILE`, `NATS_DAEMON_NKEY_SEED`) refuses
-  the start, naming both; the agents' seed stays allowed beside it. The daemon waits out a refusal
-  of the token
-  ([Configuration](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#configuration)
-  in docs/kubernetes.md).
+
+- **`nats_daemon_service_token_file`** (optional) names the daemon's projected ServiceAccount token.
+  The daemon presents the token as user `service` to the [Secrets Broker](/legion/broker/)'s NATS auth service.
+  Mount a token for `BROKER_NATS_K8S_AUDIENCE` with a lifetime of at most 3600 seconds.
+  To limit the grant to the daemon's exchange projects, list its account as `daemon/-/-` in `BROKER_NATS_SERVICES`.
+  Set the broker's `BROKER_PROJECT_ACCESS_URL` to the Dispatch URL.
+  Set `BROKER_PROJECT_ACCESS_TOKEN_FILE` to the file containing the broker's projected ServiceAccount token for Dispatch's audience.
+  With neither setting, the auth service refuses every `daemon/-/-` connection with `held_to_projects`.
+  The `daemon/-/*` entry does not limit the projects.
+  Both entries receive replies only under the account's inbox prefix.
+  Upgrade the daemon before switching it to a service token.
+  An earlier daemon cannot receive JetStream replies through this auth service.
+  The daemon reads the file again at each connect.
+  The key takes precedence over `NATS_DAEMON_SERVICE_TOKEN_FILE`.
+  A daemon seed setting beside either token setting stops boot and names both.
+  The agents' seed can still be set.
+  The daemon retries a refused token connection.
+  See [Configuration](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#configuration) for the token mount and boot checks.
+
 - **`runtime.kubernetes.agent_secrets`** (optional) enrolls every pod with the
   [Secrets Broker](/legion/broker/): `url` is the broker, and `token_file` is where the daemon's own
   projected ServiceAccount token for the broker's audience is mounted. The daemon logs in with that
@@ -1657,8 +1664,10 @@ Closing the terminal leaves the project without one, and the daemon logs
   claims nothing will wake: none
   webhook App missing: none
   consumer legion-go-WIDGETS-dispatch: 0 waiting
-  consumer legion-go-WIDGETS-github: 3 waiting, oldest 2s
+  consumer legion-go-WIDGETS-github: 3 waiting, last acknowledgement 2s ago
   consumer legion-go-WIDGETS-wake: 0 waiting
+  consumer legion-go-WIDGETS-private-dispatch: 0 waiting
+  consumer legion-go-WIDGETS-private-wake: 0 waiting
   intake give-ups legion-go-WIDGETS-dispatch: 1 open, newest seq 48213
   intake give-up 412 legion-go-WIDGETS-dispatch notifications.dispatch.issue.WIDGETS-14.issue.updated seq 48213 gave up 2026-10-03T08:55:02Z after 1 deliveries (undecodable): Envoy envelope payload is not JSON
   ```
@@ -1832,23 +1841,29 @@ Closing the terminal leaves the project without one, and the daemon logs
   It is 0 whenever no session is on an earlier plugin, which is every moment but the minutes
   after a boot onto a new plugin contract.
 
-  The `consumer` lines are the lag of the daemon's durable consumers on the
-  `ENVOY_NOTIFICATIONS` stream: `legion-go-<project>-dispatch` (Dispatch's issue events),
-  `legion-go-<project>-github` (the GitHub events of the project's
-  repositories) and `legion-go-<project>-wake` (the Envoy listener's wake reports). Each says how
-  many messages wait for the consumer, delivered and not yet handled or not yet delivered, the
-  events the daemon will acknowledge without acting on included, and how long ago the oldest of
-  them was stored (`oldest unknown` when that message could not be read). A message is handled
-  once the daemon acknowledged it, or terminated it once it gave the message up; a message put
-  back to retry is not.
-  `STALLED: none handled for <d>` ends the line when messages wait and the daemon has handled
-  none of that consumer's for 60 seconds, since the last it handled (named) or, before the first,
-  since the daemon started. `unavailable: <error>` names what NATS did not answer in time (two
-  seconds for the consumer, one of them for its oldest message), or refused: alone on the line
-  when the consumer's info could not be read, since nothing else is known then. A daemon with no
-  workflow prints `durable consumers: none`.
-  [GitHub events wait](/legion/legion/troubleshooting/#github-events-wait) says what each means
-  and what to check.
+  `legion state` reports lag for five durable consumers on `ENVOY_NOTIFICATIONS`, in this order:
+
+  | Consumer | Events |
+  | --- | --- |
+  | `legion-go-<project>-dispatch` | Public Dispatch issue events |
+  | `legion-go-<project>-github` | Public GitHub events from every repository |
+  | `legion-go-<project>-wake` | Public Envoy listener wakes |
+  | `legion-go-<project>-private-dispatch` | The project's private Dispatch issue events |
+  | `legion-go-<project>-private-wake` | The project's private Envoy listener wakes |
+
+  Each `consumer` line counts messages not yet delivered or still waiting for acknowledgement.
+  The count includes messages the daemon will acknowledge without acting on them.
+  When messages wait, `last acknowledgement <age> ago` reports how long ago JetStream last processed an acknowledgement for any of the consumer's messages.
+  A recent acknowledgement does not mean the oldest waiting message was handled.
+  The line says `last acknowledgement unknown` if JetStream reports no acknowledgement since the server started or the consumer's leader last reset it.
+  A message counts as handled when the daemon acknowledges it or terminates it after giving up.
+  A retry does not count as handling the message.
+  `STALLED: none handled for <d>` appears when messages wait and the daemon has handled none for 60 seconds.
+  If messages wait and the line says `STALLED`, check for a message that keeps failing.
+  The line shows the time since the daemon's last handled message for that consumer, or since the daemon started if it has handled none.
+  `unavailable: <error>` reports that the consumer is not open or that the daemon could not read its info.
+  A daemon with no workflow prints `durable consumers: none`.
+  See [GitHub events wait](/legion/legion/troubleshooting/#github-events-wait) for what to check.
 
   The `intake give-ups` lines count, for each durable consumer, the messages the daemon gave up on
   that no replay or discard has closed, with the newest stream sequence among them: that sequence
@@ -1931,10 +1946,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   `webhook App missing` lines from, this release's and one of contract 152's alike — and `caches`,
   the caches of repositories no live record names, each kept until its `retainedUntil`; a plugin
   of an earlier contract is served the block in the shape it reads),
-  `consumers` (each durable consumer's `name`; `waiting`; `oldestAt` and `oldestAgeSeconds`, the
-  stream time of the oldest waiting message and its age in whole seconds, both null when nothing
-  waits or that message could not be read; `lastHandledAt`, null before the first; `stalled`; and
-  `unavailable`, present only when a NATS read failed),
+  `consumers` (the five durables in table order, with `name`, `waiting`, `lastHandledAt`, `stalled` and optional `unavailable`;
+  `oldestAt` and `oldestAgeSeconds` give the time and age of the last acknowledgement, or null if nothing waits or JetStream reports no acknowledgement),
   `intakeGiveUps` (`consumers`, each consumer with an open give-up as `name`, `open` and
   `newestSeq`, and `newest`, the 50 open give-ups given up last, latest first, each with `id`,
   `consumer`, `subject`, `streamSeq`, `storedAt`, `eventId`, null for a message that did not

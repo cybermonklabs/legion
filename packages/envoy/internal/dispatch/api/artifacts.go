@@ -1405,25 +1405,13 @@ func (s *server) getArtifactBlockPath(w http.ResponseWriter, r *http.Request) {
 
 // blockReferences counts the comments and asks anchored directly to each block.
 // getArtifactBlocks adds a table's descendant-cell counts before it serves the
-// table block. The predicate is two conjuncts (is not null, then not the empty
-// string) rather than nullif(...) is not null so the planner can use the partial
-// comments_/asks_anchor_block_id_idx indexes.
+// table block. The anchors spell the block's document as text in their jsonb, which the partial
+// comments_/asks_anchor_block_id_idx indexes key and which no condition under row security keeps
+// an index for, so they are found by dispatch_document_block_anchors (plan D6, form F2, migration
+// 20261129182417), given the id of the document the statement reads under row security, and each
+// is read by its id under row security.
 func (s *server) blockReferences(ctx context.Context, artifactID string) (map[string]model.BlockReferences, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select anchor_block_id,
-		       count(*) filter (where kind = 'comment'),
-		       count(*) filter (where kind = 'ask')
-		from (
-			select anchor->>'block_id' as anchor_block_id, 'comment' as kind
-			from comments
-			where anchor->>'artifact_id' = $1 and anchor->>'block_id' is not null and anchor->>'block_id' <> ''
-			union all
-			select anchor->>'block_id' as anchor_block_id, 'ask' as kind
-			from asks
-			where anchor->>'artifact_id' = $1 and anchor->>'block_id' is not null and anchor->>'block_id' <> ''
-		) anchored
-		group by anchor_block_id
-	`, artifactID)
+	rows, err := s.deps.Store.Pool.Query(ctx, blockReferencesQuery, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("list block references: %w", err)
 	}
@@ -1443,6 +1431,30 @@ func (s *server) blockReferences(ctx context.Context, artifactID string) (map[st
 	}
 	return references, nil
 }
+
+// blockReferencesQuery is blockReferences' read, $1 the document's id: the comments and asks
+// dispatch_document_block_anchors answers for the document read under row security, each read by
+// its id under row security, counted by the block its anchor names.
+const blockReferencesQuery = `
+		with anchors as (
+			select found.kind, found.id
+			from artifacts d
+			cross join lateral public.dispatch_document_block_anchors(d.id::text) found
+			where d.id = $1::uuid
+		)
+		select anchor_block_id,
+		       count(*) filter (where kind = 'comment'),
+		       count(*) filter (where kind = 'ask')
+		from (
+			select c.anchor->>'block_id' as anchor_block_id, 'comment' as kind
+			from anchors join comments c on c.id = anchors.id
+			where anchors.kind = 'comment'
+			union all
+			select k.anchor->>'block_id' as anchor_block_id, 'ask' as kind
+			from anchors join asks k on k.id = anchors.id
+			where anchors.kind = 'ask'
+		) anchored
+		group by anchor_block_id`
 
 // artifactVersionText is the body the document arm of GET …/artifacts/…/versions/{number}
 // answers without `download=true`, on all three artifact patterns. Blocks is absent unless the

@@ -37,6 +37,14 @@ func (p *slowBodyPublisher) PublishEachWithin(_ context.Context, e contracts.Env
 	return nil
 }
 
+// PublishStoredAs records e as stored on subject, as PublishEachWithin records it on its topic.
+func (p *slowBodyPublisher) PublishStoredAs(_ context.Context, _ string, e contracts.Envelope, _ string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.published = append(p.published, e)
+	return nil
+}
+
 type noCI struct{}
 
 func (noCI) Record(context.Context, contracts.CIObservation) error      { return nil }
@@ -167,7 +175,7 @@ func TestASlackBodyStillHasTheServersReadTimeout(t *testing.T) {
 	pub := &slowBodyPublisher{}
 	body := []byte(`{"type":"url_verification","challenge":"` + strings.Repeat("c", 4000) + `"}`)
 	start := time.Now()
-	status := serveSlowly(t, "/webhook/slack", webhook.SlackHandler("s", pub, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil)), slackHeaders("s", start, body), body, 12*time.Second)
+	status := serveSlowly(t, "/webhook/slack", webhook.SlackHandler("s", pub, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil), webhook.NoSlackChannelProject), slackHeaders("s", start, body), body, 12*time.Second)
 	elapsed := time.Since(start)
 	if status == http.StatusOK {
 		t.Fatalf("status = 200 after %s; want the server's 10 s read timeout to cut the body off", elapsed.Round(time.Millisecond))

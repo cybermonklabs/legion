@@ -29,6 +29,7 @@ type analyzedNode struct {
 	SubplanName      string         `json:"Subplan Name,omitempty"`
 	RelationName     string         `json:"Relation Name,omitempty"`
 	IndexName        string         `json:"Index Name,omitempty"`
+	FunctionName     string         `json:"Function Name,omitempty"`
 	CTEName          string         `json:"CTE Name,omitempty"`
 	ScanDirection    string         `json:"Scan Direction,omitempty"`
 	IndexCond        string         `json:"Index Cond,omitempty"`
@@ -94,11 +95,12 @@ func (node analyzedNode) everyNode() []analyzedNode {
 var joinTypes = []string{"Nested Loop", "Hash Join", "Merge Join"}
 
 // analyzePlan runs statement under `EXPLAIN (ANALYZE, FORMAT JSON)` and answers its root node
-// with the plan's text, which a failure prints.
+// with the plan's text, which a failure prints. It runs under searchPlanViewer, which a request
+// store (storetest.Request) needs to run any statement and the system store ignores.
 func analyzePlan(t *testing.T, database *store.Store, statement string, arguments ...any) (analyzedNode, string) {
 	t.Helper()
 	var raw []byte
-	if err := database.Pool.QueryRow(context.Background(), "explain (analyze, format json) "+statement, arguments...).Scan(&raw); err != nil {
+	if err := database.Pool.QueryRow(store.WithViewer(context.Background(), searchPlanViewer), "explain (analyze, format json) "+statement, arguments...).Scan(&raw); err != nil {
 		t.Fatalf("explain the statement: %v", err)
 	}
 	var plans []struct {
@@ -228,12 +230,17 @@ func TestTheListingReadsOpenAsksThroughTheirIndex(t *testing.T) {
 }
 
 // The listing reads the move into `backlog` or `icebox` only when a request asks for it
-// (issueMovedJoin), and then only for the rows standing in one of the two. Two of the fixture's
-// issues are moved into `backlog`, so each has an event the read would find. A request without
-// `?moved=true` never runs the events read, whichever plan it gets: a plan made for its own
-// arguments drops the read, and the generic plan a prepared statement settles on after five runs
-// holds it under a one-time filter that is false. A request with the key runs it once for each
-// of the two parked rows and for no other of the several hundred it lists.
+// (issueMovedJoin), and then only for the rows standing in one of the two. The move is read by the
+// owner lookup backlogMoveLookup (plan D6, form F2), so the gate holds on the lookup's call: the
+// statement reads no event itself, as requireBacklogMoveThroughItsLookup holds it, and its plan
+// shows the call where it showed the read of events. Two of the fixture's issues are moved into
+// `backlog`, so each has an event the lookup would find. A request without `?moved=true` never
+// calls the lookup, whichever plan it gets: a plan made for its own arguments drops the call, and
+// the generic plan a prepared statement settles on after five runs holds it under a one-time
+// filter that is false. A request with the key calls it once for each of the two parked rows and
+// for no other of the several hundred it lists. And the lookup's own plan, its body run as the
+// owner for a parked issue, reads that issue's move through events_backlog_moves alone
+// (requireBacklogMoveThroughItsIndex).
 func TestTheListingReadsTheMoveOnlyWhenAskedAndOnlyForParkedRows(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
@@ -260,22 +267,41 @@ func TestTheListingReadsTheMoveOnlyWhenAskedAndOnlyForParkedRows(t *testing.T) {
 			plan, text = analyzePlan(t, fixture.database, listIssuesQuery,
 				"LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, listing.moved, false, "", "")
 		}
-		reads, loops := 0, 0.0
+		calls, loops := 0, 0.0
 		for _, node := range plan.everyNode() {
 			if node.RelationName == "events" {
-				reads++
+				t.Errorf("%s reads events by %s itself, where it reads each move through %s:\n%s",
+					listing.name, describeBacklogMoveRead(node), backlogMoveLookup, text)
+			}
+			if node.FunctionName == backlogMoveLookup {
+				calls++
 				loops += node.Loops
 			}
 		}
-		// A plan that holds no events read at all is one that read none, which only a request
-		// without the key may be answered by; the generic plan must hold it, or it says nothing.
-		if reads == 0 && (listing.moved || listing.generic) {
-			t.Fatalf("%s holds no read of events in its plan, so the plan cannot say whether the gate holds:\n%s", listing.name, text)
+		// A plan that holds no call of the lookup at all is one that read no move, which only a
+		// request without the key may be answered by; the generic plan must hold it, or it says
+		// nothing.
+		if calls == 0 && (listing.moved || listing.generic) {
+			t.Fatalf("%s holds no call of %s in its plan, so the plan cannot say whether the gate holds:\n%s",
+				listing.name, backlogMoveLookup, text)
 		}
 		if loops != listing.loops {
-			t.Errorf("%s reads events over %.0f loops, want %.0f:\n%s", listing.name, loops, listing.loops, text)
+			t.Errorf("%s calls %s over %.0f loops, want %.0f:\n%s", listing.name, backlogMoveLookup, loops, listing.loops, text)
 		}
 	}
+	// The body is read after events is analyzed, with bitmap scans off as well as sequential
+	// scans. Unanalyzed, the planner costs the walk of events_backlog_moves the same as one of
+	// events_issue_state under its Filter and takes either; and on a fixture this small a bitmap
+	// of the issue's events, sorted, is the cheapest plan. The corpus that holds the body under
+	// every plan, the planner's default settings among them, is
+	// TestTheBacklogMoveReadsTheNewestMoveThroughItsIndex's.
+	if _, err := fixture.database.Pool.Exec(context.Background(), `analyze events`); err != nil {
+		t.Fatalf("analyze events: %v", err)
+	}
+	body := explaintest.AnalyzedPlanUnder(t, context.Background(), fixture.database.Pool, lookupBody(t, fixture.database, backlogMoveLookup),
+		[]string{"set local enable_seqscan = off", "set local enable_bitmapscan = off"}, parked[0])
+	requireBacklogMoveThroughItsIndex(t, explaintest.NewIndexKeys(fixture.database.Pool), body,
+		fmt.Sprintf("%s for %s, as its owner runs it", backlogMoveLookup, parked[0]), 1)
 }
 
 // scans reports whether the node, or a node below it, scans the `with` term named cte.

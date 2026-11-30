@@ -283,6 +283,7 @@ on:
       - 'packages/envoy/internal/pglisten/**'
       - 'packages/envoy/internal/pgmigrate/*'
       - 'packages/envoy/internal/principal/**'
+      - 'packages/envoy/internal/privatebucket/**'
       - 'packages/envoy/internal/procgroup/**'
       - 'packages/envoy/internal/ratelimit/**'
       - 'packages/envoy/internal/redact/**'

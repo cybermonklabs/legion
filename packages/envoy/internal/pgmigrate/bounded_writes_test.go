@@ -325,7 +325,7 @@ func TestCensusRefusesATableAboveTheLimitForEveryWriteThatIsNotBounded(t *testin
 		{"a bounded insert beside a DO block", []string{"do $$ begin end $$; " + boundedInsert}, "tuples", "and the migration runs a DO block, and the census cannot read what such a statement changes of the table before the writes run"},
 		{"a bounded insert after the migration's own set of search_path", []string{"set local search_path = public; " + boundedInsert},
 			"tuples", "and a statement of the migration can change what its names resolve to"},
-		{"a bounded insert after an earlier pending migration that alters the table", []string{"alter table tuples enable row level security", boundedInsert},
+		{"a bounded insert after an earlier pending migration that alters the table", []string{"alter table tuples alter column legacy_source_seq set default 0", boundedInsert},
 			"tuples", "and the earlier pending migration 0002_row.up.sql touches tuples with more than bounded writes"},
 		{"a bounded insert into a table whose enabled trigger is not on the reviewed list", []string{boundedInsert},
 			"tuples", "and tuples has the enabled trigger tuples_noop, which is not on the census's reviewed list (reviewedTriggers)"},

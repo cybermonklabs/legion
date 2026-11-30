@@ -84,7 +84,7 @@ func awaitEventSettled(t *testing.T, database *store.Store, id int64, settle tim
 // needs.
 func sweepSuggestionOutcomes(t *testing.T, srv *server) error {
 	t.Helper()
-	_, err := sweepSuggestionOutcomePages(t.Context(), srv.deps.Store.Pool, safeHorizon(t, srv), suggestionOutcomePage, 0)
+	_, err := sweepSuggestionOutcomePages(t.Context(), srv.deps.System.Pool, safeHorizon(t, srv), suggestionOutcomePage, 0)
 	return err
 }
 
@@ -659,7 +659,7 @@ func safeHorizon(t *testing.T, srv *server) int64 {
 func suggestionOutcomeAt(t *testing.T, srv *server, sourceIssueKey, suggestedID string) *time.Time {
 	t.Helper()
 	var at *time.Time
-	if err := srv.deps.Store.Pool.QueryRow(context.Background(), `
+	if err := srv.deps.System.Pool.QueryRow(context.Background(), `
 		select outcome_at from write_suggestions where source_issue_key = $1 and suggested_id = $2
 	`, sourceIssueKey, suggestedID).Scan(&at); err != nil {
 		t.Fatalf("read when the suggestion was judged: %v", err)

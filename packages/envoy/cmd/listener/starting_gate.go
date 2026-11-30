@@ -12,25 +12,49 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// startingGate answers 503 "service starting" until open hands it the mux to serve, and logs each
-// request it refuses: that line is the listener's only record of a caller it turned away while it
-// started. main builds each gate's mux only once every dependency of its handlers is open, so a
-// request never reaches a handler over a dependency that is not there. The two list reads, GET
-// /v1/sessions and GET /v1/interests/, get the refilling answer the routes give while their copies
-// cannot be served (writeListRefilling), since before /v1 opens no copy has been read: a caller
-// reads one answer for "the list is not ready" whether the gate or the route gives it.
+// startingGate answers 503 "service starting" until open hands it the mux to serve and every one
+// of its needs has answered, and logs each request it refuses: that line is the listener's only
+// record of a caller it turned away while it started. main builds each gate's mux only once every
+// dependency of its handlers is open, so a request never reaches a handler over a dependency that
+// is not there. A need is a dependency that answers on its own time rather than main's, which the
+// gate waits on itself: the view of envoy_private_projects, whose first answer (a refusal, a
+// missing bucket or its copy's first complete read) comes before either gate serves, so a request
+// made before it is answered "service starting" and never the view's fail-closed 503
+// (private_projects.go). The two list reads, GET /v1/sessions and GET /v1/interests/, get the
+// refilling answer the routes give while their copies cannot be served (writeListRefilling),
+// since before /v1 opens no copy has been read: a caller reads one answer for "the list is not
+// ready" whether the gate or the route gives it.
 type startingGate struct {
 	name   string
 	logger *logging.Logger
+	needs  []<-chan struct{}
 	mux    atomic.Pointer[http.ServeMux]
 }
 
-// newStartingGate returns a closed gate whose refusals log under name.
-func newStartingGate(name string, logger *logging.Logger) *startingGate {
-	return &startingGate{name: name, logger: logger}
+// newStartingGate returns a closed gate whose refusals log under name and that serves no request
+// before each of needs is closed.
+func newStartingGate(name string, logger *logging.Logger, needs ...<-chan struct{}) *startingGate {
+	return &startingGate{name: name, logger: logger, needs: needs}
 }
 
 func (g *startingGate) open(mux *http.ServeMux) { g.mux.Store(mux) }
+
+// serving is the mux the gate serves, nil while open has not handed it one or a need has not
+// answered.
+func (g *startingGate) serving() *http.ServeMux {
+	mux := g.mux.Load()
+	if mux == nil {
+		return nil
+	}
+	for _, need := range g.needs {
+		select {
+		case <-need:
+		default:
+			return nil
+		}
+	}
+	return mux
+}
 
 // route names the /v1 route r reaches, envoy_listener_requests_total's path label: the pattern of
 // the route that serves it ((*http.ServeMux).Handler, which routes as ServeHTTP does and changes
@@ -48,7 +72,7 @@ func (g *startingGate) route(r *http.Request) string {
 }
 
 func (g *startingGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	mux := g.mux.Load()
+	mux := g.serving()
 	if mux == nil {
 		g.refuse(w, r)
 		return
@@ -80,7 +104,7 @@ func (g *startingGate) refuse(w http.ResponseWriter, r *http.Request) {
 // own log line records each.
 func (g *startingGate) ahead(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if g.mux.Load() == nil {
+		if g.serving() == nil {
 			g.refuse(w, r)
 			return
 		}
@@ -101,11 +125,12 @@ func v1API(auth listenerAPIAuth, gate *startingGate) http.Handler {
 }
 
 // readyzHandler is the listener's /readyz. `GET /readyz` answers whether /v1 can serve, and a load
-// balancer's health check reads it: 503 {"status":"starting"} until the /v1 gate opens and its
-// dependencies are published to served (openV1Routes); after that, 503
-// {"status":"unavailable","error":"nats unavailable"} while the bus does not answer, the check
-// that turns /healthz 503 (busAnswers, within healthzBudget), since /v1's routes then answer
-// bus-unavailable 503s; and 200 {"status":"serving"} otherwise, again as soon as the bus answers.
+// balancer's health check reads it: 503 {"status":"starting"} until the /v1 gate serves (it is
+// open and its needs have answered) and its dependencies are published to served (openV1Routes);
+// after that, 503 {"status":"unavailable","error":"nats unavailable"} while the bus does not
+// answer, the check that turns /healthz 503 (busAnswers, within healthzBudget), since /v1's routes
+// then answer bus-unavailable 503s; and 200 {"status":"serving"} otherwise, again as soon as the
+// bus answers.
 // It takes no credential and reads no store: the gate, and one core PING on the listener's
 // connection.
 //
@@ -121,7 +146,7 @@ func v1API(auth listenerAPIAuth, gate *startingGate) http.Handler {
 func readyzHandler(gate *startingGate, served *atomic.Pointer[listenerDeps]) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		d := served.Load()
-		if gate.mux.Load() == nil || d == nil {
+		if gate.serving() == nil || d == nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "starting"})
 			return
 		}

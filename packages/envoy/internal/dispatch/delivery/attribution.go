@@ -360,16 +360,21 @@ const attributionCandidateBound = 25
 // and the URL under the other name of each rename pair that names it (refs.URLSpellingsSQL). So
 // a link stored under a repository's old name still credits a pull request on the new name, and
 // a link stored under the new name credits one Dispatch stored under the old name. The
-// comparison is `lower(l.url) = any(…)`, which issue_external_links_url_lower still serves.
+// comparison is `lower(l.url) = any(…)`, which issue_external_links_url_lower serves; under row
+// security no index serves lower(l.url), so dispatch_issue_links_at_url makes it, as the owner,
+// through that index, and applies issue_external_links' policy, and each source reads the links it
+// answers by their URL, through issue_external_links_url, under row security (plan D6, group G).
 func attributionCandidates(renames refs.Renames, c attributionColumns) string {
 	return `select s.key, s.source, s.n from (
 	select u.key, u.source, u.n, u.rank = min(u.rank) over () as first_source from (
 		select l.issue_key as key, '` + string(sourceExternalLink) + `' as source, 0 as rank, 0 as n
-			from issue_external_links l where lower(l.url) = any(` + refs.URLSpellingsSQL(renames, c.URL) + `)
+			from issue_external_links l
+			where l.url in (select found.url from public.dispatch_issue_links_at_url(` + refs.URLSpellingsSQL(renames, c.URL) + `) found)
 		union all
 		select l.issue_key, '` + string(sourceGitHubIssueLink) + `', 1, c.n
 			from unnest(` + c.CitedIssues + `) with ordinality c(url, n)
-			join issue_external_links l on lower(l.url) = any(` + refs.URLSpellingsSQL(renames, "c.url") + `)
+			cross join lateral public.dispatch_issue_links_at_url(` + refs.URLSpellingsSQL(renames, "c.url") + `) found
+			join issue_external_links l on l.url = found.url
 		union all
 		select b.key, '` + string(sourceBranch) + `', 2, b.n
 			from unnest(` + c.BranchKeys + `) with ordinality b(key, n) join issues i on i.key = b.key

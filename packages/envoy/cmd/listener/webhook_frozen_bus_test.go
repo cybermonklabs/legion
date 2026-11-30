@@ -160,7 +160,7 @@ func TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait(t *testing.T)
 	// Not parallel: it requires each 503 within slackWithin (3 s) of a 2.5 s Slack budget, and
 	// within callerGoneWithin (2 s) of a caller that gives up at 1 s (wantDeliveryFailed).
 	frozen := newFrozenWebhookBus(t)
-	slack := webhook.SlackHandler(webhookSecret, frozen.client, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	slack := webhook.SlackHandler(webhookSecret, frozen.client, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil), webhook.NoSlackChannelProject)
 	github := webhook.GitHubHandler(webhookSecret, "@legion", "", "", frozen.client, noCI{}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 	slackEvent := func(eventID string) string {
 		return `{"type":"event_callback","event_id":"` + eventID + `","team_id":"T01234567",` +

@@ -19,10 +19,12 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // admissionRendering is what a document socket's admission check made of the state it read: the
@@ -217,6 +219,12 @@ func socketRoom(r *http.Request) string {
 // warm room walks no rooms and renders nothing, and a cold one renders its document once
 // (admitDocument).
 //
+// The document's issue is read under the viewer of the person the caller signed in as, on the
+// request store (readAdmittedIssue, plan D11), so row security decides what the read finds, as it
+// does for every route: a document the person does not see reads as a room nobody holds, 404, and
+// a viewer that cannot be read is refused 503. A service with no request store reads the issue on
+// the system store.
+//
 // Before it loads anything the socket takes its places under the caps, a connection's
 // (reserveConnection) and its room's (reserveRoom), and a socket that cannot take either is
 // refused 503 before the upgrade. Each place is taken in the same step that checks the cap, so
@@ -268,7 +276,11 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "document not found: a document's address is its id as Dispatch writes it, lower case with dashes, here "+id.String(), http.StatusNotFound)
 		return
 	}
-	issue, err := s.readIssue(r.Context(), s.queryFrom(r.Context()), room)
+	issue, err := s.readAdmittedIssue(r.Context(), actor.ID, room)
+	if errors.Is(err, errViewerUnread) {
+		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+		return
+	}
 	if err != nil {
 		http.Error(w, "document not found", http.StatusNotFound)
 		return
@@ -578,4 +590,24 @@ func (s *Service) requestActor(r *http.Request) (model.Actor, error) {
 	}
 	accesslog.Note(r.Context(), accesslog.KindUser, login)
 	return model.Actor{Kind: "user", ID: login, Proven: true}, nil
+}
+
+// errViewerUnread is readAdmittedIssue's answer when it could not read what the person sees, which
+// ServeHTTP refuses 503: the room may be one the person reads.
+var errViewerUnread = errors.New("read what the person sees")
+
+// readAdmittedIssue is a document socket's admission read of room's issue (readIssue). With a
+// request store it reads on that store under the viewer of person, a browser at its sign-in
+// (model.BrowserActor), resolved on the system store (access.Resolve), so a document person does not
+// see reads as no row, as a room nobody holds does; a viewer that cannot be read is
+// errViewerUnread. With none, it reads on the system store, as before projects could be private.
+func (s *Service) readAdmittedIssue(ctx context.Context, person, room string) (issueRead, error) {
+	if s.request == nil {
+		return s.readIssue(ctx, s.queryFrom(ctx), room)
+	}
+	viewer, err := access.Resolve(ctx, s.store.Pool, model.BrowserActor(person))
+	if err != nil {
+		return issueRead{}, fmt.Errorf("%w of %s: %w", errViewerUnread, person, err)
+	}
+	return s.readIssue(store.WithViewer(ctx, viewer), s.request.Pool, room)
 }

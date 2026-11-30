@@ -157,12 +157,14 @@ It refuses:
   GitHub's lane, `notifications.github.>`. Every other set denies that lane, so the server
   refuses every GitHub event a webhook listener publishes as a user without the flag, its webhook
   deliveries and its CI settlements alike.
-- `dispatchMachineId`: the user shared by `envoy-dispatch` and the listener beside it, granted
-  `DispatchPermissions(dispatchMachineId)`. Give it that listener's `machineId`, since the set
-  names its durable consumer and queue group. A `gcp:Dispatch` given `natsAudience` needs no such
-  user: its two pods connect through the auth service instead, each as a `dispatch` entry of the
-  broker's `BROKER_NATS_SERVICES` for machine id `<hostname>`, with the same grant
-  ([`gcp:Dispatch`'s inputs](../README.md#inputs-1)).
+
+- `dispatchMachineId` selects `DispatchPermissions(dispatchMachineId)` for `envoy-dispatch` and its listener.
+  Use the listener's `machineId`, which names its durable consumer and queue group.
+  A `gcp:Dispatch` with `natsAudience` renders no such user.
+  Its two pods connect through the auth service under `dispatch` entries in `BROKER_NATS_SERVICES` for machine id `<hostname>`.
+  `natsgrant.DispatchAnswer` adds private notifications, private role subscriptions and access to write `envoy_private_projects` to the rendered set.
+  See [`gcp:Dispatch`'s inputs](../README.md#inputs-1).
+
 - `daemon: true`: the dedicated user of one Legion daemon, granted `DaemonPermissions()` (see
   [Permission sets](../README.md#permission-sets)). Its seed belongs only to that daemon. The set
   holds no consumer delete, so the server refuses the delete each daemon start sends for the
@@ -175,6 +177,9 @@ It refuses:
   entries and that delete, for its project.
 - `permissions`: `{publish, subscribe}`, each a `nats:Rules`, an `allow` list and an optional
   `deny` list of subject patterns, for any other client.
+
+Through the auth service, `daemon/-/-` permits `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<P>-dispatch-server` for each exchange project `<P>` and no other consumer delete.
+The `daemon/-/*` answer permits no consumer delete.
 
 `daemon: false` and `githubWebhook: false` select no permission set. `nats:Rules` is the one
 rules type every NATS component takes, whatever its cloud, and `nkey` is named as
@@ -387,39 +392,24 @@ exporter's port, 7777. `gcp:NatsHub` opens 8222 only to Google Cloud's health-ch
 rule), from which its group's health check reads `/healthz`; no input widens that, so it has
 nothing to refuse.
 
-`privateProjects` is checked when the hub is planned, and renders one thing itself: the server tag
-`server_tags: ["envoy-private-projects"]` after the ping lines (the README's
-[NATS authorization](../README.md#nats-authorization)). nats-server copies it into every
-authorization request. The auth service does not read it yet: its private-hub admission, later
-work, is to admit Dispatch's hub-admission proof only on a request that carries it, and there to
-admit a listener only in required privacy mode. A change that brings
-the hub to what `privateProjects` demands (the callout, no session user, no client user beside the
-auth service's) reaches a running server only when that server restarts: it changes `auth_callout`,
-its `auth_users` or `no_auth_user`, and nats-server 2.15.1 refuses that whole reload, the tag that
-comes with it included. On `gcp:ClusteredNatsHub` each pod takes such a change as the pod roll
-restarts that pod (below), and until then it keeps its old `no_auth_user`, seeded users and tags.
-The tag alone arrives sooner. When it is the only change in `auth.conf`, as when `privateProjects`
-is set or removed on a hub that already has the callout and the auth service's user alone, the
-reloader's reload adds it to (or removes it from) a pod before the roll restarts that pod, and that
-reload closes each client the auth service named, which reconnects through the callout
-([A reload, not a replacement](#a-reload-not-a-replacement)). Beside `privateProjects` the chart
-waits on the hub pods' NetworkPolicy, so no pod takes the tag, by reload or by restart, before the
-policy that closes 8222 is applied. On `gcp:NatsHub` the VM takes the demands and the tag when the
-group replaces the VM. Turn on Dispatch's `DISPATCH_PRIVATE_PROJECTS` only after the hub's
-update has completed on every server: every pod of the clustered hub has restarted, or the VM hub's
-new VM is up.
+`privateProjects` is checked when the hub is planned, and renders nothing itself. What it demands
+(the callout, no session user, no client user beside the auth service's) reaches a running server
+only when that server restarts: it changes `auth_callout`, its `auth_users` or `no_auth_user`, and
+nats-server 2.15.1 refuses that whole reload. On `gcp:ClusteredNatsHub` each pod takes such a
+change as the pod roll restarts that pod (below), and until then it keeps its old `no_auth_user`
+and seeded users. Beside `privateProjects` the chart waits on the hub pods' NetworkPolicy, so no
+pod restarts on the chart's new configuration before the policy that closes 8222 is applied. On
+`gcp:NatsHub` the VM takes the demands when the group replaces the VM. No setting turns private
+projects on: Dispatch writes a project's key to `envoy_private_projects` once someone makes the
+project private or starts closing it. Do either only after the hub's update has completed on every
+server: every pod of the clustered hub that the update rolls has restarted, or the VM hub's new VM
+is up.
 
 Turn the hub's `privateProjects` off only after every project is public again; a project switched
 back to public releases what was written while it was private. Nothing orders the apply that
 removes it: without `privateProjects` the chart does not wait on the NetworkPolicy, so a policy
-that opens 8222 in the same apply can do so before a pod drops the tag, and a pod keeps the tag
-until its reload or its restart. With every project public, an open 8222 names no private
-project's subjects or connections, and a pod that still carries the tag has no private project to
-admit anyone to. On `gcp:ClusteredNatsHub`, give `monitorNamespaces` back only in a later apply
-than the one that removes `privateProjects`, after that apply has restarted every hub pod on the
-untagged lines (each pod's `envoy-infra.sjawhar.dev/auth-callout` annotation is the untagged
-hash), so that no pod carries the tag while 8222 is open, the order the chart keeps when the tag
-comes.
+that opens 8222 in the same apply is applied in no order with the chart. With every project
+public, an open 8222 names no private project's subjects or connections.
 
 ## The hub's listener
 
@@ -1198,17 +1188,14 @@ reload of them the server would take is an edit of their value (`server/reload.g
 interval when it re-arms (`client.go:6037-6050`), so each connection would take such an edit at
 its timer's next re-arm, within one interval of 20 s. The hub writes the SHA-256 of `auth.conf`'s
 callout lines, `core.Authorization.CalloutLines()` (the `auth_callout` block, which has no
-`timeout` line, the ping lines and, beside `privateProjects`, the server tag), into the hub pods'
-annotation `envoy-infra.sjawhar.dev/auth-callout` (absent without `authCallout`), which rolls the
-pods, by the same depends-on order as the session user's roll, on a change of any of them: a pod
-restarted on the old `auth.conf` would keep the old callout, and the reload that later brings the
-new one would be refused. nats-server also reloads `server_tags` (`server/reload.go:360-366`,
-`:1698-1699`), so a change of the tag alone reaches a pod by its reloader before the roll restarts
-it, and that reload, like every reload, decides each callout connection again (above). The roll
-is there so that every server takes a change of these lines at one known moment, its pod's restart,
-after the ConfigMap is applied; a reload comes when the kubelet updates the mounted file, which
-nothing orders. The ping lines are in the digest so that every server applies an edit of them at
-that moment, with every connection's timer started fresh. The routes' own ping in
+`timeout` line, and the ping lines), into the hub pods' annotation
+`envoy-infra.sjawhar.dev/auth-callout` (absent without `authCallout`), which rolls the pods, by the
+same depends-on order as the session user's roll, on a change of either: a pod restarted on the old
+`auth.conf` would keep the old callout, and the reload that later brings the new one would be
+refused. The roll is there so that every server takes a change of these lines at one known moment,
+its pod's restart, after the ConfigMap is applied. The ping lines are in the digest so that every
+server applies an edit of them at that moment, with every connection's timer started fresh. The
+routes' own ping in
 `nats.conf`'s `cluster` block
 ([below](#two-ports-guarded-by-the-networkpolicy-alone)) appears and goes with the callout, so it
 always arrives with a roll. A change of a user's grant or name alone leaves the lines and the pods

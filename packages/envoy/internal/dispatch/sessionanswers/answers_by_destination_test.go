@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -22,8 +23,9 @@ import (
 // person's events of the five types.
 const destinationsIndex = "events_person_words_destinations"
 
-// askPayloadIndex is the index answer_events reads the listed asks' ask.answered events through,
-// by their payload id. It is the one other read of events the statement makes.
+// askPayloadIndex is the index answer_events' owner lookup (answeredEventsFunction) reads the
+// listed asks' ask.answered events through, by their payload id. It is the one other read of
+// events the statement makes.
 const askPayloadIndex = "events_ask_payload_id"
 
 // TestTheAnswersReadAnswersMainsRows holds the answers read (query) to the rows main's read
@@ -263,23 +265,30 @@ func readAnswerRows(t *testing.T, database *store.Store, statement, session stri
 }
 
 // TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex holds the answers read (query) to
-// reading, of events, only the reader's deliveries in the window, through destinationsIndex. The
-// plans are the generic plan that a prepared statement settles on
-// (explaintest.AnalyzedGenericPlan) and a plan made for the values of the read, both run and
-// measured, with sequential scans off and no other setting (explaintest.GenericPlan).
+// reading, of events, only the reader's deliveries in the window, through destinationsIndex.
+// Under row security no index serves the read's test of the topic (@>) or proves the index's
+// predicate, so the read takes those events from its candidate function, dispatch_person_words_to
+// (plan D6's form F3), which reads destinationsIndex as its owner, and reads each event by its id
+// under row security (destinationPredicate). The plans are the generic plan that a prepared
+// statement settles on (explaintest.AnalyzedGenericPlan) and a plan made for the values of the
+// read, both run and measured, with sequential scans off and no other setting.
 //
-// Under each plan, the read must read events through destinationsIndex alone, but for
-// answer_events' read through askPayloadIndex (readsTheSessionsWindow). That Bitmap Index Scan
-// must answer exactly the events the fixture delivered to the reader in the window that are a
-// person's and of the five types, and the Bitmap Heap Scan must answer each of them: so the read
-// reads none of the agents' events and none of the issue.updated events delivered to the reader
-// in the window, none of the 4,000 events delivered to other sessions in the window, and none of
-// the reader's 300 deliveries before it. No scan of the plan may read a relation without an index
-// condition (explaintest.ScansWithoutIndexCond).
+// Under each plan, the function's body, as the function runs it (as its owner), must read events
+// through destinationsIndex alone (readsTheSessionsWindow). That Bitmap Index Scan must answer
+// exactly the events the fixture delivered to the reader in the window that are a person's and of
+// the five types, and the Bitmap Heap Scan must answer each of them: so the read reads none of the
+// agents' events and none of the issue.updated events delivered to the reader in the window, none
+// of the 4,000 events delivered to other sessions in the window, and none of the reader's 300
+// deliveries before it. The read itself, as the request role runs it under an open viewer of this
+// deployment, which holds no private project, must take those events from the function, once,
+// and read no relation without an index condition (explaintest.ScansWithoutIndexCond). So must
+// the body of answer_events' owner lookup (answeredEventsFunction, plan D6's form F2), bound to
+// the asks the fixture's answers name, which must read events through askPayloadIndex.
 //
-// The control is main's text, which reads events_person_words_with_declines and filters the
-// array on its rows: the check of the read of events, run on it, must fail under each plan, and
-// the test fails when it passes, since the check would then be one that cannot fail.
+// The control is main's text, as the request role runs it, which reads events with no candidate
+// function and filters the array on its rows: the check of the read of events, run on it, must
+// fail under each plan, and the test fails when it passes, since the check would then be one that
+// cannot fail.
 func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -300,48 +309,144 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
 	defer connection.Release()
-	arguments := []any{answersReader, since, topic}
-	parameters, literals := benchtime.PreparedArguments(t, "the answers read", arguments...)
-
-	texts := []struct {
-		name, statement string
-		control         bool
-	}{
-		{"the answers read", query, false},
-		{"main's answers read", mainQuery, true},
-	}
-	for number, text := range texts {
-		plans := []struct {
-			name string
-			plan json.RawMessage
-		}{
+	requests := storetest.Request(t, f.database)
+	viewed := store.WithViewer(ctx, model.Viewer{Open: true})
+	body := functionBody(t, f.database, candidateFunction)
+	unseq := "set local enable_seqscan = off"
+	plans := func(number int, statement string, arguments []any, owner bool) []answersPlan {
+		parameters, literals := benchtime.PreparedArguments(t, "the answers read", arguments...)
+		generic, custom := []string{unseq}, []string{unseq}
+		db, at := explaintest.Beginner(f.database.Pool), ctx
+		if !owner {
+			generic = []string{requestRoleOfAnOpenViewer, unseq}
+			db, at = requests.Pool, viewed
+		}
+		return []answersPlan{
 			{"the generic plan", explaintest.AnalyzedGenericPlan(t, ctx, connection, fmt.Sprintf("answers_read_%d", number),
-				text.statement, parameters, literals, "set local enable_seqscan = off")},
-			{"the plan for its values", explaintest.AnalyzedPlanUnder(t, ctx, f.database.Pool, text.statement,
-				[]string{"set local enable_seqscan = off"}, arguments...)},
+				statement, parameters, literals, generic...)},
+			{"the plan for its values", explaintest.AnalyzedPlanUnder(t, at, db, statement, custom, arguments...)},
 		}
-		for _, plan := range plans {
-			subject := fmt.Sprintf("%s under %s", text.name, plan.name)
-			if text.control {
-				explaintest.RequireControlFails(t, subject, "the control", "a read of the window's every event from a read of the session's",
-					plan.plan, func(t testing.TB) { readsTheSessionsWindow(t, plan.plan, subject) })
-				continue
+	}
+
+	for _, plan := range plans(0, body, []any{topic, since}, true) {
+		subject := fmt.Sprintf("%s's body under %s", candidateFunction, plan.name)
+		if read := readsTheSessionsWindow(t, plan.plan, subject); read != nil {
+			if read.Bitmap.Loops != 1 || read.Bitmap.Rows != float64(delivered) {
+				t.Errorf("%s reads %v rows through %s in each of %v loops, want once the %d events the fixture delivered to %s in the window:\n%s",
+					subject, read.Bitmap.Rows, destinationsIndex, read.Bitmap.Loops, delivered, answersReader, plan.plan)
 			}
-			if read := readsTheSessionsWindow(t, plan.plan, subject); read != nil {
-				if read.Bitmap.Loops != 1 || read.Bitmap.Rows != float64(delivered) {
-					t.Errorf("%s reads %v rows through %s in each of %v loops, want once the %d events the fixture delivered to %s in the window:\n%s",
-						subject, read.Bitmap.Rows, destinationsIndex, read.Bitmap.Loops, delivered, answersReader, plan.plan)
-				}
-				if read.Scan.Rows != read.Bitmap.Rows || read.Scan.RowsRemovedByFilter != 0 {
-					t.Errorf("%s answers %v of the %v rows its bitmap holds and removes %v by its filter, want every row and none removed by its filter or its recheck:\n%s",
-						subject, read.Scan.Rows, read.Bitmap.Rows, read.Scan.RowsRemovedByFilter, plan.plan)
-				}
-			}
-			if unkeyed := explaintest.ScansWithoutIndexCond(t, plan.plan); len(unkeyed) > 0 {
-				t.Errorf("%s reads %v under no index condition:\n%s", subject, unkeyed, plan.plan)
+			if read.Scan.Rows != read.Bitmap.Rows || read.Scan.RowsRemovedByFilter != 0 {
+				t.Errorf("%s answers %v of the %v rows its bitmap holds and removes %v by its filter, want every row and none removed by its filter or its recheck:\n%s",
+					subject, read.Scan.Rows, read.Bitmap.Rows, read.Scan.RowsRemovedByFilter, plan.plan)
 			}
 		}
 	}
+	var answered []string
+	if err := f.database.Pool.QueryRow(ctx, `
+		select coalesce(array_agg(distinct payload->>'id'), '{}') from events where type = 'ask.answered'`).Scan(&answered); err != nil {
+		t.Fatalf("read the asks the fixture's answers name: %v", err)
+	}
+	for _, plan := range plans(3, functionBody(t, f.database, answeredEventsFunction), []any{answered}, true) {
+		subject := fmt.Sprintf("%s's body under %s", answeredEventsFunction, plan.name)
+		if unkeyed := explaintest.ScansWithoutIndexCond(t, plan.plan); len(unkeyed) > 0 {
+			t.Errorf("%s reads %v under no index condition:\n%s", subject, unkeyed, plan.plan)
+		}
+		if !slices.ContainsFunc(explaintest.Nodes(t, plan.plan), func(node explaintest.Node) bool {
+			return node.Index == askPayloadIndex && node.IndexCond != ""
+		}) {
+			t.Errorf("%s does not read events through %s:\n%s", subject, askPayloadIndex, plan.plan)
+		}
+	}
+	arguments := []any{answersReader, since, topic}
+	for _, plan := range plans(1, query, arguments, false) {
+		subject := fmt.Sprintf("the answers read under %s", plan.name)
+		if scan := findFunctionScan(t, plan.plan, candidateFunction); scan == nil {
+			t.Errorf("%s does not take its events from %s:\n%s", subject, candidateFunction, plan.plan)
+		} else if scan.Loops != 1 || scan.Rows != float64(delivered) {
+			t.Errorf("%s takes %v events from %s in each of %v loops, want once the %d the fixture delivered to %s in the window:\n%s",
+				subject, scan.Rows, candidateFunction, scan.Loops, delivered, answersReader, plan.plan)
+		}
+		if unkeyed := explaintest.ScansWithoutIndexCond(t, plan.plan); len(unkeyed) > 0 {
+			t.Errorf("%s reads %v under no index condition:\n%s", subject, unkeyed, plan.plan)
+		}
+	}
+	for _, plan := range plans(2, mainQuery, arguments, false) {
+		subject := fmt.Sprintf("main's answers read under %s", plan.name)
+		explaintest.RequireControlFails(t, subject, "the control", "a read of the window's every event from a read of the session's",
+			plan.plan, func(t testing.TB) { readsTheSessionsWindow(t, plan.plan, subject) })
+	}
+}
+
+// candidateFunction is the owner-run candidate function the answers read takes the events of its
+// destination arm from (destinationPredicate).
+const candidateFunction = "dispatch_person_words_to"
+
+// cutCandidateFunction is the candidate function the read at a cut takes the events of its
+// destination arm from, bounded by the cut too (destinationPredicate).
+const cutCandidateFunction = "dispatch_person_words_to_at_cut"
+
+// answeredEventsFunction is the owner lookup answer_events takes the answered asks' ask.answered
+// events from, by their payload id (plan D6's form F2).
+const answeredEventsFunction = "dispatch_ask_answered_events"
+
+// functionBody is the body of the function name of schema public as pg_proc holds it, which a
+// test explains as the function runs it.
+func functionBody(t *testing.T, database *store.Store, name string) string {
+	t.Helper()
+	var body string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select p.prosrc from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = $1`, name).Scan(&body); err != nil {
+		t.Fatalf("read the body of %s: %v", name, err)
+	}
+	return body
+}
+
+// requestRoleOfAnOpenViewer is plan D2's settings statement for an open viewer of a deployment
+// that holds no private project, written out whole, for a generic plan read on a connection of the
+// system pool's, which the request pool, handing out no connection, cannot prepare on: it takes
+// dispatch_app and the viewer's settings for the rest of the transaction, as the request pool's
+// own statement does, with each of the six settings that statement sends, the empty credential of
+// a viewer with none.
+const requestRoleOfAnOpenViewer = `select set_config('role', 'dispatch_app', true), set_config('dispatch.viewer_sees', '', true),
+	set_config('dispatch.viewer_person', '', true), set_config('dispatch.viewer_open', 'true', true),
+	set_config('dispatch.viewer_session', '', true), set_config('dispatch.viewer_private', 'false', true),
+	set_config('dispatch.viewer_credential', '', true)`
+
+// answersPlan is one analyzed plan of an answers read, named for a failure.
+type answersPlan struct {
+	name string
+	plan json.RawMessage
+}
+
+// functionScanNode is a node of an analyzed plan as findFunctionScan reads it: the function a
+// Function Scan reads, and the rows each of its loops answered.
+type functionScanNode struct {
+	FunctionName string             `json:"Function Name"`
+	Rows         float64            `json:"Actual Rows"`
+	Loops        float64            `json:"Actual Loops"`
+	Plans        []functionScanNode `json:"Plans"`
+}
+
+// findFunctionScan is the first Function Scan of plan, depth first, that reads function, or nil.
+func findFunctionScan(t *testing.T, plan json.RawMessage, function string) *functionScanNode {
+	t.Helper()
+	var root functionScanNode
+	if err := json.Unmarshal(plan, &root); err != nil {
+		t.Fatalf("decode the plan tree: %v", err)
+	}
+	var find func(node *functionScanNode) *functionScanNode
+	find = func(node *functionScanNode) *functionScanNode {
+		if node.FunctionName == function {
+			return node
+		}
+		for i := range node.Plans {
+			if found := find(&node.Plans[i]); found != nil {
+				return found
+			}
+		}
+		return nil
+	}
+	return find(&root)
 }
 
 // readsTheSessionsWindow holds plan, an analyzed plan of an answers read, to its read of events.

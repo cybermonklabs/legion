@@ -73,13 +73,15 @@ func (c *Client) onReconnect(nc *nats.Conn) {
 		// on, and the publishes they answered are over; this session's grant is read again from
 		// its own refusals.
 		c.clearPublishDenials()
-		// nats.go has re-sent every subscription, so a refusal the server made of the core one
-		// before is past: this server may grant it. A refusal of the re-sent one is reported after
-		// this callback, and marks it again (onAsyncError).
+		// nats.go has re-sent every subscription, so a refusal the server made of a core one
+		// (coreTransports) before is past: this server may grant it. A refusal of the re-sent one
+		// is reported after this callback, and marks it again (onAsyncError).
 		c.subscriptionsMu.Lock()
-		core := &c.subscriptions[coreSubscription]
-		core.refused = false
-		core.sentOn, core.sentReconnects = nc, nc.Stats().Reconnects
+		for _, transport := range coreTransports {
+			core := &c.subscriptions[transport]
+			core.refused = false
+			core.sentOn, core.sentReconnects = nc, nc.Stats().Reconnects
+		}
 		c.subscriptionsMu.Unlock()
 	}
 	c.mu.Unlock()

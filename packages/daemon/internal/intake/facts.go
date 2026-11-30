@@ -775,26 +775,32 @@ func (f DispatchClaim) namedIssue() (string, bool) { return f.Key, true }
 // DispatchConsumerPosition is one measurement of the Dispatch consumer's own position: its ack
 // floor as a stream sequence — the point before which every matching message is acknowledged,
 // redeliveries and naks included — and whether it is idle, nothing pending or unacknowledged at
-// all. The daemon's boot-owned poll reads one (Consumers.DispatchPosition) for Reconcile, and
-// again on a ticker while admission holds anything back, applying each changed reading through
-// ApplyFact as a synthetic fact — never decoded from a real Dispatch event. Admission is the only
-// handler that acts on it: it releases every hold whose target the position has Reached, applies
-// each released key's own listing snapshot, and promotes, all in the same transaction.
+// all. Unread says a private Dispatch filter still needs a confirmed probe. CatchUpPending says
+// a filter omitted from a target needs its consumer to apply through the catch-up sequence.
+// The first confirmed reading sets that sequence. A later target or confirmation can raise it,
+// but never lower it.
+// The daemon's boot-owned poll reads one (Consumers.DispatchPosition) for Reconcile, and again on a
+// ticker while admission holds anything back, applying each changed reading through ApplyFact as a
+// synthetic fact — never decoded from a real Dispatch event. Admission is the only handler that
+// acts on it: it releases every hold whose target the position has Reached, applies each released
+// key's own listing snapshot, and promotes, all in the same transaction.
 type DispatchConsumerPosition struct {
 	AckFloorStream int64
 	Idle           bool
+	Unread         bool
+	CatchUpPending bool
 }
 
 func (DispatchConsumerPosition) namedIssue() (string, bool) { return "", false }
 
 // Reached says whether the consumer at this position has caught up to target, a notification
-// stream sequence: its ack floor is at or past it, or it is idle. Idle covers a target the ack
-// floor alone can never reach — one set past the consumer's own last matching message, since the
-// stream also carries GitHub subjects the Dispatch consumer's filter never matches, or past
-// messages that landed before a consumer created at DeliverNewPolicy existed, which it will never
-// be given.
+// stream sequence: no filter is Unread or CatchUpPending, whatever the target (0 included), and
+// its ack floor is at or past target, or it is idle. Idle covers a target the ack floor alone can
+// never reach — one set past the consumer's own last matching message, since the stream also
+// carries GitHub subjects the Dispatch consumer's filter never matches, or past messages that
+// landed before a consumer created at DeliverNewPolicy existed, which it will never be given.
 func (p DispatchConsumerPosition) Reached(target int64) bool {
-	return p.AckFloorStream >= target || p.Idle
+	return !p.Unread && !p.CatchUpPending && (p.AckFloorStream >= target || p.Idle)
 }
 
 // IssueStatus is one issue as Dispatch shows it now: its key, the project that key names, its
@@ -2893,13 +2899,8 @@ func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, erro
 // read of the live records for its repository caches, across that read and its publication, and
 // its backfill of a record's repository columns (internal/daemon's refreshLive and
 // backfillLater), so no read of the records is published over an issue an admission recorded
-// meanwhile. The subscription update itself is outside this lock and outside any transaction of
-// that pool: a stream call made under either left every connection of the pool idle in a
-// transaction waiting on JetStream (cybermonklabs/legion#3786, dispatch://INFRA-3169), so the
-// daemon's publication of the whole heard set reads the records in a transaction of its own and
-// calls JetStream after it, and a recording's own update runs in the commit hook, after the
-// transaction returned its connection and Postgres released this lock (internal/daemon's
-// hearRecorded).
+// meanwhile. A recording adds its repository to the in-memory GitHub decoder set only after
+// commit (internal/daemon's hearRecorded), so a rollback changes nothing.
 func SerializeFacts(ctx context.Context, tx pgx.Tx) error {
 	_, err := tx.Exec(ctx, "select pg_advisory_xact_lock(hashtext('legion.apply_fact'))")
 	return err

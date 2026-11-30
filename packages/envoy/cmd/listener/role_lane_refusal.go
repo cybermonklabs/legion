@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -35,14 +36,19 @@ const refusalExceptionBound = 64 << 10
 // handler's answer until the handler returns, so publishing in line would delay the 404 by as long
 // as the publish takes -- up to the bus's own publish bound on a reconnecting connection, past this
 // route's own budget and past the Envoy client's per-attempt deadline, whose retry would refuse a
-// second time and raise a second exception. client.Publish keeps that bus bound itself, so this
-// detached call adds no second one. Nothing waits for it, nothing retries it, and a failure is
-// logged (exceptionPublishFailedLine) and nothing more.
+// second time and raise a second exception. The publish keeps that bus bound itself (publishOn),
+// so this detached call adds no second one. Nothing waits for it, nothing retries it, and a failure
+// is logged (exceptionPublishFailedLine) and nothing more.
+//
+// The exception is published on its exception subject in the form view reads the role's project
+// in (exceptionSubject): a role of a closing or private project's refusal is reported on
+// private.<P>.notifications.envoy.exceptions.notifications.role.<role>, over core NATS as its
+// public lane is (bus.RoleLane), and its envelope's topic stays the public lane.
 //
 // edge is the edge listener's grant, nil on every other listener: an edge listener publishes the
 // exception only where its grant holds the lane, a role subject of one of its projects, and
 // withholds and counts one of any other role topic (edgeGrant.publishesException, withhold).
-func publishRefusalException(client *bus.Client, logger *logging.Logger, edge *edgeGrant, item contracts.Envelope, result roles.Resolution) {
+func publishRefusalException(client *bus.Client, logger *logging.Logger, edge *edgeGrant, view *privateProjects, item contracts.Envelope, result roles.Resolution) {
 	reason := string(result.State)
 	if !roleholder.IsNoHolderReason(reason) {
 		return
@@ -56,8 +62,9 @@ func publishRefusalException(client *bus.Client, logger *logging.Logger, edge *e
 		logger.Error(exceptionPublishFailedLine, slog.String("error", err.Error()), slog.String("topic", item.Topic))
 		return
 	}
+	subject := exceptionSubject(view, item, "")
 	go func() {
-		if err := client.Publish(exception); err != nil {
+		if _, err := publishOn(context.Background(), client, subject, exception); err != nil {
 			logger.Error(exceptionPublishFailedLine, slog.String("error", err.Error()), slog.String("topic", item.Topic))
 		}
 	}()

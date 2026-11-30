@@ -887,13 +887,10 @@ func (e *Engine) recordChild(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	return e.drawExperiments(ctx, tx, fact.Key)
 }
 
-// HearRepository QUEUES the repository an issue has just been recorded on, or its record corrected
-// onto, inside the transaction that writes the record (Config.HearRepository). It makes no stream
-// call under the lock and cannot fail the transaction: hearRecorded publishes once the transaction
-// has returned, and only then does GitHub intake hear the repository and the runtime keep a
-// repository cache of it. Admission calls it for the roots and orphans it records, and the engine
-// for the children it records and the records it corrects; a deployment that configures none is
-// told nothing.
+// HearRepository tells the configured hook which repository a record now names. The daemon's
+// hook (hearRecorded) adds it to the in-memory decoder and cache sets only after commit.
+// Admission calls it for each root or orphan it records. The engine calls it for each child
+// it records and each repository correction. Without a configured hook it does nothing.
 func (e *Engine) HearRepository(ctx context.Context, repo string) {
 	if hear := e.cfg.HearRepository; hear != nil {
 		hear(ctx, repo)

@@ -115,7 +115,7 @@ func blockKindList(kinds ...string) string {
 // holds no block link, so its own edge stays; an ask's question part holds the links its row
 // holds, so the row's edge is the one hidden.
 func heldByABlock(alias string) string {
-	holders := []string{blockHolds(alias, "artifact", "block_refs", "artifact_id")}
+	holders := []string{documentBlockHolds(alias)}
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
 		holders = append(holders, blockHolds(alias, string(item), tables.refs, tables.item))
@@ -124,11 +124,60 @@ func heldByABlock(alias string) string {
 }
 
 // blockHolds is true of a graph_edges row alias written by an item of fromKind when one of the
-// item's blocks holds a link of any kind to its target in table, whose column keys the item.
+// item's blocks holds a link of any kind to its target in table, whose uuid column keys the item.
+// The column is compared as itself with the row's from_id read as a canonical uuid (form F1, plan
+// D6): the item's own uuid cast to text calls uuid_out, which is not leakproof, so under row
+// security no index would serve that test. The uuid is read by uuidParam, so the probe's three
+// conditions are each a column compared with a parameter, which the table's index of the target
+// and the item, (to_kind, to_id, <item>), serves (departure 19).
 func blockHolds(alias, fromKind, table, column string) string {
 	return `(` + alias + `.from_kind = '` + fromKind + `' and exists (
 		select 1 from ` + table + ` b where b.to_kind = ` + alias + `.to_kind and b.to_id = ` + alias + `.to_id
-		and b.` + column + `::text = ` + alias + `.from_id))`
+		and b.` + column + ` = ` + uuidParam(alias+`.from_id`) + `))`
+}
+
+// documentBlockHolds is blockHolds of a document's mention, which asks block_refs. block_refs
+// keeps one index of targets, block_refs_to_source, which keys the document as text,
+// `(artifact_id)::text`, whose cast is not leakproof, so the probe takes form F2 (plan D6,
+// departure 19): dispatch_block_refs_by_source, which runs as its owner, reads the document's
+// links to the target through all three columns of that index, given the row's from_id, the
+// document's uuid as the edge writes it, as the probe on main compared it; and the probe reads
+// each link it answers by block_refs' primary key under row security, so the policy of block_refs
+// judges every row the lookup found. The read compares each column of the key with the lookup's
+// row alone: compared with the target the edge's row names, the planner was free to read
+// block_refs by that target through block_refs_to_source's first two columns before it ran the
+// lookup, every link to the target for each probe. And it compares the columns after artifact_id
+// as one row, (block_id, to_kind, to_id, kind), at least and at most the lookup's: the one row
+// with that key, as equality of each column would answer, through a row comparison that only an
+// index whose columns run artifact_id, block_id, to_kind, to_id, kind can key - block_refs'
+// primary key. Each column compared for equality alone left block_refs_to_source free to key
+// to_kind and to_id, which the planner took where a target has one link, as cheap as the primary
+// key there and a read of every link to the target where it has many. Every function the row
+// comparisons call (uuid_eq, text_ge, text_le) is leakproof, so the primary key serves them under
+// row security. The lookup is aliased heldBlockLink, which the plan tests find it by.
+func documentBlockHolds(alias string) string {
+	held := heldBlockLink
+	key := `(b.block_id, b.to_kind, b.to_id, b.kind)`
+	heldKey := `(` + held + `.block_id, ` + held + `.to_kind, ` + held + `.to_id, ` + held + `.kind)`
+	return `(` + alias + `.from_kind = 'artifact' and exists (
+		select 1 from dispatch_block_refs_by_source(` + alias + `.to_kind, ` + alias + `.to_id, ` + alias + `.from_id) ` + held + `
+		join block_refs b on b.artifact_id = ` + held + `.artifact_id
+			and ` + key + ` >= ` + heldKey + ` and ` + key + ` <= ` + heldKey + `))`
+}
+
+// heldBlockLink is the alias of documentBlockHolds' lookup.
+const heldBlockLink = "held_block_link"
+
+// uuidParam is the text expr, a column of an enclosing row, read as a canonical uuid in a
+// sub-select of its own, which the planner runs as an InitPlan for each enclosing row: a probe
+// that compares a table's uuid column with it compares the column with a parameter, which
+// PostgreSQL holds leakproof, so the column's index serves the comparison under row security.
+// Measured as dispatch_app: the cast written in the probe's own condition is held leaky, so the
+// column is tested in a filter after the policy, and the uuid joined to the table as a column of
+// a sub-select leaves the planner free to read the table by its other columns and test the uuid
+// in the join, which read every link to a target once for each probe.
+func uuidParam(expr string) string {
+	return `(select ` + store.CanonicalUUID(expr) + `)`
 }
 
 // blockRefListed is whether the block_refs row alias is listed: the types test of a typed
@@ -241,16 +290,17 @@ func keyedBlockArm(blockKind, ids, source, seen string) string {
 // by the block's node id k.node_id through the replies' partial index on replies_to_block
 // (comments_replies_to_block, messages_replies_to_block). A comment answers a comment's block and
 // an ask's part, both named in comments.replies_to_block, and the node id's prefix tells the two
-// apart, as the view's two arms over comments tell them; a message answers a message's block.
+// apart, as the view's two arms over comments tell them, with starts_with, which is leakproof
+// where like is not (migration 20261129152640); a message answers a message's block.
 func blockRepliesArm(owner ItemKind) string {
 	replies := repliesFrom(owner)
 	tables, _ := replies.tables()
 	prefix := ""
 	switch {
 	case owner == ItemAsk:
-		prefix = ` and x.replies_to_block like 'ask/%'`
+		prefix = ` and ` + askPartAddress("x.replies_to_block")
 	case replies == ItemComment:
-		prefix = ` and x.replies_to_block not like 'ask/%'`
+		prefix = ` and not ` + askPartAddress("x.replies_to_block")
 	}
 	return `select '` + string(replies) + `', x.id::text, 'replies_to', '` + owner.BlockKind() + `', x.replies_to_block, x.created_at, null::bigint
 				from ` + tables.items + ` x where x.replies_to_block = k.node_id` + prefix
@@ -275,6 +325,224 @@ func repliesFrom(kind ItemKind) ItemKind {
 		return ItemMessage
 	}
 	return ItemComment
+}
+
+// askPartAddress is the test that the block address expr names an ask's part rather than a
+// comment's block, both of which comments.replies_to_block names: an ask's part's node id starts
+// "ask/". It is graph_edges' own test (migration 20261129152640), starts_with, which is leakproof,
+// so a read under row security may make it as it reads the index.
+func askPartAddress(expr string) string {
+	return `starts_with(` + expr + `, 'ask/')`
+}
+
+// notAskPartAddress is the test that the block address expr names a comment's block, not an ask's
+// part (askPartAddress).
+func notAskPartAddress(expr string) string {
+	return `not ` + askPartAddress(expr)
+}
+
+// typedEdgeArm is one arm of graph_edges whose from_kind, kind and to_kind are literals and one of
+// whose ends is a typed column of its own table that the view writes as text: an item's uuid, cast,
+// or a component's project and id, joined by '/'. A filter on that end of graph_edges reaches the
+// arm as a condition on the view's expression - `reply_to::text = $1`, `project_key || '/' || id =
+// $1` - which calls a function that is not leakproof (uuid_out, textcat), so under row security no
+// index serves it and dispatch_app reads the arm's table whole (plan D6, groups C and F). A read
+// keyed on such an end reads the arm here instead, comparing the table's own columns with the key
+// (form F1), through the table's primary key or typed index (edgesAt).
+//
+// The words are graph_edges' own (migration 20261129152640): its relations, its predicates and its
+// expression for each column, so the rows are the view's rows. table is the arm's keyed table under
+// the alias x, join the rest of the arm's relations and where its own predicates. An arm that joins
+// on an expression of x's columns reads computed, that expression, as x.computed out of a
+// sub-select of x run with offset 0, so the join compares two plain columns: PostgreSQL holds an
+// expression of a column read out of jsonb, or a coalesce, to be leaky in a join's condition, and
+// would read the joined table whole rather than probe its primary key with it.
+type typedEdgeArm struct {
+	fromKind, kind, toKind  string
+	table, computed, join   string
+	where                   string
+	fromID, toID, createdAt string
+	fromKey, toKey          armEnd
+}
+
+// armEnd is how a typedEdgeArm is keyed on one of its ends by the id a read binds: an item's uuid
+// column, or a component's project and id columns. The zero armEnd is an end whose id is a text
+// column of the arm's own table, which a filter on graph_edges reaches as a leakproof texteq, so no
+// read keys the arm here by it.
+type armEnd struct {
+	uuid        string
+	project, id string
+}
+
+// uuidEnd is an end named by the uuid column.
+func uuidEnd(column string) armEnd { return armEnd{uuid: column} }
+
+// componentEnd is an end named by a component's project and id columns.
+func componentEnd(project, id string) armEnd { return armEnd{project: project, id: id} }
+
+func (k armEnd) keyed() bool { return k.uuid != "" || k.project != "" }
+
+// equals is the condition that the end is the node whose id, as graph_edges writes it, is the text
+// address: the uuid column against address read as a canonical uuid, the only spelling uuid_out
+// writes, or the project and id columns against address split at its first '/', since a project
+// key holds none. The function calls are all on address, a parameter or an outer column, never on
+// the table's own columns, so the condition is leakproof and the column's index serves it.
+func (k armEnd) equals(address string) string {
+	if k.uuid != "" {
+		return k.uuid + ` = ` + store.CanonicalUUID(address)
+	}
+	return k.project + ` = ` + componentProject(address) + ` and ` + k.id + ` = ` + componentID(address)
+}
+
+// componentProject and componentID are the project and the id of the component address
+// `<project>/<id>` names, split at its first '/', null for an address with none.
+func componentProject(address string) string {
+	return `(case when strpos(` + address + `, '/') > 0 then left(` + address + `, strpos(` + address + `, '/') - 1) end)`
+}
+
+func componentID(address string) string {
+	return `(case when strpos(` + address + `, '/') > 0 then substr(` + address + `, strpos(` + address + `, '/') + 1) end)`
+}
+
+// typedEdgeArms is every arm of graph_edges with a typed end, in the view's order. Every arm of the
+// view whose from end is an artifact's, an ask's, a comment's, a message's or a component's and
+// every arm whose to end is an ask's, a comment's, a message's or a component's is here, keyed on
+// that end: a read keyed there unions these with graph_edge_links, the view's arms whose kinds are
+// columns, and so reads every arm of graph_edges that can end at its node (edgesAt).
+var typedEdgeArms = []typedEdgeArm{
+	{fromKind: "artifact", kind: "attached_to", toKind: "issue", table: `artifacts x`, where: `x.issue_key is not null`,
+		fromID: `x.id::text`, toID: `x.issue_key`, createdAt: `x.created_at`, fromKey: uuidEnd(`x.id`)},
+	// The view's two anchored_to arms find an ask's or a comment's document through an owner
+	// lookup keyed by the document (dispatch_document_anchored_asks, _comments), which serves a
+	// read keyed at the document's end; keyed at the item's own uuid, these two read the item by
+	// its primary key and compute the expression the lookup's index keys, the same rows.
+	{fromKind: "ask", kind: "anchored_to", toKind: "artifact", table: `asks x`,
+		computed: `coalesce(x.block_artifact_id, (x.anchor->>'artifact_id')::uuid)`, join: `join artifacts a on a.id = x.computed`,
+		fromID: `x.id::text`, toID: `a.ref_key`, createdAt: `x.created_at`, fromKey: uuidEnd(`x.id`)},
+	{fromKind: "comment", kind: "anchored_to", toKind: "artifact", table: `comments x`, where: `x.node_kind is null`,
+		computed: `(x.anchor->>'artifact_id')::uuid`, join: `join artifacts a on a.id = x.computed`,
+		fromID: `x.id::text`, toID: `a.ref_key`, createdAt: `x.created_at`, fromKey: uuidEnd(`x.id`)},
+	{fromKind: "ask", kind: "owned_by", toKind: "artifact", table: `asks x`, join: `join artifacts a on a.id = x.artifact_id`,
+		fromID: `x.id::text`, toID: `a.ref_key`, createdAt: `x.created_at`, fromKey: uuidEnd(`x.id`)},
+	{fromKind: "comment", kind: "owned_by", toKind: "artifact", table: `comments x`, join: `join artifacts a on a.id = x.artifact_id`,
+		where: `x.node_kind is null`, fromID: `x.id::text`, toID: `a.ref_key`, createdAt: `x.created_at`, fromKey: uuidEnd(`x.id`)},
+	{fromKind: "comment", kind: "replies_to", toKind: "comment", table: `comments x`, where: `x.reply_to is not null`,
+		fromID: `x.id::text`, toID: `x.reply_to::text`, createdAt: `x.created_at`, fromKey: uuidEnd(`x.id`), toKey: uuidEnd(`x.reply_to`)},
+	{fromKind: "comment", kind: "answers", toKind: "comment", table: `comments x`, where: `x.answers is not null`,
+		fromID: `x.id::text`, toID: `x.answers::text`, createdAt: `x.created_at`, fromKey: uuidEnd(`x.id`), toKey: uuidEnd(`x.answers`)},
+	{fromKind: "comment", kind: "replies_to", toKind: "ask", table: `comments x`, where: `x.ask_id is not null`,
+		fromID: `x.id::text`, toID: `x.ask_id::text`, createdAt: `x.created_at`, fromKey: uuidEnd(`x.id`), toKey: uuidEnd(`x.ask_id`)},
+	{fromKind: "message", kind: "replies_to", toKind: "message", table: `messages x`, where: `x.in_reply_to is not null`,
+		fromID: `x.id::text`, toID: `x.in_reply_to::text`, createdAt: `x.created_at`, fromKey: uuidEnd(`x.id`), toKey: uuidEnd(`x.in_reply_to`)},
+	{fromKind: "ask", kind: "followed_by", toKind: "session", table: `ask_followers x`,
+		fromID: `x.ask_id::text`, toID: `x.session_id`, createdAt: `x.since`, fromKey: uuidEnd(`x.ask_id`)},
+	{fromKind: "component", kind: "part_of", toKind: "component", table: `components x`,
+		join: `join architecture_snapshots s on s.id = x.snapshot_id`, where: `x.parent is not null`,
+		fromID: `x.project_key || '/' || x.id`, toID: `x.project_key || '/' || x.parent`, createdAt: `s.imported_at`,
+		fromKey: componentEnd(`x.project_key`, `x.id`), toKey: componentEnd(`x.project_key`, `x.parent`)},
+	{fromKind: "component", kind: "depends_on", toKind: "component", table: `component_depends x`,
+		join: `join components c on c.project_key = x.project_key and c.id = x.from_id
+			join architecture_snapshots s on s.id = c.snapshot_id`,
+		fromID: `x.project_key || '/' || x.from_id`, toID: `x.project_key || '/' || x.to_id`, createdAt: `s.imported_at`,
+		fromKey: componentEnd(`x.project_key`, `x.from_id`), toKey: componentEnd(`x.project_key`, `x.to_id`)},
+	{fromKind: "issue", kind: "affects", toKind: "component", table: `issue_component_members x`,
+		join:   `join issue_components c on c.issue_key = x.issue_key`,
+		fromID: `x.issue_key`, toID: `x.project_key || '/' || x.component_id`, createdAt: `c.updated_at`,
+		toKey: componentEnd(`x.project_key`, `x.component_id`)},
+	{fromKind: "comment_block", kind: "part_of", toKind: "comment", table: `comment_blocks x`, where: `x.position is not null`,
+		fromID: `x.node_id`, toID: `x.comment_id::text`, createdAt: `x.created_at`, toKey: uuidEnd(`x.comment_id`)},
+	{fromKind: "message_block", kind: "part_of", toKind: "message", table: `message_blocks x`, where: `x.position is not null`,
+		fromID: `x.node_id`, toID: `x.message_id::text`, createdAt: `x.created_at`, toKey: uuidEnd(`x.message_id`)},
+	{fromKind: "ask_block", kind: "part_of", toKind: "ask", table: `ask_blocks x`, where: `x.position is not null`,
+		fromID: `x.node_id`, toID: `x.ask_id::text`, createdAt: `x.created_at`, toKey: uuidEnd(`x.ask_id`)},
+	{fromKind: "comment", kind: "replies_to", toKind: "comment_block", table: `comments x`,
+		where:  `x.replies_to_block is not null and not ` + askPartAddress(`x.replies_to_block`),
+		fromID: `x.id::text`, toID: `x.replies_to_block`, createdAt: `x.created_at`, fromKey: uuidEnd(`x.id`)},
+	{fromKind: "comment", kind: "replies_to", toKind: "ask_block", table: `comments x`,
+		where:  `x.replies_to_block is not null and ` + askPartAddress(`x.replies_to_block`),
+		fromID: `x.id::text`, toID: `x.replies_to_block`, createdAt: `x.created_at`, fromKey: uuidEnd(`x.id`)},
+	{fromKind: "message", kind: "replies_to", toKind: "message_block", table: `messages x`, where: `x.replies_to_block is not null`,
+		fromID: `x.id::text`, toID: `x.replies_to_block`, createdAt: `x.created_at`, fromKey: uuidEnd(`x.id`)},
+}
+
+// keyedSQL is the arm keyed on its end on side ("in", its to end; "out", its from end) by the text
+// address, selecting graph_edges' columns in the view's order.
+func (a typedEdgeArm) keyedSQL(side, address string) string {
+	key := a.fromKey
+	if side == "in" {
+		key = a.toKey
+	}
+	where := key.equals(address)
+	if a.where != "" {
+		where = a.where + ` and ` + where
+	}
+	from := a.table + ` ` + a.join + ` where ` + where
+	if a.computed != "" {
+		from = `(select x.*, ` + a.computed + ` as computed from ` + a.table + ` where ` + where + ` offset 0) x ` + a.join
+	}
+	return `select '` + a.fromKind + `', ` + a.fromID + `, '` + a.kind + `', '` + a.toKind + `', ` + a.toID + `, ` + a.createdAt + `, null::bigint
+				from ` + from
+}
+
+// typedEdgeArmsAt is the arms of typedEdgeArms keyed on their end on side whose kind there is kind.
+func typedEdgeArmsAt(side, kind string) []typedEdgeArm {
+	var arms []typedEdgeArm
+	for _, arm := range typedEdgeArms {
+		if side == "out" && arm.fromKind == kind && arm.fromKey.keyed() || side == "in" && arm.toKind == kind && arm.toKey.keyed() {
+			arms = append(arms, arm)
+		}
+	}
+	return arms
+}
+
+// edgesAt is the relation a read keyed on the end on side of a node of kind reads that node's edges
+// from: rows of graph_edges' columns, the view's rows at that end, which the read then filters by
+// the end's kind and id as it would filter graph_edges. Where every arm of the view that can end at
+// such a node keys that end by a text column, it is graph_edges itself, whose filter reaches each
+// arm as a leakproof texteq. Where an arm keys it by a typed column (typedEdgeArms), it is
+// graph_edge_links - the view's arms whose kinds are columns, keyed by text on both ends - with
+// each typed arm keyed on that end by address, which together are every arm of graph_edges that can
+// end at the node (migration 20261129152640): the read keeps an index on every arm under row
+// security (form F1, plan D6).
+func edgesAt(side, kind, address string) string {
+	typed := typedEdgeArmsAt(side, kind)
+	if len(typed) == 0 {
+		return `graph_edges`
+	}
+	arms := []string{`select from_kind, from_id, kind, to_kind, to_id, created_at, source_seq from graph_edge_links`}
+	for _, arm := range typed {
+		arms = append(arms, arm.keyedSQL(side, address))
+	}
+	return `(` + strings.Join(arms, `
+				union all
+				`) + `)`
+}
+
+// CanonicalUUIDs is the ids of ids that are uuids in their canonical spelling, the only one
+// uuid_out writes: a uuid column cast to text equals such an id alone, so a read that binds these
+// as uuid[] and compares the column itself answers what the comparison of the cast answered,
+// through the column's own index rather than none (form F1, plan D6), and an id that is no uuid
+// cannot fail the read, as it would under a cast of the parameter.
+func CanonicalUUIDs(ids []string) []string {
+	kept := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if c, ok := canonicalUUID(id); ok && c == id {
+			kept = append(kept, id)
+		}
+	}
+	return kept
+}
+
+// componentAddresses is the project and the id of each component address `<project>/<id>` of
+// addresses, split at its first '/' as componentProject and componentID split one in SQL; an address
+// with no '/' names no component and is left out.
+func componentAddresses(addresses []string) (projects, ids []string) {
+	for _, address := range addresses {
+		if project, id, found := strings.Cut(address, "/"); found {
+			projects, ids = append(projects, project), append(ids, id)
+		}
+	}
+	return projects, ids
 }
 
 // itemRead is the item whose blocks' edges a query's read lists with its own: an ask, a comment
@@ -404,7 +672,9 @@ func resolveEdges(ctx context.Context, q Queryer, who model.Actor, query Query) 
 // node's own. Measured at --scale 1 with jit off, it took 165 of the 166 ms of the statement for
 // the seed's root message with the most replies and 205 of the 261 ms of the one for the seed's
 // anchored document, and it grew with every block link of that kind in the database. The arm over
-// the node itself reads graph_edges by to_kind and to_id, which reach each arm's index.
+// the node itself reads graph_edges by to_kind and to_id, which reach each arm's index, or, for a
+// node whose id an arm keys by a typed column, graph_edge_links and that arm keyed by the typed
+// column (edgesAt), which is how the read keeps an index on every arm under row security.
 func readEdgeRows(ctx context.Context, q Queryer, who model.Actor, query Query) ([]edgeRow, error) {
 	if !slices.Contains(nodeKinds, query.Kind) {
 		// A kind no loader resolves is the address of no node this build knows, and the
@@ -444,7 +714,7 @@ func readEdgeRows(ctx context.Context, q Queryer, who model.Actor, query Query) 
 			own += ` and not ` + repliesToABlockOf(repliesFrom(item), item, "g", blocks)
 		}
 		arms = `select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
-			from graph_edges g where g.to_kind = ` + kind + ` and g.to_id = ` + id + ` and ` + own
+			from ` + edgesAt("in", query.Kind, id) + ` g where g.to_kind = ` + kind + ` and g.to_id = ` + id + ` and ` + own
 		switch {
 		case document:
 			arms += `
@@ -464,7 +734,7 @@ func readEdgeRows(ctx context.Context, q Queryer, who model.Actor, query Query) 
 		}
 	case query.Direction == "out" && document:
 		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text
-			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id + ` and not ` + heldByABlock("g") + `
+			from ` + edgesAt("out", query.Kind, id) + ` g where g.from_kind = ` + kind + ` and g.from_id = ` + id + ` and not ` + heldByABlock("g") + `
 			and ` + VisibleEnd("g.to_kind", "g.to_id", true, seen) + `
 			union all
 			select b.kind, b.to_kind, b.to_id, b.created_at, b.source_seq, b.from_node
@@ -473,7 +743,7 @@ func readEdgeRows(ctx context.Context, q Queryer, who model.Actor, query Query) 
 	case query.Direction == "out" && itemBlocks:
 		tables, _ := item.tables()
 		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text
-			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id + ` and not ` + heldByABlock("g") + `
+			from ` + edgesAt("out", query.Kind, id) + ` g where g.from_kind = ` + kind + ` and g.from_id = ` + id + ` and not ` + heldByABlock("g") + `
 			and ` + VisibleEnd("g.to_kind", "g.to_id", true, seen) + `
 			union all
 			select r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq, r.from_node
@@ -482,7 +752,7 @@ func readEdgeRows(ctx context.Context, q Queryer, who model.Actor, query Query) 
 			and ` + VisibleKind(item.BlockKind(), "r.from_node", seen) + ` and ` + VisibleEnd("r.to_kind", "r.to_id", true, seen)
 	case query.Direction == "out":
 		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text
-			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id + `
+			from ` + edgesAt("out", query.Kind, id) + ` g where g.from_kind = ` + kind + ` and g.from_id = ` + id + `
 			and ` + VisibleEnd("g.to_kind", "g.to_id", true, seen)
 	default:
 		return nil, fmt.Errorf("reference direction %q must be in or out", query.Direction)
@@ -499,17 +769,22 @@ func readEdgeRows(ctx context.Context, q Queryer, who model.Actor, query Query) 
 		sql.WriteString(" and not (kind = any($" + strconv.Itoa(len(args)) + "))")
 	}
 	if foldsAnswers(query) {
+		// The fold compares comments' uuid columns as themselves, with the ids read as canonical
+		// uuids, so its probe of a comment reaches the primary key under row security (form F1,
+		// plan D6); the in read's probe compares the comment's id with its row's other_id read
+		// as a parameter (uuidParam).
 		if query.Direction == "in" {
-			sql.WriteString(" and not (kind = 'answers' and exists (select 1 from comments c where c.id::text = other_id and (c.reply_to::text = " + id)
+			sql.WriteString(" and not (kind = 'answers' and exists (select 1 from comments c where c.id = " + uuidParam("other_id") +
+				" and (c.reply_to = " + store.CanonicalUUID(id))
 			if itemBlocks {
 				sql.WriteString(" or c.replies_to_block in " + itemBlockIDs(ItemComment, blocks))
 			}
 			sql.WriteString(")))")
 		} else {
 			sql.WriteString(` and not (kind = 'answers' and exists (
-				select 1 from comments c where c.id::text = ` + id + ` and (c.reply_to::text = other_id or exists (
+				select 1 from comments c where c.id = ` + store.CanonicalUUID(id) + ` and (c.reply_to = ` + store.CanonicalUUID("other_id") + ` or exists (
 					select 1 from comment_blocks b where b.node_id = c.replies_to_block
-					and b.comment_id::text = other_id and b.position is not null))))`)
+					and b.comment_id = ` + store.CanonicalUUID("other_id") + ` and b.position is not null))))`)
 		}
 	}
 	if query.Since != nil {
@@ -800,11 +1075,12 @@ func loadIssueNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _
 
 // loadArtifactNodes resolves artifact nodes. An artifact is made by its creator; its last change
 // is its latest version, by that version's authors. It belongs to its issue, else to the session
-// whose conversation owns it, else (a project document) to no node.
+// whose conversation owns it, else (a project document) to no node. The from side's uuids are
+// compared with artifacts.id itself, as canonical uuids, through the primary key (form F1, plan D6).
 func loadArtifactNodes(ctx context.Context, q Queryer, who model.Actor, _ string, byRefKey bool, ids []string, nodes map[[2]string]resolvedNode) error {
-	predicate := `a.id::text = any($1)`
+	predicate, keys := `a.id = any($1::text[]::uuid[])`, CanonicalUUIDs(ids)
 	if byRefKey {
-		predicate = `a.ref_key = any($1)`
+		predicate, keys = `a.ref_key = any($1)`, ids
 	}
 	rows, err := q.Query(ctx, `
 		select a.id::text, a.ref_key, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.name, a.kind, a.is_primary,
@@ -814,7 +1090,7 @@ func loadArtifactNodes(ctx context.Context, q Queryer, who model.Actor, _ string
 			select v.authors, v.created_at from artifact_versions v
 			where v.artifact_id = a.id order by v.number desc limit 1
 		) latest on true
-		where `+predicate+` and `+VisibleKind("artifact", "a.ref_key", "$2"), ids, VisibilityArg(who))
+		where `+predicate+` and `+VisibleKind("artifact", "a.ref_key", "$2"), keys, VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load artifact nodes: %w", err)
 	}
@@ -966,10 +1242,21 @@ func anchorVersion(alias string) string {
 // carrying no artifact_id at all does, and as both search arms link the same ask. The version and
 // the document therefore always come from one branch.
 //
-// The edit lookup repeats events_ask_payload_id's type list (migration 0030), so the planner can
-// prove the partial index serves it.
+// The edit lookup reads the ids of the ask's ask.edited events from dispatch_ask_edit_events, an
+// owner lookup (form F2, plan D6, migration 20261129170856) given the ask's id, which reads them
+// through events_ask_payload_id: the payload's ->> is not leakproof, so under row security no
+// index serves it, and the request role read that index whole for every ask. The lateral then
+// reads each of those events by events' primary key under row security, so an event the policy of
+// events hides names no editor, in a lateral of its own that `offset 0` keeps a probe by each id
+// the lookup answered: written as `e.id in (<the lookup>)`, the latest edit was found by reading
+// events_pkey backwards, with no Index Cond, until an id the lookup answered came up.
 //
-// Its joins to issues and artifacts are lateral probes by key (resolveNodes).
+// Its joins to issues and artifacts are lateral probes by key (resolveNodes). The asks are read by
+// their uuid column itself, the ids bound as canonical uuids, through the primary key, and the id
+// of the document each belongs to is worked out in a sub-select run with offset 0, so the probe of
+// artifacts compares its primary key with a plain column: under row security an expression of the
+// ask's columns read out of jsonb in that probe's condition is held to be leaky, and artifacts is
+// read whole for every ask (form F1, plan D6).
 func loadAskNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	anchorArtifact := store.CastableUUID(`k.anchor->>'artifact_id'`)
 	rows, err := q.Query(ctx, `
@@ -980,27 +1267,32 @@ func loadAskNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ b
 		         when k.block_artifact_id is not null then case when first.known then first.version end
 		         else k.written_version
 		       end
-		from asks k
-		left join lateral (select i.project_key from issues i where i.key = k.issue_key limit 1) i on true
-		left join lateral (select a.project_key, a.slug from artifacts a where a.id = k.artifact_id limit 1) a on true
-		left join lateral (
-			select doc.id, doc.issue_key, doc.project_key, doc.session_id, doc.slug, doc.kind, doc.is_primary
-			from artifacts doc where doc.id = case
+		from (
+			select k.*, case
 			  when `+anchorArtifact+` is not null then `+anchorArtifact+`
 			  when k.block_artifact_id is not null then k.block_artifact_id
 			  when k.kind = 'approval' then (k.approval->>'artifact_id')::uuid
 			  else k.artifact_id
-			end
+			end as document_id
+			from asks k where k.id = any($1::text[]::uuid[])
+			offset 0
+		) k
+		left join lateral (select i.project_key from issues i where i.key = k.issue_key limit 1) i on true
+		left join lateral (select a.project_key, a.slug from artifacts a where a.id = k.artifact_id limit 1) a on true
+		left join lateral (
+			select doc.id, doc.issue_key, doc.project_key, doc.session_id, doc.slug, doc.kind, doc.is_primary
+			from artifacts doc where doc.id = k.document_id
 			limit 1
 		) doc on true
 		left join lateral (
-			select e.payload->'edited_by' as edited_by from events e
-			where e.type in ('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited') and e.type = 'ask.edited'
-			  and e.payload->>'id' = k.id::text
-			order by e.id desc limit 1
+			select edited.edited_by from dispatch_ask_edit_events(k.id::text) edit_event
+			cross join lateral (
+				select e.payload->'edited_by' as edited_by from events e where e.id = edit_event.id offset 0
+			) edited
+			order by edit_event.id desc limit 1
 		) edit on k.edited_at is not null
 		`+blockFirstVersion("first", "k.block_artifact_id", "k.block_id")+`
-		where k.id::text = any($1) and `+VisibleKind("ask", "k.id::text", "$2"), ids, VisibilityArg(who))
+		where `+VisibleKind("ask", "k.id::text", "$2"), CanonicalUUIDs(ids), VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load ask nodes: %w", err)
 	}
@@ -1041,20 +1333,27 @@ func loadAskNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ b
 // head's owner, and so the owner its reference, and the reference of the block it names, are
 // written under.
 //
-// Its joins to issues and artifacts are lateral probes by key (resolveNodes).
+// Its joins to issues and artifacts are lateral probes by key (resolveNodes). The comments are read
+// by their uuid column itself, through the primary key, and the document each is written on is
+// worked out in a sub-select run with offset 0, so the probe of artifacts compares its primary key
+// with a plain column, as loadAskNodes' does (form F1, plan D6).
 func loadCommentNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, `
 		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), c.body,
 		       c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.reply_to::text, c.replies_to_block, c.ask_id::text, `+documentColumns("doc")+`,
 		       case when c.anchor->>'artifact_id' is not null then `+anchorVersion("c")+` else c.written_version end
-		from comments c
+		from (
+			select c.*, coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id) as document_id
+			from comments c where c.id = any($1::text[]::uuid[])
+			offset 0
+		) c
 		left join lateral (select i.project_key from issues i where i.key = c.issue_key limit 1) i on true
 		left join lateral (select a.project_key, a.slug from artifacts a where a.id = c.artifact_id limit 1) a on true
 		left join lateral (
 			select doc.id, doc.issue_key, doc.project_key, doc.session_id, doc.slug, doc.kind, doc.is_primary
-			from artifacts doc where doc.id = coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id) limit 1
+			from artifacts doc where doc.id = c.document_id limit 1
 		) doc on true
-		where c.id::text = any($1) and `+VisibleKind("comment", "c.id::text", "$2"), ids, VisibilityArg(who))
+		where `+VisibleKind("comment", "c.id::text", "$2"), CanonicalUUIDs(ids), VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load comment nodes: %w", err)
 	}
@@ -1102,14 +1401,15 @@ func loadCommentNodes(ctx context.Context, q Queryer, who model.Actor, _ string,
 // belongs to that block, another reply to the message it answers, which shares its issue, and
 // another message to its issue; a direct message belongs to no node.
 //
-// Its join to issues is a lateral probe by key (resolveNodes).
+// Its join to issues is a lateral probe by key (resolveNodes). The messages are read by their uuid
+// column itself, the ids bound as canonical uuids, through the primary key (form F1, plan D6).
 func loadMessageNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, `
 		select m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body, m.author, m.created_at, m.edited_at,
 		       m.deleted_at, m.deleted_by, m.in_reply_to::text, m.replies_to_block
 		from messages m
 		left join lateral (select i.project_key from issues i where i.key = m.issue_key limit 1) i on true
-		where m.id::text = any($1) and `+VisibleKind("message", "m.id::text", "$2"), ids, VisibilityArg(who))
+		where m.id = any($1::text[]::uuid[]) and `+VisibleKind("message", "m.id::text", "$2"), CanonicalUUIDs(ids), VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load message nodes: %w", err)
 	}
@@ -1148,15 +1448,19 @@ func loadMessageNodes(ctx context.Context, q Queryer, who model.Actor, _ string,
 // any edge whose other end no longer exists. Dispatch does not import who made or changed a
 // component; component_facts records when, and a component with no row there, or one whose
 // times were never recorded, has none. A component belongs to its parent component while the
-// model holds it.
+// model holds it. The components are read by their project and id compared one by one, each
+// address split in Go (componentAddresses), through the primary key: the joined address
+// `project_key || '/' || id` calls textcat, which is not leakproof, so under row security no index
+// would serve a comparison of it (form F1, plan D6).
 func loadComponentNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+	projects, componentIDs := componentAddresses(ids)
 	rows, err := q.Query(ctx, `
 		select c.project_key, c.id, c.title, f.made_at, f.changed_at, p.id
 		from components c
 		left join component_facts f on f.project_key = c.project_key and f.id = c.id
 		left join components p on p.project_key = c.project_key and p.id = c.parent
-		where c.project_key || '/' || c.id = any($1)
-		and `+VisibleKind("component", "c.project_key || '/' || c.id", "$2"), ids, VisibilityArg(who))
+		where (c.project_key, c.id) in (select addressed.project, addressed.id from unnest($1::text[], $2::text[]) addressed (project, id))
+		and `+VisibleKind("component", "c.project_key || '/' || c.id", "$3"), projects, componentIDs, VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load component nodes: %w", err)
 	}

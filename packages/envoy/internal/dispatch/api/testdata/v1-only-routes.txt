@@ -1,12 +1,11 @@
 # The frozen list of the routes /api/v1 alone serves: every route file's declaration that is no
 # test hook (route_api_v1_<path>+<method>.go, declareRoute), one `METHOD path` a line, sorted by
 # path then method as `envoy-dispatch routes` lists them. Each names its /api/v2 route in its
-# Successor, but a route v1-awaiting-v2-routes.txt holds. Once /api/v2's change merges, a route
-# added is served in both versions by one declaration (a routeRow), while each route another pull
-# request merged into main before /api/v2's change merged stands in this list (one merged after
-# /api/v2's freeze in v1-awaiting-v2-routes.txt too), so TestAV1OnlyRowOutsideTheFrozenListFails
-# refuses a route /api/v1 alone serves that this list does not hold, and a line no route file
-# declares.
+# Successor, but a route v1-awaiting-v2-routes.txt holds. A route added after the freeze may
+# stand here only when the shape rules refuse its /api/v1 path and it names an /api/v2 successor,
+# except for the pre-merge additions described below. A new route otherwise serves both versions
+# from one routeRow. TestAV1OnlyRowOutsideTheFrozenListFails refuses a route /api/v1 alone serves
+# that this list does not hold, and a line no route file declares.
 #
 # It holds the 184 rows of c8a44f97's testdata/routes.txt that are no rows of the INFRA-979 tree
 # (those five are rows marked OfINFRA979, served in both versions), less the two a pull request merged
@@ -19,6 +18,7 @@
 # /api/v2's freeze (67bcd7c7) is added here the same way and to v1-awaiting-v2-routes.txt too: it
 # names no successor until its /api/v2 route lands, and its answers link GET /api/v2.
 GET /api/v1
+GET /api/v1/access/projects/{key} # #6135, R1.2 forbids a second address for a project item
 GET /api/v1/agents
 GET /api/v1/agents/known # #3125, one reference framework: a page links a dispatch://agent/<session id> reference only where Dispatch holds a record of that session
 GET /api/v1/agents/{session_id}/answers
@@ -192,6 +192,9 @@ PATCH /api/v1/priorities/{id}
 GET /api/v1/priorities/{id}/history
 GET /api/v1/projects
 POST /api/v1/projects
+PATCH /api/v1/projects/{key}/access # #6135, R1.7 forbids PATCH on a singleton
+DELETE /api/v1/projects/{key}/access/people/{email} # #6135, R1.1 does not recognize people as a plural
+PUT /api/v1/projects/{key}/access/people/{email} # #6135, R1.1 does not recognize people as a plural
 GET /api/v1/projects/{key}/architecture
 GET /api/v1/projects/{key}/architecture-source
 POST /api/v1/projects/{key}/architecture-source/sync

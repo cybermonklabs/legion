@@ -18,19 +18,12 @@ const NATSServicesVariable = "BROKER_NATS_SERVICES"
 // NATSServiceKind is which kind of service a BROKER_NATS_SERVICES entry names.
 type NATSServiceKind string
 
-// The kinds of entry. Dispatch, a listener, the webhook listener, a Legion daemon, the measurement
-// job, the JetStream reader (natsgrant.JSRead), an edge listener, the deployment's one operator
-// identity (natsgrant.Operator, of the writer hold's phase) and the writer hold's probe
-// (natsgrant.HoldProbe) are services the NATS auth service admits by their platform identity, each
-// answered with its kind's grant of natsgrant, an edge listener's built for the projects its entry
-// lists (natsgrant.Edge). The webhook listener is the listener that receives GitHub's webhook (its
-// ENVOY_WEBHOOKS names github): its grant is a listener's with GitHub's lane off its publish deny
-// (natsgrant.WebhookListener), so it publishes every GitHub event, which a listener's grant
-// refuses. An edge listener's grant keeps a listener's deny of Dispatch's lane and GitHub's lane.
-// An edge listener's entry is also read for its projects (NATSCallout.EdgeListeners), whether or
-// not the broker runs the auth service. The JetStream reader reads every stream's and consumer's
-// names and infos and no message; a deployment lists one jsread entry for each account its Legion
-// pods run under.
+// These kinds select the auth service's grant for a verified platform identity. The webhook
+// listener may publish GitHub events that the regular listener may not. The JetStream reader
+// reads stream and consumer metadata, not messages. The writer hold's phase selects the
+// operator's grant, and the hold probe receives only its probe subject.
+// An edge listener entry configures the broker's HTTP route even when the auth service is off.
+// The auth service refuses the edge listener's NATS connection.
 const (
 	NATSDispatch        NATSServiceKind = "dispatch"
 	NATSListener        NATSServiceKind = "listener"
@@ -52,18 +45,16 @@ func onlyOne(kind NATSServiceKind) bool { return kind == NATSOperator || kind ==
 // edge listeners from it, and every check of Load that asks an entry's kind or account asks it.
 type NATSService struct {
 	Kind NATSServiceKind
-	// MachineID is the machine id the grant is built for, which Dispatch's, a listener's and the
-	// webhook listener's name their durable and queue group by, and an edge listener's its durable
-	// and its inbox prefix (natsgrant.EdgeInboxPrefix); required for those four kinds and refused
-	// for the others.
+	// MachineID names the durable and queue group for Dispatch and the listeners. Edge listener
+	// entries still require it for their configuration. Other kinds cannot name it.
 	MachineID string
 	// Account is the platform account whose token the service presents: a ServiceAccount
 	// subject, or a Google account address.
 	Account string
 	// Google is whether Account is a Google service account.
 	Google bool
-	// AllProjects is the grant whole; otherwise the projects come from the broker's exchange
-	// list for Account, but for an edge listener, whose projects are Projects.
+	// AllProjects selects an unscoped grant. A held daemon takes its projects from the exchange
+	// entry for Account. An edge listener uses Projects for the broker's HTTP route, not NATS.
 	AllProjects bool
 	// Projects is the projects an edge listener's entry lists, sorted, each once; nil for every
 	// other kind.

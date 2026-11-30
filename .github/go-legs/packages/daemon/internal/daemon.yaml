@@ -245,6 +245,7 @@
   - TestAReviewMintThatFailsTransientlyHoldsTheLimitWithoutMintingAgain  # 0.1 s
   - TestARoleAPauseStoppedBeforeAReleaseThatGaveUpIsToldTheReleasesWords  # 0.5 s
   - TestARoleHoldersPublicationWaitsForADispatchThatHasNoRouteForIt  # 0.3 s
+  - TestARoleLaneExceptionInThePrivateFormQueuesTheNoticeAgain
   - TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume  # 5.5 s
   - TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk  # 11.0 s
   - TestARootArchitectWithAQueuedRetroWakeIsNotSuspended  # 0.3 s
@@ -455,7 +456,6 @@
   - TestProbeImageLoadsThePluginTheWayAPodDoes  # 0.0 s
   - TestProbeImageRunsTheThreeProbesUnderTheImagesEnvironment  # 0.0 s
   - TestProjectRecordsExpediteWakesOnlyWhenItMovedARow  # 0.1 s
-  - TestPublishingTheHeardSetAgainHoldsNoTransactionAcrossItsStreamCall  # 0.1 s
   - TestRateReadingMarksASpanningReadingInALastMinuteAsBeforeReset  # 0.1 s
   - TestRateReadingReadsTheCoreCounterFromAListingThatNamesNoRepository  # 0.4 s
   - TestRateReadingReadsTheCoreCounterFromARefusalInASpentHour  # 0.4 s
@@ -518,6 +518,7 @@
   - TestTheBootQueuesAPendingBasisSeedForEachPendingStep  # 0.2 s
   - TestTheBootRefusesAnEntryDispatchWouldRefuse  # 0.5 s
   - TestTheBootSaysOnceWhichLeakCheckIsConfigured  # 0.1 s
+  - TestTheBootStartsTheIntakeWhileAPrivateDispatchFilterIsUnread
   - TestTheBootsCatchUpHoldsEveryRootItsOwnStepListOpens  # 0.1 s
   - TestTheBootsListingAsksGitHubNothingForARepositoryNoRecordNamesAndItsRecoveryAdmitsIt  # 0.5 s
   - TestTheBootsReplayOfAppliedTerminalFactsWaitsBehindNoLiveFact  # 0.5 s
@@ -936,6 +937,7 @@
   - TestAnOwedWriteAcrossARestartIsLostAndTheStoredClaimIsTakenUp  # 0.2 s
   - TestAnOwnerWhoseCommitReplyIsLostKeepsItsSuccessWork  # 19.3 s
   - TestAnUnansweredReadOfAPairsNewNameStillServesIt  # 0.1 s
+  - TestAnUnconfirmedTargetIsTriedAgainAtTheBoot
   - TestAnUndeliveredHookPromptTellsTheIssuesArchitectOnceForEachMessage  # 0.1 s
   - TestAnUnknownAnswerReadsTheBaseBatchAgainOnTheLadder  # 0.8 s
   - TestAnUnreadableReviewHistoryIsReadAgainOnceDispatchAnswers  # 0.4 s
@@ -1293,7 +1295,7 @@
   - TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired  # 0.4 s
   - TestACleanReadForgetsTheDecline  # 0.6 s
   - TestAClimbsFirstReadTakesTheIssueOutOfItsBase  # 0.1 s
-  - TestAClosedTreesRepositoryStaysHeardAcrossARepublicationAndARestart  # 0.3 s
+  - TestAClosedTreesRepositoryStaysHeardAcrossARestart
   - TestAClosingTreeNamesEveryDecisionStillOwedToItsArchitect  # 0.2 s
   - TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn  # 0.1 s
   - TestAControllerSessionReplacementIsLoggedAndTold  # 0.0 s
@@ -1657,6 +1659,7 @@
   - TestGatedStepsPublishAtBoot  # 0.1 s
   - TestGatedStepsPublishWithoutADispatchClientIsRefused  # 0.0 s
   - TestHeardRepositoriesKeepGitHubsSpellingOverThePairs  # 0.3 s
+  - TestHearingARecordedRepositoryWaitsForCommit
   - TestHelloResolverRejectsAnUnknownTokenAtOnceDuringTheBootWait  # 0.0 s
   - TestHelloResolverReleasesAKnownTokenWhenTheBootGivesUpRatherThanBecomingReady  # 0.2 s
   - TestHookEventWorkBackIsOneWordInConfigAndWorkflow  # 0.0 s

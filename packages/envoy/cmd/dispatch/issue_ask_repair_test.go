@@ -65,7 +65,9 @@ func TestRepairIssueAsksAtBootWithdrawsAndLogsItsCounts(t *testing.T) {
 	var logs bytes.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
-	repairIssueAsks(ctx, api.Deps{Store: database, Docs: documents, Events: broker}, issueAskRepairBootTimeout)
+	// On the API's dependencies as main hands them over (appCtx.APIDeps): the request store beside
+	// the system store. The repair marks its own context as the server's own work.
+	repairIssueAsks(ctx, api.Deps{Store: storetest.Request(t, database), System: database, Docs: documents, Events: broker}, issueAskRepairBootTimeout)
 
 	if out := logs.String(); !strings.Contains(out, "repaired the asks of closed and reopened issues") || !strings.Contains(out, "withdrawn=1 restored=0 swept=0") {
 		t.Errorf("logged, want the counts withdrawn=1 restored=0 swept=0:\n%s", out)

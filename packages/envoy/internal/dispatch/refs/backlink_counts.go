@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // BacklinkCounts is how many edges point at each of ids, in one grouped query: the number a
@@ -205,31 +206,55 @@ type backlinkTarget struct {
 
 // read is how an arm whose rows point at the address toID is written for the target: the address
 // the arm counts, the join that reaches it, the predicate that keys the arm on the addresses
-// bound as $1, and the expression the arm's own test of the address is written over. An arm over
-// an item's blocks is keyed on the item's id as text and reaches the block by its node id, the
-// two columns the blocks table is indexed on, so the pair is one lookup each way whichever end
-// the planner starts from; its test of the address is written over the blocks table's own node
-// id, the same value, which leaves the arm's other relation keyed on the join alone.
-func (t backlinkTarget) read(toID string) (counted, join, keyed, address string) {
+// bound as $1, and the expression the arm's own test of the address is written over. key is the
+// typed column the arm's to end names (typedEdgeArm's armEnd), the zero armEnd for an address
+// that is a text column of its own table: an arm with one is keyed on that column itself, since
+// the address the view writes for it - a uuid cast to text, a component's project and id joined by
+// '/' - calls a function that is not leakproof, so under row security no index would serve a test
+// of it (form F1, plan D6). An arm over an item's blocks is keyed on the item's uuid column and
+// reaches the block by its node id, the two columns the blocks table is indexed on, so the pair is
+// one lookup each way whichever end the planner starts from; its test of the address is written
+// over the blocks table's own node id, the same value, which leaves the arm's other relation keyed
+// on the join alone.
+func (t backlinkTarget) read(toID string, key armEnd) (counted, join, keyed, address string) {
 	if t.blocks == "" {
-		return toID, "", toID + t.addressed(), toID
+		keyed = toID + t.addressed()
+		if key.keyed() {
+			keyed = t.keyedBy(key)
+		}
+		return toID, "", keyed, toID
 	}
-	counted = `part.` + t.item + `::text`
-	return counted,
+	return `part.` + t.item + `::text`,
 		` join ` + t.blocks + ` part on part.node_id = ` + toID,
-		counted + t.addressed() + ` and part.position is not null`,
+		t.keyedBy(uuidEnd(`part.`+t.item)) + ` and part.position is not null`,
 		`part.node_id`
 }
 
-// addressed is the test every arm is keyed on: the one address bound as $1, or membership of
-// the array of them. Both read the same index the same way; which is written decides only what
-// the planner may assume about how many addresses there are, and so whether it can keep one
-// plan for the statement (backlinkCountStatement).
+// addressed is the test every arm keyed by a text column is keyed on: the one address bound as $1,
+// or membership of the array of them. Both read the same index the same way; which is written
+// decides only what the planner may assume about how many addresses there are, and so whether it
+// can keep one plan for the statement (backlinkCountStatement).
 func (t backlinkTarget) addressed() string {
 	if t.one {
 		return ` = $1`
 	}
 	return ` = any($1)`
+}
+
+// keyedBy is the test an arm whose to end is key's typed columns is keyed on: those columns against
+// the one address bound as $1 (armEnd.equals), or against each of the array of them, read as
+// canonical uuids, or split into a project and an id in a sub-select run with offset 0, so the
+// columns are compared with plain values and keep their index under row security.
+func (t backlinkTarget) keyedBy(key armEnd) string {
+	switch {
+	case t.one:
+		return key.equals(`$1`)
+	case key.uuid != "":
+		return key.uuid + ` = any(array(select ` + store.CanonicalUUID(`address`) + ` from unnest($1::text[]) address))`
+	default:
+		return `(` + key.project + `, ` + key.id + `) in (select ` + componentProject(`address`) + `, ` + componentID(`address`) + `
+			from unnest($1::text[]) address offset 0)`
+	}
 }
 
 // backlinkSeen is the parameter the acting credential is bound at, which every arm's
@@ -339,18 +364,21 @@ type backlinkArm struct {
 	// not see raises no count, exactly as it is no row of the list (readEdgeRows).
 	fromKind string
 	fromID   string
-	// addressIs is the test the view's arm makes of the address itself, written as the tail of
-	// a predicate over it: a reply names an ask's part and a comment's block in one column, and
-	// the node id's prefix is what tells the two kinds apart. It is written over whichever
-	// expression carries the address in the arm the count builds, so the same test reaches the
-	// relation the arm is keyed on. Written instead over the replies' own column, the prefix
-	// test reads as a near-certain filter on comments, which prices that table as the selective
-	// side of the arm over an ask's parts: the planner then reads comments_replies_to_block
-	// whole, with no index condition, under the custom and the generic plan alike
-	// (TestBacklinkCountStatementReadsEveryArmThroughAnIndex).
-	addressIs string
+	// addressIs is the test the view's arm makes of the address itself, made over an expression
+	// that carries the address: a reply names an ask's part and a comment's block in one column,
+	// and the node id's prefix is what tells the two kinds apart (askPartAddress, starts_with,
+	// which is leakproof). It is made over whichever expression carries the address in the arm
+	// the count builds, so the same test reaches the relation the arm is keyed on. Made instead
+	// over the replies' own column, the prefix test reads as a near-certain filter on comments,
+	// which prices that table as the selective side of the arm over an ask's parts: the planner
+	// then reads comments_replies_to_block whole, with no index condition, under the custom and
+	// the generic plan alike (TestBacklinkCountStatementReadsEveryArmThroughAnIndex).
+	addressIs func(address string) string
 	where     string
 	toID      string
+	// toKey is the typed column the view casts to write toID, keyed as itself (backlinkTarget's
+	// read); the zero armEnd where toID is a text column of its own.
+	toKey armEnd
 	// projected and tupleKind are how the arm reads an edge the node and tuple store now
 	// writes: projected is the node_kind column of the arm's own row, which the arm answers
 	// only while it is null, and tupleKind the kind the store states the edge under, which is
@@ -369,13 +397,13 @@ type backlinkArm struct {
 // second over what the store holds, exactly as graph_edges holds the two arms it answers that
 // kind from.
 func (a backlinkArm) sql(target backlinkTarget) string {
-	counted, join, keyed, address := target.read(a.toID)
+	counted, join, keyed, address := target.read(a.toID, a.toKey)
 	where := a.where
-	if a.addressIs != "" {
+	if a.addressIs != nil {
 		if where != "" {
 			where += ` and `
 		}
-		where += address + a.addressIs
+		where += a.addressIs(address)
 	}
 	if a.projected != "" {
 		if where != "" {
@@ -402,11 +430,11 @@ func (a backlinkArm) sql(target backlinkTarget) string {
 // gone holds none, the last taken with the registry's predicate for that node kind out of one
 // read of its row (liveVisibleNode), so a node the acting person may not see raises no count.
 func (a backlinkArm) tupleSQL(target backlinkTarget) string {
-	counted, join, keyed, address := target.read(`tuple.to_id`)
+	counted, join, keyed, address := target.read(`tuple.to_id`, armEnd{})
 	where := `tuple.to_kind = '` + target.kind + `' and tuple.kind = '` + a.tupleKind +
 		`' and tuple.from_kind = '` + a.fromKind + `'`
-	if a.addressIs != "" {
-		where += ` and ` + address + a.addressIs
+	if a.addressIs != nil {
+		where += ` and ` + a.addressIs(address)
 	}
 	return `select ` + counted + ` from graph_tuples tuple` + join + ` where ` + where +
 		` and ` + keyed + ` and ` + currentTuple("tuple") +
@@ -444,12 +472,15 @@ var backlinkArms = map[string][]backlinkArm{
 	// The view addresses an artifact by artifacts.ref_key, so each arm starts at artifacts
 	// through the unique artifacts_ref_key_key and joins the table that points at it.
 	"artifact": {
-		// asks_anchor_artifact, on the same coalesce the join makes.
-		{kind: "anchored_to", from: `artifacts a join asks k on coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid) = a.id`, toID: `a.ref_key`,
+		// asks_anchor_artifact, on the coalesce graph_edges' arm joins on, read through the
+		// owner lookup that arm reads (dispatch_document_anchored_asks, plan D6, form F2), since
+		// under row security no join condition keeps an index of an expression of the anchor.
+		{kind: "anchored_to", from: `artifacts a cross join lateral public.dispatch_document_anchored_asks(a.id) found join asks k on k.id = found.id`, toID: `a.ref_key`,
 			fromKind: "ask", fromID: `k.id::text`},
-		// comments_anchor_artifact, on the same cast the join makes; the store states the same
-		// fact as a comment's anchored_to, answered while the comment's row carries its node.
-		{kind: "anchored_to", from: `artifacts a join comments c on (c.anchor->>'artifact_id')::uuid = a.id`, toID: `a.ref_key`,
+		// comments_anchor_artifact, on the cast graph_edges' arm joins on, through its owner lookup
+		// alike; the store states the same fact as a comment's anchored_to, answered while the
+		// comment's row carries its node.
+		{kind: "anchored_to", from: `artifacts a cross join lateral public.dispatch_document_anchored_comments(a.id) found join comments c on c.id = found.id`, toID: `a.ref_key`,
 			fromKind: graphstore.KindComment, fromID: `c.id::text`, projected: `c.node_kind`, tupleKind: graphstore.TupleAnchoredTo, projectedIn: "comments"},
 		// asks_artifact_id.
 		{kind: "owned_by", from: `artifacts a join asks k on k.artifact_id = a.id`, toID: `a.ref_key`,
@@ -464,44 +495,45 @@ var backlinkArms = map[string][]backlinkArm{
 			fromKind: "block", fromID: `d.node_id`, projected: `d.node_kind`, tupleKind: TupleInDocument, projectedIn: "document_blocks"},
 	},
 	"ask": {
-		// comments_ask_id_text.
-		{kind: "replies_to", from: `comments c`, where: `c.ask_id is not null`, toID: `c.ask_id::text`,
+		// comments_ask_id, partial on ask_id is not null, keyed on the uuid column itself.
+		{kind: "replies_to", from: `comments c`, where: `c.ask_id is not null`, toID: `c.ask_id::text`, toKey: uuidEnd(`c.ask_id`),
 			fromKind: "comment", fromID: `c.id::text`},
-		// ask_blocks_ask_id_text. The view's arm counts a current part only, so this one carries
-		// its position filter.
-		{kind: "part_of", from: `ask_blocks b`, where: `b.position is not null`, toID: `b.ask_id::text`,
+		// The ask_blocks primary key (ask_id, block_id). The view's arm counts a current part
+		// only, so this one carries its position filter.
+		{kind: "part_of", from: `ask_blocks b`, where: `b.position is not null`, toID: `b.ask_id::text`, toKey: uuidEnd(`b.ask_id`),
 			fromKind: "ask_block", fromID: `b.node_id`},
 	},
 	"comment": {
-		// comments_reply_to_text.
-		{kind: "replies_to", from: `comments c`, where: `c.reply_to is not null`, toID: `c.reply_to::text`,
+		// comments_reply_to, partial on reply_to is not null.
+		{kind: "replies_to", from: `comments c`, where: `c.reply_to is not null`, toID: `c.reply_to::text`, toKey: uuidEnd(`c.reply_to`),
 			fromKind: "comment", fromID: `c.id::text`},
-		// comments_answers_text, partial on answers is not null.
-		{kind: "answers", from: `comments c`, where: `c.answers is not null`, toID: `c.answers::text`,
+		// comments_answers, partial on answers is not null.
+		{kind: "answers", from: `comments c`, where: `c.answers is not null`, toID: `c.answers::text`, toKey: uuidEnd(`c.answers`),
 			fromKind: "comment", fromID: `c.id::text`},
-		// comment_blocks_comment_id_text. The view's arm counts a current block only, so this
-		// one carries its position filter.
-		{kind: "part_of", from: `comment_blocks b`, where: `b.position is not null`, toID: `b.comment_id::text`,
+		// The comment_blocks primary key (comment_id, block_id). The view's arm counts a current
+		// block only, so this one carries its position filter.
+		{kind: "part_of", from: `comment_blocks b`, where: `b.position is not null`, toID: `b.comment_id::text`, toKey: uuidEnd(`b.comment_id`),
 			fromKind: "comment_block", fromID: `b.node_id`},
 	},
 	"message": {
-		// messages_in_reply_to_text.
-		{kind: "replies_to", from: `messages m`, where: `m.in_reply_to is not null`, toID: `m.in_reply_to::text`,
+		// messages_in_reply_to.
+		{kind: "replies_to", from: `messages m`, where: `m.in_reply_to is not null`, toID: `m.in_reply_to::text`, toKey: uuidEnd(`m.in_reply_to`),
 			fromKind: "message", fromID: `m.id::text`},
-		// message_blocks_message_id_text, with the view's position filter.
-		{kind: "part_of", from: `message_blocks b`, where: `b.position is not null`, toID: `b.message_id::text`,
+		// The message_blocks primary key (message_id, block_id), with the view's position filter.
+		{kind: "part_of", from: `message_blocks b`, where: `b.position is not null`, toID: `b.message_id::text`, toKey: uuidEnd(`b.message_id`),
 			fromKind: "message_block", fromID: `b.node_id`},
 	},
+	// A component's address is its project and its id joined by '/', and each arm is keyed on the
+	// two columns one by one: the components primary key (project_key, id) by its project, the
+	// component_depends primary key (project_key, from_id, to_id) by its project and to_id, and the
+	// issue_component_members primary key (issue_key, component_id) by its component_id.
 	"component": {
-		// components_parent_node, on the same expression the arm selects.
 		{kind: "part_of", from: `components c`, where: `c.parent is not null`, toID: `c.project_key || '/' || c.parent`,
-			fromKind: "component", fromID: `c.project_key || '/' || c.id`},
-		// component_depends_to_node.
+			toKey: componentEnd(`c.project_key`, `c.parent`), fromKind: "component", fromID: `c.project_key || '/' || c.id`},
 		{kind: "depends_on", from: `component_depends d`, toID: `d.project_key || '/' || d.to_id`,
-			fromKind: "component", fromID: `d.project_key || '/' || d.from_id`},
-		// issue_component_members_node.
+			toKey: componentEnd(`d.project_key`, `d.to_id`), fromKind: "component", fromID: `d.project_key || '/' || d.from_id`},
 		{kind: "affects", from: `issue_component_members m`, toID: `m.project_key || '/' || m.component_id`,
-			fromKind: "issue", fromID: `m.issue_key`},
+			toKey: componentEnd(`m.project_key`, `m.component_id`), fromKind: "issue", fromID: `m.issue_key`},
 	},
 	"session": {
 		// ask_followers_session_id (migration 20261101182419), which exists for this arm.
@@ -525,11 +557,11 @@ var backlinkArms = map[string][]backlinkArm{
 	// own arm carries. Both read comments_replies_to_block, partial on replies_to_block is not
 	// null, and neither carries a position filter, as the view's arms do not.
 	"comment_block": {
-		{kind: "replies_to", from: `comments c`, where: `c.replies_to_block is not null`, addressIs: ` not like 'ask/%'`, toID: `c.replies_to_block`,
+		{kind: "replies_to", from: `comments c`, where: `c.replies_to_block is not null`, addressIs: notAskPartAddress, toID: `c.replies_to_block`,
 			fromKind: "comment", fromID: `c.id::text`},
 	},
 	"ask_block": {
-		{kind: "replies_to", from: `comments c`, where: `c.replies_to_block is not null`, addressIs: ` like 'ask/%'`, toID: `c.replies_to_block`,
+		{kind: "replies_to", from: `comments c`, where: `c.replies_to_block is not null`, addressIs: askPartAddress, toID: `c.replies_to_block`,
 			fromKind: "comment", fromID: `c.id::text`},
 	},
 	"message_block": {
@@ -556,7 +588,7 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 	if len(excludeKinds) > 0 {
 		exclude = ` and not (r.kind = any($4))`
 	}
-	counted, join, keyed, _ := target.read(`r.to_id`)
+	counted, join, keyed, _ := target.read(`r.to_id`, armEnd{})
 	arm := func(relation, rest, visible string) string {
 		return `select ` + counted + ` from ` + relation + join + `
 			where r.to_kind = '` + target.kind + `' and ` + keyed + rest + exclude + ` and ` + visible

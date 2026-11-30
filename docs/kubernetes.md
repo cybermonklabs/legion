@@ -5951,20 +5951,46 @@ While the daemon has a seed, `provider_keys` may neither name `NATS_NKEY_SEED` (
 
 The daemon's own NATS seed is optional too, and no pod ever gets it:
 `nats_daemon_nkey_seed_file` (relative to `legion.yaml`'s directory), else `NATS_DAEMON_NKEY_SEED_FILE`, else `NATS_DAEMON_NKEY_SEED` in the daemon's environment, is the `legion-daemon` user the daemon's connection authenticates as.
-That user's grants, which `legion-pane` does not hold, cover what the connection uses:
-publish `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS`, `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>`, `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>`, `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>` and `$JS.ACK.ENVOY_NOTIFICATIONS.>` (which its durable consumers, `legion-go-<project>-dispatch`, `legion-go-<project>-github` and `legion-go-<project>-wake`, use, though the trailing `>` reaches every consumer of the stream, each host's listener consumer included, and lets the seed create a push consumer that delivers stream messages to any subject), `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` (the stored-message get `legion state` reads each consumer's oldest waiting message with;
-without it the state's `consumers` show `unavailable: read the oldest waiting message: context deadline exceeded` on each consumer with messages waiting, its waiting count still shown), and subscribe `notifications.envoy.exceptions.notifications.role.>` and `_INBOX.>` (which receives every reply any client on the server gets, key-value reads and watch updates included, such as the listener's `envoy_roles` and `envoy_sessions` watchers).
-It publishes on no core subject: role and controller notices go to the Envoy listener over HTTP, and control directives over the worker stream, so the Go daemon needs no `legion.ctl` grant.
-Once its consumers are open, each start also publishes `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server`, the delete of the consumer releases v13.19.0 to v19.29.3 opened, and the user's grant names it for each project whose daemon connects as the user:
-without it NATS refuses the delete without an answer, the daemon logs the refusal at error and `intake: an earlier release's durable consumer's delete was not answered in time` at warn, with the consumer, the subject, the bound and the error, and the boot goes on two seconds later with the consumer left on the stream.
-Neither the `daemon: true` set of `gcp:NatsHub` and `gcp:ClusteredNatsHub` nor the auth service's daemon grant holds that delete, so a daemon on any of them logs those lines at every start; a user of either hub that should delete sets `permissions` instead, with that set's entries and the delete.
-A release that renames one of the daemon's consumers adds the old name to those deletes (`previousConsumerNames` in `internal/intake/consume.go`), so the grant names its delete before that release reaches the daemon.
-These subjects were verified live, before the daemon sent that delete: a server granting exactly them logged no refusal across a boot creating both durables, a restart onto the existing ones, Dispatch and GitHub events acknowledged and a poison message terminated, and its trace showed no other API subject (no `$JS.API.INFO`, no `CONSUMER.DURABLE.CREATE`, which the TypeScript daemon uses instead);
-the daemon's permission test (`internal/daemon/nats_permissions_test.go`) creates all three durables and reads their lag under the same grant and expects no refusal but the delete's, which that grant does not hold.
-The same get confirms the Dispatch consumer idle before admission releases the roots it holds for that consumer to catch up: nats-server answers a publish before it counts the message as pending on a consumer, so the consumer's own count can read idle while a message waits, and the daemon reads the stream for the first message after the consumer's delivered sequence instead.
-When that get does not answer within its bound, because the NATS server is loaded or because the daemon's user lacks the grant (NATS refuses by not answering), a boot's or a recovery's reconcile reads the consumer as not idle and holds the roots its listing shows behind their log, and the hold poller, which reads again on its ticker, takes the consumer's own count, so holds are still released; each logs a WARN line naming both causes.
-The stored-message get reaches a deployment with the envoy-infra release that carries it:
-until then the daemon runs as before, except that a reconcile's holds wait for the poller, and the lag's oldest message is `unavailable`.
+The daemon uses the following NATS permissions:
+
+| Direction | Subject | Use |
+| --- | --- | --- |
+| Publish | `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.<name>` | Open a durable and read its position and lag. |
+| Publish | `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<name>.<filter>` | Create or update a durable with one filter. |
+| Publish | `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<probe>.<filter>` | Read a Dispatch filter's last stored sequence with a short-lived probe. |
+| Publish | `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.<name>` | Pull from a durable. |
+| Publish | `$JS.ACK.ENVOY_NOTIFICATIONS.<name>.>` | Acknowledge, retry or terminate a delivery. |
+| Publish | `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<P>-dispatch-server` (held service token only) | Delete the obsolete durable for project `<P>` at startup. |
+| Subscribe | `notifications.envoy.exceptions.notifications.role.>` | Receive public role delivery exceptions. |
+| Subscribe | `private.<P>.notifications.envoy.exceptions.notifications.role.>` (service token only) | Receive private role delivery exceptions for project `<P>`. |
+| Subscribe | `_INBOX.>` for a seed, or the account's prefix for a service token | Receive JetStream replies. |
+
+The five durables each have one filter: public Dispatch issues, GitHub events, public wakes, private Dispatch issues, and private wakes.
+See [The NATS grant a Legion daemon needs](https://cybermonklabs.github.io/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs) for the table of names and filters.
+The daemon calls no stream API and reads no stored message directly.
+The daemon reads lag from consumer info.
+It uses one probe for the public Dispatch issue filter and one for the private filter to read the reconcile target and confirm idleness.
+Boot retries the reconcile if it cannot confirm a target for an open consumer.
+For an idle count that a probe cannot confirm, reconcile treats the consumer as busy.
+The hold poller instead uses the consumer's counts and logs a warning.
+The daemon publishes on no core subject.
+It sends notices to the listener over HTTP and control directives over the worker stream.
+
+The static `legion-daemon` user keeps its wider grant for compatibility, including `STREAM.INFO`, `STREAM.MSG.GET` and `_INBOX.>`.
+That seed reaches every consumer of the stream and receives other clients' replies.
+Do not use a hub with static client grants for private projects.
+The daemon's permission test (`internal/daemon/nats_permissions_test.go`) opens the consumer table and reads lag under the rendered grant.
+It expects no refusal other than the earlier consumer's delete.
+
+After opening its consumers, each start requests deletion of `legion-go-<project>-dispatch-server`, the consumer that releases v13.19.0 to v19.29.3 opened.
+The `daemon/-/-` answer permits that delete for each of the daemon's exchange projects and no other consumer delete.
+The `daemon/-/*` answer and the rendered `daemon: true` grant permit no consumer delete.
+Under either of those grants, NATS refuses the publish without answering and the daemon logs `NATS refused the daemon a permission` at error.
+After two seconds the daemon logs `intake: an earlier release's durable consumer's delete was not answered in time` at warn and starts with the consumer left on the stream.
+To let a static user delete the consumer, set `permissions` instead of `daemon: true` and include `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server` alongside the static grant's entries.
+A release that renames a consumer adds its old name to `natsgrant.DaemonEarlierConsumers`.
+If a custom static grant should allow cleanup, add that name's delete before deploying the release.
+
 The daemon's seed is read by the same rule and refusals as the pane seed, the group-readable mount included, and neither seed falls back to the other:
 an unusable daemon seed refuses boot even beside a good pane seed.
 Unset, the daemon connects with its service token when one is set (the paragraph below), else as the pane seed, and with none of them, with no credential.
@@ -6004,7 +6030,25 @@ The daemon's own NATS connection can present the daemon's projected ServiceAccou
 `nats_daemon_service_token_file` (relative to `legion.yaml`'s directory), else `NATS_DAEMON_SERVICE_TOKEN_FILE` in the daemon's environment (its path taken as given), names the token's file, and every connect then presents user `service` with that token as its password.
 Mount it into the daemon's pod as a projected ServiceAccount token whose `audience` is the broker's `BROKER_NATS_K8S_AUDIENCE`, with an `expirationSeconds` of at most 3600:
 the auth service refuses a token that lives longer than an hour from its issue (`longestServiceToken`, `packages/envoy/internal/cipher/natscallout/decide.go`: a token login's hour, beside a minute of clock skew).
-The broker lists the daemon's ServiceAccount under a `daemon/-/*` entry of `BROKER_NATS_SERVICES` (`daemon/-/*=system:serviceaccount:<namespace>:<name>`), which the auth service answers with the daemon's whole grant, the subjects above.
+The broker can list the account under `daemon/-/-=system:serviceaccount:<namespace>:<name>` to limit its grant to the account's projects in `BROKER_EXCHANGE_ACCOUNTS`.
+The exchange entry must name a person who is not a limited member and can see every listed project.
+Set `BROKER_PROJECT_ACCESS_URL` to the Dispatch URL on the broker.
+Set `BROKER_PROJECT_ACCESS_TOKEN_FILE` to the file containing the broker's projected ServiceAccount token for Dispatch's audience.
+With neither setting, the auth service refuses every `daemon/-/-` connection with `held_to_projects`.
+The held grant names only those projects' table consumers and probes, with one filter on each create.
+It allows private role exceptions only for those projects.
+The `daemon/-/*` entry instead grants all consumers of the notification stream and allows every project's private role exceptions.
+With either entry the daemon subscribes to the private exception lane for its configured project, in addition to the public one.
+The seed path subscribes only to the public lane.
+Private consumer creates that fail are logged and retried without stopping boot.
+If an earlier auth service refuses the private exception subscription, the daemon logs a warning once per connection and subscribes again on reconnect.
+
+The daemon uses `_INBOX.<account-token>` for replies when it connects with a service token.
+Both token grants allow replies only under that prefix.
+An earlier daemon uses the default inboxes and gets no replies through this auth service.
+Upgrade the daemon before switching it to a service token.
+A current daemon can still use its seed or an earlier auth service's `*` grant.
+
 No mode is held against the file, since the kubelet mounts a projected token 0644 unless its volume says otherwise.
 The daemon reads the file at boot, for the account its token names, and again at every connect and reconnect, so a reconnect presents the token the kubelet wrote last.
 The token is refused beside any setting of the daemon's own seed (`nats_daemon_nkey_seed_file`, `NATS_DAEMON_NKEY_SEED_FILE` or `NATS_DAEMON_NKEY_SEED`, a variable set but empty included) before any seed is read, the pane seed's file included, naming the setting that wins on each side:
@@ -12191,6 +12235,13 @@ An issued token carries these claims and no others:
 
 - `machine` — the machine a person signed in on acted through, the Google account its actor token named.
   Every other kind of subject token carries none.
+
+- `developer_box` — `true` on every token the exchange mints from a machine login's trade or a person's sign-in on a machine (`exchange.Claims.DeveloperBox`).
+  This includes a full member's `person` token, a Dispatch sign-in's `consented` token, and a limited member's `named` token, whether or not the trade narrows the token to `read`.
+  Every other token, including an operator entry's `named` token, carries none.
+  The exchange refuses to mint a token carrying this claim if Dispatch answers `closed_to_developer_boxes` for any project it names.
+  The broker reads this claim when it counts live developer-box tokens (`GET /v1/admin/machine-tokens`).
+  Introspection never answers it.
 
 - `project_scope` — `named`, `person`, `none`, `public`, `results` or `consented`, which says what `projects` means, or, for a token whose trade asked for the scope `read`, the narrowed word of `named`, `person` or `none`: `read-named`, `read-person` or `read-none`, whose `projects` mean what the word without `read-` means.
   Only a read entry's token carries `none`, and that token writes nothing.

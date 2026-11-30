@@ -8,6 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -128,6 +129,8 @@ func TestAFinishedTakeoverRecordIsReadOnceUntilItsSubjectChanges(t *testing.T) {
 // record's, and this client reads both back from the subject. A role under a project, two tokens,
 // reads back whole; a second write of the handover record, a claim made again, lands nothing over
 // the first; a takeover record of a claim that named no session it replaces names no successor.
+// A record stored in a private project's form (private.<P>.<record subject>, D13) is read for the
+// role as the public form is, and its handover subject reads back the same way.
 func TestAHandoverRecordNamesItsRoleAndSessionsInItsSubjectAlone(t *testing.T) {
 	uri := testnats.URL(t)
 	client, err := ConnectOwningStream([]string{uri}, WithReplicas(1))
@@ -148,6 +151,14 @@ func TestAHandoverRecordNamesItsRoleAndSessionsInItsSubjectAlone(t *testing.T) {
 	plain := TakeoverSubject(role, previous, "attempt1")
 	if err := client.WriteTakeoverRecord(ctx, plain, TakeoverRecord{Role: role, Previous: previous, ClaimedAt: 1}); err != nil {
 		t.Fatalf("write the takeover record: %v", err)
+	}
+	private := contracts.PrivateSubject("ACME", HandoverSubject(role, previous, "ses_private_successor"))
+	if err := client.WriteHandoverRecord(ctx, private, TakeoverRecord{Role: role, Previous: previous, ClaimedAt: 3}); err != nil {
+		t.Fatalf("write the handover record in the private form: %v", err)
+	}
+	privatePlain := contracts.PrivateSubject("ACME", TakeoverSubject(role, previous, "attempt2"))
+	if err := client.WriteTakeoverRecord(ctx, privatePlain, TakeoverRecord{Role: role, Previous: previous, ClaimedAt: 4}); err != nil {
+		t.Fatalf("write the takeover record in the private form: %v", err)
 	}
 
 	stored, err := client.LastStoredMessage(ctx, subject)
@@ -182,6 +193,25 @@ func TestAHandoverRecordNamesItsRoleAndSessionsInItsSubjectAlone(t *testing.T) {
 	if named, ok := TakeoverSuccessor(plain); ok {
 		t.Errorf("TakeoverSuccessor(%s) = %q; want none", plain, named)
 	}
+	if record := got[private]; record.Role != role || record.Previous != previous || record.ClaimedAt != 3 {
+		t.Errorf("the private handover record reads back as %+v; want role %s, previous %s, claimed at 3", record, role, previous)
+	}
+	if named, ok := TakeoverSuccessor(private); !ok || named != "ses_private_successor" {
+		t.Errorf("TakeoverSuccessor(%s) = %q, %v; want ses_private_successor", private, named, ok)
+	}
+	if record := got[privatePlain]; record.Role != role || record.Previous != previous || record.ClaimedAt != 4 {
+		t.Errorf("the private takeover record reads back as %+v; want role %s, previous %s, claimed at 4", record, role, previous)
+	}
+	if named, ok := TakeoverSuccessor(privatePlain); ok {
+		t.Errorf("TakeoverSuccessor(%s) = %q; want none", privatePlain, named)
+	}
+	all, err := client.TakeoverRecords(ctx, "")
+	if err != nil {
+		t.Fatalf("read every takeover record: %v", err)
+	}
+	if len(all) != len(records) || len(records) != 4 {
+		t.Errorf("read %d records of every role and %d of role %s, want the 4 the stream holds in both forms", len(all), len(records), role)
+	}
 }
 
 // The sessions that replaced a session are read from the subjects of its handover records alone:
@@ -189,7 +219,9 @@ func TestAHandoverRecordNamesItsRoleAndSessionsInItsSubjectAlone(t *testing.T) {
 // their successor, a second record of a role under a project naming a successor already named
 // adds nothing, and a plain takeover record of the same session, and a handover record of another
 // session, name none. Each successor is named by records of one form alone, so a read that misses
-// either form misses a successor. A session id no record can be written under answers none.
+// either form misses a successor; so is the successor a record stored in a private project's form
+// names (private.<P>.<record subject>, D13). A session id no record can be written under answers
+// none.
 func TestHandoverSuccessorsAreTheSessionsTheHandoverRecordsOfASessionName(t *testing.T) {
 	uri := testnats.URL(t)
 	client, err := ConnectOwningStream([]string{uri}, WithReplicas(1))
@@ -205,6 +237,9 @@ func TestHandoverSuccessorsAreTheSessionsTheHandoverRecordsOfASessionName(t *tes
 		HandoverSubject("ACME.tester", "ses_a", "ses_b"),
 		TakeoverSubject("plain-role", "ses_a", "attempt1"),
 		HandoverSubject("plain-role", "ses_other", "ses_d"),
+		contracts.PrivateSubject("ACME", HandoverSubject("ACME.architect", "ses_a", "ses_e")),
+		contracts.PrivateSubject("ACME", HandoverSubject("legion-acme-reviewer", "ses_a", "ses_f")),
+		contracts.PrivateSubject("ACME", TakeoverSubject("legion-acme-reviewer", "ses_a", "attempt2")),
 	} {
 		if err := client.WriteTakeoverRecord(ctx, subject, TakeoverRecord{ClaimedAt: 1}); err != nil {
 			t.Fatalf("write the record %s: %v", subject, err)
@@ -215,7 +250,7 @@ func TestHandoverSuccessorsAreTheSessionsTheHandoverRecordsOfASessionName(t *tes
 	if err != nil {
 		t.Fatalf("read the successors of ses_a: %v", err)
 	}
-	if want := []string{"ses_b", "ses_c"}; !slices.Equal(successors, want) {
+	if want := []string{"ses_b", "ses_c", "ses_e", "ses_f"}; !slices.Equal(successors, want) {
 		t.Errorf("the successors of ses_a = %v, want %v", successors, want)
 	}
 	if successors, err := client.HandoverSuccessors(ctx, "ses_other"); err != nil || !slices.Equal(successors, []string{"ses_d"}) {

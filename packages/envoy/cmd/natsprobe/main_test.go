@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const daemonAccount = "system:serviceaccount:example-ns:example-daemon"
@@ -115,7 +116,8 @@ func serviceToken(_ context.Context, raw string) (string, bool, time.Time, time.
 
 // The probe says what the hub answered: a session's own channel served, another session's refused
 // in the server's own words, a connection with no credential not admitted, and a service's grant
-// served.
+// served: a daemon written with * is answered natsgrant.DaemonAnswer, which subscribes its own
+// account's reply prefix (natsgrant.InboxPrefix) and not _INBOX.>.
 func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
@@ -146,6 +148,7 @@ func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 	}
 	getenv := func(name string) string { return environment[name] }
 	serviceFile := write("service-token", platformToken(daemonAccount, time.Hour))
+	ownInbox := natsgrant.InboxPrefix(daemonAccount) + ".probe"
 	for _, row := range []struct {
 		name   string
 		args   []string
@@ -158,8 +161,8 @@ func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 			[]string{"connected as session/ses_a", `refused: Permissions Violation for Subscription to "notifications.envoy.deliver.ses_b"`}},
 		{"no credential", []string{"--no-credential", "--subscribe", "notifications.envoy.deliver.ses_a"}, exitNotAdmitted,
 			[]string{"not admitted: Authorization Violation"}},
-		{"a service's grant", []string{"--service-token-file", serviceFile, "--subscribe", "_INBOX.probe"}, exitServed,
-			[]string{"connected as service " + daemonAccount, "served _INBOX.probe"}},
+		{"a service's grant", []string{"--service-token-file", serviceFile, "--subscribe", ownInbox}, exitServed,
+			[]string{"connected as service " + daemonAccount, "served " + ownInbox}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer

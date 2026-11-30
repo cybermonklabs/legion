@@ -84,8 +84,10 @@ func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 	// trigger), whoever wrote it, an older release's SQL below included.
 	runDocumentRoomSync(t, database, documents)
 	seedPeople(t, database, "alice", "bob")
+	stores := testDeps(t, database)
 	deps, err := NewDeps(DepsInput{
-		Store:       database,
+		Store:       stores.Store,
+		System:      stores.System,
 		Identity:    headerIdentity(database),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs:        documents,
@@ -244,7 +246,7 @@ func requireQuietVersionEvents(t *testing.T, database *store.Store, issue string
 
 func repairNow(t *testing.T, f repairFixture) IssueAskRepair {
 	t.Helper()
-	repair, err := RepairIssueAsks(context.Background(), f.deps, nil)
+	repair, err := RepairIssueAsks(store.WithSystemWork(context.Background()), f.deps, nil)
 	if err != nil {
 		t.Fatalf("repair: %v", err)
 	}
@@ -374,7 +376,7 @@ func TestTwoRepairsAtOnceWithdrawEachAskOnce(t *testing.T) {
 		go func() {
 			defer wait.Done()
 			<-start
-			repairs[index], failures[index] = RepairIssueAsks(context.Background(), f.deps, nil)
+			repairs[index], failures[index] = RepairIssueAsks(store.WithSystemWork(context.Background()), f.deps, nil)
 		}()
 	}
 	close(start)
@@ -609,7 +611,7 @@ func TestAnIntervalRepairSweepsOnlyTheDocumentsMarkedSinceItsLastPass(t *testing
 	}
 	s := &server{deps: f.deps}
 	bound := time.Now().Add(-time.Hour)
-	repair, _, _, err := s.repairIssueAsks(context.Background(), &bound, nil)
+	repair, _, _, err := s.repairIssueAsks(store.WithSystemWork(context.Background()), &bound, nil)
 	if err != nil {
 		t.Fatalf("bounded repair: %v", err)
 	}
@@ -681,7 +683,7 @@ func TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument(t *testing.T
 	} {
 		writes := documentWrites(t, f.database, documents...)
 		events := eventCount(t, f.database, closed.Key) + eventCount(t, f.database, older.Key)
-		repair, err := RepairIssueAsks(context.Background(), f.deps, pass.markedSince)
+		repair, err := RepairIssueAsks(store.WithSystemWork(context.Background()), f.deps, pass.markedSince)
 		if err != nil {
 			t.Fatalf("%s: %v", pass.name, err)
 		}
@@ -760,7 +762,8 @@ func TestARepairPassThatFailsOneIssueStillMovesTheWindowAndRetriesIt(t *testing.
 	deps.Docs = wrapper
 	s := &server{deps: deps}
 
-	markedSince, retry := s.repairIssueAsksOnTick(ctx, nil, nil)
+	// Each pass is the repair loop's (RunIssueAskRepair), which runs under the system-work mark.
+	markedSince, retry := s.repairIssueAsksOnTick(store.WithSystemWork(ctx), nil, nil)
 	if markedSince == nil {
 		t.Fatal("the pass that failed one issue left the window unbounded")
 	}
@@ -774,7 +777,7 @@ func TestARepairPassThatFailsOneIssueStillMovesTheWindowAndRetriesIt(t *testing.
 		t.Fatalf("mark the remarked document again: %v", err)
 	}
 
-	next, retry := s.repairIssueAsksOnTick(ctx, markedSince, retry)
+	next, retry := s.repairIssueAsksOnTick(store.WithSystemWork(ctx), markedSince, retry)
 	if got, want := wrapper.takeWrites(), map[string]int{failing.Key: 1, remarked.Key: 1}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the second pass wrote the issues' documents %v times, want %v: the failed issue again and the document marked since", got, want)
 	}
@@ -823,7 +826,8 @@ func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.
 	latest := latestVersion(t, f.database, issue.PrimaryArtifactID).Number
 
 	markedSince := time.Now().Add(-IssueAskRepairInterval)
-	repair, err := RepairIssueAsks(ctx, f.deps, &markedSince)
+	// The boot's repair, which cmd/dispatch runs under the system-work mark.
+	repair, err := RepairIssueAsks(store.WithSystemWork(ctx), f.deps, &markedSince)
 	if err != nil {
 		t.Fatalf("boot repair: %v", err)
 	}

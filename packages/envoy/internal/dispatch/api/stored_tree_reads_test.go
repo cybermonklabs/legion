@@ -211,6 +211,8 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 		// The caller's identity is resolved on the untraced pool, so the count is the read's own
 		// statements and not the sign-in lookup every request makes.
 		identity: headerIdentity(database),
+		// The request's viewer is resolved on the untraced system store too (access.Resolve).
+		system: database,
 		// A settlement of the document is database work of its own on the same pool; a delay no
 		// test run reaches keeps it out of the count.
 		settle: time.Hour,
@@ -283,7 +285,7 @@ func TestAReadInsideAReadOnlyTransactionStoresNoTree(t *testing.T) {
 		t.Fatalf("roll the read-only transaction back: %v", err)
 	}
 
-	served.storeDisplayTrees(context.Background(), "the same texts outside it", body)
+	served.storeDisplayTrees(served.lifetime, "the same texts outside it", body)
 	if _, stored := storedTreeOf(t, database, body); !stored {
 		t.Errorf("the same store outside the transaction stored no tree of %q", body)
 	}

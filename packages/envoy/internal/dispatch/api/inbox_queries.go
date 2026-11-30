@@ -17,17 +17,16 @@ import (
 // recursion over `comments`, so the two can be read against each other; query_plan_test.go pins
 // both from there.
 
+// loadInboxAskEdits reads the edits of each ask askIDs names, oldest first, keyed by the ask's
+// canonical id (loadAskEdits reads one ask's through it): the asks are read under row security,
+// and their ask.edited events through dispatch_ask_edit_events, an owner lookup given each ask's
+// id alone (plan D6, form F2), each event read by its id.
 func (s *server) loadInboxAskEdits(ctx context.Context, q queryer, askIDs []string) (map[string][]model.AskEdit, error) {
 	edits := make(map[string][]model.AskEdit, len(askIDs))
 	for _, askID := range askIDs {
 		edits[askID] = []model.AskEdit{}
 	}
-	rows, err := q.Query(ctx, `
-		select payload->>'id', payload->'previous', payload->'edited_by', created_at
-		from events
-		where type = 'ask.edited' and payload->>'id' = any($1::text[])
-		order by payload->>'id', id
-	`, askIDs)
+	rows, err := q.Query(ctx, inboxAskEditsStatement, askIDs)
 	if err != nil {
 		return nil, fmt.Errorf("load inbox ask edits: %w", err)
 	}
@@ -54,6 +53,15 @@ func (s *server) loadInboxAskEdits(ctx context.Context, q queryer, askIDs []stri
 	}
 	return edits, nil
 }
+
+// inboxAskEditsStatement is loadInboxAskEdits' read, $1 the asks' ids (text[]).
+const inboxAskEditsStatement = `
+		select k.id::text, e.payload->'previous', e.payload->'edited_by', e.created_at
+		from asks k
+		cross join lateral public.dispatch_ask_edit_events(k.id::text) edit
+		cross join lateral (select e.payload, e.created_at from events e where e.id = edit.id offset 0) e
+		where k.id = any($1::text[]::uuid[])
+		order by k.id::text, edit.id`
 
 func (s *server) loadInboxAskFollowers(ctx context.Context, q queryer, askIDs []string) (map[string][]model.AskFollower, error) {
 	followers := make(map[string][]model.AskFollower, len(askIDs))

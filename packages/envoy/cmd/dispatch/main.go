@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
@@ -71,6 +72,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/principal"
+	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenfd"
@@ -108,6 +110,10 @@ type bootConfig struct {
 	// the boot makes the owner of every project with no owner (store.EnsureProjectOwners); empty
 	// gives none, and the boot then refuses to serve while a project has no owner.
 	ProjectOwnerFallback string
+	// Admins are the canonical email addresses named by DISPATCH_ADMINS.
+	Admins []string
+	// AccessAccounts are the service-account subjects named by DISPATCH_ACCESS_ACCOUNTS.
+	AccessAccounts []string
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE=on: main runs R25's one-time fix at boot
 	// (api.RunParentStatusFixAtBoot), and the server it builds refuses a write that leaves a
 	// parent's status out of line with its children's. Unset or off is false.
@@ -518,6 +524,35 @@ func main() {
 		slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 		os.Exit(1)
 	}
+	// The request pool opens once the migrations have run, since on a fresh database they make
+	// its role, and its open is the boot check: it reads the role one of its connections runs as
+	// and refuses unless row security holds that role (store.OpenRequestPool). Every request's own
+	// statements run on it, under the caller's viewer; database stays the system pool, which the
+	// migrations, every side pool and every background loop below run on.
+	requestPool, err := store.OpenRequestPool(ctx, database.Pool)
+	if err != nil {
+		slog.Error("dispatch: open the request pool", "error", err)
+		os.Exit(1)
+	}
+	slog.Info("dispatch: requests run under row security as the verified role", "role", store.RequestRole)
+	requests := &store.Store{Pool: requestPool}
+
+	// The bucket envoy_private_projects, which every access write writes before it commits and
+	// every listener reads (access.WriteWithBucket): through the publisher's own client, created at
+	// the stream's replica count, and settled and reconciled on the system pool. With NATS disabled
+	// no listener reads a bus of this process, so no access write writes it (access.NoBucket). A
+	// client that connects by an nkey seed (bus.Client.ConnectsBySeed) asks the hub for no bucket,
+	// since a hub that stores a client's seed holds no private project, and refuses every write
+	// that must put or delete a key (access.Bucket).
+	privateBucket := access.NoBucket()
+	if natsClient == nil {
+		slog.Info("dispatch: NATS disabled, so no access write writes the bucket " + privatebucket.Bucket)
+	} else {
+		if natsClient.ConnectsBySeed() {
+			slog.Info("dispatch: NATS connects by an nkey seed, so the hub holds no private project and Dispatch asks for no bucket " + privatebucket.Bucket)
+		}
+		privateBucket = access.NewBucket(func(context.Context) (access.BusClient, error) { return natsClient, nil }, boot.NATSReplicas, database.Pool)
+	}
 
 	// A test process told to creates the elements its manifest stages for the next version. The
 	// switch is set before the first install and is apart from the manifest, so no reinstall
@@ -657,6 +692,7 @@ func main() {
 	broker := events.NewBroker()
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
+		Request:     requests,
 		Events:      broker,
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
@@ -728,7 +764,8 @@ func main() {
 		Sessions:       sessions,
 		Identity:       requestIdentity,
 		SignIn:         signIn,
-		Store:          database,
+		Store:          requests,
+		System:         database,
 		ServerURL:      serverURL,
 		Docs:           documentService,
 		SpecForm:       &specForm,
@@ -739,6 +776,7 @@ func main() {
 		GitHubRate:     gitHubCalls,
 		AgentStream:    agentStream,
 		AgentPublisher: agentPublisher,
+		PrivateBucket:  privateBucket,
 		Files:          fileStore,
 		Lifetime:       ctx,
 		AnswersLatency: answersLatency,
@@ -942,8 +980,9 @@ func main() {
 		slog.Error("dispatch delivery: reserve the lease pool for the intakes", "error", err)
 		os.Exit(1)
 	}
-	// The Legion state intake's three callers - its durable's consumer lease, its hold and the
-	// hold's renewal - whether or not this configuration starts it (legion.ReserveLeases).
+	// The Legion state intake's six callers - for each of its two durables, the public form's and
+	// the private form's, the consumer lease, the hold and the hold's renewal - whether or not this
+	// configuration starts it (legion.ReserveLeases).
 	legionIntakeLeases, err := legion.ReserveLeases(leaseCallers)
 	if err != nil {
 		slog.Error("dispatch: reserve the lease pool for the Legion state intake", "error", err)
@@ -967,6 +1006,12 @@ func main() {
 		os.Exit(1)
 	}
 
+	// systemWork is the process's context marked as the server's own work (store.WithSystemWork):
+	// every background loop of the api package below runs on it, so a statement such a loop sends
+	// on the request store (appCtx.APIDeps' Store) runs on the system pool as the owner, as a
+	// background loop always has, while a request's context never carries the mark (plan D3).
+	systemWork := store.WithSystemWork(ctx)
+
 	// R25's one-time fix, with DISPATCH_PARENT_STATUS_RULE on (api.RunParentStatusFixAtBoot): one
 	// process unlinks each open issue from its done parent and moves each not-started ancestor of an
 	// issue in work to in_progress, under the lease parent-status-fix, and then records that it ran.
@@ -975,7 +1020,7 @@ func main() {
 	// over. With the setting off it reads and writes nothing. A stop during the wait is a clean stop,
 	// as one during the registry's admission wait below is; a step that fails ends the boot with no
 	// record, and the next boot plans again from what stands.
-	parentStatusRule, err := api.RunParentStatusFixAtBoot(store.WithTransactionTracking(ctx),
+	parentStatusRule, err := api.RunParentStatusFixAtBoot(store.WithTransactionTracking(systemWork),
 		api.Deps{Store: database, Docs: documentService, Events: broker}, parentStatusFixLeases, boot.ParentStatusRule)
 	if err != nil {
 		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
@@ -991,9 +1036,14 @@ func main() {
 	// repairs. The grant appends events, so it runs after every step of the boot that takes the copy
 	// lock (restoreDecidedWordings above, the parent status fix just before it), and before the
 	// outbox, every loop and the listen, so the server serves no project without an owner.
-	if err := store.EnsureProjectOwners(store.WithTransactionTracking(ctx), database.Pool, boot.ProjectOwnerFallback, giveOwnerlessProject); err != nil {
+	if err := store.EnsureProjectOwners(store.WithTransactionTracking(ctx), database.Pool, boot.ProjectOwnerFallback, giveOwnerlessProject(privateBucket)); err != nil {
 		slog.Error("dispatch: give every project an owner", "error", err)
 		os.Exit(1)
+	}
+	// The bucket envoy_private_projects is made equal to the tables once the bus connects, while
+	// the start goes on, and then every privatebucket.ReconcileEvery (reconcilePrivateBucket).
+	if natsClient != nil {
+		go reconcilePrivateBucket(store.WithTransactionTracking(ctx), natsClient, privateBucket)
 	}
 	// The app context is built only now, so the rule the fix answered reaches the server
 	// (api.DepsInput through appContextOptions). Nothing above reads it.
@@ -1176,7 +1226,7 @@ func main() {
 	// (api.RunEmbeddingProjectKeyFill, which says why the retry is written there and not taken
 	// from duty's loops). It is the one leased caller here that stops of its own accord, so its
 	// goroutine and its connection of the lease pool go back for good once the rows are labelled.
-	go api.RunEmbeddingProjectKeyFill(ctx, database, embeddingProjectKeyFillLeases)
+	go api.RunEmbeddingProjectKeyFill(systemWork, database, embeddingProjectKeyFillLeases)
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).
 	go documentService.RunSettlementResumption(ctx, settlementResumptionLeases)
@@ -1198,7 +1248,7 @@ func main() {
 	go documentService.RunSchemaAdmission(ctx)
 	// The related-item check's keyword statistics (each project's df and N), rebuilt at
 	// boot and every ten minutes.
-	go api.RunSearchTermStatsRefresh(ctx, database.Pool, api.SearchTermStatsInterval, searchTermStatsLeases)
+	go api.RunSearchTermStatsRefresh(systemWork, database.Pool, api.SearchTermStatsInterval, searchTermStatsLeases)
 	// Issues whose spec's task count is not their latest version's - every row the migration that
 	// added the count columns found, and any the task this one replaces versions while both run -
 	// are counted again once at start, so their progress shows without anyone editing them
@@ -1238,7 +1288,7 @@ func main() {
 	go documentService.RunRefsFormsReconciliation(ctx, refsFormsLeases)
 	// The asks a process older than the withdrawal leaves on an issue it closes or
 	// reopens during a roll are withdrawn or restored every interval after the boot's own pass.
-	go api.RunIssueAskRepair(ctx, appCtx.APIDeps(), issueAskRepairLeases)
+	go api.RunIssueAskRepair(systemWork, appCtx.APIDeps(), issueAskRepairLeases)
 
 	// Each of the four loops below that reads GitHub under a lease records its newest attempt in
 	// the record of GitHub reads (githubreads, store.GitHubReadAttempts) when its pass ends, and
@@ -1378,8 +1428,9 @@ func main() {
 	waitIntakes := func() {}
 	if natsClient != nil {
 		// The intake and the job intake (LEGION-690) each bind a durable, and the Legion state
-		// intake a third, so each takes a client of its own (delivery.StartIntakes,
-		// legion.StartIntake). Their Runs begin stopping at the signal beside the HTTP drain and
+		// intake two more, its public form's and its private form's, so each durable takes a client
+		// of its own (delivery.StartIntakes, legion.StartIntake). Their Runs begin stopping at the
+		// signal beside the HTTP drain and
 		// document shutdown, and return once a message in a handler has been acknowledged or given
 		// up at its stop budget and handed back. StartIntakes and legion.StartIntake then close
 		// their clients, wait for each pending hand-back's finalizer to release the hold through
@@ -1535,7 +1586,7 @@ func main() {
 	// does, since event ids are not commit order; it takes no lease: each of its pages holds the
 	// suggestion_outcome_cursor row for update, which is what keeps two processes from judging one
 	// page twice.
-	go api.RunSuggestionOutcomeSweep(ctx, database.Pool, background.EventHorizon(), eventsWake)
+	go api.RunSuggestionOutcomeSweep(systemWork, database.Pool, background.EventHorizon(), eventsWake)
 	// The Idempotency-Keys past their 24 hours and the deliveries a process that died
 	// left owed, once a minute across the processes under the suggestion-outcomes lease. It is a
 	// timer and not a woken loop because no commit announces either, and it starts here because
@@ -1544,7 +1595,7 @@ func main() {
 	if boot.MaintenanceSweepInterval > 0 {
 		maintenanceInterval = boot.MaintenanceSweepInterval
 	}
-	go api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.ResumeDeliveries)
+	go api.RunMaintenanceSweep(systemWork, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.ResumeDeliveries)
 	// /healthz names each GitHub read this process runs, from the copy of the record kept above. A
 	// loop this process did not start, for want of NATS or of the App's private key, is a read it
 	// does not run.
@@ -1752,6 +1803,71 @@ func dispatchStreamOptions(boot bootConfig, env settingValues) []bus.ConnectOpti
 	}
 }
 
+// reconcilePrivateBucket runs the reconcile of the bucket envoy_private_projects
+// (access.ReconcilePrivateBucketEvery) once client is connected, waiting for that while the rest of
+// the start goes on: at once, and then every privatebucket.ReconcileEvery until ctx ends, so a
+// bucket the hub lost comes back within that period. A run that fails stops nothing and is logged
+// once for each run of failures; the next run, or the bucket's next write of a key, repairs what it
+// did not write.
+func reconcilePrivateBucket(ctx context.Context, client *bus.Client, bucket *access.Bucket) {
+	for {
+		changed := client.ConnectionChanged()
+		if client.Connected() {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-changed:
+		}
+	}
+	access.ReconcilePrivateBucketEvery(ctx, bucket, privatebucket.ReconcileEvery)
+}
+
+// commandBucket is the bucket envoy_private_projects as command, an envoy-dispatch command that
+// makes an access write (project-owner, member-kind), writes it through pool's transactions. With
+// DISPATCH_NATS_DISABLED=1 it is access.NoBucket, as the server's is. Otherwise it writes through a
+// client of the server's own bus settings (NATS_URLS or envoy.natsUrls, the NATS credential, the
+// reach settings and ENVOY_NATS_REPLICAS), which it dials only once a write needs the bucket; a
+// client that connects by an nkey seed asks the hub for no bucket and refuses the write, and with
+// no NATS server configured, such a write is refused naming the bus. closeBus closes the client it
+// dialled, once the command is done with it.
+func commandBucket(command string, env settingValues, pool access.Beginner) (bucket *access.Bucket, closeBus func(), err error) {
+	if env.get("DISPATCH_NATS_DISABLED") == "1" {
+		return access.NoBucket(), func() {}, nil
+	}
+	replicas, err := bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar))
+	if err != nil {
+		return nil, nil, err
+	}
+	var client *bus.Client
+	connect := func(context.Context) (access.BusClient, error) {
+		if client != nil {
+			return client, nil
+		}
+		envoyConfig, err := loadEnvoyConfig(env, config.LoadOptions{})
+		if err != nil {
+			return nil, fmt.Errorf("read the NATS settings: %w", err)
+		}
+		if len(envoyConfig.Envoy.NatsURLs) == 0 {
+			return nil, errors.New("this write changes the bucket " + privatebucket.Bucket + " on NATS, and no NATS server is configured: " +
+				"set NATS_URLS (or envoy.natsUrls) and the NATS credential as the server has them, or DISPATCH_NATS_DISABLED=1 where the server runs without NATS")
+		}
+		dialled, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), bus.WithName("dispatch-"+command))
+		if err != nil {
+			return nil, fmt.Errorf("connect NATS: %w", err)
+		}
+		client = dialled
+		return client, nil
+	}
+	closeBus = func() {
+		if client != nil {
+			client.Close()
+		}
+	}
+	return access.NewBucket(connect, replicas, pool), closeBus, nil
+}
+
 // credentialURLRefusal is why raw, the value of the setting named setting, is refused as a URL
 // that can carry a credential, or nil: one with a user name or a password, an "@" after its host
 // (natsurl.UserinfoPastHost: where a credential holding a "/", "?" or "#" written as the user
@@ -1860,6 +1976,20 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if fallback := boot.ProjectOwnerFallback; fallback != "" {
 		if err := principal.CheckPersonLogin(fallback); err != nil {
 			return bootConfig{}, fmt.Errorf("DISPATCH_PROJECT_OWNER_FALLBACK must be a lowercase email, the one a full member signed in with; got a value of %d characters", len(fallback))
+		}
+	}
+	if value := strings.TrimSpace(env.get("DISPATCH_ADMINS")); value != "" {
+		for i, entry := range strings.Split(value, ",") {
+			email := strings.TrimSpace(entry)
+			if err := principal.CheckPersonLogin(email); err != nil {
+				return bootConfig{}, fmt.Errorf("DISPATCH_ADMINS must be a comma-separated list of lowercase emails; entry %d is not one", i+1)
+			}
+			boot.Admins = append(boot.Admins, email)
+		}
+	}
+	for entry := range strings.SplitSeq(env.get("DISPATCH_ACCESS_ACCOUNTS"), ",") {
+		if subject := strings.TrimSpace(entry); subject != "" {
+			boot.AccessAccounts = append(boot.AccessAccounts, subject)
 		}
 	}
 	if boot.EnvoyAccountTokenFile != "" && boot.EnvoyGoogleAudience != "" {
@@ -2432,8 +2562,11 @@ const issueAskRepairBootTimeout = 30 * time.Second
 // not read every closed issue's documents before it serves; the interval pass's first run sweeps
 // them all. Each issue it repairs has its own line; this logs the counts. A repair that fails or
 // runs out of time is logged and the start goes on, since api.RunIssueAskRepair repairs the rest
-// every api.IssueAskRepairInterval.
+// every api.IssueAskRepairInterval. The repair is the server's own work, so it runs on ctx marked
+// as such (store.WithSystemWork): deps' Store is the request store, whose statements then run on
+// the system pool (plan D3).
 func repairIssueAsks(ctx context.Context, deps api.Deps, timeout time.Duration) {
+	ctx = store.WithSystemWork(ctx)
 	bootTask(ctx, clock.Real(), timeout, "dispatch: repair the asks of closed and reopened issues", "dispatch: repaired the asks of closed and reopened issues",
 		func(ctx context.Context) ([]any, error) {
 			markedSince := time.Now().Add(-api.IssueAskRepairInterval)
@@ -2469,6 +2602,8 @@ type bootClock interface {
 func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.AppContextOptions {
 	built.SignInRule = signInRule(boot)
 	built.AgentTokens = boot.AgentTokens
+	built.Admins = boot.Admins
+	built.AccessAccounts = boot.AccessAccounts
 	built.NewIssueLabel = boot.NewIssueLabel
 	built.NewIssueSession = boot.NewIssueSession
 	built.ServedOrigins = boot.ServedOrigins

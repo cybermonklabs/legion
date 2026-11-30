@@ -52,8 +52,10 @@ func newerBuildDocuments(t *testing.T, database *store.Store, settle time.Durati
 	t.Helper()
 	service := docs.New(docs.Deps{Store: database, Settle: settle})
 	t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
+	stores := testDeps(t, database)
 	deps, err := NewDeps(DepsInput{
-		Store:       database,
+		Store:       stores.Store,
+		System:      stores.System,
 		Identity:    headerIdentity(database),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs:        service,

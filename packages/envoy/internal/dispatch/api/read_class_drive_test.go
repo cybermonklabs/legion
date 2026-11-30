@@ -93,6 +93,16 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/limits":        {target: "/api/v1/limits", fromMemory: "the limits are constants"},
 	"GET /api/v1/deploys":       {target: "/api/v1/deploys?repo=acme/widgets", statement: statementOf(`\bfrom\s+deploys\b`)},
 	"GET /api/v1/projects":      {target: "/api/v1/projects", statement: statementOf(`\bcoalesce\(open_asks\.total\b`)},
+	"GET /api/v1/access-groups": {target: "/api/v1/access-groups", statement: statementOf(`\bfrom\s+access_groups\s+g\b`)},
+	"GET /api/v1/members": {target: "/api/v1/members", status: http.StatusForbidden,
+		fromMemory: "the credential pairs do not hold approve, so the scope gate refuses before the handler reads members"},
+	"GET /api/v1/projects/{key}/access": {target: "/api/v1/projects/$project/access", statement: statementOf(`\bfrom\s+project_access\s+where\s+project_key\s*=\s*p\.key\b`)},
+	"GET /api/v1/projects/{key}/access/tokens": {target: "/api/v1/projects/$project/access/tokens",
+		status: http.StatusForbidden, statement: statementOf(`\bselect\s+owner\s+from\s+projects\s+where\s+key\s*=\s*\$1\b`)},
+	"GET /api/v1/access/projects/{key}": {target: "/api/v1/access/projects/$project?person=$person", status: http.StatusForbidden,
+		fromMemory: "none of the credential pairs is a verified service account. TestAccessAnswerForServiceIdentities drives the authorized read"},
+	"GET /api/v1/access/person": {target: "/api/v1/access/person?person=$person", status: http.StatusForbidden,
+		fromMemory: "none of the credential pairs is a verified service account. TestAccessAnswerForServiceIdentities drives the authorized read"},
 	"GET /api/v1/projects/{key}/artifacts": {target: "/api/v1/projects/$project/artifacts",
 		statement: statementOf(`\bfrom\s+artifacts\s+where\s+project_key\s*=\s*\$1\s+and\s+not\s+is_primary\b`)},
 	"GET /api/v1/projects/{key}/related": {
@@ -125,7 +135,7 @@ var readRowDrives = map[string]rowDrive{
 		statement: statementOf(`\bfrom\s+delivery_run_jobs\s+where\s+repo\s*=\s*\$1\s+and\s+run_id\s*=\s*\$2\b`)},
 	"GET /api/v1/ci-reconcile/passes": {target: "/api/v1/ci-reconcile/passes", statement: statementOf(`\bci_reconcile_passes\b`)},
 	"GET /api/v1/me/agent-tokens":     {target: "/api/v1/me/agent-tokens", statement: statementOf(`\bfrom\s+agent_read_tokens\s+where\s+owner\s*=\s*\$1\b`)},
-	"GET /api/v1/users":               {target: "/api/v1/users", statement: statementOf(`\bselect\s+email\s+from\s+people\s+order\s+by\s+email\b`)},
+	"GET /api/v1/users":               {target: "/api/v1/users", statement: statementOf(`\bselect\s+email\s+from\s+people\s+where\s+signed_in_at\s+is\s+not\s+null\s+order\s+by\s+email\b`)},
 	// P's page lists P's reply (the seed's comments), so the route runs its list, the statement
 	// that runs only once the page is shown. Every credential of the drive acts as P, so a page
 	// shown to nobody would answer P, its own reader, an empty 200, which the list's absence alone
@@ -197,7 +207,7 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/near-copy-checks":                     {target: "/api/v1/near-copy-checks?project=$project", statement: statementOf(`\bfrom\s+near_copy_checks\b`)},
 	"GET /api/v1/near-copy-checks/{id}":                {target: "/api/v1/near-copy-checks/$nearCopy", statement: statementOf(`\bfrom\s+near_copy_checks\b`)},
 	"GET /api/v1/going/capability":                     {target: "/api/v1/going/capability", fromMemory: "it answers whether the deployment configured a model"},
-	"GET /api/v1/agents":                               {target: "/api/v1/agents", statement: statementOf(`\ba\.author->>'kind'\s*=\s*'session'`)},
+	"GET /api/v1/agents":                               {target: "/api/v1/agents", statement: statementOf(`\bselect\s+a\.author->>'id',\s*count\(\*\)::int\s+from\s+asks\s+a\b.*\bpublic\.dispatch_session_asks\(\$1::text\[\]\)`)},
 	"GET /api/v1/agents/known":                         {target: "/api/v1/agents/known?id=$session", statement: statementOf(`\bfrom\s+unnest\(\$1::text\[\]\)\s+with\s+ordinality\s+as\s+asked\b`)},
 	"GET /api/v1/agents/{session_id}/answers":          {target: "/api/v1/agents/$session/answers?since=$answersSince", statement: statementOf(`\bwith\s+reached_by_destination\s+as\b`)},
 	"GET /api/v1/agents/{session_id}/messages":         {target: "/api/v1/agents/$session/messages", statement: statementOf(`\bwith\s+recursive\s+direct_roots\s+as\b`)},

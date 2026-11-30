@@ -10,9 +10,11 @@ import (
 )
 
 // A session's agent subject has two forms while every reader takes both (dispatch://INFRA-3862):
-// the session alone and the session under a project (`_` for none). The count on a reaped
-// session's log line is every message stored for it after its last registration, in either form,
-// since its consumer filters on both; a message for another session in either form is not counted.
+// the session alone and the session under a project (`_` for none), and a private project's
+// message for it is stored in the private form of either (private.<P>.<subject>,
+// dispatch://INFRA-6179). The count on a reaped session's log line is every message stored for it
+// after its last registration, in any of those forms, since each is a message for that session; a
+// message for another session in any form is not counted.
 func TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject(t *testing.T) {
 	client := setupNATS(t)
 	now := &clock{}
@@ -41,6 +43,8 @@ func TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject(t *testing.T) {
 	publish("no-project", contracts.AgentSubject(contracts.NoProject, sessionID))
 	publish("a-project", contracts.AgentSubject("INFRA", sessionID))
 	publish("another-session", contracts.AgentSubject("INFRA", "ses_other"))
+	publish("private-old-form", contracts.PrivateSubject("PRIV", contracts.LegacyAgentSubject(sessionID)))
+	publish("another-session-private", contracts.PrivateSubject("PRIV", contracts.LegacyAgentSubject("ses_other")))
 	now.advance(3 * time.Minute)
 
 	met := metrics.New()
@@ -50,7 +54,7 @@ func TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject(t *testing.T) {
 	if reaped := r.ReapSessions(ctx, SessionReaper{Client: client, StoredAfterLastSeen: stored}); reaped != 1 {
 		t.Fatalf("the pass reaped %d records, want the one past the horizon", reaped)
 	}
-	if got := counterValue(t, met, "stored"); got != 3 {
-		t.Fatalf("messages stored after the last registration = %d, want the 3 published for it in either form", got)
+	if got := counterValue(t, met, "stored"); got != 4 {
+		t.Fatalf("messages stored after the last registration = %d, want the 4 published for it in any form", got)
 	}
 }

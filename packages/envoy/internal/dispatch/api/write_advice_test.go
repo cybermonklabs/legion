@@ -995,8 +995,10 @@ func newFailingAdviceHandler(t *testing.T, query string, suggestionTimeout time.
 		}
 	})
 	seedPeople(t, database, "alice", "bob")
+	stores := testDeps(t, database)
 	deps, err := NewDeps(DepsInput{
-		Store:       database,
+		Store:       stores.Store,
+		System:      stores.System,
 		Identity:    headerIdentity(database),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL:   "https://dispatch.example",
@@ -1006,9 +1008,12 @@ func newFailingAdviceHandler(t *testing.T, query string, suggestionTimeout time.
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
+	// The lifetime carries the system-work mark register gives a server's, and each route is
+	// mounted behind the viewer layer production mounts every route behind (viewed), so its
+	// handler reads under its caller's viewer.
 	s := &server{
 		deps:              deps,
-		lifetime:          t.Context(),
+		lifetime:          store.WithSystemWork(t.Context()),
 		suggestionTimeout: suggestionTimeout,
 		adviceQueryHook: func(ctx context.Context, tx pgx.Tx, got string) error {
 			if got != query {
@@ -1022,7 +1027,7 @@ func newFailingAdviceHandler(t *testing.T, query string, suggestionTimeout time.
 	routes := s.routes()
 	s.routeIndex = routeIndexEntries(routes)
 	for _, route := range routes {
-		mux.HandleFunc(route.Method+" "+route.Pattern, route.Handler)
+		mux.HandleFunc(route.Method+" "+route.Pattern, viewed(s, route.Handler))
 	}
 	return mux, database
 }
