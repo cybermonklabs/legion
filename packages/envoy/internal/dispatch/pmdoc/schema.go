@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"html"
 	"regexp"
 	"slices"
 	"sort"
@@ -584,19 +585,64 @@ func encodeTypedAttribute(blockType, name string, definition BlockAttributeSchem
 	}
 }
 
-// escapeDirectiveAttribute writes a value's characters as the browser editor's parser reads them
-// back: that parser ends a quoted value at the first quote and decodes character references alone
-// (micromark-extension-directive), so the characters that would end the value or decode are
-// written as references, and a backslash and a `<` are written as they are, so a check's
-// `run="a < b"` reads back as written (INFRA-4345 R11). A `>` is still written `&gt;`, as every
-// stored attribute holds it, though neither parser needs it so. A line ending is written as a
-// reference too, since the attributes stand on the block's one opening line.
+// escapeDirectiveAttribute writes a typed block attribute's value so that it reads back as the
+// value and holds the value's own characters wherever the attribute syntax allows: `dispatch
+// doc-read` prints the stored line, and an agent quotes what it reads and sends it back, so a
+// check's `run="a && b > c"` that was written `a &amp;&amp; b &gt; c` came back as that text
+// (INFRA-4345 R17). Both readers of a quoted value end it at the first quote and decode character
+// references in it and nothing else - Go's parseDirectiveAttributes through html.UnescapeString,
+// and the browser editor's parser (micromark-extension-directive, whose values parse-entities
+// decodes) - so `<`, `>`, a backslash and every other character are written as they are, and an
+// `&` too where it starts no reference either reader decodes (directiveAttributeReferenceAt). An
+// `&` that does start one is written `&amp;`, so a value holding the text `&amp;` keeps it. A `"`
+// is written `&#x22;`, and a line ending as its reference, since the attributes stand on the
+// block's one opening line.
 func escapeDirectiveAttribute(value string) string {
-	value = strings.ReplaceAll(value, "&", "&amp;")
-	value = strings.ReplaceAll(value, "\"", "&#x22;")
-	value = strings.ReplaceAll(value, ">", "&gt;")
-	value = strings.ReplaceAll(value, "\n", "&#xA;")
-	return strings.ReplaceAll(value, "\r", "&#xD;")
+	if !strings.ContainsAny(value, "&\"\n\r") {
+		return value
+	}
+	var written strings.Builder
+	written.Grow(len(value) + len("&#x22;"))
+	for index := range len(value) {
+		switch char := value[index]; {
+		case char == '&' && directiveAttributeReferenceAt(value, index):
+			written.WriteString("&amp;")
+		case char == '"':
+			written.WriteString("&#x22;")
+		case char == '\n':
+			written.WriteString("&#xA;")
+		case char == '\r':
+			written.WriteString("&#xD;")
+		default:
+			written.WriteByte(char)
+		}
+	}
+	return written.String()
+}
+
+// directiveAttributeReferenceAt reports whether the `&` at offset at of an attribute's value
+// starts a character reference either reader decodes: one the browser editor's parser decodes in
+// text (characterReferenceAt); `&#` and a digit, a numeric reference with no `;`, which the
+// decoder of its attribute values (parse-entities) takes as one too, though Go keeps `&#9` as
+// written where its one digit stands alone; or one Go's html.UnescapeString decodes, which also
+// decodes a legacy name with no `;` (`&amp`, `&reg=1`, `&notit`). Go decodes this `&`'s reference
+// from the text up to the next `&`, so that text changes under the decoder exactly when this `&`
+// starts one.
+func directiveAttributeReferenceAt(value string, at int) bool {
+	if _, _, ok := characterReferenceAt(value, at); ok {
+		return true
+	}
+	if at+2 < len(value) && value[at+1] == '#' {
+		if _, isDigit := digitValue(value[at+2], 10); isDigit {
+			return true
+		}
+	}
+	end := len(value)
+	if next := strings.IndexByte(value[at+1:], '&'); next >= 0 {
+		end = at + 1 + next
+	}
+	reference := value[at:end]
+	return html.UnescapeString(reference) != reference
 }
 
 func stringSlice(value any) ([]string, bool) {

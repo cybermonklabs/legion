@@ -14102,14 +14102,15 @@ describe("executeDispatchTool", () => {
   // differs, whole. A quote of each line cut at 200 characters hid a difference past the cut: on
   // 2026-11-19 both quotes ended before it, and a writer read the cut as an attribute dropped.
   test("names a difference past character 200 of its line whole", async () => {
-    const control = `negative_control="${"Without the check, a reordered block is refused. ".repeat(5)}The count of refusals goes from 0 to > 0."`;
-    // The store writes a `>` in an attribute's value as `&gt;` (escapeDirectiveAttribute).
-    const storedControl = control.replaceAll(">", "&gt;");
+    const storedControl = `negative_control="${"Without the check, a reordered block is refused. ".repeat(5)}The count of refusals goes from 0 to > 0."`;
+    // The store writes a `>` in an attribute's value as itself (escapeDirectiveAttribute, INFRA-4345
+    // R17), so a value sent with `&gt;`, as the store wrote it before, is stored with `>`.
+    const control = storedControl.replaceAll(">", "&gt;");
     const opener = (attribute: string) =>
       `:::check{#c-long serves="dispatch://DSP-42/spec#b-r-one" surface="cli" when="before_merge" ${attribute}}`;
     const document = (attribute: string) =>
       `# Verification\n\n${opener(attribute)}\nThe check.\n:::\n`;
-    expect(opener(control).indexOf(">")).toBeGreaterThan(200);
+    expect(opener(control).indexOf("&gt;")).toBeGreaterThan(200);
     const posts: Array<Record<string, unknown>> = [];
 
     const failure = await executeDispatchTool({
