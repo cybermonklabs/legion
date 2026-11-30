@@ -23,11 +23,10 @@ const O_CLOEXEC = 0o2000000;
 const waits = rowWaits(120_000);
 
 // The interpreter python3 reports as sys.executable, resolved once with the caller's environment
-// and run directly, as claude-backend-guards.test.ts's unreadable-environment row runs it: the
-// first python3 on PATH can be a version manager's shim (mise's), which runs the helper with a
-// PATH of its own, so the --pass row read the shim's PATH back from env(1), not the one it gave,
-// and passed or failed by which python3 the machine put first. Without python3 a row fails naming
-// it (requireHostTools).
+// and run directly: the first python3 on PATH can be a version manager's shim (mise's), which
+// runs the helper with a PATH of its own, so the --pass row read the shim's PATH back from env(1),
+// not the one it gave, and passed or failed by which python3 the machine put first. Without
+// python3 a row fails naming it (requireHostTools).
 let resolvedPython: string | undefined;
 function python(): string {
   if (resolvedPython !== undefined) return resolvedPython;

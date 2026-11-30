@@ -39,8 +39,11 @@
 # run_database_url_env, and gives each run's Dispatch the string run_database_url rebuilds, in
 # own_dispatch. The eighth is hook-prompt-two-builds.sh, which sources this file itself and reads
 # LEGION_TEST_PG_DSN with this guard, through require_loopback_env, before it takes the base
-# commit's tree. Seven of the eight call sites call this function. envoy-session-delivery.sh
-# reads its DSN with run_database_url alone, through
+# commit's tree. The ninth is dispatch-broker.sh, which sources this file itself and reads
+# LEGION_TEST_PG_DSN with this guard before anything builds or starts. The tenth is
+# dispatch-served-addresses.sh, which sources this file itself and reads LEGION_TEST_PG_DSN with
+# this guard in its prerequisites check, before it builds anything. Nine of the ten call sites
+# call this function. envoy-session-delivery.sh reads its DSN with run_database_url alone, through
 # run_database_url_env, which begins with this guard's own check. Every proof that writes a server
 # its caller's DSN names reads that DSN with this guard before it starts anything.
 #
@@ -54,10 +57,10 @@
 # scripts/e2e/README.md says what it reads and what it refuses.
 #
 # So the client the run connects with must be this one. A proof that reads the DSN with a second
-# parser decides the host twice, and the host it connects to is the second answer. Each of the six
-# proofs of their own reaches that server with psql, which is libpq. Four of them give every server
-# they start the connection string run_database_url below rebuilds, which libpq read back inside
-# the helper.
+# parser decides the host twice, and the host it connects to is the second answer. Each of the five
+# proofs of their own reaches that server with psql, which is libpq. Three of them give every
+# server they start the connection string run_database_url below rebuilds, which libpq read back
+# inside the helper.
 #
 # The other two read the DSN a second time, with pgx. verification-results.sh:252 and
 # dispatch-claimant-delivery.sh:169 give Dispatch the caller's raw DSN, and Dispatch opens its pool
@@ -74,16 +77,18 @@
 # version is in use. dispatch://INFRA-2338 tracks that gap. A raise is a deliberate edit of those
 # files, and this comment is the one text that says what such a raise moves:
 # scripts/e2e/README.md and packages/daemon/internal/testpg/testdb/testdb_test.go point here
-# rather than write it again. Whoever raises pgx moves the safety of those four proofs, and of
+# rather than write it again. Whoever raises pgx moves the safety of those two proofs, and of
 # the rewrite check the next paragraph names, and must drive this guard's own cases
 # (lib/loopback-dsn.test.ts) and that check's own cases
 # (packages/daemon/internal/testpg/testdb/testdb_test.go) again.
 #
-# The ninth call site's binary rewrites that DSN itself, and this guard reaches no further than
-# the shell. That rewrite, and the check that keeps it on the host this guard read, are written
-# once, on DatabaseURL in packages/daemon/internal/testpg/testdb/testdb.go. The two frames divide
-# this way: this guard reads the caller's DSN with libpq in the shell, before anything starts,
-# and the binary reads every DSN it builds from that one back with pgx inside itself.
+# The sixth, the eighth, the ninth and the tenth call sites hand the DSN to Go test binaries, and
+# this guard reaches no further than the shell. A test binary of packages/daemon, as the sixth's
+# benchmark, the eighth's test and the ninth's benchmarks are, rewrites that DSN itself. That
+# rewrite, and the check that keeps it on the host this guard read, are written once, on
+# DatabaseURL in packages/daemon/internal/testpg/testdb/testdb.go. The two frames divide this way:
+# this guard reads the caller's DSN with libpq in the shell, before anything starts, and the
+# binary reads every DSN it builds from that one back with pgx inside itself.
 #
 # The call runs after the caller's own tool check, because it is python3 that runs the guard.
 # The caller clears PGHOSTADDR, PGSERVICE and PGSERVICEFILE before its first connection, in its
@@ -100,8 +105,9 @@ require_loopback_dsn() {
 # require_loopback_env VAR NAME WHAT is require_loopback_dsn on the DSN the variable NAME holds,
 # read here rather than at the call: a caller's `require_loopback_dsn VAR NAME "$NAME" WHAT` line
 # carries the DSN, which a run under `bash -x` writes into its transcript, while this call carries
-# the variable's name alone. approved-version-news.sh's arguments check reads LEGION_TEST_PG_DSN
-# through it.
+# the variable's name alone. approved-version-news.sh's arguments check and
+# hook-prompt-two-builds.sh read LEGION_TEST_PG_DSN through it, and the skill-scenario rig reads
+# its batch's SKILL_SCENARIOS_POSTGRES_URL through it.
 require_loopback_env() {
   local -
   set +x
@@ -124,7 +130,7 @@ require_loopback_env() {
 # well. envoy-session-delivery.sh therefore calls it in its
 # setup step as its one read of the DSN, before the builds, the services and the `create
 # database`, so a refused input ends the run where the run's other refusals are. The database's
-# name is only the shell's pid and random bytes, so it has it that early. The four other
+# name is only the shell's pid and random bytes, so it has it that early. The three other
 # callers name a database per run or per attempt, and call this where that name is made.
 #
 # lib/loopback-dsn.py does the work: it rebuilds the connection string from the keywords libpq
