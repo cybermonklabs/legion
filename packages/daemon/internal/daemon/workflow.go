@@ -2505,7 +2505,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox = newOutbox(w.pool, w.records, w.dispatch, notify.New(supervision.cfg.EnvoyURL, supervision.plan.secrets["ENVOY_TOKEN"]), supervision.supervisor,
 		supervision.supervisor.store, w.tokens, w.handlers, supervision.cfg.Gates.Steps(),
 		w.projectID, w.dispatchProject, w.stateDir, w.githubAPI,
-		w.repositories, supervision.plan.tools, supervision.plan.paneActs, supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon, w.log)
+		w.repositories, supervision.plan.paneActs, supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon, w.log)
 	w.outbox.paneModes = supervision.plan.paneModes
 	w.outbox.hold = supervision.plan.holdOutbox
 	w.dropConsumedEvent = supervision.plan.dropConsumedEvent

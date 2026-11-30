@@ -144,11 +144,25 @@ func (a paneActs) ConfigureCloneCredential(ctx context.Context, stateDir string,
 }
 
 // WarmCodegraphIndex starts the warm-up of a freshly provisioned workspace's codegraph index and
-// returns at once, so no launch waits on an index build
-// (workspace.WarmCodegraphIndexInBackground). The daemon outlives the build, which is why it is
-// started here and not waited for; ctx is the provision's and bounds nothing of it.
-func (a paneActs) WarmCodegraphIndex(_ context.Context, dir string) {
-	workspace.WarmCodegraphIndexInBackground(procgroup.NoReaper, dir)
+// returns at once, so no launch waits on an index build. Where the deployment names no pane user
+// it is a goroutine of this process (workspace.WarmCodegraphIndexInBackground), which the daemon
+// outlives; under one it is a process of the pane user's own, started by the helper in a session
+// of its own, which outlives both that helper and this act (paneuser.OpWarmCodegraph). ctx is
+// the provision's and bounds neither build: it bounds the ask alone.
+//
+// stateDir is the daemon's state directory, under which `panes` — the pane user's own — holds
+// the detached build's log file. A warm-up that could not be started is the caller's to log and
+// fails no provision: an agent whose workspace has no index reads the source instead, as it does
+// where the host has no codegraph at all.
+func (a paneActs) WarmCodegraphIndex(ctx context.Context, stateDir, dir string) error {
+	if a.host == nil {
+		workspace.WarmCodegraphIndexInBackground(procgroup.NoReaper, dir)
+		return nil
+	}
+	_, err := PaneAct(ctx, a.host, paneuser.OpWarmCodegraph,
+		paneuser.WarmCodegraphRequest{Dir: dir, LogDir: paneuser.PaneStateDir(stateDir)},
+		PaneAnswers{})
+	return err
 }
 
 // workspaceAt is a workspace as the request to a helper names it, and workspaceOf is the
@@ -207,9 +221,10 @@ type PaneAnswers struct {
 // order ends the act, naming the op and the line's kind and never a token: the helper's input is
 // closed, which ends it and every child it started.
 //
-// Package daemon's own acts (paneActs) are its callers in the daemon. It is exported because the
-// round trip of this protocol against a real helper is cmd/legion's test, which drives this end
-// of it (TestTheRealSwitchRoundTripsEachOpWithTheHost).
+// Its callers in the daemon are this package's own acts: paneActs, and the boot gate
+// (pluginGate.verifyAsThePaneUser). It is exported because the round trip of this protocol
+// against a real helper is cmd/legion's test, which drives this end of it
+// (TestTheRealSwitchRoundTripsEachOpWithTheHost).
 func PaneAct(ctx context.Context, host paneuser.Switch, op string, request any, answers PaneAnswers) (paneuser.ActLine, error) {
 	replies := &paneuser.Replies{}
 	act := &paneActRun{op: op, answers: answers, replies: replies}
@@ -251,8 +266,11 @@ func (a *paneActRun) took(ctx context.Context, raw []byte) error {
 	if a.answered {
 		return fmt.Errorf("the %s helper wrote a %s line after it had answered", a.op, line.Kind)
 	}
-	if a.op == paneuser.OpConfigureCredential {
+	switch a.op {
+	case paneuser.OpConfigureCredential:
 		return a.tookOfTheCredentialFixUp(line)
+	case paneuser.OpGate, paneuser.OpWarmCodegraph:
+		return a.tookOfAnActThatAsksNothing(line)
 	}
 	switch line.Kind {
 	case paneuser.LineLock:
@@ -324,6 +342,24 @@ func (a *paneActRun) tookOfTheCredentialFixUp(line paneuser.ActLine) error {
 	case paneuser.LineClone:
 		if a.answers.Wrote != nil {
 			a.answers.Wrote(line.Text)
+		}
+		return nil
+	case paneuser.LineDone:
+		a.answered, a.answer = true, line
+		return nil
+	}
+	return a.outOfOrder(line.Kind, "no act of this op writes one")
+}
+
+// tookOfAnActThatAsksNothing takes one line of the boot gate or the codegraph warm-up. Neither
+// holds anything of the daemon's while it runs — no store lock, no checkout place, no token —
+// so a line that asks for one of those is refused rather than answered: each act sends what it
+// logged and then answers.
+func (a *paneActRun) tookOfAnActThatAsksNothing(line paneuser.ActLine) error {
+	switch line.Kind {
+	case paneuser.LineLog:
+		if a.answers.Log != nil {
+			a.answers.Log(line.Text)
 		}
 		return nil
 	case paneuser.LineDone:

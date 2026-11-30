@@ -413,9 +413,11 @@ func paneDir(t *testing.T, under, name string, mode os.FileMode) string {
 // pane user's own HOME, USER and LOGNAME), which is what every helper runs under. The last row
 // reads that none of the three reached the helper.
 //
-// The rows of the ops a later work item adds — `gate`, `warm-codegraph`, `warm-codegraph-run`,
-// `find-session` and `carry-session` — belong here beside these, and are written with those ops.
-// None of them is written yet, and nothing here stands in for one.
+// The `warm-codegraph` row reads the detached build too, which is the `warm-codegraph-run` op:
+// the helper has ended by then, and that process holds the lease and makes the codegraph calls.
+// The rows of the ops a later work item adds — `find-session` and `carry-session` — belong here
+// beside these, and are written with those ops. Neither is written yet, and nothing here stands
+// in for one.
 func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 	t.Parallel()
 	account, sudo := paneUserForTheSwitch(t)
@@ -811,6 +813,179 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 			}
 		})
 	})
+
+	t.Run("gate", func(t *testing.T) {
+		t.Parallel()
+		row := paneDir(t, under, "gate", 0o777)
+		// The plugins the gate holds this deployment to, installed where Oh My Pi — started
+		// under the environment the request names — looks for them, and the Oh My Pi that
+		// answers the load probe about them. Both are the pane user's own, which is why the
+		// whole gate runs in the helper rather than any answer of it travelling.
+		home := paneDir(t, row, "home", 0o755)
+		profile := filepath.Join(home, ".omp", "profiles", "gate")
+		writePluginManifest(t, filepath.Join(profile, "plugins", "node_modules", "@sjawhar", "pi-legion", "package.json"),
+			`{"name":"@sjawhar/pi-legion","version":"1.57.0","legion":{"daemonApiVersion":`+strconv.Itoa(theGatesContract)+`}}`)
+		writePluginManifest(t, filepath.Join(profile, "plugins", "node_modules", "@sjawhar", "pi-envoy", "package.json"),
+			`{"name":"@sjawhar/pi-envoy","version":"1.57.0"}`)
+		loaded := filepath.Join(row, "loaded")
+		omp := filepath.Join(paneDir(t, row, "bin", 0o755), "omp")
+		if err := execfile.Write(omp, []byte(answersTheLoadProbe(loaded)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		asked := paneuser.GateRequest{
+			Env:        map[string]string{"HOME": home, "OMP_PROFILE": "gate", "PATH": os.Getenv("PATH")},
+			WorkDir:    paneDir(t, row, "panes", 0o777),
+			Invocation: shellprefix.Word(omp),
+			Timeout:    testwait.Bounded(t, 30*time.Second, time.Minute),
+			Contract:   theGatesContract,
+		}
+		var logged []string
+		gate := func() error {
+			line, err := daemon.PaneAct(t.Context(), host, paneuser.OpGate, asked,
+				daemon.PaneAnswers{Log: func(line string) { logged = append(logged, line) }})
+			if line.Kind != paneuser.LineDone {
+				t.Errorf("the gate act answered a %s line, want its done line", line.Kind)
+			}
+			return err
+		}
+
+		// An Oh My Pi that has not loaded the plugin: the gate refuses in the helper and the
+		// refusal is the daemon's own.
+		want := "pi-legion 1.57.0 is installed but not loaded by omp (disabled or unregistered): run OMP_PROFILE=gate omp plugin list"
+		if err := gate(); err == nil || err.Error() != want {
+			t.Fatalf("the gate as the pane user = %v, want the refusal %q", err, want)
+		}
+
+		// The same gate once that Oh My Pi loads it: it passes, and what it logged there is
+		// logged here.
+		if err := os.WriteFile(loaded, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := gate(); err != nil {
+			t.Fatalf("the gate as the pane user refused a loaded plugin of its contract: %v", err)
+		}
+		passed := "boot gate: pi-legion speaks this daemon's contract and loads with pi-envoy"
+		if !slices.ContainsFunc(logged, func(line string) bool { return strings.Contains(line, passed) }) {
+			t.Errorf("the act logged %q, want the gate's own pass line (%q) among them", logged, passed)
+		}
+	})
+
+	t.Run("warm-codegraph", func(t *testing.T) {
+		t.Parallel()
+		row := paneDir(t, under, "warm", 0o777)
+		panes, workspaceDir := paneDir(t, row, "panes", 0o777), paneDir(t, row, "workspace", 0o777)
+		calls, release := filepath.Join(row, "codegraph.calls"), filepath.Join(row, "release")
+		bin := paneDir(t, row, "bin", 0o755)
+		if err := execfile.Write(filepath.Join(bin, "codegraph"), []byte(buildsWhileItIsHeld(calls, release)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// Whatever the row ends as, the build it left is let go of and reaped by nobody: it
+		// holds no pipe of this test's.
+		t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o644) })
+		// This row's codegraph is the one PATH the switch carries: a helper is told the first
+		// PATH of the environment the switch was made with (paneuser.NewSwitch), and sets it
+		// before anything else, so that is the PATH the detached build finds its codegraph on.
+		environ := slices.DeleteFunc(slices.Clone(paneEnviron), func(entry string) bool {
+			name, _, _ := strings.Cut(entry, "=")
+			return name == "PATH"
+		})
+		host := paneSwitchOn(t, account, sudo, legion, environ, "PATH="+bin+string(filepath.ListSeparator)+os.Getenv("PATH"))
+		said := filepath.Join(panes, "codegraph-warm-"+filepath.Base(workspaceDir)+".log")
+		t.Cleanup(func() {
+			if body, err := os.ReadFile(said); t.Failed() {
+				t.Logf("the build's own log %s (%v):\n%s", said, err, body)
+			}
+		})
+
+		line, err := daemon.PaneAct(t.Context(), host, paneuser.OpWarmCodegraph,
+			paneuser.WarmCodegraphRequest{Dir: workspaceDir, LogDir: panes}, daemon.PaneAnswers{})
+		if err != nil || line.Kind != paneuser.LineDone {
+			t.Fatalf("the warm-codegraph op answered a %s line, %v; want its done line and no error", line.Kind, err)
+		}
+
+		// The helper has ended, and the build it started runs on: it takes the lease the Go
+		// code takes for every warm-up of this workspace, reads the index's state and builds it.
+		lease := filepath.Join(workspaceDir, ".codegraph", "legion-warm.lock")
+		testwait.WithinPolling(t, testwait.Bounded(t, 30*time.Second, time.Minute), testwait.Poll,
+			"the detached build to read the index's state and begin it", func() bool {
+				return slices.Equal(logLines(t, calls), []string{"status --json", "init"})
+			})
+		if _, err := os.Stat(lease); err != nil {
+			t.Errorf("the build the helper started holds no lease at %s: %v", lease, err)
+		}
+		if _, err := os.Stat(said); err != nil {
+			t.Errorf("the build's log file is not under %s: %v", panes, err)
+		}
+
+		// It ends when the build ends, and lets the lease go: a warm-up of the same workspace a
+		// minute later would otherwise read the lease as a live build and skip.
+		if err := os.WriteFile(release, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		testwait.WithinPolling(t, testwait.Bounded(t, 30*time.Second, time.Minute), testwait.Poll,
+			"the build to end and let its lease go", func() bool {
+				_, err := os.Stat(lease)
+				return errors.Is(err, os.ErrNotExist)
+			})
+	})
+}
+
+// theGatesContract is the daemon API contract the gate row's request asks for and its installed
+// pi-legion declares. It is a number of the row's own: what the round trip reads is the gate
+// running in the helper, not which contract this daemon speaks.
+const theGatesContract = 3
+
+// writePluginManifest installs a plugin manifest where Oh My Pi, started under the row's
+// environment, looks for its plugins: the package's own directory under the profile's
+// `plugins/node_modules`.
+func writePluginManifest(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// answersTheLoadProbe is an `omp` that answers the gate's load probe the way a pane's does: it
+// reports pi-legion and pi-envoy loaded from the profile the environment names, each where the
+// profile holds it, once the file loaded stands, and reports pi-legion not loaded until then.
+// It reads its own answer from the pane user's environment — the gate's HOME and OMP_PROFILE —
+// so a helper given another environment than the request's answers for another profile.
+func answersTheLoadProbe(loaded string) string {
+	return `#!/bin/sh
+root="$HOME/.omp"
+[ -n "${OMP_PROFILE:-}" ] && root="$root/profiles/$OMP_PROFILE"
+if [ ! -e ` + shellprefix.Literal(loaded) + ` ]; then
+  echo LEGION_PLUGIN_LOADED=no >&2
+  exit 0
+fi
+legion=$(cd "$root/plugins/node_modules/@sjawhar/pi-legion" && pwd -P)
+envoy=$(cd "$root/plugins/node_modules/@sjawhar/pi-envoy" && pwd -P)
+{
+  echo "LEGION_PLUGIN_LOADED=yes"
+  echo "LEGION_PLUGIN_LOADED_FROM=file://$legion/dist/legion.js?mtime=1"
+  echo "LEGION_PLUGIN_ENVOY_INTERFACE=1"
+  echo "LEGION_ENVOY_INTERFACE=1"
+  echo "LEGION_ENVOY_LOADED_FROM=file://$envoy/dist/envoy.js?mtime=1"
+} >&2
+exit 0
+`
+}
+
+// buildsWhileItIsHeld is a `codegraph` that records each call it was made with and holds its
+// build until release stands, so a row reads the detached process while its build is in flight:
+// the workspace is uninitialized, so the warm-up reads its state and then builds it.
+func buildsWhileItIsHeld(calls, release string) string {
+	return `#!/bin/sh
+printf '%s\n' "$*" >>` + shellprefix.Literal(calls) + `
+case "$1" in
+status) echo '{"version":"1.6.4","initialized":false}' ;;
+init) while [ ! -e ` + shellprefix.Literal(release) + ` ]; do sleep 0.05; done ;;
+esac
+exit 0
+`
 }
 
 // paneSwitchOn is a switch of one row's own: the pane environment every row's helper runs under,

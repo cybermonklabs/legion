@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
@@ -60,6 +61,15 @@ type Image struct {
 	// Chromium. The daemon's probe Sandbox never sets it, so a Sandbox pod's image is always
 	// checked for the browser.
 	SkipBrowser bool
+	// Switch runs every command of a check as the Unix user a deployment's panes run as, in a
+	// `legion worker-shim host run` of its own (runWithin), and is nil where the deployment
+	// names no pane user, which runs each command in this process as it always has. Only the
+	// daemon's boot gate sets it (internal/daemon's prepareTmux): the capability reads it makes
+	// — the model-fallback read and each role's overlays — start the Oh My Pi a pane starts,
+	// which under a pane user resolves that user's profile, plugins and sessions and may write
+	// in none of the daemon's own directories. `legion probe-image` sets none: it runs inside
+	// the worker image, where there is one user.
+	Switch paneuser.Switch
 	// cuts counts the commands the end of the caller's context stopped, or kept from starting
 	// (ran.cut), so CheckImage, which sets it on its own copy, tells a row whose check that end cut
 	// from one its own commands decided. A copy of the Image keeps the same count; nil counts
@@ -619,8 +629,10 @@ func (img Image) run(ctx context.Context, name string, args ...string) ran {
 	return img.runWithin(ctx, commandTimeout, name, args...)
 }
 
-// runWithin is run with budget in place of commandTimeout. What ended the command is read from the
-// run itself: whether the end of its attempt's context signalled its process group (killed), and
+// runWithin is run with budget in place of commandTimeout. Under a pane user (img.Switch) the
+// command runs as that user, in a helper of its own, and the two paths answer alike
+// (runAsThePaneUser). What ended the command is read from the run itself: whether the end of its
+// attempt's context signalled its process group (killed), and
 // which end that context recorded as its cause when the end fired, errCommandTimeout for budget or
 // the cause of ctx's own end. The cause is read, and not ctx.Err() once the command is gone,
 // because a stop can take up to procgroup.StopGrace and procgroup.WaitDelay after the end that
@@ -631,6 +643,9 @@ func (img Image) run(ctx context.Context, name string, args ...string) ran {
 func (img Image) runWithin(ctx context.Context, budget time.Duration, name string, args ...string) ran {
 	attempt, cancel := context.WithTimeoutCause(ctx, budget, errCommandTimeout)
 	defer cancel()
+	if img.Switch != nil {
+		return img.counted(img.runAsThePaneUser(attempt, budget, name, args))
+	}
 	cmd := exec.CommandContext(attempt, name, args...)
 	cmd.Env = img.Env
 	cmd.Dir = img.WorkDir
@@ -652,8 +667,62 @@ func (img Image) runWithin(ctx context.Context, budget time.Duration, name strin
 	default:
 		r.exit = cmd.ProcessState.ExitCode()
 	}
+	return img.counted(r)
+}
+
+// counted records a cut command on img.cuts, which CheckImage reads, and answers the run.
+func (img Image) counted(r ran) ran {
 	if r.cut && img.cuts != nil {
 		img.cuts.Add(1)
+	}
+	return r
+}
+
+// runAsThePaneUser is one command of a check run as the pane user, in a `legion worker-shim host
+// run` of its own: the helper runs it in a process group of its own, under the helper's own
+// environment with img's over it — the gate environment, which is what a pane's Oh My Pi starts
+// with — in img's working directory, which under a pane user is the one directory below the
+// state directory that user writes. attempt is the run's own budget over the caller's context,
+// as the command run here has, and it rides in the request as the helper's deadline, so a helper
+// whose daemon is gone ends the command's group itself.
+//
+// The helper's own words for a command that never reached an exit of its own are the run's error,
+// as procgroup's are for a command this process ran, except where the budget passed: that is this
+// run's own end and reads as it does here, so a caller tells its timeout from the caller's stop
+// whichever user ran the command. A helper that could not be started at all, or that answered
+// nothing, is such a run too: nothing of the command was learned.
+func (img Image) runAsThePaneUser(attempt context.Context, budget time.Duration, name string, args []string) ran {
+	asked := paneuser.RunRequest{Argv: append([]string{name}, args...), Dir: img.WorkDir, Env: envMap(img.Env)}
+	var answer paneuser.RunAnswer
+	answered := false
+	hosted := img.Switch.Host(attempt, paneuser.OpRun, asked, func(line []byte) error {
+		if answered {
+			return errors.New("the run answered more than one line")
+		}
+		answered = true
+		return json.Unmarshal(line, &answer)
+	})
+	// Read before the caller's deferred cancel, as the run in this process reads it.
+	cause := context.Cause(attempt)
+	timedOut := errors.Is(cause, errCommandTimeout)
+	r := ran{stdout: omplaunch.PrefixMasked(answer.Stdout, img.Prefix), stderr: omplaunch.PrefixMasked(answer.Stderr, img.Prefix)}
+	var unfinished error
+	switch {
+	case hosted != nil:
+		unfinished = hosted
+	case !answered:
+		unfinished = errors.New("the run as the pane user answered no line")
+	case answer.Error != "":
+		unfinished = errors.New(answer.Error)
+	}
+	switch {
+	case unfinished == nil:
+		// A command that reached an exit of its own keeps it, whenever either end fired.
+		r.exit = answer.Exit
+	case timedOut:
+		r.err = fmt.Errorf("timed out after %s", budget)
+	default:
+		r.err, r.cut = unfinished, cause != nil
 	}
 	return r
 }

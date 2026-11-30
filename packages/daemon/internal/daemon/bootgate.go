@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -165,8 +166,18 @@ type pluginGate struct {
 	// stdin is each probe's standard input; nil is /dev/null. When it is a terminal this process
 	// holds the foreground of, each attempt runs as the terminal's foreground job, and its stderr
 	// is also copied to echo, so a launch prefix's prompt is seen and can be answered (terminalJob).
+	// A gate that runs as the pane user (host) has neither: nothing of the helper's is a terminal.
 	stdin io.Reader
 	echo  io.Writer
+	// host runs the whole gate as the Unix user a deployment's panes run as, where the
+	// deployment names one (verifyAsThePaneUser), and is nil for every gate that runs in this
+	// process: a daemon with no pane user, the image probe and the controller probe. The gate
+	// it is set on is never run here at all — the manifest, the links and the profile it would
+	// read are that user's — so env, workDir, invocation, prefix, timeout, contract and
+	// roleReferences travel to the helper, which builds the gate again from them
+	// (paneuser.GateRequest, VerifyBootGate). The other fields are the image probe's and the
+	// controller probe's, and neither of those runs as another user.
+	host paneuser.Switch
 	// name begins the gate's own errors: "controller probe" for ProbeController; empty is the boot
 	// gate's, which the image probe also is.
 	name string
@@ -233,8 +244,13 @@ func (g pluginGate) label() string {
 }
 
 // verify runs the two probes. A refusal names what the operator has to change; a gate the daemon's
-// stop interrupted returns an error wrapping ctx's.
+// stop interrupted returns an error wrapping ctx's. Under a pane user the whole of it — the
+// manifest, the links it resolves and the Oh My Pi it runs — belongs to that user, so it runs
+// there instead (verifyAsThePaneUser) and this process reads nothing of a pane's.
 func (g pluginGate) verify(ctx context.Context) error {
+	if g.host != nil {
+		return g.verifyAsThePaneUser(ctx)
+	}
 	lane, err := g.lane()
 	if err != nil {
 		return err
@@ -260,6 +276,67 @@ func (g pluginGate) verify(ctx context.Context) error {
 		"lane", lane.described, "manifest", lane.manifest, "version", plugin.version, "daemonApiVersion", g.contract,
 		"envoyInterface", from.envoyInterface, "envoyFrom", from.envoy)
 	return nil
+}
+
+// verifyAsThePaneUser sends the whole gate to `legion worker-shim host gate`, which builds it
+// again from the request and runs it as the Unix user the panes run as (VerifyBootGate). The
+// gate's own log lines travel back as the act's log lines, so a boot under a pane user logs what
+// a boot without one logs; the act's answer is the gate's refusal, or none.
+//
+// The daemon asks that helper for nothing while it runs: it holds no lock of the daemon's, mints
+// no token and reads no file the daemon owns.
+func (g pluginGate) verifyAsThePaneUser(ctx context.Context) error {
+	asked := paneuser.GateRequest{
+		Env: g.env, WorkDir: g.workDir, Invocation: g.invocation, Prefix: g.prefix,
+		Timeout: g.timeout, Contract: g.contract,
+	}
+	if !g.roleReferences.Zero() {
+		asked.RoleReferences = g.roleReferences.Encode()
+	}
+	_, err := PaneAct(ctx, g.host, paneuser.OpGate, asked, PaneAnswers{Log: func(line string) { g.log.Info(line) }})
+	return err
+}
+
+// VerifyBootGate runs the boot gate of the daemon that sent asked, in the process that reads that
+// request: `legion worker-shim host gate`, run as the Unix user a deployment's panes run as
+// (cmd/legion's worker_shim_host.go, the one caller). Everything the gate reads — the installed
+// pi-legion manifest, the links the profile holds it by, the Oh My Pi the probes run — is that
+// user's, which is why the daemon sends the gate rather than its answer.
+//
+// The retry is the daemon's own (bootprobe.Daemon): the boot gate is the one gate that runs as
+// another user, since the image probe runs inside the worker image and the controller probe at
+// the operator's own terminal. log is where the gate's own lines go, which the helper sends the
+// daemon as the act's log lines.
+func VerifyBootGate(ctx context.Context, asked paneuser.GateRequest, log *slog.Logger) error {
+	switch {
+	case asked.Invocation == "":
+		return errors.New("the gate request names no Oh My Pi invocation, which is what every probe runs")
+	case asked.WorkDir == "":
+		return errors.New("the gate request names no working directory: the daemon names the directory this user may write, since the one a helper inherits is the daemon's own")
+	case asked.Timeout <= 0:
+		return errors.New("the gate request names no probe budget (slow_command_timeout_seconds)")
+	case asked.Contract <= 0:
+		return errors.New("the gate request names no daemon API contract for the plugin to declare")
+	}
+	var references promptrefs.Names
+	if asked.RoleReferences != "" {
+		read, err := promptrefs.Decode(asked.RoleReferences)
+		if err != nil {
+			return fmt.Errorf("the gate request's role references: %w", err)
+		}
+		references = read
+	}
+	return pluginGate{
+		env:            asked.Env,
+		workDir:        asked.WorkDir,
+		invocation:     asked.Invocation,
+		prefix:         asked.Prefix,
+		timeout:        asked.Timeout,
+		retry:          bootprobe.Daemon,
+		contract:       asked.Contract,
+		roleReferences: references,
+		log:            log,
+	}.verify(ctx)
 }
 
 // pluginLane is how the probed Oh My Pi loads pi-legion and pi-envoy, resolved once for the gate

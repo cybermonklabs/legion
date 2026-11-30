@@ -7,12 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
@@ -25,9 +28,12 @@ import (
 )
 
 // hostOps is every op this helper runs, which is every case of hostOp below. A later work item
-// adds the ops that run the boot gate, warm a codegraph index and search a recorded session; each
-// is one more constant of internal/paneuser and one more case there.
-var hostOps = []string{paneuser.OpSelfTest, paneuser.OpCanRead, paneuser.OpRun, paneuser.OpWorkspace, paneuser.OpConfigureCredential}
+// adds the ops that search and carry a recorded session; each is one more constant of
+// internal/paneuser and one more case there.
+var hostOps = []string{
+	paneuser.OpSelfTest, paneuser.OpCanRead, paneuser.OpRun, paneuser.OpWorkspace,
+	paneuser.OpConfigureCredential, paneuser.OpGate, paneuser.OpWarmCodegraph, paneuser.OpWarmCodegraphRun,
+}
 
 // newWorkerShimHostCommand is `legion worker-shim host <op>`, the one entry an operator's sudo
 // rule admits: a deployment that names `runtime.tmux.pane_user` lets the daemon's user run this
@@ -51,10 +57,10 @@ func newWorkerShimHostCommand(stdout, stderr io.Writer) *cobra.Command {
 		Use:    "host <op>",
 		Short:  "make one act of the daemon as the pane's own Unix user (the daemon runs it through the operator's sudo rule)",
 		Hidden: true,
-		Args:   oneOp,
+		Args:   hostWords,
 	}
 	cmd.RunE = runs(func(ctx context.Context, args []string) int {
-		if err := hostOp(ctx, args[0], os.Stdin, stdout); err != nil {
+		if err := hostOp(ctx, args, os.Stdin, stdout); err != nil {
 			printRefusal(stderr, "legion worker-shim host "+args[0], err)
 			return 1
 		}
@@ -63,10 +69,17 @@ func newWorkerShimHostCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-// oneOp refuses a call that does not name exactly one op.
-func oneOp(_ *cobra.Command, args []string) error {
-	if len(args) != 1 {
+// hostWords refuses a call that does not name exactly one op, and takes the workspace beside the
+// op of the detached codegraph build (warm-codegraph-run), the one op that reads no request: its
+// input is /dev/null, so what it builds is in its argv.
+func hostWords(_ *cobra.Command, args []string) error {
+	switch {
+	case len(args) == 2 && args[0] == paneuser.OpWarmCodegraphRun:
+		return nil
+	case len(args) != 1:
 		return usageError{fmt.Errorf("name one op: %s", strings.Join(hostOps, ", "))}
+	case args[0] == paneuser.OpWarmCodegraphRun:
+		return usageError{fmt.Errorf("name the workspace to build an index of: %s <workspace>", paneuser.OpWarmCodegraphRun)}
 	}
 	return nil
 }
@@ -74,7 +87,15 @@ func oneOp(_ *cobra.Command, args []string) error {
 // hostOp reads the request, applies the PATH and the deadline it carries, and makes the op.
 // The op's name is in the argv as well as the request, because the sudo rule may name it: a
 // request for another op than the command was started for is refused rather than made.
-func hostOp(ctx context.Context, op string, stdin io.Reader, stdout io.Writer) error {
+//
+// The detached codegraph build (warm-codegraph-run) reads no request: it is started by the
+// warm-codegraph helper with its input on /dev/null and the workspace in its argv, and it
+// inherits that helper's environment, the pane's PATH included (warmCodegraph).
+func hostOp(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
+	op := args[0]
+	if op == paneuser.OpWarmCodegraphRun {
+		return warmCodegraphRun(ctx, args[1])
+	}
 	reading := json.NewDecoder(stdin)
 	var asked paneuser.Request
 	if err := reading.Decode(&asked); err != nil {
@@ -108,6 +129,10 @@ func hostOp(ctx context.Context, op string, stdin io.Reader, stdout io.Writer) e
 		return session.workspace(ctx, asked)
 	case paneuser.OpConfigureCredential:
 		return session.configureCredential(ctx, asked)
+	case paneuser.OpGate:
+		return session.gate(ctx, asked)
+	case paneuser.OpWarmCodegraph:
+		return session.warmCodegraph(asked)
 	}
 	return fmt.Errorf("this helper makes no op %q", op)
 }
@@ -344,6 +369,153 @@ func (s *hostSession) configureCredential(ctx context.Context, asked paneuser.Re
 		done.Error = err.Error()
 	}
 	return s.say(done)
+}
+
+// gate runs the daemon's whole boot gate as this user (daemon.VerifyBootGate): the installed
+// pi-legion manifest, the links the profile holds it by and the Oh My Pi runs of its probes are
+// all this user's, so the daemon sends the gate itself rather than any answer of its own. It
+// asks the daemon nothing; it sends what the gate logged, which the daemon logs as its own, and
+// then answers the gate's refusal or none.
+//
+// Every probe the gate runs reads /dev/null (internal/daemon's pluginGate has no stdin here):
+// this helper's own input carries the daemon's request, which nothing of a probe's may read, and
+// no terminal of the operator's reaches this process. A launch prefix that would ask for
+// something therefore fails its attempt with its own words, inside the gate's budget, and the
+// boot is refused rather than held.
+func (s *hostSession) gate(ctx context.Context, asked paneuser.Request) error {
+	var wanted paneuser.GateRequest
+	if err := json.Unmarshal(asked.Body, &wanted); err != nil {
+		return fmt.Errorf("read the gate request: %w", err)
+	}
+	daemons := &theDaemonsOwn{session: s, op: paneuser.OpGate, ctx: ctx}
+	done := paneuser.ActLine{Kind: paneuser.LineDone}
+	err := daemon.VerifyBootGate(ctx, wanted, slog.New(sendsEachLine{say: daemons.log}))
+	if broke := daemons.broke(); broke != nil {
+		err = broke
+	}
+	if err != nil {
+		done.Error = err.Error()
+	}
+	return s.say(done)
+}
+
+// sendsEachLine is the logger the gate writes to in this helper: each record becomes one log
+// line to the daemon, which logs it as its own, so a boot under a pane user logs what a boot
+// without one logs. The message comes first and each attribute after it, as a text handler
+// writes them; nothing goes to this helper's own output, which carries the protocol alone.
+//
+// The daemon logs every such line at its own info level, so a record of any other level — the
+// retry's warnings (internal/bootprobe's RunOn) — says its level first, and an operator reads
+// in the daemon's log what the gate said and how loudly it said it.
+type sendsEachLine struct{ say func(line string) }
+
+func (h sendsEachLine) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h sendsEachLine) Handle(_ context.Context, record slog.Record) error {
+	line := record.Message
+	if record.Level != slog.LevelInfo {
+		line = record.Level.String() + ": " + line
+	}
+	record.Attrs(func(a slog.Attr) bool {
+		line += fmt.Sprintf(" %s=%v", a.Key, a.Value)
+		return true
+	})
+	h.say(line)
+	return nil
+}
+
+func (h sendsEachLine) WithAttrs([]slog.Attr) slog.Handler { return h }
+
+func (h sendsEachLine) WithGroup(string) slog.Handler { return h }
+
+// warmCodegraph starts the build of a freshly provisioned workspace's codegraph index as this
+// user, which owns that workspace, and answers once it has started: the build itself runs in a
+// second process of this user's, `legion worker-shim host warm-codegraph-run`, in a session and
+// process group of its own with its input on /dev/null and its output in a log file under the
+// directory the request names, `<state_dir>/panes`. It holds nothing of this helper's, which
+// ends with the act, and no launch waits on an index build.
+//
+// It asks the daemon nothing, and a build that could not be started is its done line's error:
+// the daemon logs it and the provision stands, since an agent whose index was not built reads
+// the source instead.
+func (s *hostSession) warmCodegraph(asked paneuser.Request) error {
+	var wanted paneuser.WarmCodegraphRequest
+	if err := json.Unmarshal(asked.Body, &wanted); err != nil {
+		return fmt.Errorf("read the warm-codegraph request: %w", err)
+	}
+	switch {
+	case !filepath.IsAbs(wanted.Dir):
+		return fmt.Errorf("the warm-codegraph request names the workspace %q, which is no absolute path", wanted.Dir)
+	case !filepath.IsAbs(wanted.LogDir):
+		return fmt.Errorf("the warm-codegraph request names the log directory %q, which is no absolute path", wanted.LogDir)
+	}
+	done := paneuser.ActLine{Kind: paneuser.LineDone}
+	if err := startTheCodegraphBuild(wanted); err != nil {
+		done.Error = err.Error()
+	}
+	return s.say(done)
+}
+
+// startTheCodegraphBuild starts the detached build and returns once it is running. Its output
+// goes to a log file of the workspace's own name, appended to rather than truncated: a second
+// build of the same workspace, days later, leaves what the first said. Its input is /dev/null
+// and it leads a session of its own (Setsid), so the end of this helper — the daemon's close of
+// its input, which ends the group of every other child — reaches neither it nor the codegraph
+// it runs.
+func startTheCodegraphBuild(wanted paneuser.WarmCodegraphRequest) error {
+	self, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("read this helper's own path: %w", err)
+	}
+	logFile := filepath.Join(wanted.LogDir, "codegraph-warm-"+fileWord(filepath.Base(wanted.Dir))+".log")
+	said, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return fmt.Errorf("open the codegraph warm-up's log file: %w", err)
+	}
+	defer said.Close()
+	nothing, err := os.Open(os.DevNull)
+	if err != nil {
+		return fmt.Errorf("open %s for the codegraph warm-up: %w", os.DevNull, err)
+	}
+	defer nothing.Close()
+	// No context and no process group of this helper's: the build outlives this act. Its
+	// environment is this helper's own, which carries the pane's PATH (hostOp set it), so the
+	// codegraph it finds is the one a pane finds.
+	build := exec.Command(self, "worker-shim", "host", paneuser.OpWarmCodegraphRun, wanted.Dir)
+	build.Dir = wanted.Dir
+	build.Stdin, build.Stdout, build.Stderr = nothing, said, said
+	build.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := build.Start(); err != nil {
+		return fmt.Errorf("start the codegraph warm-up of %s: %w", wanted.Dir, err)
+	}
+	// Nothing waits for it: this process is about to exit, and init takes it over.
+	return build.Process.Release()
+}
+
+// fileWord is name as one word of a file name: every rune that is not a letter, a digit, a dot,
+// an underscore or a dash becomes a dash, so the log file of a workspace stands where the
+// request said whatever an issue is called.
+func fileWord(name string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+			return r
+		}
+		return '-'
+	}, name)
+}
+
+// warmCodegraphRun is the detached build itself, this process's whole work: it builds the
+// workspace's codegraph index as this user — the lease, the `status`, then the `init` or the
+// `index` (workspace.WarmCodegraphIndexNow) — and exits when the build ends. It reaps no child
+// it did not start itself (procgroup.NoReaper). Its output is the log file the helper that
+// started it opened; what it prints is the warm-up's own lines.
+func warmCodegraphRun(ctx context.Context, dir string) error {
+	if !filepath.IsAbs(dir) {
+		return fmt.Errorf("the workspace to build an index of is %q, which is no absolute path", dir)
+	}
+	workspace.WarmCodegraphIndexNow(ctx, procgroup.NoReaper, dir)
+	return nil
 }
 
 // provisionRequestOf is the provision the daemon asked for, with everything that stays the

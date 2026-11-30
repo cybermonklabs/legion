@@ -38,6 +38,21 @@ const (
 	// credential helper every clone gets now, as the pane user, which owns them
 	// (ConfigureCredentialRequest). It asks the daemon nothing and answers the clone it rewrote.
 	OpConfigureCredential = "configure-credential"
+	// OpGate runs the daemon's whole boot gate on the plugins every pane loads as the pane user
+	// (GateRequest): the manifest reads, the link resolution and the Oh My Pi runs, which are a
+	// pane's own and no longer the daemon's to make. It answers what it logged and then the
+	// gate's refusal, or none (ActLine).
+	OpGate = "gate"
+	// OpWarmCodegraph starts the build of a freshly provisioned workspace's codegraph index as
+	// the pane user, that workspace's owner (WarmCodegraphRequest), and answers once the build
+	// has started: the build itself outlives the helper, in a process of its own
+	// (OpWarmCodegraphRun), because no launch waits on an index build.
+	OpWarmCodegraph = "warm-codegraph"
+	// OpWarmCodegraphRun is that build. The daemon sends it through no switch: the warm-codegraph
+	// helper starts it, as the same user, in a session and process group of its own with its
+	// input on /dev/null and its output in a log file, and it runs the whole build and exits.
+	// It reads no request, so the workspace it builds is the word after it in its own argv.
+	OpWarmCodegraphRun = "warm-codegraph-run"
 )
 
 // Switch is how the daemon makes an act as the pane user: it sends one op with its request and
@@ -182,10 +197,50 @@ type ConfigureCredentialRequest struct {
 	Tools    map[string]string `json:"tools"`
 }
 
-// The kinds of line an act writes (ActLine.Kind). The first five are questions, each answered by
-// an ActReply of the same kind on the helper's own standard input, and the exchange is ordered:
-// the helper writes one question and waits for its answer, and each end refuses a line it does
-// not expect by naming the op and the kind, never a token.
+// GateRequest is the gate op: the whole of the daemon's boot gate on the plugins every pane
+// loads, as the pane user runs it. The daemon reads no plugin manifest and runs no Oh My Pi of
+// its own under a pane user: the profile, the plugins and the sessions they resolve are that
+// user's, so the gate is built again from this request in the helper (internal/daemon's
+// VerifyBootGate) and run there.
+//
+// Env is the environment a pane's Oh My Pi starts with, which the gate probes under
+// (internal/daemon's gateEnvironment: the pane environment, the operator's `runtime.tmux` pane
+// variables and overlays, and each provider key the pane's shim exports). WorkDir is where the
+// probes run, `<state_dir>/panes`, the one directory under the state directory that the pane
+// user writes. Invocation is the Oh My Pi launch as a shell fragment and Prefix the operator's
+// `omp_launch_prefix` before it; Timeout is each probe attempt's budget
+// (`slow_command_timeout_seconds`), Contract the daemon API version the plugin must declare,
+// and RoleReferences the task agents and skills the role prompts name, as promptrefs.Names
+// encodes them.
+//
+// Every probe the helper runs reads /dev/null: a launch prefix that would ask for something at
+// a terminal is answered by nobody — the helper's own input carries this request and the
+// daemon's replies — so such a prefix fails its attempt with its own words inside the gate's
+// budget, and the boot is refused rather than held.
+type GateRequest struct {
+	Env            map[string]string `json:"env"`
+	WorkDir        string            `json:"work_dir"`
+	Invocation     string            `json:"invocation"`
+	Prefix         []string          `json:"prefix,omitempty"`
+	Timeout        time.Duration     `json:"timeout"`
+	Contract       int               `json:"contract"`
+	RoleReferences string            `json:"role_references,omitempty"`
+}
+
+// WarmCodegraphRequest is the warm-codegraph op: the workspace whose codegraph index is built,
+// which the pane user owns, and the directory the detached build's log file is written in,
+// `<state_dir>/panes`. Both are absolute paths. The build outlives the helper, so its output can
+// go to no pipe of the helper's, which closes when the helper exits.
+type WarmCodegraphRequest struct {
+	Dir    string `json:"dir"`
+	LogDir string `json:"log_dir"`
+}
+
+// The kinds of line an act writes (ActLine.Kind). The first five are questions, which only the
+// workspace op's acts ask, each answered by an ActReply of the same kind on the helper's own
+// standard input, and the exchange is ordered: the helper writes one question and waits for its
+// answer, and each end refuses a line it does not expect by naming the op and the kind, never a
+// token.
 const (
 	// LineLock and LineUnlock take and let go of the repository's store lock, which the daemon
 	// holds for every act on the shared clone of one repository.
@@ -198,21 +253,23 @@ const (
 	// LineToken asks for a GitHub App token, which the daemon mints and sends on this pipe
 	// alone: it is in no argv and no environment of the helper or of anything it starts.
 	LineToken = "token"
-	// LineLog is a line the act logged, which the daemon hands to the request's own Log, and
-	// LineStep the name of a step it began, which the daemon begins on the request's own Steps.
+	// LineLog is a line the act logged, which the daemon hands to the request's own Log — the
+	// provision's, and the boot gate's own log — and LineStep the name of a step it began,
+	// which the daemon begins on the request's own Steps.
 	LineLog  = "log"
 	LineStep = "step"
 	// LineClone is one shared clone the configure-credential act rewrote.
 	LineClone = "clone"
 	// LineDone is the act's own answer, and the last line of every act that ran at all: the
 	// workspace a provision made, whether a checkout finished, why a workspace needs
-	// provisioning, or the act's error. A helper that ends without one ended mid-act, which is
-	// the act's error.
+	// provisioning, the gate's refusal, or the act's error. A helper that ends without one
+	// ended mid-act, which is the act's error.
 	LineDone = "done"
 )
 
-// ActLine is one line an act of the workspace or configure-credential op writes: a question for
-// the daemon, something it logged, or its own answer (the Line constants).
+// ActLine is one line an act of the workspace, configure-credential, gate or warm-codegraph op
+// writes: a question for the daemon, something it logged, or its own answer (the Line
+// constants).
 type ActLine struct {
 	Kind string `json:"kind"`
 	// Text is what a log, step or clone line carries: the line the act logged, the name of the

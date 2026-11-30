@@ -1794,19 +1794,29 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken
 		if err != nil {
 			return err
 		}
+		// Every Oh My Pi below is a pane's own, so under a pane user it runs as that user, in a
+		// helper of its own (the gate whole, the capability reads one run each), and it runs in
+		// `<state_dir>/panes` rather than the state directory: that is the one directory below
+		// the state directory the pane user writes, and the state directory itself it may pass
+		// through and not list (departure P6 of the plan of dispatch://INFRA-3930).
+		probesIn := cfg.StateDir
+		if reads.host != nil {
+			probesIn = paneuser.PaneStateDir(cfg.StateDir)
+		}
 		gate := pluginGate{
 			env:            env,
-			workDir:        cfg.StateDir,
+			workDir:        probesIn,
 			invocation:     invocation,
 			prefix:         cfg.OmpLaunchPrefix,
 			timeout:        cfg.SlowCommandTimeout,
 			retry:          bootprobe.Daemon,
 			contract:       api.DaemonAPIVersion(),
 			roleReferences: p.roleReferences,
+			host:           reads.host,
 			log:            log,
 		}
 		image := capabilities.Image{Launch: omplaunch.WithPrefix(cfg.OmpLaunchPrefix, invocation), Shown: omplaunch.WithPrefixShown(cfg.OmpLaunchPrefix, invocation),
-			Prefix: cfg.OmpLaunchPrefix, Env: environPairs(env), WorkDir: cfg.StateDir}
+			Prefix: cfg.OmpLaunchPrefix, Env: environPairs(env), WorkDir: probesIn, Switch: reads.host}
 		// The role overlays first: a cheap read whose refusal names the operator's file, before the
 		// plugin gate's slower load probes.
 		p.gate = func(ctx context.Context) error {

@@ -310,6 +310,6 @@ func heldTopicsRig(t *testing.T, opts heldTopicsOptions, claims []supervise.Clai
 		registerProjectControllerAs(t, pool.Config().ConnString(), "LEGION", opts.controllerSession)
 		publisher.holds(legionController, opts.controllerSession)
 	}
-	runner := newOutbox(pool, records, &outboxDispatch{}, publisher, sup, nil, nil, nil, nil, "legion", "LEGION", t.TempDir(), "", nil, nil, paneActs{}, opts.launched, cmp.Or(opts.log, quietLogger()))
+	runner := newOutbox(pool, records, &outboxDispatch{}, publisher, sup, nil, nil, nil, nil, "legion", "LEGION", t.TempDir(), "", nil, paneActs{}, opts.launched, cmp.Or(opts.log, quietLogger()))
 	return sup, publisher, runner
 }

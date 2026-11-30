@@ -139,8 +139,25 @@ func WarmCodegraphIndexInBackground(start procgroup.Starter, dir string) {
 	}
 	go func() {
 		defer warming.Delete(dir)
-		warmCodegraphIndexOn(context.Background(), clock.Real(), start, false, dir, time.Now())
+		WarmCodegraphIndexNow(context.Background(), start, dir)
 	}()
+}
+
+// WarmCodegraphIndexNow is a host's warm-up of dir run to its end in this process: the lease, the
+// `status` and the `init` or `index` the goroutine of WarmCodegraphIndexInBackground runs, with
+// no issue pod's guard (warmCodegraphIndexOn's podGuard), and it returns once the build has
+// ended and the lease is released. ctx ending ends the build.
+//
+// Its caller outside this package is the one process that is nothing but that build: `legion
+// worker-shim host warm-codegraph-run`, which a daemon under a pane user starts, through the
+// pane user's helper, in a session of its own for each workspace it provisions (D13 of the plan
+// of dispatch://INFRA-3930). The daemon cannot build the index in its own process there — the
+// workspace belongs to the pane user — and the helper that starts the build ends with the act,
+// so the build runs here and the process exits when it ends. start starts each codegraph
+// (WarmCodegraphIndex); that process reaps nothing it did not start itself, so its own is
+// procgroup.NoReaper.
+func WarmCodegraphIndexNow(ctx context.Context, start procgroup.Starter, dir string) {
+	warmCodegraphIndexOn(ctx, clock.Real(), start, false, dir, time.Now())
 }
 
 // WarmCodegraphIndex is the warm-up a caller waits on: it returns once the build it started has

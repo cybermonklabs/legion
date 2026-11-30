@@ -7,7 +7,10 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/capabilities"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -49,6 +52,8 @@ type paneUserRig struct {
 	tools     map[string]string
 	ran       string // the file a recording tool writes its own name into
 	workspace workspace.Workspace
+	image     capabilities.Image
+	overlay   string
 }
 
 // acmeWidgets is the repository every row's workspace belongs to.
@@ -78,14 +83,19 @@ func newPaneUserRig(t *testing.T) *paneUserRig {
 			t.Fatal(err)
 		}
 	}
+	rig.overlay = filepath.Join(t.TempDir(), "overlay.yml")
+	if err := os.WriteFile(rig.overlay, []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	rig.acts = newPaneActs(rig.host, rig.tools, "/usr/local/bin:/usr/bin")
+	rig.image = capabilities.Image{Launch: rig.tools["omp"], Env: []string{"PATH=" + bin}, WorkDir: stateDir, Switch: rig.host}
 	return rig
 }
 
 // outbox is the outbox the production closures of a daemon under a pane user are built in.
 func (r *paneUserRig) outbox(t *testing.T) *outbox {
 	t.Helper()
-	return newOutbox(nil, nil, nil, nil, nil, nil, nil, nil, nil, "legion", "DEMO", r.stateDir, "", nil, r.tools, r.acts, false, quietLogger())
+	return newOutbox(nil, nil, nil, nil, nil, nil, nil, nil, nil, "legion", "DEMO", r.stateDir, "", nil, r.acts, false, quietLogger())
 }
 
 // held fails t unless the switch took exactly ops and no tool ran in this process.
@@ -101,10 +111,10 @@ func (r *paneUserRig) held(t *testing.T, ops ...string) {
 	}
 }
 
-// Every act a workspace makes runs as the pane user, through the switch, and never in the daemon's
-// own process (R4, D15): one row per seam, so a seam added to the daemon without a row here is
-// caught by the list the plan's codegraph read built, and a seam that fell back to acting in this
-// process is caught by the recording tool it would run.
+// Every act a workspace, the boot gate or a capability read makes runs as the pane user, through
+// the switch, and never in the daemon's own process (R4, D15): one row per seam, so a seam added
+// to the daemon without a row here is caught by the list the plan's codegraph read built, and a
+// seam that fell back to acting in this process is caught by the recording tool it would run.
 //
 // The resume searches are the runtime's seam (runtime/tmux's
 // TestAResumeUnderAPaneUserSearchesThroughTheSwitch): the daemon's share of it is handing the
@@ -122,17 +132,27 @@ func TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch(t *testing.T) {
 		rig.held(t, "workspace")
 	})
 
+	t.Run("the outbox warms the workspace's codegraph index", func(t *testing.T) {
+		t.Parallel()
+		rig := newPaneUserRig(t)
+		// The outbox's provision closure makes this call once the provision above has answered.
+		// The in-process warm-up runs in a goroutine, so the index directory it would make is
+		// read again at the row's end, by when any goroutine this call started has had the row's
+		// whole span to make it.
+		_ = rig.acts.WarmCodegraphIndex(ctx, rig.stateDir, rig.workspace.Dir)
+		index := filepath.Join(rig.workspace.Dir, ".codegraph")
+		t.Cleanup(func() {
+			if _, err := os.Stat(index); err == nil {
+				t.Errorf("the daemon built %s in its own process", index)
+			}
+		})
+		rig.held(t, "warm-codegraph")
+	})
+
 	t.Run("the outbox removes a workspace", func(t *testing.T) {
 		t.Parallel()
 		rig := newPaneUserRig(t)
 		_ = rig.outbox(t).remove(ctx, rig.workspace, &sync.Mutex{})
-		rig.held(t, "workspace")
-	})
-
-	t.Run("the outbox reads whether a workspace finished its checkout", func(t *testing.T) {
-		t.Parallel()
-		rig := newPaneUserRig(t)
-		_, _ = rig.outbox(t).checkedOut(ctx, rig.workspace)
 		rig.held(t, "workspace")
 	})
 
@@ -149,6 +169,35 @@ func TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch(t *testing.T) {
 		cfg := config.Config{StateDir: rig.stateDir}
 		_ = reconfigureCloneCredential(ctx, cfg, rig.tools, rig.acts, quietLogger())
 		rig.held(t, "configure-credential")
+	})
+
+	t.Run("the boot gate verifies the plugins", func(t *testing.T) {
+		t.Parallel()
+		rig := newPaneUserRig(t)
+		gate := pluginGate{
+			env: map[string]string{"PATH": filepath.Dir(rig.tools["omp"])}, workDir: rig.stateDir,
+			invocation: rig.tools["omp"], contract: 1, timeout: time.Minute, log: quietLogger(), host: rig.host,
+		}
+		_ = gate.verify(ctx)
+		rig.held(t, "gate")
+	})
+
+	t.Run("the boot gate reads each role's overlays", func(t *testing.T) {
+		t.Parallel()
+		rig := newPaneUserRig(t)
+		cfg := config.Config{StateDir: rig.stateDir, RoleConfigFiles: map[claim.Role][]string{claim.RoleTester: {rig.overlay}}}
+		_ = checkPaneRoleOverlays(ctx, cfg, rig.image, quietLogger())
+		// Two runs, as a read of one role's one overlay makes in this process: the file alone,
+		// then the whole PI_CONFIG_FILES value it stands in (capabilities.CheckOverlays). No
+		// other role names an overlay, and a role with none is read not at all.
+		rig.held(t, "run", "run")
+	})
+
+	t.Run("boot reads whether Oh My Pi falls back to another model", func(t *testing.T) {
+		t.Parallel()
+		rig := newPaneUserRig(t)
+		_, _ = capabilities.ReadModelFallback(ctx, rig.image)
+		rig.held(t, "run")
 	})
 
 	t.Run("the runtime searches a recorded session", func(t *testing.T) {

@@ -3,15 +3,19 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -19,9 +23,11 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/envlisting"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -1376,4 +1382,202 @@ func TestTheGateIsToldTheOperatorsSpendAttributesAlone(t *testing.T) {
 	if value, ok := bare[runtime.SpendAttributesVariable]; ok {
 		t.Errorf("a gate under no operator attributes is told %s = %q, want no such variable", runtime.SpendAttributesVariable, value)
 	}
+}
+
+// theHelpersWork is the pane user's helper as a switch that makes each op in this process,
+// exactly from the request it was given, as `legion worker-shim host` makes it in a process of
+// that user's (cmd/legion's worker_shim_host.go, whose round trip against the real helper is its
+// own test): a gate op builds the gate again from the request alone (VerifyBootGate) and sends
+// back what that gate logged and then its answer, and a run op runs the request's argv in the
+// request's directory under the helper's environment with the request's additions over it. A
+// field the daemon leaves out of a request therefore fails the row that needs it.
+type theHelpersWork struct {
+	t *testing.T
+	// refusal is what the gate op answers in place of running the gate, where a row sets one,
+	// and logs is what it says it logged before that.
+	refusal string
+	logs    []string
+	mu      sync.Mutex
+	ops     []string
+	// dirs and envs are the working directory and the environment additions of each run op, in
+	// the order the daemon made them.
+	dirs []string
+	envs []map[string]string
+}
+
+var _ paneuser.Switch = (*theHelpersWork)(nil)
+
+func (h *theHelpersWork) Host(ctx context.Context, op string, request any, answer func(line []byte) error) error {
+	raw, err := json.Marshal(request)
+	if err != nil {
+		return err
+	}
+	h.mu.Lock()
+	h.ops = append(h.ops, op)
+	h.mu.Unlock()
+	switch op {
+	case paneuser.OpGate:
+		return h.gate(ctx, raw, answer)
+	case paneuser.OpRun:
+		return h.run(ctx, raw, answer)
+	}
+	return fmt.Errorf("this stand-in helper makes no op %q", op)
+}
+
+// gate runs the whole gate from the request, as the helper does, and answers what it logged and
+// then its refusal or none.
+func (h *theHelpersWork) gate(ctx context.Context, raw []byte, answer func(line []byte) error) error {
+	var asked paneuser.GateRequest
+	if err := json.Unmarshal(raw, &asked); err != nil {
+		return err
+	}
+	done := paneuser.ActLine{Kind: paneuser.LineDone, Error: h.refusal}
+	logged := h.logs
+	if h.refusal == "" {
+		var said bytes.Buffer
+		if err := VerifyBootGate(ctx, asked, slog.New(slog.NewTextHandler(&said, nil))); err != nil {
+			done.Error = err.Error()
+		}
+		logged = strings.Split(strings.TrimSpace(said.String()), "\n")
+	}
+	for _, line := range logged {
+		if line == "" {
+			continue
+		}
+		if err := h.say(paneuser.ActLine{Kind: paneuser.LineLog, Text: line}, answer); err != nil {
+			return err
+		}
+	}
+	return h.say(done, answer)
+}
+
+// run runs the request's one program, as the helper's run op does: its own environment with the
+// request's over it, in the request's directory.
+func (h *theHelpersWork) run(ctx context.Context, raw []byte, answer func(line []byte) error) error {
+	var asked paneuser.RunRequest
+	if err := json.Unmarshal(raw, &asked); err != nil {
+		return err
+	}
+	h.mu.Lock()
+	h.dirs, h.envs = append(h.dirs, asked.Dir), append(h.envs, asked.Env)
+	h.mu.Unlock()
+	cmd := exec.CommandContext(ctx, asked.Argv[0], asked.Argv[1:]...)
+	cmd.Dir = asked.Dir
+	cmd.Env = os.Environ()
+	for _, name := range slices.Sorted(maps.Keys(asked.Env)) {
+		cmd.Env = append(cmd.Env, name+"="+asked.Env[name])
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	ran := paneuser.RunAnswer{Exit: -1}
+	if err := cmd.Run(); err != nil && cmd.ProcessState == nil {
+		ran.Error = err.Error()
+	} else {
+		ran.Exit = cmd.ProcessState.ExitCode()
+	}
+	ran.Stdout, ran.Stderr = stdout.String(), stderr.String()
+	return h.say(ran, answer)
+}
+
+func (h *theHelpersWork) say(line any, answer func(line []byte) error) error {
+	raw, err := json.Marshal(line)
+	if err != nil {
+		h.t.Fatalf("the stand-in helper's answer: %v", err)
+	}
+	return answer(raw)
+}
+
+// took is the ops the daemon sent, in order.
+func (h *theHelpersWork) took() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.ops)
+}
+
+// Under a pane user every Oh My Pi of the boot gate is that user's to run: the gate itself goes
+// whole through the `gate` op, which builds it again from the request and runs it there
+// (VerifyBootGate), and each Oh My Pi of the capability reads goes through the `run` op, in the
+// directory and under the environment the daemon named. That the daemon runs none of them in its
+// own process is the inventory's
+// (TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch); what this reads is that the gate
+// the helper runs is the gate the daemon would have run, and that its answer, its refusal and
+// its log come back.
+func TestTheBootGateRunsOhMyPiThroughTheSwitch(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the request carries the whole gate, which the helper runs and passes", func(t *testing.T) {
+		t.Parallel()
+		f := newFakeOmp(t, "yes")
+		gate, logged := gateUnder(t, f, contractCurrent)
+		helper := &theHelpersWork{t: t}
+		gate.host = helper
+
+		if err := gate.verify(context.Background()); err != nil {
+			t.Fatalf("the gate as the pane user refused a loaded plugin of its contract: %v", err)
+		}
+		if took := helper.took(); !slices.Equal(took, []string{paneuser.OpGate}) {
+			t.Errorf("the daemon sent %q, want the one gate op", took)
+		}
+		if n := f.attempts(t); n != 1 {
+			t.Errorf("Oh My Pi ran %d times, want the one run of the gate in the helper", n)
+		}
+		// The gate's own pass line, logged in the helper, is the daemon's own log line.
+		if want := "boot gate: pi-legion speaks this daemon's contract and loads with pi-envoy"; !strings.Contains(logged.String(), want) {
+			t.Errorf("the daemon's log lacks what the gate logged in the helper (%q):\n%s", want, logged.String())
+		}
+	})
+
+	t.Run("a refusal the helper answers is the boot's, and what it logged is logged here", func(t *testing.T) {
+		t.Parallel()
+		f := newFakeOmp(t, "yes")
+		gate, logged := gateUnder(t, f, contractCurrent)
+		const refusal = "boot gate: pi-legion is installed but Oh My Pi did not load it"
+		helper := &theHelpersWork{t: t, refusal: refusal, logs: []string{"boot gate: the probe is on its second attempt"}}
+		gate.host = helper
+
+		err := gate.verify(context.Background())
+		if err == nil || err.Error() != refusal {
+			t.Errorf("the gate answered %v, want the helper's refusal %q", err, refusal)
+		}
+		if n := f.attempts(t); n != 0 {
+			t.Errorf("Oh My Pi ran %d times in this process; under a pane user every run is the helper's", n)
+		}
+		if want := "boot gate: the probe is on its second attempt"; !strings.Contains(logged.String(), want) {
+			t.Errorf("the daemon's log lacks the line the act logged (%q):\n%s", want, logged.String())
+		}
+	})
+
+	t.Run("a capability read's Oh My Pi runs through the switch", func(t *testing.T) {
+		t.Parallel()
+		helper := &theHelpersWork{t: t}
+		bin, where := t.TempDir(), t.TempDir()
+		omp := filepath.Join(bin, "omp")
+		// The fallback read's own answer, and, beside it, where this run stood and which
+		// overlays it was told: a run the daemon made in its own process would stand elsewhere.
+		if err := execfile.Write(omp, []byte("#!/bin/sh\necho '{\"value\":true}'\npwd >&2\necho \"$PI_CONFIG_FILES\" >&2\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		overlay := filepath.Join(t.TempDir(), "overlay.yml")
+		if err := os.WriteFile(overlay, []byte("{}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		image := capabilities.Image{
+			Launch: shellprefix.Word(omp), Env: []string{"PATH=" + os.Getenv("PATH"), "PI_CONFIG_FILES=" + overlay},
+			WorkDir: where, Switch: helper,
+		}
+
+		state, err := capabilities.ReadModelFallback(context.Background(), image)
+		if err != nil || state != bootprobe.ModelFallbackOn {
+			t.Fatalf("the model-fallback read = %q, %v; want %q", state, err, bootprobe.ModelFallbackOn)
+		}
+		if took := helper.took(); !slices.Equal(took, []string{paneuser.OpRun}) {
+			t.Errorf("the daemon sent %q, want the one run op", took)
+		}
+		if !slices.Equal(helper.dirs, []string{where}) {
+			t.Errorf("the run stood in %q, want the directory the daemon named, %s", helper.dirs, where)
+		}
+		if got := helper.envs[0]["PI_CONFIG_FILES"]; got != overlay {
+			t.Errorf("the run was told PI_CONFIG_FILES=%q, want the gate environment's %s", got, overlay)
+		}
+	})
 }

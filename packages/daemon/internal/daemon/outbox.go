@@ -172,7 +172,7 @@ type outbox struct {
 	// backoff it makes due — sets it short through overrides.outboxSweep (attach), so the row runs
 	// at the next sweep rather than up to outboxLease of the wall clock later.
 	sweepEvery time.Duration
-	// The four acts on a workspace of this daemon's host, each made through the pane acts
+	// The three acts on a workspace of this daemon's host, each made through the pane acts
 	// (newOutbox, paneActs): in this process where the deployment names no pane user, and in that
 	// user's own helper where it names one. A test that builds the outbox by hand puts its own
 	// stand-in in each it drives.
@@ -181,17 +181,15 @@ type outbox struct {
 	// it holds for every step on the shared clone and lets go before it deletes the workspace's
 	// files (workspace.Remove).
 	remove func(context.Context, workspace.Workspace, sync.Locker) error
-	// checkedOut is whether a workspace on the daemon's host finished its checkout
-	// (workspace.CheckedOut), which is one of the three reads a launch's state read makes
-	// (needsProvision).
-	checkedOut func(context.Context, workspace.Workspace) (bool, error)
 	// needsProvision is why a workspace needs a provision before a launch works in it, or ""
-	// where it needs none (workspace.Unprovisioned, unprovisioned). Its three reads are one act,
-	// because under a pane user every one of them belongs to that user.
+	// where it needs none (workspace.Unprovisioned, unprovisioned). Its three reads — the
+	// directory, the checkout and the marker — are one act, because under a pane user every one
+	// of them belongs to that user.
 	needsProvision func(context.Context, workspace.Workspace) (string, error)
-	// acts is how each of the four is made, and what provisionIn asks where a provision's
-	// one-shot GitHub credential is made (paneActs.credentialDir). The zero value, which a test
-	// that builds the outbox by hand holds, is a daemon with no pane user.
+	// acts is how each of the three is made, where a provision's one-shot GitHub credential is
+	// made (paneActs.credentialDir) and how a provisioned workspace's codegraph index is warmed.
+	// The zero value, which a test that builds the outbox by hand holds, is a daemon with no
+	// pane user.
 	acts paneActs
 	// paneModes is the mode and group every directory the layout above a clone or a workspace is
 	// made with (paneuser.ModesFor of runtime.tmux.pane_user), which the daemon makes before each
@@ -323,11 +321,11 @@ type outboxTrees interface {
 // which decides whether the launched controller claim holds the controller's role topic back
 // (heldTopic).
 //
-// tools is the git and jj boot resolved (daemonTools). acts was built over those same tools
-// (newPaneActs) and is what runs them — in this process where the deployment names no pane user,
-// and in that user's own helper where it names one — so each of the four acts below names acts
+// acts is how every act on a workspace of this host is made — in this process where the
+// deployment names no pane user, and in that user's own helper where it names one — over the git
+// and jj boot resolved (newPaneActs, daemonTools), so each of the three acts below names acts
 // alone.
-func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, publisher outboxNotices, supervisor *supervisor, trees outboxTrees, tokens appauth.Tokens, handlers []intake.Handler, gatedSteps []record.DesignStep, project, dispatchProject, stateDir, githubAPI string, repositories *repositories, tools map[string]string, acts paneActs, controllerLaunched bool, log *slog.Logger) *outbox {
+func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, publisher outboxNotices, supervisor *supervisor, trees outboxTrees, tokens appauth.Tokens, handlers []intake.Handler, gatedSteps []record.DesignStep, project, dispatchProject, stateDir, githubAPI string, repositories *repositories, acts paneActs, controllerLaunched bool, log *slog.Logger) *outbox {
 	if log == nil {
 		log = slog.Default()
 	}
@@ -343,11 +341,15 @@ func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, p
 			if err != nil {
 				return workspace.Workspace{}, err
 			}
-			acts.WarmCodegraphIndex(ctx, provisioned.Dir)
+			// A warm-up that could not be started fails no provision: the launch this provision
+			// serves needs the workspace, and an agent whose index was not built reads the
+			// source instead, as it does on a host with no codegraph at all.
+			if err := acts.WarmCodegraphIndex(ctx, request.StateDir, provisioned.Dir); err != nil {
+				log.Warn("the codegraph index of a provisioned workspace could not be warmed as the pane user", "workspace", provisioned.Dir, "error", err)
+			}
 			return provisioned, nil
 		},
 		remove:         acts.Remove,
-		checkedOut:     acts.CheckedOut,
 		needsProvision: acts.Unprovisioned,
 	}
 }
