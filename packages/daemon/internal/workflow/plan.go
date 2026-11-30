@@ -93,17 +93,32 @@ func takesNoPlan(group record.Assignment) bool {
 }
 
 // TakesNoPlan is takesNoPlan over an issue's assignments (record.Store.AssignmentsFor), its group
-// as groupOf reads it: admission judges by it, beside DefaultSteps, the phase the first step of the
-// issue's run starts in before planFirstStep settles the plan (record.ReadFirstPhases).
+// as groupOf reads it: admission judges by it, beside StepsByDefault, the phase the first step of
+// the issue's run starts in before planFirstStep settles the plan (record.ReadFirstPhases).
 func TakesNoPlan(assignments []record.Assignment) bool {
 	return takesNoPlan(experiment.GroupOf(assignments))
 }
 
-// DefaultSteps is the project's default steps (Config.DefaultSteps), which the run of an issue
-// whose owner gave no plan, or whose group takes none, takes at its first step (defaultRows), and
-// which admission reads the phase of that step from before the step runs
-// (record.ReadFirstPhases). The slice is the engine's own, which the caller does not change.
-func (e *Engine) DefaultSteps() []plan.Step { return e.cfg.DefaultSteps }
+// stepsByDefault is the steps of the one task default of the plan the first step of an issue of
+// group writes where no plan stands (defaultRows), with the text of that task: the one step of
+// plan.OwnerAloneSteps for the group owner-alone, and the project's default steps
+// (Config.DefaultSteps) for any other issue. The slice is the engine's own or the plan package's,
+// which the caller does not change.
+func (e *Engine) stepsByDefault(group record.Assignment) ([]plan.Step, string) {
+	if config.PlanGroup(group.Plan) == config.PlanGroupOwnerAlone {
+		return plan.OwnerAloneSteps, "The owner does the whole issue itself, in one step."
+	}
+	return e.cfg.DefaultSteps, "The project's default steps."
+}
+
+// StepsByDefault is stepsByDefault over an issue's assignments, its group as groupOf reads it:
+// admission reads the phase of the first of them before the step runs (record.ReadFirstPhases),
+// so an issue of the group owner-alone is judged by its implementer step, not the project's first
+// default step.
+func (e *Engine) StepsByDefault(assignments []record.Assignment) []plan.Step {
+	steps, _ := e.stepsByDefault(experiment.GroupOf(assignments))
+	return steps
+}
 
 // planFirstStep settles the plan the first step of issue's run walks, in the transaction that
 // starts it (gateOpened) and before the transition reads it (walk), so each run that starts its
@@ -225,20 +240,18 @@ func (e *Engine) passOverOwners(ctx context.Context, tx pgx.Tx, issue record.Iss
 // defaultRows is the plan of issue's run whose owner gave none, or whose experiment's group takes
 // no plan from its owner (passOverOwners): version 0 of the source default, given now, with no
 // document and no giver, and one task, default, waiting at no act, whose block names no steps and
-// so runs the steps Legion chose for it: for an issue of the group owner-alone (group), the one
-// step of plan.OwnerAloneSteps, which its owner does, and for any other issue the project's default
-// steps (Config.DefaultSteps). The text of the task says which. Its agents are named as a given
-// version's are (record.NameAgents): from earlier, every plan_steps row of the issue, held, the
-// lasting record of the names its keys held (record.KeyNames), and claims, the issue's stored
-// claims by name (nameClaims), so no agent of those steps takes the name of a key an earlier plan
-// gave, whatever release wrote the rows that show it, nor a name whose claim holds another role.
+// so runs the steps Legion chose for it (stepsByDefault): for an issue of the group owner-alone
+// (group), the one step of plan.OwnerAloneSteps, which its owner does, and for any other issue the
+// project's default steps (Config.DefaultSteps). The text of the task says which. Its agents are
+// named as a given version's are (record.NameAgents): from earlier, every plan_steps row of the
+// issue, held, the lasting record of the names its keys held (record.KeyNames), and claims, the
+// issue's stored claims by name (nameClaims), so no agent of those steps takes the name of a key an
+// earlier plan gave, whatever release wrote the rows that show it, nor a name whose claim holds
+// another role.
 func (e *Engine) defaultRows(issue record.Issue, group record.Assignment, earlier []record.PlanStep, held []record.KeyName,
 	claims record.NameClaims,
 ) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
-	steps, text := e.cfg.DefaultSteps, "The project's default steps."
-	if config.PlanGroup(group.Plan) == config.PlanGroupOwnerAlone {
-		steps, text = plan.OwnerAloneSteps, "The owner does the whole issue itself, in one step."
-	}
+	steps, text := e.stepsByDefault(group)
 	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Source: record.PlanSourceDefault, GivenAt: e.now()}
 	task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: defaultTask, BlockText: text,
 		StepsByDefault: true, State: record.TaskWaiting}
