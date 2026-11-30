@@ -23,7 +23,9 @@
 // build's registration or the return of its lapsed row, takes the owner lock gate (migration
 // 20261115200014). It records too whether the process takes the Legion daemons' observations from
 // their state events (LegionStateIntake, migration 20261118212431), which the Legion intake reads
-// before it takes a project's starting point (EarlierLegionIntake).
+// before it takes a project's starting point (EarlierLegionIntake), and the vector sets its
+// embedders fill (Instance.VectorSetIDs, migration 20261130135509), null in a row of an earlier
+// build, whose embedder fills the embeddings store's set.
 package processes
 
 import (
@@ -109,6 +111,11 @@ type Instance struct {
 	EmbedderIdentity string
 	// FileStore is whether the process stores uploaded files in a bucket.
 	FileStore bool
+	// VectorSetIDs is the ids of the vector sets the process's embedders fill
+	// (vectorsets.Sets.IDs), its current set's first: empty for a process with no embedder, which
+	// names no set. The row records an empty list for nil, never a null, which is a row of a build
+	// before the column (migration 20261130135509), whose embedder fills the embeddings store's set.
+	VectorSetIDs []int64
 }
 
 // Process is one row of the registry.
@@ -129,6 +136,9 @@ type Process struct {
 	SchemaCreatable  int
 	EmbedderIdentity string
 	FileStore        bool
+	// VectorSetIDs is as the process registered it (Instance), and nil for a row of a build before
+	// the column (migration 20261130135509), which names the embeddings store's set.
+	VectorSetIDs []int64
 }
 
 // PredatesFleetColumns reports whether p is a process of a build that predates the columns migration
@@ -152,7 +162,7 @@ type Querier interface {
 // the oldest process first.
 const selectLive = `
 	select instance::text, commit, dashboard_build, signing_keys, started_at, heartbeat_at,
-		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false)
+		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false), vector_set_ids
 	from server_processes
 	where heartbeat_at > now() - make_interval(secs => $1)
 	order by started_at, instance`
@@ -199,7 +209,7 @@ func Live(ctx context.Context, db Querier) ([]Process, error) {
 	for rows.Next() {
 		var p Process
 		if err := rows.Scan(&p.ID, &p.Commit, &p.DashboardBuild, &p.SigningKeys, &p.StartedAt, &p.HeartbeatAt,
-			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore); err != nil {
+			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore, &p.VectorSetIDs); err != nil {
 			return nil, fmt.Errorf("read the live server processes: %w", err)
 		}
 		live = append(live, p)
@@ -391,15 +401,19 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			return err, nil
 		}
 	}
+	vectorSets := instance.VectorSetIDs
+	if vectorSets == nil {
+		vectorSets = []int64{}
+	}
 	if _, err := tx.Exec(ctx, `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys,
 			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-			legion_state_intake)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			legion_state_intake, vector_set_ids)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		on conflict (instance) do update set heartbeat_at = now()`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, vectorSets); err != nil {
 		return nil, err
 	}
 	return nil, nil

@@ -1,0 +1,429 @@
+-- 20261130135509_embedding_sets.up.sql — the catalog of vector sets, the store of every set but the
+-- one embeddings holds, the counts and owed marks of that store, and the issue triggers that write
+-- it (dispatch://INFRA-5538, RC4).
+--
+-- Why it exists. Search reads one set of vectors: one embedder identity, one text version, one size.
+-- A next set (another model, another size, or the context text of version 2) is filled beside the
+-- current one while the current one serves, and search moves to it only when it is whole. The
+-- embeddings table cannot hold a second set: its key is (kind, id), its column is vector(1536), a
+-- new unique index on a table above 1 GiB is refused by the census, and its queue, its coverage
+-- pass and its count triggers act on every row it holds. So embeddings keeps the set main reads,
+-- text version 1 at 1,536 dimensions, with every statement of main byte for byte, and every other
+-- set lives in embedding_set_rows, which embedding_sets names.
+--
+-- The tables:
+--
+--   - embedding_sets, the catalog: one row per set. store is 'embeddings' for the set embeddings
+--     holds, whose identity is null, since the identity of its vectors is embedder_active's
+--     (20261101030538) as on main, and 'embedding_set_rows' for every other set, named by its
+--     identity (embed.Embedder.Identity) and its text version. At most one row is ever of the
+--     embeddings store, and one live row (dropped_at null) of the new store for each identity and
+--     text version. dimension is the set's size, 1 to 2,000, the sizes pgvector's HNSW index takes.
+--     marked_at, issues_filled_at and filled_at are the steps of a set's fill and dropped_at its
+--     drop; whether a set's indexes stand is read from pg_index each time (vectorsets.Indexed) and
+--     never stored, so a set restored from a night is not read before its indexes exist.
+--   - embedding_set_rows, the rows of every set of the new store: embeddings' queue columns, keyed
+--     by (set_id, kind, id), with no model and no dead_model, since the set fixes the identity, and
+--     an embedding of no fixed size, which each reader and the commit cast to the set's size. The
+--     queue's B-tree indexes are built here on the empty table, each with the predicate of its
+--     embeddings counterpart word for word (embeddings_pending of 0072, embeddings_window_owner of
+--     20261102233630, and the two "since" indexes of 20261124011835 and 20261124011836) and the
+--     counterpart's key led by set_id, less model, which this table has none of. They serve every
+--     set. The indexes the meaning arms read are each set's own, built at run time, concurrently,
+--     by the index function (vectorsets.IndexStatements), since a set's size is known only when a
+--     process names it.
+--   - embedding_set_counts and embedding_set_count_deltas, the counts of each set of the new store,
+--     as 20261124011834's search_coverage_counts and search_coverage_deltas are embeddings', of the
+--     classes (set_id, kind, matched, dead): a row is an item when its text has something to embed
+--     (embedqueue's somethingToEmbed), and matched when it holds a vector of its current text. The
+--     statement triggers below exist before the table's first row, so a set's counts are exact from
+--     its creation and need no fill. A load that fires no trigger (a restore of a night) leaves a
+--     set with no counts row, and the boot recounts such a set before any count of it is read
+--     (vectorsets.RecountUncounted).
+--   - embedding_windows_owed, the owed marks of a set of the new store: an owner (a document by its
+--     artifact id, a comment, a message or an ask by its window owner key, refs'
+--     ItemKind.WindowOwnerKey) whose windows the set is owed, with a generation from the table's
+--     identity sequence, which each new mark of the same owner takes again, so the window writer
+--     that read a mark deletes exactly the mark it read and one made after its read survives. A
+--     mark writes no item state table, so it adds no writer to the owner-lock census
+--     (api/item_writer_census_test.go).
+--   - embedding_set_moves, the record of a move of search from one set to the next, at most one for
+--     each pair, with the counts it was decided on.
+--   - embedding_rate_limits, one token bucket per embedder identity, beside embeddings_rate_limit
+--     (0078), which keeps serving the identity of the embeddings store, so the build before this
+--     one still draws from it.
+--   - server_processes.vector_set_ids, the sets a process names (processes.Register). It is null
+--     in a row of a build before this one, which names the embeddings store's set.
+--
+-- The functions:
+--
+--   - embedding_issue_spec_runes, L: how many runes of an issue's spec its text at version 2 holds.
+--     It is one constant, written here alone. INFRA-5538's harness measures the candidate lengths
+--     through embedding_issue_text_at and chooses L, and its choice replaces this value. Until
+--     then it is 30,000, within Cohere Embed v4's input as embed bounds it (embed.MaxInputRunes,
+--     32,000 runes) less the longest key (21 runes: a project key of 10 and an issue number of 10,
+--     with its hyphen), ": ", the longest title (contracts.IssueTitleMax, 1,000 UTF-16 units, which
+--     is at most 1,000 runes) and the blank line: 32,000 - 21 - 2 - 1,000 - 2 = 30,975.
+--   - embedding_issue_text_at(key, title, spec, spec_runes), an issue's text at version 2: the line
+--     that names the issue as a passage's context names it (itemblocks.PassageContext's ownerLine,
+--     "<key>: <title>"), a blank line, then the first spec_runes runes of the spec; the line alone
+--     when that start holds nothing to embed.
+--   - embedding_issue_text(version, key, title, spec), an issue's text at a set's text version:
+--     version 1 is issue_embedding_text(title, spec) exactly, main's text, and version 2 is
+--     embedding_issue_text_at at L. issue_embedding_text and issue_embedding_spec do not change, so
+--     embedding_issue_sources and search_coverage_issues keep their meaning: the headers of
+--     20261118011345 and 20261124011834 require emptying and refreshing them only when those
+--     functions change.
+--   - embedding_set_enqueue, the one write of a row of embedding_set_rows for one set, as
+--     20261109120000's embeddings_enqueue_window writes embeddings: a write that leaves the text as
+--     it was writes nothing, and a new text starts the row's attempts and its wait again.
+--   - embedding_set_enqueue_window(version, kind, id, text, covers), one window at one text
+--     version, into every live set of the new store at that version.
+--   - embedding_set_enqueue_issue(key, title), an issue's text into every live set of the new
+--     store, each at the text of its own version.
+--   - embeddings_enqueue_issue and embeddings_enqueue_issue_spec, 0140's trigger functions: each
+--     still calls embeddings_enqueue exactly as 0140 does, then sends the issue to every live set
+--     of the new store. A build before this one runs the same triggers, so its issue writes reach
+--     every set while a release rolls.
+--   - embedding_windows_owe, the trigger on comment_block_state, message_block_state,
+--     ask_block_state and document_block_versions that marks an owner for every live set of the
+--     new store whenever a write sets its windows_owed_at: so every write that owes an owner its
+--     windows owes them in every set, whichever build made the write and whichever build clears
+--     windows_owed_at. With no set of the new store it is one probe of the catalog's live index.
+--
+-- Every name the new bodies hold is written with its schema, and every function they call with
+-- pg_catalog, as 20261124011834 writes its own: these functions run under the caller's
+-- search_path. The two replaced bodies keep 0140's own line, unqualified, for the embeddings store.
+--
+-- What it locks. Each create trigger takes SHARE ROW EXCLUSIVE on its table and holds it to the
+-- commit, and the alter table takes ACCESS EXCLUSIVE on server_processes: a read of the four state
+-- tables waits for nothing, and a write of one of them, or a heartbeat of a server process, waits for
+-- the migration to commit. The migration reads no row, so it holds those locks for as long as its
+-- catalog writes take. The functions and the new tables come first, since they lock no existing
+-- table, then the triggers in one fixed order, then server_processes last, so the heartbeats wait
+-- the shortest. A writer that takes two of these tables in another order closes a cycle with the
+-- migration while it holds one lock and waits for the next; the lock_timeout below, 500 ms, is
+-- shorter than deadlock_timeout (1 s by default), so the migration gives up first, as
+-- 20261124011834 says, having applied nothing, and pgmigrate applies it again. It carries that
+-- migration's cost too: the census refuses it while an autovacuum that Postgres will not cancel in
+-- time holds a lock on one of the five tables it touches (internal/pgmigrate/census.go,
+-- cancelsAutovacuum).
+--
+-- Why the census admits it. Each statement is a catalog-only kind (pgmigrate's
+-- catalogOnlyStatements): a set of lock_timeout; create table, with no INHERITS or PARTITION OF,
+-- whose identity columns make their own sequences (a create sequence is no such kind); create index
+-- on a table this migration creates; create function in plpgsql or sql; create trigger, which runs
+-- only on later writes; and an alter table that adds a nullable column with no default. So it
+-- applies whatever the size of the tables it touches, and the census answers 0
+-- (store's TestCensusAdmitsTheVectorSetMigrationAtAnySize).
+--
+-- During a roll and after one. The release before this one neither reads nor writes the new tables
+-- or the new column, and the triggers are the database's, so its writes keep every set of the new
+-- store as well. Rolled back past this release, the triggers stay: with no set of the new store
+-- they write nothing, and with one they keep it whole for the release that reads it.
+set local lock_timeout = '500ms';
+
+create table public.embedding_sets (
+  id integer generated by default as identity primary key,
+  store text not null check (store in ('embeddings', 'embedding_set_rows')),
+  identity text check (identity <> ''),
+  text_version smallint not null check (text_version in (1, 2)),
+  dimension integer not null check (dimension between 1 and 2000),
+  registered_at timestamptz not null default now(),
+  marked_at timestamptz,
+  issues_filled_at timestamptz,
+  filled_at timestamptz,
+  dropped_at timestamptz,
+  check ((store = 'embeddings') = (identity is null)),
+  check (store <> 'embeddings' or (text_version = 1 and dimension = 1536))
+);
+create unique index embedding_sets_live on public.embedding_sets (identity, text_version)
+  where store = 'embedding_set_rows' and dropped_at is null;
+create unique index embedding_sets_embeddings_store on public.embedding_sets (store)
+  where store = 'embeddings';
+
+create table public.embedding_set_rows (
+  set_id integer not null,
+  kind text not null check (kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')),
+  id text not null,
+  text_snapshot text not null,
+  content_hash text not null,
+  embedded_hash text,
+  embedding vector,
+  attempt_count integer not null default 0,
+  confirmed_failures integer not null default 0,
+  next_attempt_at timestamptz not null default now(),
+  dead boolean not null default false,
+  embedded_at timestamptz,
+  created_at timestamptz not null default now(),
+  pending_since timestamptz not null default now(),
+  covers text[],
+  project_key text,
+  primary key (set_id, kind, id)
+);
+create index embedding_set_rows_pending on public.embedding_set_rows (set_id, next_attempt_at, kind, id)
+  where embedded_hash is distinct from content_hash and not dead;
+create index embedding_set_rows_window_owner on public.embedding_set_rows (set_id, kind, split_part(id, '#', 1))
+  where kind in ('document_block', 'comment_block', 'message_block', 'ask_part');
+create index embedding_set_rows_window_unembedded_since on public.embedding_set_rows (set_id, kind, dead, pending_since)
+  where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and (embedding is null or embedded_hash is distinct from content_hash);
+create index embedding_set_rows_window_embedded_since on public.embedding_set_rows (set_id, kind, dead, pending_since)
+  where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and embedding is not null and embedded_hash = content_hash;
+
+create table public.embedding_set_counts (
+  set_id integer not null,
+  kind text not null,
+  matched boolean not null,
+  dead boolean not null,
+  items bigint not null,
+  primary key (set_id, kind, matched, dead)
+);
+
+-- The delta table's autovacuum settings are search_coverage_deltas' (20261124011834), for its
+-- reason: each fold deletes every delta row it sees.
+create table public.embedding_set_count_deltas (
+  id bigint generated always as identity primary key,
+  set_id integer not null,
+  kind text not null,
+  matched boolean not null,
+  dead boolean not null,
+  items bigint not null
+) with (autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 10000);
+
+create table public.embedding_windows_owed (
+  set_id integer not null,
+  kind text not null check (kind in ('document_block', 'comment_block', 'message_block', 'ask_part')),
+  owner_key text not null,
+  generation bigint generated always as identity,
+  primary key (set_id, kind, owner_key)
+);
+-- The window arm's read of the owners a kind is owed in any set, in the order its batch pages by.
+create index embedding_windows_owed_owner on public.embedding_windows_owed (kind, owner_key);
+
+create table public.embedding_set_moves (
+  from_set_id integer not null,
+  to_set_id integer not null,
+  moved_at timestamptz not null default now(),
+  to_lacking bigint not null,
+  to_failed bigint not null,
+  from_failed bigint not null,
+  primary key (from_set_id, to_set_id)
+);
+
+create table public.embedding_rate_limits (
+  identity text primary key,
+  tokens_available double precision not null,
+  last_refill_at timestamptz not null default now()
+);
+
+-- L, the runes of an issue's spec its text at version 2 holds; the header says where the value
+-- comes from and what replaces it.
+create function public.embedding_issue_spec_runes() returns integer
+language sql immutable parallel safe as $$
+  select 30000
+$$;
+
+-- An issue's text at version 2: "<key>: <title>" (the key alone with no title, nothing with no
+-- key), a blank line, and the first spec_runes runes of the spec, or the line alone when those
+-- runes hold nothing to embed.
+create function public.embedding_issue_text_at(key text, title text, spec text, spec_runes integer) returns text
+language sql immutable parallel safe as $$
+  select case when o.line = '' then s.part when s.part = '' then o.line else o.line || E'\n\n' || s.part end
+  from (select case when coalesce(key, '') = '' then '' when coalesce(title, '') = '' then key else key || ': ' || title end as line) o,
+       (select case when pg_catalog.left(spec, greatest(spec_runes, 0)) ~ '[^[:space:]]'
+                    then pg_catalog.left(spec, greatest(spec_runes, 0)) else '' end as part) s
+$$;
+
+-- An issue's text at text version version: main's text at 1, and embedding_issue_text_at at L at 2.
+create function public.embedding_issue_text(version smallint, key text, title text, spec text) returns text
+language sql immutable parallel safe as $$
+  select case version
+    when 1 then public.issue_embedding_text(title, spec)
+    when 2 then public.embedding_issue_text_at(key, title, spec, public.embedding_issue_spec_runes())
+  end
+$$;
+
+-- One row of one set of the new store, written as embeddings_enqueue_window (20261109120000) writes
+-- a row of embeddings, with the owner's project resolved by the caller.
+create function public.embedding_set_enqueue(p_set_id integer, p_kind text, p_id text, p_text text, p_covers text[], p_project_key text) returns void
+language plpgsql as $$
+declare
+  v_hash text := pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p_text, 'UTF8')), 'hex');
+begin
+  insert into public.embedding_set_rows as r (set_id, kind, id, text_snapshot, content_hash, covers, project_key)
+  values (p_set_id, p_kind, p_id, p_text, v_hash, p_covers, p_project_key)
+  on conflict (set_id, kind, id) do update
+    set text_snapshot = excluded.text_snapshot,
+        content_hash = excluded.content_hash,
+        covers = excluded.covers,
+        project_key = excluded.project_key,
+        attempt_count = 0,
+        confirmed_failures = 0,
+        next_attempt_at = pg_catalog.now(),
+        dead = false,
+        pending_since = pg_catalog.now()
+    where r.content_hash is distinct from excluded.content_hash;
+  if found then
+    perform pg_catalog.pg_notify('dispatch_embeddings', '');
+  end if;
+end $$;
+
+-- One window at text version p_version, into every live set of the new store at that version, in
+-- the order of their ids, so two writers of one window take its rows in one order.
+create function public.embedding_set_enqueue_window(p_version smallint, p_kind text, p_id text, p_text text, p_covers text[]) returns void
+language plpgsql as $$
+declare
+  v_project text;
+begin
+  perform 1 from public.embedding_sets s
+  where s.store = 'embedding_set_rows' and s.dropped_at is null and s.text_version = p_version;
+  if not found then
+    return;
+  end if;
+  v_project := public.embeddings_owner_project_key(p_kind, p_id);
+  perform public.embedding_set_enqueue(s.id, p_kind, p_id, p_text, p_covers, v_project)
+  from public.embedding_sets s
+  where s.store = 'embedding_set_rows' and s.dropped_at is null and s.text_version = p_version
+  order by s.id;
+end $$;
+
+-- An issue's text into every live set of the new store, each at its own text version, in the order
+-- of their ids. The spec is read once, and only where such a set lives.
+create function public.embedding_set_enqueue_issue(p_key text, p_title text) returns void
+language plpgsql as $$
+declare
+  v_spec text;
+  v_project text;
+begin
+  perform 1 from public.embedding_sets s where s.store = 'embedding_set_rows' and s.dropped_at is null;
+  if not found then
+    return;
+  end if;
+  v_spec := public.issue_embedding_spec(p_key);
+  v_project := public.embeddings_owner_project_key('issue', p_key);
+  perform public.embedding_set_enqueue(s.id, 'issue', p_key, public.embedding_issue_text(s.text_version, p_key, p_title, v_spec), null, v_project)
+  from public.embedding_sets s
+  where s.store = 'embedding_set_rows' and s.dropped_at is null
+  order by s.id;
+end $$;
+
+-- 0140's function, which then sends the issue to every live set of the new store.
+create or replace function embeddings_enqueue_issue() returns trigger language plpgsql as $$
+begin
+  perform embeddings_enqueue('issue', new.key, issue_embedding_text(new.title, issue_embedding_spec(new.key)));
+  perform public.embedding_set_enqueue_issue(new.key, new.title);
+  return new;
+end;
+$$;
+
+-- 0140's function, which then sends the issue to every live set of the new store.
+create or replace function embeddings_enqueue_issue_spec() returns trigger language plpgsql as $$
+declare
+  v_key text;
+  v_title text;
+begin
+  select i.key, i.title into v_key, v_title
+  from artifacts a join issues i on i.key = a.issue_key
+  where a.id = new.artifact_id and a.is_primary;
+  if found then
+    perform embeddings_enqueue('issue', v_key, issue_embedding_text(v_title, issue_embedding_spec(v_key)));
+    perform public.embedding_set_enqueue_issue(v_key, v_title);
+  end if;
+  return new;
+end;
+$$;
+
+-- A statement's rows of embedding_set_rows: one delta row per class it moved, its old rows minus and
+-- its new rows plus, so an update that leaves each row in its class writes none. Each branch reads
+-- the transition tables its trigger names; plpgsql plans a statement only when it first runs it.
+create function public.embedding_set_count_rows() returns trigger
+language plpgsql as $$
+begin
+  if tg_op = 'INSERT' then
+    insert into public.embedding_set_count_deltas (set_id, kind, matched, dead, items)
+    select r.set_id, r.kind, coalesce(r.embedding is not null and r.embedded_hash = r.content_hash, false), r.dead, pg_catalog.count(*)
+    from new_rows r
+    where r.text_snapshot ~ '[^[:space:]]'
+    group by 1, 2, 3, 4;
+  elsif tg_op = 'UPDATE' then
+    insert into public.embedding_set_count_deltas (set_id, kind, matched, dead, items)
+    select w.set_id, w.kind, w.matched, w.dead, pg_catalog.sum(w.items)
+    from (select r.set_id, r.kind, coalesce(r.embedding is not null and r.embedded_hash = r.content_hash, false) as matched, r.dead, -1 as items
+          from old_rows r
+          where r.text_snapshot ~ '[^[:space:]]'
+          union all
+          select r.set_id, r.kind, coalesce(r.embedding is not null and r.embedded_hash = r.content_hash, false), r.dead, 1
+          from new_rows r
+          where r.text_snapshot ~ '[^[:space:]]') w
+    group by 1, 2, 3, 4
+    having pg_catalog.sum(w.items) <> 0;
+  else
+    insert into public.embedding_set_count_deltas (set_id, kind, matched, dead, items)
+    select r.set_id, r.kind, coalesce(r.embedding is not null and r.embedded_hash = r.content_hash, false), r.dead, -pg_catalog.count(*)
+    from old_rows r
+    where r.text_snapshot ~ '[^[:space:]]'
+    group by 1, 2, 3, 4;
+  end if;
+  return null;
+end $$;
+
+-- A truncate of embedding_set_rows takes every set's rows: every base row goes to 0 and every delta
+-- row goes.
+create function public.embedding_set_rows_truncated() returns trigger
+language plpgsql as $$
+begin
+  update public.embedding_set_counts set items = 0 where items <> 0;
+  delete from public.embedding_set_count_deltas;
+  return null;
+end $$;
+
+-- A write that sets an owner's windows_owed_at marks the owner, under its window kind (tg_argv[0]),
+-- for every live set of the new store; a mark already there takes a new generation.
+create function public.embedding_windows_owe() returns trigger
+language plpgsql as $$
+declare
+  v_owner text;
+begin
+  if tg_argv[0] = 'document_block' then
+    v_owner := new.artifact_id::text;
+  elsif tg_argv[0] = 'comment_block' then
+    v_owner := 'comment/' || new.comment_id::text;
+  elsif tg_argv[0] = 'message_block' then
+    v_owner := 'message/' || new.message_id::text;
+  elsif tg_argv[0] = 'ask_part' then
+    v_owner := 'ask/' || new.ask_id::text;
+  else
+    raise exception 'embedding_windows_owe: unknown window kind %', tg_argv[0];
+  end if;
+  insert into public.embedding_windows_owed (set_id, kind, owner_key)
+  select s.id, tg_argv[0], v_owner
+  from public.embedding_sets s
+  where s.store = 'embedding_set_rows' and s.dropped_at is null
+  order by s.id
+  on conflict (set_id, kind, owner_key) do update set generation = default;
+  return null;
+end $$;
+
+create trigger embedding_set_count_insert after insert on public.embedding_set_rows
+  referencing new table as new_rows
+  for each statement execute function public.embedding_set_count_rows();
+create trigger embedding_set_count_update after update on public.embedding_set_rows
+  referencing old table as old_rows new table as new_rows
+  for each statement execute function public.embedding_set_count_rows();
+create trigger embedding_set_count_delete after delete on public.embedding_set_rows
+  referencing old table as old_rows
+  for each statement execute function public.embedding_set_count_rows();
+create trigger embedding_set_count_truncate after truncate on public.embedding_set_rows
+  for each statement execute function public.embedding_set_rows_truncated();
+
+-- The triggers of the four state tables, in the order "What it locks" names.
+create trigger embedding_windows_owed_mark after insert or update of windows_owed_at on public.document_block_versions
+  for each row when (new.windows_owed_at is not null) execute function public.embedding_windows_owe('document_block');
+create trigger embedding_windows_owed_mark after insert or update of windows_owed_at on public.comment_block_state
+  for each row when (new.windows_owed_at is not null) execute function public.embedding_windows_owe('comment_block');
+create trigger embedding_windows_owed_mark after insert or update of windows_owed_at on public.message_block_state
+  for each row when (new.windows_owed_at is not null) execute function public.embedding_windows_owe('message_block');
+create trigger embedding_windows_owed_mark after insert or update of windows_owed_at on public.ask_block_state
+  for each row when (new.windows_owed_at is not null) execute function public.embedding_windows_owe('ask_part');
+
+alter table public.server_processes add column vector_set_ids integer[];

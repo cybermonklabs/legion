@@ -153,11 +153,7 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 }
 
 // dropOwnLeftover reads the one relation of the index's name in the target table's schema and
-// decides from the catalog alone. An INVALID index of that name on the target table is the
-// runner's own leftover: it drops it, so the build that follows makes it again. A valid index of
-// that name on that table is the index this migration builds, already built, and the build's
-// IF NOT EXISTS skips over it. Any other relation of that name is one the runner did not build,
-// and it is refused. An index of another name is neither dropped nor refused.
+// decides from the catalog alone (DropLeftoverIndex, for the migration's own index and table).
 // The caller must have bounded the session's lock_timeout already, at l's Timeout: the drop takes
 // locks too, and execWatched reports its timeout with that bound.
 func (l Locking) dropOwnLeftover(ctx context.Context, conn *pgx.Conn, migration Migration, index indexStatement, signIn func(context.Context, *pgx.ConnConfig) error) error {
@@ -165,6 +161,51 @@ func (l Locking) dropOwnLeftover(ctx context.Context, conn *pgx.Conn, migration 
 	if index.Relation.Schemaname != "" {
 		table = pgx.Identifier{index.Relation.Schemaname, index.Relation.Relname}
 	}
+	return l.DropLeftoverIndex(ctx, conn, MigrationIndexBuild(migration.Name), table, index.Idxname, signIn)
+}
+
+// IndexBuild is the concurrent build DropLeftoverIndex recovers an index for, in the words its
+// answers and its log name that build by.
+type IndexBuild struct {
+	// Subject names the build where an answer begins: "migration <file>" for a migration's
+	// (MigrationIndexBuild), "vector set <id>'s index <name>" for the vector sets' builder's.
+	Subject string
+	// Noun is what the build is, where an answer names it again: "migration", as in "this
+	// migration's own name", and the log line's key for Name.
+	Noun string
+	// Builder is what builds and drops the index: "the runner" for a migration's.
+	Builder string
+	// Name is the build's name in the log line of a drop: a migration's file.
+	Name string
+}
+
+// MigrationIndexBuild is the runner's build of the marked migration named name.
+func MigrationIndexBuild(name string) IndexBuild {
+	return IndexBuild{Subject: "migration " + name, Noun: "migration", Builder: "the runner", Name: name}
+}
+
+// DropLeftoverIndex is the zero Locking's DropLeftoverIndex, production's: the drop's lock waits
+// bounded by the session's lock_timeout, which the caller set at LockTimeout (PinSession), and
+// the lock watch's timers on the wall clock.
+func DropLeftoverIndex(ctx context.Context, conn *pgx.Conn, build IndexBuild, table pgx.Identifier, index string, signIn func(context.Context, *pgx.ConnConfig) error) error {
+	return Locking{}.DropLeftoverIndex(ctx, conn, build, table, index, signIn)
+}
+
+// DropLeftoverIndex is the recovery a concurrent build of the index named index on table makes
+// before it builds, on conn outside a transaction: the runner's for a marked migration
+// (ExecNonTransactional, through dropOwnLeftover), and Dispatch's builder of a vector set's indexes
+// (internal/dispatch/vectorsets), whose builds are no migration. It reads the one relation of the
+// index's name in table's schema and decides from the catalog alone. An INVALID index of that
+// name on table is the build's own leftover, from a build that failed, was cancelled or is still
+// running: it drops it with DROP INDEX CONCURRENTLY, so the build that follows makes it again. A
+// valid index of that name on table is the index, already built, and the build's IF NOT EXISTS
+// skips over it. Any other relation of that name is one the build did not make, and it is
+// refused. An index of another name is neither dropped nor refused. build names the build in what
+// it logs and answers. The drop runs through execWatched as a migration named build.Name, so a
+// lock timeout of the drop is a *LockTimeoutError, whose own words name that migration.
+// The caller must have bounded the session's lock_timeout already, at l's Timeout: the drop takes
+// locks too, and execWatched reports its timeout with that bound.
+func (l Locking) DropLeftoverIndex(ctx context.Context, conn *pgx.Conn, build IndexBuild, table pgx.Identifier, index string, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	target := table.Sanitize()
 	// At most one relation of the index's name exists in the target table's schema, since
 	// Postgres keeps relation names distinct within a schema. A relation that is no index has
@@ -176,42 +217,42 @@ func (l Locking) dropOwnLeftover(ctx context.Context, conn *pgx.Conn, migration 
 		from pg_class c join pg_namespace n on n.oid = c.relnamespace
 		left join pg_index i on i.indexrelid = c.oid
 		where c.relname = $2 and c.relnamespace =
-			(select relnamespace from pg_class where oid = to_regclass($1))`, target, index.Idxname).
+			(select relnamespace from pg_class where oid = to_regclass($1))`, target, index).
 		Scan(&schema, &relkind, &valid, &onTarget)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Nothing of that name: the build has everything to do.
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("migration %s: check for a relation named %s: %w", migration.Name, index.Idxname, err)
+		return fmt.Errorf("%s: check for a relation named %s: %w", build.Subject, index, err)
 	}
-	qualified := pgx.Identifier{schema, index.Idxname}.Sanitize()
+	qualified := pgx.Identifier{schema, index}.Sanitize()
 	switch {
 	case relkind != "i":
 		// DROP INDEX CONCURRENTLY refuses a relation that is no index, so the remedy here is
 		// the operator's own.
-		return fmt.Errorf("migration %s: %s is a relation of relkind %q, not a plain index the runner can DROP INDEX CONCURRENTLY; the build's IF NOT EXISTS would skip over it and the index would never be built on %s. Rename or remove that relation, then retry the migration", migration.Name, qualified, relkind, target)
+		return fmt.Errorf("%s: %s is a relation of relkind %q, not a plain index %s can DROP INDEX CONCURRENTLY; the build's IF NOT EXISTS would skip over it and the index would never be built on %s. Rename or remove that relation, then retry the %s", build.Subject, qualified, relkind, build.Builder, target, build.Noun)
 	case !onTarget:
-		// On another table, VALID or INVALID alike: the runner did not build it, so it is not
-		// this migration's to drop.
+		// On another table, VALID or INVALID alike: the build did not make it, so it is not
+		// the build's to drop.
 		validity := "an INVALID"
 		if valid {
 			validity = "a VALID"
 		}
-		return fmt.Errorf("migration %s: index %s is %s index on another table, so it is not this migration's to drop; the build's IF NOT EXISTS would skip over it and the index would never be built on %s. Rename it, or run DROP INDEX CONCURRENTLY %s outside a transaction if it is unwanted, then retry the migration", migration.Name, qualified, validity, target, qualified)
+		return fmt.Errorf("%s: index %s is %s index on another table, so it is not this %s's to drop; the build's IF NOT EXISTS would skip over it and the index would never be built on %s. Rename it, or run DROP INDEX CONCURRENTLY %s outside a transaction if it is unwanted, then retry the %s", build.Subject, qualified, validity, build.Noun, target, qualified, build.Noun)
 	case valid:
-		// The index this migration builds, already built: the build skips it.
+		// The index the build makes, already built: the build skips it.
 		return nil
 	}
-	slog.Warn("pgmigrate: dropping an INVALID index of this migration's own name, then building it again",
-		"migration", migration.Name, "index", qualified, "table", target)
-	drop := Migration{Name: migration.Name, SQL: "drop index concurrently if exists " + qualified, NonTransactional: true}
+	slog.Warn("pgmigrate: dropping an INVALID index of this "+build.Noun+"'s own name, then building it again",
+		build.Noun, build.Name, "index", qualified, "table", target)
+	drop := Migration{Name: build.Name, SQL: "drop index concurrently if exists " + qualified, NonTransactional: true}
 	// Alone on the connection: Postgres refuses DROP INDEX CONCURRENTLY inside a transaction
 	// block. execWatched reports a drop cancelled by lock_timeout as a *LockTimeoutError, which
 	// RetryLockTimeouts finds with errors.As through this wrapping and runs the whole attempt
 	// again.
 	if err := l.execWatched(ctx, conn, drop, signIn); err != nil {
-		return fmt.Errorf("drop the INVALID index %s of this migration's own name, left by a build that failed or is still running: %w", qualified, err)
+		return fmt.Errorf("drop the INVALID index %s of this %s's own name, left by a build that failed or is still running: %w", qualified, build.Noun, err)
 	}
 	return nil
 }

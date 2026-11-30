@@ -181,6 +181,9 @@ var vectorSetReaders = map[string]map[string]string{
 	"internal/dispatch/store/embedding_project_key_fill.go": {
 		"fillEmbeddingProjectKeysBatchQuery": "the embeddings store's set alone: the next batch of rows in key order, which the boot fill labels with their owner's project_key",
 	},
+	"internal/dispatch/vectorsets/counts.go": {
+		"recountSet": "the one set of the new store it names as $1, of embedding_set_rows: the set's classes, which its recount counts from its rows",
+	},
 	meaningReadersPath + "20261124011834_search_coverage_counts.up.sql": {
 		"search_coverage_issue_refresh":             "the embeddings store's set alone: an issue's row, whose vector, model and dead flag class the issue's coverage state row",
 		"search_coverage_issues_refresh":            "the embeddings store's set alone, through search_coverage_issue_refresh: the issue a write to issues concerns",

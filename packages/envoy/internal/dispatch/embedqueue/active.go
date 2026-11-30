@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 )
 
 // activeIdentity returns the embedder identity the embedding queue of every server process works
@@ -77,8 +78,16 @@ func activeIdentity(ctx context.Context, pool *store.Pool, own string) (string, 
 // (activeIdentity), and which identity is active. Only then does it drop and re-admit other
 // identities' rows (Cover), embed queue rows (ProcessBatch) and reserve tokens: a process whose
 // identity is not active leaves every row to the process whose identity is.
+//
+// embedder_active is the embeddings store's, the one store whose rows several identities' vectors
+// can share. A queue of a set of the new store (Deps.Set) reads and writes none of it: the set
+// fixes its identity, so its embedder is that set's active one, and any process configured with it
+// embeds it.
 func (d Deps) embedderActive(ctx context.Context) (bool, string, error) {
 	own := d.Embedder.Identity()
+	if d.Set.Store != vectorsets.EmbeddingsStore {
+		return true, own, nil
+	}
 	active, err := activeIdentity(ctx, d.Store.Pool, own)
 	if err != nil {
 		return false, "", err

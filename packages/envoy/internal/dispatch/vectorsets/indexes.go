@@ -1,0 +1,225 @@
+package vectorsets
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"strconv"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+)
+
+// Index is one index of a set of the new store: its name and the statement that builds it.
+type Index struct {
+	Name, Statement string
+}
+
+// meaningKinds is the kinds the meaning arms read, in the order main's embeddings_kind_project
+// (migration 20261110155257) lists them in its predicate, which the B-tree of a set lists too.
+const meaningKinds = `('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')`
+
+// setRowsTable is the table of every set of the new store, which the index statements name as
+// main's index migrations name theirs, without the schema.
+const setRowsTable = "embedding_set_rows"
+
+// IndexStatements is the base indexes of set, at its size, in the shape main builds for the set
+// embeddings holds (case B of dispatch://INFRA-5538's plan: INFRA-6548's per-kind indexes are not
+// on main): the B-tree on kind and project that the scoped meaning arms read, as main's
+// embeddings_kind_project (20261110155257), and one HNSW index over the set's vectors, as main's
+// embeddings_cosine (0072), with that index's options (none: pgvector's defaults). Each is partial
+// on the set's id, written as a literal, since the planner proves a partial index's predicate only
+// from literals, and each is built concurrently (BuildIndexes). The HNSW index's expression is
+// vectorExpression, the one a reader orders by (OrderExpression), so the planner matches the two.
+//
+// The embeddings store's set answers none: its indexes are main's, which its migrations build.
+func IndexStatements(set Set) []Index {
+	if set.Store != SetRowsStore {
+		return nil
+	}
+	id := strconv.FormatInt(set.ID, 10)
+	kindProject := setRowsTable + "_" + id + "_kind_project"
+	cosine := setRowsTable + "_" + id + "_cosine"
+	return []Index{
+		{kindProject, "create index concurrently if not exists " + kindProject + " on " + setRowsTable +
+			" (kind, project_key) where set_id = " + id + " and kind in " + meaningKinds},
+		{cosine, "create index concurrently if not exists " + cosine + " on " + setRowsTable +
+			" using hnsw ((" + vectorExpression(set, "embedding") + ") vector_cosine_ops) where set_id = " + id + " and embedding is not null"},
+	}
+}
+
+// vectorExpression is column, a set's stored vector, as its HNSW index holds it and its readers
+// order by it: cast to the set's size for a set of the new store, whose column has none, and as it
+// stands for the embeddings store's, whose column is vector(1536).
+func vectorExpression(set Set, column string) string {
+	if set.Store != SetRowsStore {
+		return column
+	}
+	return column + "::vector(" + strconv.Itoa(set.Dimension) + ")"
+}
+
+// OrderExpression is the distance a reader of set orders its candidates by: the cosine distance
+// from column, a reader's stored vector (`e.embedding`), to query, its query vector
+// (`$9::vector`). For the embeddings store's set it is main's text, `e.embedding <=> $9::vector`;
+// for a set of the new store it is the expression the set's HNSW index holds (vectorExpression),
+// `(e.embedding::vector(N)) <=> $9::vector`, which the planner reads that index by
+// (TestTheReadersOrderExpressionMatchesTheIndex).
+func OrderExpression(set Set, column, query string) string {
+	if set.Store != SetRowsStore {
+		return column + " <=> " + query
+	}
+	return "(" + vectorExpression(set, column) + ") <=> " + query
+}
+
+// indexStates answers, of the indexes of embedding_set_rows named names, whether each is valid and
+// ready, as pg_index holds them; an index the catalog does not hold is absent from the answer.
+const indexStates = `
+	select c.relname::text, i.indisvalid and i.indisready
+	from pg_index i join pg_class c on c.oid = i.indexrelid
+	where i.indrelid = to_regclass('public.embedding_set_rows') and c.relname = any($1)`
+
+// indexed reads, for each of indexes, whether pg_index holds it valid and ready.
+func indexed(ctx context.Context, q querier, indexes []Index) (map[string]bool, error) {
+	names := make([]string, len(indexes))
+	for i, index := range indexes {
+		names[i] = index.Name
+	}
+	rows, err := q.Query(ctx, indexStates, names)
+	if err != nil {
+		return nil, err
+	}
+	states := map[string]bool{}
+	var name string
+	var ready bool
+	if _, err := pgx.ForEachRow(rows, []any{&name, &ready}, func() error {
+		states[name] = ready
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return states, nil
+}
+
+// Indexed reports whether pg_index holds every index of IndexStatements(set) valid and ready. It
+// reads the catalog each time and no stored flag, so a set whose rows came from a restore, whose
+// indexes no build has made yet, is not indexed. The embeddings store's set, whose indexes its
+// migrations build, has no index of IndexStatements and is always indexed.
+func Indexed(ctx context.Context, database *store.Store, set Set) (bool, error) {
+	indexes := IndexStatements(set)
+	states, err := indexed(ctx, database.Pool, indexes)
+	if err != nil {
+		return false, fmt.Errorf("read whether the indexes of %s stand: %w", set, err)
+	}
+	for _, index := range indexes {
+		if !states[index.Name] {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// indexBuilderLock is the session advisory lock the index builder holds while it builds
+// (BuildIndexes), so two processes' builders build one at a time and the second finds the first's
+// indexes valid. A single 64-bit key ("DVSETIDX"), as registrationLock is.
+const indexBuilderLock int64 = 0x4456534554494458
+
+// The pauses between two tries for indexBuilderLock: as the migration runner's for its key
+// (store's migrationLockFirstPause and migrationLockMaxPause), for the same reason, since a builder
+// that waits waits out another's concurrent builds.
+const (
+	indexBuilderFirstPause = 50 * time.Millisecond
+	indexBuilderMaxPause   = time.Second
+)
+
+// lockIndexBuilder takes indexBuilderLock on conn, session-level, by polling pg_try_advisory_lock
+// with nothing open between two tries, as the migration runner takes its key (store's
+// lockMigrations) and for its reason: a backend blocked on the lock keeps the snapshot its
+// statement took, and the concurrent build the holder runs waits for every older snapshot, so a
+// blocking wait and that build deadlock. The wait ends when the lock is granted or ctx ends.
+func lockIndexBuilder(ctx context.Context, conn *pgx.Conn) error {
+	pause := indexBuilderFirstPause
+	for {
+		var granted bool
+		if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1)`, indexBuilderLock).Scan(&granted); err != nil {
+			return fmt.Errorf("take the vector set index builder's lock: %w", err)
+		}
+		if granted {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(pause):
+		}
+		pause = min(2*pause, indexBuilderMaxPause)
+	}
+}
+
+// liveSetsOfTheNewStore is every live set of the new store, in the order of their ids.
+const liveSetsOfTheNewStore = selectSets + ` where store = 'embedding_set_rows' and dropped_at is null order by id`
+
+// BuildIndexes builds every index of IndexStatements of every live set of the new store that
+// pg_index does not hold valid and ready, the sets of other processes and restored ones among
+// them, and answers the first failure. It runs at boot (cmd/dispatch), so a set registered then
+// takes its indexes while it is still empty, and again on each later call.
+//
+// It builds on a connection of its own, out of the pool and closed when it returns, under
+// indexBuilderLock (lockIndexBuilder), with the session the migration runner pins for a concurrent
+// build (pgmigrate.PinSession: each lock wait bounded at pgmigrate.LockTimeout). Before each
+// build it drops an INVALID index of the index's own name on embedding_set_rows, which a build
+// that failed, was cancelled or was killed leaves, so it is built again rather than skipped by
+// IF NOT EXISTS (pgmigrate.DropLeftoverIndex, the runner's own recovery).
+func BuildIndexes(ctx context.Context, database *store.Store) error {
+	pooled, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("build the vector sets' indexes: %w", err)
+	}
+	conn := pooled.Hijack()
+	defer func() {
+		closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), pgmigrate.LockTimeout)
+		defer cancel()
+		_ = conn.Close(closing)
+	}()
+	if err := lockIndexBuilder(ctx, conn); err != nil {
+		return err
+	}
+	if err := pgmigrate.PinSession(ctx, conn); err != nil {
+		return fmt.Errorf("build the vector sets' indexes: pin the session: %w", err)
+	}
+	rows, err := conn.Query(ctx, liveSetsOfTheNewStore)
+	if err != nil {
+		return fmt.Errorf("build the vector sets' indexes: read the live sets: %w", err)
+	}
+	sets, err := pgx.CollectRows(rows, scanSet)
+	if err != nil {
+		return fmt.Errorf("build the vector sets' indexes: read the live sets: %w", err)
+	}
+	signIn := database.Pool.Config().BeforeConnect
+	for _, set := range sets {
+		indexes := IndexStatements(set)
+		states, err := indexed(ctx, conn, indexes)
+		if err != nil {
+			return fmt.Errorf("build the indexes of %s: %w", set, err)
+		}
+		for _, index := range indexes {
+			if states[index.Name] {
+				continue
+			}
+			subject := fmt.Sprintf("vector set %d's index %s", set.ID, index.Name)
+			build := pgmigrate.IndexBuild{Subject: subject, Noun: "build", Builder: "the vector set index builder", Name: subject}
+			if err := pgmigrate.DropLeftoverIndex(ctx, conn, build, pgx.Identifier{setRowsTable}, index.Name, signIn); err != nil {
+				return fmt.Errorf("build the indexes of %s: %w", set, err)
+			}
+			started := time.Now()
+			if _, err := conn.Exec(ctx, index.Statement, pgx.QueryExecModeExec); err != nil {
+				return fmt.Errorf("build the index %s of %s: %w", index.Name, set, err)
+			}
+			slog.Info("dispatch vectorsets: built an index of a vector set", "set", set.ID, "index", index.Name,
+				"elapsed_ms", time.Since(started).Milliseconds())
+		}
+	}
+	return nil
+}

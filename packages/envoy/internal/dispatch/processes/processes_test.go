@@ -246,6 +246,42 @@ func TestARowAtTheDefaultsPredatesTheFleetColumns(t *testing.T) {
 	}
 }
 
+// A registration records the vector sets the process names, its current set's first, and an
+// empty list for a process that names none; a row of a build before the column (migration
+// 20261130135509), which writes none, reads null, which names the embeddings store's set.
+func TestARegistrationRecordsTheVectorSetsItNames(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	for _, test := range []struct {
+		name string
+		ids  []int64
+		want []int64
+	}{
+		{"a process with a current and a next set", []int64{4, 9}, []int64{4, 9}},
+		{"a process with no embedder", nil, []int64{}},
+	} {
+		registration, err := Register(ctx, database.Pool, Instance{Commit: "c1", SigningKeys: fingerprints(t, "K0"), VectorSetIDs: test.ids})
+		if err != nil {
+			t.Fatalf("%s: register: %v", test.name, err)
+		}
+		t.Cleanup(func() { _ = registration.Deregister(context.Background()) })
+		if got := liveProcess(t, database, registration.ID).VectorSetIDs; got == nil || !slices.Equal(got, test.want) {
+			t.Errorf("%s: the row names the vector sets %#v, want %#v", test.name, got, test.want)
+		}
+	}
+	var earlier string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into server_processes (instance, commit, dashboard_build, signing_keys)
+		values (gen_random_uuid(), 'c0', 'build-c0', $1)
+		returning instance::text`, fingerprints(t, "K0")).Scan(&earlier); err != nil {
+		t.Fatalf("insert a row as a build before the column writes it: %v", err)
+	}
+	if got := liveProcess(t, database, earlier).VectorSetIDs; got != nil {
+		t.Errorf("a row of a build before the column names the vector sets %#v, want null", got)
+	}
+}
+
 // Live is measured on the database's clock: a heartbeat 14 seconds before the database's now() is
 // live, one 16 seconds before it is not, whatever this process's clock says.
 func TestLiveCountsAHeartbeatWithinFifteenSecondsOfTheDatabaseClock(t *testing.T) {

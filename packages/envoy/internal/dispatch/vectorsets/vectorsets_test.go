@@ -1,0 +1,588 @@
+package vectorsets
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
+)
+
+// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
+// storetest.Main.
+func TestMain(m *testing.M) {
+	storetest.SetDefaultParallel()
+	os.Exit(storetest.Main(m))
+}
+
+// key is a configured embedder's key.
+func key(identity string, version itemblocks.TextVersion, dimension int) *Key {
+	return &Key{Identity: identity, TextVersion: version, Dimension: dimension}
+}
+
+// register registers setup on database, failing the test on an error.
+func register(t *testing.T, database *store.Store, setup Setup) *Sets {
+	t.Helper()
+	sets, err := Register(context.Background(), database, setup)
+	if err != nil {
+		t.Fatalf("register %+v: %v", setup, err)
+	}
+	return sets
+}
+
+// current registers key as a process's current embedder, and answers its set.
+func current(t *testing.T, database *store.Store, current *Key) Set {
+	t.Helper()
+	return *register(t, database, Setup{Current: current}).State().Current
+}
+
+// catalog is every row of embedding_sets, as Set reads it, in the order of their ids.
+func catalog(t *testing.T, database *store.Store) []Set {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), selectSets+` order by id`)
+	if err != nil {
+		t.Fatalf("read the catalog: %v", err)
+	}
+	sets, err := pgx.CollectRows(rows, scanSet)
+	if err != nil {
+		t.Fatalf("read the catalog: %v", err)
+	}
+	return sets
+}
+
+// mustExec runs statement on database, failing the test on an error.
+func mustExec(t *testing.T, database *store.Store, statement string, args ...any) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), statement, args...); err != nil {
+		t.Fatalf("%s: %v", statement, err)
+	}
+}
+
+// buildIndexes runs the index builder on database, failing the test on an error.
+func buildIndexes(t *testing.T, database *store.Store) {
+	t.Helper()
+	if err := BuildIndexes(context.Background(), database); err != nil {
+		t.Fatalf("build the vector sets' indexes: %v", err)
+	}
+}
+
+// isIndexed is Indexed, failing the test on an error.
+func isIndexed(t *testing.T, database *store.Store, set Set) bool {
+	t.Helper()
+	indexed, err := Indexed(context.Background(), database, set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return indexed
+}
+
+// indexNamed is the one index of IndexStatements(set) whose name ends in suffix.
+func indexNamed(t *testing.T, set Set, suffix string) Index {
+	t.Helper()
+	for _, index := range IndexStatements(set) {
+		if strings.HasSuffix(index.Name, suffix) {
+			return index
+		}
+	}
+	t.Fatalf("%s has no index ending in %s: %+v", set, suffix, IndexStatements(set))
+	return Index{}
+}
+
+// leaveInvalidKindProject leaves the B-tree on kind and project of set INVALID, as a build that
+// failed leaves it: two rows of one kind and one project under the set, and a UNIQUE concurrent
+// build of the index's own name over them, which fails on them after it has committed its catalog
+// rows. It answers the leftover's oid.
+func leaveInvalidKindProject(t *testing.T, database *store.Store, set Set) uint32 {
+	t.Helper()
+	ctx := context.Background()
+	for _, id := range []string{"DUP-1", "DUP-2"} {
+		mustExec(t, database, `select public.embedding_set_enqueue($1, 'issue', $2, 'an issue', null, 'DUP')`, set.ID, id)
+	}
+	index := indexNamed(t, set, "_kind_project")
+	unique := strings.Replace(index.Statement, "create index concurrently if not exists", "create unique index concurrently", 1)
+	if _, err := database.Pool.Exec(ctx, unique); err == nil {
+		t.Fatalf("the unique build of %s over two rows of one kind and project succeeded; it must fail and leave an INVALID index", index.Name)
+	}
+	var oid uint32
+	var valid bool
+	if err := database.Pool.QueryRow(ctx, `select indexrelid, indisvalid from pg_index where indexrelid = to_regclass($1)`, index.Name).
+		Scan(&oid, &valid); err != nil {
+		t.Fatalf("read the leftover %s from pg_index: %v", index.Name, err)
+	}
+	if valid {
+		t.Fatalf("the failed build left %s valid, want INVALID", index.Name)
+	}
+	return oid
+}
+
+// indexDefinition is what the catalog holds of an index: its access method, the operator class
+// and the definition of each key column, its predicate and its storage options.
+type indexDefinition struct {
+	method, predicate, options string
+	keys, classes              []string
+}
+
+// definitionOf reads index's definition from the catalog.
+func definitionOf(t *testing.T, database *store.Store, index string) indexDefinition {
+	t.Helper()
+	var definition indexDefinition
+	if err := database.Pool.QueryRow(context.Background(), `
+		select a.amname::text, coalesce(pg_get_expr(i.indpred, i.indrelid), ''), coalesce(array_to_string(c.reloptions, ','), ''),
+		       array(select pg_get_indexdef(i.indexrelid, k, true) from generate_series(1, i.indnkeyatts) k order by k),
+		       array(select o.opcname::text from unnest(i.indclass::oid[]) with ordinality u (oid, k) join pg_opclass o on o.oid = u.oid order by u.k)
+		from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am a on a.oid = c.relam
+		where i.indexrelid = to_regclass($1)`, index).
+		Scan(&definition.method, &definition.predicate, &definition.options, &definition.keys, &definition.classes); err != nil {
+		t.Fatalf("read the definition of %s: %v", index, err)
+	}
+	return definition
+}
+
+// Each set of the new store, at 1,024 and at 1,536 dimensions, takes from the builder the base
+// indexes main builds for the set embeddings holds, at its own size: the B-tree on kind and project
+// of main's embeddings_kind_project, with that index's key and its kinds, and the HNSW index of
+// main's embeddings_cosine, with its access method, its operator class and its options, over the
+// set's vectors cast to its size. Each is partial on the set's id, and the set is indexed once both
+// stand. The set embeddings holds has no index of the function's: its indexes are its migrations'.
+func TestTheIndexFunctionMakesTheBaseIndexesOfTheSetsShape(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	sets := []Set{
+		current(t, database, key("azure:example.services.ai.azure.com/embed-1024", itemblocks.TextTwo, 1024)),
+		current(t, database, key("azure:example.services.ai.azure.com/embed-1536", itemblocks.TextTwo, 1536)),
+	}
+	embeddings := current(t, database, key("azure:example.services.ai.azure.com/embed-v-4-0", itemblocks.TextOne, 1536))
+	if indexes := IndexStatements(embeddings); len(indexes) != 0 {
+		t.Errorf("the embeddings store's set has the indexes %+v, want none: its migrations build its indexes", indexes)
+	}
+	buildIndexes(t, database)
+
+	mainKindProject := definitionOf(t, database, "embeddings_kind_project")
+	mainCosine := definitionOf(t, database, "embeddings_cosine")
+	for _, set := range sets {
+		id := strconv.FormatInt(set.ID, 10)
+		var names []string
+		for _, index := range IndexStatements(set) {
+			names = append(names, index.Name)
+		}
+		want := []string{"embedding_set_rows_" + id + "_kind_project", "embedding_set_rows_" + id + "_cosine"}
+		if !slices.Equal(names, want) {
+			t.Errorf("%s: the index function makes %v, want %v", set, names, want)
+		}
+
+		kindProject := definitionOf(t, database, want[0])
+		if kindProject.method != mainKindProject.method || !slices.Equal(kindProject.keys, mainKindProject.keys) ||
+			!slices.Equal(kindProject.classes, mainKindProject.classes) || kindProject.options != mainKindProject.options ||
+			kindProject.predicate != "((set_id = "+id+") AND "+mainKindProject.predicate+")" {
+			t.Errorf("%s: %s is %+v, want embeddings_kind_project's shape %+v under set_id = %s", set, want[0], kindProject, mainKindProject, id)
+		}
+
+		cosine := definitionOf(t, database, want[1])
+		wantKey := "(embedding::vector(" + strconv.Itoa(set.Dimension) + "))"
+		if cosine.method != mainCosine.method || !slices.Equal(cosine.classes, mainCosine.classes) || cosine.options != mainCosine.options ||
+			!slices.Equal(cosine.keys, []string{wantKey}) || cosine.predicate != "((set_id = "+id+") AND "+mainCosine.predicate+")" {
+			t.Errorf("%s: %s is %+v, want embeddings_cosine's shape %+v over %s under set_id = %s", set, want[1], cosine, mainCosine, wantKey, id)
+		}
+		if !isIndexed(t, database, set) {
+			t.Errorf("%s is not indexed once the builder built its indexes", set)
+		}
+	}
+}
+
+// Two processes that register one key at once make one row: the registration lock orders them, so
+// the second reads the first's row and takes it, for a set of the new store and for the embeddings
+// store's set alike.
+func TestTwoProcessesRegisteringOneSetMakeOneRow(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	for _, setup := range []Setup{
+		{Current: key("azure:example.services.ai.azure.com/embed-v-5-0", itemblocks.TextTwo, 1024)},
+		{Current: key("azure:example.services.ai.azure.com/embed-v-4-0", itemblocks.TextOne, 1536)},
+	} {
+		const processes = 4
+		ids := make([]int64, processes)
+		errs := make([]error, processes)
+		var started, done sync.WaitGroup
+		started.Add(1)
+		for i := range processes {
+			done.Add(1)
+			go func() {
+				defer done.Done()
+				started.Wait()
+				sets, err := Register(context.Background(), database, setup)
+				if err != nil {
+					errs[i] = err
+					return
+				}
+				ids[i] = sets.State().Current.ID
+			}()
+		}
+		started.Done()
+		done.Wait()
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("%+v: process %d: %v", *setup.Current, i, err)
+			}
+		}
+		if distinct := slices.Compact(slices.Sorted(slices.Values(ids))); len(distinct) != 1 {
+			t.Errorf("%+v: the processes registered the sets %v, want one", *setup.Current, ids)
+		}
+	}
+	if rows := catalog(t, database); len(rows) != 2 {
+		t.Errorf("the catalog holds %+v, want one row for each key", rows)
+	}
+}
+
+// A key whose identity and text version a live set of the catalog holds at another size is refused
+// at boot, naming both sizes and the set, for a current and for a next embedder, and registers
+// nothing. Another text version of the same identity is another set, at a size of its own.
+func TestASizeOtherThanTheCatalogsIsRefusedAtBoot(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	const identity = "azure:example.services.ai.azure.com/embed-v-5-0"
+	held := current(t, database, key(identity, itemblocks.TextTwo, 1024))
+	for _, setup := range []Setup{
+		{Current: key(identity, itemblocks.TextTwo, 1536)},
+		{Current: key("azure:example.services.ai.azure.com/embed-v-4-0", itemblocks.TextOne, 1536), Next: key(identity, itemblocks.TextTwo, 1536)},
+	} {
+		_, err := Register(context.Background(), database, setup)
+		if err == nil {
+			t.Fatalf("%+v registered beside %s, want a refusal", setup, held)
+		}
+		for _, want := range []string{"1536 dimensions", "1024 dimensions", "vector set " + strconv.FormatInt(held.ID, 10)} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("the refusal %q does not name %q", err, want)
+			}
+		}
+	}
+	if rows := catalog(t, database); len(rows) != 1 || rows[0] != held {
+		t.Errorf("the refused registrations left the catalog %+v, want %s alone", rows, held)
+	}
+	other := current(t, database, key(identity, itemblocks.TextOne, 768))
+	if other.ID == held.ID || other.Store != SetRowsStore || other.Dimension != 768 {
+		t.Errorf("%s's text version 1 registered %s, want a set of the new store of its own at 768 dimensions", identity, other)
+	}
+}
+
+// The current embedder at text version 1 and 1,536 dimensions lives in the embeddings store, as on
+// main, whatever its identity: the one row of that store, with no identity of its own, since the
+// identity of its vectors is embedder_active's. The process names it, and it needs no index of the
+// function's.
+func TestTheCurrentEmbedderAtTextOneAndFullSizeLivesInEmbeddings(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	sets := register(t, database, Setup{Current: key("azure:example.services.ai.azure.com/embed-v-4-0", itemblocks.TextOne, 1536)})
+	set := *sets.State().Current
+	if set.Store != EmbeddingsStore || set.Identity != "" || set.TextVersion != itemblocks.TextOne || set.Dimension != 1536 {
+		t.Errorf("the current embedder at text version 1 and 1,536 dimensions registered %s, want the embeddings store's set", set)
+	}
+	var store string
+	var identity *string
+	if err := database.Pool.QueryRow(context.Background(), `select store, identity from embedding_sets where id = $1`, set.ID).Scan(&store, &identity); err != nil {
+		t.Fatal(err)
+	}
+	if store != "embeddings" || identity != nil {
+		t.Errorf("the catalog records store %q and identity %v, want embeddings and null", store, identity)
+	}
+	if ids := sets.IDs(); !slices.Equal(ids, []int64{set.ID}) {
+		t.Errorf("the process names the sets %v, want [%d]", ids, set.ID)
+	}
+	if !isIndexed(t, database, set) {
+		t.Errorf("%s is not indexed, though its migrations build its indexes", set)
+	}
+	bedrock := current(t, database, key("us.cohere.embed-v4:0", itemblocks.TextOne, 1536))
+	if bedrock != set {
+		t.Errorf("another identity at text version 1 and 1,536 dimensions registered %s, want the one embeddings store's set %s", bedrock, set)
+	}
+	if rows := catalog(t, database); len(rows) != 1 {
+		t.Errorf("the catalog holds %+v, want the embeddings store's row alone", rows)
+	}
+}
+
+// Every set but the current embedder's at text version 1 and 1,536 dimensions lives in the new
+// store, each its own row under its identity and text version: a current embedder at text version
+// 2, or at another size; a next embedder, whatever its text version and size, and so one at main's
+// own; and, once the embeddings store's set is dropped, a current embedder at main's text and
+// size too, which takes that one row of the new store again at its next registration.
+func TestEveryOtherSetLivesInTheNewStore(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	const v5 = "azure:example.services.ai.azure.com/embed-v-5-0"
+	const v4 = "azure:example.services.ai.azure.com/embed-v-4-0"
+	inNewStore := func(what string, set *Set, want Key) {
+		t.Helper()
+		if set == nil || set.Store != SetRowsStore || set.Identity != want.Identity || set.TextVersion != want.TextVersion || set.Dimension != want.Dimension {
+			t.Errorf("%s registered %v, want a set of the new store at %+v", what, set, want)
+		}
+	}
+	textTwo := key(v5, itemblocks.TextTwo, 1536)
+	inNewStore("a current embedder at text version 2", register(t, database, Setup{Current: textTwo}).State().Current, *textTwo)
+	smaller := key(v5, itemblocks.TextOne, 1024)
+	inNewStore("a current embedder at 1,024 dimensions", register(t, database, Setup{Current: smaller}).State().Current, *smaller)
+
+	next := key(v4, itemblocks.TextOne, 1536)
+	beside := register(t, database, Setup{Current: key("us.cohere.embed-v4:0", itemblocks.TextOne, 1536), Next: next}).State()
+	if beside.Current.Store != EmbeddingsStore {
+		t.Errorf("the current embedder beside a next one registered %s, want the embeddings store's set", beside.Current)
+	}
+	inNewStore("a next embedder at main's text and size", beside.Next, *next)
+
+	mustExec(t, database, `update embedding_sets set dropped_at = now() where store = 'embeddings'`)
+	retired := key("us.cohere.embed-v4:0", itemblocks.TextOne, 1536)
+	first := register(t, database, Setup{Current: retired}).State().Current
+	inNewStore("a current embedder at main's text and size once the embeddings store's set is dropped", first, *retired)
+	if again := register(t, database, Setup{Current: retired}).State().Current; first == nil || again.ID != first.ID {
+		t.Errorf("a second registration of %+v took %s, want %v", *retired, again, first)
+	}
+	var embeddingsRows int
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from embedding_sets where store = 'embeddings'`).Scan(&embeddingsRows); err != nil {
+		t.Fatal(err)
+	}
+	if embeddingsRows != 1 {
+		t.Errorf("the catalog holds %d rows of the embeddings store, want the one dropped row", embeddingsRows)
+	}
+}
+
+// An INVALID index of a set's own name, which a build that failed or was killed leaves, is dropped
+// and built again by the next run of the builder, rather than skipped by IF NOT EXISTS: a new index
+// of that name, valid, of the function's own definition.
+func TestAnInvalidIndexOfTheSetIsBuiltAgain(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	set := current(t, database, key("azure:example.services.ai.azure.com/embed-v-5-0", itemblocks.TextTwo, 1024))
+	leftover := leaveInvalidKindProject(t, database, set)
+	if isIndexed(t, database, set) {
+		t.Fatalf("%s is indexed beside an INVALID index of its own", set)
+	}
+	buildIndexes(t, database)
+	index := indexNamed(t, set, "_kind_project")
+	var oid uint32
+	var valid, unique bool
+	if err := database.Pool.QueryRow(context.Background(), `select indexrelid, indisvalid, indisunique from pg_index where indexrelid = to_regclass($1)`, index.Name).
+		Scan(&oid, &valid, &unique); err != nil {
+		t.Fatalf("read %s from pg_index: %v", index.Name, err)
+	}
+	if oid == leftover || !valid || unique {
+		t.Errorf("%s after the builder: oid %d (the leftover's %d), valid %v, unique %v; want the leftover dropped and the function's index built again, valid and not unique",
+			index.Name, oid, leftover, valid, unique)
+	}
+	if !isIndexed(t, database, set) {
+		t.Errorf("%s is not indexed once its INVALID index was built again", set)
+	}
+}
+
+// A set is indexed only when pg_index holds every index of the function valid and ready: not with
+// none, not with its HNSW index alone, not with its B-tree INVALID, and not with another set's
+// indexes; once the builder has built them all it is, and it is not again once one of them is gone.
+func TestASetIsIndexedOnlyWhenEveryIndexIsValid(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	set := current(t, database, key("azure:example.services.ai.azure.com/embed-v-5-0", itemblocks.TextTwo, 1024))
+	other := current(t, database, key("vertex:us-west1/gemini-embedding-001", itemblocks.TextTwo, 1536))
+	indexed := func(what string, want bool) {
+		t.Helper()
+		if got := isIndexed(t, database, set); got != want {
+			t.Errorf("%s: %s indexed = %v, want %v", what, set, got, want)
+		}
+	}
+	indexed("with no index", false)
+	mustExec(t, database, indexNamed(t, set, "_cosine").Statement)
+	indexed("with its HNSW index alone", false)
+	leaveInvalidKindProject(t, database, set)
+	indexed("with its B-tree INVALID", false)
+	for _, index := range IndexStatements(other) {
+		mustExec(t, database, index.Statement)
+	}
+	indexed("beside another set's valid indexes", false)
+	buildIndexes(t, database)
+	indexed("once the builder built every index", true)
+	mustExec(t, database, `drop index `+indexNamed(t, set, "_cosine").Name)
+	indexed("once its HNSW index is gone", false)
+	if !isIndexed(t, database, other) {
+		t.Errorf("%s is not indexed, though its indexes stand", other)
+	}
+}
+
+// A set restored from a night, its catalog row and its rows loaded with the table's triggers off as
+// a restore loads them (pg_restore --disable-triggers), holds no counts and no index of its own.
+// The boot (cmd/dispatch: RecountUncounted before the process serves, then BuildIndexes) counts it
+// from its rows, class by class, and builds its indexes.
+func TestARestoredSetGetsItsIndexesAndItsCountsAtBoot(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const restored = 900
+	vector := `(select array_fill(0.25::real, array[1024])::vector(1024))`
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		for _, statement := range []string{
+			`alter table embedding_set_rows disable trigger user`,
+			`insert into embedding_sets (id, store, identity, text_version, dimension, marked_at)
+				values (900, 'embedding_set_rows', 'azure:example.services.ai.azure.com/embed-v-5-0', 2, 1024, now())`,
+			`insert into embedding_set_rows (set_id, kind, id, text_snapshot, content_hash, embedded_hash, embedding, dead) values
+				(900, 'issue', 'RST-1', 'one', 'h1', 'h1', ` + vector + `, false),
+				(900, 'issue', 'RST-2', 'two', 'h2', 'h2', ` + vector + `, false),
+				(900, 'document_block', 'doc#b1', 'three', 'h3', 'h3', ` + vector + `, false),
+				(900, 'document_block', 'doc#b2', 'four', 'h4', 'old', ` + vector + `, false),
+				(900, 'document_block', 'doc#b3', 'five', 'h5', null, null, false),
+				(900, 'comment_block', 'comment/x#b1', 'six', 'h6', null, null, true),
+				(900, 'comment_block', 'comment/x#b2', '  ', 'h7', null, null, false)`,
+			`alter table embedding_set_rows enable trigger user`,
+		} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return fmt.Errorf("%s: %w", statement, err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("restore a set with the triggers off: %v", err)
+	}
+	set := Set{ID: restored, Store: SetRowsStore, Identity: "azure:example.services.ai.azure.com/embed-v-5-0", TextVersion: itemblocks.TextTwo, Dimension: 1024}
+	counts := func() map[string]int64 {
+		t.Helper()
+		rows, err := database.Pool.Query(ctx, `
+			select kind || ' matched=' || matched || ' dead=' || dead, sum(items)::bigint
+			from (select kind, matched, dead, items from embedding_set_counts where set_id = $1
+			      union all select kind, matched, dead, items from embedding_set_count_deltas where set_id = $1) c
+			group by 1 having sum(items) <> 0`, restored)
+		if err != nil {
+			t.Fatalf("read the restored set's counts: %v", err)
+		}
+		classes := map[string]int64{}
+		var class string
+		var items int64
+		if _, err := pgx.ForEachRow(rows, []any{&class, &items}, func() error { classes[class] = items; return nil }); err != nil {
+			t.Fatalf("read the restored set's counts: %v", err)
+		}
+		return classes
+	}
+	if got := counts(); len(got) != 0 {
+		t.Fatalf("the restore left the counts %v, want none: the load fired no count trigger", got)
+	}
+	if isIndexed(t, database, set) {
+		t.Fatalf("the restored %s is indexed before the boot", set)
+	}
+
+	if err := RecountUncounted(ctx, database); err != nil {
+		t.Fatalf("recount the sets that hold no counts: %v", err)
+	}
+	buildIndexes(t, database)
+
+	want := map[string]int64{
+		"issue matched=true dead=false":           2,
+		"document_block matched=true dead=false":  1,
+		"document_block matched=false dead=false": 2,
+		"comment_block matched=false dead=true":   1,
+	}
+	if got := counts(); !maps.Equal(got, want) {
+		t.Errorf("the boot counted the restored set as %v, want %v", got, want)
+	}
+	if !isIndexed(t, database, set) {
+		t.Errorf("the restored %s is not indexed after the boot", set)
+	}
+}
+
+// A meaning read of one set, ordered by the set's order expression, reads that set's own HNSW index,
+// at 1,024 and at 1,536 dimensions: never the other set's, and never embedding_set_rows by a
+// sequential scan. Each set holds 2,000 windows, enough that the planner takes the index of its own
+// costs, with no setting changed. The control is the same read ordered by the stored vector as it
+// stands, uncast, which matches no index of the set, and the planner reads it without one.
+func TestTheReadersOrderExpressionMatchesTheIndex(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	sets := []Set{
+		current(t, database, key("azure:example.services.ai.azure.com/embed-v-5-0", itemblocks.TextTwo, 1024)),
+		current(t, database, key("vertex:us-west1/gemini-embedding-001", itemblocks.TextTwo, 1536)),
+	}
+	for _, set := range sets {
+		mustExec(t, database, `
+			insert into embedding_set_rows (set_id, kind, id, text_snapshot, content_hash, embedded_hash, embedding)
+			select $1, 'document_block', 'doc' || i || '#b1', 'window ' || i, 'h' || i, 'h' || i,
+			       (select array_agg(random())::real[] from generate_series(1, $2) g where g > i * 0)::vector
+			from generate_series(1, 2000) i`, set.ID, set.Dimension)
+	}
+	buildIndexes(t, database)
+	mustExec(t, database, `analyze embedding_set_rows`)
+
+	plan := func(set Set, order string) []byte {
+		t.Helper()
+		query := "[" + strings.TrimSuffix(strings.Repeat("0.5,", set.Dimension), ",") + "]"
+		statement := `select e.id, ` + order + ` as distance
+			from embedding_set_rows e
+			where e.kind = 'document_block' and e.set_id = ` + strconv.FormatInt(set.ID, 10) + ` and e.embedding is not null
+			order by distance
+			limit 10`
+		var raw []byte
+		if err := database.Pool.QueryRow(ctx, `explain (format json) `+statement, query).Scan(&raw); err != nil {
+			t.Fatalf("explain the meaning read of %s: %v", set, err)
+		}
+		return raw
+	}
+	for i, set := range sets {
+		other := sets[1-i]
+		own := indexNamed(t, set, "_cosine").Name
+		tree := explaintest.OnePlan(t, plan(set, OrderExpression(set, "e.embedding", "$1::vector")))
+		var read []string
+		for _, scan := range explaintest.IndexScans(t, tree) {
+			read = append(read, scan.Index)
+		}
+		if !slices.Contains(read, own) {
+			t.Errorf("the meaning read of %s reads the indexes %v, not its own %s:\n%s", set, read, own, tree)
+		}
+		for _, index := range IndexStatements(other) {
+			if slices.Contains(read, index.Name) {
+				t.Errorf("the meaning read of %s reads %s, the index of %s:\n%s", set, index.Name, other, tree)
+			}
+		}
+		if explaintest.SeqScansRelation(t, tree, "embedding_set_rows") {
+			t.Errorf("the meaning read of %s reads embedding_set_rows by a sequential scan:\n%s", set, tree)
+		}
+
+		control := explaintest.OnePlan(t, plan(set, "e.embedding <=> $1::vector"))
+		for _, scan := range explaintest.IndexScans(t, control) {
+			if scan.Index == own {
+				t.Errorf("control: the read of %s ordered by its uncast vector reads %s, so this test cannot tell a matching expression from another:\n%s", set, own, control)
+			}
+		}
+	}
+}
+
+// A process's state reads, at registration and at each Reload, whether a move from its current set
+// to its next one is recorded, and search reads the next set from the moment it is.
+func TestReloadReadsAMoveFromTheCurrentSetToTheNext(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	sets := register(t, database, Setup{
+		Current: key("azure:example.services.ai.azure.com/embed-v-4-0", itemblocks.TextOne, 1536),
+		Next:    key("azure:example.services.ai.azure.com/embed-v-5-0", itemblocks.TextTwo, 1024),
+	})
+	state := sets.State()
+	if state.Moved || state.Read() != state.Current {
+		t.Fatalf("before any move the state is %+v and search reads %s, want the current set", state, state.Read())
+	}
+	if ids := sets.IDs(); !slices.Equal(ids, []int64{state.Current.ID, state.Next.ID}) {
+		t.Errorf("the process names the sets %v, want its current set's id and then its next one's", ids)
+	}
+	mustExec(t, database, `insert into embedding_set_moves (from_set_id, to_set_id, to_lacking, to_failed, from_failed) values ($1, $2, 0, 0, 0)`,
+		state.Current.ID, state.Next.ID)
+	if sets.State().Moved {
+		t.Fatal("the state moved before a Reload read the move")
+	}
+	if err := sets.Reload(context.Background()); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if moved := sets.State(); !moved.Moved || *moved.Read() != *state.Next {
+		t.Errorf("after the move and a reload the state is %+v and search reads %s, want the next set %s", moved, moved.Read(), state.Next)
+	}
+}

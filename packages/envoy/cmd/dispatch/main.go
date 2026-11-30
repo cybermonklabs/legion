@@ -51,6 +51,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -66,6 +67,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -694,6 +696,32 @@ func main() {
 		embedder = client
 	}
 
+	// The vector sets this process's embedder fills (vectorsets.Register, migration
+	// 20261130135509): the current embedder, at main's text (text version 1) and size
+	// (embed.Dimension), which registers the embeddings store's set, and none with no embedder. A
+	// set of the new store that holds no counts, as a set restored from a night does, is recounted
+	// before the process serves, so no count of it is read before it is counted; and every live set
+	// of the new store takes the indexes it lacks from the builder, which runs beside the rest of
+	// the boot because a concurrent build waits for every older transaction.
+	var vectorSetup vectorsets.Setup
+	if embedder != nil {
+		vectorSetup.Current = &vectorsets.Key{Identity: embedder.Identity(), TextVersion: itemblocks.TextOne, Dimension: embed.Dimension}
+	}
+	vectorSets, err := vectorsets.Register(ctx, database, vectorSetup)
+	if err != nil {
+		slog.Error("dispatch: register the vector sets", "error", err)
+		os.Exit(1)
+	}
+	if err := vectorsets.RecountUncounted(ctx, database); err != nil {
+		slog.Error("dispatch: recount the vector sets that hold no counts", "error", err)
+		os.Exit(1)
+	}
+	go func() {
+		if err := vectorsets.BuildIndexes(ctx, database); err != nil && ctx.Err() == nil {
+			slog.Error("dispatch: build the vector sets' indexes", "error", err)
+		}
+	}()
+
 	// answerer is nil where the deployment configured no model, which newAnswerer logs: the
 	// server boots and says it cannot answer. A shape it could not build from is a refusal to
 	// boot, as the embedder's is, since the deployment asked for a model and got none.
@@ -1122,8 +1150,13 @@ func main() {
 	// embedqueue.Run's own nil check depends on. The queue starts before this process registers
 	// below; it embeds and drops only while its embedder's identity is the active one, which every
 	// process decides from the live registry rows (embedqueue, active.go), so a process configured
-	// with another embedder than the fleet's leaves the vectors as they are.
-	go embedqueue.Run(ctx, embedqueue.Deps{Store: database, Embedder: embedder, Wake: embeddingsWake}.Paced())
+	// with another embedder than the fleet's leaves the vectors as they are. It fills the set the
+	// current embedder registered above (Deps.Set).
+	var embedderSet vectorsets.Set
+	if current := vectorSets.State().Current; current != nil {
+		embedderSet = *current
+	}
+	go embedqueue.Run(ctx, embedqueue.Deps{Store: database, Embedder: embedder, Set: embedderSet, Wake: embeddingsWake}.Paced())
 	// The block schema the store holds, read again each time a supertag write announces itself.
 	// A read that fails, and a value the install refuses, leaves the installed schema in place
 	// and is read again; a store a newer build migrated is installed at this build's own
@@ -1572,6 +1605,7 @@ func main() {
 		SchemaCreatable:  pmdoc.SchemaCreatable(),
 		EmbedderIdentity: embedderIdentity,
 		FileStore:        fileStore != nil,
+		VectorSetIDs:     vectorSets.IDs(),
 	}, registryPruneLeases, announcer)
 	if err != nil {
 		// A deploy that stops this process while the registration waits for a refusing peer's

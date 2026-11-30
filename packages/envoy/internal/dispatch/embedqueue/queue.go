@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 )
 
 // WakeChannel is the Postgres notification channel embeddings_enqueue announces on each time it
@@ -67,6 +68,12 @@ const (
 type Deps struct {
 	Store    *store.Store
 	Embedder embed.Embedder
+	// Set is the vector set the queue fills (vectorsets.Register): the embeddings store's, the zero
+	// value, or a set of the new store. embedder_active and the identity steps it decides
+	// (embedderActive, runIdentitySteps) are the embeddings store's alone, since a set of the new
+	// store fixes its identity, so a queue of such a set never writes embedder_active, empties no
+	// vector and admits no dead row again. The queue's own statements read and write embeddings.
+	Set vectorsets.Set
 	// Wake is signalled when a write may have left a row pending: in the server, the shared
 	// pglisten.Hub's wake on dispatch_embeddings, which embeddings_enqueue notifies each time it
 	// writes a row (0151) and which the hub also signals after every successful LISTEN, so a row

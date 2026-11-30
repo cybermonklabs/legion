@@ -351,9 +351,12 @@ var vectorSetWriters = map[string]map[string]string{
 	"internal/dispatch/store/embedding_project_key_fill.go": {
 		"fillEmbeddingProjectKeysBatchQuery": "writes the embeddings store's set alone: the boot fill's batch, which labels each row with its owner's project_key",
 	},
-	writerMigrationsPath + "0140_issue_embedding_spec.up.sql": {
-		"embeddings_enqueue_issue":      "writes the embeddings store's set alone, through embeddings_enqueue: the trigger of an issue's insert and of a change to its title",
-		"embeddings_enqueue_issue_spec": "writes the embeddings store's set alone, through embeddings_enqueue: the trigger of a version of an issue's primary document",
+	writerMigrationsPath + "20261130135509_embedding_sets.up.sql": {
+		"embeddings_enqueue_issue":      "writes the embeddings store's set through embeddings_enqueue, as 0140 does, and every live set of the new store through embedding_set_enqueue_issue: the trigger of an issue's insert and of a change to its title",
+		"embeddings_enqueue_issue_spec": "writes the embeddings store's set through embeddings_enqueue, as 0140 does, and every live set of the new store through embedding_set_enqueue_issue: the trigger of a version of an issue's primary document",
+		"embedding_set_enqueue":         "writes one set of the new store, the one its caller names: the upsert of one row, which the two functions below call for each live set",
+		"embedding_set_enqueue_issue":   "writes every live set of the new store, each at the issue text of its own text version (embedding_issue_text): the issue triggers' send to the new store",
+		"embedding_set_enqueue_window":  "writes every live set of the new store at the text version its caller names: the enqueue of one window at that version",
 	},
 	writerMigrationsPath + "20261109120000_embeddings_project_key.up.sql": {
 		"embeddings_enqueue":        "writes the embeddings store's set alone: the enqueue of an issue's whole text, which the two issue triggers call",

@@ -1236,6 +1236,76 @@ func TestCensusAdmitsTheBtreeGinMigrationAtAnyTableSize(t *testing.T) {
 	}
 }
 
+// vectorSetsVersion is 20261130135509_embedding_sets, the catalog of vector sets, the store of
+// every set but the one embeddings holds, its counts and owed marks, the issue triggers that write
+// it, the trigger on the four block state tables that marks an owner owed in each set, and
+// server_processes.vector_set_ids (dispatch://INFRA-5538).
+const vectorSetsVersion = 20261130135509
+
+// 20261130135509 is catalog-only, every statement of it, so the census admits it whatever the size
+// of the five existing tables it touches: over a database at 20261129203708, the version before it,
+// with the limit at one byte, so that every one of those tables is over the limit, it refuses
+// nothing, is exempt as the six catalog-only kinds it is made of, reads each of the five tables'
+// size beside the limit, and its census counts 0. The control is the same migration with one
+// statement of another kind, a create sequence, which its identity columns stand in for: the
+// exemption goes and the census refuses it on the tables' size. Only this migration's entry is
+// read, never the verdict of the whole set, for the reason
+// TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape gives.
+func TestCensusAdmitsTheVectorSetMigrationAtAnySize(t *testing.T) {
+	t.Parallel()
+	store := openMigratedTestStore(t, 20261129203708)
+	set := migrationsThrough(t, vectorSetsVersion)
+	for _, control := range []bool{false, true} {
+		candidate := make(fstest.MapFS, len(set))
+		for name, file := range set {
+			candidate[name] = file
+		}
+		if control {
+			name := "migrations/20261130135509_embedding_sets.up.sql"
+			candidate[name] = &fstest.MapFile{Data: append(append([]byte(nil), set[name].Data...), []byte("\ncreate sequence public.embedding_sets_control;")...)}
+		}
+		report, err := census(context.Background(), store.Pool.Config().ConnString(), candidate, pgmigrate.CensusOptions{TableLimit: 1})
+		if err != nil {
+			t.Fatalf("control %v: census: %v", control, err)
+		}
+		var entry *pgmigrate.MigrationCensus
+		for i := range report.Pending {
+			if report.Pending[i].Migration.Version == vectorSetsVersion {
+				entry = &report.Pending[i]
+			}
+		}
+		if entry == nil {
+			t.Fatalf("control %v: %d is not pending; report:\n%s", control, vectorSetsVersion, reportText(report))
+		}
+		if control {
+			if entry.TableSizeExemption != "" || len(entry.Refusals) == 0 {
+				t.Errorf("control: with a create sequence the census answered exemption %q and refusals %q; want no exemption and a refusal on the tables' size, or this test cannot tell an admitted migration from another",
+					entry.TableSizeExemption, entry.Refusals)
+			}
+			continue
+		}
+		if len(entry.Refusals) != 0 {
+			t.Fatalf("%s at a table limit of 1 byte refused: %q; report:\n%s", entry.Migration.Name, entry.Refusals, reportText(report))
+		}
+		const kinds = "set and create table and create index and create function and create trigger and alter table"
+		if entry.TableSizeExemption != kinds {
+			t.Errorf("%s: TableSizeExemption = %q, want %q", entry.Migration.Name, entry.TableSizeExemption, kinds)
+		}
+		touched := map[string]pgmigrate.TableCensus{}
+		for _, table := range entry.Tables {
+			touched[table.Name] = table
+		}
+		for _, name := range []string{"document_block_versions", "comment_block_state", "message_block_state", "ask_block_state", "server_processes"} {
+			if table, found := touched[name]; !found || !table.Exists || table.Bytes <= 1 {
+				t.Errorf("%s: %s is %+v (read: %v), want it read, in the database and above the 1 byte limit", entry.Migration.Name, name, table, found)
+			}
+		}
+		if entry.Count == nil || *entry.Count != 0 {
+			t.Errorf("%s's census does not count 0; report:\n%s", entry.Migration.Name, reportText(report))
+		}
+	}
+}
+
 // answersDestinationsIndexVersion builds events_person_words_destinations, the partial GIN index of
 // (published_destinations, created_at) that the answers read (sessionanswers.List) finds a
 // session's events in its window through on a database of production's size and shape; where the

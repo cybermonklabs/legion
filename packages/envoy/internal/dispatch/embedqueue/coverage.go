@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -466,7 +467,14 @@ type identityRun struct {
 // whether it left any in place and its loop keeps looking (runCoverage): the identity it is
 // configured with becomes the active one once no live process carries the one before it, and
 // from then on its runs do the dropping.
+//
+// A queue of a set of the new store (Deps.Set) runs neither step and reads nothing for them: the
+// steps act on the embeddings store's rows, whose identities embedder_active decides, and the set
+// fixes its own identity, so nothing of another identity is in it to drop or admit again.
 func runIdentitySteps(ctx context.Context, deps Deps, identity string) (identityRun, error) {
+	if deps.Set.Store != vectorsets.EmbeddingsStore {
+		return identityRun{active: identity, mine: true}, nil
+	}
 	mine, active, err := deps.embedderActive(ctx)
 	if err != nil {
 		return identityRun{}, fmt.Errorf("coverage pass: %w", err)
