@@ -104,25 +104,17 @@ func TestASearchSnippetKeepsTheTextItsHeadlineReadAsATag(t *testing.T) {
 	}
 }
 
-// A headline the source's tags do not place either is read alone, exactly as one that was never
-// cut from its source. `zqai <a😀> kept`, searched for zqai, comes back as "zqai   kept" from the
-// pod's test server (measured on PostgreSQL 18.7 with headlineOptions), whose C ctype reads 😀 as
-// a letter and `<a😀>` as a tag; the port reads no tag there (headline_tags.go's ctype note), so
-// the headline stands nowhere in the source as the port writes it.
-func TestASearchSnippetItsTagsCannotPlaceIsReadAlone(t *testing.T) {
+// A headline the source's tags do not place is read alone, exactly as one that was never cut from
+// its source (TestASearchSnippetNotInItsSourceIsReadAlone holds a source with tags of its own).
+// `zqai <a😀> kept`, searched for zqai, comes back as "zqai   kept" from the pod's test server
+// (measured on PostgreSQL 18.7 with headlineOptions), whose C ctype reads 😀 as a letter and
+// `<a😀>` as a tag; the port reads no tag there (headline_tags.go's ctype note), so the headline
+// stands nowhere in the source as the port writes it.
+func TestASearchSnippetTheTagsCannotPlaceIsReadAlone(t *testing.T) {
 	t.Parallel()
 	disagreed := snippetStart + "zqai" + snippetStop + "   kept"
 	if got := SearchSnippet(disagreed, "zqai <a😀> kept", snippetStart, snippetStop); got != disagreed {
 		t.Errorf("a headline the port's tags cannot place became %q, want it alone", got)
-	}
-	const elsewhere = "a <b>source</b> the headline was <img src=x> not cut from"
-	short := "bold and ** " + snippetStart + "anchor" + snippetStop + " here"
-	if got := SearchSnippet(short, elsewhere, snippetStart, snippetStop); got != short {
-		t.Errorf("a four-word headline was balanced: %q", got)
-	}
-	window := strings.Repeat("word ", 21) + "anchor** after the"
-	if got, want := SearchSnippet(window, elsewhere, snippetStart, snippetStop), strings.Replace(window, "**", "", 1); got != want {
-		t.Errorf("SearchSnippet(window) = %q, want %q", got, want)
 	}
 }
 
@@ -213,17 +205,10 @@ func readsHTML(tags ...string) func(*testing.T, string) {
 	return func(t *testing.T, snippet string) {
 		t.Helper()
 		var read []string
-		var walk func(node *Node)
-		walk = func(node *Node) {
-			if node.Type == "html" {
-				value, _ := node.Attrs["value"].(string)
-				read = append(read, value)
-			}
-			for _, child := range node.Children {
-				walk(child)
-			}
+		for _, node := range collect(ReadForDisplay(snippet, DisplayLatest), func(node *Node) bool { return node.Type == "html" }) {
+			value, _ := node.Attrs["value"].(string)
+			read = append(read, value)
 		}
-		walk(ReadForDisplay(snippet, DisplayLatest))
 		if !slices.Equal(read, tags) {
 			t.Errorf("%q reads the HTML %q, want %q", snippet, read, tags)
 		}

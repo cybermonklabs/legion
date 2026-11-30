@@ -14,12 +14,14 @@ import (
 // PostgreSQL 18.7 with headlineOptions), which is no substring of its source, and SearchSnippet
 // finds such a headline in the source as ts_headline writes it instead (placeTaggedHeadline).
 //
-// Everything else ts_headline writes as the source has it: a URL or a hyphenated word is skipped
-// as a whole, but its parts cover the same text. Every `<` the parser meets outside a tag starts a
-// tag of its own, since the base state (TPS_Base) tries a tag first at a `<`, the blank state
-// (TPS_InSpace) stops at one, and no other token reads one; a `<` that opens no tag is blank text,
-// written as it stands. So a scan from the left that tries a tag at each `<` and steps past each
-// tag it reads finds the tags the parser reads, and nothing else is a tag.
+// Everything else ts_headline writes as the source has it, but for any other token longer than
+// MAXSTRLEN, which it drops too (a headline across one stands nowhere in the view and is read
+// alone): a URL or a hyphenated word is skipped as a whole, but its parts cover the same text.
+// Every `<` the parser meets outside a tag starts a tag of its own, since the base state
+// (TPS_Base) tries a tag first at a `<`, the blank state (TPS_InSpace) stops at one, and no other
+// token reads one; a `<` that opens no tag is blank text, written as it stands. So a scan from the
+// left that tries a tag at each `<` and steps past each tag it reads finds the tags the parser
+// reads, and nothing else is a tag.
 //
 // Outside ASCII the parser asks the database's ctype what a character is. The deployment's
 // database was created under glibc's en_US (internal/dispatch/api/advances_collation_test.go),
@@ -27,9 +29,9 @@ import (
 // port takes a non-ASCII letter or digit (unicode.IsLetter, unicode.IsDigit) to continue a tag's
 // name and nothing non-ASCII to be whitespace. Where a server's ctype reads a character otherwise,
 // it writes a space the view does not hold or text where the view holds a space, so a headline
-// across that place stands nowhere in the view and SearchSnippet reads it alone, as it did before
-// it read tags: a disagreement only ever costs the tags' placement, never puts other text in the
-// snippet.
+// across that place stands nowhere in the view and SearchSnippet reads it alone, its fallback for
+// a headline it cannot place: a disagreement only ever costs the tags' placement, never puts other
+// text in the snippet.
 
 // headlineTagMaxBytes is the longest tag ts_headline writes a space for. hlparsetext (ts_parse.c)
 // drops every token longer than MAXSTRLEN, 2047 bytes, before a headline is chosen, so a longer
@@ -46,12 +48,21 @@ type headlineTag struct {
 	kept             bool
 }
 
+// viewEnd is where the view goes on past the tag: one past its space when it is kept, and where it
+// stands when it was dropped.
+func (tag headlineTag) viewEnd() int {
+	if tag.kept {
+		return tag.view + 1
+	}
+	return tag.view
+}
+
 // placeTaggedHeadline sets headline back into a source whose tags ts_headline wrote as spaces:
 // plain, the headline without its sentinels, is found in source as ts_headline writes it
 // (headlineView), and the answer is the range [at, end) of source it stands at, with placed, the
 // source's own text of that range holding each sentinel where headline holds it. ok is false
 // when source holds no tag or its view does not hold plain either, and then SearchSnippet reads
-// the headline alone as before. The view is built only here, after the plain search of the
+// the headline alone, its fallback. The view is built only here, after the plain search of the
 // source failed, so a source ts_headline wrote as it stands costs nothing more.
 //
 // A sentinel stands between two bytes of the view, and a dropped tag can stand there too. A start
@@ -60,7 +71,7 @@ type headlineTag struct {
 // byte before it, ahead of the dropped tag. The range is read the same way, from the source of
 // its first byte to the end of its last, and no sentinel goes before an earlier one or past end.
 func placeTaggedHeadline(headline, plain, source, start, stop string) (placed string, at, end int, ok bool) {
-	if plain == "" || strings.IndexByte(source, '<') < 0 {
+	if plain == "" {
 		return "", 0, 0, false
 	}
 	tags := headlineTags(source)
@@ -118,10 +129,7 @@ func headlineTags(source string) []headlineTag {
 			continue
 		}
 		tag := headlineTag{start: at, end: end, view: at - taken, kept: end-at <= headlineTagMaxBytes}
-		taken += end - at
-		if tag.kept {
-			taken--
-		}
+		taken = tag.end - tag.viewEnd()
 		tags = append(tags, tag)
 		at = end
 	}
@@ -154,10 +162,7 @@ func headlineSourceOffset(tags []headlineTag, at int, late bool) int {
 		if at < tag.view || at == tag.view && (tag.kept || !late) {
 			break
 		}
-		taken = tag.end - tag.view
-		if tag.kept {
-			taken--
-		}
+		taken = tag.end - tag.viewEnd()
 	}
 	return at + taken
 }
@@ -186,8 +191,8 @@ func headlineTagEnd(source string, at int) int {
 			// TPS_InCloseCommentLast: the comment ends at TPS_InCommentEnd, the first `-->`
 			// past its `<!--`. The dashes of the opener are no part of a closer, so `<!-->` and
 			// `<!--->` do not close the comment they open.
-			if closer := strings.Index(source[next+3:], "-->"); closer >= 0 {
-				return next + 3 + closer + len("-->")
+			if closer := indexFrom(source, "-->", next+3); closer >= 0 {
+				return closer + len("-->")
 			}
 		case next+1 < len(source) && (source[next+1] == 'D' || source[next+1] == 'd'):
 			return headlineTagBody(source, next+2)

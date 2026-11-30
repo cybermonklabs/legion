@@ -263,20 +263,25 @@ func TestASearchSnippetReadsAsTheSourceItQuotes(t *testing.T) {
 // before the source was: whole when it is shorter than the window, balanced when it is the window
 // wide. ts_headline returns a short body whole (measured: `Use ** for bold and anchor here` ->
 // `bold and <<anchor>> here`, 4 words), so the author's `**` is theirs; a window of 24 words
-// around the match with the mark's opener left outside it loses the closer.
+// around the match with the mark's opener left outside it loses the closer. A source holding tags
+// is no different when the headline stands nowhere in it as ts_headline writes it either.
 func TestASearchSnippetNotInItsSourceIsReadAlone(t *testing.T) {
 	t.Parallel()
-	const elsewhere = "a source the headline was not cut from"
 	short := "bold and ** " + snippetStart + "anchor" + snippetStop + " here"
-	if got := SearchSnippet(short, elsewhere, snippetStart, snippetStop); got != short {
-		t.Errorf("a four-word headline was balanced: %q", got)
-	}
 	window := strings.Repeat("word ", 21) + "anchor** after the"
 	if words := len(strings.Split(window, " ")); words != 24 {
 		t.Fatalf("the window holds %d words, want 24", words)
 	}
-	if got, want := SearchSnippet(window, elsewhere, snippetStart, snippetStop), strings.Replace(window, "**", "", 1); got != want {
-		t.Errorf("SearchSnippet(window) = %q, want %q", got, want)
+	for _, elsewhere := range []string{
+		"a source the headline was not cut from",
+		"a <b>source</b> the headline was <img src=x> not cut from",
+	} {
+		if got := SearchSnippet(short, elsewhere, snippetStart, snippetStop); got != short {
+			t.Errorf("a four-word headline was balanced against %q: %q", elsewhere, got)
+		}
+		if got, want := SearchSnippet(window, elsewhere, snippetStart, snippetStop), strings.Replace(window, "**", "", 1); got != want {
+			t.Errorf("SearchSnippet(window) against %q = %q, want %q", elsewhere, got, want)
+		}
 	}
 	if got := SearchSnippet("", "", snippetStart, snippetStop); got != "" {
 		t.Errorf("no headline became the snippet %q", got)

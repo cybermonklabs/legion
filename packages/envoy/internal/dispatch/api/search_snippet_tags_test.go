@@ -79,26 +79,16 @@ type snippetReading struct {
 	code []string
 }
 
-// snippetTreeNode is a display tree node as readSnippetTree reads it: snippetNode with the attrs
-// an HTML node keeps its markup in.
-type snippetTreeNode struct {
-	Type    string            `json:"type"`
-	Text    string            `json:"text"`
-	Attrs   map[string]any    `json:"attrs"`
-	Marks   []snippetMark     `json:"marks"`
-	Content []snippetTreeNode `json:"content"`
-}
-
 func readSnippetTree(t *testing.T, tree json.RawMessage) snippetReading {
 	t.Helper()
-	var root snippetTreeNode
+	var root snippetNode
 	if err := json.Unmarshal(tree, &root); err != nil {
 		t.Fatalf("decode the snippet tree %s: %v", tree, err)
 	}
 	var reading snippetReading
 	var text strings.Builder
-	var walk func(snippetTreeNode)
-	walk = func(node snippetTreeNode) {
+	var walk func(snippetNode)
+	walk = func(node snippetNode) {
 		switch node.Type {
 		case "html":
 			value, _ := node.Attrs["value"].(string)
