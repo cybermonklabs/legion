@@ -251,12 +251,14 @@ async function designControls(page: Page) {
 }
 
 /** Whether a press 22 px each way from a control's centre lands on it: its hit target is at
- *  least 44 by 44 px. */
+ *  least 44 by 44 px. Each control is brought to the middle of the window first: a press can
+ *  only land on a point the window shows, and on a phone the sidebar stands after the body. */
 async function hitTargetsOf(page: Page): Promise<string[]> {
   return page.evaluate(() => {
     const misses: string[] = [];
     for (const element of document.querySelectorAll<HTMLElement>(".ds-control")) {
       if (element.tagName === "LABEL" || element.getClientRects().length === 0) continue;
+      element.scrollIntoView({ block: "center", inline: "nearest" });
       const box = element.getBoundingClientRect();
       const x = box.x + box.width / 2;
       const y = box.y + box.height / 2;
