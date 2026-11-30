@@ -183,8 +183,6 @@ interface Place {
    *  control of the container itself, and for a portal's element in no such region. */
   readonly portal: Element | null;
   spots: readonly Spot[];
-  /** An explicit press can narrow the shared hand-off to that action alone. */
-  readonly stillOwed?: (() => boolean) | undefined;
 }
 
 /** Where a component's focused control stood in the region its container is in
@@ -301,22 +299,15 @@ function walkBackInRegion(element: Element, around: RegionPlace): void {
  * the focus is still on the body, the hand-off answers it as it answers any loss. The press's end
  * ends that wait: a frame and a task after its arm where nothing holds it (`armHandOff`), and
  * never later than its bound (`ACTION_BOUND_MS`), so a loss held back never waits longer.
- *
- * A key binding can also count its current target explicitly, with `stillOwed` to discard
- * that place if the key's own hand-off is no longer live.
  */
 export function useFocusPlace(
   containerOf: (element: Element) => Element | null,
   fallback: (container: Element) => HTMLElement | null
-): (event: Pick<FocusEvent, "target">, stillOwed?: () => boolean) => void {
+): (event: FocusEvent) => void {
   const place = useRef<Place | null>(null);
   useLayoutEffect(() => {
     const held = place.current;
     if (held === null) return;
-    if (held.stillOwed?.() === false) {
-      place.current = null;
-      return;
-    }
     if (held.element === document.activeElement) {
       // Read again from the page this commit left, so a control drawn or taken away before it
       // moves its place with it. A portal's element keeps the place it was handed.
@@ -367,7 +358,7 @@ export function useFocusPlace(
     const region = handOffRegionOf(held);
     if (region !== null) focusOwnStop(region);
   });
-  return (event, stillOwed) => {
+  return (event) => {
     const element = event.target;
     const container = containerOf(element);
     if (container === null || inRegionWithin(container, element)) {
@@ -392,7 +383,6 @@ export function useFocusPlace(
       index: counted ? index : (carried?.index ?? -1),
       portal: null,
       spots: spotsOf(element, container),
-      stillOwed,
     };
   };
 }

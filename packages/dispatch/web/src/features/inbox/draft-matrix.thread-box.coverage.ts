@@ -406,20 +406,22 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers('Inbox | - | form | (mode === "list") ? …', { reason: REASONS[13] }),
   ...answers('Inbox | - | form | if (mode === "list") return …', { reason: REASONS[13] }),
   ...answers('Inbox | - | form | (mode === "reading") ? …', { reason: REASONS[13] }),
+  ...answers('useDismissHandOff | - | form | (mode === "reading") ? …', {
+    reason: REASONS[15],
+  }),
+  ...answers('useDismissHandOff | - | form | if (mode === "reading") return …', {
+    reason: REASONS[15],
+  }),
   ...answers(
-    'Inbox | - | form | if (mode === "reading" || readingDismiss.current?.origin === container) return …',
+    'useDismissHandOff | - | form | if (mode === "reading" && active.dataset.inboxDismiss === named.id)',
     { reason: REASONS[15] }
   ),
   ...answers(
-    'Inbox | - | form | if (mode === "reading" && active.dataset.inboxDismiss === named.id)',
+    'useDismissHandOff | - | form | if (paneSelection.id !== handoff.next || (handoff.target === "dismiss" && mode !== "reading")) return …',
     { reason: REASONS[15] }
   ),
   ...answers(
-    'Inbox | - | form | if (handoff?.target !== "scroller" || handoff.next === undefined || paneSelection.id !== handoff.next) return …',
-    { reason: REASONS[15] }
-  ),
-  ...answers(
-    'Inbox | - | form | if (mode === "reading" && paneRef.current?.contains(element)) return …',
+    'useDismissHandOff | - | form | if (mode === "reading" && paneRef.current?.contains(element)) return …',
     { reason: REASONS[15] }
   ),
   ...answers(
