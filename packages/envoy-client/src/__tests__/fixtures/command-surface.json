@@ -1,7 +1,57 @@
 {
-  "commands": 47,
-  "refusals": 34,
+  "commands": 51,
+  "refusals": 37,
   "runs": [
+    {
+      "tool": "dispatch_accept_suggestion",
+      "call": "refusal: comment that is not a comment reference",
+      "args": {
+        "comment": "dispatch://DSP-1/ask/<id>"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch accept-suggestion was not called: 1 problem",
+        "- comment must be a bare comment id - a whole uuid, or a prefix of at least 8 hex characters - or a dispatch://.../comment/<id> reference",
+        "- Allowed flags: --comment, --comment-file, --help, --dry-run",
+        "- Example: dispatch accept-suggestion --comment 01234567-0000-4000-8000-000000000001"
+      ]
+    },
+    {
+      "tool": "dispatch_accept_suggestion",
+      "call": "valid",
+      "args": {
+        "comment": "<id>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001/accept",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            }
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "Accepted suggestion 01234567-0000-4000-8000-000000000001 on DSP-1: its replacement is in the document, as a new version, and its thread is resolved."
+      ]
+    },
     {
       "tool": "dispatch_answers",
       "call": "valid",
@@ -141,6 +191,54 @@
       "outcome": "result",
       "text": [
         "Uploaded design.md as version 1, a document (kind doc; artifact slug design-md; dispatch://DSP-1/artifact/design-md)"
+      ]
+    },
+    {
+      "tool": "dispatch_artifact_rename",
+      "call": "valid",
+      "args": {
+        "artifact": "plan.md",
+        "issue": "DSP-1",
+        "name": "Rollout plan.md"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/issues/DSP-1",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "PATCH",
+          "path": "/api/v1/artifacts/01234567-0000-4000-8000-00000000000b",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            },
+            "name": "Rollout plan.md"
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "Renamed plan.md (document id 01234567-0000-4000-8000-00000000000b) to Rollout plan.md on DSP-1; its slug stays plan-md, so every reference to it still reads it."
       ]
     },
     {
@@ -1826,6 +1924,56 @@
       ]
     },
     {
+      "tool": "dispatch_reject_suggestion",
+      "call": "refusal: comment that is not a comment reference",
+      "args": {
+        "comment": "dispatch://DSP-1/ask/<id>"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch reject-suggestion was not called: 1 problem",
+        "- comment must be a bare comment id - a whole uuid, or a prefix of at least 8 hex characters - or a dispatch://.../comment/<id> reference",
+        "- Allowed flags: --comment, --comment-file, --help, --dry-run",
+        "- Example: dispatch reject-suggestion --comment 01234567-0000-4000-8000-000000000001"
+      ]
+    },
+    {
+      "tool": "dispatch_reject_suggestion",
+      "call": "valid",
+      "args": {
+        "comment": "<id>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001/reject",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            }
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "Rejected suggestion 01234567-0000-4000-8000-000000000001 on DSP-1: it is out of the document, and its thread is resolved."
+      ]
+    },
+    {
       "tool": "dispatch_related",
       "call": "valid",
       "args": {
@@ -1850,6 +1998,56 @@
       "outcome": "result",
       "text": [
         "Related-item check searched (meaning and keywords) and found nothing."
+      ]
+    },
+    {
+      "tool": "dispatch_reopen_comment",
+      "call": "refusal: comment that is not a comment reference",
+      "args": {
+        "comment": "dispatch://DSP-1/ask/<id>"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch reopen-comment was not called: 1 problem",
+        "- comment must be a bare comment id - a whole uuid, or a prefix of at least 8 hex characters - or a dispatch://.../comment/<id> reference",
+        "- Allowed flags: --comment, --comment-file, --help, --dry-run",
+        "- Example: dispatch reopen-comment --comment 01234567-0000-4000-8000-000000000001"
+      ]
+    },
+    {
+      "tool": "dispatch_reopen_comment",
+      "call": "valid",
+      "args": {
+        "comment": "<id>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001/reopen",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            }
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "Reopened comment 01234567-0000-4000-8000-000000000001 on DSP-1."
       ]
     },
     {

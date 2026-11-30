@@ -484,6 +484,22 @@ export async function planApproveCommand(context: CommandContext): Promise<Dispa
   };
 }
 
+/** `dispatch artifact-rename`: correct a document's name; its slug, its reference and the part it
+ *  plays stay, so every reference to it still reads it. */
+export async function artifactRenameCommand(context: CommandContext): Promise<DispatchToolResult> {
+  const { args, client, actor, input, documentOwner, resolveDocument } = context;
+  const resolved = await resolveDocument(documentOwner(), stringArg(args, "artifact"));
+  const renamed = await client.renameArtifact(resolved.artifact.id, {
+    name: stringArg(args, "name"),
+    actor,
+  });
+  const owner = resolvedTopic(resolved);
+  return {
+    text: `Renamed ${resolved.artifact.name} (document id ${renamed.id}) to ${renamed.name} on ${owner.label}; its slug stays ${renamed.slug}, so every reference to it still reads it.${await notSubscribed(owner, input.subscriptions)}`,
+    details: writeResultDetails(resolved, { artifact: renamed.id, name: renamed.name }),
+  };
+}
+
 /** What an upload's answer calls the kind Dispatch stored it as, before the stored word itself:
  *  a writer who meant a document reads at once that it became a file. */
 const STORED_KIND_WORDS: Readonly<Record<Artifact["kind"], string>> = {

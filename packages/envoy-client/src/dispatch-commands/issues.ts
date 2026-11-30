@@ -86,7 +86,7 @@ const architectureComponentsAction =
  *  Legion runs, its daemon owns the status. One copy, since the claim and the release
  *  must say the same thing. */
 const LEGION_OWNS_STATUS =
-  "Legion's daemon moves this issue's status on an issue it runs, so leave it alone — where Dispatch runs with DISPATCH_LEGION_STATUS_SCOPE on, it refuses a status written here from a credential without the person or legion-status scope (403 LEGION_STATUS_SCOPE_REQUIRED), but for done, backlog, icebox or triage from an architect of an issue above with its own broker token, and otherwise the daemon undoes it.";
+  "Legion's daemon moves this issue's status on an issue it runs, so leave it alone: the daemon undoes a status anyone else writes.";
 
 /**
  * Guidance only: creation already succeeded, so an unavailable source lookup must not turn this
@@ -294,8 +294,8 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const requestedLinks = Array.isArray(args.external_links)
     ? [...new Set(args.external_links as string[])]
     : undefined;
-  // The schema refused an option beside any field but status and reason, include_children beside
-  // unlink_children, and include_children with done.
+  // The schema refused an option beside any field but status and reason, and include_children
+  // beside unlink_children.
   const options = issueStatusOptionsOf(args);
   let before: IssueDetails;
   try {

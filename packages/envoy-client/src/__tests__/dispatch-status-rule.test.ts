@@ -74,10 +74,8 @@ function entriesOf(answer: Answer, keep: readonly string[]): Answer {
   };
 }
 
-/** `answer` as the route answers the same call made with `status`: the issue and each entry carry
- *  it in place of the recorded one. The recorded call with include_children closes the issue,
- *  which only a person signed in at a browser may send, so this command's call of it moves the
- *  issues to another status. */
+/** `answer` as the route answers the same call made with `status` and written: the issue and each
+ *  entry carry that status in place of the recorded one. */
 function movedTo(answer: Answer, status: string): Answer {
   const issue = answer.body.issue as Record<string, unknown>;
   const entries = answer.body.changed as StatusChangeEntry[];
@@ -372,9 +370,12 @@ describe("dispatch issue-update with an option of the status change", () => {
     );
   });
 
-  // Dispatch takes include_children with done only from a person signed in at a browser, and
-  // every call of this command presents a token: the call is refused before its reason is posted.
-  test("--include-children with --status done is refused before anything is sent", async () => {
+  // A close with include_children closes the open issues under the issue together with it, and
+  // Dispatch takes it from every credential that may write the project. The reason is posted
+  // first, as for every close, and the status change carries the option. The dry run's record of
+  // that close, written, is the answer here.
+  test("--include-children with --status done posts the reason, then closes the issue with the issues under it", async () => {
+    statusChange = movedTo(dryRun, "done");
     const { code, stdout } = await run([
       "issue-update",
       "--issue",
@@ -386,34 +387,34 @@ describe("dispatch issue-update with an option of the status change", () => {
       "--include-children",
     ]);
 
-    expect(code).toBe(2);
-    expect(stdout).toContain("include_children does not go with status done");
-    expect(requests).toEqual([]);
+    expect(code).toBe(0);
+    expect(made()).toEqual([
+      "GET /api/v1/issues/ACME-4",
+      "GET /api/v1/issues",
+      "POST /api/v1/issues/ACME-4/messages",
+      "POST /api/v1/issues/ACME-4/status-change",
+    ]);
+    const body = sent("POST", "/api/v1/issues/ACME-4/status-change").body as Record<
+      string,
+      unknown
+    >;
+    expect(Object.keys(body).sort()).toEqual(["actor", "include_children", "status"]);
+    expect(body).toMatchObject({ status: "done", include_children: true });
+    expect(stdout).toBe(
+      [
+        "ACME-6: status in_progress -> done",
+        "ACME-5: status todo -> done",
+        `ACME-4: reason posted as message ${MESSAGE_ID} (dispatch://ACME-4/message/${MESSAGE_ID}); status in_progress -> done`,
+        "",
+      ].join("\n")
+    );
   });
 
   // A refusal lists every problem of the call, so its caller fixes all of them and calls once
-  // (the dispatch skill). With no --reason the same call breaks two parts of the rule: done needs
-  // a reason, and include_children does not go with done. Adding the reason alone still leaves the
-  // second, so the first refusal names both.
-  test("--include-children with --status done and no --reason names both problems before anything is sent", async () => {
-    const { code, stdout } = await run([
-      "issue-update",
-      "--issue",
-      "ACME-4",
-      "--status",
-      "done",
-      "--include-children",
-    ]);
-
-    expect(code).toBe(2);
-    expect(stdout).toContain("status done requires reason");
-    expect(stdout).toContain("include_children does not go with status done");
-    expect(requests).toEqual([]);
-  });
-
-  // The same holds when the call names no owner: with no --issue and no LEGION_ISSUE, a document
-  // named rows.jsonl breaks the owner part of dispatch artifact's rule and its Markdown-name part.
-  // Supplying the owner alone still leaves the name, so the first refusal names both.
+  // (the dispatch skill), and so it does when the call names no owner: with no --issue and no
+  // LEGION_ISSUE, a document named rows.jsonl breaks the owner part of dispatch artifact's rule and
+  // its Markdown-name part. Supplying the owner alone still leaves the name, so the first refusal
+  // names both.
   test("dispatch artifact with no owner and a name that is not Markdown names both problems before anything is sent", async () => {
     const { code, stdout } = await run(["artifact", "--name", "rows.jsonl", "--content", "c"]);
 
@@ -429,13 +430,19 @@ describe("dispatch issue-update with an option of the status change", () => {
   // issue is a field its schema requires, so with neither --issue nor LEGION_ISSUE the reason's and
   // the options' parts must still be named beside the missing issue: supplying the issue alone
   // leaves both, and the next call is refused again for them.
-  test("issue-update with no owner, --status done and --include-children and no --reason names every problem before anything is sent", async () => {
-    const { code, stdout } = await run(["issue-update", "--status", "done", "--include-children"]);
+  test("issue-update with no owner, --status done, --include-children with --unlink-children and no --reason names every problem before anything is sent", async () => {
+    const { code, stdout } = await run([
+      "issue-update",
+      "--status",
+      "done",
+      "--include-children",
+      "--unlink-children",
+    ]);
 
     expect(code).toBe(2);
     expect(stdout).toContain("issue is required; supply issue or set LEGION_ISSUE");
     expect(stdout).toContain("status done requires reason");
-    expect(stdout).toContain("include_children does not go with status done");
+    expect(stdout).toContain("include_children does not go with unlink_children");
     expect(requests).toEqual([]);
   });
 
@@ -732,7 +739,7 @@ describe("a PARENT_STATUS_CONFLICT", () => {
     // The status change refused midway: the steps before the refusal changed ACME-8, and the
     // refusal names the child filed between two steps. The fake answers the refusal the real
     // server wrote for such a call, made with include_children: the CLI prints a refusal the same
-    // whichever option the call passed, and this command never sends include_children with done.
+    // whichever option the call passed.
     statusChange = conflictMidway;
     const midway = await run([
       "issue-update",

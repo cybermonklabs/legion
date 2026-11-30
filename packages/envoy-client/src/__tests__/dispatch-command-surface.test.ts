@@ -235,6 +235,15 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
   }
   if (segments[2] === "artifacts" && segments.length >= 4) {
     if (rest === "" && method === "GET") return response(artifactBody("spec.md"));
+    // `dispatch artifact-rename`: the document as the rename leaves it, under the name it was sent.
+    if (rest === "" && method === "PATCH") {
+      const sent = typeof body === "string" ? (JSON.parse(body) as { name?: unknown }) : {};
+      return response({
+        ...artifactBody("plan.md"),
+        id: segments[3],
+        name: typeof sent.name === "string" ? sent.name : "",
+      });
+    }
     if (rest === "text") return response({ markdown: "# Spec\n", version: 1 });
     if (rest === "blocks") return response([]);
     if (rest === "edits") return response({ applied: 1, version: versionBody(), changed: true });
@@ -296,7 +305,10 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
     if (rest.startsWith("followers")) return new Response(null, { status: 204 });
   }
   if (segments[2] === "comments" && segments.length >= 4) {
-    if (rest === "" || rest === "resolve") return response(commentBody());
+    if (rest === "" || rest === "resolve" || rest === "reopen" || rest === "reject") {
+      return response(commentBody());
+    }
+    if (rest === "accept") return response({ ...commentBody(), lost: false });
     if (rest.startsWith("followers")) return new Response(null, { status: 204 });
   }
   if (segments[2] === "messages" && segments.length >= 4) {
@@ -501,6 +513,21 @@ const refusals: readonly RefusalCase[] = [
     tool: "dispatch_resolve_comment",
     call: "comment named at a document version",
     args: { comment: `dispatch://DSP/artifact/plan-md@v2/comment/${UUID}` },
+  },
+  {
+    tool: "dispatch_reopen_comment",
+    call: "comment that is not a comment reference",
+    args: { comment: askRef },
+  },
+  {
+    tool: "dispatch_accept_suggestion",
+    call: "comment that is not a comment reference",
+    args: { comment: askRef },
+  },
+  {
+    tool: "dispatch_reject_suggestion",
+    call: "comment that is not a comment reference",
+    args: { comment: askRef },
   },
   {
     tool: "dispatch_comment",

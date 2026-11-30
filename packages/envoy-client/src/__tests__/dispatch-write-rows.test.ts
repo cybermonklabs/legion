@@ -292,9 +292,29 @@ const CASES: readonly WriteRowCase[] = [
     call: (client) => client.nameArtifactVersion("doc-1", { summary: "Named", actor }),
   },
   {
+    method: "renameArtifact",
+    route: "PATCH /api/v1/artifacts/{id}",
+    call: (client) => client.renameArtifact("doc-1", { name: "Notes.md", actor }),
+  },
+  {
     method: "resolveComment",
     route: "POST /api/v1/comments/{id}/resolve",
     call: (client) => client.resolveComment("comment-1", actor),
+  },
+  {
+    method: "reopenComment",
+    route: "POST /api/v1/comments/{id}/reopen",
+    call: (client) => client.reopenComment("comment-1", actor),
+  },
+  {
+    method: "acceptSuggestion",
+    route: "POST /api/v1/comments/{id}/accept",
+    call: (client) => client.acceptSuggestion("comment-1", actor),
+  },
+  {
+    method: "rejectSuggestion",
+    route: "POST /api/v1/comments/{id}/reject",
+    call: (client) => client.rejectSuggestion("comment-1", actor),
   },
   {
     method: "editComment",

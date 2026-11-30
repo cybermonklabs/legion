@@ -611,7 +611,10 @@ session may omit `--issue`: `LEGION_ISSUE` names its issue, and a bare issue num
 against the GitHub repository of the working directory. `dispatch doc-read` and `dispatch read`
 also accept `--ref` with a `dispatch://` reference, including `dispatch://PROJECT/artifact/<slug>`.
 `dispatch search` needs only `--query`. `dispatch edit-ask` and `dispatch resolve-ask` instead
-identify an existing ask with `--ask`, and `dispatch resolve-comment` a comment with `--comment`;
+identify an existing ask with `--ask`, and `dispatch resolve-comment`, `dispatch reopen-comment`,
+`dispatch accept-suggestion` and `dispatch reject-suggestion` a comment with `--comment`;
+`dispatch artifact-rename` names its document as a document write does, with `--issue` or
+`--project` plus `--artifact`, and the new name with `--name`;
 `dispatch follow` and `dispatch unfollow` each take one of the two, `--ask` for an ask or
 `--comment` for the comment thread that comment is in. No result carries a subscription topic:
 opening an ask, or replying to one with `dispatch comment --reply-to-ask`, makes the session a

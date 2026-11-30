@@ -143,6 +143,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
     client.docEdit("artifact-1", { ops: [{ op: "delete", find: "old" }], actor } as never),
   nameArtifactVersion: (client) =>
     client.nameArtifactVersion("artifact-1", { name: "v1", actor } as never),
+  renameArtifact: (client) => client.renameArtifact("artifact-1", { name: "Notes.md", actor }),
   getArtifactEvents: (client) => client.getArtifactEvents("artifact-1", 0, 200, AT),
   getArtifactReferences: (client) => client.getArtifactReferences("artifact-1"),
   getAsk: (client) => client.getAsk("ask-1", AT),
@@ -153,6 +154,9 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   getComment: (client) => client.getComment("comment-1", AT),
   commentBlocks: (client) => client.commentBlocks("comment-1"),
   resolveComment: (client) => client.resolveComment("comment-1", actor),
+  reopenComment: (client) => client.reopenComment("comment-1", actor),
+  acceptSuggestion: (client) => client.acceptSuggestion("comment-1", actor),
+  rejectSuggestion: (client) => client.rejectSuggestion("comment-1", actor),
   editComment: (client) => client.editComment("comment-1", { body: "Corrected.", actor }),
   deleteComment: (client) => client.deleteComment("comment-1", actor),
   commentHistory: (client) => client.commentHistory("comment-1", AT),

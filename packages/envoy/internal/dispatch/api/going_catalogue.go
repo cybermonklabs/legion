@@ -4,17 +4,18 @@ package api
 // graph, and serves it at GET /api/v1/going/catalogue and at GET /api/v2/going-actions, each
 // naming the rows of its own version.
 //
-// The catalogue is the dispatch tools that write, all but two: the specs in
+// The catalogue is the dispatch tools that write, all but the ones named below: the specs in
 // packages/contracts/src/dispatch-tools.ts that agents already operate Dispatch with all day,
 // each carried whole through contracts.DispatchTools — its own curated description, which is
-// what a model chooses on, and its own argument schema. The catalogue holds every tool that
-// writes but dispatch_review and dispatch_project_update, and that many actions is under the
-// count where a model's choice measurably falls apart, so the list is read whole: nothing
-// searches it, and no second schema is authored per route. It leaves the two out on purpose: a
-// review records an approval or a changes request in a person's name, dispatch_project_update
-// turns a check of a project on or off (its proven-sessions setting), and the loop that proposes
-// operations on Dispatch's graph must never propose either, so goingToolRoutes names no row for
-// them.
+// what a model chooses on, and its own argument schema. That many actions is under the count
+// where a model's choice measurably falls apart, so the list is read whole: nothing searches it,
+// and no second schema is authored per route. It leaves dispatch_review and
+// dispatch_project_update out on purpose: a review records an approval or a changes request in a
+// person's name, dispatch_project_update turns a check of a project on or off (its
+// proven-sessions setting), and the loop that proposes operations on Dispatch's graph must never
+// propose either. It leaves out dispatch_artifact_rename, dispatch_accept_suggestion,
+// dispatch_reject_suggestion and dispatch_reopen_comment too, so the loop proposes no rename, no
+// decision of a suggestion and no reopen. goingToolRoutes names no row for any of them.
 //
 // Which tools write is not a field a tool spec carries. goingToolRoutes names the rows of the
 // server's own table each tool writes, and buildGoingCatalogue holds every one of them to the

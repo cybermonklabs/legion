@@ -63,9 +63,8 @@ export interface AuthenticatedUser {
  *  `read` after the scopes it holds
  *  (`DISPATCH_TOKEN_SCOPES`), and `cut` names the past time it reads at, null for none and for
  *  every credential that writes. A Dispatch older than read-only tokens names neither. A Legion
- *  daemon's own broker token answers `["legion-status"]`: where Dispatch runs with
- *  `DISPATCH_LEGION_STATUS_SCOPE` on, that scope or `person` lets a credential write a Legion
- *  issue's status, take its `legion` label off, and move it out from under every labelled issue.
+ *  daemon's own broker token answers `["legion-status"]`, the scope that proves it for its step
+ *  records and its role-holder publications.
  *  The kind stays `agent` for a personal token holding `person`, because the kind names the
  *  credential and not the act; the person it acts for is `owner`.
  *

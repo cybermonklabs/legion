@@ -2413,6 +2413,9 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   artifactComment: "comment",
   artifactSuggest: "comment",
   resolveComment: "resolve-comment",
+  reopenComment: "reopen-comment",
+  acceptSuggestion: "accept-suggestion",
+  rejectSuggestion: "reject-suggestion",
   editComment: "edit-comment",
   deleteComment: "delete-comment",
   message: "message",
@@ -2429,6 +2432,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   // And a Markdown `--path` file's bytes, the same check of a file.
   fileRoundTrip: "artifact",
   docEdit: "doc-edit",
+  renameArtifact: "artifact-rename",
   requestApproval: "request-approval",
   planApprove: "plan-approve",
   reviewArtifact: "review",

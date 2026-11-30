@@ -671,14 +671,11 @@ export const ISSUE_UPDATE_PATCH_FIELDS = [
 ] as const;
 
 const ISSUE_UPDATE_OPTIONS_RULE =
-  "include_children, unlink_children and include_parent go with status, and with reason when the status is done, and with no other field. include_children does not go with unlink_children, or with status done.";
+  "include_children, unlink_children and include_parent go with status, and with reason when the status is done, and with no other field. include_children does not go with unlink_children.";
 const ISSUE_UPDATE_RULE = `${ISSUE_UPDATE_FIELDS_RULE} ${ISSUE_UPDATE_DONE_RULE}; ${ISSUE_UPDATE_REASON_RULE}; ${ISSUE_UPDATE_LABELS_RULE}. ${ISSUE_UPDATE_OPTIONS_RULE}`;
 
 /** The refusal of the parts of the options' rule `input` breaks, or undefined when it keeps it or
- *  sets no option to true. An option set to false asks for nothing, so the rule does not read it.
- *  include_children with done closes the open issues under the issue, which Dispatch takes only
- *  from a person signed in at a browser: a call of this tool presents a token, so it is refused
- *  here, before its reason is posted. */
+ *  sets no option to true. An option set to false asks for nothing, so the rule does not read it. */
 function issueStatusOptionsProblem(input: Readonly<Record<string, unknown>>): string | undefined {
   const options = issueStatusOptionsOf(input);
   const optionInput = input as {
@@ -693,10 +690,6 @@ function issueStatusOptionsProblem(input: Readonly<Record<string, unknown>>): st
     [
       !(optionInput.include_children === true && optionInput.unlink_children === true),
       "include_children does not go with unlink_children. The open children move with the issue or leave it, so name one of the two.",
-    ],
-    [
-      !(optionInput.include_children === true && optionInput.status === "done"),
-      "include_children does not go with status done. Only a person who is signed in at a browser can close the open issues under an issue together with it, and this call presents a token. That person does it on the issue's page in Dispatch: Close issue, then Move them with it.",
     ],
     [
       typeof optionInput.status === "string",
@@ -981,9 +974,10 @@ const BODY_BLOCK_RULE =
   "message: ask the question in the issue's own document, as a decision block there, or open an " +
   "ask with `dispatch ask`.";
 
-/** How dispatch_resolve_comment, dispatch_edit_comment, dispatch_delete_comment,
- *  dispatch_follow and dispatch_unfollow each name the comment they act on, written once so the
- *  five say it the same way. */
+/** How dispatch_resolve_comment, dispatch_reopen_comment, dispatch_accept_suggestion,
+ *  dispatch_reject_suggestion, dispatch_edit_comment, dispatch_delete_comment, dispatch_follow and
+ *  dispatch_unfollow each name the comment they act on, written once so the eight say it the same
+ *  way. */
 const COMMENT_ARGUMENT =
   "Comment id (uuid), or a dispatch://KEY/comment/<id> or " +
   "dispatch://PROJECT/artifact/<slug>/comment/<id> reference; a reference accepts an " +
@@ -1629,13 +1623,7 @@ export const dispatchToolSpecs = [
       `${ISSUE_STATUSES.join(", ")}; outside Legion, move it yourself as the work advances; inside ` +
       "Legion the daemon moves it. labels_add adds labels and keeps every label the issue holds; " +
       "labels replaces the whole set, so a label it does not name is removed, and the two never " +
-      "go together. On a Legion issue, where Dispatch runs with " +
-      "DISPATCH_LEGION_STATUS_SCOPE on, it refuses a status write, the removal of the legion label, " +
-      "and a move out from under every labelled issue (403 LEGION_STATUS_SCOPE_REQUIRED) unless the " +
-      "credential holds the person or legion-status scope. The one exception is an architect of an " +
-      "issue above, once its claim is ready: its own broker token writes the status done, backlog, " +
-      "icebox or triage (not done with include_children, and with neither unlink_children nor " +
-      "include_parent). A non-empty external_links is " +
+      "go together. A non-empty external_links is " +
       "merged into the issue's existing links by URL, so linking the pull request you just opened " +
       "keeps every earlier link; an empty external_links removes every link instead. components " +
       "replaces the issue's own attachment. Closing an issue " +
@@ -1651,9 +1639,9 @@ export const dispatchToolSpecs = [
       "this rule, it refuses a status or parent change that breaks it with 409 " +
       "PARENT_STATUS_CONFLICT, which names each issue that holds it. include_children, " +
       "unlink_children and include_parent tell Dispatch what to do with those issues. Each goes " +
-      "with status alone, and with reason when the status is done. include_children does not go " +
-      "with done: only a person signed in at a browser closes the open issues under an issue " +
-      "together with it, on the issue's page. " +
+      "with status alone, and with reason when the status is done, and include_children does not " +
+      "go with unlink_children. With status done, include_children closes the open issues under " +
+      "the issue together with it. " +
       "A closed issue still takes messages and comments, though not asks or artifacts; of this " +
       "tool's fields it takes only a board move " +
       "(before, after), components, " +
@@ -1684,7 +1672,7 @@ export const dispatchToolSpecs = [
       include_children: z
         .boolean()
         .describe(
-          "With status, also write that status on each open issue under this issue, at any depth, whose status is in another group. Not with status done, which this tool refuses before anything is sent: only a person who is signed in at a browser can close the open issues under an issue together with it, on the issue's page in Dispatch (Close issue, then Move them with it)."
+          "With status, also write that status on each open issue under this issue, at any depth, whose status is in another group: with status done, it closes them together with this issue. Not with unlink_children."
         )
         .optional(),
       unlink_children: z
@@ -1818,13 +1806,8 @@ export const dispatchToolSpecs = [
       "the issue and decide again. A claim whose session is no longer running may be " +
       "taken: the takeover is recorded on the issue and the session that lost it is told. A claim is not the " +
       "issue's status — claiming moves nothing, and the result names who moves the status: you, with " +
-      "dispatch issue-update, or Legion's daemon on an issue it runs. On such an issue, where " +
-      "Dispatch runs with DISPATCH_LEGION_STATUS_SCOPE on, it refuses a status write from a " +
-      "credential that holds neither the person nor the legion-status scope " +
-      "(403 LEGION_STATUS_SCOPE_REQUIRED), but an architect of an issue above writes done, backlog, " +
-      "icebox or triage with its own broker token once its claim is ready. Otherwise the daemon " +
-      "undoes a status that anyone else " +
-      "writes. A claim is released by its holder or any human, and by " +
+      "dispatch issue-update, or Legion's daemon on an issue it runs, which undoes a status that " +
+      "anyone else writes there. A claim is released by its holder or any human, and by " +
       "any agent once the holder's session is no longer running. " +
       ISSUE_REFERENCE,
     arguments: (z) => ({
@@ -2038,9 +2021,22 @@ export const dispatchToolSpecs = [
     description:
       "Resolve a review comment thread once it has been addressed - typically your own comment " +
       "after the document was fixed. Any session or human may resolve any open comment on an " +
-      "open issue or project document. To reopen a resolved comment, the credential must hold " +
-      "the person scope: a browser sign-in, or a personal token that holds it. " +
+      "open issue or project document; dispatch reopen-comment reopens a resolved thread. " +
       "Not for asks: use dispatch resolve-ask.",
+    arguments: (z) => ({
+      comment: z.string().describe(COMMENT_ARGUMENT),
+    }),
+    strict: true,
+  },
+  {
+    name: "dispatch_reopen_comment",
+    example: { comment: "01234567-0000-4000-8000-000000000001" },
+    description:
+      "Reopen a resolved comment thread, so it reads as open again, as this session's write. Any " +
+      "session or human may reopen any resolved thread on an open issue or project document; a " +
+      "thread of a closed issue is refused 409 ISSUE_CLOSED. Name the thread's first comment: a " +
+      "reply, or a comment in an ask's thread, is refused 400 INVALID_COMMENT. " +
+      "dispatch resolve-comment resolves the thread again.",
     arguments: (z) => ({
       comment: z.string().describe(COMMENT_ARGUMENT),
     }),
@@ -2186,6 +2182,41 @@ export const dispatchToolSpecs = [
         .optional(),
     }),
     validation: documentOwnerValidation(true, true),
+  },
+  {
+    name: "dispatch_accept_suggestion",
+    example: { comment: "01234567-0000-4000-8000-000000000001" },
+    description:
+      "Accept a suggestion made with dispatch suggest: Dispatch writes its replacement in place " +
+      "of the quoted text, as a new version of the document named after the suggestion, and " +
+      "resolves its thread, as this session's write. Any session or human may decide any " +
+      "suggestion on an open issue or project document, once: a suggestion already accepted or " +
+      "rejected is refused 409 ALREADY_ACTIONED, a comment that is no suggestion 400 " +
+      "INVALID_SUGGESTION, a deleted suggestion 409 POST_DELETED, one whose quoted text the " +
+      "document no longer holds 409 ANCHOR_ORPHANED (close its thread with dispatch " +
+      "resolve-comment), and one on a closed issue 409 ISSUE_CLOSED. The result says so when a " +
+      "change made at the same time has already taken the accepted text out of the live document.",
+    arguments: (z) => ({
+      comment: z.string().describe(COMMENT_ARGUMENT),
+    }),
+    strict: true,
+  },
+  {
+    name: "dispatch_reject_suggestion",
+    example: { comment: "01234567-0000-4000-8000-000000000001" },
+    description:
+      "Reject a suggestion made with dispatch suggest: Dispatch takes it out of the document, " +
+      "which keeps the text the suggestion would have replaced, and resolves its thread, as this " +
+      "session's write. Any session or human may decide any suggestion on an open issue or " +
+      "project document, once: a suggestion already accepted or rejected is refused 409 " +
+      "ALREADY_ACTIONED, a comment that is no suggestion 400 INVALID_SUGGESTION, a deleted " +
+      "suggestion 409 POST_DELETED, one whose quoted text the document no longer holds 409 " +
+      "ANCHOR_ORPHANED (close its thread with dispatch resolve-comment), and one on a closed " +
+      "issue 409 ISSUE_CLOSED.",
+    arguments: (z) => ({
+      comment: z.string().describe(COMMENT_ARGUMENT),
+    }),
+    strict: true,
   },
   {
     name: "dispatch_edit_comment",
@@ -3055,6 +3086,32 @@ export const dispatchToolSpecs = [
     },
   },
   {
+    name: "dispatch_artifact_rename",
+    example: { issue: "DSP-1", artifact: "plan.md", name: "Rollout plan.md" },
+    description:
+      "Correct the name of an issue's or a project's document, the title a reader sees, and " +
+      "nothing else: its slug, the dispatch:// reference it gives and the part it plays (an " +
+      "issue's plan, Verification document or decisions document) do not move, so every " +
+      "reference to it still reads it. The rename is this session's write. Dispatch refuses a " +
+      "name another document of the owner holds, as its name or as the slug it gives (409 " +
+      "ARTIFACT_NAME_TAKEN); a name whose slug is that of an issue's plan, Verification document " +
+      "or decisions document, on a document that is not that one (400 ARTIFACT_ROLE_NAME); the " +
+      "issue's spec, whose name does not change (400 ARTIFACT_PRIMARY); an uploaded file or " +
+      "picture (400 ARTIFACT_KIND_MISMATCH); a name that is blank or too long (400 " +
+      "INVALID_ARTIFACT); and a document of a closed issue (409 ISSUE_CLOSED). To change a " +
+      `document's text, use dispatch doc-edit. ${OWNER_REFERENCE}`,
+    arguments: (z) => ({
+      issue: z.string().describe(ISSUE_REFERENCE).optional(),
+      project: z.string().describe("Project key owning the document.").optional(),
+      artifact: z.string().describe("The document to rename: its artifact id, slug, or filename."),
+      name: z
+        .string({ min: 1 })
+        .describe("The document's new name; its slug and its dispatch:// reference stay."),
+    }),
+    validation: documentOwnerValidation(true),
+    strict: true,
+  },
+  {
     name: "dispatch_read",
     example: { issue: "DSP-1" },
     description:
@@ -3387,9 +3444,8 @@ export const dispatchToolSpecs = [
     name: "dispatch_project_update",
     example: { project: "CORE", proven_sessions: "on" },
     description:
-      "Turn a project's proven-sessions setting on or off. With it on, an architect's write of an " +
-      "issue's spec or Verification document passes only on a credential that proves the " +
-      "architect's session. A role-holder publication then passes only on a credential that " +
+      "Turn a project's proven-sessions setting on or off. With it on, a role-holder publication " +
+      "passes only on a credential that " +
       "proves legion-daemon:<project>, or legion-daemon:<P> of another project's daemon on a " +
       "broker token that names P. A result recorded on an issue of the project then stores the " +
       "role its session holds only on a credential that proves that session, and no role on any " +
@@ -3401,8 +3457,8 @@ export const dispatchToolSpecs = [
       "person scope. A token scoped to one project gets 403 PROJECT_SCOPE for a project that " +
       "does not exist and for a private project that it does not name. Only the project's " +
       "roll-out issue turns it on, once the project's daemon and pods write with their own " +
-      "tokens. Turned on before that, it stops every architect write and every role-holder " +
-      "publication on the shared token, and stores every result recorded on the shared token " +
+      "tokens. Turned on before that, it stops every role-holder publication on the shared " +
+      "token, and stores every result recorded on the shared token " +
       "with no role, until a person turns it off. The answer names the " +
       "project and the setting as Dispatch stored it.",
     arguments: (z) => ({

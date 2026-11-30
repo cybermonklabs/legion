@@ -83,9 +83,9 @@ export const BROKER_REQUEST_REASON_MAX = 400;
  *  mark on the token and not a scope a credential acts under, so no act records it, and
  *  `DISPATCH_SCOPES` and `ActorActSchema` keep `person`, `approve` and `p0` alone.
  *  `GET /api/v1/whoami` also names `legion-status` for a Legion daemon's own
- *  broker token, which holds it alone (`WhoamiResponse`): it is that token's leave to write a
- *  Legion issue's status where Dispatch runs with `DISPATCH_LEGION_STATUS_SCOPE` on, so no act
- *  records it either, and no personal token can hold it. */
+ *  broker token, which holds it alone (`WhoamiResponse`): it proves that token for the daemon's
+ *  step records and its role-holder publications, so no act records it either, and no personal
+ *  token can hold it. */
 export const DISPATCH_TOKEN_SCOPES = ["person", "approve", "p0", "read"] as const;
 export type DispatchTokenScope = (typeof DISPATCH_TOKEN_SCOPES)[number];
 
@@ -317,9 +317,8 @@ export const ProjectSchema = z
      *  `PUT /api/v1/projects/{key}/default-repository` sets and clears it. Absent when the
      *  project has none, and from a Dispatch older than the field. */
     default_repo: z.string().optional(),
-    /** Whether the project needs a credential that proves the session: when it is on, an
-     *  architect's write of an issue's spec or Verification document passes only on a credential
-     *  that proves the architect's session, and a role-holder publication only on one that proves
+    /** Whether the project needs a credential that proves the session: when it is on, a
+     *  role-holder publication passes only on a credential that proves
      *  `legion-daemon:<project>`. Off by default. Dispatch always answers it. */
     proven_sessions: z.boolean(),
     created_at: z.string(),
