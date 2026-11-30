@@ -9,8 +9,8 @@ import re
 from ci_filter_coverage import error, step_label
 
 
-# The action that reads a job's `go test -json` report and writes one result for each check whose
-# test ran (packages/envoy/cmd/ci-report).
+# The path of the step this rule looks for: a job with a step whose uses: names it is held to
+# REPORT_FORMS.
 RESULTS_ACTION = "./.github/actions/dispatch-results"
 
 

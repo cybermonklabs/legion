@@ -336,6 +336,29 @@ expect --masks 0 \
 lacks_line "--masks prints no ::add-mask::https: line" '^::add-mask::https:$'
 expect --outputs 0 "${url_outputs[@]}"
 
+echo "case: a URL's host ends at a port, and a host of one dot has no suffix"
+# The host form of a URL is the text between :// and the next / or :, so a port is in neither its
+# host nor its suffix form; the suffix form is the host without its first label only when the
+# rest holds a dot, so a host of one dot has none. Neither value ends in /, so neither has a
+# trimmed form. The dispatch_url lines take the place of the placeholder's four, which sort after
+# the six of broker_audience and broker_url, as theirs do.
+before_dispatch=("${forms[@]:0:6}")
+after_dispatch=("${forms[@]:10}")
+on "dispatch_url with a port" "$(variant '.dispatch_url = "https://dispatch.private.example:8443/api"')"
+expect --forms 0 \
+  "${before_dispatch[@]}" \
+  "dispatch_url host dispatch.private.example" \
+  "dispatch_url suffix private.example" \
+  "dispatch_url value https://dispatch.private.example:8443/api" \
+  "${after_dispatch[@]}"
+lacks_line "no host or suffix line of --forms holds the port 8443" '^[^ ]+ (host|suffix) .*8443'
+on "dispatch_url of a host of one dot" "$(variant '.dispatch_url = "https://dispatch.example"')"
+expect --forms 0 \
+  "${before_dispatch[@]}" \
+  "dispatch_url host dispatch.example" \
+  "dispatch_url value https://dispatch.example" \
+  "${after_dispatch[@]}"
+
 echo "case: a failure of the parse"
 said=$(printf '"%s"' "$(planted)" | jq '.[]' 2>&1 || true)
 echo "    $(jq --version 2>&1) printed: $said"

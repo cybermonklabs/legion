@@ -775,8 +775,8 @@ envoy's Go build, vet, format, generated-code and migration checks (envoy-go-bui
 format, generated-contract and pmdoc checks, the vet of the module as darwin compiles it,
 the edited-migrations check, and the build and pack of the envoy commands,
 with the tests of internal/dispatch/architecture/notes, internal/runnerlog,
-internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check and cmd/ci-report,
-whose one run this is (envoy-go's unit step leaves them out), the architecture-note check over
+internal/dispatch/specgraph, cmd/architecture-check and cmd/spec-check, whose one
+run this is (envoy-go's unit step leaves them out), the architecture-note check over
 this repository's own notes through the composite action
 .github/actions/architecture-check, and the spec-file check over its .dispatch/spec
 through the composite action .github/actions/spec-check. gofmt -l . walks every .go
@@ -2490,11 +2490,143 @@ with but its own tip.
 
 ## Why the lint job holds each of its scopes
 
-The ci-ok-report step is the whole of this job's GitHub writing: it posts a failing ci-ok
-with `checks: write` and names the run's jobs in it with `actions: read`. `contents: read`
-is the checkout's. The daemon API contract check reads no pull request: it fetches its base
-from origin with git, with no token. The pull request's text is the `pr-title` job's, which
-declares the scopes its own routes read.
+The ci-ok-report step is the whole of this job's GitHub writing but one: it posts a failing ci-ok
+with `checks: write` and names the run's jobs in it with `actions: read`. The quality report is
+the one: its post step uses `checks: write` for the `quality-report` check run, and its report
+step reads this job's own record with `actions: read`, for the queue wait its busy limit tests
+(.github/ci-notes/ci.md#the-quality-report-in-the-lint-job). `contents: read` is the checkout's.
+The daemon API contract check reads no pull request: it fetches its base from origin with git,
+with no token. The pull request's text is the `pr-title` job's, which declares the scopes its own
+routes read.
+
+## The census of file classes and the ShellCheck error gate
+
+The root .gitattributes gives every tracked path one value of the attribute `quality-class`: its
+class. Git, not a program of this repository, decides a path's class: `git check-attr` and the
+pathspec `:(attr:quality-class=NAME)` read the file, and the last line of it that matches a path
+sets that path's value, so each path has exactly one. tools/quality/internal/census/classes.go
+holds the table of classes: for each, the tools of the quality report that read its files, or the
+reason no tool reads them.
+
+Three fallback lines class a file by its directory: a file in a `bin/` directory or under
+packages/daemon/docker/ is `shell`, and a file under packages/dispatch/e2e/ is `text`. Every line
+of a file kind comes after them, so a file whose kind a line names takes that kind's class. A
+file of a kind no line names, under one of those directories, keeps the fallback's class: under
+packages/daemon/docker/ that is `shell`, which ShellCheck then reads. So a new kind of file there
+needs its own line.
+
+The lint job's step "Check every tracked path has a quality class" refuses a path with no class
+value and names it: `git ls-files ':(attr:!quality-class)' ':(attr:-quality-class)'
+':(attr:quality-class)'` lists each path whose attribute is unspecified, unset (a line
+`x -quality-class`) or set with no value (a bare `quality-class`). The ShellCheck gate below reads
+the `shell` class, and a shell file with no class is one it would never read. The step also
+refuses a tracked .gitattributes outside the root: one could move files into or out of `shell`
+where the gate's sweep trigger, which watches the root file alone, cannot see it. A value the
+table does not hold passes that step, since the path has a value, and fails the quality report's
+check instead (`tools/quality/internal/census/census.go#Check` counts it, `set` and `unset`
+among them, as unknown). To add a class, add its line to .gitattributes and its row to
+classes.go: the census package's tests TestRootGitattributesUsesOnlyKnownClassesAndEveryClass
+and TestRootGitattributesSetsEveryClassByValue hold the two to each other.
+
+The lint job's step "Check every shell file the change adds or edits with ShellCheck at error
+severity" runs ShellCheck 0.11.0, the one the actionlint image of .github/ci-images.yaml carries,
+with `--norc --severity=error` over the `shell`-class files that a pull request or a merge group
+adds or changes: `git diff --no-renames --diff-filter=d` from the event's base commit to the
+checked-out commit, through the pathspec `:(attr:quality-class=shell)`. The step is written
+inline, with Git and that image alone, so it adds no script, no harness and no gate file. When the
+change edits .gitattributes or .github/workflows/ci-job-lint.yaml, it reads every `shell`-class
+file instead, because a reclassified file or a new ShellCheck then reaches files the diff does not
+list. `--norc` and no `-x` make the result for each file depend on that file alone, so once main
+holds no error, the changed files are the whole set that can hold a new one. On a pull request the
+base is `pull_request.base.sha`, which can be older than the merge ref's first parent: that only
+adds files to the set, never removes one. `!cancelled()` lets the step report beside a failed
+census step or any earlier failed step. When the `shell` class lists no tracked file, the step
+prints UNKNOWN and fails: an edit of .gitattributes that leaves the class empty passes the census
+step, since every path still has a value, and would leave this step nothing to read and a pass. A
+typo in one pattern that leaves the class non-empty is the quality report's to show, as an unknown
+class value. A dispatched run of main skips the step, as it skips the daemon API contract step of
+the same job (`.github/workflows/ci-job-lint.yaml#check-daemon-api-contract.sh`): the change has
+merged, and no base is there to compare with.
+
+Each container runs one ShellCheck process per file, with `--` before the file's name, and 1 CPU.
+One ShellCheck process holds the memory of every file it read, so a process over many files grows
+past what the runner holds and is killed with no finding printed. A process per file holds only
+that file, but the largest shell files still need more than a share of the runner: each of the
+two largest takes gigabytes alone, one of them more than 4 GiB. So a file of 400 KiB or more runs
+alone, one after another, capped at the runner's available memory less 1 GiB (4 GiB at least),
+and every other file runs 32 to a container, capped at 4 GiB with no swap, as many at once as the
+available memory holds in 4 GiB parts, at least one and no more than the CPUs. The caps keep one
+file that grows past them from taking the runner's memory: the kernel kills that file's
+ShellCheck alone, and the loop prints an error naming the file and the status. A file with a
+finding prints it in gcc form, and its status 1 needs no other line. A container that ends
+non-zero makes xargs exit 123, as does a `docker run` that cannot start its container (status
+125); xargs exits 125 when a run is killed and 127 when it cannot start docker at all; each fails
+the step. With no changed `shell` file, xargs runs nothing and the step exits 0.
+
+## The quality report in the lint job
+
+The last steps of the lint job build tools/quality/cmd/quality and run `quality report`: for each
+of eight standard linters (golangci-lint, tsc, dependency-cruiser, Knip, ShellCheck, sqruff, ryl
+and markdownlint), the findings the change adds, removes and keeps, read on the merge commit's
+first parent (the base) and on the merge commit (the head), with the head's tool versions and the
+base's configuration files. A tool runs only when the change touches a file of a class it reads
+(tools/quality/internal/census/classes.go), so with no such file the report installs nothing.
+The job summary holds the table and the findings, the artifact `quality-report` holds
+report.json for 30 days, and a step posts the check run `quality-report` on the pull request's
+head.
+
+The steps run in the lint job, which every pull-request run already starts, and not in a job of
+their own: a job of its own would add one runner allocation and one queue wait to every non-draft
+push, and the shared runner pool is full at its busiest hours; it would repeat the checkout and
+setup this job has already done; and it would hold the daemon's read of the head's checks open
+while it ran (`packages/daemon/internal/daemon/merge_state_query.go#headChecks` waits on every
+running check run).
+
+The build and report steps run on `pull_request` alone, never on a merge group or a dispatch, so
+the merge queue runs none of it. Each step carries `continue-on-error`, and the report step has
+`timeout-minutes: 15` beside the report's own deadline of 14 minutes, so a finding, a tool that
+cannot read its input or a hang never fails lint, and ci-ok never depends on the report. The
+deadline starts with the report, so it covers the git reads, the base worktree's checkout (a
+partial clone fetches each base blob then) and the queue read as well as the tools. The step
+passes `--job-timeout` the job's own limit (`JOB_TIMEOUT_MINUTES`), and the report ends earlier
+where that limit, counted from the job's start, leaves less than 3 minutes for the upload, the
+check and the job's end; the summary names such a deadline, and with no time left each selected
+tool's row is FAILED, naming the job's limit. The job's start is the `started_at` of the record
+the queue read reads; when that read fails, it is the start of the step's Runner.Worker process,
+read from /proc as `.github/scripts/gh-read.sh#_gh_read_deadline` reads it
+(`tools/quality/internal/busy/busy.go#WorkerStart`). With neither, nothing keeps the report
+inside the job's limit, so it sheds the whole-tree tools, as the busy limit below does, and says
+why. The token the step passes reaches the queue read alone: the report takes `GH_TOKEN` out of
+its environment before it starts a tool, git or docker. On a runner (`GITHUB_ACTIONS=true`) the
+report removes none of its worktrees or files, since GitHub throws the runner away, so no cleanup
+runs between the summary and the step's limit. The report's verdict is the check run
+`quality-report`, posted complete through .github/scripts/post-check-run.sh, which no ruleset
+requires. It is failure when a tool could not read its input, ran past its deadline or was not at
+its pin (a FAILED row), or when a path has no class or one the table does not hold. A failed
+check is read by Legion's daemon, which wakes the pull request's roles on "`<head>` failed
+quality-report", so a role sees a tool that could not read the change as it sees any failed
+check. It is neutral when a row is PARTIAL and none is FAILED: the tool ran, and the change holds
+files it did not read (a TypeScript or JavaScript file in no tsc program, a Go file that the
+default build tags leave out); the row keeps the counts of what it read, and the summary names
+each file it did not, so the row is neither clean nor failed. GitHub and the daemon count neutral
+as passed. Otherwise it is success. A new finding never fails it. The report writes the
+conclusion into `conclusion` beside summary.md, and the post step posts failure when the file is
+missing, as it is when the step's limit ended the report. A fork's read-only token cannot post a
+check run, so the post step skips a fork's pull request; its job summary still holds the report.
+
+Rule 4 of .github/scripts/check-ci-filters.sh needs a Run of a gate on the lint job to claim the
+build's go command, and no gate file is added for it, since no new Python file is: the Run is in
+.github/ci-gates/lint.go_notices.py, one of the job's two gates. So a change to the quality
+command's own closure also runs the notices step and the release-path check. The tools module's
+unit tests run in the text-checks job and block like any test; the ones that need a real linter
+skip there (no step sets QUALITY_REQUIRE_TOOLS), since the report's own run on every pull request
+reads the real tools.
+
+The report sheds the four tools that read a whole tree (golangci-lint, tsc, dependency-cruiser and
+Knip) when the lint job waited more than 5 minutes for its runner, which it reads from its own
+job's record, and says so in their rows. The repository variable `QUALITY_REPORT=off` (Settings,
+Secrets and variables, Actions, Variables) turns the build and the report off at once, without a
+commit; deleting the variable turns them on again.
 
 ## Why every Biome step prints every warning and error
 
@@ -3154,11 +3286,10 @@ envoy's Go build, vet, format, generated-code and migration checks: the Go forma
 two generated-code checks, the vet of the module as darwin compiles it, the check that no
 migration a database may have run is edited, and the build and pack of the envoy commands. It
 also runs the tests of internal/dispatch/architecture/notes, internal/runnerlog,
-internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check and cmd/ci-report, whose
-one run this is (envoy-go's unit step leaves them out), the architecture-note check over this
-repository's own .dispatch/architecture through the composite action
-.github/actions/architecture-check, and the spec-file check over its .dispatch/spec through the
-composite action .github/actions/spec-check,
+internal/dispatch/specgraph, cmd/architecture-check and cmd/spec-check, whose one run this is
+(envoy-go's unit step leaves them out), the architecture-note check over this repository's own
+.dispatch/architecture through the composite action .github/actions/architecture-check, and the
+spec-file check over its .dispatch/spec through the composite action .github/actions/spec-check,
 both of which other repositories can call. These come back on every push; the slow half, the
 envoy-go job (the module's unit tests, the container-backed NATS matrix and the integration
 suite), and the script tests, envoy-go-checks, are slow suites
@@ -3747,8 +3878,7 @@ run compiles it. One step after another, only the first suite that built each pa
 Queued in the pool, the four Dispatch suites of 2026-11-27 started within 16 s of each other and
 each compiled ./cmd/dispatch again (66.8, 31.2, 16.3 and 16.6 s of CPU, job 140590752284), and a
 compile beside the suites shares the processors with rows that read real clocks. So the job
-compiles each command once, before the pool starts any suite, ./cmd/ci-report and ./cmd/spec-check
-among them, which the fixture CI job's suite builds beside the CI-result stack's four.
+compiles each command once, before the pool starts any suite.
 
 The suites are queued longest first by each suite's wall in the pool after that build, so that
 the shorter ones fill the other cores around the longest. For ten of them that wall is the
@@ -3760,10 +3890,7 @@ The three that joined the job after that probe are placed by their walls in job 
 the CI-result suite 56.3 s, queued after claude-envoy's stall, and the role topics 16.4 s and the
 refused result 17.0 s, queued after the comment mention. The result-role suite joined the job
 after that job and has no wall measured in the pool yet; it is queued last, after the
-moved-approval advice, the suite whose rows it is built like. The fixture CI job's suite
-(ci-report.live.test.ts and ci-report-long-output.live.test.ts in one bun test) took 30 s as a
-step after the CI-result suite in run 46101801634, and is queued after the broker credential
-tests.
+moved-approval advice, the suite whose rows it is built like.
 
 ## What the refill live proof shows
 

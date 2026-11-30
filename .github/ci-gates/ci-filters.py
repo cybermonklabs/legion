@@ -78,6 +78,10 @@ GATE = with_reads(GATE, [
     Read('**/*.go', "filter ci_filters held **/*.go by hand before the filters were computed: it selected 78 file(s) no other read of this gate declares", but=('**/*_test.go',)),
     Read('**/go.mod', "filter ci_filters held **/go.mod by hand before the filters were computed: it selected 1 file(s) no other read of this gate declares"),
     Read('**/go.sum', "filter ci_filters held **/go.sum by hand before the filters were computed: it selected 1 file(s) no other read of this gate declares"),
+    # The check asks each workspace a Run names for its workspace file (`go env GOWORK`, `go work
+    # edit -json`) and lists the closures through it, so the go.work of any workspace moves what it
+    # computes: the one under tools, which binds a module no Run of this gate lists, among them.
+    Read('**/go.work', "check-ci-filters.sh reads each workspace's go.work, whose use lines move every closure it lists"),
     Read('packages/daemon/**', "filter ci_filters held packages/daemon/** by hand before the filters were computed: it selected 808 file(s) no other read of this gate declares", but=('**/*_test.go',)),
     Read('packages/envoy/**', "filter ci_filters held packages/envoy/** by hand before the filters were computed: it selected 1536 file(s) no other read of this gate declares", but=('**/*_test.go',)),
 ])
