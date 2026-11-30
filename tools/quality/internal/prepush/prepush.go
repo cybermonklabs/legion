@@ -155,6 +155,13 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 	if err != nil {
 		return run.CIResult{}, err
 	}
+	// A run that stops before its jobs start has no logs to keep: its directory goes.
+	started := false
+	defer func() {
+		if !started {
+			removeTree(inv, stderr)
+		}
+	}()
 	var plan run.CIPlan
 	if o.overlay != "" {
 		var marked run.CIPlan
@@ -268,6 +275,7 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 		// GOMAXPROCS is the CPUs this process may use, a container's CPU limit among them.
 		jobs = min(runtime.GOMAXPROCS(0), 8)
 	}
+	started = true
 	res, err := run.ExecuteCI(ctx, plan, sel, run.ExecOptions{
 		Workspace: tree.Dir, Home: filepath.Join(filepath.Dir(tree.Dir), "home"), Out: inv, Jobs: jobs,
 		Path: []string{bin}, BasePath: basePath, BaseEnv: baseEnv,

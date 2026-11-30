@@ -349,3 +349,40 @@ func TestARunKeepsItsFilesBesideTheTree(t *testing.T) {
 		t.Fatalf("RUNNER_TEMP is under TMPDIR: %+v", r)
 	}
 }
+
+// A run that stops on an error before its jobs start leaves no directory of its own beside the
+// tree, where a run that reaches its jobs keeps one, its logs.
+func TestARunThatStopsEarlyLeavesNoRunDirectory(t *testing.T) {
+	co := runCheckout(t, "  lint:\n    needs: changes\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Lint\n        run: echo lint\n")
+	opts := runOptions(t, co, "")
+	var stdout, stderr bytes.Buffer
+	res, err := Run(context.Background(), opts, &stdout, &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := filepath.Dir(res.Logs)
+	kept := entries(t, runs)
+	if !slices.Contains(kept, filepath.Base(res.Logs)) {
+		t.Fatalf("the run's directory %s is not in %s: %v", res.Logs, runs, kept)
+	}
+	opts.mutate = func(*run.CIPlan) error { return errors.New("a planted error") }
+	if _, err := Run(context.Background(), opts, &stdout, &stderr); err == nil {
+		t.Fatal("the planted error did not stop the run")
+	}
+	if after := entries(t, runs); !slices.Equal(after, kept) {
+		t.Fatalf("the run that stopped early left %v beside the tree, where %v were", after, kept)
+	}
+}
+
+func entries(t *testing.T, dir string) []string {
+	t.Helper()
+	list, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range list {
+		names = append(names, e.Name())
+	}
+	return names
+}
