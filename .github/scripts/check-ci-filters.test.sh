@@ -6404,18 +6404,57 @@ done
 results_refused "a reporting job without id-token: write" \
   "$refused_at job go-checks has no \`id-token: write\` in its permissions: rule 27 (b)" \
   $'\n      id-token: write' ""
-# (c) A save in go-checks, each part of formal-models' corpus-save the rule holds, and the `if:` it
-# had when the file ran on a push, which the depth replaced.
+# (c) A save in go-checks in each form cache_save reads: actions/cache/save, actions/cache, a
+# setup-go whose cache input is not false, a local action one of whose steps saves one, and a local
+# action the rule cannot read; a setup-go with `cache: false`, which saves none and passes; each
+# part of formal-models' corpus-save the rule holds; and an `if:` of corpus-save on
+# github.event_name in place of the depth.
 results_refused "a cache save in go-checks" "$refused_at job go-checks step save saves a cache (actions/cache/save): rule 27 (c)" \
   "$(results_step checks)" \
   $'      - id: save\n        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: ~/go/pkg/mod\n          key: go-envoy-test-x\n'"$(results_step checks)"
+results_refused "an actions/cache step in go-checks" \
+  "$refused_at job go-checks step cache saves a cache (actions/cache, whose post step saves): rule 27 (c)" \
+  "$(results_step checks)" \
+  $'      - id: cache\n        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: ~/go/pkg/mod\n          key: go-envoy-test-x\n'"$(results_step checks)"
+results_setup_go=$'      - id: setup-go\n        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0\n        with:\n          go-version-file: mod/go.mod'
+results_refused "a setup-go in go-checks with no cache input" \
+  "$refused_at job go-checks step setup-go saves a cache (actions/setup-go, whose cache input is not false): rule 27 (c)" \
+  "$(results_step checks)" "$results_setup_go"$'\n'"$(results_step checks)"
+printf '%s\n' "$results_passing" > "$results"
+printf '%s\n' "$caller_passing" > "$caller"
+replace "$results" "$(results_step checks)" "$results_setup_go"$'\n          cache: false\n'"$(results_step checks)"
+run_check "$root"
+check "passes with a setup-go in go-checks whose cache is false" "$(is "$status" 0)"
+mkdir -p "$root/.github/actions/saver"
+cat > "$root/.github/actions/saver/action.yml" <<'YAML'
+name: Saver
+description: A local action one of whose steps saves a cache.
+runs:
+  using: composite
+  steps:
+    - name: Save the Go modules
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/go/pkg/mod
+        key: go-envoy-test-x
+YAML
+results_refused "a local action in go-checks whose step saves a cache" \
+  "$refused_at job go-checks step saver saves a cache (./.github/actions/saver, whose step Save the Go modules saves one: actions/cache/save): rule 27 (c)" \
+  "$(results_step checks)" $'      - id: saver\n        uses: ./.github/actions/saver\n'"$(results_step checks)"
+rm -r "$root/.github/actions/saver"
+results_refused "a local action in go-checks the rule cannot read" \
+  "$refused_at job go-checks step saver saves a cache (./.github/actions/saver, which this rule cannot read, so it may save one): rule 27 (c)" \
+  "$(results_step checks)" $'      - id: saver\n        uses: ./.github/actions/saver\n'"$(results_step checks)"
 results_refused "a corpus-save that also saves at the depth ci" \
   "$refused_at job formal-models step corpus-save saves a cache (actions/cache/save), and its if: is not .*: rule 27 (c)" \
   "        if: \${{ !cancelled() && (inputs.depth || 'deep') == 'deep' }}" "        if: \${{ !cancelled() }}"
-results_refused "a corpus-save with the if: of the push workflow" \
+results_refused "a corpus-save with an if: on github.event_name" \
   "$refused_at job formal-models step corpus-save saves a cache (actions/cache/save), and its if: is not \`[$]{{ !cancelled() && (inputs.depth || 'deep') == 'deep' }}\`: rule 27 (c)" \
   "        if: \${{ !cancelled() && (inputs.depth || 'deep') == 'deep' }}" \
   "        if: \${{ !cancelled() && github.event_name == 'schedule' }}"
+results_refused "a corpus-save not pinned by a commit SHA" \
+  "$refused_at job formal-models step corpus-save saves a cache (actions/cache/save), and its uses: is not actions/cache/save pinned by a full commit SHA: rule 27 (c)" \
+  "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0" "actions/cache/save@v6.1.0"
 results_refused "a corpus-save under another family's key" \
   "$refused_at job formal-models step corpus-save saves a cache (actions/cache/save), and its key does not start with models-fuzz-corpus-: rule 27 (c)" \
   "key: models-fuzz-corpus-" "key: go-envoy-test-"
@@ -6448,6 +6487,10 @@ results_refused "a second env key in step secrets" \
   "$refused_at job go-checks step secrets has the env key LEVEL, where its env holds CI_RESULTS_CONFIG and no other key: rule 27 (e)" \
   $'          CI_RESULTS_CONFIG: ${{ secrets.CI_RESULTS_CONFIG }}\n        run: test -n' \
   $'          CI_RESULTS_CONFIG: ${{ secrets.CI_RESULTS_CONFIG }}\n          LEVEL: debug\n        run: test -n'
+# And a key of RESULTS_KEYS missing.
+results_refused "a report step without DISPATCH_URL" \
+  "$refused_at job go-checks step report has no env key DISPATCH_URL, which holds exactly \`[$]{{ steps.mask.outputs.dispatch_url }}\`: rule 27 (e)" \
+  $'\n          DISPATCH_URL: ${{ steps.mask.outputs.dispatch_url }}' ""
 # (f) The secret, or an output of step mask, in a run:, a name and the tests step's env, and the
 # secret in the caller anywhere but the one value its call passes it by.
 results_refused "an output of step mask in a run:" \
@@ -6466,6 +6509,12 @@ caller_refused "the secret in the caller's env" \
 results_refused "a tailnet step without log-mode quiet" \
   "$refused_at job go-checks step tailnet has no input log-mode, which is \`log-mode: 'quiet'\`: rule 27 (g)" \
   $'\n          log-mode: \'quiet\'' ""
+results_refused "a tailnet step with another input" \
+  "$refused_at job go-checks step tailnet has the input version, where its inputs are exactly oauth-client-id, audience, tags, use-cache, log-mode: rule 27 (g)" \
+  "          log-mode: 'quiet'" $'          log-mode: \'quiet\'\n          version: latest'
+results_refused "a tailnet step that uses its cache" \
+  "$refused_at job go-checks step tailnet has \`use-cache: true\`, where it has \`use-cache: 'false'\`: rule 27 (g)" \
+  "          use-cache: 'false'" "          use-cache: 'true'"
 # (h) A trace a set turns on, a shell started with -x, a shell: or defaults.run.shell with -x, and
 # curl.
 results_refused "a trace" "$refused_at job go-checks step checks runs \`set -x\` in its run: rule 27 (h)" \
@@ -6500,6 +6549,13 @@ results_refused "tailnet before mask" \
 results_refused "step secrets that runs whatever the checks step did" \
   "$refused_at job go-checks step secrets has \`if: [$]{{ !cancelled() }}\`, where it has \`if: [$]{{ !cancelled() && steps.checks.outcome == 'success' && steps.checks.outputs.count != '0' }}\`: rule 27 (j)" \
   "        if: \${{ !cancelled() && steps.checks.outcome == 'success' && steps.checks.outputs.count != '0' }}" "        if: \${{ !cancelled() }}"
+# And a step missing, and a step from tests on with no if:.
+results_refused "a reporting job without step leave" \
+  "$refused_at job go-checks has no step leave: rule 27 (j)" \
+  $'\n'"$(results_step leave)" ""
+results_refused "step leave with no if:" \
+  "$refused_at job go-checks step leave has no if:, where it has \`if: [$]{{ always() && steps.tailnet.outcome == 'success' }}\`: rule 27 (j)" \
+  $'\n        if: ${{ always() && steps.tailnet.outcome == \'success\' }}' ""
 # (k) The call's keys, its one input and that input's keys, its one secret, with required false and
 # with a 1 for true, the one schedule entry, and the caller's push, with its one key and its list.
 results_refused "a workflow_call with a key beside inputs and secrets" \
@@ -6532,18 +6588,25 @@ caller_refused "a branches key beside branches-ignore" \
 caller_refused "a tags key" \
   "$caller_refused_at's on.push holds \[\"tags\", \"branches-ignore\"\], where it holds the one key branches-ignore: rule 27 (k)" \
   "    branches-ignore:" $'    tags: [\'v*\']\n    branches-ignore:'
+# And each trigger missing: the call, the schedule, and the caller's push.
+results_refused "no workflow_call" "$refused_at's on has no workflow_call: rule 27 (k)" \
+  $'  workflow_call:\n    inputs:\n      depth:\n        description: ci on a push, deep on the schedule\n        type: string\n        default: ci\n    secrets:\n      CI_RESULTS_CONFIG:\n        required: true\n' ""
+results_refused "no schedule" "$refused_at's on has no schedule: rule 27 (k)" \
+  $'  schedule:\n    - cron: \'23 3 * * *\'\n' ""
+caller_refused "a caller with no push" "$caller_refused_at's on has no push: rule 27 (k)" \
+  $'  push:\n    branches-ignore: [main, \'gh-readonly-queue/**\', \'dependabot/**\']\n' ""
 # (l)
 results_refused "a reporting job with a name" "$refused_at job go-checks has \`name: Go checks\`: rule 27 (l)" \
   $'  go-checks:\n' $'  go-checks:\n    name: Go checks\n'
-# (n) With no if:, with one that runs it on the schedule too, and with the if: it had when the
-# file ran on a push, which the depth replaced.
+# (n) With no if:, with one that runs it on the schedule too, and with an if: on github.event_name
+# in place of the depth.
 results_refused "go-checks with no if:" \
   "$refused_at job go-checks has no if:, where it has \`if: (inputs.depth || 'deep') == 'ci'\`: rule 27 (n)" \
   $'    if: (inputs.depth || \'deep\') == \'ci\'\n' ""
 results_refused "go-checks on the schedule too" \
   "$refused_at job go-checks has \`if: always()\`, where it has \`if: (inputs.depth || 'deep') == 'ci'\`: rule 27 (n)" \
   "    if: (inputs.depth || 'deep') == 'ci'" "    if: always()"
-results_refused "go-checks with the if: of the push workflow" \
+results_refused "go-checks with an if: on github.event_name" \
   "$refused_at job go-checks has \`if: github.event_name == 'push'\`, where it has \`if: (inputs.depth || 'deep') == 'ci'\`: rule 27 (n)" \
   "    if: (inputs.depth || 'deep') == 'ci'" "    if: github.event_name == 'push'"
 # (p) A call of the local path, or of main's file at another ref, the secret inherited, a with:
@@ -6581,6 +6644,14 @@ YAML
 results_refused "a third workflow that calls ci-results.yaml at main, inheriting the secret" \
   "::error file=.github/workflows/other-call.yaml::.github/workflows/other-call.yaml job results calls \`cybermonklabs/legion/.github/workflows/ci-results.yaml@main\`, where no workflow but .github/workflows/ci-results-push.yaml calls .github/workflows/ci-results.yaml: rule 27 (p)"
 rm "$root/.github/workflows/other-call.yaml"
+# And a key of the call missing, and a caller with no job.
+caller_refused "a call that passes no secret" \
+  "$caller_refused_at job ci-results has no secrets, where it has exactly \`secrets: {\"CI_RESULTS_CONFIG\": \"[$]{{ secrets.CI_RESULTS_CONFIG }}\"}\`: rule 27 (p)" \
+  $'\n    secrets:\n      CI_RESULTS_CONFIG: ${{ secrets.CI_RESULTS_CONFIG }}' ""
+caller_refused "a caller with no job" \
+  "$caller_refused_at holds 0 jobs, where it holds exactly one, the call: rule 27 (p)" \
+  $'jobs:\n  ci-results:\n    permissions:\n      contents: read\n      id-token: write\n    uses: cybermonklabs/legion/.github/workflows/ci-results.yaml@main\n    secrets:\n      CI_RESULTS_CONFIG: ${{ secrets.CI_RESULTS_CONFIG }}' \
+  "jobs: {}"
 # (o) A third workflow that names the secret, and the tree passing again once it is gone.
 printf '%s\n' "$results_passing" > "$results"
 printf '%s\n' "$caller_passing" > "$caller"
@@ -6621,6 +6692,11 @@ check "passes with a check naming formal-models" "$(is "$status" 0)"
 results_refused "the models job renamed away from the check's job" \
   "::error file=.dispatch/spec/probe.yaml::.dispatch/spec/probe.yaml: check models-probe names job formal-models, which no job of .github/workflows/ci-results.yaml that runs ./.github/actions/dispatch-results is (its jobs: go-checks, models): rule 27 (m)" \
   $'  formal-models:\n' $'  models:\n'
+# And no job that runs the results action, so each check is refused naming none.
+results_refused "no job that runs the results action" \
+  "::error file=.dispatch/spec/probe.yaml::.dispatch/spec/probe.yaml: check probe names job go-checks, which no job of .github/workflows/ci-results.yaml that runs ./.github/actions/dispatch-results is (its jobs: none): rule 27 (m)" \
+  "        uses: ./.github/actions/dispatch-results" "        uses: actions/github-script@v8" \
+  "        uses: ./.github/actions/dispatch-results" "        uses: actions/github-script@v8"
 printf 'id: broken\ntest: [\n' > "$root/.dispatch/spec/broken.yaml"
 results_refused "a spec file that is no YAML" \
   "::error file=.dispatch/spec/broken.yaml::.dispatch/spec/broken.yaml: cannot be read as YAML (.*: rule 27 (m)"

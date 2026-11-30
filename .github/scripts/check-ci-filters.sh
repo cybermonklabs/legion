@@ -518,8 +518,9 @@
 #      turns on a trace (a set -x or set -o xtrace, a bash -x or sh -x) or runs curl or wget, and
 #      no shell: or defaults.run.shell starts its shell with -x. Each job that runs
 #      ./.github/actions/dispatch-results holds (b)
-#      `id-token: write`, which the broker's exchange needs; (l) no `name:`, since its check run's
-#      name is its job's identity, which Dispatch reads as the job of each result; (j) steps
+#      `id-token: write`, which the broker's exchange needs; (l) no `name:`, since a job with no
+#      name makes a check run named by its id, `<caller job> / <id>` on a push run, and Dispatch
+#      reads the job of each result from that name; (j) steps
 #      checks, tests, upload, secrets and mask (formal-models: with corpus-save after upload) in
 #      that order and with no other step between them, then steps tailnet, report and leave in
 #      that order, each step from tests on with its one `if:`, so no step holds a value of the

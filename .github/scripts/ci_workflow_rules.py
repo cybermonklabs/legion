@@ -1134,8 +1134,9 @@ RESULTS_WHY = {
           f"result grant matches refs/heads/main too, so branches-ignore with main is what keeps a push run of main "
           f"out of {CI_RESULTS_PUSH}, with the merge queue's and Dependabot's branches, and a branches, tags, paths "
           f"or paths-ignore key changes which pushes run with the secret"),
-    "l": ("a job's check run is named by the job's name, and Dispatch reads that name as the job of each result "
-          "the run writes, so a job that reports is named by its id alone"),
+    "l": ("a job with no `name:` makes a check run named by its id, `<caller job> / <id>` on a push run, and Dispatch "
+          "reads the job of each result from that name, so a `name:` gives the check run a name that is no job of "
+          "the file"),
     "m": ("Dispatch refuses a result of a check whose job is not the job of the run's check run, so a check whose "
           "job is no job of the workflow never gets a result"),
     "n": (f"{GO_CHECKS} runs at the depth ci alone, a push's, so the daily schedule on main, which runs at the depth "
