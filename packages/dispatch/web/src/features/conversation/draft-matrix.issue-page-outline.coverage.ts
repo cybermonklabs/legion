@@ -197,6 +197,13 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${HOST} · a view, then back`),
     cells(`${HOST} · a document opened, then back`)
   ),
+  // The act-reads provider is keyed by the issue as the focused-node provider beside it is, so it
+  // remounts the foot only where that one does: when the reader leaves the issue.
+  ...answers(
+    "ProvidersSlot | FootSlot | key | <ActReadsProvider key={issue.key}>",
+    cells(`${HOST} · issue left, then back`),
+    cells(`${EDITING} · issue left, then Edit again`)
+  ),
   ...answers(
     "ProvidersSlot | FootSlot | key | <FocusedNodeProvider key={issue.key}>",
     cells(`${HOST} · issue left, then back`),

@@ -761,6 +761,8 @@ test("a press from Plan on Spec, Verification, Decisions or Conversation sends t
       await waitFor(() => expect(drawnCounts(view.container)).toEqual(ANSWERED_COUNTS));
       await waitFor(() => expect(client.isFetching()).toBe(0));
       const before = sentTreeReads(reads);
+      // fireEvent, not user-event: the row checks what the press sent before any read answers,
+      // and an awaited user-event click lets the stubbed answers through first.
       fireEvent.click(control(to));
       expect(control(to).getAttribute("aria-pressed"), `${to} is not current at its press`).toBe(
         "true"
@@ -779,6 +781,8 @@ test("a press from Plan on Spec, Verification, Decisions or Conversation sends t
         `the view ${to} read again what its press had sent`
       ).toEqual([...sent]);
       const answered = sentTreeReads(reads);
+      // fireEvent, not user-event: the two presses must land before the cache's redraw, so the
+      // row reads what the second press sends against a cache the first press left.
       fireEvent.click(control("plan"));
       fireEvent.click(control(to));
       await waitFor(() => expect(control(to).getAttribute("aria-pressed")).toBe("true"));
