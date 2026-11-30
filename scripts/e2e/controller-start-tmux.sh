@@ -92,7 +92,7 @@ trap 'exit 143' TERM
 
 legion() { "$work/legion" "$@"; }
 tm() { tmux -L accept "$@"; }
-state_json() { legion state --json --port "$daemon_port"; }
+state_json() { legion state --json --port "$daemon_port" --operator-token-file "$work/operator-token"; }
 envoy_role() { curl -fsS -H "@$work/envoy-auth-header" "http://127.0.0.1:$envoy_port/v1/roles/$1"; }
 log_count() { jq -R --arg m "$1" 'fromjson? | select(.msg == $m)' "$daemon_log" | jq -s length; }
 # The operator's shell, less the running session's own OMP and Envoy variables (omp_session_unsets,
@@ -343,7 +343,7 @@ begin controller-claims-the-role
 # The pane's command records the pid of the `legion controller start` it runs (record_pid_sh,
 # lib/process-tree.sh), which execs in that process, so the run knows the command by the pid it started.
 tm new-session -d -s ctl1 -x 200 -y 50 "cd '$work' && sh -c '$record_pid_sh' record-pid '$evidence/checks/ctl1.pid' env ${omp_session_unsets[*]} HOME='$omp_home' OMP_PROFILE='$profile' '$work/legion' controller start --config '$work/controller.yaml' 2>'$evidence/checks/ctl1.stderr'; echo \$? >'$evidence/checks/ctl1.exit'; sleep 600"
-until_true 180 "controllerLocator in the state" sh -c "'$work/legion' state --json --port $daemon_port | jq -e '.controllerLocator.sessionId != null'"
+until_true 180 "controllerLocator in the state" sh -c "'$work/legion' state --json --port $daemon_port --operator-token-file '$work/operator-token' | jq -e '.controllerLocator.sessionId != null'"
 locator1=$(state_json | jq -c .controllerLocator)
 session1=$(jq -r .sessionId <<<"$locator1")
 jq -e --arg s "$session1" '.runtime == "tmux" and .external == true and .sessionId == $s and (.registeredAt | length > 0)' <<<"$locator1" >/dev/null ||
@@ -451,7 +451,7 @@ if [ "$code" != 500 ] || ! grep -qF DISPATCH_UNAVAILABLE "$evidence/checks/grant
 fi
 note "the grant, before the second start → $code $(cat "$evidence/checks/grant-before-second-start.json")"
 tm new-session -d -s ctl2 -x 200 -y 50 "cd '$work' && sh -c '$record_pid_sh' record-pid '$evidence/checks/ctl2.pid' env ${omp_session_unsets[*]} HOME='$omp_home' OMP_PROFILE='$profile' '$work/legion' controller start --config '$work/controller.yaml' 2>'$evidence/checks/ctl2.stderr'; echo \$? >'$evidence/checks/ctl2.exit'; sleep 600"
-until_true 180 "controllerLocator to name a second session" sh -c "'$work/legion' state --json --port $daemon_port | jq -e --arg s '$session1' '.controllerLocator.sessionId != null and .controllerLocator.sessionId != \$s'"
+until_true 180 "controllerLocator to name a second session" sh -c "'$work/legion' state --json --port $daemon_port --operator-token-file '$work/operator-token' | jq -e --arg s '$session1' '.controllerLocator.sessionId != null and .controllerLocator.sessionId != \$s'"
 locator2=$(state_json | jq -c .controllerLocator)
 session2=$(jq -r .sessionId <<<"$locator2")
 note "GET /legion/v1/state .controllerLocator = $locator2"

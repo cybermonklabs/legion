@@ -35,7 +35,7 @@ func stepsServed(t *testing.T, body []byte) (calls []string, views int) {
 	return calls, views
 }
 
-// The route authenticates nobody, so it knows a plugin by the pod the request came from: a pod
+// A credential shapes no answer, so it knows a plugin by the pod the request came from: a pod
 // whose claims record a contract below stallRecordContract is served claim views with no `step`,
 // since that pod's plugin reads the state with a schema that knows no such key and refuses the
 // whole body for it. A pod at that contract, a pod whose claims record no contract at all, and a

@@ -2878,6 +2878,38 @@ The rows with the empty role stay: the earlier build prints such a result as `re
 While the earlier build serves, the role each request names is stored again, as before this release.
 Do not put the narrower check back: it refuses each row with the empty role.
 
+#### Who reads the state
+
+`GET /legion/v1/state`, its observed view (`?view=observed`) and `GET /legion/v1/issues/{key}/record` answer only a caller that presents a credential of the daemon, and refuse every other with `403 Invalid state read credential` before the state is read (dispatch://INFRA-6740, daemon API contract entry 20261130025255, state-read-credential).
+Each daemon serves one project, so a credential of it reads that project's state and no other.
+Three credentials are admitted:
+
+- the operator's bearer, the value of `operator_token_file`, which `legion state` and `legion controller start` present (`legion state --operator-token-file <file>`, else the `operator_token_file` of the `legion.yaml` it reads);
+- the read-only bearer of `state_token_file`, which Dispatch's whole read presents and which opens no other route;
+- the secret a registration of the daemon issued, as the bearer, with the claim it was issued for in the `Legion-Claim` header: a role's own claim token, or the project's controller token for the controller. The `legion` tool's `read_state` and `read_record` present the session's own; a secret a later registration replaced is refused.
+
+A caller's address and the contract it states still choose the shape it is served, never whether it is served.
+
+#### Rolling out the release that requires a credential of each state read
+
+Roll it out in this order:
+
+1. **A read-only token per project.**
+   Make one long random string per project (`openssl rand -hex 32`), never the operator's, and keep it in Secret Manager.
+   Mount it into that project's daemon pod and name the file as `state_token_file` in its `legion.yaml`.
+   A daemon of an earlier release refuses the unknown key, so write the key with the daemon release (step 3), and mount the file first.
+2. **The Dispatch release, with `legionStateTokens`.**
+   The `envoy-infra` Dispatch component's `legionStateTokens` mounts each project's token as the file of its key under `/var/run/secrets/legion-state-tokens`, the directory `DISPATCH_LEGION_STATE_TOKEN_DIR` names, and the intake's whole read presents it.
+   A daemon of an earlier release ignores the header, so this release reads it as before.
+3. **The daemon release.**
+   It refuses a state read without a credential from its first request.
+   Its contract number is one above the release before, so every role running an earlier plugin is relaunched onto this one's (an Oh My Pi role through the stale-plugin lane, a Claude Code role at its pod's update round); until then, that role's `read_state` and `read_record` answer the 403.
+   Scripts that read `GET /legion/v1/state` with `curl` must send a bearer: `scripts/e2e/multi-repo-acceptance.sh` reads `LEGION_E2E_DAEMON_TOKEN_FILE`.
+
+**Rolling back.**
+The daemon of the release before answers every caller, credential or none, and ignores `Legion-Claim`; it refuses `state_token_file` as an unknown key, so remove the key from `legion.yaml` before you roll the daemon back.
+Dispatch's token mount can stay.
+
 #### Rolling out and rolling back the release that publishes the daemon's state events
 
 This release has the daemon publish each change of what Dispatch observes as a state event, and Dispatch writes its Legion observations from those events (dispatch://INFRA-3931).
@@ -12833,6 +12865,7 @@ It holds the controller's record and reads the session's liveness from the Envoy
 `operator_token_file` in `legion.yaml` names a file holding one long random string (`openssl rand -hex 32`).
 The Go daemon requires it under every runtime, because the operator routes that spawn and drive claims authenticate against it as well as the controller's (`operator_token_file is required: the operator routes that spawn and drive claims authenticate
 against the bearer it names`).
+It is also one of the credentials `GET /legion/v1/state` and `GET /legion/v1/issues/{key}/record` admit, which answer no caller without one ([Who reads the state](#who-reads-the-state)).
 It is read once at boot, and is never an environment variable or a flag.
 
 **The operator-side file.**
@@ -12906,8 +12939,8 @@ Running the command again mints a new capability and takes the role.
 Closing the terminal leaves the project without a controller until you run it again.
 Failures name what to fix:
 
-- a wrong token: `<daemon_url>/legion/v1/controller/secret: the daemon answered 403 Forbidden: Invalid
-  operator token — the operator token does not match the daemon's operator_token_file`;
+- a wrong token: `<daemon_url>/legion/v1/state: the daemon answered 403: {"error":"Invalid state read credential: …"} — the
+  operator token does not match the daemon's operator_token_file`, from the state read that comes before the mint, so nothing is minted;
 
 - an unreachable daemon: `could not reach the Legion daemon at <daemon_url>: …; is the port-forward
   running? (never falls back to another address)`.

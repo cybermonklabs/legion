@@ -876,7 +876,7 @@ resources each of those is, the sandbox and the public origin in the paragraph u
 | Private services access range and connection | Cloud SQL receives a private IP on the component's VPC. | Not built |
 | Autopilot cluster | Enables the Secret Manager add-on, Secret Sync with rotation (GKE 1.33 or later; a new Secret Manager version reaches a synced Kubernetes Secret whose SecretProviderClass reads `versions/latest` without an apply), and Workload Identity. | Built |
 | Cloud SQL instance, database, user and generated password | PostgreSQL 18 by default (`databaseVersion`), private IP only, automated backups and point-in-time recovery. | Not built |
-| Kubernetes namespace (not with `existingNamespace`), ServiceAccounts `<hostname>` and `<hostname>-listener`, Secrets, ConfigMap and SecretProviderClass | The app's account, `<hostname>`, which Workload Identity lets mount the NATS seed, or whose projected token for `natsAudience` the NATS auth service admits, and whose projected token the app presents to the listener, and the listener's own, `<hostname>-listener`, which Workload Identity lets mount the seed, or whose projected token for `natsAudience` the NATS auth service admits, and which holds nothing else, so no listener pod carries the app's account; the generated application secrets (`<hostname>-dispatch`), the listener's generated bearer in a Secret of its own (`<hostname>-listener`, one key `ENVOY_API_TOKEN`), the Serve configuration (ConfigMap `<hostname>-serve`, rendered from the component's own names and registered after the Tailscale Service), and the NATS seed mount, SecretProviderClass `<hostname>-nats-seed`, which is not registered with `natsAudience` (and, with `azureEmbedKeySecret`, a second SecretProviderClass, `<hostname>-azure-embed-key`, for the Azure embedder's key, and with `chatTokenSecret` a third, `<hostname>-chat-token`, for the answerer's bearer token). | Not built |
+| Kubernetes namespace (not with `existingNamespace`), ServiceAccounts `<hostname>` and `<hostname>-listener`, Secrets, ConfigMap and SecretProviderClass | The app's account, `<hostname>`, which Workload Identity lets mount the NATS seed, or whose projected token for `natsAudience` the NATS auth service admits, and whose projected token the app presents to the listener, and the listener's own, `<hostname>-listener`, which Workload Identity lets mount the seed, or whose projected token for `natsAudience` the NATS auth service admits, and which holds nothing else, so no listener pod carries the app's account; the generated application secrets (`<hostname>-dispatch`), the listener's generated bearer in a Secret of its own (`<hostname>-listener`, one key `ENVOY_API_TOKEN`), the Serve configuration (ConfigMap `<hostname>-serve`, rendered from the component's own names and registered after the Tailscale Service), and the NATS seed mount, SecretProviderClass `<hostname>-nats-seed`, which is not registered with `natsAudience` (and, with `azureEmbedKeySecret`, a second SecretProviderClass, `<hostname>-azure-embed-key`, for the Azure embedder's key, with `chatTokenSecret` a third, `<hostname>-chat-token`, for the answerer's bearer token, and with `legionStateTokens` a fourth, `<hostname>-legion-state-tokens`, for the Legion state intake's read-only bearers). | Not built |
 | Tailscale Service `svc:<hostname>` | The name every reader reaches Dispatch at, which the component declares itself through the `tailscale` provider it is given: one port, `tcp:443`, no tags, and a comment naming `<hostname>.<tailnetDnsName>`, the tailnet name it serves. It requests no tags because the OAuth client that creates it may not be allowed to set any, and Tailscale refuses a Service whose requested tags that client may not set; the hosts' own `tags` are what auto-approve them as the Service's hosts, and a tailnet policy grants the Service by its name. It is a tailnet resource and no child of the cluster, so it is parented on the component alone, its `protect` follows `deletionProtection` rather than being fixed (a child's explicit `Protect` overrides what it would inherit, so a fixed one could be changed only by a resource transform on the component or a state edit), and it is registered after the Cloud SQL instance. The provider's create is an upsert, so one that already exists under that name is adopted, its comment and ports overwritten; the request carries no tags, and Tailscale's API reference does not say whether the live Service keeps its own ([Moving a stack that declares the Service itself](#moving-a-stack-that-declares-the-service-itself)). | Not built |
 | ServiceAccount `<hostname>-tailnet`, Role and RoleBinding `<hostname>-tailnet-tls` | The front door's pods run as an account of their own, which the Role lets `get` and `patch` the one Secret `<hostname>-tailnet-tls` and nothing else (no `create`, since the component creates it, and no `update`, since the pods send merge patches), so neither the app nor the listener, nor the account `serviceAccountSubject` names, can write the certificate. With `tailnetIdentity` the ServiceAccount carries `iam.gke.io/gcp-service-account: <googleServiceAccount>`. The pod does not automount the account's token: only `cert-publish`, which calls the API server, mounts it, so the tailnet-facing `tailscale` and `advertiser` containers hold no credential for the Secret. The RoleBinding names the Role by an output that waits on the Role's ID, so a preview that creates the Role leaves the name unknown and pulumi-kubernetes sends no server-side dry run of the binding, which an account without the `bind` verb would see refused as "not found" while the Role does not exist. | Not built |
 | Secret `<hostname>-tailnet-auth-key` (only with `tailnetAuthKey`) | The front door's Tailscale auth key, under `TS_AUTHKEY`. | Not built |
@@ -1000,11 +1000,11 @@ refusal is a `core.InputError` naming `existingCluster`, after the prefix
 - The Secret Manager add-on off, while a pod mounts a Secret Manager secret through the add-on's
   CSI driver: `existingCluster: cluster <name> in <location> has the Secret Manager add-on off:
   every pod mounts the NATS seed through it`. With `natsAudience` no pod mounts the seed, and only
-  the app's pod mounts a secret through the add-on: `azureEmbedKeySecret` when it is set, and
-  `chatTokenSecret` when it is set. The message then ends `has the Secret Manager add-on off: the
-  app's pod mounts <inputs> through it`, where `<inputs>` is each of the two that is set, joined
-  by `and`. With `natsAudience` and neither of the two, the lookup takes a cluster with the add-on
-  off.
+  the app's pod mounts a secret through the add-on: `azureEmbedKeySecret` when it is set,
+  `chatTokenSecret` when it is set, and `legionStateTokens` when it names any. The message then ends
+  `has the Secret Manager add-on off: the app's pod mounts <inputs> through it`, where `<inputs>` is
+  each of the three that is set, joined by `and`. With `natsAudience` and none of the three, the
+  lookup takes a cluster with the add-on off.
 - No NetworkPolicy enforcement, which is neither Dataplane V2 (`datapathProvider`
   `ADVANCED_DATAPATH`) nor network policy on: `existingCluster: cluster <name> in <location>
   enforces no NetworkPolicy: its datapathProvider is "<provider>", not ADVANCED_DATAPATH, and its
@@ -1987,6 +1987,19 @@ file on every call, so a new token version needs no restart. The two endpoints, 
 deployment and the token's secret path are Pulumi inputs and may be another resource's outputs.
 With neither endpoint nothing of this group renders: Dispatch then configures no model, and its
 server starts and says so.
+
+`legionStateTokens` lists the read-only bearers Dispatch's Legion state intake presents when it
+reads a project's Legion daemon whole (`GET /legion/v1/state?view=observed`), which a daemon
+answers only for a credential of its own: one entry per project whose daemon Dispatch reads, the
+project's key (`project`, a Dispatch project key named once) and the Secret Manager secret's
+resource path (`secret`) whose value is the bearer that daemon's `state_token_file` holds. Every
+entry is mounted through the one SecretProviderClass `<hostname>-legion-state-tokens` and its CSI
+volume, read-only at `/var/run/secrets/legion-state-tokens`, as the file named by its project key,
+the directory `DISPATCH_LEGION_STATE_TOKEN_DIR` names, each under a grant of its own
+(`<hostname>-legion-state-token-<key>-accessor`, the key in lower case) the app Deployment waits
+for. Dispatch reads a project's file at each whole read, so a new token version needs no restart.
+The component refuses a key that is no Dispatch project key, a key named twice and an entry with
+no secret. Unset, nothing of it renders, and the intake's reads present no credential.
 
 Every image must be pinned by SHA-256 digest. Verify an `envoyImage` digest from
 `ghcr.io/cybermonklabs/legion/envoy` before pinning it, with the `gh attestation verify` command

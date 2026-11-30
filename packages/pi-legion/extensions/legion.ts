@@ -1134,7 +1134,7 @@ export default function legionExtension(pi: PiApi): void {
             return { kind: active.role === "architect" ? "architect" : "phase-worker", ...active };
           }
           if (controllerSession.isClaimedSession(sessionID)) {
-            return { kind: "controller", sessionID };
+            return { kind: "controller", sessionID, reader: controllerSession.reader(sessionID) };
           }
           throw new Error("legion is available only to this session's registered claim");
         },

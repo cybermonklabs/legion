@@ -280,6 +280,11 @@ type bootConfig struct {
 	// leaves it under no labelled issue, but for the status write of the architect of an issue
 	// above (api's legion_status_scope.go). Unset or off, it is false (api.Deps.LegionStatusScope).
 	LegionStatusScope bool
+	// LegionStateTokenDir is DISPATCH_LEGION_STATE_TOKEN_DIR, trimmed: the directory of the
+	// read-only bearers the Legion state intake's whole reads present, a file per project key
+	// (legion.StartIntake, dispatch://INFRA-6740). It is read at each whole read, never here; ""
+	// for none, and the reads then present no credential.
+	LegionStateTokenDir string
 	// ProofOrigins is DISPATCH_PROOF_ORIGINS read (proofOriginEntries): the origins Dispatch is
 	// reached at beside DISPATCH_SERVER_URL's, each written scheme://host, which a broker token's
 	// proof may name in its 'htu' (proofOrigins). Empty, unset, adds none.
@@ -1385,7 +1390,7 @@ func main() {
 		// name, a project's reads at least legion.ReadRetryAfter apart, and no recurring timer
 		// reads one. A connect that fails stops the delivery intakes before the exit, since they
 		// may hold their durables already.
-		stopLegionIntake, err := legion.StartIntake(ctx, connectIntake, database.Pool, legionIntakeLeases, legionSettingsWake)
+		stopLegionIntake, err := legion.StartIntake(ctx, connectIntake, database.Pool, legionIntakeLeases, legionSettingsWake, boot.LegionStateTokenDir)
 		if err != nil {
 			slog.Error("dispatch: connect the Legion state intake to NATS", "error", err)
 			cancel()
@@ -1819,6 +1824,7 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		EnvoyToken:            env.get("ENVOY_TOKEN"),
 		EnvoyAccountTokenFile: strings.TrimSpace(env.get("ENVOY_ACCOUNT_TOKEN_FILE")),
 		EnvoyGoogleAudience:   strings.TrimSpace(env.get("ENVOY_ACCOUNT_GOOGLE_AUDIENCE")),
+		LegionStateTokenDir:   strings.TrimSpace(env.get(legion.StateTokenDirVariable)),
 	}
 	if boot.DatabaseURL == "" {
 		return bootConfig{}, errors.New("DATABASE_URL required")

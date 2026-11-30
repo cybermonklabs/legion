@@ -1,0 +1,96 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// stateReaderBearer is the operator bearer the stand-in daemon of these tests admits.
+const stateReaderBearer = "operator-bearer-of-the-state-stand-in"
+
+// bearerCheckingDaemon serves GET /legion/v1/state only to a request carrying stateReaderBearer,
+// and refuses every other with the daemon's 403, as the daemon's stateReader does.
+func bearerCheckingDaemon(t *testing.T) *httptest.Server {
+	t.Helper()
+	served := `{"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},"issues":{},"pendingStatusWrites":[]}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/legion/v1/state" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if r.Header.Get("Authorization") != "Bearer "+stateReaderBearer {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"Invalid state read credential"}`))
+			return
+		}
+		_, _ = w.Write([]byte(served))
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// writePrivate writes contents to name in dir, readable by its owner alone, and returns its path.
+func writePrivate(t *testing.T, dir, name, contents string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatalf("write %s: %v", name, err)
+	}
+	return path
+}
+
+// `legion state` presents the operator's bearer, which every state read needs
+// (dispatch://INFRA-6740): the file --operator-token-file names, else the operator_token_file of
+// the legion.yaml it reads the daemon's address from. A command that reads no legion.yaml and is
+// given no file presents none, and the daemon's refusal is what it prints.
+func TestStatePresentsTheOperatorBearer(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
+	server := bearerCheckingDaemon(t)
+	port := strconv.Itoa(server.Listener.Addr().(*net.TCPAddr).Port)
+	dir := t.TempDir()
+	tokenFile := writePrivate(t, dir, "operator-token", stateReaderBearer+"\n")
+	config := writePrivate(t, dir, "legion.yaml", "project: LEGION\nbind: 127.0.0.1\nport: "+port+
+		"\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\nstate_dir: "+dir+"\noperator_token_file: ./operator-token\n")
+
+	for _, tc := range []struct {
+		name   string
+		pane   bool
+		args   []string
+		code   int
+		stderr string
+	}{
+		{name: "legion.yaml's operator_token_file", args: []string{"--config", config}},
+		{name: "--port with --operator-token-file", args: []string{"--port", port, "--operator-token-file", tokenFile}},
+		{name: "a pane with --operator-token-file", pane: true, args: []string{"--operator-token-file", tokenFile}},
+		{name: "a pane with no bearer", pane: true, code: 1, stderr: "answered 403: {\"error\":\"Invalid state read credential\"}"},
+		{name: "--port with no bearer", args: []string{"--port", port}, code: 1, stderr: "answered 403: {\"error\":\"Invalid state read credential\"}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+
+			if tc.pane {
+				t.Setenv("LEGION_DAEMON_URL", server.URL)
+			} else {
+				t.Setenv("LEGION_DAEMON_URL", "")
+				os.Unsetenv("LEGION_DAEMON_URL")
+			}
+			var out, errb bytes.Buffer
+			code := run(context.Background(), append([]string{"legion", "state"}, tc.args...), &out, &errb)
+			if code != tc.code || !strings.Contains(errb.String(), tc.stderr) {
+				t.Fatalf("legion state %v = %d, stderr %q; want %d and %q", tc.args, code, errb.String(), tc.code, tc.stderr)
+			}
+			if code == 0 && !strings.HasPrefix(out.String(), "legion LEGION on ") {
+				t.Fatalf("legion state %v printed %q, want the state's summary", tc.args, out.String())
+			}
+		})
+	}
+}

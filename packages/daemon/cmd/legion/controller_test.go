@@ -658,10 +658,10 @@ func modeOf(t *testing.T, path string) os.FileMode {
 	return info.Mode().Perm()
 }
 
-// The repositories block is read before anything mints a capability: GET /legion/v1/state, then
-// the one call that mints it, POST /legion/v1/controller/secret with the operator token as a
-// bearer and the contract the probe held the plugin to as the body, then the github-credential
-// fetch.
+// The repositories block is read before anything mints a capability: GET /legion/v1/state with the
+// operator token as a bearer, which every state read presents (dispatch://INFRA-6740), then the
+// one call that mints it, POST /legion/v1/controller/secret with the same bearer and the contract
+// the probe held the plugin to as the body, then the github-credential fetch.
 func TestControllerStartFetchesTheSecretWithTheOperatorBearer(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
@@ -674,8 +674,8 @@ func TestControllerStartFetchesTheSecretWithTheOperatorBearer(t *testing.T) {
 		t.Fatalf("%d requests reached the daemon, want the state read, the secret request, and the github-credential fetch", len(requests))
 	}
 	state := requests[0]
-	if state.method != http.MethodGet || state.path != "/legion/v1/state" || state.authorization != "" || state.status != http.StatusOK {
-		t.Fatalf("state request = %s %s auth %q → %d, want an unauthenticated GET", state.method, state.path, state.authorization, state.status)
+	if state.method != http.MethodGet || state.path != "/legion/v1/state" || state.authorization != "Bearer "+controllerOperatorToken || state.status != http.StatusOK {
+		t.Fatalf("state request = %s %s auth %q → %d, want a GET with the operator bearer", state.method, state.path, state.authorization, state.status)
 	}
 	got := requests[1]
 	if got.method != http.MethodPost || got.path != "/legion/v1/controller/secret" ||
@@ -1326,18 +1326,21 @@ func TestControllerStartDaemonURLOverridesTheFile(t *testing.T) {
 	}
 }
 
-// A 403 names the URL and the one cause the route has: every Go daemon serves it, since none boots
-// without operator_token_file. Nothing is written and nothing launched.
+// A wrong operator token is refused at the first request it reaches, the state read that comes
+// before the mint: a 403 that names the URL and the credential the state read takes, since every
+// state read presents one (dispatch://INFRA-6740). Nothing is minted, written or launched.
 func TestControllerStartRefusedByTheDaemonWritesNothing(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{tokenContents: "not-the-operator-token\n"})
 	code, _, errb := c.run()
-	want := d.url + "/legion/v1/controller/secret: the daemon answered 403 Forbidden: Invalid operator token — the operator token does not match the daemon's operator_token_file\n"
+	want := d.url + "/legion/v1/state: the daemon answered 403: {\"error\":\"Invalid state read credential: present the operator's bearer, the daemon's read-only bearer (state_token_file), or a registered session's secret as the bearer with its claim token in Legion-Claim\"}" +
+		" — the operator token does not match the daemon's operator_token_file\n"
 	if code != 1 || !strings.HasSuffix(errb, want) {
 		t.Fatalf("legion controller start = %d, stderr %q; want 1 and a refusal ending %q", code, errb, want)
 	}
 	c.wantNothingLaunchedOrWritten(c.defaultDir)
+	c.wantNoMintRequest()
 }
 
 // A daemon from before contract 12 decodes the secret request strictly into an empty body, so it

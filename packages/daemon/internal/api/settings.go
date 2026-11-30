@@ -541,8 +541,8 @@ type CapabilitiesSettings struct {
 // HookSettings is one `hooks` entry as the state shows it: the hook's name, the event it stands
 // on, the moves back it selects, how many of them fire it, the roles its words are put in front
 // of, and the path those words are read from. The words themselves are never shown — neither the
-// `prompt` a hook writes inline nor the text of the file `prompt_file` names — because this route
-// authenticates nobody and serves the path of `instructions` rather than its text.
+// `prompt` a hook writes inline nor the text of the file `prompt_file` names — because every registered
+// session reads this route, which serves the path of `instructions` rather than its text.
 type HookSettings struct {
 	Name string `json:"name"`
 	On   string `json:"on"`

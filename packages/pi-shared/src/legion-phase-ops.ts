@@ -519,11 +519,16 @@ export async function mintClaimGrant(
 }
 
 /** One issue's record, read from the record route (`LegionDaemonClient.record`), which answers
- * about two kilobytes where the whole-project body answers megabytes. The words for an issue
- * the daemon records nothing of are the ones `read_record` answered while it read the project.
- * Every other refusal of the route throws as it came. */
-async function recordFrom(daemon: LegionDaemonClient, issue: string): Promise<LegionIssue> {
-  const record = await daemon.record(issue);
+ * about two kilobytes where the whole-project body answers megabytes, with the claim's own
+ * credential, its token and secret, which every state read presents (dispatch://INFRA-6740). The
+ * words for an issue the daemon records nothing of are the ones `read_record` answered while it
+ * read the project. Every other refusal of the route throws as it came. */
+async function recordFrom(
+  daemon: LegionDaemonClient,
+  claim: ClaimCapability,
+  issue: string
+): Promise<LegionIssue> {
+  const record = await daemon.record(issue, { reader: claim });
   if (record === undefined) throw new Error(`The daemon has no record for ${issue}`);
   return record;
 }
@@ -636,7 +641,7 @@ export async function executePhaseOp(
     case "read_record": {
       const named = args.issue?.trim() ?? "";
       const issue = named !== "" ? named : claim.issue;
-      return { record: await recordFrom(daemon, issue) };
+      return { record: await recordFrom(daemon, claim, issue) };
     }
     case "read_release_records":
       return releaseRecords(runtime, args.since);
@@ -962,7 +967,7 @@ async function completeHandoff(
       `handoff_complete's wake_at reports a production check. ${LOOK_REPORT_RULE} A step's completion carries no wake.`
     );
   }
-  const record = await recordFrom(daemon, claim.issue);
+  const record = await recordFrom(daemon, claim, claim.issue);
   // A completion on a done issue carrying a rating of the plan and no verdict is the report of the
   // retro Legion runs after the close: a retro after a close writes no handoff and pushes nothing,
   // so no record or commit is looked up, and the daemon decides from the claim's own assignment

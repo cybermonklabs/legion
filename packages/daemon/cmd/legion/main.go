@@ -657,16 +657,18 @@ func stopLegion(configPath string, stdout, stderr io.Writer) int {
 }
 
 // runState prints the daemon's state. It reaches the daemon as every operator command does
-// (operatorCall): one decision of which daemon the command reads, and the bearer, which this
-// command alone may leave out, read from the same --operator-token-file. With one it also names
-// who suspended each stranded claim, which the state body does not carry (strandedSuspenders).
+// (operatorCall): one decision of which daemon the command reads, and the operator's bearer, which
+// every state read presents (the daemon's stateReader): the file --operator-token-file names, else
+// the operator_token_file of the legion.yaml the command reads the daemon's address from
+// (stateBearer). With it the state also names who suspended each stranded claim, which the state
+// body does not carry (strandedSuspenders).
 func newStateCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "state",
 		Short: "print the daemon's state: admission, the project's pause, issues, pending Dispatch status writes, claims nothing will wake, the live records' repositories GitHub did not read or a GitHub App is missing from, the durable consumers' lag, the intake's open give-ups (--json for all of it)",
 		Args:  configOnly,
 	}
-	c := newOperatorCall(cmd, "file holding the operator bearer the daemon's operator_token_file names; with it the claims nothing will wake name who suspended each", stdout, stderr)
+	c := newOperatorCall(cmd, "file holding the operator bearer the daemon's operator_token_file names, which the state read presents; the operator_token_file of the legion.yaml the command reads when it is left out", stdout, stderr)
 	asJSON := cmd.Flags().Bool("json", false, "print the state as the daemon serves it")
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int { return runState(ctx, c, *asJSON, stdout, stderr) })
 	return cmd
@@ -680,10 +682,18 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	if !ok {
 		return 1
 	}
+	if op.bearer == "" {
+		bearer, err := stateBearer(*c.configPath, *c.port)
+		if err != nil {
+			printRefusal(stderr, c.name(), err)
+			return 1
+		}
+		op.bearer = bearer
+	}
 	// The address is printed through redact.URL: LEGION_DAEMON_URL can carry userinfo, and get's
 	// refusals name it the same way.
 	address := op.base
-	body, err := get(ctx, address+"/legion/v1/state")
+	body, err := get(ctx, address+"/legion/v1/state", op.bearer)
 	if err != nil {
 		fmt.Fprintf(stderr, "legion state: %v\n", err)
 		return 1
@@ -751,20 +761,6 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	}
 	for _, line := range intakeGiveUpLines(state.IntakeGiveUps) {
 		fmt.Fprintln(stdout, line)
-	}
-	// In a pane, the issue record is what a relaunched worker re-reads.
-	if key := os.Getenv("LEGION_ISSUE"); key != "" {
-		issue, ok := state.Issues[key]
-		if !ok {
-			fmt.Fprintf(stdout, "issue %s is not recorded\n", key)
-			return 0
-		}
-		record, err := json.MarshalIndent(issue, "", "  ")
-		if err != nil {
-			fmt.Fprintf(stderr, "legion state: %v\n", err)
-			return 1
-		}
-		fmt.Fprintf(stdout, "issue %s:\n%s\n", key, record)
 	}
 	return 0
 }
@@ -1697,6 +1693,33 @@ func stateAddress(configPath string, port int) (string, error) {
 	return net.JoinHostPort(dialHost(cfg.Bind), strconv.Itoa(port)), nil
 }
 
+// stateBearer is the operator's bearer `legion state` presents when it was given no
+// --operator-token-file: the operator_token_file of the legion.yaml it reads the daemon's address
+// from (daemonAddress), by the rule the daemon reads that same key with (config.ReadSecretPointer),
+// so every legion.yaml a daemon boots with also serves `legion state --config`, a pod's
+// group-readable mounted Secret among them. A command that reads no legion.yaml — in a pane, whose
+// LEGION_DAEMON_URL names the daemon, or given --port alone — and a legion.yaml that names none
+// present no bearer, and the daemon refuses the read, saying what to present.
+func stateBearer(configPath string, port int) (string, error) {
+	if _, pane := os.LookupEnv("LEGION_DAEMON_URL"); pane && configPath == "" && port == 0 {
+		return "", nil
+	}
+	if configPath == "" && port != 0 {
+		return "", nil
+	}
+	if configPath == "" {
+		configPath = defaultConfigPath
+	}
+	cfg, err := config.LoadForValidation(configPath, nil)
+	if err != nil {
+		return "", err
+	}
+	if cfg.OperatorTokenFile == "" {
+		return "", nil
+	}
+	return config.ReadSecretPointer("operator_token_file", cfg.OperatorTokenFile)
+}
+
 func newLegionsCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "legions",
@@ -1773,7 +1796,7 @@ func runStatus(ctx context.Context, team string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	address := net.JoinHostPort(dialHost(entry.Bind), strconv.Itoa(entry.Port))
-	if _, err := get(ctx, "http://"+address+"/healthz"); err != nil {
+	if _, err := get(ctx, "http://"+address+"/healthz", ""); err != nil {
 		fmt.Fprintf(stderr, "legion %s: pid %d is alive but %s did not answer: %v\n",
 			team, entry.PID, address, err)
 		return 1
@@ -1859,14 +1882,15 @@ func findLegion(team string) (registry.Entry, bool, error) {
 }
 
 // get reads one route of a daemon's API, under the one budget every CLI read of it takes
-// (requestTimeout). A read the budget ends says so in the words a reader needs — the route, how
-// long it took and the budget it passed — rather than in the transport's own
-// `context deadline exceeded`, which names none of the three and leaves the reader to guess
-// whether the daemon is slow, the body is large or the command gave up early. The caller's own
-// cancellation is not that case and keeps the error it has. Every refusal names the route through
-// redact.URL, and the transport's error through the URL rule: the route can be LEGION_DAEMON_URL's,
-// userinfo and all, and Go's *url.Error quotes it with only the password masked.
-func get(ctx context.Context, route string) ([]byte, error) {
+// (requestTimeout), presenting bearer as its Authorization where it is not empty. A read the
+// budget ends says so in the words a reader needs — the route, how long it took and the budget it
+// passed — rather than in the transport's own `context deadline exceeded`, which names none of the
+// three and leaves the reader to guess whether the daemon is slow, the body is large or the command
+// gave up early. The caller's own cancellation is not that case and keeps the error it has. Every
+// refusal names the route through redact.URL, and the transport's error through the URL rule: the
+// route can be LEGION_DAEMON_URL's, userinfo and all, and Go's *url.Error quotes it with only the
+// password masked.
+func get(ctx context.Context, route, bearer string) ([]byte, error) {
 	budget := programbound.Of(&requestTimeout)
 	timed, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
@@ -1882,6 +1906,9 @@ func get(ctx context.Context, route string) ([]byte, error) {
 	request, err := http.NewRequestWithContext(timed, http.MethodGet, route, nil)
 	if err != nil {
 		return nil, refuse(err)
+	}
+	if bearer != "" {
+		request.Header.Set("Authorization", "Bearer "+bearer)
 	}
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {

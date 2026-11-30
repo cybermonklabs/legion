@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    The `legion` tool's `read_state` and `read_record` present the session's own registration (its
+    claim token in `Legion-Claim` and its secret as the bearer; the controller's, for the
+    controller), which the daemon now requires of every state read (dispatch://INFRA-6740).
+time: 2026-11-30T03:03:32Z
+custom:
+    Issue: INFRA-6740

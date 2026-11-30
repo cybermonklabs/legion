@@ -193,7 +193,7 @@ func (r *intakeRig) startOn(now func() time.Time) {
 		r.t.Fatalf("connect the intake: %v", err)
 	}
 	r.t.Cleanup(client.Close)
-	intake := NewIntake(client, r.database.Pool, r.leases, r.wake)
+	intake := NewIntake(client, r.database.Pool, r.leases, r.wake, "")
 	intake.now, intake.after = now, r.clock.after
 	intake.log, intake.stateOptions = r.logger, r.stateOptions
 	if r.firstRetry != 0 {

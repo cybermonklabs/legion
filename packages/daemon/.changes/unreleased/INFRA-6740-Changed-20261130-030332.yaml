@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+    `GET /legion/v1/state` and `GET /legion/v1/issues/{key}/record` now answer only a caller that
+    presents a credential of the daemon, and refuse every other 403 before the state is read: the
+    operator's bearer, the read-only bearer of the new optional `state_token_file` (Dispatch's whole
+    read presents it; it opens no other route), or a registered session's secret as the bearer with
+    its claim token in `Legion-Claim`. Before, anyone who reached the daemon read the whole project's
+    state. `legion state` presents the operator's bearer (`--operator-token-file`, else the
+    `operator_token_file` of the `legion.yaml` it reads) and no longer prints the `LEGION_ISSUE`
+    record in a pane, which holds no operator token. Daemon API contract entry 20261130025255
+    (state-read-credential): a role running an earlier plugin is relaunched onto this one's, and its
+    `read_state` and `read_record` answer 403 until then. Roll out the read-only tokens and the
+    Dispatch release first (docs/kubernetes.md, "Rolling out the release that requires a credential
+    of each state read").
+time: 2026-11-30T03:03:32Z
+custom:
+    Issue: INFRA-6740

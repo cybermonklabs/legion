@@ -116,16 +116,28 @@ export type ActivityInput = z.input<typeof LegionActivityRequest>;
  * the claim owes now. */
 export type OwedInput = z.input<typeof LegionOwedRequest>;
 
+/** The credential a state or record read presents (dispatch://INFRA-6740): the claim a
+ * registration of this daemon issued, and the secret issued with it — a role's
+ * (`LegionRegistration`, `ClaimCapability`) or the controller's
+ * (`LegionControllerRegistration`). The secret goes as the bearer and the claim in
+ * `Legion-Claim`; the daemon refuses a read that presents no credential of its own
+ * (`packages/daemon/internal/api/state_auth.go`). */
+export interface StateReader {
+  readonly claimToken: string;
+  readonly secret: string;
+}
+
 export interface LegionDaemonClient {
-  /** The daemon's whole state. */
-  readonly state: () => Promise<LegionState>;
-  /** One issue's record, the value the whole state holds under `issues.<key>`, or `undefined`
-   * for an issue the daemon records nothing of, which it answers 404 `RECORD_NOT_FOUND`. Every
-   * other refusal throws, so a caller's `undefined` is the absent record and its `catch` is the
-   * read that failed. `signal` aborts the request, its answer's body included. */
+  /** The daemon's whole state, read with `reader`. */
+  readonly state: (reader: StateReader) => Promise<LegionState>;
+  /** One issue's record, the value the whole state holds under `issues.<key>`, read with
+   * `reader`, or `undefined` for an issue the daemon records nothing of, which it answers 404
+   * `RECORD_NOT_FOUND`. Every other refusal throws, so a caller's `undefined` is the absent record
+   * and its `catch` is the read that failed. `signal` aborts the request, its answer's body
+   * included. */
   readonly record: (
     issue: string,
-    options?: { readonly signal?: AbortSignal }
+    options: { readonly reader: StateReader; readonly signal?: AbortSignal }
   ) => Promise<LegionIssue | undefined>;
   /** That the daemon is serving, and the project it serves: one word for the controller's boot
    * check, which read the whole state for it before. */
@@ -747,10 +759,13 @@ export interface LegionDaemonClientOptions {
 }
 
 /** The request header a caller states its own contract in
- * (`packages/daemon/internal/api/shaping.go`), and the response header the daemon states its own
- * in (`packages/daemon/internal/api/server.go`). */
+ * (`packages/daemon/internal/api/shaping.go`), the response header the daemon states its own
+ * in (`packages/daemon/internal/api/server.go`), and the request header a state or record read
+ * names the claim whose secret it presents as its bearer
+ * (`packages/daemon/internal/api/state_auth.go`). */
 const PLUGIN_CONTRACT_HEADER = "Legion-Plugin-Contract";
 const DAEMON_CONTRACT_HEADER = "Legion-Daemon-Contract";
+const STATE_CLAIM_HEADER = "Legion-Claim";
 
 /** The contract the daemon stated on an answer, or `undefined` where it stated none or stated
  * what is no positive whole number. A daemon older than the header states none. */
@@ -772,21 +787,29 @@ export function createLegionDaemonClient(
   /** The response's status, body and stated contract once the daemon answered success; a
    * refusal throws. Every request carries this build's contract, a GET as much as a POST: the
    * daemon serves each caller the shape that contract describes, and a caller that states none
-   * is served the shape of the pod the daemon places it in. */
+   * is served the shape of the pod the daemon places it in. A state or record read carries its
+   * reader's credential too, which no other request does: every claim route carries its secret in
+   * its body. */
   const call = async (
     method: "GET" | "POST",
     path: string,
     body?: object,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    reader?: StateReader
   ): Promise<{
     readonly status: number;
     readonly text: string;
     readonly daemonContract: number | undefined;
   }> => {
+    const credential: Record<string, string> =
+      reader === undefined
+        ? {}
+        : { Authorization: `Bearer ${reader.secret}`, [STATE_CLAIM_HEADER]: reader.claimToken };
     const response = await fetchFn(`${endpoint}${path}`, {
       method,
       headers: {
         [PLUGIN_CONTRACT_HEADER]: String(pluginContract),
+        ...credential,
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -826,9 +849,10 @@ export function createLegionDaemonClient(
     path: string,
     schema: z.ZodType<T>,
     body?: object,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    reader?: StateReader
   ): Promise<T> => {
-    const { status, text, daemonContract } = await call(method, path, body, signal);
+    const { status, text, daemonContract } = await call(method, path, body, signal, reader);
     const parsed = parseBody(schema, text);
     if ("problem" in parsed) {
       throw new LegionDaemonContractError(
@@ -869,7 +893,8 @@ export function createLegionDaemonClient(
   };
 
   return {
-    state: () => read("GET", "/legion/v1/state", LegionStateResponse),
+    state: (reader) =>
+      read("GET", "/legion/v1/state", LegionStateResponse, undefined, undefined, reader),
     record: async (issue, reading) => {
       try {
         return await read(
@@ -877,7 +902,8 @@ export function createLegionDaemonClient(
           `/legion/v1/issues/${encodeURIComponent(issue)}/record`,
           LegionIssueRecordResponse,
           undefined,
-          reading?.signal
+          reading.signal,
+          reading.reader
         );
       } catch (error) {
         // The one refusal that is an answer: the daemon records nothing for this issue. Every

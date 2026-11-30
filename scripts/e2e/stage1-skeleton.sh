@@ -439,7 +439,7 @@ wait_healthz
 # part from this one.
 readyz_200
 held_by_daemon_and_keeper
-"$work/legion" state --json --port "$port" >"$work/state1.json"
+"$work/legion" state --json --port "$port" --operator-token-file "$work/operator-token" >"$work/state1.json"
 jq -e --arg p "$project" \
   '.daemon.project == $p and .daemon.boots == 1 and .admission.cap == 4 and (.issues | length) == 0' \
   "$work/state1.json" || {
@@ -500,7 +500,7 @@ jq -e '.settings.review_round_cap == 5
 # this step proves the configured bound and the floor of 1 on the real binary, so it reads the part
 # of the `P0:` line that names the bound and no count before it, and no words of the refusal's.
 want_p0_bound="P0 bound 3 in force, 3 in legion.yaml; none set while the daemon runs"
-p0_state=$("$work/legion" state --port "$port") || fail "legion state --port $port exited $?, want 0"
+p0_state=$("$work/legion" state --port "$port" --operator-token-file "$work/operator-token") || fail "legion state --port $port exited $?, want 0"
 p0_line=$(grep '^P0: ' <<<"$p0_state" || true)
 case "$p0_line" in
 *"$want_p0_bound"*) ;;
@@ -539,7 +539,7 @@ wait_healthz " after restart"
 # to the /healthz above as the first boot's would have been.
 readyz_200 " after restart"
 held_by_daemon_and_keeper " after restart"
-"$work/legion" state --json --port "$port" >"$work/state2.json"
+"$work/legion" state --json --port "$port" --operator-token-file "$work/operator-token" >"$work/state2.json"
 jq -e '.daemon.boots == 2' "$work/state2.json" || {
   echo "the restart did not record a second boot"
   exit 1

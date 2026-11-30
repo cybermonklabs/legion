@@ -101,6 +101,10 @@ type Options struct {
 	DispatchProject string
 	// OperatorToken is the bearer every operator route compares against; empty admits no one.
 	OperatorToken string
+	// StateToken is the read-only bearer GET /legion/v1/state and an issue's record admit beside
+	// the operator's and a registered session's (stateReader): Dispatch's whole read presents it.
+	// It opens no other route; empty admits no service reader.
+	StateToken string
 	// Controller is the project's controller record, which the controller secret route mints,
 	// the claim registration route registers a session on, and the grants route authenticates
 	// the registered session against.
@@ -142,9 +146,9 @@ type Options struct {
 	Backend func(role claim.Role) runtime.Backend
 	// CallerPod is the runtime's pod at a request's address: the uid of the project's pod that
 	// holds addr, and false for an address no pod of the project holds (the Sandbox runtime's
-	// PodAt). GET /legion/v1/state authenticates nobody, so this is how it knows which claims'
-	// plugin asked (contractsFor). Nil is a runtime that runs no pods, whose every caller is served
-	// the state as this contract writes it.
+	// PodAt). It chooses the shape of the state a caller that states no contract is served
+	// (contractsFor), never whether it is served (stateReader). Nil is a runtime that runs no pods,
+	// whose every such caller is served the state as this contract writes it.
 	CallerPod func(addr netip.Addr) (string, bool)
 	// Ready reads the daemon's readiness latch, which GET /readyz answers from: false until the
 	// daemon has built its runtime, installed its launcher acceptor and begun serving this API,
@@ -360,7 +364,10 @@ type server struct {
 	dispatchProject string
 	operatorSet     bool
 	operatorHash    [sha256.Size]byte
-	controller      ControllerStore
+	// stateTokenSet and stateTokenHash are Options.StateToken's, as the operator's are.
+	stateTokenSet  bool
+	stateTokenHash [sha256.Size]byte
+	controller     ControllerStore
 	// steps is Options.Steps, resolved: the deployment's design-gate steps, nil never.
 	steps []record.DesignStep
 	// watchedWorkflows is Options.WatchedWorkflows as the controller's answers carry it
@@ -450,10 +457,10 @@ type server struct {
 // only when bind is 0.0.0.0 or ::, as a daemon that runs as a pod binds. The caller owns its
 // lifecycle (ListenAndServe, Shutdown).
 //
-// Three audiences, three kinds of route: the state everyone reads; the claim lifecycle an agent's
-// plugin drives (register, ready, exit), authenticated by its pane's boot token and then by the
-// secret its registration was issued; and the operator's spawn surface, authenticated by the
-// operator bearer.
+// Three audiences, three kinds of route: the state, which the operator, a registered session and
+// Dispatch's read-only bearer read (stateReader); the claim lifecycle an agent's plugin drives
+// (register, ready, exit), authenticated by its pane's boot token and then by the secret its
+// registration was issued; and the operator's spawn surface, authenticated by the operator bearer.
 func NewServer(bind string, port int, opts Options) *http.Server {
 	serving := opts.Serving
 	if serving == nil {
@@ -521,6 +528,9 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	}
 	if opts.OperatorToken != "" {
 		s.operatorSet, s.operatorHash = true, sha256.Sum256([]byte(opts.OperatorToken))
+	}
+	if opts.StateToken != "" {
+		s.stateTokenSet, s.stateTokenHash = true, sha256.Sum256([]byte(opts.StateToken))
 	}
 	if s.stateBound == 0 {
 		s.stateBound = stateReadBound
@@ -594,8 +604,8 @@ type route struct {
 // routes is every route the API serves, the one table NewServer registers.
 func (s *server) routes() []route {
 	return []route{
-		{"GET /legion/v1/state", s.stateRoute},
-		{"GET /legion/v1/issues/{key}/record", s.issueRecordRoute},
+		{"GET /legion/v1/state", s.stateReader(s.stateRoute)},
+		{"GET /legion/v1/issues/{key}/record", s.stateReader(s.issueRecordRoute)},
 		{"GET /healthz", s.healthRoute},
 		{"GET /readyz", s.readyz},
 
@@ -885,8 +895,8 @@ const pauseLifts = "The pause lifts only at the project's resume: the controller
 const recordNotFound = "RECORD_NOT_FOUND"
 
 // issueRecordRoute answers one issue's record, the value the whole-project body holds under
-// `issues.<key>`, for any issue the caller names and not the caller's own alone. It
-// authenticates nobody and places its caller by its address, as the state route does.
+// `issues.<key>`, for any issue the caller names and not the caller's own alone. It admits the
+// callers the state route admits (stateReader) and places its caller as that route does.
 //
 // It builds the project's state exactly as the state route does (projectState) and answers
 // `state.Issues[key]` out of it, rather than asking the store a cheaper question of one issue,

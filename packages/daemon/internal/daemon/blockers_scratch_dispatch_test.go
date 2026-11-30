@@ -879,7 +879,7 @@ func settled(t *testing.T, d *daemon, what string, want func(api.State) bool) (a
 	var state api.State
 	var body []byte
 	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
-		status, read := d.request(http.MethodGet, "/legion/v1/state", nil, false)
+		status, read := d.request(http.MethodGet, "/legion/v1/state", nil, true)
 		body = read
 		if status != http.StatusOK {
 			t.Fatalf("GET the state = %d; body %s", status, body)

@@ -398,13 +398,14 @@ func TestUndecodableRegisterBodyReachesRegistration(t *testing.T) {
 	}
 }
 
-// GET /legion/v1/state authenticates nobody, so a stale claim's presence never refuses it.
+// GET /legion/v1/state refuses no reader on account of a stale claim: the stale-plugin rule is the
+// claim routes', and the state route admits its readers by their credential alone (stateReader).
 func TestStateRouteUntouchedForAStaleClaim(t *testing.T) {
 	h, _ := newStaleHarness(t)
 	_, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	h.registerContract(boot, "ses_implementer", DaemonAPIVersion()-1, true)
 
-	recorder := h.request(http.MethodGet, "/legion/v1/state", nil, nil)
+	recorder := h.operator(http.MethodGet, "/legion/v1/state", nil)
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("state = %d, want 200; body %s", recorder.Code, recorder.Body)

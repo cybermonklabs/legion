@@ -56,6 +56,8 @@
 #   LEGION_E2E_REPO_X       the negative control's repository, owner/name
 #   LEGION_E2E_REPO_O       the second owner's repository, owner/name
 #   LEGION_E2E_DAEMON_URL   the daemon's API root (GET /legion/v1/state, GET /healthz)
+#   LEGION_E2E_DAEMON_TOKEN_FILE  a bearer the daemon's state route admits: its operator_token_file
+#                           or its state_token_file (dispatch://INFRA-6740)
 #   DISPATCH_URL            Dispatch's own API root (GET /api/v1/issues/<key>[/events])
 #   DISPATCH_TOKEN_FILE     the Dispatch bearer token file
 #   MULTIREPO_EVIDENCE_DIR  where each observation's evidence file is kept
@@ -151,6 +153,7 @@ require_env LEGION_E2E_PIN_FILE "the path inside the consumer repository that na
 require_env LEGION_E2E_REPO_X "the negative control's repository, owner/name"
 require_env LEGION_E2E_REPO_O "the second owner's repository, owner/name"
 require_env LEGION_E2E_DAEMON_URL "the daemon's API root"
+require_env LEGION_E2E_DAEMON_TOKEN_FILE "a bearer the daemon's state route admits: its operator_token_file or its state_token_file"
 require_env DISPATCH_URL "Dispatch's own API root"
 require_env DISPATCH_TOKEN_FILE "the Dispatch bearer token file"
 require_env MULTIREPO_EVIDENCE_DIR "where this run's observation evidence is kept"
@@ -215,6 +218,15 @@ dispatch_curl_config=$(mktemp)
 chmod 600 "$dispatch_curl_config"
 printf 'header = "Authorization: Bearer %s"\n' "$dispatch_token" >"$dispatch_curl_config"
 
+# The daemon's bearer, which every state read presents (the daemon's state route admits the
+# operator's bearer and its read-only state_token_file bearer), kept off argv the same way in a
+# curl config file of its own.
+daemon_token=$(cat "$LEGION_E2E_DAEMON_TOKEN_FILE") || fail "could not read LEGION_E2E_DAEMON_TOKEN_FILE"
+[ -n "$daemon_token" ] || fail "LEGION_E2E_DAEMON_TOKEN_FILE is empty"
+daemon_curl_config=$(mktemp)
+chmod 600 "$daemon_curl_config"
+printf 'header = "Authorization: Bearer %s"\n' "$daemon_token" >"$daemon_curl_config"
+
 # arm_signal_traps installs the script's standing INT/TERM handlers: clean up, then exit with the
 # shell's conventional 128+signal code, so an interrupted run both cleans up and actually stops —
 # a bare `cleanup` with no `exit` would let the run press on after a SIGTERM into the
@@ -226,7 +238,7 @@ arm_signal_traps() {
 }
 
 cleanup() {
-  rm -f "$dispatch_curl_config"
+  rm -f "$dispatch_curl_config" "$daemon_curl_config"
 }
 trap cleanup EXIT
 arm_signal_traps
@@ -283,13 +295,13 @@ raw_fetch() {
 }
 
 # state_raw <observation> refreshes $MULTIREPO_EVIDENCE_DIR/<observation>-state.raw from
-# GET /legion/v1/state (no bearer: the route is open, the same bytes `legion state --json` prints)
-# and prints its path. Named per observation (never a bare state.raw every observation shares), so
+# GET /legion/v1/state with the daemon's bearer (the same bytes `legion state --json` prints) and
+# prints its path. Named per observation (never a bare state.raw every observation shares), so
 # a later observation's read never overwrites another observation's evidence.
 state_raw() {
   local observation=$1
   local file="$MULTIREPO_EVIDENCE_DIR/$observation-state.raw"
-  raw_fetch "$file" "GET $LEGION_E2E_DAEMON_URL/legion/v1/state" curl -sS --fail --max-time 30 "$LEGION_E2E_DAEMON_URL/legion/v1/state"
+  raw_fetch "$file" "GET $LEGION_E2E_DAEMON_URL/legion/v1/state" curl -sS --fail --max-time 30 -K "$daemon_curl_config" "$LEGION_E2E_DAEMON_URL/legion/v1/state"
   printf '%s' "$file"
 }
 

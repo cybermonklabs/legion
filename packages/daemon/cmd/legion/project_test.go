@@ -203,7 +203,7 @@ func TestPauseCommands(t *testing.T) {
 			t.Fatalf("a second legion project pause = %d, stderr %q; want 1 and the daemon's 409 naming the pause that stands", code, errb)
 		}
 
-		state := d.succeed("state")
+		state := d.succeed(append([]string{"state"}, reach...)...)
 		lines := stateLines(state, "paused: ")
 		want := "paused: " + pauseLine + "; waits on 1 role — LEGION-208 implementer"
 		if len(lines) != 1 || lines[0] != want {
@@ -227,7 +227,7 @@ func TestPauseCommands(t *testing.T) {
 			t.Fatalf("legion project resume of a running project = %d, stderr %q; want 1 and the daemon's 409", code, errb)
 		}
 
-		state = d.succeed("state")
+		state = d.succeed(append([]string{"state"}, reach...)...)
 		lines = stateLines(state, "last pause: ")
 		if len(lines) != 1 || lines[0] != "last pause: "+endedLine {
 			t.Fatalf("legion state after the resume printed %q among\n%s\nwant the one line %q", lines, state, "last pause: "+endedLine)

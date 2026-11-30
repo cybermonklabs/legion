@@ -1,0 +1,200 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+// stateReadPaths is every route the read authorization guards: the whole state, its observed view
+// (Dispatch's read) and one issue's record (a role's read_record).
+var stateReadPaths = []string{"/legion/v1/state", "/legion/v1/state?view=observed", "/legion/v1/issues/LEGION-208/record"}
+
+// testStateToken is the read-only bearer a daemon of these tests gives Dispatch's whole read.
+const testStateToken = "state-reader-bearer-for-tests"
+
+// countedSource is a state source that counts its reads, so a refusal is shown to come before the
+// state is read at all.
+type countedSource struct {
+	fakeSource
+	reads *atomic.Int32
+}
+
+func (c countedSource) State(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
+	c.reads.Add(1)
+	return c.fakeSource.State(ctx, tx)
+}
+
+func (c countedSource) ObservedState(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
+	c.reads.Add(1)
+	return c.fakeSource.ObservedState(ctx, tx)
+}
+
+// stateReadServer is a daemon of project testProject whose operator bearer is testOperatorToken
+// and whose read-only bearer is stateToken ("" for none), answering a state that records
+// LEGION-208, and the counter of its state reads.
+func stateReadServer(stateToken string, opts Options) (http.Handler, *atomic.Int32) {
+	reads := &atomic.Int32{}
+	state := State{Issues: map[string]Issue{"LEGION-208": {Key: "LEGION-208"}}}
+	base := stateOptions(state, nil)
+	base.State = countedSource{fakeSource: fakeSource{state: state, observed: state}, reads: reads}
+	base.Project, base.DispatchProject = testProject, testDispatchProject
+	base.OperatorToken, base.StateToken = testOperatorToken, stateToken
+	base.Supervisor, base.Controller, base.BootTokens = opts.Supervisor, opts.Controller, opts.BootTokens
+	return NewServer("127.0.0.1", 0, base).Handler, reads
+}
+
+// readState is a GET of path on handler with header.
+func readState(handler http.Handler, path string, header http.Header) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(http.MethodGet, path, nil)
+	for name, values := range header {
+		request.Header[name] = values
+	}
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	return recorder
+}
+
+// readerHeader is the Authorization header of token, beside a Legion-Claim naming claim where it
+// is set.
+func readerHeader(token string, claim claim.Token) http.Header {
+	header := http.Header{"Authorization": {"Bearer " + token}}
+	if claim != "" {
+		header.Set(stateClaimHeader, string(claim))
+	}
+	return header
+}
+
+// operatorRead is a GET of target carrying the operator's bearer (testOperatorToken), as `legion
+// state` asks: what a test of the state's shape asks with, since every state read presents a
+// credential (stateReader) and the shape is the same for every credential.
+func operatorRead(target string) *http.Request {
+	request := httptest.NewRequest(http.MethodGet, target, nil)
+	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	return request
+}
+
+// R1 and R3 of dispatch://INFRA-6740: the state, its observed view and an issue's record answer
+// no caller that presents no credential of this daemon, and the state is not read for one. The
+// daemon's own operator bearer and its read-only bearer are the controls: with the authorization
+// taken out every row reads 200, and with a check that refused everyone the controls would fail.
+func TestStateReadsRefuseACallerWithoutACredentialOfThisDaemon(t *testing.T) {
+	t.Parallel()
+	for _, path := range stateReadPaths {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			handler, reads := stateReadServer(testStateToken, Options{})
+			for _, tc := range []struct {
+				name   string
+				header http.Header
+				want   int
+			}{
+				{"no credential", nil, http.StatusForbidden},
+				{"an empty bearer", http.Header{"Authorization": {"Bearer "}}, http.StatusForbidden},
+				{"the operator token without its scheme", http.Header{"Authorization": {testOperatorToken}}, http.StatusForbidden},
+				{"another project's operator bearer", readerHeader("operator-bearer-of-another-project", ""), http.StatusForbidden},
+				{"another project's read-only bearer", readerHeader("state-reader-bearer-of-another-project", ""), http.StatusForbidden},
+				{"another project's controller", readerHeader("a-controller-secret", claim.ControllerToken("other")), http.StatusForbidden},
+				{"another project's claim", readerHeader("a-claim-secret", "legion-other-other-1-planner"), http.StatusForbidden},
+				{"the operator bearer named as a claim's secret", readerHeader(testOperatorToken, "legion-legion-legion-208-planner"), http.StatusForbidden},
+				{"the read-only bearer named as the controller's secret", readerHeader(testStateToken, claim.ControllerToken(testProject)), http.StatusForbidden},
+			} {
+				before := reads.Load()
+				got := readState(handler, path, tc.header)
+				if got.Code != tc.want {
+					t.Errorf("%s: GET %s = %d, want %d: %s", tc.name, path, got.Code, tc.want, got.Body)
+				}
+				if after := reads.Load(); after != before {
+					t.Errorf("%s: GET %s read the state %d times, want none before the refusal", tc.name, path, after-before)
+				}
+			}
+			for name, header := range map[string]http.Header{
+				"the operator bearer":  readerHeader(testOperatorToken, ""),
+				"the read-only bearer": readerHeader(testStateToken, ""),
+			} {
+				if got := readState(handler, path, header); got.Code != http.StatusOK {
+					t.Errorf("%s: GET %s = %d, want 200: %s", name, path, got.Code, got.Body)
+				}
+			}
+		})
+	}
+}
+
+// A daemon that names no read-only bearer admits no service reader, an empty one included, and the
+// read-only bearer opens no operator route.
+func TestTheReadOnlyBearerOpensNothingElse(t *testing.T) {
+	t.Parallel()
+	unset, reads := stateReadServer("", Options{})
+	for _, path := range stateReadPaths {
+		for _, header := range []http.Header{{"Authorization": {"Bearer "}}, readerHeader(testStateToken, "")} {
+			if got := readState(unset, path, header); got.Code != http.StatusForbidden {
+				t.Errorf("GET %s with %q on a daemon with no read-only bearer = %d, want 403", path, header.Get("Authorization"), got.Code)
+			}
+		}
+	}
+	if n := reads.Load(); n != 0 {
+		t.Errorf("the state was read %d times for refused callers, want none", n)
+	}
+	set, _ := stateReadServer(testStateToken, Options{})
+	if got := readState(set, "/legion/v1/operator/claims", readerHeader(testStateToken, "")); got.Code != http.StatusForbidden {
+		t.Errorf("GET /legion/v1/operator/claims with the read-only bearer = %d, want 403: %s", got.Code, got.Body)
+	}
+}
+
+// R2: an agent reads the state and records with the secret its registration was issued, named by
+// its claim, and the controller with its own. A secret a later registration replaced, and a secret
+// presented under a claim it was not issued for, are refused.
+func TestStateReadsAdmitARegisteredClaimAndTheController(t *testing.T) {
+	h := newHarness(t)
+	planner, boot := h.launch("LEGION-208", claim.RolePlanner)
+	registered := h.registered(boot, "ses_planner")
+	if registered.ClaimToken != planner {
+		t.Fatalf("registered claim %s, want %s", registered.ClaimToken, planner)
+	}
+	controller := h.registeredController(h.mintedSecret(), "ses_controller")
+	handler, _ := stateReadServer(testStateToken, Options{Supervisor: h.supervisor, Controller: h.store, BootTokens: h.tokens})
+
+	for _, path := range stateReadPaths {
+		for name, header := range map[string]http.Header{
+			"the planner":    readerHeader(registered.Secret, planner),
+			"the controller": readerHeader(controller.Secret, controller.ClaimToken),
+		} {
+			if got := readState(handler, path, header); got.Code != http.StatusOK {
+				t.Errorf("%s: GET %s = %d, want 200: %s", name, path, got.Code, got.Body)
+			}
+		}
+		for name, header := range map[string]http.Header{
+			"the planner's secret without its claim":             readerHeader(registered.Secret, ""),
+			"the planner's secret as the controller's":           readerHeader(registered.Secret, controller.ClaimToken),
+			"the controller's secret as the planner's":           readerHeader(controller.Secret, planner),
+			"the planner's claim with a secret it was not given": readerHeader("not-the-planner-secret", planner),
+		} {
+			if got := readState(handler, path, header); got.Code != http.StatusForbidden {
+				t.Errorf("%s: GET %s = %d, want 403: %s", name, path, got.Code, got.Body)
+			}
+		}
+	}
+
+	// The planner's process is launched again and its session registers again, which issues it a
+	// new secret: the first one is revoked.
+	h.registered(h.relaunch(planner), "ses_planner")
+	// The controller registers again: its first secret is revoked.
+	h.registeredController(h.mintedSecret(), "ses_controller_again")
+	for _, path := range stateReadPaths {
+		for name, header := range map[string]http.Header{
+			"the planner's replaced secret":    readerHeader(registered.Secret, planner),
+			"the controller's replaced secret": readerHeader(controller.Secret, controller.ClaimToken),
+		} {
+			if got := readState(handler, path, header); got.Code != http.StatusForbidden {
+				t.Errorf("%s: GET %s = %d, want 403: %s", name, path, got.Code, got.Body)
+			}
+		}
+	}
+}

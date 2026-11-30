@@ -1537,7 +1537,7 @@ test("a failed claim carries its cause", async () => {
 
   // The controller's read_state is this same body whole, the record beside the limits in
   // `settings` that its counts are read against.
-  const state = await ops.daemon.state();
+  const state = await ops.daemon.state(ops.claim);
   expect(state.issues["LEGION-210"] as unknown).toEqual(golden.issues["LEGION-210"]);
   expect(state.issues["LEGION-210"]?.workers?.implementer?.claim?.failure).toEqual(failure);
   expect(state.settings).toMatchObject({
