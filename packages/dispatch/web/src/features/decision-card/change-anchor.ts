@@ -10,7 +10,8 @@ import type {
   IssueDecisions,
   IssueDetails,
 } from "../../api/types";
-import { ownTree, ownWords } from "../issue/decision-text";
+import { ownTree } from "../issue/decision-text";
+import { ownWords } from "../issue/decision-words";
 import { parseNodeReference } from "../refs/routes";
 import { wordsOf } from "../refs/tree-fragment";
 import { storedReading } from "./stored-reading";

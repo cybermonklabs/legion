@@ -1,6 +1,6 @@
 import { artifactAtAddress, primarySpec, roleDocument } from "../../api/issue-cache";
 import type { Artifact, DisplayTree, IssueDetails, ReferenceTarget } from "../../api/types";
-import { blockWords } from "../decision-card/adapters";
+import { blockWords } from "../decision-card/block-words";
 import { storedReading } from "../decision-card/stored-reading";
 import { type AgentText, actorLabelText } from "../refs/AgentName";
 import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";

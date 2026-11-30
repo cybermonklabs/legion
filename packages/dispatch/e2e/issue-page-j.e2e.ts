@@ -1,7 +1,7 @@
 /** the Spec view reads the server's stored decisions, ties and results */
 import type { Locator, Page } from "@playwright/test";
 
-import { ownWords as ownDecisionWords } from "../web/src/features/issue/decision-text";
+import { ownWords as ownDecisionWords } from "../web/src/features/issue/decision-words";
 import { firstLineOf } from "../web/src/features/issue-page/first-line";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {

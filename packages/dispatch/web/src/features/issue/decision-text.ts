@@ -1,5 +1,6 @@
 import type { DecisionEntry, DisplayTree } from "../../api/types";
 import { readTextReferences } from "../refs/text-references";
+import { ownWords } from "./decision-words";
 
 /** The words a node holds, its children's included: what `pmdoc.FindQuote` matches a quote
  *  against, since a quote names the document's text and never its markdown. The server writes
@@ -31,19 +32,6 @@ export function wordsOf(node: DisplayTree): string {
   };
   read(node);
   return words;
-}
-
-/** A decision's text reads as its one `decision` block; what a view draws is that block's own
- *  content. */
-const DECISION_OPENING = /^:{3,}decision(\{[^\n]*\})?\n/;
-const DECISION_CLOSING = /\n:{3,}\n*$/;
-
-/** The markdown of a decision's own content: its words without the lines that open and close its
- *  block. */
-export function ownWords(text: string): string {
-  return DECISION_OPENING.test(text)
-    ? text.replace(DECISION_OPENING, "").replace(DECISION_CLOSING, "\n")
-    : text;
 }
 
 /** The tree of a decision's own content: the content of the one `decision` block its text reads

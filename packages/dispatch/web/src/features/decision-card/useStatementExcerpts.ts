@@ -5,7 +5,8 @@ import { referenceTargetsQuery } from "../../api/queries";
 import type { DecisionEntry } from "../../api/types";
 import type { QueryErrorProps } from "../../components/QueryError";
 import { EVENT_FRESH } from "../refs/reference-target";
-import { blockWords, type StatementWords } from "./adapters";
+import type { StatementWords } from "./adapters";
+import { blockWords } from "./block-words";
 
 /** What a statement the read has not answered for, or that nothing answers to now, is drawn by:
  *  no words, which the card draws as its word for a statement it shaped

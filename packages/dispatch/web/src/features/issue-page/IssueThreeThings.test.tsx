@@ -16,7 +16,7 @@ import type {
   ReferenceTarget,
 } from "../../api/types";
 import { pageStateText } from "../../theme/classes";
-import { blockWords } from "../decision-card/adapters";
+import { blockWords } from "../decision-card/block-words";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";

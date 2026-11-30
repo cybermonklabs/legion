@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
-import { decisionContent } from "../web/src/features/decision-card/change-anchor";
+import { ownWords } from "../web/src/features/issue/decision-words";
 import { firstLineOf } from "../web/src/features/issue-page/first-line";
 import {
   FOOT_HEIGHT_PROPERTY,
@@ -573,11 +573,11 @@ async function seededOutline(seeded: WholeIssueSeed): Promise<SeededOutline> {
   }
   // Each decision is a `decision` block of a document of the issue, which the decisions read's
   // entry names (`document`), drawn under that block's node with its own content's words
-  // (`decisionContent`); an entry that names no document is an ask, read above.
+  // (`ownWords`); an entry that names no document is an ask, read above.
   for (const entry of (await getIssueDecisions(seeded.key)).entries ?? []) {
     if (entry.document === null) continue;
     const id = blockNodeId(slug(entry.document.artifact_id), entry.document.block_id);
-    add(id, decisionContent(entry).text);
+    add(id, ownWords(entry.text));
     if (entry.waiting_review) frontier.add(id);
   }
   for (const check of (await getIssueResults(seeded.key)).checks ?? []) {
