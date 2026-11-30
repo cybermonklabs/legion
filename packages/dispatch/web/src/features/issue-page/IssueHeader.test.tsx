@@ -122,6 +122,7 @@ const issue = {
   route: null,
   repo: null,
   resolved_repo: null,
+  due_date: null,
   status: "todo",
   priority: null,
   priority_from: null,

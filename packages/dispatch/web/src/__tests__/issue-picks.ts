@@ -22,6 +22,7 @@ export const issue: Issue = {
   created_at: "2026-09-09T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
   decisions_artifact_id: "",
+  due_date: null,
   external_links: [],
   key: "CORE-1",
   labels: [],

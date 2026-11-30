@@ -78,6 +78,7 @@ interface Held<Value> {
 /** The field's name in the sentence a pick the reader stopped says (`stoppedWriteNote`). */
 const FIELD_WORDS: Readonly<Record<IssueField, string>> = {
   assignee: "assignee",
+  due_date: "due date",
   priority: "priority",
   repo: "repository",
 };
@@ -105,20 +106,20 @@ function stoppedPickNote(refused: Refused<unknown>, stopped: SendStoppedError): 
 }
 
 /**
- * The write engine behind each picker of one field of an issue: its priority, its assignee or
- * its repository (`useIssuePriority`, `useIssueAssignee`, `useIssueRepo`). Each `submit` is one
- * write of the page's store of the kind `issueFieldWrite`, joined to the issue's line
- * (`issue:<KEY>`) within the press, behind every other write of that issue, so the picks go out
- * in the order they were made, are kept across a reload, and are sent although the picker is
- * gone. A pick joins and then takes out every other pick of the same field still waiting in the
- * line unsent, from this picker or another of the same field (an Inbox row and its reading
- * pane): two picks nobody has sent are one request, the newest, and the pick taken out shows no
- * error and puts nothing back. The write, not this hook, shows the pick on the issue, each list
- * of issues (a project's board and table, the Priorities view's tables) and each Inbox row, keeps
- * the field shown as its newest live write - whichever control made it - over every answer while
- * the pick is live, and when it ends without landing puts back the newest live write of the
- * field, or else the value Dispatch last answered for it and reads the issue again
- * (`issue-field-writes.ts`).
+ * The write engine behind each picker of one field of an issue: its priority, its assignee, its
+ * repository or its due date (`useIssuePriority`, `useIssueAssignee`, `useIssueRepo`,
+ * `useIssueDueDate`). Each `submit` is one write of the page's store of the kind
+ * `issueFieldWrite`, joined to the issue's line (`issue:<KEY>`) within the press, behind every
+ * other write of that issue, so the picks go out in the order they were made, are kept across a
+ * reload, and are sent although the picker is gone. A pick joins and then takes out every other
+ * pick of the same field still waiting in the line unsent, from this picker or another of the
+ * same field (an Inbox row and its reading pane): two picks nobody has sent are one request, the
+ * newest, and the pick taken out shows no error and puts nothing back. The write, not this hook,
+ * shows the pick on the issue, each list of issues (a project's board and table, the Priorities
+ * view's tables) and each Inbox row that draws the field, keeps the field shown as its newest
+ * live write - whichever control made it - over every answer while the pick is live, and when it
+ * ends without landing puts back the newest live write of the field, or else the value Dispatch
+ * last answered for it and reads the issue again (`issue-field-writes.ts`).
  *
  * The picker shows its own refusal (`inline`), so the shell's indicator shows the write only
  * while it is out. A refused pick with no newer live write of its field - a pick, a board move to
