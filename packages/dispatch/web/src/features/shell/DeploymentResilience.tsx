@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { REQUEST_DEADLINE_MS } from "../../api/client";
+import { subscribeEventReload } from "../../api/event-compatibility";
 import { useFootInset } from "../../hooks/useFootInset";
 import {
   borderStrong,
@@ -306,6 +307,14 @@ export function DeploymentResilience(): ReactNode {
     []
   );
 
+  useEffect(
+    () =>
+      subscribeEventReload(() => {
+        if (!dismissed.current) setUpdateAvailable(true);
+      }),
+    []
+  );
+
   useEffect(() => {
     const checkForUpdate = () => {
       const now = Date.now();
@@ -337,7 +346,9 @@ export function DeploymentResilience(): ReactNode {
       ref={bannerRef}
       role="status"
     >
-      <p className={`text-sm ${textSecondaryOnSurface}`}>A new version is available - Reload</p>
+      <p className={`text-sm ${textSecondaryOnSurface}`}>
+        A new version is available - Reload to receive all updates
+      </p>
       <div className="flex shrink-0 items-center gap-2">
         <button
           className={`rounded-lg px-3 py-1.5 text-sm font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}

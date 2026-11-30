@@ -15,7 +15,12 @@ import { projectIssuesQueryKey } from "../features/project/issue-filters";
 import type { AdvancesListing } from "../features/project/issues-table-data";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
-import { api, REFERENCE_TARGETS_MAX, REFERENCE_TARGETS_MAX_QUERY_CHARS } from "./client";
+import {
+  api,
+  isGitHubTokenUnavailable,
+  REFERENCE_TARGETS_MAX,
+  REFERENCE_TARGETS_MAX_QUERY_CHARS,
+} from "./client";
 import { liveSocketFor, projectDeployRunKey } from "./live-socket";
 import {
   EVALS_VIEW_LIMIT,
@@ -517,6 +522,22 @@ const LIVE = {
   staleTime: Number.POSITIVE_INFINITY,
 } as const;
 
+/** What every GitHub read shares: the issue header's pull request links and their checks
+ *  (`features/issue/GitHubLink.tsx`) and a reference's GitHub card (`features/refs/Unfurl.tsx`).
+ *  No Dispatch event changes GitHub's answer, so `meta.github` keeps the event feed's whole-cache
+ *  refresh away from it (`api/query-refresh.ts`), and a shown read asks again on its own
+ *  interval instead, which TanStack runs only while the page is visible. The page's `staleTime`
+ *  (`APP_QUERY_DEFAULTS`), 30 s like the interval, keeps a remount inside it from asking again. A
+ *  repository Dispatch holds no App installation for (`isGitHubTokenUnavailable`) is not asked
+ *  again on the interval, and the shared retry rule does not retry it (`isRetryableQueryError`):
+ *  no read changes it until a person installs the App, and each read costs an installation
+ *  lookup on the App's own rate limit. */
+const GITHUB = {
+  meta: { github: true },
+  refetchInterval: (query: { readonly state: { readonly error: unknown } }) =>
+    isGitHubTokenUnavailable(query.state.error) ? false : 30_000,
+} as const;
+
 /** The body each live view's kind is answered with: the GET route's it mirrors. */
 interface DeliveryLiveBodies {
   readonly evals: EvalListResponse;
@@ -544,8 +565,9 @@ function subscribeLive<K extends keyof DeliveryLiveBodies>(
   >;
 }
 
-/** `api/legion-issue.ts` builds its live query of an issue's Legion state from these two. */
-export { LIVE, subscribeLive };
+/** `api/legion-issue.ts` builds its live query of an issue's Legion state from these two; the
+ *  GitHub reads take `GITHUB`. */
+export { GITHUB, LIVE, subscribeLive };
 
 /** One run of a project's deploy source with every job it ran and its record (deploy row and
  *  failures), read by GET from the repository its timeline row names (dispatch://INFRA-2918,

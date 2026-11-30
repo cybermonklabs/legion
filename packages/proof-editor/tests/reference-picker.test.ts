@@ -6,8 +6,6 @@ import type { EditorReferencePicker, ReferencePickerCaret } from "../src/lib";
 import { insertReference } from "../src/reference-picker";
 import { withMarksEditor } from "./marks-editor";
 
-/** The host's side of the picker: every caret it was told about, in order, and the keys it was
- *  offered, with the keys its list takes. */
 interface TestHost {
   readonly picker: EditorReferencePicker;
   readonly carets: Array<ReferencePickerCaret | undefined>;
@@ -67,7 +65,6 @@ test("the editor reports the text before the caret, and nothing while it is not 
   const host = hostPicker();
   await withMarksEditor("See the spec", ({ handle, view }) => {
     handle.setReferencePicker(host.picker);
-    // Nothing is reported for an unfocused document: there is nothing to pick for.
     expect(host.carets).toEqual([undefined]);
 
     setFocus(view, true);
@@ -112,7 +109,6 @@ test("a pick is one dispatched transaction, and the stored markdown then holds t
     expect(host.carets.at(-1)?.text).toBe("See the spec [[");
 
     const dispatches = countDispatches(view);
-    // The row the host's picker took: its address, in place of the trigger the reader typed.
     expect(
       handle.insertReference({ end: 15, start: 13, text: "dispatch://CORE-1", trigger: "[[" })
     ).toBe(true);
@@ -166,8 +162,6 @@ test("a pick whose stretch is no longer its own trigger is refused", async () =>
     select(view, 13);
     view.dispatch(view.state.tr.insertText(" [[", 13));
 
-    // A collaborator's word written ahead of the trigger: the offsets the host answers with
-    // still fit the block's text, and the text under them is now somebody else's.
     view.dispatch(view.state.tr.insertText("Now ", 1));
     expect(host.carets.at(-1)?.text).toBe("Now See the spec [[");
     const stored = handle.getMarkdown();
@@ -206,7 +200,6 @@ test("a pick naming an address is stored as the link that names it", async () =>
     expect(dispatches()).toBe(1);
     expect(handle.getMarkdown().trim()).toBe("Ask [Planner](dispatch://agent/abc) now");
 
-    // The reader types on after the mention, not inside it: the link mark is left behind.
     view.dispatch(view.state.tr.insertText("!", view.state.selection.head));
     expect(handle.getMarkdown().trim()).toBe("Ask [Planner](dispatch://agent/abc)! now");
   });
@@ -259,7 +252,6 @@ test("a pick naming an address is refused by a schema with no link mark", () => 
   const pick = { end: 9, start: 4, text: "Planner", trigger: "@" };
   expect(insertReference(state, dispatch, { ...pick, href: "dispatch://agent/abc" })).toBe(false);
   expect(dispatched).toEqual([]);
-  // The same pick with no address of its own is plain words, which this schema does write.
   expect(insertReference(state, dispatch, pick)).toBe(true);
   expect(dispatched).toHaveLength(1);
 });
@@ -273,7 +265,6 @@ test("a key the host's list takes never reaches the document, and every other ke
 
     expect(press(view, "ArrowDown")).toBe(true);
     expect(press(view, "Enter")).toBe(true);
-    // The document still holds one paragraph: neither key reached it.
     expect(view.state.doc.childCount).toBe(1);
 
     expect(press(view, "ArrowLeft")).toBe(false);

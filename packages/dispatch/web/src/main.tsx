@@ -5,7 +5,7 @@ import { BrowserRouter } from "react-router-dom";
 
 import { keepPageSession } from "./api/agent-session";
 import { adoptLiveBoot } from "./api/live-socket";
-import { DispatchQueryClient, queryRetry, queryRetryDelay } from "./api/query-client";
+import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "./api/query-client";
 import { App, preloadProjectPage } from "./app";
 import { holdBootWorkForTab } from "./features/evals/firstPaint";
 import { evalsTabProject } from "./features/evals/firstPaintViews";
@@ -20,23 +20,8 @@ import "./styles.css";
 
 // Never two requests in flight for one read: an invalidation during a fetch fetches again once it
 // settles; and a search that ran past the server's bound is sent again only when the reader asks,
-// never on the focus below, a reconnect or a refresh of the live feed (`api/query-client.ts`).
-const queryClient = new DispatchQueryClient({
-  defaultOptions: {
-    queries: {
-      // Two quick retries for a transient failure, none for a 401, and the sign-in check's
-      // EVENT_HEAD_UNAVAILABLE for as long as it lasts (`queryRetry`), each after the wait a
-      // server refusing excess load asks for (`Retry-After`, `queryRetryDelay`), or 500 ms.
-      retry: queryRetry,
-      retryDelay: queryRetryDelay,
-      // The live socket's event feed is the source of freshness; a stale query still gets
-      // invalidated the moment a relevant event arrives. This just avoids an unconditional
-      // refetch-on-mount for data the feed keeps current.
-      refetchOnWindowFocus: true,
-      staleTime: 30_000,
-    },
-  },
-});
+// never on a window focus, a reconnect or a refresh of the live feed (`api/query-client.ts`).
+const queryClient = new DispatchQueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
 
 const root = document.getElementById("root");
 if (root === null) {
