@@ -69,6 +69,9 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
+	if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, fact); err != nil {
+		return intake.Result{}, err
+	}
 	if fact.Role != claim.RoleArchitect {
 		if err := e.askAgainAtLaunch(ctx, tx, *issue, fact); err != nil {
 			return intake.Result{}, err
@@ -96,7 +99,10 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 	if fact.Paced {
 		hold = e.cfg.HoldCatchUp
 	}
-	return intake.Result{}, queueCatchUp(ctx, tx, e.store, e.cfg.Steps, *issue, fact.Launch, fact.Relaunch, e.now(), hold)
+	if err := queueCatchUp(ctx, tx, e.store, e.cfg.Steps, *issue, fact.Launch, fact.Relaunch, e.now(), hold); err != nil {
+		return intake.Result{}, err
+	}
+	return intake.Result{}, e.tellOwedAfterCatchUp(ctx, tx, *issue, fact.Launch, toldByCatchUp)
 }
 
 // QueueCatchUp is the one composer of an architect's catch-up, which both the ready (claimReady)
@@ -139,7 +145,8 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 //
 // The catch-up is due now. The one the wake pacing holds is the paced ready's alone (claimReady,
 // queueCatchUp): every other caller writes one no pacing holds (CatchUpTheTreesOwed for
-// HandOverKept).
+// HandOverKept). Each writer of a catch-up tells the owner its owed acceptance after it by the
+// ready's one rule (tellOwedAfterCatchUp): claimReady and Engine.CatchUpTheTreesOwed.
 func QueueCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, issue record.Issue, launch uint64, relaunch string, now time.Time) error {
 	return queueCatchUp(ctx, tx, store, steps, issue, launch, relaunch, now, nil)
 }

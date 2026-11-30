@@ -28,9 +28,6 @@ import * as contract from "./dispatch-api";
  * here later, or a schema whose shape the route table takes over, is covered with no edit.
  */
 
-/** The property names a zod schema declares, reading through the wrappers a schema is built
- *  with: `.readonly()` and `.optional()` hold their inner schema, and a union's fields are its
- *  members' together, since a payload may arrive as any one of them. */
 function fieldsOf(schema: unknown, seen = new Set<unknown>()): Set<string> | undefined {
   if (schema === null || typeof schema !== "object" || seen.has(schema)) return undefined;
   seen.add(schema);
@@ -65,7 +62,6 @@ function fieldsOf(schema: unknown, seen = new Set<unknown>()): Set<string> | und
  *  and the name is passed over where they are not. */
 const DECLARED: Record<string, Record<string, unknown>> = document.components.schemas;
 
-/** The property names one declared shape holds, or undefined for a shape that declares none. */
 function declaredFields(name: string): string[] | undefined {
   const declared = DECLARED[name];
   const properties = declared === undefined ? undefined : declared.properties;
@@ -73,7 +69,6 @@ function declaredFields(name: string): string[] | undefined {
   return Object.keys(properties).sort();
 }
 
-/** Every exported schema of the split, by the name its shape carries. */
 const SCHEMAS: Record<string, unknown> = contract;
 
 /** A field of the route table's own answer that no bus payload carries: a stored text read as
@@ -85,24 +80,16 @@ const SCHEMAS: Record<string, unknown> = contract;
  *  why one tree field is inside a count and another outside it. */
 const TREE_FIELD = /_tree$/;
 
-/** The name the document declares one schema's shape under: `X` where it declares one, else
- *  `XWithTrees`, else nothing, which is a schema the document has no shape for. Pairing on the
- *  exact name alone compared `AskSchema`, `MessageSchema` and `AskEditSchema` against nothing at
- *  all, since this pull request's own `schemaNames` renamed those three reads. */
 function declaredNameOf(name: string): string | undefined {
   if (declaredFields(name) !== undefined) return name;
   const withTrees = `${name}WithTrees`;
   return declaredFields(withTrees) === undefined ? undefined : withTrees;
 }
 
-/** One shape's fields as this comparison reads them: whatever the side declares, its tree fields
- *  set aside. */
 function comparedFields(fields: Iterable<string>): string[] {
   return [...fields].filter((field) => !TREE_FIELD.test(field)).sort();
 }
 
-/** Every name the split carries a schema for and the document declares a shape with properties
- *  for: one shape, two spellings. */
 const SPELLED_TWICE = Object.entries(SCHEMAS)
   .filter(([name]) => name.endsWith("Schema"))
   .map(([name, schema]) => ({ name: name.slice(0, -"Schema".length), schema }))
@@ -220,9 +207,6 @@ function takesNothing(field: unknown): boolean {
     : false;
 }
 
-/** The fields of one shape whose two spellings disagree about absence, each side's reading
- *  named. The document's reading is the shape the pair is declared under, so a `WithTrees`
- *  answer's `required` list is the one read here. */
 function optionalityDifferences(
   name: string,
   declaredName: string,
@@ -344,9 +328,6 @@ const HAND_COMPOSITIONS = [
   { name: "Message", declaredName: "MessageWithTrees", schema: contract.MessageSchema },
 ];
 
-/** Whether a zod field reads a closed set of strings where the document declares a plain string:
- *  the enum, the literal and the union of literals a schema writes for a value this release
- *  knows the spellings of. */
 function readsAClosedSet(field: unknown, seen = new Set<unknown>()): boolean {
   if (field === null || typeof field !== "object" || seen.has(field)) return false;
   seen.add(field);
@@ -367,8 +348,6 @@ function readsAClosedSet(field: unknown, seen = new Set<unknown>()): boolean {
   return false;
 }
 
-/** The fields of one hand composition the bus reads differently from the document, each named by
- *  the mechanism that makes it differ. */
 function handCompositionDifferences(name: string, declaredName: string, schema: unknown): string[] {
   const object = objectOf(schema) ?? {};
   const declared = DECLARED[declaredName];

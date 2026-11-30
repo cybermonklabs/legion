@@ -342,22 +342,6 @@ func (ChildAdoption) namedIssue() (string, bool) { return "", false }
 
 func (f DispatchIssue) namedIssue() (string, bool) { return f.Key, true }
 
-// MergeHoldsChanged is an event that changes the daemon's own project's merge holds document
-// (record.MergeHoldsDocument), which Dispatch publishes on
-// notifications.dispatch.document.<Project>.merge-holds-md.<type>: its creation, a new version,
-// its rename or its removal (the decoder's mergeHoldsChangeTypes), as when the controller created
-// it, added a hold, changed one or lifted one. Event is the Dispatch event's id, which ApplyFact
-// records the fact under, so a delivery of the same event again applies nothing. The workflow
-// tells the architect of each issue in accepting and the merger of each issue in merging
-// (workflow's mergeHoldsChanged): a role that a hold stops waits on nothing else, since a
-// Dispatch document event does not wake a released pod.
-type MergeHoldsChanged struct {
-	Project string
-	Event   string
-}
-
-func (MergeHoldsChanged) namedIssue() (string, bool) { return "", false }
-
 // DispatchArtifactKind identifies the four Dispatch artifact observations that affect a gate.
 type DispatchArtifactKind string
 
@@ -868,10 +852,9 @@ func (ControllerTick) namedIssue() (string, bool) { return "", false }
 
 // EntrySweep is the daemon's periodic convergence of the phase entries, applied as a synthetic
 // fact every entrySweepInterval by the workflow runtime's own ticker (internal/daemon's
-// tickEntrySweep) and never decoded from an event. Admission is the only handler that acts on
-// it: it reads the project's issues, its slots and its line facts as its promote path does and
-// sends every role whose claim is behind the entry its phases row names that entry's work
-// (admit.Admission.convergeEntries).
+// tickEntrySweep) and never decoded from an event. Admission sends each role that is behind
+// the entry its phases row names that entry's work (admit.Admission.convergeEntries).
+// Workflow also ends a deferred technical review's wait after its deadline.
 //
 // It carries nothing, because the difference it closes is one the record already holds and the
 // handler reads the whole project. What it is for is the running: an admission pass runs on the
@@ -2069,6 +2052,17 @@ func (DaemonBooted) namedIssue() (string, bool) { return "", false }
 type CutoverMergerRepair struct{}
 
 func (CutoverMergerRepair) namedIssue() (string, bool) { return "", false }
+
+// OwnersAcceptanceRepair is the repair, at each boot after its DaemonBooted, of the owners'
+// acceptances that a release before this one left with no owner at work: an acceptance whose open
+// run that release started under the architect above the issue, and an owner whose claim failed at
+// its acceptance with no start of it queued, since that release told the architect above and
+// started nothing (workflow's ownersAcceptanceRepair). It is never decoded from an event. The
+// daemon applies it under an id of the boot (`owners-acceptance-repair:<project>:<boot>`) and
+// retries it until it lands; a second apply finds nothing more to repair.
+type OwnersAcceptanceRepair struct{}
+
+func (OwnersAcceptanceRepair) namedIssue() (string, bool) { return "", false }
 
 // CheckReport is the checking role's report on one look of its closed issue's production check:
 // the `legion` tool's `handoff_complete` on an issue whose check is open (api/handoff.go),

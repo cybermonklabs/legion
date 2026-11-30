@@ -7,6 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/users", Auth: authAny, Versions: onlyV2,
+		Read: declaredRead("GET /api/v1/users"),
 		Description: "Everyone who has signed in, by lowercase email, each login: the assignee picker's options. " +
 			"Every authenticated caller reads it: it belongs to no project. limit 1 to 200 (default 50) and offset.",
 		Handler:  s.listUsersV2,

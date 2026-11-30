@@ -145,8 +145,6 @@ export const ActorSchema = z.union([
       proven: z.literal(true).optional(),
     })
     .readonly(),
-  /** A server-owned writer, such as the architecture importer
-   *  (`{kind: "system", id: "architecture-importer"}`). */
   z.strictObject({ kind: z.literal("system"), id: z.string() }).readonly(),
 ]);
 
@@ -333,8 +331,6 @@ export const RepoProjectSchema = z
   .strictObject({
     repo: z.string(),
     project: z.string(),
-    /** Whether the row was its project's default repository. The migration copied each default
-     *  to `Project.default_repo`, which is what an issue resolves to now. */
     default: z.boolean(),
     /** The full `owner/name` this repository is called today, null for one that was never
      *  renamed. Dispatch reads each pair once at boot: it writes the new name in place of the old

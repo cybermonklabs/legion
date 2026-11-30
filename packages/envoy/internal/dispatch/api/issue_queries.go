@@ -1757,7 +1757,7 @@ const issueCommentCountStatement = `select count(*) from comments where issue_ke
 // merged last by merged_at, with rows that have no merged_at after all rows that have one and the
 // higher number first on a tie, else the closed one with the highest number. This is the order
 // delivery.NewestPullRequestHead takes for open and merged rows, with the merged order written as
-// newestMergeFirst in delivery/merge_holds.go, so the header and the results read name the same
+// newestMergeFirst in delivery/merges.go, so the header and the results read name the same
 // pull request. An edit of a pull request that merged earlier moves its event_at past a later
 // merge, so event_at is not used. Open and closed rows order by number alone: upsertHeadRow writes
 // merged_at only for merged rows.

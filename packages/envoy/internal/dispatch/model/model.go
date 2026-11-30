@@ -1273,10 +1273,9 @@ type SearchResponse struct {
 	Limit     int   `json:"limit"`
 	Offset    int   `json:"offset"`
 	TookMS    int64 `json:"took_ms"`
-	// Degraded names why search fell back to keyword-only ranking this request - today only
-	// "embedder_unavailable" (contracts.SearchDegradedEmbedderUnavailable; LEGION-549: no
-	// embedder configured, the query's own embedding timed out, or the model service answered an
-	// error) - and is empty when meaning search ran normally.
+	// Degraded names why search returned keyword-only results: "embedder_unavailable"
+	// when no query embedding could be obtained, or "meaning_timeout" when the meaning
+	// statement timed out. Empty for a normal answer, including an explicit keyword search.
 	Degraded string `json:"degraded,omitempty"`
 	// Query is how the words were read and Filters what the search narrowed every leg by: the
 	// route answers both on every path, so a caller never has to guess which of its chips the
@@ -2204,8 +2203,9 @@ type CheckResultRetraction struct {
 // stored, spaces included. A blank value is served as stored, not as "", so CICheck is "" only
 // where the block stores no `ci_check` or an empty one. CI is what Dispatch read of the run that
 // `ci_check` names, set only for a check CI proves, and CI.Run is that run's name. Such a check's
-// one result is the one derived from that run. Text is the block's words with every link and
-// dispatch:// reference dropped (the pull-request line reads them); TextTree is the block's own
+// one result is the one derived from that run. Text is the block's words with each link's text
+// and no link target: every word that writes a URL with a scheme is dropped, and each dispatch://
+// address stays as written; TextTree is the block's own
 // content whole, links and references kept, as the reader is shown it, present only for a
 // caller that sent `Dispatch-Trees: 1`. Subject is what the check reads, its `subject` as stored:
 // code, production or graph, and "" where the block names none, which reads as code. Program is
@@ -2296,7 +2296,8 @@ type IssueCoverage struct {
 // any status, that name it in `serves`. Gaps is this requirement's own gap lines, the ones
 // IssueCoverage.Gaps carries for it, so a reader draws them beside the requirement without
 // parsing the sentence back. Text and TextTree are the requirement's words as a CheckBlock's
-// are: the words with no link or reference, and the block's whole content as a tree.
+// are: the words with no link target and each dispatch:// address as written, and the block's
+// whole content as a tree.
 type RequirementCoverage struct {
 	BlockID   string      `json:"block_id"`
 	Ref       string      `json:"ref"`
