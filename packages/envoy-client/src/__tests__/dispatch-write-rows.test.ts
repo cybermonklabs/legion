@@ -140,6 +140,11 @@ const CASES: readonly WriteRowCase[] = [
     call: (client) => client.syncArchitectureSource("ACME", "acme/arch"),
   },
   {
+    method: "importSpecLevel",
+    route: "POST /api/v1/issues/{key}/spec-import-level",
+    call: (client) => client.importSpecLevel("ACME-1", "notes.md", actor),
+  },
+  {
     method: "resolveAsk",
     route: "POST /api/v1/asks/{id}/resolve",
     call: (client) => client.resolveAsk("ask-1", { kind: "resolved", reason: "done", actor }),

@@ -275,6 +275,18 @@ export const WRITE_ROWS = {
   /** Dispatch answers a project with no source 404 `SOURCE_NOT_FOUND`, so a 2xx holds one. */
   syncArchitectureSources: z.array(architectureSource),
   syncArchitectureSource: architectureSource,
+  /** `specImportLevelCommand` prints the issue, the repository, the nodes the import wrote, each
+   *  statement it holds with what that statement lacks, and the repair issue. The route answers
+   *  each list as `null` when empty, which the command reads behind a `?? []` of its own. */
+  importSpecLevel: z.looseObject({
+    issue: z.string(),
+    repo: z.string(),
+    written: z.array(z.string()).nullish(),
+    held: z
+      .array(z.looseObject({ id: z.string(), lacks: z.array(z.string()).nullish() }))
+      .nullish(),
+    repair_issue: z.string().nullable(),
+  }),
   /** `requestApprovalCommand` reads `approval` where the answer holds no ask, which the route
    *  always answers, and its `by` through `?.`. */
   requestApproval: z.looseObject({

@@ -3678,7 +3678,7 @@
         }
       },
       "post": {
-        "description": "Approve or request changes on a document, state: approved or changes_requested (the person and approve scopes); changes_requested needs a reason (400 REASON_REQUIRED), and any other state, or a version that is an integer below 1, is 400 INVALID_REVIEW (a version that is no integer 400 INVALID_JSON). The review records the document's latest settled version, or, with an approval ask open, the version that ask names for it, and then answers that ask, preserving its thread, and reviews every document it named, each at the version it names. version is the version the caller read, a guard: a review that would record another is 409 REVIEW_VERSION_MOVED, naming the version it would record, with nothing written. Answers 201 the review of this document. An approval is 409 SPEC_FORM when a text of a covered document that it reviews breaks the form of The Spec (DISPATCH_SPEC_ROOTS), its body naming each text and its rule, changes_reason the text that a request for changes sends to the author; the form check does not refuse a request for changes. 409 NO_VERSION, 409 ISSUE_CLOSED, 400 NOT_DOCUMENT, 400 CAP_EXCEEDED for a reason past the bound, 404 ARTIFACT_NOT_FOUND.",
+        "description": "Approve or request changes on a document, state: approved or changes_requested (the person and approve scopes); changes_requested needs a reason (400 REASON_REQUIRED), and any other state, or a version that is an integer below 1, is 400 INVALID_REVIEW (a version that is no integer 400 INVALID_JSON). The review records the document's latest settled version, or, with an approval ask open, the version that ask names for it, and then answers that ask, preserving its thread, and reviews every document it named, each at the version it names. version is the version the caller read, a guard: a review that would record another is 409 REVIEW_VERSION_MOVED, naming the version it would record, with nothing written. Answers 201 the review of this document. An approval is 409 SPEC_FORM when a text of a covered document that it reviews breaks the form of The Spec (DISPATCH_SPEC_ROOTS), its body naming each text and its rule, changes_reason the text that a request for changes sends to the author; the form check does not refuse a request for changes. 409 NO_VERSION, 409 ISSUE_CLOSED, 400 NOT_DOCUMENT, 400 CAP_EXCEEDED for a reason past the bound, 404 ARTIFACT_NOT_FOUND. An approval of the spec of an issue whose repository is a spec source of its project writes the change request it covers - each statement, check, component and interface the issue's blocks add, change or remove against the approved version their base names - into that repository's approved spec in the same transaction (GET /api/v1/projects/{key}/spec/{owner}/{repo}/nodes/{id}), and is refused, writing nothing, with 409 SPEC_REQUEST_STALE (a node whose base is not the current approved version; spec.request_stale then tells the issue's owner, naming each node and its versions), SPEC_NODE_INVALID (a node the approved spec cannot hold), SPEC_CHECKS_NOT_INCLUDED (a check change whose request names no Verification document), SPEC_PARENT_MISSING (a statement under a parent neither the approved spec nor the request holds), SPEC_LOOP (a loop across parent and supports) or APPROVAL_REQUEST_REQUIRED (no open approval request, or a text that moved after the request named it). A request for changes writes nothing into it.",
         "operationId": "postApiV2ArtifactsByIdReviews",
         "parameters": [
           {
@@ -3757,6 +3757,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SpecChangeError"
                     }
                   ]
                 }
@@ -3772,6 +3775,7 @@
         "x-refusal-codes": {
           "ACTOR_SESSION_MISMATCH": 403,
           "ANSWER_NOT_KEPT": "*",
+          "APPROVAL_REQUEST_REQUIRED": 409,
           "ARTIFACT_NOT_FOUND": 404,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
@@ -3811,7 +3815,12 @@
           "REVIEW_VERSION_MOVED": 409,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "SPEC_CHECKS_NOT_INCLUDED": 409,
           "SPEC_FORM": 409,
+          "SPEC_LOOP": 409,
+          "SPEC_NODE_INVALID": 409,
+          "SPEC_PARENT_MISSING": 409,
+          "SPEC_REQUEST_STALE": 409,
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         },
@@ -5148,7 +5157,7 @@
     },
     "/api/v2/asks/{id}/state": {
       "put": {
-        "description": "Move an ask to a state, its body by state. state: answered answers it, which needs the person scope, and the approve scope for an approval request: expected_edited_at is the edited_at of the wording answered, null for one never edited (absent is 400 ASK_REVISION_REQUIRED, one the ask has moved past 409 ASK_EDITED), and a change of the current answer by the person who gave it names that answer's at in expected_answer_at (another person's change is 403 NOT_ANSWERER, one the answer has moved past 409 ASK_ANSWER_CHANGED, an approval's 409 ASK_APPROVAL_REVIEW). state: resolved or retracted closes it without an answer, for any caller, a bearer naming its session in actor. state: declined declines it, which needs the person scope: the reason stands beside the words Dispatch writes for the asking agent, and an approval request is 409 ASK_NOT_DECLINABLE. A block ask's block records the state too. A body equal to the ask's present state and fields, from the caller who set them, answers 200 and writes nothing; any other first answer to an answered ask, and a resolve, a retraction or a decline of one, is 409 ASK_ANSWERED, and a resolved ask 409 ASK_RESOLVED. An approve-only token (the secrets broker's proxy for a person's approvals) may send state answered of an approval request and no other declared state: its answer of any other ask, a saved answer under an Idempotency-Key and a repeat of the person's own answer included, and each other state this route declares (resolved, retracted, declined) are 403 APPROVE_ONLY_TOKEN. Answers the ask as GET /api/v2/asks/{id} reads it; an Approve of an approval request is 409 SPEC_FORM when a text of a covered document breaks the form of The Spec (DISPATCH_SPEC_ROOTS), its body naming each text and its rule; 400 STATE_INVALID for a state it does not declare, 400 INVALID_ANSWER, REASON_REQUIRED (an approval's Request changes with no text), INVALID_RESOLUTION or CAP_EXCEEDED for a body its state refuses, 409 ISSUE_CLOSED on a closed issue, 404 ASK_NOT_FOUND. On an issue Legion runs, a retraction or a resolution of a block ask whose block, or a copy of it, is in its spec or Verification document, by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT.",
+        "description": "Move an ask to a state, its body by state. state: answered answers it, which needs the person scope, and the approve scope for an approval request: expected_edited_at is the edited_at of the wording answered, null for one never edited (absent is 400 ASK_REVISION_REQUIRED, one the ask has moved past 409 ASK_EDITED), and a change of the current answer by the person who gave it names that answer's at in expected_answer_at (another person's change is 403 NOT_ANSWERER, one the answer has moved past 409 ASK_ANSWER_CHANGED, an approval's 409 ASK_APPROVAL_REVIEW). state: resolved or retracted closes it without an answer, for any caller, a bearer naming its session in actor. state: declined declines it, which needs the person scope: the reason stands beside the words Dispatch writes for the asking agent, and an approval request is 409 ASK_NOT_DECLINABLE. A block ask's block records the state too. A body equal to the ask's present state and fields, from the caller who set them, answers 200 and writes nothing; any other first answer to an answered ask, and a resolve, a retraction or a decline of one, is 409 ASK_ANSWERED, and a resolved ask 409 ASK_RESOLVED. An approve-only token (the secrets broker's proxy for a person's approvals) may send state answered of an approval request and no other declared state: its answer of any other ask, a saved answer under an Idempotency-Key and a repeat of the person's own answer included, and each other state this route declares (resolved, retracted, declined) are 403 APPROVE_ONLY_TOKEN. Answers the ask as GET /api/v2/asks/{id} reads it; an Approve of an approval request is 409 SPEC_FORM when a text of a covered document breaks the form of The Spec (DISPATCH_SPEC_ROOTS), its body naming each text and its rule; 400 STATE_INVALID for a state it does not declare, 400 INVALID_ANSWER, REASON_REQUIRED (an approval's Request changes with no text), INVALID_RESOLUTION or CAP_EXCEEDED for a body its state refuses, 409 ISSUE_CLOSED on a closed issue, 404 ASK_NOT_FOUND. An approval of the spec of an issue whose repository is a spec source of its project writes the change request it covers - each statement, check, component and interface the issue's blocks add, change or remove against the approved version their base names - into that repository's approved spec in the same transaction (GET /api/v1/projects/{key}/spec/{owner}/{repo}/nodes/{id}), and is refused, writing nothing, with 409 SPEC_REQUEST_STALE (a node whose base is not the current approved version; spec.request_stale then tells the issue's owner, naming each node and its versions), SPEC_NODE_INVALID (a node the approved spec cannot hold), SPEC_CHECKS_NOT_INCLUDED (a check change whose request names no Verification document), SPEC_PARENT_MISSING (a statement under a parent neither the approved spec nor the request holds), SPEC_LOOP (a loop across parent and supports) or APPROVAL_REQUEST_REQUIRED (no open approval request, or a text that moved after the request named it). A request for changes writes nothing into it. On an issue Legion runs, a retraction or a resolution of a block ask whose block, or a copy of it, is in its spec or Verification document, by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT.",
         "operationId": "putApiV2AsksByIdState",
         "parameters": [
           {
@@ -5298,6 +5307,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SpecChangeError"
                     }
                   ]
                 }
@@ -5328,6 +5340,7 @@
           "ACTOR_KIND": 400,
           "ACTOR_SESSION_MISMATCH": 403,
           "ANSWER_NOT_KEPT": "*",
+          "APPROVAL_REQUEST_REQUIRED": 409,
           "APPROVE_ONLY_TOKEN": 403,
           "ASK_ANSWERED": 409,
           "ASK_ANSWER_CHANGED": 409,
@@ -5379,7 +5392,12 @@
           "RESULTS_ONLY_TOKEN": 403,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
+          "SPEC_CHECKS_NOT_INCLUDED": 409,
           "SPEC_FORM": 409,
+          "SPEC_LOOP": 409,
+          "SPEC_NODE_INVALID": 409,
+          "SPEC_PARENT_MISSING": 409,
+          "SPEC_REQUEST_STALE": 409,
           "STATE_INVALID": 400,
           "TARGET_NOT_FOUND": 404,
           "TOKEN_REVOKED": 401,
@@ -8745,7 +8763,7 @@
     },
     "/api/v2/going-actions": {
       "get": {
-        "description": "The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 routes: 26 of the 47 tool specs agents operate Dispatch with, each carried whole - its own name (action), its own description, the arguments it takes (request), each with the bounds its spec states, min and max (a text's length in UTF-16 units, a list's count of items or a number's value, both left out where it states none), with an example call, the /api/v2 rows it writes in the order a call is matched against them (routes), and the graph relations its verbs write. A route's body is the fixed part of the body a call of it sends beside the action's arguments, such as {\"state\": \"resolved\"} on PUT /api/v2/asks/{id}/state; an argument that picks between two routes of one action is sent to neither. A review records an approval or a changes request in a person's name, dispatch_project_update turns a check of a project on or off, and the loop that proposes operations must never propose either. The actions are on one page unless the request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
+        "description": "The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 routes: 26 of the 49 tool specs agents operate Dispatch with, each carried whole - its own name (action), its own description, the arguments it takes (request), each with the bounds its spec states, min and max (a text's length in UTF-16 units, a list's count of items or a number's value, both left out where it states none), with an example call, the /api/v2 rows it writes in the order a call is matched against them (routes), and the graph relations its verbs write. A route's body is the fixed part of the body a call of it sends beside the action's arguments, such as {\"state\": \"resolved\"} on PUT /api/v2/asks/{id}/state; an argument that picks between two routes of one action is sent to neither. A review records an approval or a changes request in a person's name, dispatch_project_update turns a check of a project on or off, and the loop that proposes operations must never propose either. The actions are on one page unless the request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
         "operationId": "getApiV2GoingActions",
         "parameters": [
           {
@@ -41132,6 +41150,54 @@
         ],
         "type": "object"
       },
+      "SpecChangeError": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "problems": {
+            "items": {
+              "$ref": "#/components/schemas/SpecChangeProblem"
+            },
+            "type": "array"
+          },
+          "statements": {
+            "items": {
+              "$ref": "#/components/schemas/SpecRequestStaleNode"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "code",
+          "error"
+        ],
+        "type": "object"
+      },
+      "SpecChangeProblem": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string"
+          },
+          "rule": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "node",
+          "rule",
+          "detail"
+        ],
+        "type": "object"
+      },
       "SpecFormError": {
         "additionalProperties": false,
         "properties": {
@@ -41214,6 +41280,29 @@
           "rule",
           "detail",
           "excerpt"
+        ],
+        "type": "object"
+      },
+      "SpecRequestStaleNode": {
+        "additionalProperties": false,
+        "properties": {
+          "base": {
+            "type": "integer"
+          },
+          "current": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "removed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "base",
+          "current"
         ],
         "type": "object"
       },
@@ -42666,6 +42755,7 @@
       "ANCHOR_MISSING": 409,
       "ANCHOR_ORPHANED": 409,
       "ANSWER_NOT_KEPT": "*",
+      "APPROVAL_REQUEST_REQUIRED": 409,
       "APPROVAL_WAITS_ON_HUMAN": 409,
       "APPROVER_ACCOUNT_INPUT": 400,
       "APPROVER_IS_GROUP": 400,
@@ -42962,7 +43052,12 @@
       "SOURCE_ACCESS": 409,
       "SOURCE_INPUT": 400,
       "SOURCE_NOT_FOUND": 404,
+      "SPEC_CHECKS_NOT_INCLUDED": 409,
       "SPEC_FORM": 409,
+      "SPEC_LOOP": 409,
+      "SPEC_NODE_INVALID": 409,
+      "SPEC_PARENT_MISSING": 409,
+      "SPEC_REQUEST_STALE": 409,
       "STATE_INPUT": 400,
       "STATE_INVALID": 400,
       "STATE_STALE": 409,

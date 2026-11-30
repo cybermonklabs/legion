@@ -5,4 +5,4 @@ body: |-
   `dispatch spec-import-level`, which imports an approved level into it.
 time: 2026-11-22T11:32:18Z
 custom:
-    Issue: pr4984
+    Issue: pr6380

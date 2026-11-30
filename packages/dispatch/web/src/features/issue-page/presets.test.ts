@@ -164,14 +164,13 @@ test("Spec draws the requirements as rows, the issue as none, and the ask above 
   });
 });
 
-// R2: Spec draws the Spec query's own nodes, and block schema version 10 adds one to them: a
+// R2: Spec draws the statements, and block schema version 12 adds a kind beside them: a
 // `component` holds a part of the software, or an interface between two parts, that statements
-// of The Spec are about, and the server's Spec query takes it beside the criteria and the
-// requirements. So Spec draws each component as a row of its own, in its place among the
-// statements and filtered by words as a statement is, and counts the statements alone: a
+// of The Spec are about. So Spec draws each component as a row of its own, in its place among
+// the statements and filtered by words as a statement is, and counts the statements alone: a
 // component is no statement, as its row's tone says (`NodeRow.tsx`'s `toneOf`), and R2's count
-// is of "its main kind alone". A `conclusion` records what a change found, and no Spec query
-// takes it, so Spec draws none.
+// is of "its main kind alone". A `conclusion` records what a change found, and is neither a
+// statement nor a part the statements are about, so Spec draws none.
 test("Spec draws each component as a row, counts the statements alone and draws no conclusion", () => {
   const read = node("spec#b-read", "component", [], { text: "The tree read." });
   const root = node(issue().id, "issue", [

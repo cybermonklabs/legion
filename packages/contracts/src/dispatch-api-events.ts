@@ -44,6 +44,7 @@ import type {
   IssuePullRequestAttributionEventPayload,
   IssueReleasedEventPayload,
   IssueRoleHoldersChangedEventPayload,
+  SpecRequestStaleEventPayload,
 } from "./dispatch-api-issues";
 import type {
   MessageAcceptedEventPayload,
@@ -187,6 +188,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "deploy.recorded";
       readonly payload: DeployRecordedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "spec.request_stale";
+      readonly payload: SpecRequestStaleEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "handoff.recorded";
@@ -460,6 +465,7 @@ const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "settings.architecture_source.updated": true,
   "settings.project_default_assignee.updated": true,
   "settings.repo_project.updated": true,
+  "spec.request_stale": true,
   "subscription.remove_requested": true,
   "subscription.removed": true,
   "suggestion.accepted": true,

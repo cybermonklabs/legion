@@ -11,10 +11,10 @@ import type { FILTER_SIGNAL_WORDS, NodeType, Preset } from "./page-words";
  *
  * A filter draws as rows its own kinds and no other (R2): Spec the requirements and the
  * components, each a part of the software or an interface between two parts that statements
- * are about, which the server's Spec query takes beside them (`graphstore/objects.go`'s
- * `queryTakes`); Verification each requirement as context with the checks under it and their
+ * are about; Verification each requirement as context with the checks under it and their
  * results; Plan the plan tasks; Decisions the asks and the decisions. A conclusion, what a change
- * found, is a row of no filter, since no query takes it. The issue itself is no row of a filter.
+ * found, is a row of no filter: it is neither a statement nor a part the statements are about.
+ * The issue itself is no row of a filter.
  * A requirement is one only where it is a statement of the spec (`isStatement`), and a check
  * only where it is a check of the Verification document (`isCheck`): a `requirement` or `check`
  * block of any other document is a block and nothing more, which no filter draws or counts as
