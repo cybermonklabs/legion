@@ -108,6 +108,12 @@ function itemOf(box: HTMLElement | null, key: string): HTMLElement | null {
  * names then, and a press that needs the sixth item draws the next five first and lands once they
  * are drawn. Returns the ref of the element that holds the list.
  *
+ * The item a press lands on is kept whole on screen as it grows (`keepOnScreen`): placed again at
+ * each change of its size, as a focused row places itself (`NodeRow.tsx`'s `useRowOnScreen`),
+ * until the reader's next act, the walk's next press, or the item leaving the page, Dashboard's
+ * own going included. A thread item reads its own thread and is one short line until that read
+ * answers, so placed once, in the commit that draws it, it grew off the foot of the screen.
+ *
  * The next press goes on from the item the walk last stood on: the one its own last press landed
  * on, or an item the reader pressed since, by the pointer anywhere on it or by Enter or Space on a
  * control inside it, since a press is the reader choosing that item. A focus that only moves onto
@@ -136,10 +142,13 @@ export function useWaitingWalk({
   const box = useRef<HTMLDivElement>(null);
   const keys = useMemo(() => items.map((item) => `${item.kind}-${item.id}`), [items]);
   const stood = useRef<Stood | undefined>(undefined);
+  // The item the walk last landed on, kept on screen as it grows until the next press ends it.
+  const kept = useRef<AbortController | undefined>(undefined);
   // What a press reads is what stands as it is made, not what stood when the walk was handed out.
   const latest = useRef({ drawn, keys, loaded, setDrawn });
   latest.current = { drawn, keys, loaded, setDrawn };
   const advance = useCallback(() => {
+    kept.current?.abort();
     const now = latest.current;
     if (!now.loaded) {
       if (owed === undefined) owe();
@@ -163,6 +172,7 @@ export function useWaitingWalk({
     item.tabIndex = -1;
     item.focus({ preventScroll: true });
     bringOnScreen(item);
+    kept.current = keepOnScreen(item);
     stood.current = { key: next.key, order: now.keys };
     settle();
   }, [step]);
@@ -174,6 +184,8 @@ export function useWaitingWalk({
       if (walker === mine) walker = undefined;
     };
   }, [active, advance]);
+  // The item leaves the page with the Dashboard that drew it, which ends its keeping.
+  useEffect(() => () => kept.current?.abort(), []);
   useEffect(() => {
     const list = box.current;
     if (!active || list === null) return;
@@ -224,4 +236,25 @@ export function useWaitingPress(issueKey: string): () => void {
     } else if (walker === undefined) owe();
     else walker.advance();
   };
+}
+
+/**
+ * Keeps `item`, the item a press has just focused and placed, whole on screen as it grows: each
+ * change of its size places it again by the page's one rule (`bringOnScreen`), as `NodeRow.tsx`'s
+ * `useRowOnScreen` keeps a focused row. A thread item draws nothing of its thread until its own
+ * read answers (`dashboard/ThreadItem.tsx`), so a press that draws the next five places a short
+ * line just above the floor, which then grows down past the foot of the screen. Ends at the
+ * reader's next act (`abortOnReaderAct`), when the item leaves the page, and when the caller aborts
+ * the controller it returns; returns none where nothing observes a size.
+ */
+function keepOnScreen(item: HTMLElement): AbortController | undefined {
+  if (typeof ResizeObserver === "undefined") return undefined;
+  const kept = abortOnReaderAct();
+  const grown = new ResizeObserver(() => {
+    if (item.isConnected) bringOnScreen(item);
+    else kept.abort();
+  });
+  grown.observe(item);
+  kept.signal.addEventListener("abort", () => grown.disconnect());
+  return kept;
 }
