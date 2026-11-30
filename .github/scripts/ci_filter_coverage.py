@@ -1238,11 +1238,11 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
     if job and (SCOPE_STEP_ID not in ids or SCOPE_STEP_ID in filter_steps):
         problems.append(error(WORKFLOW, f"the changes job has no step of id {SCOPE_STEP_ID} that writes "
                                         f"{SCOPE_OUTPUT}, the every-job term `{EVERY_JOB_TERM}` every output but "
-                                        f"{REF_OUTPUT} opens with: without it a dispatch of main, a tag's, one "
-                                        f"given every-job and a scheduled run select no job by that term, and an "
-                                        f"output written instead with `github.event_name == 'workflow_dispatch'` "
-                                        f"selects every job on every dispatch of a branch, whatever its diff "
-                                        f"touches; give the job the step \"Read whether this run selects every job\""))
+                                        f"{REF_OUTPUT} opens with: without it a run that should select every job "
+                                        f"selects no job by that term, and an output written instead with "
+                                        f"`github.event_name == 'workflow_dispatch'` selects every job on every "
+                                        f"dispatch of a branch, whatever its diff touches; give the job the step "
+                                        f"\"Read whether this run selects every job\""))
     outputs = job.get("outputs") or {}
     for name in sorted(filters):
         if name == LIST_SOURCE:
@@ -1295,11 +1295,11 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
         text = str(expression).strip()
         if not text.startswith(EVERY_JOB_TERM):
             problems.append(error(WORKFLOW, f"the changes job's output {output} does not open with the every-job "
-                                            f"term `{EVERY_JOB_TERM}`, so a dispatch of main, one given every-job "
-                                            f"and a scheduled run do not select its job by that step, and a term of "
-                                            f"its own (an older `github.event_name == 'workflow_dispatch' && 'true'`) "
-                                            f"selects it on every dispatch of a branch whatever its diff touches; "
-                                            f"open it with that term, as every other output does"))
+                                            f"term `{EVERY_JOB_TERM}`, so a run that should select every job does not "
+                                            f"select its job by that step, and a term of its own (an older "
+                                            f"`github.event_name == 'workflow_dispatch' && 'true'`) selects it on "
+                                            f"every dispatch of a branch whatever its diff touches; open it with "
+                                            f"that term, as every other output does"))
         refs = STEP_OUTPUT_REF.findall(str(expression))
         # A filter step's outputs read whole (filter_verdicts' toJSON(steps.filter.outputs)) are its verdicts too.
         read_steps = re.findall(r"steps\.([A-Za-z0-9_-]+)\.outputs\b", str(expression))
@@ -1367,10 +1367,9 @@ LIST_OUTPUT = "matched_filters"
 # every_filter on FAIL-OPEN and FORCED), which holds no filter a step reads out of the list.
 GENERATE_STEP_ID = "generate"
 EVERY_FILTER_OUTPUT = "every_filter"
-# The list, opened with the every-job term as every other output is: a dispatch of main, a tag's,
-# one given every-job and a scheduled run hand on `all`, as does a run whose filters fell open,
-# while a dispatch of a branch hands on the list its filter step wrote over its diff with its merge
-# base with main, as a merge group's does
+# The list, opened with the every-job term as every other output is: a run that selects every job
+# hands on `all`, as does a run whose filters fell open, while a dispatch of a branch hands on the
+# list its filter step wrote over its diff with its merge base with main, as a merge group's does
 # (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job).
 LIST_OUTPUT_VALUE = (f"{EVERY_JOB_TERM}'all' || steps.{GENERATE_STEP_ID}.outputs.{EVERY_FILTER_OUTPUT} "
                      f"== 'true' && 'all' || steps.filter.outputs.changes }}}}")
@@ -2593,12 +2592,10 @@ CALLER_VALUE = re.compile(r"\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}")
 # posts a passing one.
 #
 # Each of the two carries the one `name:` DISPATCH_NAMES gives it, and no other. GitHub evaluates
-# a job's name only when the job runs. ci-ok runs on every event: it is `ci-ok` on a pull
-# request, a merge group, a dispatch of exactly refs/heads/main and a scheduled run, and
-# `ci-ok (dispatch)` on a dispatch of any other ref. pr-title runs on a pull request that is not a
-# draft, on a merge group, on a dispatch and on a scheduled run, where its steps check nothing on
-# the last two, and is named pr-title on the first two, `pr-title (dispatch)` on a dispatch and
-# `pr-title (schedule)` on a scheduled run (PR_TITLE_IF). A draft's run skips it, leaves the name
+# a job's name only when the job runs. ci-ok runs on every event, and is named `ci-ok` on every
+# run but a dispatch of any ref other than exactly refs/heads/main. pr-title runs on every run but
+# a draft's (PR_TITLE_IF), and its steps check nothing on a dispatch or a scheduled run, where it
+# carries a name of its own. A draft's run skips it, leaves the name
 # unevaluated, and its check run carries the expression's text, which is no pr-title either; a
 # dispatch once did the same, and its check run was named by the expression's literal text
 # (#5231's head 1bca361a). A dispatch of a branch tests the branch's own
@@ -2650,10 +2647,8 @@ RECONCILE_IF = (f"${{{{ always() && (github.event_name != 'workflow_dispatch' ||
 
 
 def dispatch_name(job_id: str) -> str:
-    """The one `name:` a REQUIRED_CHECKS job carries: `<job id> (dispatch)` on a dispatch of any
-    ref but exactly refs/heads/main (pr-title's on main's too), `pr-title (schedule)` on a
-    scheduled run, and the job id on every other run that evaluates it. A run that skips the job
-    evaluates no name, and its check run carries this expression's text."""
+    """The one `name:` a REQUIRED_CHECKS job carries (the comment above VERDICT_JOB says why). A
+    run that skips the job evaluates no name, and its check run carries this expression's text."""
     return DISPATCH_NAMES[job_id]
 
 

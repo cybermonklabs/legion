@@ -281,7 +281,6 @@ def text_of(value):
     return str(value)
 
 
-# What format() reads in its first argument: a doubled brace, `{N}`, or a brace that is neither.
 FORMAT_PART = re.compile(r"\{\{|\}\}|\{([0-9]+)\}|[{}]")
 
 

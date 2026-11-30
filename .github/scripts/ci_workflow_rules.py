@@ -65,12 +65,11 @@ from workflow_paths import REQUIRED_CHECKS, events
 
 
 # ---------------------------------------------------------------- the conditions ci.yaml cannot hold
-# ci.yaml runs on a pull request, a merge group, a workflow_dispatch and a daily schedule, and on no
-# push, so an if: testing for a push event holds its job or step back on every run there is. One
-# comparing github.ref with a branch ref holds it back on every pull request and merge group, whose
-# ref is a merge ref or the queue's branch; a dispatch and a scheduled run, whose ref is a branch
-# (main's, for a scheduled run), are told from main by the changes job's ref step instead, whose
-# shell test does not ignore case as `==` does
+# ci.yaml runs on no push, so an if: testing for a push event holds its job or step back on every
+# run there is. One comparing github.ref with a branch ref holds it back on every pull request and
+# merge group, whose ref is a merge ref or the queue's branch; a dispatch and a scheduled run,
+# whose ref is a branch (main's, for a scheduled run), are told from main by the changes job's ref
+# step instead, whose shell test does not ignore case as `==` does
 # (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own). Either
 # comparison is read either way round, as a GitHub expression may be written; its strings are
 # single-quoted, a double-quoted one being no expression at all. github.ref_name, and github.ref
@@ -83,11 +82,11 @@ def comparison(left: str, right: str) -> str:
 
 PUSH_EVENT = re.compile(comparison(r"github\.event_name", "'push'"))
 PUSH_CONDITION = re.compile("|".join((PUSH_EVENT.pattern, comparison(r"github\.ref", r"'refs/heads/[^']*'"))))
-# Where the work such a condition used to gate lives now.
+# Where the work such a condition would gate belongs.
 PUSH_INSTEAD = (f"a cache that must be filled on a push to main belongs in {CACHE_WORKFLOW}, and ci-caches-changes.yaml "
                 f"holds only the changes job's two entries, which must land once per commit; a job that must "
-                f"run at main's tip is started by the workflow_dispatch "
-                f".github/workflows/main-bypass-check.yaml sends")
+                f"run at main's tip runs in the workflow_dispatch .github/workflows/main-bypass-check.yaml sends "
+                f"and in the daily scheduled run, which both select every job")
 # The one `on:` a workflow this rule reads beyond ci.yaml may declare, and the directory and the
 # two suffixes GitHub reads it in, which this rule and the merge-group rule at the foot of this
 # module both walk.

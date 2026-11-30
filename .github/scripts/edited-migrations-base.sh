@@ -10,11 +10,10 @@
 # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
 #
 # The base is the commit the run's tree lands onto:
-#   * any event but workflow_dispatch (a pull request, a merge group, a push, ci.yaml's daily
-#     schedule): the first parent of the commit the run checked out. That is the base of a pull
-#     request's merge commit, of a merge-group entry's commit (main, or the entry before it,
-#     whose own run checks its change), and of main's tip on a scheduled run, which checks the
-#     tip's own change.
+#   * any event but workflow_dispatch: the first parent of the commit the run checked out. That
+#     is the base of a pull request's merge commit, of a merge-group entry's commit (main, or the
+#     entry before it, whose own run checks its change), and of main's tip on a scheduled run,
+#     which checks the tip's own change.
 #   * a workflow_dispatch that names migration-base: that commit. The bypass check
 #     (main-bypass-check.yaml) dispatches ci.yaml at main's tip after a push the queue never
 #     tested, which can carry several commits, and passes the commit main pointed at before

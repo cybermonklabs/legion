@@ -164,15 +164,17 @@
 #  10. an if: condition of ci.yaml, a job's or a step's, that tests `github.event_name == 'push'` or
 #      `github.event_name != 'push'`, or that compares `github.ref` with a single-quoted
 #      `'refs/heads/...'` literal with `==` or `!=` (either operand first), naming the file, the
-#      job, the
-#      step and the expression: this workflow has no `push:` trigger, so such a condition gates
-#      its job or step on what no run of it ever is, and the dead code reads as live - a step
-#      behind `if: github.event_name == 'push'`, or a job behind `if: github.ref ==
-#      'refs/heads/main'`, runs in no run of this workflow while its text says it runs on main.
-#      A cache that must be filled on a push to main belongs in .github/workflows/ci-caches.yaml,
-#      and ci-caches-changes.yaml holds only the changes job's two entries, which must land once
-#      per commit; a job that must run at main's tip is reached by the workflow_dispatch the bypass check
-#      (.github/workflows/main-bypass-check.yaml) sends. It reads ci.yaml, and with it every
+#      job, the step and the expression. A push condition is dead, since this workflow has no
+#      `push:` trigger, and the dead code reads as live: a step behind `if: github.event_name ==
+#      'push'` runs in no run of this workflow while its text says it runs on main. A `github.ref`
+#      comparison with a branch ref never holds on a pull request or in the merge queue, whose ref
+#      is a merge ref or the queue's branch, and on a dispatch or a scheduled run the changes
+#      job's ref step, whose shell test reads case where `==` does not, is the one reader of
+#      whether the run is of main. A cache that must be filled on a push to main belongs in
+#      .github/workflows/ci-caches.yaml, and ci-caches-changes.yaml holds only the changes job's
+#      two entries, which must land once per commit; a job that must run at main's tip runs in
+#      the workflow_dispatch the bypass check (.github/workflows/main-bypass-check.yaml) sends and
+#      in the daily scheduled run, which both select every job. It reads ci.yaml, and with it every
 #      workflow ci.yaml calls that is ci.yaml's alone: no other workflow of .github/workflows
 #      names it in a `uses: ./.github/workflows/...` and its `on:` declares workflow_call and
 #      nothing else. A reusable workflow runs inside its caller's run and under its caller's

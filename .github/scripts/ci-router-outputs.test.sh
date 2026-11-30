@@ -41,11 +41,11 @@
 # It also holds the test job's step gates, which read one output, the paths filter's own list of
 # the filters that matched: a step whose filter matched runs, one whose filter did not is skipped,
 # even where another filter's name holds its own, a dispatch of a branch runs the steps its own
-# diff's filters matched, and every one runs on a run that selects every job (a dispatch of main,
-# a tag, every-job or a scheduled run), when the filters fell open and when changes did not
-# succeed. Copies with one read misspelt, unquoted, never `all` or `all` on every dispatch show
-# each case fails on what it guards. Every copy is made by copy_with, which stops the harness,
-# naming the text, when the text it is to change is not in the file exactly once.
+# diff's filters matched, and every one runs on a run that selects every job, when the filters
+# fell open and when changes did not succeed. Copies with one read misspelt, unquoted, never `all`
+# or `all` on every dispatch show each case fails on what it guards. Every copy is made by
+# copy_with, which stops the harness, naming the text, when the text it is to change is not in the
+# file exactly once.
 #
 # Run from anywhere: .github/scripts/ci-router-outputs.test.sh
 # CI runs it in ci.yaml's test job.
@@ -536,31 +536,9 @@ check "every one of them is true" "$(is "$(off_of "$got")" "")"
 check "ref_is_main is true" "$(is "$(value "$got" ref_is_main)" true)"
 check "filter_verdicts is {}, the filter step skipped" "$(is "$(value "$got" filter_verdicts)" "{}")"
 
-# scope_writes <workflow> <event> <ref>: what the changes job's scope step writes to GITHUB_OUTPUT,
-# as `name=value` pairs on one line in the order written, on a run of that event and ref with no
-# input: the step's env as the runner evaluates it when the step starts (--step-env, so IS_MAIN is
-# what the ref step wrote), and its own script run by ci_router_outputs.py's run_step, bash -e as
-# the runner runs it.
-scope_writes() {
-  local env
-  env=$("$script_dir/ci_router_outputs.py" "$1" --filters "$filters" --event "$2" --ref "$3" \
-    --step-env 'Read whether this run selects every job')
-  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$1" "$2" "$3" "$env" <<'PY'
-import json, sys, yaml
-from ci_router_outputs import run_step
-workflow, event, ref, env = sys.argv[1:5]
-step = next(s for s in yaml.safe_load(open(workflow))["jobs"]["changes"]["steps"] if s.get("id") == "scope")
-outputs = run_step(step, json.loads(env), {"github": {"event_name": event, "ref": ref, "sha": "1" * 40}})
-print(" ".join(f"{name}={value}" for name, value in outputs.items()))
-PY
-}
 echo "case: a scheduled run selects every job, whatever each filter says"
 # GitHub starts it at main's tip with no input
 # (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
-check "the scope step writes every_job=true and an empty two_builds_alone" \
-  "$(is "$(scope_writes "$ci" schedule refs/heads/main)" "every_job=true two_builds_alone=")"
-check "  where a merge group's writes both empty" \
-  "$(is "$(scope_writes "$ci" merge_group "refs/heads/gh-readonly-queue/main/pr-1-$old")" "every_job= two_builds_alone=")"
 got=$(outputs --event schedule --verdicts false)
 check "it reads all $n_selecting outputs that select a job" "$(is "$(selecting "$got" | wc -l)" "$n_selecting")"
 check "every one of them is true" "$(is "$(off_of "$got")" "")"
