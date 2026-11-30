@@ -26,21 +26,38 @@ func countedReads(ctx context.Context) context.Context {
 }
 
 // clockedJetStream is a connection to url, a client's whose own timers run on fake (WithClock),
-// with no credential but what url carries, and a JetStream context on it with the MaxWait every
-// production caller of EnsureKeyValue opens its own with: a start on the connection arms its read
-// limits and its hang guard on fake, which the row moves.
+// with no credential but what url carries, and a JetStream context on it whose requests wait until
+// the test's own waits give up (untilGiveUp): the row needs each of them answered, so no such wait
+// may end first on a loaded machine. A start on the connection arms its read limits and its hang
+// guard on fake, which the row moves.
 func clockedJetStream(t *testing.T, url string, fake *clocktest.Fake) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
-	client, err := Connect([]string{url}, WithClock(fake), WithEnvironment(testnats.SeedOnly("")))
+	client, err := Connect([]string{url}, answered(t, WithClock(fake), WithEnvironment(testnats.SeedOnly("")))...)
 	if err != nil {
 		t.Fatalf("connect the client the start runs on: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream(nats.MaxWait(RequestTimeout))
+	js, err := client.Conn.JetStream(nats.MaxWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
 	return client.Conn, js
+}
+
+// setUpJetStream is a connection to url that no client owns, with no credential but what url
+// carries, so a start on it arms its read limits and its hang guard on the wall clock, and a
+// JetStream context on it whose requests wait until the test's own waits give up (untilGiveUp): the
+// row creates its bucket through it and needs that create answered, so no such wait may end first
+// on a loaded machine. The connection closes when the test ends.
+func setUpJetStream(t *testing.T, url string) (*nats.Conn, nats.JetStreamContext) {
+	t.Helper()
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(nats.MaxWait(untilGiveUp(t)))
+	if err != nil {
+		t.Fatalf("open the set-up JetStream on %s: %v", url, err)
+	}
+	return conn, js
 }
 
 // readAt receives the next read the row's fixture reports on began, requires it to have begun at
@@ -108,7 +125,7 @@ func (js *heldReplyJetStream) StreamInfo(stream string, opts ...nats.JSOpt) (*na
 // whole ten second wait: the leader is there all along, so the start answers once the lost read's
 // limit, firstReadLimit, has passed on the client's clock, and not before, with one more read after
 // it and no further move of that clock. The bucket is created, and its first leader elected, on a
-// connection of its own, whose start's limits read the wall clock (memberJetStream): that start's
+// connection of its own, whose start's limits read the wall clock (setUpJetStream): that start's
 // reads are the cluster's, which a member can leave unanswered while it elects.
 func TestAStartWhoseReadOfTheLeaderIsLostAnswersWithinTheReadLimit(t *testing.T) {
 	t.Parallel()
@@ -116,7 +133,7 @@ func TestAStartWhoseReadOfTheLeaderIsLostAnswersWithinTheReadLimit(t *testing.T)
 	fake := clocktest.New(start)
 	cluster := testnats.StartCluster(t, 3)
 	config := &nats.KeyValueConfig{Bucket: "envoy_held_read_test", Storage: nats.FileStorage, Replicas: 3}
-	setUp, setUpJS := memberJetStream(t, cluster, 0)
+	setUp, setUpJS := setUpJetStream(t, cluster.Servers[0].URL())
 	if _, err := EnsureKeyValue(t.Context(), setUp, setUpJS, config); err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
@@ -261,8 +278,8 @@ func TestARaiseWhoseAnswerAndNextReadAreLostStillLands(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
 	const bucket = "envoy_lost_update_test"
 	// The bucket is created on a connection of its own, whose start's limits read the wall clock
-	// (memberJetStream).
-	setUp, setUpJS := memberJetStream(t, cluster, 0)
+	// (setUpJetStream).
+	setUp, setUpJS := setUpJetStream(t, cluster.Servers[0].URL())
 	if _, err := EnsureKeyValue(t.Context(), setUp, setUpJS, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}

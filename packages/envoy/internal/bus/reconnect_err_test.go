@@ -71,12 +71,12 @@ func TestAFailedReconnectAttemptLogsOneWarnAMinute(t *testing.T) {
 
 	clock := &reconnectErrClock{now: time.Now()}
 	name := "reconnect-err-test-" + t.Name()
-	client, err := bus.ConnectOwningStream([]string{uri},
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t,
 		bus.WithName(name),
 		bus.WithEnvironment(testnats.SeedOnly(seed)),
 		bus.WithReconnectErrClock(clock.Now),
 		bus.WithReplicas(1),
-		bus.WithLogger(logs.logger))
+		bus.WithLogger(logs.logger))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

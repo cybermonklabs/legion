@@ -473,11 +473,12 @@ func WithReconnectWait(d time.Duration) DialOption {
 // (ensureConnWithContext), and the MaxWait RequestTimeout gives the stream message reads of a KV
 // handle on the client's connection (WithStreamMessageReads, newStreamMessageReads), all of which
 // take it through jetStreamWait. 0, the default, keeps the bus's wait. A deadline the bus arms
-// itself from RequestTimeout is no such wait: it runs on the client's clock (WithClock). Only a
-// client whose requests the test expects to go unanswered takes the short value, and that test
-// tests the give-up and waits for its error through testwait; a client whose requests the test
-// needs answered keeps the bus's ten seconds. No deployment sets it, and no caller outside a test
-// may.
+// itself from RequestTimeout is no such wait: it runs on the client's clock (WithClock). A request
+// the test expects to go unanswered may take the short value, and the test waits for its give-up
+// through testwait. A request the test needs answered may share it only when the test sends it
+// again after a wait that ended with no answer, and the resend changes no state the row reads;
+// each answer is judged at once, and no verdict reads how many tries a request took (refusedWait,
+// kv_denied_test.go). No deployment sets it, and no caller outside a test may.
 func WithRequestWait(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.requestWait = d })
 }
@@ -572,13 +573,10 @@ type recoverableSubscription struct {
 // A Client writes its lines through log, which a zero-value Client answers with followsDefault.
 type Client struct {
 	Conn *nats.Conn
-	// owned is Conn, stored beside it under mu at each write of Conn (install,
-	// ensureConnWithContext), so clientOwning finds the client that owns a connection without mu,
-	// which the client can hold while it waits for nats.go's lock (Close, onReconnect).
-	owned atomic.Pointer[nats.Conn]
-	// severable is Conn with its dialer, set with Conn (noteSeverable), so Sever reaches them
-	// without mu, which a caller can hold while it waits for nats.go's lock (ResendRefusedCore,
-	// Close).
+	// severable is Conn with its dialer, stored beside Conn under mu at each write of Conn
+	// (noteSeverable: install, ensureConnWithContext). Sever and clientOwning read it without mu,
+	// which a caller can hold while it waits for nats.go's lock (ResendRefusedCore, Close,
+	// onReconnect).
 	severable atomic.Pointer[severableConnection]
 	js        nats.JetStreamContext
 	urls      []string
@@ -1145,7 +1143,6 @@ func (c *Client) install(nc *nats.Conn, ensure bool) error {
 	}
 	c.mu.Lock()
 	c.Conn, c.js = nc, c.readsOwnRefusals(nc, js)
-	c.owned.Store(nc)
 	c.noteSeverable(nc)
 	c.connectionChangedLocked()
 	// install runs only from the constructor, before any connection is c.Conn, so the record holds
@@ -2554,7 +2551,6 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 			continue
 		}
 		c.Conn = nc
-		c.owned.Store(nc)
 		c.noteSeverable(nc)
 		c.js = c.readsOwnRefusals(nc, js)
 		c.markHooksDueLocked()

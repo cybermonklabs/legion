@@ -70,7 +70,7 @@ func grantedClient(t *testing.T, fake *clocktest.Fake, allow ...string) (*nats.C
 	t.Helper()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, append([]string{"_INBOX.>"}, allow...)...)
-	client, err := Connect([]string{grant.URL}, WithClock(fake), WithEnvironment(testnats.SeedOnly(seed)))
+	client, err := Connect([]string{grant.URL}, answered(t, WithClock(fake), WithEnvironment(testnats.SeedOnly(seed)))...)
 	if err != nil {
 		t.Fatalf("connect the granted client: %v", err)
 	}
@@ -130,13 +130,13 @@ func TestACreateTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 // of the consumer, which nats.go sends first, is granted, so the refusal the create ends on is its
 // own; no stream is needed, since the read answers "stream not found" and nats.go goes on to the
 // create. Each call is given its own wait of RequestTimeout on a clock the row never moves
-// (fakeWait), in place of the client's ten seconds, so it ends, if at all, on the refusal.
+// (fakeWait), in place of the client's own request wait, so it ends, if at all, on the refusal.
 func TestAConsumerCreateAndDeleteTheGrantRefusesEndAtOnceNamingTheRefusal(t *testing.T) {
 	t.Parallel()
 	const stream, consumer = "ENVOY_DENIED_CONSUMERS", "denied"
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, "_INBOX.>", jsAPI("CONSUMER.INFO", stream, consumer))
-	client, err := Connect([]string{grant.URL}, WithEnvironment(testnats.SeedOnly(seed)))
+	client, err := Connect([]string{grant.URL}, answered(t, WithEnvironment(testnats.SeedOnly(seed)))...)
 	if err != nil {
 		t.Fatalf("connect the granted client: %v", err)
 	}
@@ -173,17 +173,22 @@ func TestAConsumerCreateAndDeleteTheGrantRefusesEndAtOnceNamingTheRefusal(t *tes
 // the handle was looked up on and take nothing from that context's own nats.Context
 // (nats.go@v1.55.0 jsm.go getJSContextOpts, js.go PublishMsg), and the stream message reads of a
 // client that takes them (WithStreamMessageReads), which wait the client's request wait
-// (WithRequestWait). The short wait ends tries, not the row: a try whose wait ends unanswered is
-// sent again through testwait, while every answer, a refusal or a success, is judged at once and
-// never sent again (shortWaitKeyValue, refusedInTime, requireUnansweredBesideInTime, and a row's
-// control read). Each resend is safe because it changes no state the row reads: a bucket lookup
-// and a read change nothing, and a write the grant refuses is never applied (any write the server
-// may apply keeps the bus's ten seconds). No verdict depends on how short the wait is or how many
-// tries a request took; each retry resets its per-attempt relay count before sending. Because the
-// bus reads the record of a refusal only once such a wait has ended (refusedAfter), a refusal the
-// connection records after that is, by the bus's design, a plain timeout, so a try that ends so,
-// or whose refusals beside the call arrive only after its wait, is sent again once those refusals
-// are in the record.
+// (WithRequestWait). The short wait ends tries, not the row. A request the row needs answered, the
+// lookup that opens a handle (shortWaitKeyValue) and a row's control read, is sent again through
+// testwait while its wait ends unanswered. A request the row needs refused (refusedInTime) or left
+// unanswered beside refusals of another subject (requireUnansweredBesideInTime) is sent again
+// through testwait while the refusals it is judged by are not in the record by the end of its
+// wait, as below. Every answer, a refusal or a success, is judged at once and never sent again.
+// Each resend is safe because it changes no state the row reads: a bucket lookup and a read change
+// nothing, and a write the grant refuses is never applied (no write the server may apply is made
+// on the short wait). No verdict depends on how short the wait is or how many tries a request
+// took. refusedInTime and requireUnansweredBesideInTime arm the relay again before each try
+// (relay.arm), which resets its count of the request's sends, so the count each of them reads is
+// that try's own and holds nothing sent before it. shortWaitKeyValue's retry and a row's control
+// read arm nothing and read no count. Because the bus reads the record of a refusal only once such
+// a wait has ended (refusedAfter), a refusal the connection records after that is, by the bus's
+// design, a plain timeout, so a try that ends so, or whose refusals beside the call arrive only
+// after its wait, is sent again once those refusals are in the record.
 const refusedWait = 500 * time.Millisecond
 
 // refusedInTime makes call, whose own request to subject the grant refuses and relay counts, until
@@ -266,7 +271,7 @@ func TestAKeyReadWriteAndWatchTheGrantRefusesNameTheRefusal(t *testing.T) {
 	grant := testnats.StartNkeyGranted(t, public, "_INBOX.>", accountInfoSubject(), openSubject(bucket), createSubject(bucket))
 	user := WithEnvironment(testnats.SeedOnly(seed))
 	creatorClock := clocktest.New(time.Now())
-	creator, err := Connect([]string{grant.URL}, WithClock(creatorClock), user)
+	creator, err := Connect([]string{grant.URL}, answered(t, WithClock(creatorClock), user)...)
 	if err != nil {
 		t.Fatalf("connect the client that creates the bucket: %v", err)
 	}
@@ -412,7 +417,7 @@ func TestARefusalOfASubjectAReadDoesNotSendAnswersItNothing(t *testing.T) {
 // sending the request until the start's hang guard passes and ending with an error that names the
 // guard and not the grant. The ensure's read limits and its hang guard run on the client's clock,
 // which the row never moves (WithClock), and nats.go's wait of each of its requests runs to the
-// test's give-up (WithRequestWait, untilGiveUp), so the start ends, if at all, on the refusal.
+// test's give-up (answered), so the start ends, if at all, on the refusal.
 func TestAStreamEnsureTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -427,9 +432,7 @@ func TestAStreamEnsureTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 			t.Parallel()
 			seed, public := testnats.User(t)
 			grant := testnats.StartNkeyGranted(t, public, append([]string{"_INBOX.>"}, row.allow...)...)
-			options := []ConnectOption{
-				WithEnvironment(testnats.SeedOnly(seed)), WithClock(clocktest.New(time.Now())), WithRequestWait(untilGiveUp(t)),
-			}
+			options := answered(t, WithEnvironment(testnats.SeedOnly(seed)), WithClock(clocktest.New(time.Now())))
 			started := runCall(func() (*Client, error) { return ConnectOwningStream([]string{grant.URL}, options...) })
 			client, err := started.await(t, "the start whose stream ensure the grant refuses to end on the refusal: no wait of it ends within the row")
 			if err == nil {

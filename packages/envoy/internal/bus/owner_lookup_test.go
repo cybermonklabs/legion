@@ -66,8 +66,8 @@ func TestAClientsOwnerIsFoundWhileAnotherClientHoldsItsLock(t *testing.T) {
 // The lookup of the client that owns a connection finds a client by the connection it holds now,
 // the one it dialled in place of a closed one included (ensureConnWithContext), and finds no client
 // for the connection it closed: each write of the client's connection updates the copy the lookup
-// reads (Client.owned). The row closes the client's first connection and waits, through testwait,
-// for the client to hold a connected replacement, then looks both connections up.
+// reads (Client.severable). The row closes the client's first connection and waits, through
+// testwait, for the client to hold a connected replacement, then looks both connections up.
 func TestTheOwnerOfAReplacedConnectionIsTheClientThatDialledIt(t *testing.T) {
 	t.Parallel()
 	client := sharedServerClient(t)
