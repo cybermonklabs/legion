@@ -997,10 +997,10 @@ export default function legionExtension(pi: PiApi): void {
     // this signal reaches a claim session that booted nothing there.
     if (!subagentEvent(context)) {
       claimSession.firstTurnStarted();
-      // A mark that a `session_stop` pass left with no end after it is an earlier run's, so this
-      // run starts with none (`reportingStopPasses`, below, says when the host publishes no such
-      // end).
-      reportingStopPasses.delete(context.sessionManager.getSessionId());
+      // This run's own token: a mark that a `session_stop` pass of an earlier run left with no end
+      // after it is that run's, and reports nothing of this one (`reportingStopPasses`, below,
+      // says when the host publishes no such end).
+      sessionRuns.set(context.sessionManager.getSessionId(), {});
     }
     // A run of a session whose ends the model fallback reads: no end after this start is the
     // host's republish of an end before it (`src/turn-end.ts`).
@@ -1154,23 +1154,38 @@ export default function legionExtension(pi: PiApi): void {
   //   `ladderReportedEnds`, and the handler below sends nothing for it. An end that the ladder does
   //   not take for its rung's (`CyberPolicyLadder.runEnded`) is not recorded, and the handler below
   //   reports it, as it reports a turn closed with no pass, since no mark stands for it.
-  // - A turn the host closes with no pass, or whose pass was aborted, is reported at its
-  //   `agent_end`, below (`endClosedTurn`). The pinned host runs the pass at every end of a run it
-  //   does not go on from (`STOP_CONTINUATION`, `:886-897`), a reply that ended on tool calls and
-  //   a compaction that blocked its own continuation among them, but where an abort is in progress
-  //   as the run settles (`:7235-7239`), and where, as the pass is due, an abort is in progress,
-  //   the session is disposed or the prompt generation moved (`:7341-7349`).
+  // - A turn the host closes with no pass, whose pass was aborted, or whose pass the runner stopped
+  //   waiting for, is reported at its `agent_end`, below (`endClosedTurn`). The pinned host runs
+  //   the pass at every end of a run it does not go on from (`STOP_CONTINUATION`, `:886-897`), a
+  //   reply that ended on tool calls and a compaction that blocked its own continuation among
+  //   them, but where an abort is in progress as the run settles (`:7235-7239`), and where, as the
+  //   pass is due, an abort is in progress, the session is disposed or the prompt generation moved
+  //   (`:7341-7349`).
   // - At an end the host goes on from, and at a subagent's run's end, `agent_end` reports nothing.
   //
-  // The mark comes off at the turn's `agent_end`, which the host emits only once the pass has
-  // returned (`:7261-7268`, and `:7309-7321` for a pass it deferred on a background job) and which
-  // is the next event of this session to reach this entry, since the runner hands an extension its
-  // events in the order they were emitted (`extensibility/extensions/runner.ts:2104-2116,
-  // 2173-2211`). It comes off at the next run's `agent_start` too, since that end does not always
-  // come: after the deferred pass of a run that waited on a background job, the host publishes the
-  // run's end only if no wake came during the pass and no run started (`:7316-7322`), and a mark
-  // such a pass left would take the next turn the host closes with no pass for one a pass reported.
-  const reportingStopPasses = new Set<string>();
+  // A mark names the run whose pass set it (`sessionRuns`), and only that run's `agent_end` takes
+  // it for a pass's report, then takes it off. The host emits a turn's `agent_end` once the pass
+  // has returned (`:7261-7268`, and `:7309-7321` for a pass it deferred on a background job),
+  // unless the runner stopped waiting for the pass: it stops on an abort of the pass and at its
+  // timeout (`raceHandlerWithTimeout`, `extensibility/extensions/runner.ts:336`), and the end then
+  // reaches this entry while the pass still awaits the ladder. Such a pass reports nothing once its
+  // await returns (`endedRuns`). The end does not always come either: after the deferred pass of a
+  // run that waited on a background job, the host publishes the run's end only if no wake came
+  // during the pass and no run started (`:7316-7322`), and the mark such a pass left is that run's,
+  // so the next turn the host closes with no pass is still reported.
+  const reportingStopPasses = new Map<string, object>();
+  // The run each claimed session is in, a new token at each of its `agent_start`s (a session whose
+  // start this entry did not see gets one at its first pass), and the runs whose end the host
+  // published with nothing to go on with.
+  const sessionRuns = new Map<string, object>();
+  const endedRuns = new WeakSet<object>();
+  const runOf = (sessionID: string): object => {
+    const known = sessionRuns.get(sessionID);
+    if (known !== undefined) return known;
+    const run = {};
+    sessionRuns.set(sessionID, run);
+    return run;
+  };
   // The ends of turns whose rung the host did not take, which the model fallback's `agent_end`
   // handler reported. That handler is registered before the report's own, and the runner awaits
   // each handler of this entry before it calls the next (`runner.ts:2119-2120`), so an end is
@@ -1240,7 +1255,12 @@ export default function legionExtension(pi: PiApi): void {
     // A subagent's run is no turn of this session's: it takes no mark off and sends no activity
     // report.
     const subagent = subagentEvent(context);
-    const passReported = !subagent && reportingStopPasses.delete(sessionID);
+    const run = subagent ? undefined : sessionRuns.get(sessionID);
+    const passReported = run !== undefined && reportingStopPasses.get(sessionID) === run;
+    if (!subagent) reportingStopPasses.delete(sessionID);
+    // The run has ended where the host goes on with nothing: a pass of it that the runner stopped
+    // waiting for reports nothing once its await returns (`session_stop`, below).
+    if (run !== undefined && event.willContinue !== true) endedRuns.add(run);
     // The host closed the turn — it goes on with nothing, holds no message, and waits on no
     // background job's result, which starts the next run, or, where the wait ends with no wake,
     // gets the pass the host deferred until then (an end that waits on one sets `willContinue`
@@ -1283,6 +1303,9 @@ export default function legionExtension(pi: PiApi): void {
   pi.on("session_stop", async (event, context) => {
     logger.debug("legion: session_stop ran", { aborted: event.signal.aborted });
     const sessionID = context.sessionManager.getSessionId();
+    // The run this pass is of, read before its first await: the runner can stop waiting for the
+    // pass, and the host can end the run and start the next one, while it awaits.
+    const run = runOf(sessionID);
     // Even an aborted stop pass identifies whether the run has its own reply. The run's end can
     // carry an older reply in its transcript (`src/turn-end.ts`).
     turnOutcomes.stopPassed(sessionID, event.last_assistant_message);
@@ -1301,10 +1324,15 @@ export default function legionExtension(pi: PiApi): void {
       const rung = await cyberPolicyLadder.settle(event, context);
       if (rung !== undefined) return rung;
     }
-    // The pass reports the turn, so it marks it here, after the ladder's await and not before it:
-    // this entry's events arrive one at a time, so no handler reads the mark while the pass awaits
-    // the ladder, and a ladder that throws leaves the turn unmarked, so its `agent_end` reports it.
-    reportingStopPasses.add(sessionID);
+    // The runner stops waiting for this handler on an abort of the pass and at its timeout, and
+    // the host then publishes the run's end, which this entry's `agent_end` reports as a turn
+    // closed with no pass (`reportingStopPasses`, above). A pass whose await returns after an
+    // abort, after the run's end or after the next run began reports nothing and leaves no mark,
+    // so its turn is reported once, and a ladder that throws leaves the turn unmarked too.
+    if (event.signal.aborted || endedRuns.has(run) || sessionRuns.get(sessionID) !== run) {
+      return undefined;
+    }
+    reportingStopPasses.set(sessionID, run);
     return settleTurn(event.last_assistant_message, context);
   });
 
