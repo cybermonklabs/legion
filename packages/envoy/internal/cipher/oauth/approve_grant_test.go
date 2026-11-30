@@ -177,45 +177,56 @@ func TestAnApprovePlaceholderCarriesTheProxyRootsOfItsTrade(t *testing.T) {
 // nothing written, to a broker that serves no approve capability and to every trade that is no
 // person's sign-in: a dev box's machine token trade asking for it, and a machine whose fleet entry
 // names a person, whose trade acts for that person and holds a launcher credential but carries no
-// sign-in of theirs.
+// sign-in of theirs. Each case is a subtest with a fixture and a key of its own, and the three run
+// beside each other.
 func TestOnlyASignInIsTradedForTheApprovePlaceholder(t *testing.T) {
 	t.Parallel()
-	plain := newSignInFixture(t)
-	status, body := plain.exchange(t, plain.placeholderForm(t, "ada-box-2"), newKey(t))
-	if status != http.StatusBadRequest || body["error"] != "invalid_request" {
-		t.Fatalf("the placeholder trade on a broker serving no approve capability = %d %v; want 400 invalid_request", status, body)
-	}
-	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve = approveSettings() })
-	key := newKey(t)
-	form := exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-box-3")
-	form.Set("requested_token_type", oauthwire.TokenTypeProxyPlaceholder)
-	status, body = f.exchange(t, form, key)
-	if status != http.StatusBadRequest || body["error"] != "invalid_request" {
-		t.Fatalf("a machine token's placeholder trade = %d %v; want 400 invalid_request", status, body)
-	}
-	if n := f.count(t, "approve_grants"); n != 0 {
-		t.Fatalf("the refused trades wrote %d approve grants; want none", n)
-	}
-	// An entry names its person with a project, which the exchange holds to Dispatch's answer.
-	access := newFakeAccess()
-	access.sees[person] = []string{project}
-	fleet := newSignInFixtureWith(t, func(c *oauth.Config) {
-		c.Exchange.Policy = newPolicy(t, nil, nil, exchange.GoogleEntry{Account: signInMachine, Service: signInFleet, Project: project, Person: person})
-		c.Exchange.Projects = access
-		c.Approve = approveSettings()
+	t.Run("a broker serving no approve capability", func(t *testing.T) {
+		t.Parallel()
+		plain := newSignInFixture(t)
+		status, body := plain.exchange(t, plain.placeholderForm(t, "ada-box-2"), newKey(t))
+		if status != http.StatusBadRequest || body["error"] != "invalid_request" {
+			t.Fatalf("the placeholder trade on a broker serving no approve capability = %d %v; want 400 invalid_request", status, body)
+		}
 	})
-	form = exchangeForm(fleet.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, "example-machine")
-	if traded := fleet.exchanged(t, form, key); traded == "" {
-		t.Fatal("the fleet's machine trade minted no token for its person; the row below would prove nothing")
-	}
-	form.Set("requested_token_type", oauthwire.TokenTypeProxyPlaceholder)
-	status, body = fleet.exchange(t, form, key)
-	if status != http.StatusBadRequest || body["error"] != "invalid_request" {
-		t.Fatalf("the placeholder trade of a machine whose fleet names %s = %d %v; want 400 invalid_request", person, status, body)
-	}
-	if n := fleet.count(t, "approve_grants"); n != 0 {
-		t.Fatalf("the fleet machine's refused trade wrote %d approve grants; want none", n)
-	}
+	t.Run("a dev box's machine token", func(t *testing.T) {
+		t.Parallel()
+		f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve = approveSettings() })
+		key := newKey(t)
+		form := exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-box-3")
+		form.Set("requested_token_type", oauthwire.TokenTypeProxyPlaceholder)
+		status, body := f.exchange(t, form, key)
+		if status != http.StatusBadRequest || body["error"] != "invalid_request" {
+			t.Fatalf("a machine token's placeholder trade = %d %v; want 400 invalid_request", status, body)
+		}
+		if n := f.count(t, "approve_grants"); n != 0 {
+			t.Fatalf("the refused trades wrote %d approve grants; want none", n)
+		}
+	})
+	t.Run("a machine whose fleet entry names a person", func(t *testing.T) {
+		t.Parallel()
+		// An entry names its person with a project, which the exchange holds to Dispatch's answer.
+		access := newFakeAccess()
+		access.sees[person] = []string{project}
+		fleet := newSignInFixtureWith(t, func(c *oauth.Config) {
+			c.Exchange.Policy = newPolicy(t, nil, nil, exchange.GoogleEntry{Account: signInMachine, Service: signInFleet, Project: project, Person: person})
+			c.Exchange.Projects = access
+			c.Approve = approveSettings()
+		})
+		key := newKey(t)
+		form := exchangeForm(fleet.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, "example-machine")
+		if traded := fleet.exchanged(t, form, key); traded == "" {
+			t.Fatal("the fleet's machine trade minted no token for its person; the row below would prove nothing")
+		}
+		form.Set("requested_token_type", oauthwire.TokenTypeProxyPlaceholder)
+		status, body := fleet.exchange(t, form, key)
+		if status != http.StatusBadRequest || body["error"] != "invalid_request" {
+			t.Fatalf("the placeholder trade of a machine whose fleet names %s = %d %v; want 400 invalid_request", person, status, body)
+		}
+		if n := fleet.count(t, "approve_grants"); n != 0 {
+			t.Fatalf("the fleet machine's refused trade wrote %d approve grants; want none", n)
+		}
+	})
 }
 
 // TestADispatchSignInIsNeverTradedForTheApprovePlaceholder: a Dispatch sign-in's access token, whose
