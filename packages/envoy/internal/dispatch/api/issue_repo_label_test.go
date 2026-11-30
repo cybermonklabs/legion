@@ -21,6 +21,7 @@ import (
 // a repo: filter of 146 characters and a filter of 41 characters that names no repository 400.
 // Each version is a subtest of its own.
 func TestAnIssuesOwnLongRepoLabelSurvivesALabelsReplacement(t *testing.T) {
+	t.Parallel()
 	repo := "o/" + strings.Repeat("r", 36)
 	own := repoLabelPrefix + repo
 	others := make([]string, 0, 20)

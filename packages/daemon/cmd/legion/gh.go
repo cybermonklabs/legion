@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
 
-const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's or pod's PATH: runs LEGION_GH_PATH with GH_CONFIG_DIR set to the gh directory of the owner the command names, under LEGION_GH_OWNERS_DIR)"
+const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's or pod's PATH: runs LEGION_GH_PATH with GH_CONFIG_DIR set to the gh directory of the owner the command names, under LEGION_GH_OWNERS_DIR; run watch polls at intervals of at least 60 seconds)"
 
 // runGh is `legion gh`, the gh a pane or pod runs. It reads the repositories the command acts on,
 // and their owners, as gh resolves them (ghroute.TargetOf) and execs the real gh (LEGION_GH_PATH)
@@ -56,6 +56,9 @@ const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's
 // same way but these: the guard's own visibility reads, which run with that token
 // (ghVisibilityRead), the shared check's visibility read (sharedCheckVisibilityRead), the exact
 // `gh api rate_limit` (ghRateLimitRead) and `gh auth git-credential`.
+//
+// The one call whose arguments gh gets otherwise is a `run watch` that would poll more often than
+// once a minute: runGh adds `--interval 60` to it (ghRunWatchArgs).
 //
 // ghroute.TargetOf reads each command from gh's own help, which gh prints the same way until its
 // binary, its configuration, its extensions or the variables it prints under change: runGh keeps
@@ -394,6 +397,14 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	stopHangup()
 	if status, ok := signalled(beforeGh); ok {
 		return status
+	}
+	// The guard read the caller's own argv; gh gets it with at most an interval added, which sends
+	// GitHub nothing (ghRunWatchArgs).
+	if commandPath == "run watch" {
+		var raised bool
+		if args, raised = ghRunWatchArgs(args); raised {
+			fmt.Fprintln(stderr, ghRunWatchNotice)
+		}
 	}
 	return runGhChild(ctx, gh, args, childEnv, buffered, stderr)
 }
