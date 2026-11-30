@@ -6,11 +6,13 @@
 -- each table.
 --
 -- outside_pull_requests records each sighting of such a pull request at a head, from webhook
--- events and the writers' sweep, with GitHub's updated_at of the pull request the sighting carried
--- (null where it carried none), by which the newest sighting is the current head. pull_requests
--- cannot hold it, because its primary key is the Legion issue that owns the pull request
--- (0004_record). verdict_reviews records each review of a verdict repository's pull request at a
--- head, delivered by webhook or read by the writers' sweep, of a Legion head or an outside one: the
+-- events and the writers' sweep, with whether its head lives in a fork, whether the sighting is of
+-- its closing, and GitHub's updated_at of the pull request the sighting carried (null where it
+-- carried none), by which the newest sighting is the current head. Its head index finds the pull
+-- requests sighted at a head. pull_requests cannot hold it, because its primary key is the Legion
+-- issue that owns the pull request (0004_record). verdict_reviews records each review of a verdict
+-- repository's pull request at a head, delivered by webhook or read by the writers' sweep, of a
+-- Legion head or an outside one: the
 -- head it read, its author, whether GitHub gives the author write access, its state, and when
 -- GitHub says it was submitted (null when the event did not say). side_reviewers records each
 -- naming of a reviewer session for a pull request at a head. verdicts records each verdict,
@@ -42,9 +44,12 @@ create table outside_pull_requests (
   repository text not null default '',
   number integer not null default 0,
   head text not null default '',
+  fork boolean not null default false,
+  closed boolean not null default false,
   updated_at timestamptz,
   recorded_at timestamptz not null default now());
 create index outside_pull_requests_number on outside_pull_requests (lower(repository), number, id);
+create index outside_pull_requests_head on outside_pull_requests (lower(repository), head);
 
 create table verdict_reviews (
   id bigserial,

@@ -30,15 +30,20 @@ import (
 // the caller makes on it, or not at all. A caller with no transaction opens one with Store.Tx.
 
 // OutsidePullRequest is one sighting of a pull request of a verdict repository that no Legion issue
-// owns, as a webhook event or GitHub's list showed it: the head it stood at, and GitHub's clock of
-// the pull request's last change then. The newest sighting by that clock is its current head
-// (OutsidePullRequestTx).
+// owns, as a webhook event or GitHub's list showed it: the head it stood at, whether that head
+// lives in a fork, whether the sighting is of its closing, and GitHub's clock of the pull request's
+// last change then. The newest sighting by that clock is its current head, and says whether it is
+// open (OutsidePullRequestTx).
 type OutsidePullRequest struct {
 	// ID is the row's own id, which the store fills.
 	ID         int64
 	Repository ghrepo.Repository
 	Number     int
 	Head       string
+	// Fork is whether the head lives in another repository than Repository, a fork's.
+	Fork bool
+	// Closed is whether the pull request was closed, merged or not, at this sighting.
+	Closed bool
 	// UpdatedAt is GitHub's updated_at of the pull request as the sighting carried it, zero (a null)
 	// where it carried none.
 	UpdatedAt time.Time
@@ -188,32 +193,79 @@ func RecordOutsidePullRequestTx(ctx context.Context, tx pgx.Tx, pr OutsidePullRe
 	if err := validPullRequestRow(what, pr.Repository, pr.Number, pr.Head, pr.RecordedAt); err != nil {
 		return 0, err
 	}
-	return insertID(ctx, tx, what, `insert into outside_pull_requests (repository, number, head, updated_at, recorded_at)
-		values ($1, $2, $3, $4, $5) returning id`, pr.Repository.String(), pr.Number, pr.Head, instant(pr.UpdatedAt), pr.RecordedAt)
+	return insertID(ctx, tx, what, `insert into outside_pull_requests (repository, number, head, fork, closed, updated_at, recorded_at)
+		values ($1, $2, $3, $4, $5, $6, $7) returning id`, pr.Repository.String(), pr.Number, pr.Head, pr.Fork, pr.Closed, instant(pr.UpdatedAt),
+		pr.RecordedAt)
 }
 
-// OutsidePullRequestTx is the newest sighting of an outside pull request, the head it stands at
-// now, and whether any row records it. Newest is by GitHub's clock of the sighting (UpdatedAt), so
-// an event delivered late that is older than one recorded before it takes no head back; a sighting
-// with no clock sorts as the oldest, and of two of one clock the later recorded is newer.
-func OutsidePullRequestTx(ctx context.Context, tx pgx.Tx, repository ghrepo.Repository, number int) (OutsidePullRequest, bool, error) {
+// newestSighting orders the sightings of one outside pull request newest first: by GitHub's clock
+// of the sighting (UpdatedAt), so an event delivered late that is older than one recorded before it
+// takes no head back; a sighting with no clock sorts as the oldest, and of two of one clock the
+// later recorded is newer.
+const newestSighting = `updated_at desc nulls last, id desc`
+
+// sightingColumns are the columns scanSighting reads, in its order.
+const sightingColumns = `id, repository, number, head, fork, closed, updated_at, recorded_at`
+
+// scanSighting reads one row of sightingColumns.
+func scanSighting(row pgx.Row) (OutsidePullRequest, error) {
 	var pr OutsidePullRequest
 	var stored string
 	var updated *time.Time
-	err := tx.QueryRow(ctx, `select id, repository, number, head, updated_at, recorded_at from outside_pull_requests
-		where lower(repository) = lower($1) and number = $2 order by updated_at desc nulls last, id desc limit 1`, repository.String(), number).
-		Scan(&pr.ID, &stored, &pr.Number, &pr.Head, &updated, &pr.RecordedAt)
+	if err := row.Scan(&pr.ID, &stored, &pr.Number, &pr.Head, &pr.Fork, &pr.Closed, &updated, &pr.RecordedAt); err != nil {
+		return OutsidePullRequest{}, err
+	}
+	pr.UpdatedAt = orZero(updated)
+	var err error
+	pr.Repository, err = parseRepository("outside_pull_requests", pr.ID, stored)
+	return pr, err
+}
+
+// OutsidePullRequestTx is the newest sighting of an outside pull request (newestSighting), the
+// head it stands at now, and whether any row records it.
+func OutsidePullRequestTx(ctx context.Context, tx pgx.Tx, repository ghrepo.Repository, number int) (OutsidePullRequest, bool, error) {
+	pr, err := scanSighting(tx.QueryRow(ctx, `select `+sightingColumns+` from outside_pull_requests
+		where lower(repository) = lower($1) and number = $2 order by `+newestSighting+` limit 1`, repository.String(), number))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OutsidePullRequest{}, false, nil
 	}
 	if err != nil {
 		return OutsidePullRequest{}, false, fmt.Errorf("read the outside pull request %s#%d: %w", repository, number, err)
 	}
-	pr.UpdatedAt = orZero(updated)
-	if pr.Repository, err = parseRepository("outside_pull_requests", pr.ID, stored); err != nil {
-		return OutsidePullRequest{}, false, err
-	}
 	return pr, true, nil
+}
+
+// OutsidePullRequestsAtTx is the newest sighting (newestSighting) of each open outside pull request
+// of repository that stands at head now, by number: a pull request sighted there once and at
+// another head since, or closed since, is not among them.
+func OutsidePullRequestsAtTx(ctx context.Context, tx pgx.Tx, repository ghrepo.Repository, head string) ([]OutsidePullRequest, error) {
+	return newestSightings(ctx, tx, fmt.Sprintf("read the outside pull requests of %s at %s", repository, head), `number in (
+		select number from outside_pull_requests where lower(repository) = lower($1) and head = $2)`, `head = $2`, repository.String(), head)
+}
+
+// OpenOutsidePullRequestsTx is the newest sighting (newestSighting) of each outside pull request of
+// repository that is open by the record, by number.
+func OpenOutsidePullRequestsTx(ctx context.Context, tx pgx.Tx, repository ghrepo.Repository) ([]OutsidePullRequest, error) {
+	return newestSightings(ctx, tx, fmt.Sprintf("read the open outside pull requests of %s", repository), `true`, `true`, repository.String())
+}
+
+// newestSightings is the newest sighting of each outside pull request of the repository $1 that
+// candidates (a condition of an outside_pull_requests row) names, where that sighting is open and
+// holds (a condition of it), by number; what names the read in its failure.
+func newestSightings(ctx context.Context, tx pgx.Tx, what, candidates, holds string, args ...any) ([]OutsidePullRequest, error) {
+	rows, err := tx.Query(ctx, `select `+sightingColumns+` from (
+			select distinct on (number) `+sightingColumns+` from outside_pull_requests
+			where lower(repository) = lower($1) and `+candidates+`
+			order by number, `+newestSighting+`) newest
+		where not closed and `+holds+` order by number`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", what, err)
+	}
+	sighted, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (OutsidePullRequest, error) { return scanSighting(row) })
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", what, err)
+	}
+	return sighted, nil
 }
 
 // RecordVerdictReviewTx records one review of a verdict repository's pull request and answers the

@@ -10,9 +10,12 @@ body: |-
   nothing. On every head, a Legion issue's included, it concludes `failure` where a refusal
   stands: a person's or the CI reviewer's request for changes at that head, or the side reviewer's
   `changes`. This release writes no `success` on a Legion issue's head. A pull request from a fork
-  is no Legion issue's, whatever its branch is named. Each merge-queue group gets the check from
-  its pull request's verdict at that pull request's head, and `failure` where none stands. At boot
-  and every 10 minutes a sweep reads each verdict repository's open pull requests in one GraphQL
+  is no Legion issue's, whatever its branch is named. A check run belongs to a commit, so the open
+  pull requests at one head decide it together, and a refusal of any of them beats every approval:
+  the pull requests of the repository's own branches where one stands there, and every fork's
+  where only forks do; a closed pull request decides nothing. Each merge-queue group gets the check
+  from its pull request's verdict at that pull request's head, and `failure` where none stands. At
+  boot and every 10 minutes a sweep reads each verdict repository's open pull requests in one GraphQL
   query for each 50, with each head's `legion-verdict` runs of the App and its newest
   `legion-verdict` status, and calls GitHub's REST API only for a head that shows a run or status
   of the App the daemon did not write, one at another conclusion than the head's, or a verdict the

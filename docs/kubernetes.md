@@ -4777,7 +4777,7 @@ That statement was run on 2026-11-26 at 01:26Z against PostgreSQL 18.7, on a scr
 The phase entry block does not touch the column.
 To return to a release before the notice, run this migration's way back first with every daemon stopped.
 It removes the queued notices the earlier daemon cannot decode, drops the column and deletes the version row.
-20261129230834_verdicts adds the tables `outside_pull_requests`, `verdict_reviews`, `side_reviewers`, `verdicts` and `verdict_writes`, empty, each with an index that is not unique, and touches none of the six, so the block holds over it and leaves the five tables standing, which the earlier release names in no statement; it has no down file and carries no way back, and at the roll forward `Migrate` finds its version recorded and the rows written before the rollback read as they were written.
+20261129230834_verdicts adds the tables `outside_pull_requests`, `verdict_reviews`, `side_reviewers`, `verdicts` and `verdict_writes`, empty, each indexed and none with a unique index, and touches none of the six, so the block holds over it and leaves the five tables standing, which the earlier release names in no statement; it has no down file and carries no way back, and at the roll forward `Migrate` finds its version recorded and the rows written before the rollback read as they were written.
 A rollback past it takes `verdict_repositories` out of `legion.yaml` first, since the earlier release refuses a key it does not know (`unknown key verdict_repositories`).
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.

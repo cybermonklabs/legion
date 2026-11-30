@@ -40,9 +40,11 @@ func (h verdictFacts) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (i
 }
 
 // recordOutsidePullRequest records the sighting of an outside pull request of a verdict repository
-// at its head, with GitHub's clock of the pull request the event carries, so a sighting delivered
-// late takes no head back (store.OutsidePullRequestTx). A new head has no verdict, so nothing is
-// written. A pull request on a task's branch arrives as such a sighting too, since the workflow
+// at its head, with whether its head is a fork's, whether it closed, and GitHub's clock of the pull
+// request the event carries, so a sighting delivered late takes no head back
+// (store.OutsidePullRequestTx). A sighting asks for no write: a new head has no verdict, and what a
+// move or a closing takes off the head the pull request left, the writers' sweep's next pass writes
+// there. A pull request on a task's branch arrives as such a sighting too, since the workflow
 // records a pull request on the issue's own branch alone (claim.BranchIssue); where its head is in
 // the repository itself it is a Legion head (legionHead), so it is recorded as no outside pull
 // request's. A fork's pull request is an outside one, whatever its branch is named.
@@ -55,7 +57,7 @@ func (w *workflowRuntime) recordOutsidePullRequest(ctx context.Context, tx pgx.T
 		return err
 	}
 	_, err = store.RecordOutsidePullRequestTx(ctx, tx, store.OutsidePullRequest{Repository: repository, Number: fact.Number,
-		Head: fact.HeadSHA, UpdatedAt: fact.UpdatedAt, RecordedAt: w.clockNow().UTC()})
+		Head: fact.HeadSHA, Fork: fact.Fork, Closed: fact.Closed, UpdatedAt: fact.UpdatedAt, RecordedAt: w.clockNow().UTC()})
 	return err
 }
 

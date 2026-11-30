@@ -96,15 +96,16 @@ func headConclusion(at []verdictDecision) verdict.Conclusion {
 }
 
 // pullRequestsAt is the number of each open pull request a write decides head over (atHead), and
-// whether target's own pull request is one of them. The writers' sweep and a fact's write read one
-// list: the open pull requests at head whose head branch lives in the repository, as GitHub lists
-// the pull requests of a commit (GET /commits/{sha}/pulls), which leaves out every fork's; and
-// where there is none, those the sweep lists there, every one a fork's (sweptAtHead). So a fork's
-// pull request at a head a pull request of the repository's own branch stands at decides nothing
-// there, in either path. A target the sweep queued carries its list (verdictTarget.pulls), and its
-// write reads nothing of GitHub for it; any other reads GitHub's list once, with the implement
-// App's read token, and a target that list leaves out, where it holds any, is no pull request at
-// head. A failed read is a gitHubReadError.
+// whether target's own pull request is one of them. The writers' sweep and a fact's write take
+// them by one rule (decidedOver) from the open pull requests at head, each with whether its head
+// lives in a fork. A target the sweep queued carries the ones it took from its listing
+// (verdictTarget.pulls), and its write reads nothing of GitHub for it. Any other write reads
+// GitHub's list of the commit's pull requests once (GET /commits/{sha}/pulls), with the implement
+// App's read token. That list leaves out every fork's, so the forks at head are the outside pull
+// requests the record holds there (store.OutsidePullRequestsAtTx), which every webhook sighting,
+// every read of a pull request no record held (decideVerdict) and each pass of the sweep
+// (recordSwept) record with whether their head is a fork's. A target that is none of them, where
+// there is any, is no pull request at head. A failed read of GitHub is a gitHubReadError.
 func (w *workflowRuntime) pullRequestsAt(ctx context.Context, target verdictTarget, head string) (numbers []int, own bool, err error) {
 	if target.pulls != "" {
 		for _, number := range strings.Split(target.pulls, ",") {
@@ -127,12 +128,51 @@ func (w *workflowRuntime) pullRequestsAt(ctx context.Context, target verdictTarg
 	if err != nil {
 		return nil, false, gitHubReadError{err: fmt.Errorf("list the pull requests of %s at %s: %w", serving, head, err)}
 	}
+	var open []headPull
 	for _, pull := range listed {
-		if pull.State == "open" && pull.Head.SHA == head && pull.HeadInBase() {
-			numbers = append(numbers, pull.Number)
+		if pull.State == "open" && pull.Head.SHA == head {
+			open = append(open, headPull{number: pull.Number, fork: !pull.HeadInBase()})
 		}
 	}
+	var sighted []store.OutsidePullRequest
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var read error
+		sighted, read = store.OutsidePullRequestsAtTx(ctx, tx, target.repository, head)
+		return read
+	}); err != nil {
+		return nil, false, err
+	}
+	for _, pr := range sighted {
+		if pr.Fork && !slices.ContainsFunc(open, func(pull headPull) bool { return pull.number == pr.Number }) {
+			open = append(open, headPull{number: pr.Number, fork: true})
+		}
+	}
+	for _, pull := range decidedOver(open, func(pull headPull) bool { return pull.fork }) {
+		numbers = append(numbers, pull.number)
+	}
 	return numbers, len(numbers) == 0 || slices.Contains(numbers, target.number), nil
+}
+
+// headPull is an open pull request at a head as pullRequestsAt takes it: its number, and whether
+// its head lives in a fork.
+type headPull struct {
+	number int
+	fork   bool
+}
+
+// decidedOver is the pull requests a head is decided over, of open, every open pull request at
+// that head, fork telling whether one's head lives in a fork: those whose head lives in the
+// repository, and where there is none, every one of them, each a fork's. The writers' sweep
+// (sweepRepository) and a fact's write (pullRequestsAt) both take a head's pull requests by it, so
+// a fork's pull request at the head of a pull request of the repository's own branch decides
+// nothing there, and where only forks stand at a head, every one of them decides it, in either
+// path.
+func decidedOver[P any](open []P, fork func(P) bool) []P {
+	own := slices.DeleteFunc(slices.Clone(open), fork)
+	if len(own) == 0 {
+		return open
+	}
+	return own
 }
 
 // legionHead is the issue a pull request's head is a Legion head of, and whether it is one: its
@@ -159,11 +199,14 @@ func verdictReadClient(ctx context.Context, tokens appauth.Tokens, githubAPI str
 }
 
 // verdictDecision is what decideVerdict decided of a head: the head, legion-verdict's conclusion
-// there, and the kind of head (headLegion, headOutside).
+// there, the kind of head (headLegion, headOutside), and whether the pull request's head lives in a
+// fork, as the record holds it or GitHub shows it. A Legion issue's pull request is the
+// repository's own (decodePullRequest in intake records none other).
 type verdictDecision struct {
 	head       string
 	conclusion verdict.Conclusion
 	kind       string
+	fork       bool
 }
 
 // currentHead, as decideVerdict's head, asks it to decide the pull request at the head it stands at
@@ -197,7 +240,7 @@ func (w *workflowRuntime) decideVerdict(ctx context.Context, entry config.Verdic
 		head = pull.Head.SHA
 	}
 	if pull.State != "open" {
-		return verdictDecision{head: head, kind: headOutside}, nil
+		return verdictDecision{head: head, kind: headOutside, fork: !pull.HeadInBase()}, nil
 	}
 	if key, legion := legionHead(pull.Head.Ref, pull.HeadInBase()); legion {
 		if !claim.KeyOfProject(w.dispatchProject, key) {
@@ -208,11 +251,11 @@ func (w *workflowRuntime) decideVerdict(ctx context.Context, entry config.Verdic
 	}
 	err = store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := store.RecordOutsidePullRequestTx(ctx, tx, store.OutsidePullRequest{Repository: repository, Number: number,
-			Head: pull.Head.SHA, UpdatedAt: pull.UpdatedAt, RecordedAt: w.clockNow().UTC()}); err != nil {
+			Head: pull.Head.SHA, Fork: !pull.HeadInBase(), UpdatedAt: pull.UpdatedAt, RecordedAt: w.clockNow().UTC()}); err != nil {
 			return err
 		}
 		in, err := outsideInputs(ctx, tx, entry, repository, number, head)
-		decided = verdictDecision{head: head, conclusion: verdict.Decide(in), kind: headOutside}
+		decided = verdictDecision{head: head, conclusion: verdict.Decide(in), kind: headOutside, fork: !pull.HeadInBase()}
 		return err
 	})
 	return decided, err
@@ -221,8 +264,9 @@ func (w *workflowRuntime) decideVerdict(ctx context.Context, entry config.Verdic
 // decideRecorded is decideVerdict's decision of head of pull request number of repository from what
 // the project's records and the verdict tables hold alone, and whether they hold the pull request:
 // a Legion issue's pull request, one on another project's issue that the records hold
-// (otherProjectsHead), or an outside one. A pull request they do not hold is no decision; its caller
-// reads it from GitHub (decideVerdict) or from its own listing (decideListed).
+// (otherProjectsHead), or an outside one, which holds no verdict once the record holds it closed,
+// as one GitHub shows closed holds none (decideVerdict). A pull request they do not hold is no
+// decision; its caller reads it from GitHub (decideVerdict) or from its own listing (decideListed).
 func (w *workflowRuntime) decideRecorded(ctx context.Context, entry config.VerdictRepository, repository ghrepo.Repository, number int, head string) (verdictDecision, bool, error) {
 	var decided verdictDecision
 	known, other := false, ""
@@ -255,8 +299,12 @@ func (w *workflowRuntime) decideRecorded(ctx context.Context, entry config.Verdi
 		if head == currentHead {
 			head = outside.Head
 		}
+		decided = verdictDecision{head: head, kind: headOutside, fork: outside.Fork}
+		if outside.Closed {
+			return nil
+		}
 		in, err := outsideInputs(ctx, tx, entry, repository, number, head)
-		decided = verdictDecision{head: head, conclusion: verdict.Decide(in), kind: headOutside}
+		decided.conclusion = verdict.Decide(in)
 		return err
 	}); err != nil {
 		return decided, false, err
@@ -281,7 +329,7 @@ func (w *workflowRuntime) decideListed(ctx context.Context, entry config.Verdict
 	if _, legion := legionHead(pull.HeadRefName, !pull.IsCrossRepository); legion {
 		kind = headLegion
 	}
-	return verdictDecision{head: pull.HeadRefOid, kind: kind}, nil
+	return verdictDecision{head: pull.HeadRefOid, kind: kind, fork: pull.IsCrossRepository}, nil
 }
 
 // otherProjectsHead is the decision of head of pull request number of repository, whose head branch
@@ -400,9 +448,9 @@ func (w *workflowRuntime) readSidePullRequest(ctx context.Context, repository gh
 // gitHubReadError is the failure of a read of GitHub's that a decision of a head needs beside the
 // record: the open pull requests at the head (pullRequestsAt), or a pull request no record holds
 // (readVerdictPullRequest), mint being whether the read token could not be minted. A head's write
-// that cannot read the other pull requests there keeps its own failure, since that needs none of
-// them (decideHead); a failure of the store is none of these, and fails the write, which the
-// writers' sweep makes again.
+// that cannot read the other pull requests there keeps its own failure where the record holds its
+// head as the repository's own, since that needs none of them (decideHead); a failure of the store
+// is none of these, and fails the write, which the writers' sweep makes again.
 type gitHubReadError struct {
 	err  error
 	mint bool

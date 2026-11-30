@@ -1079,11 +1079,11 @@ func TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer(t *testing.T) {
 			case "pr":
 				switch action := golden.Payload["action"]; decoded.Fact.(type) {
 				case OutsidePullRequest:
-					if action != "opened" && action != "reopened" && action != "synchronize" {
+					if action != "opened" && action != "reopened" && action != "synchronize" && action != "closed" {
 						t.Fatalf("%s's pull request %v on %v decoded %#v, want no fact for that action on a branch that is no issue's", repository, action, golden.Payload["head_ref"], decoded.Fact)
 					}
 				case nil:
-					if action == "opened" || action == "reopened" || action == "synchronize" {
+					if action == "opened" || action == "reopened" || action == "synchronize" || action == "closed" {
 						t.Fatalf("%s's pull request %v on %v decoded no fact, want the outside pull request's sighting", repository, action, golden.Payload["head_ref"])
 					}
 				default:

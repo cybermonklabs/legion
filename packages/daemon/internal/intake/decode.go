@@ -923,7 +923,7 @@ type unnamedGroup struct {
 // decodePullRequest decodes a pull request's lifecycle event. On an issue's branch
 // (claim.BranchIssue) whose head is in repository it is the fact of that action (pullRequestFact).
 // On any other branch, a task's branch among them, it is the sighting of an outside pull request at
-// its head (OutsidePullRequest) when it opens, reopens or moves, and no fact for every other
+// its head (OutsidePullRequest) when it opens, reopens, moves or closes, and no fact for every other
 // action: the daemon records such a pull request only to write legion-verdict on it. The consumer
 // acknowledges that sighting with no transaction on every repository but a verdict repository
 // (ConsumerSpec.VerdictRepositories), so a repository the daemon hears whose other pull requests
@@ -956,16 +956,17 @@ func decodePullRequest(repository ghrepo.Repository, raw map[string]json.RawMess
 
 // outsideSighting is the sighting of an outside pull request on branch of repository at its head
 // (OutsidePullRequest), fork being whether its head_repo names another repository, that an event
-// gives where it opens, reopens or moves the pull request; every other action, and an event that
-// names no head, is no fact.
+// gives where it opens, reopens, moves or closes the pull request, the last a closed sighting
+// whether it merged or not; every other action, and an event that names no head, is no fact.
 func outsideSighting(repository ghrepo.Repository, branch string, fork bool, raw map[string]json.RawMessage) Fact {
 	number, action, ok := githubIdentity(raw)
 	sha, _ := rawString(raw, "head_sha")
-	if !ok || sha == "" || action != "opened" && action != "reopened" && action != "synchronize" {
+	if !ok || sha == "" || !slices.Contains([]string{"opened", "reopened", "synchronize", "closed"}, action) {
 		return nil
 	}
 	updatedAt, _ := rawTimestamp(raw, "updated_at")
-	return OutsidePullRequest{Repo: repository.String(), Number: number, Branch: branch, HeadSHA: sha, UpdatedAt: updatedAt, Fork: fork}
+	return OutsidePullRequest{Repo: repository.String(), Number: number, Branch: branch, HeadSHA: sha, UpdatedAt: updatedAt, Fork: fork,
+		Closed: action == "closed"}
 }
 
 // pullRequestFact is the fact of a pull request's lifecycle event on branch, an issue's, whose

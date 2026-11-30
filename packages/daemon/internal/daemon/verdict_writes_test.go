@@ -946,6 +946,49 @@ func TestLegionVerdictARefusalOfOnePullRequestAtAHeadBeatsAnotherOnesVerdict(t *
 	}
 }
 
+// A refusal's write keeps its pull request's own failure where GitHub does not let the other pull
+// requests at the head be read only where the record holds that pull request's head as the
+// repository's own: such a pull request is one of those a head is decided over wherever it
+// stands. A fork's is not where a pull request of the repository's own branch stands at its head,
+// and which is the case needs the list, so its write fails, writes nothing, and leaves the head to
+// the sweep. Fork 99 stands at out-1, the head of the outside pull request 90, which the CI
+// reviewer approved and the daemon wrote success on; a person refuses one of them, and GitHub
+// answers the read of the pull requests at out-1 401.
+func TestLegionVerdictAFailedReadKeepsOnlyARefusalOfTheRepositorysOwnHead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		refused int
+		want    string
+	}{
+		{"a fork's", 99, "success"},
+		{"the repository's own", 90, "failure"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newVerdictRig(t, nil, []config.VerdictRepository{widgetsEntry}, seedApprovedOutside(sweptHead{widgets, 90, "out-1"}))
+			rig.github.mu.Lock()
+			rig.github.opened = []fakePull{{number: 90, ref: "feature/faster-builds", head: "out-1"}, {number: 99, ref: "feature/c", head: "out-1", fork: true}}
+			rig.github.pulls[99] = `{"number":99,"state":"open","base":{"ref":"main","repo":{"full_name":"acme/widgets"}},"head":{"ref":"feature/c","sha":"out-1","repo":{"full_name":"stranger/widgets"}}}`
+			rig.github.mu.Unlock()
+			rig.w.queueVerdictWrite("", "acme/widgets", 90, "out-1")
+			rig.written(t)
+			rig.github.mu.Lock()
+			rig.github.refuseTokenOnce = "GET /repos/acme/widgets/commits/out-1/pulls"
+			rig.github.mu.Unlock()
+			refusal := outsideReview(2, "a-writer", "changes_requested")
+			refusal.Number = tc.refused
+			rig.review(t, refusal)
+			rig.written(t)
+			if runs := rig.github.legionRuns("out-1"); len(runs) != 1 || runs[0].Conclusion != tc.want {
+				t.Fatalf("legion-verdict runs on out-1 = %+v, want the one run at %s", runs, tc.want)
+			}
+			if failed := loggedMessages(t, rig.logs.String(), verdictWriteFailed); tc.want == "success" && len(failed) != 1 {
+				t.Fatalf("the writer logged %v, want one failed write: the fork's write leaves out-1 to the sweep", failed)
+			}
+		})
+	}
+}
+
 // A merge-state read of an issue waits while a write of legion-verdict asked for on its head is
 // queued or being made, and goes on once it ends; one past the writer's bound goes on with the
 // write still pending, and answers so. A read of another issue, or of none, waits on nothing.

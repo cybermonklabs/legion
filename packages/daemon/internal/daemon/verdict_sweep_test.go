@@ -950,6 +950,80 @@ func TestLegionVerdictAForksPullRequestIsNoLegionHead(t *testing.T) {
 	})
 }
 
+// Where only forks stand at a head, a fact's write, the sweep and a merge group's write decide the
+// head over the same pull requests: every open fork's the record holds there. Forks 97 and 98
+// stand at fork-h, and no pull request of the repository's own branch does. A person's request
+// for changes refuses 98 there, and another person approves 97 after it: the head stays at failure
+// through the approval's write and a pass of the sweep, and 97's merge group gets failure too.
+func TestLegionVerdictARefusedForkBeatsAnotherForksApprovalAtTheirHead(t *testing.T) {
+	t.Parallel()
+	approved := sweptPull{number: 97, ref: "feature/a", head: "fork-h", fork: true}
+	refused := sweptPull{number: 98, ref: "feature/b", head: "fork-h", fork: true}
+	rig := newSweepRig(t, nil, []config.VerdictRepository{widgetsEntry}, nothingSeeded, approved, refused)
+	refusal := outsideReview(1, "a-writer", "changes_requested")
+	refusal.Number, refusal.CommitID, refusal.HeadSHA = 98, "fork-h", "fork-h"
+	rig.review(t, refusal)
+	rig.written(t)
+	approval := outsideReview(2, "another-writer", "approved")
+	approval.Number, approval.CommitID, approval.HeadSHA = 97, "fork-h", "fork-h"
+	rig.review(t, approval)
+	rig.written(t)
+	failed := func(when string) {
+		t.Helper()
+		if runs := rig.github.legionRuns("fork-h"); len(runs) != 1 || runs[0].Conclusion != "failure" {
+			t.Fatalf("legion-verdict runs on fork-h %s = %+v, want the one run at failure: 98's refusal there beats 97's approval", when, runs)
+		}
+	}
+	failed("after 97's approval")
+	rig.swept(t)
+	failed("after a pass of the sweep")
+	rig.w.queueMergeGroupWrite(widgets, 97, "group-97", false)
+	rig.written(t)
+	groupConcluded(t, rig.github, rig.pool, "group-97", "failure")
+}
+
+// A fork that closed decides nothing at its head: its closing is a sighting of its own, recorded
+// from its webhook, or, where that is lost, by the sweep's next pass, which lists it no longer.
+// Forks 97 and 98 stand at fork-h, 98 refused and 97 approved, so the head is at failure; once 98
+// closes, 97's merge group gets success, and so does fork-h at the sweep's next pass.
+func TestLegionVerdictAClosedForkDecidesNothingAtItsHead(t *testing.T) {
+	t.Parallel()
+	approved := sweptPull{number: 97, ref: "feature/a", head: "fork-h", fork: true}
+	refused := sweptPull{number: 98, ref: "feature/b", head: "fork-h", fork: true}
+	for _, tc := range []struct {
+		name   string
+		closed func(*testing.T, *sweepRig)
+	}{
+		{"its webhook", func(t *testing.T, rig *sweepRig) {
+			rig.apply(t, intake.OutsidePullRequest{Repo: "acme/widgets", Number: 98, Branch: "feature/b", HeadSHA: "fork-h", Fork: true, Closed: true,
+				UpdatedAt: time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC)})
+		}},
+		{"the sweep, its webhook lost", func(t *testing.T, rig *sweepRig) { rig.swept(t) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newSweepRig(t, nil, []config.VerdictRepository{widgetsEntry}, nothingSeeded, approved, refused)
+			refusal := outsideReview(1, "a-writer", "changes_requested")
+			refusal.Number, refusal.CommitID, refusal.HeadSHA = 98, "fork-h", "fork-h"
+			rig.review(t, refusal)
+			approval := outsideReview(2, "another-writer", "approved")
+			approval.Number, approval.CommitID, approval.HeadSHA = 97, "fork-h", "fork-h"
+			rig.review(t, approval)
+			rig.written(t)
+			rig.sweep.mu.Lock()
+			rig.sweep.open = []sweptPull{approved}
+			rig.sweep.mu.Unlock()
+			tc.closed(t, rig)
+			rig.w.queueMergeGroupWrite(widgets, 97, "group-97", false)
+			rig.written(t)
+			groupConcluded(t, rig.github, rig.pool, "group-97", "success")
+			rig.swept(t)
+			if runs := rig.github.legionRuns("fork-h"); len(runs) != 1 || runs[0].Conclusion != "success" {
+				t.Fatalf("legion-verdict runs on fork-h = %+v, want the one run at success: 98 closed, and its refusal decides nothing there", runs)
+			}
+		})
+	}
+}
+
 // A daemon in token mode mints no verdict token, so its sweep reads nothing of GitHub, whose reads
 // could lead to no write, and the writer's line says why once.
 func TestLegionVerdictSweepInTokenModeReadsNothing(t *testing.T) {

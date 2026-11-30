@@ -206,10 +206,12 @@ func (commit sweptCommit) newestStatus() *sweptStatus {
 	return commit.Status.Context
 }
 
-// sweptListing is a repository's open pull requests as the sweep read them (openPullRequests), the
-// queries the read took, and the points GitHub charged them (rateLimit.cost).
+// sweptListing is a repository's open pull requests as the sweep read them (openPullRequests), how
+// many GitHub answered as null, which name no pull request, the queries the read took, and the
+// points GitHub charged them (rateLimit.cost).
 type sweptListing struct {
 	pulls   []sweptPullRequest
+	nulled  int
 	queries int
 	points  int
 }
@@ -335,7 +337,9 @@ func (w *workflowRuntime) verdictLimit(owner string, budget githubrest.Budget) e
 // repository's open pull requests with one GraphQL query for each 50, with each author's last
 // opinionated review where the entry names a ci_reviewer and each head's legion-verdict runs of the
 // App and newest legion-verdict status, and records what a webhook may have lost of a pull request
-// on a branch that is no issue's (recordSwept): its head, and the CI reviewer's review of that head.
+// that is no Legion head (recordSwept): its head, whether it is a fork's, and the CI reviewer's
+// review of that head; and the closing of each outside pull request the record holds open that the
+// listing no longer shows (recordClosed).
 // It then decides each open head from the record (decideListed over every pull request the list
 // shows there) and queues for the writer a write on each head the listing shows a write is owed at
 // (sweptHeadOwed), one that puts the daemon's own conclusion over another writer's run or status
@@ -343,9 +347,9 @@ func (w *workflowRuntime) verdictLimit(owner string, budget githubrest.Budget) e
 // write left unwritten, turns each run of the App there to the head's conclusion, and writes that
 // conclusion - failure where none stands - over each status of the App its record does not hold. A
 // head where nothing is owed costs no REST call. A Legion head (legionHead) is swept too, of this
-// project's issue or another's, as a head no success stands at. Each head is decided,
-// and written, over one list of its open pull requests (sweptAtHead), which the write decides it
-// over too, reading GitHub for none of them (pullRequestsAt).
+// project's issue or another's, as a head no success stands at. Each head is decided, and written,
+// over the open pull requests the listing shows there, taken by the one rule a fact's write takes
+// them by too (decidedOver); the write reads GitHub for none of them (pullRequestsAt).
 // Last, it reads the merge queue of the repository's default branch from GitHub (queueEntries) and
 // queues a write on each entry's group commit, for that entry's pull request (queueMergeGroupWrite).
 // It writes nothing on a gh-readonly-queue/ branch that is no entry of the queue: a writer of the
@@ -374,6 +378,7 @@ func (w *workflowRuntime) sweepRepository(ctx context.Context, entry config.Verd
 	if err != nil {
 		return fmt.Errorf("mint the read token for %s: %w", serving, err)
 	}
+	began := w.clockNow().UTC()
 	listed, err := w.openPullRequests(ctx, lease.Token, serving, entry.CIReviewer != "")
 	if err != nil {
 		return err
@@ -402,10 +407,13 @@ func (w *workflowRuntime) sweepRepository(ctx context.Context, entry config.Verd
 		}
 	}
 	w.verdicts.keepBeneath(serving, newest)
+	if err := w.recordClosed(ctx, entry, listed, began); err != nil {
+		return err
+	}
 	bot := appauth.BotUserID(verdictLease.Identity)
 	queued := 0
 	for _, head := range heads {
-		pulls := sweptAtHead(atHead[head])
+		pulls := decidedOver(atHead[head], func(pull sweptPullRequest) bool { return pull.IsCrossRepository })
 		owed, err := w.sweptHeadOwed(ctx, entry, pulls, bot)
 		if err != nil {
 			return err
@@ -437,22 +445,8 @@ func (w *workflowRuntime) sweepRepository(ctx context.Context, entry config.Verd
 	return nil
 }
 
-// sweptAtHead is the open pull requests a head is decided over, of listed, every one the listing
-// shows there: those whose head lives in the repository, as GitHub lists the pull requests of a
-// commit (GET /commits/{sha}/pulls, which a fact's write reads: pullRequestsAt), and where there is
-// none, every one listed, each a fork's. So the sweep and the writer decide a head from one list,
-// and a fork's pull request at the head of a pull request of the repository's own branch decides
-// nothing there.
-func sweptAtHead(listed []sweptPullRequest) []sweptPullRequest {
-	own := slices.DeleteFunc(slices.Clone(listed), func(pull sweptPullRequest) bool { return pull.IsCrossRepository })
-	if len(own) == 0 {
-		return listed
-	}
-	return own
-}
-
 // sweptHeadOwed says whether the writer owes a write at the head pulls, the open pull requests the
-// head is decided over (sweptAtHead), stand at: where the listing does not show the head whole
+// head is decided over (decidedOver), stand at: where the listing does not show the head whole
 // (sweptPullRequest.view), which the write then reads over REST, or where owedWrites owes anything
 // at what it shows, the head's decision from the record (decideListed, combined over pulls as
 // atHead combines them) and what the record holds the daemon wrote there. bot is the id of the
@@ -537,6 +531,7 @@ func (w *workflowRuntime) openPullRequests(ctx context.Context, token string, re
 		answered := len(listed.Nodes)
 		nodes := slices.DeleteFunc(listed.Nodes, func(pull sweptPullRequest) bool { return pull.Number == 0 })
 		if passed := answered - len(nodes); passed > 0 {
+			listing.nulled += passed
 			w.log.Warn(verdictSweptNull, "repository", repository.String(), "pull_requests", passed, "error", err)
 		}
 		if unread := countUnread(nodes); unread > 0 {
@@ -650,13 +645,14 @@ func refusedNode(path []any) (int, bool) {
 	return int(index), true
 }
 
-// recordSwept records what the sweep read of an open pull request on a branch that is no issue's,
-// where the record lacks it: the head GitHub lists, with GitHub's clock of the pull request, as a
-// sighting of the outside pull request when its newest sighting stands at another head or there is
-// none, and the CI reviewer's listed review of that head (ciReviewerReview), once. A listed review
-// whose id does not read is logged and counts for nothing. A person's listed review is recorded
-// nowhere: GitHub lists a review at the pull request's current head whatever head it read, so only
-// a webhook's delivery tells which head a person approved.
+// recordSwept records what the sweep read of an open pull request that is no Legion head
+// (legionHead), where the record lacks it: the head GitHub lists, whether it lives in a fork, and
+// GitHub's clock of the pull request, as a sighting of the outside pull request when its newest
+// sighting stands at another head, says otherwise of a fork, is of its closing, or there is none;
+// and the CI reviewer's listed review of that head (ciReviewerReview), once. A listed review whose
+// id does not read is logged and counts for nothing. A person's listed review is recorded nowhere:
+// GitHub lists a review at the pull request's current head whatever head it read, so only a
+// webhook's delivery tells which head a person approved.
 func (w *workflowRuntime) recordSwept(ctx context.Context, entry config.VerdictRepository, pull sweptPullRequest) error {
 	now := w.clockNow().UTC()
 	review, counted, err := ciReviewerReview(entry, pull)
@@ -669,9 +665,9 @@ func (w *workflowRuntime) recordSwept(ctx context.Context, entry config.VerdictR
 		if err != nil {
 			return err
 		}
-		if !found || sighted.Head != pull.HeadRefOid {
+		if !found || sighted.Head != pull.HeadRefOid || sighted.Fork != pull.IsCrossRepository || sighted.Closed {
 			if _, err := store.RecordOutsidePullRequestTx(ctx, tx, store.OutsidePullRequest{Repository: entry.Repository, Number: pull.Number,
-				Head: pull.HeadRefOid, UpdatedAt: pull.UpdatedAt, RecordedAt: now}); err != nil {
+				Head: pull.HeadRefOid, Fork: pull.IsCrossRepository, UpdatedAt: pull.UpdatedAt, RecordedAt: now}); err != nil {
 				return err
 			}
 		}
@@ -690,6 +686,40 @@ func (w *workflowRuntime) recordSwept(ctx context.Context, entry config.VerdictR
 		review.RecordedAt = now
 		_, err = store.RecordVerdictReviewTx(ctx, tx, review)
 		return err
+	})
+}
+
+// recordClosed records the closing of each outside pull request of entry's repository that the
+// record holds open and listing, its open pull requests as the pass read them, does not show: one
+// whose closing webhook was lost, or a fork's on an issue's branch, of whose events intake makes no
+// fact. The closing is sighted at the head the record holds, with that sighting's clock, so a
+// later sighting by GitHub's clock stands over it. A pull request whose newest sighting was
+// recorded once the pass's read began (began), which the listing may not show yet, is left to the
+// next pass, and so is every one where GitHub answered a pull request of the listing as null,
+// which names none.
+func (w *workflowRuntime) recordClosed(ctx context.Context, entry config.VerdictRepository, listing sweptListing, began time.Time) error {
+	if listing.nulled > 0 {
+		return nil
+	}
+	listed := map[int]bool{}
+	for _, pull := range listing.pulls {
+		listed[pull.Number] = true
+	}
+	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		open, err := store.OpenOutsidePullRequestsTx(ctx, tx, entry.Repository)
+		if err != nil {
+			return err
+		}
+		for _, pr := range open {
+			if listed[pr.Number] || !pr.RecordedAt.Before(began) {
+				continue
+			}
+			pr.Closed, pr.RecordedAt = true, w.clockNow().UTC()
+			if _, err := store.RecordOutsidePullRequestTx(ctx, tx, pr); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 

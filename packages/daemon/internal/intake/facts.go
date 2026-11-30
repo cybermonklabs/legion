@@ -1059,20 +1059,23 @@ type ReviewDismissed struct {
 func (ReviewDismissed) namedIssue() (string, bool) { return "", false }
 
 // OutsidePullRequest is one sighting of a pull request on a branch that is no issue's own
-// (claim.BranchIssue), a task's branch among them, at its head: opened, reopened, or moved by a
-// push (decodePullRequest). It is a fact only on a repository the daemon writes legion-verdict on
-// (ConsumerSpec.VerdictRepositories); the consumer acknowledges it with no transaction on every
+// (claim.BranchIssue), a task's branch among them, at its head: opened, reopened, moved by a push,
+// or closed (decodePullRequest). It is a fact only on a repository the daemon writes legion-verdict
+// on (ConsumerSpec.VerdictRepositories); the consumer acknowledges it with no transaction on every
 // other repository. The daemon records the pull request with its head, since pull_requests holds
 // only a Legion issue's, unless it is a Legion head: a task's branch whose head is in the
 // repository itself. Fork is whether the event's head_repo names another repository than the
-// event's. UpdatedAt is GitHub's clock of the pull request's last change as the event carries it,
-// zero where it carries none, by which a sighting delivered late is ordered among the others.
+// event's. Closed is whether the event closed the pull request, merged or not: a closed pull
+// request decides nothing at its head. UpdatedAt is GitHub's clock of the pull request's last
+// change as the event carries it, zero where it carries none, by which a sighting delivered late
+// is ordered among the others.
 type OutsidePullRequest struct {
 	Repo      string
 	Number    int
 	Branch    string
 	HeadSHA   string
 	Fork      bool
+	Closed    bool
 	UpdatedAt time.Time
 }
 
