@@ -30,10 +30,12 @@ func TestADayRowsPartIsStoredAndReadBackWithNothingLost(t *testing.T) {
 		LastValue: new(7.5), LastAt: &lastAt, LastRecordedAt: &recordedAt, LastReading: "0190c9a4-5c1e-7a00-8000-000000000001",
 		ViaRepository: 1,
 	}
+	// Each exported field is a column the writes and the reads name; the unexported ones are the
+	// rank index's (measures.IndexSamples), which the folds set in memory and no store holds.
 	value := reflect.ValueOf(part)
 	for index := range value.NumField() {
-		if value.Field(index).IsZero() {
-			t.Fatalf("the part's %s is its zero value, so the test cannot see it lost", value.Type().Field(index).Name)
+		if field := value.Type().Field(index); field.IsExported() && value.Field(index).IsZero() {
+			t.Fatalf("the part's %s is its zero value, so the test cannot see it lost", field.Name)
 		}
 	}
 	const repo = "acme/web"

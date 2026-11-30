@@ -71,6 +71,7 @@ func TestHorizonProvesAnObservationOnlyFromALaterSnapshot(t *testing.T) {
 // GapNone), and also once H has been proven past the safe it read, which is how a reader whose
 // held-back id another reader of the one Horizon proved meanwhile still asks to read it.
 func TestHorizonHeldBackSaysAReaderLeftAnIDAboveWhatItRead(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	// Each observation is {newest, the oldest transaction id its read found open, its own id}: an
 	// observation proves itself, and every pending one below that oldest id, once the oldest is its
