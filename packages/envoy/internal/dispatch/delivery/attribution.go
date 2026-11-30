@@ -356,9 +356,15 @@ func citedSpellings(renames refs.Renames, url string) string {
 //     the title and body and the commit messages as two arms, its trailer lines' keys above the
 //     keys it only mentions (commitTrailerRank), from facts whose head is the pull request's own
 //     repository's (own_head). Every arm joins the issue it names, so a key that names no issue
-//     Dispatch holds is no candidate. candidates keeps the arm of the first rank alone, the first
-//     source that names an issue (`min(rank) over` the pull request's candidates, read before the
-//     bound), bounded at attributionCandidateBound within it; first_named is that rank. held holds
+//     Dispatch holds is no candidate. A cited GitHub issue whose linking issue fails the hold
+//     (cited_held, attributionHeldAs) is no candidate either: a bare `#N` an edit adds names
+//     whatever issue links that number, often one of no repository or of another, so it is no
+//     statement of this pull request's issue, and the walk goes on to the branch and the trailers
+//     (walked; INFRA-3992, TestACitationWhoseLinkingIssueFailsTheHoldDoesNotStopTheWalk). A cited
+//     issue that holds the repository still ranks above them. candidates keeps the arm of the
+//     first rank alone, the first source that names an issue (`min(rank) over` the pull request's
+//     candidates, read before the bound), bounded at attributionCandidateBound within it;
+//     first_named is that rank. held holds
 //     them to the pull request's repository (attributionHeldAs), but for a link that names the
 //     pull request, which is held in any repository, and picked takes the first held one, so
 //     where the first source names no held issue the pull request is credited to nobody and no
@@ -476,10 +482,20 @@ func attributedTermsOver(schema string, renames refs.Renames, judged, texts stri
 		select src.repo, src.number, src.held_as, u.key, '` + string(sourceCommitMessage) + `', 6, u.n
 		from batch src cross join lateral unnest(src.commit_keys) with ordinality u(key, n) join issues i on i.key = u.key
 		where src.texts_current and src.own_head
+	), cited_held as (
+		with recursive subjects as (select distinct key from named where rank = 1), ` + refs.IssueRepoTerms + `
+		select n.pr_repo, n.pr_number, n.key, n.n
+		from named n left join issues i on i.key = n.key ` + refs.IssueRepoJoin + `
+			` + renameJoin("issue_rename", refs.IssueRepoResolved) + `
+		where n.rank = 1 and ` + attributionHeldAs(canonicalOver("issue_rename", refs.IssueRepoResolved), "n.pr_held_as") + `
+	), walked as (
+		select n.* from named n
+		where n.rank <> 1 or exists (select 1 from cited_held c
+			where c.pr_repo = n.pr_repo and c.pr_number = n.pr_number and c.key = n.key and c.n = n.n)
 	), candidates as (
 		select pr_repo, pr_number, pr_held_as, key, source, rank, n
-		from (select named.*, rank = pg_catalog.min(rank) over (partition by pr_repo, pr_number) as first_source,
-			row_number() over (partition by pr_repo, pr_number, rank order by n, key collate "C") place from named) r
+		from (select walked.*, rank = pg_catalog.min(rank) over (partition by pr_repo, pr_number) as first_source,
+			row_number() over (partition by pr_repo, pr_number, rank order by n, key collate "C") place from walked) r
 		where first_source and place <= ` + strconv.Itoa(attributionCandidateBound) + `
 	), first_named as (
 		select pr_repo, pr_number, pg_catalog.min(rank) as rank from candidates group by pr_repo, pr_number
