@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/repositories", Auth: authAny, Versions: onlyV2,
+		Read: declaredRead("GET /api/v1/settings/repo-projects"),
 		Description: "Read only: the GitHub repository to project mappings as the last release left them, by " +
 			"repository: default " +
 			"whether it was its project's default repository and renamed_to the owner/name it is called today, null " +
