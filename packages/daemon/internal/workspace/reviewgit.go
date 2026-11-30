@@ -30,18 +30,23 @@ import (
 // (ReviewGitEnv) and, for the git the reviewer runs itself, as `-c` before the subcommand, after
 // the caller's own: git takes the last `-c` of a name. /dev/null is the hooks directory the rest of
 // the daemon pins (pinnedGitConfig): no hook is ever found under it, and no role can put one
-// there. A diff, a log, a show, a format-patch, a whatchanged, a blame and an annotate run with
-// --no-ext-diff and --no-textconv, which no configuration can take back: every one but
+// there. A diff, a log, a show, a format-patch, a whatchanged, a blame, an annotate and a reflog
+// run with --no-ext-diff and --no-textconv, which no configuration can take back: every one but
 // format-patch runs a driver's command or its text conversion by default (measured with git 2.43:
-// diff runs the command, and log, show, whatchanged, blame and annotate the text conversion), and
-// format-patch takes both flags too. A git that deprecates whatchanged (git 2.56.1 does) runs it
-// only with --i-still-use-this, which git reads wherever it stands, so a reviewer that passes it
-// keeps both flags in front of it; the reviewer's git adds no such option itself, and a bare
-// whatchanged gets git's own refusal. A caller's own --ext-diff or --textconv after them would take
-// them back, so the reviewer's git refuses a command of those that names either. On the tmux
+// diff runs the command, and log, show, whatchanged, blame and annotate the text conversion, and
+// with git 2.47.3 `reflog -p` the text conversion), and format-patch takes both flags too. A git
+// that deprecates whatchanged (git 2.56.1 does) runs it only with --i-still-use-this, which git
+// reads wherever it stands, so a reviewer that passes it keeps both flags in front of it; the
+// reviewer's git adds no such option itself, and a bare whatchanged gets git's own refusal. A
+// caller's own --ext-diff or --textconv after them would take them back, so the reviewer's git
+// refuses a command of those that names either. Two more run a text conversion that those flags
+// do not reach, and are refused: a range-diff, whose inner log lacks them (git 2.47.3 runs the
+// conversion with both flags given), and a grep that names --textconv. A reflog's expire and
+// delete read the flags as their own words and fail; a review has no use for either. On the tmux
 // runtime this is the shim InstallReviewGit writes, first on the reviewer's PATH; in a pod the
 // image's git wrapper (packages/daemon/docker/git), first on every role's PATH, for
-// LEGION_ROLE=reviewer.
+// LEGION_ROLE=reviewer. Both carry the one rule this file writes (reviewGitGlobalOptions,
+// reviewerGitRules), which a test holds the wrapper to.
 //
 // What this leaves open: a git alias, which only a configuration defines and which neither the
 // shim nor the wrapper reads, and a program git runs for some other setting (a filter, a pager,
@@ -51,8 +56,88 @@ import (
 
 // reviewDiffCommands are the subcommands the reviewer's git runs with --no-ext-diff and
 // --no-textconv: every one that runs a diff driver's command or text conversion by default, and
-// format-patch. The image's git wrapper (packages/daemon/docker/git) holds the same list.
-var reviewDiffCommands = []string{"diff", "log", "show", "format-patch", "whatchanged", "blame", "annotate"}
+// format-patch.
+var reviewDiffCommands = []string{"diff", "log", "show", "format-patch", "whatchanged", "blame", "annotate", "reflog"}
+
+// reviewGitGlobalOptions are the lines of the reviewer's git's scan for its subcommand that read
+// git's own global options: those whose value is the next word (value=1), and the words that end
+// git's options before any subcommand (break). The image's git wrapper holds them word for word.
+const reviewGitGlobalOptions = `      -C | -c | --git-dir | --work-tree | --namespace | --config-env | --attr-source | --shallow-file) value=1 ;;
+      --help | -h | --version | -v | --html-path | --man-path | --info-path) break ;;
+      --exec-path=*) ;;
+      --exec-path*) break ;;
+`
+
+// reviewerGitRules is the reviewer's git's rule once its scan found the subcommand, sub, and the
+// ahead words in front of it, with each line after indent: only those words are rebuilt, each
+// quoted for the eval at the end, which hands the rest of the list on as it came, so its cost does
+// not grow with the square of the argument count; a command of reviewDiffCommands runs with
+// --no-ext-diff and --no-textconv after its subcommand, and one that names --ext-diff or
+// --textconv itself before a `--` is refused; a range-diff is refused, and so is a grep that names
+// --textconv; and the command runs with `-c core.fsmonitor=false -c core.hooksPath=/dev/null`
+// before its subcommand. The tmux shim runs it at the top level (reviewGitScript), and the image's
+// git wrapper inside its reviewer's branch, two spaces in; a test holds the wrapper to it.
+func reviewerGitRules(indent string) string {
+	rules := `front=
+while [ "$ahead" -gt 0 ]; do
+  word=$1
+  shift
+  ahead=$((ahead - 1))
+  quoted=
+  while :; do
+    case $word in
+      *\'*)
+        quoted=$quoted${word%%\'*}\'\\\'\'
+        word=${word#*\'}
+        ;;
+      *) break ;;
+    esac
+  done
+  front="$front '$quoted$word'"
+done
+shift
+flags=
+case $sub in
+  ` + strings.Join(reviewDiffCommands, " | ") + `)
+    flags='--no-ext-diff --no-textconv'
+    for arg; do
+      case $arg in
+        --) break ;;
+        --ext-diff | --textconv)
+          echo "legion: a reviewer's git runs no diff driver: refusing $sub $arg" >&2
+          exit 2
+          ;;
+      esac
+    done
+    ;;
+  range-diff)
+    echo "legion: a reviewer's git runs no range-diff: its inner log runs a text conversion no flag stops" >&2
+    exit 2
+    ;;
+  grep)
+    for arg; do
+      case $arg in
+        --) break ;;
+        --textconv)
+          echo "legion: a reviewer's git runs no text conversion: refusing grep --textconv" >&2
+          exit 2
+          ;;
+      esac
+    done
+    ;;
+esac
+eval "set -- $front"' -c core.fsmonitor=false -c core.hooksPath=/dev/null "$sub" '"$flags"' "$@"'
+exec "$real" "$@"
+`
+	var indented strings.Builder
+	for _, line := range strings.SplitAfter(rules, "\n") {
+		if line != "" && line != "\n" {
+			indented.WriteString(indent)
+		}
+		indented.WriteString(line)
+	}
+	return indented.String()
+}
 
 // ReviewGitConfig is the configuration a reviewer's git reads after every file: the fsmonitor
 // off, and the hooks at /dev/null.
@@ -119,15 +204,9 @@ func (g ReviewGit) Env(path string, base [][2]string) map[string]string {
 }
 
 // reviewGitScript is the shim: it runs the first git on PATH after bin, the directory it is in,
-// with `-c core.fsmonitor=false -c core.hooksPath=/dev/null` after the caller's own global options
-// and before the subcommand, and with --no-ext-diff and --no-textconv after the subcommand when it
-// is one of reviewDiffCommands, refusing such a command that names --ext-diff or --textconv itself
-// before a `--`. It finds the subcommand as the image's git wrapper does
-// (packages/daemon/docker/git), and like that wrapper it rebuilds only the words in front of the
-// subcommand: a POSIX shell that rebuilt the whole list would take time growing with the square
-// of its length, and a leak check's `git rev-list` is thousands of words long. Only an absolute
-// entry of PATH is read, so a git in the directory a command runs in — the head's checkout — is
-// never the one it runs.
+// under the reviewer's rule (reviewerGitRules), finding the subcommand as the image's git wrapper
+// does (reviewGitGlobalOptions). Only an absolute entry of PATH is read, so a git in the directory
+// a command runs in — the head's checkout — is never the one it runs.
 func reviewGitScript(bin string) string {
 	return `#!/bin/sh
 # A reviewer's git on the tmux runtime, written by the Legion daemon
@@ -165,11 +244,7 @@ for arg; do
     value=0
   else
     case $arg in
-      -C | -c | --git-dir | --work-tree | --namespace | --config-env | --attr-source | --shallow-file) value=1 ;;
-      --help | -h | --version | -v | --html-path | --man-path | --info-path) break ;;
-      --exec-path=*) ;;
-      --exec-path*) break ;;
-      -*) ;;
+` + reviewGitGlobalOptions + `      -*) ;;
       *) sub=$arg; break ;;
     esac
   fi
@@ -179,40 +254,5 @@ if [ -z "$sub" ]; then
   exec "$real" "$@"
 fi
 
-front=
-while [ "$ahead" -gt 0 ]; do
-  word=$1
-  shift
-  ahead=$((ahead - 1))
-  quoted=
-  while :; do
-    case $word in
-      *\'*)
-        quoted=$quoted${word%%\'*}\'\\\'\'
-        word=${word#*\'}
-        ;;
-      *) break ;;
-    esac
-  done
-  front="$front '$quoted$word'"
-done
-shift
-flags=
-case $sub in
-  ` + strings.Join(reviewDiffCommands, " | ") + `)
-    flags='--no-ext-diff --no-textconv'
-    for arg; do
-      case $arg in
-        --) break ;;
-        --ext-diff | --textconv)
-          echo "legion: a reviewer's git runs no diff driver: refusing $sub $arg" >&2
-          exit 2
-          ;;
-      esac
-    done
-    ;;
-esac
-eval "set -- $front"' -c core.fsmonitor=false -c core.hooksPath=/dev/null "$sub" '"$flags"' "$@"'
-exec "$real" "$@"
-`
+` + reviewerGitRules("")
 }

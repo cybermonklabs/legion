@@ -86,7 +86,11 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 // issue's workspace on the same volume) makes that clone from the issue's shared clone, or brings
 // the one there to the head the daemon gives it (workspace.ReviewHeadEnv), refusing to start
 // where the clone cannot stand there, with the first compiled git and jj on its PATH, the image's
-// own and never their wrappers (workspace.ProvisionReviewClone): this runs as the reviewer's
+// own and never their wrappers (workspace.ProvisionReviewClone). Each of those git and jj
+// commands starts in the role's own unprivileged user namespace, as the role's shim does
+// (enterRoleUserNamespace), where the covers role-init made are locked: the clone's configuration
+// and the reviewer's home are the reviewer's to write, and a command either names runs with no
+// power over the mounts that hide every other role's credentials. This runs as the reviewer's
 // role-init, after the launcher has answered the start, so the wait counts against the
 // registration deadline a launching role is given, which holds the pod's provisioning bound.
 // Every other role covers the volume's reviews directory with an empty filesystem of its own, as
@@ -111,7 +115,8 @@ func roleWorkspace(ctx context.Context, cfg RoleInitConfig) error {
 				return fmt.Errorf("the reviewer's own clone: no compiled %s on PATH (%s)", name, os.Getenv("PATH"))
 			}
 		}
-		if err := workspace.ProvisionReviewClone(ctx, workspace.NewRunner(workspace.CommandTimeout, tools), request); err != nil {
+		run := workspace.NewRunnerEntering(workspace.CommandTimeout, tools, enterRoleUserNamespace(0))
+		if err := workspace.ProvisionReviewClone(ctx, run, request); err != nil {
 			return fmt.Errorf("the reviewer's own clone: %w", err)
 		}
 	case cfg.Role != string(claim.RoleReviewer):
@@ -596,6 +601,22 @@ func carryOver(cfg RoleInitConfig, dir, stage string, place func() error) error 
 	return nil
 }
 
+// enterRoleUserNamespace writes into a child's process attributes the role's own unprivileged user
+// namespace, nested in role-init's: the image's unprivileged user (roleUID) mapped to host, the
+// uid the child's parent runs as (0, role-init's own, in a role's namespaces), and setgroups off.
+// The child holds no capability outside that namespace, so every mount role-init made — the covers
+// over the roles directory, the home mounts and each other role's reviews directory — is locked to
+// it: it can neither unmount nor remount one. The role's shim starts in it (runRoleShim), and so
+// does every git and jj of the reviewer's own clone's provisioning (roleWorkspace).
+func enterRoleUserNamespace(host int) func(*syscall.SysProcAttr) {
+	return func(attr *syscall.SysProcAttr) {
+		attr.Cloneflags |= syscall.CLONE_NEWUSER
+		attr.UidMappings = []syscall.SysProcIDMap{{ContainerID: roleUID, HostID: host, Size: 1}}
+		attr.GidMappings = []syscall.SysProcIDMap{{ContainerID: roleUID, HostID: host, Size: 1}}
+		attr.GidMappingsEnableSetgroups = false
+	}
+}
+
 // runRoleShim runs the generation's shim as this init's own child, in a nested user namespace as
 // the image's unprivileged user with no capability outside it. role-init stays the role's PID 1:
 // it reaps the orphans the role leaves behind, reports the shim's own wait status, and ends the
@@ -645,12 +666,8 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 	cmd := exec.Command(cfg.Argv[0], cfg.Argv[1:]...)
 	cmd.Env = os.Environ()
 	cmd.Stdout, cmd.Stderr = cfg.Stdout, cfg.Stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Cloneflags:                 syscall.CLONE_NEWUSER,
-		UidMappings:                []syscall.SysProcIDMap{{ContainerID: roleUID, HostID: 0, Size: 1}},
-		GidMappings:                []syscall.SysProcIDMap{{ContainerID: roleUID, HostID: 0, Size: 1}},
-		GidMappingsEnableSetgroups: false,
-	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{}
+	enterRoleUserNamespace(0)(cmd.SysProcAttr)
 	dropped := make(chan os.Signal, len(roleInitDropped))
 	signal.Notify(dropped, roleInitDropped...)
 	defer signal.Stop(dropped)

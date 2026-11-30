@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -243,6 +244,9 @@ type execRunner struct {
 	// environ is the environment each child's is built from (Run), or nil for this process's own
 	// (os.Environ, read at each command).
 	environ []string
+	// enter, when set, is given each child's process attributes once its process group is set
+	// (procgroup.Configure), so the child starts in the namespaces it names (NewRunnerEntering).
+	enter func(*syscall.SysProcAttr)
 }
 
 // NewRunner returns the production process runner. The supplied timeout is applied to every
@@ -257,6 +261,15 @@ func NewRunner(timeout time.Duration, tools map[string]string) Runner {
 // inside its test process hands it without changing that process's own.
 func NewRunnerIn(environ []string, timeout time.Duration, tools map[string]string) Runner {
 	return execRunner{timeout: timeout, tools: tools, environ: slices.Clone(environ)}
+}
+
+// NewRunnerEntering is NewRunner whose every child starts in the namespaces enter writes into its
+// process attributes: a reviewer's role-init provisions the reviewer's own clone with each git and
+// jj in the role's own unprivileged user namespace, as the role's shim runs (internal/launcher's
+// enterRoleUserNamespace), so no command that clone's configuration names runs with role-init's
+// power over the mounts that cover what no role may read.
+func NewRunnerEntering(timeout time.Duration, tools map[string]string, enter func(*syscall.SysProcAttr)) Runner {
+	return execRunner{timeout: timeout, tools: tools, enter: enter}
 }
 
 func (r execRunner) Timeout() time.Duration {
@@ -341,6 +354,9 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	// outlived the grace. After that, Wait normally returns an ordinary *exec.ExitError for the
 	// signaled process.
 	killed := procgroup.Configure(child)
+	if r.enter != nil {
+		r.enter(child.SysProcAttr)
+	}
 	var stdout, stderr bytes.Buffer
 	child.Stdout = &stdout
 	child.Stderr = &stderr

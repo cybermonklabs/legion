@@ -159,6 +159,90 @@ func TestAReviewCloneSharesNoObjectFileWithTheSharedClone(t *testing.T) {
 	}
 }
 
+// A refresh runs no command the review clone's own configuration names. The reviewer writes that
+// configuration, and on a pod it holds an [include] above [remote "origin"] as well as git lets
+// it: git reads the included remote.origin.uploadpack first ("more than one uploadpack given,
+// using the first"), so a refresh that fetched from origin by its configuration would run the
+// planted command, which restoreSharedOrigin's rewrite of the file's own line does not remove.
+// Every fetch of a refresh names its upload-pack on the command line (reviewUploadPack). The
+// planted command leaves a marker; the refresh must leave none, and still bring the clone to the
+// new head.
+func TestARefreshRunsNoUploadPackTheClonesConfigurationNames(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	f.provision(t, f.request)
+	marker := filepath.Join(t.TempDir(), "upload-pack-ran")
+	included := filepath.Join(t.TempDir(), "planted.gitconfig")
+	writeFiles(t, filepath.Dir(included), map[string]string{filepath.Base(included): "[remote \"origin\"]\n\tuploadpack = touch '" + marker + "' && " + reviewUploadPack + "\n"})
+	config := filepath.Join(f.request.Dir, ".git", "config")
+	body, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, f.request.Dir, map[string]string{".git/config": "[include]\n\tpath = " + included + "\n" + string(body)})
+	f.setup.Run(f.origin, f.git, "checkout", "--quiet", Bookmark(f.request.Issue))
+	f.request.Head = f.commit(t, "base\nfirst\nsecond\n")
+	f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "origin")
+	f.provision(t, f.request)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("the refresh ran the upload-pack the clone's included configuration names (marker %s: %v)", marker, err)
+	}
+}
+
+// A refresh's jj reads no configuration of the reviewer's: it runs with a home and a JJ_CONFIG of
+// its own, as the launcher's workspace read does, so a signing program the reviewer set for the
+// clone in its own home (jj keeps a repository's configuration there, by the repository's id)
+// does not run when `jj new` writes the working-copy commit. The planted program leaves a marker;
+// the refresh must leave none, and still bring the clone to the new head.
+func TestARefreshsJJReadsNoConfigurationOfTheReviewers(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	f.provision(t, f.request)
+	marker := filepath.Join(t.TempDir(), "signing-ran")
+	program := filepath.Join(t.TempDir(), "sign")
+	writeExecutable(t, program, "#!/bin/sh\ntouch '"+marker+"'\nexit 1\n")
+	for _, pair := range [][2]string{{"signing.behavior", "force"}, {"signing.backend", "gpg"}, {"signing.backends.gpg.program", program}} {
+		f.setup.Run(f.request.Dir, f.jj, "config", "set", "--repo", pair[0], pair[1])
+	}
+	f.setup.Run(f.origin, f.git, "checkout", "--quiet", Bookmark(f.request.Issue))
+	f.request.Head = f.commit(t, "base\nfirst\nsecond\n")
+	f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "origin")
+	f.provision(t, f.request)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("the refresh's jj ran the signing program the reviewer's configuration names (marker %s: %v)", marker, err)
+	}
+}
+
+// RemoveReviewClone refuses a review clone reached through a link in the layout below the state
+// directory, as Remove and ProvisionReviewClone refuse one: a removal that followed it would
+// delete the directory the link names. The link here stands for the issue's repository directory
+// under the reviews directory, and names a directory outside the layout; the removal leaves it as
+// it was.
+func TestRemovingAReviewCloneRefusesASymlinkedLayout(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	repo := ghrepo.MustParse("acme/widgets")
+	dir, err := ReviewLocation(filepath.Join(root, "state"), repo, "ACME-4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := filepath.Join(root, "elsewhere")
+	writeFiles(t, elsewhere, map[string]string{filepath.Join(filepath.Base(dir), "kept.txt"): "kept\n"})
+	if err := os.MkdirAll(filepath.Dir(filepath.Dir(dir)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Dir(dir)); err != nil {
+		t.Fatal(err)
+	}
+	err = RemoveReviewClone(dir)
+	if err == nil || !strings.Contains(err.Error(), "refusing workspace operation in "+dir) || !strings.Contains(err.Error(), filepath.Dir(dir)+" is a symlink") {
+		t.Fatalf("RemoveReviewClone through a linked layout = %v, want the layout's refusal naming the link before any step", err)
+	}
+	if body, err := os.ReadFile(filepath.Join(elsewhere, filepath.Base(dir), "kept.txt")); err != nil || string(body) != "kept\n" {
+		t.Fatalf("the directory the link names lost kept.txt (%q, %v)", body, err)
+	}
+}
+
 // The review clone is a partial clone of the shared clone: it holds the commits and the trees, and
 // only the blobs the review reads. The head's checkout read the head's blob, and nothing read the
 // base's, so the clone lacks the base's blob and holds the head's. The reviewer's read of the
@@ -553,6 +637,12 @@ func TestAReviewCloneIsBroughtToTheCurrentHeadAtEachProvision(t *testing.T) {
 	}
 	if url := f.setup.Run(review, f.git, "config", "--local", "remote.origin.url"); url != "file://"+request.Clone {
 		t.Fatalf("the refreshed review clone's origin is %s, want the shared clone's file://%s", url, request.Clone)
+	}
+	// The provision's jj ran in a home of its own (reviewJJEnv), so the reviewer's jj, here the
+	// fixture's, makes its per-repository configuration in its own home at its first command in the
+	// clone, saying so once.
+	if output, err := f.setup.Try(review, f.jj, "status", "-R", review, "--ignore-working-copy"); err != nil {
+		t.Fatalf("the reviewer's first jj in its clone: %v\n%s", err, output)
 	}
 	if empty := f.setup.Run(review, f.jj, "log", "-R", review, "--ignore-working-copy", "-r", "@", "--no-graph", "-T", "empty"); empty != "true" {
 		t.Fatalf("the review clone's working copy is not an empty change on the head (empty=%s)", empty)

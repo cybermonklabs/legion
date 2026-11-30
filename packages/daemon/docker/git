@@ -5,15 +5,19 @@
 #
 # A reviewer's command (LEGION_ROLE=reviewer) that is neither a commit nor a push runs with
 # `-c core.fsmonitor=false -c core.hooksPath=/dev/null` immediately before the subcommand, and a
-# diff, log, show, format-patch, whatchanged, blame or annotate also with
+# diff, log, show, format-patch, whatchanged, blame, annotate or reflog also with
 # `--no-ext-diff --no-textconv` immediately after it, so no fsmonitor command, hook, diff driver
 # command or text conversion that a configuration names runs under the reviewer's claim: not one
 # its own clone's configuration names, nor one a repository the head commits carries, which every
 # git run below that directory reads as its own (packages/daemon/internal/workspace/
-# reviewgit.go says what each setting is for, and holds the tmux runtime's copy of this rule). One
-# of those seven that names --ext-diff or --textconv itself, before a `--`, is refused, since it
-# would take the two flags back. The runtime sets the same two settings, and no global or system
-# configuration, in the reviewer's environment (gitConfigEnvFor,
+# reviewgit.go says what each setting is for). One of those eight that names --ext-diff or
+# --textconv itself, before a `--`, is refused, since it would take the two flags back; so is a
+# range-diff, whose inner log runs a text conversion those flags do not reach, and a grep that
+# names --textconv. The reviewer's branch below is reviewerGitRules of that file, two spaces in,
+# and the global options its scan reads are reviewGitGlobalOptions there: the tmux runtime's shim
+# is written from the same text, and a test (TestTheImagesGitWrapperCarriesTheReviewersRule) holds
+# this file to it. The runtime sets the same two settings, and no global or system configuration,
+# in the reviewer's environment (gitConfigEnvFor,
 # packages/daemon/internal/runtime/sandbox/manifest.go), which every other git it runs reads too.
 #
 # A commit goes to `legion git --real /usr/bin/git` (packages/daemon/cmd/legion/git.go), which
@@ -116,9 +120,10 @@ if [ "$push" -eq 0 ] && { [ -z "$sub" ] || [ "${LEGION_ROLE:-}" != reviewer ]; }
   exec "$real" "$@"
 fi
 
-# A reviewer's command: only the ahead words in front of the subcommand are rebuilt, each quoted
-# for the eval below, which then hands the rest of the list on as it came ("$@"), so the cost does
-# not grow with the square of the argument count either.
+# A reviewer's command: reviewerGitRules of packages/daemon/internal/workspace/reviewgit.go, two
+# spaces in. Only the ahead words in front of the subcommand are rebuilt, each quoted for the eval
+# at its end, which then hands the rest of the list on as it came ("$@"), so the cost does not grow
+# with the square of the argument count either.
 if [ "$push" -eq 0 ]; then
   front=
   while [ "$ahead" -gt 0 ]; do
@@ -140,13 +145,28 @@ if [ "$push" -eq 0 ]; then
   shift
   flags=
   case $sub in
-    diff | log | show | format-patch | whatchanged | blame | annotate)
+    diff | log | show | format-patch | whatchanged | blame | annotate | reflog)
       flags='--no-ext-diff --no-textconv'
       for arg; do
         case $arg in
           --) break ;;
           --ext-diff | --textconv)
             echo "legion: a reviewer's git runs no diff driver: refusing $sub $arg" >&2
+            exit 2
+            ;;
+        esac
+      done
+      ;;
+    range-diff)
+      echo "legion: a reviewer's git runs no range-diff: its inner log runs a text conversion no flag stops" >&2
+      exit 2
+      ;;
+    grep)
+      for arg; do
+        case $arg in
+          --) break ;;
+          --textconv)
+            echo "legion: a reviewer's git runs no text conversion: refusing grep --textconv" >&2
             exit 2
             ;;
         esac

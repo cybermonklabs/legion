@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -192,17 +193,13 @@ func reviewCloneState(t *testing.T, dir string) string {
 
 // podGitWrapper is a copy of the pod's git wrapper, packages/daemon/docker/git, in a directory
 // of its own, with the real git it runs repointed at this test's, and answers that directory: the
-// wrapper is a shell script, so the row runs it rather than reading it. Its list of the
-// subcommands that read a diff must be reviewDiffCommands, which the tmux shim holds.
+// wrapper is a shell script, so the row runs it rather than reading it. It must carry the
+// reviewer's rule the tmux shim is written from (wrapperCarriesReviewerRule).
 func podGitWrapper(t *testing.T, git string) string {
 	t.Helper()
-	body, err := os.ReadFile(filepath.Join("..", "..", "docker", "git"))
-	if err != nil {
+	script := imageGitWrapper(t)
+	if err := wrapperCarriesReviewerRule(script); err != nil {
 		t.Fatal(err)
-	}
-	script := string(body)
-	if list := strings.Join(reviewDiffCommands, " | ") + ")\n"; !strings.Contains(script, list) {
-		t.Fatalf("the pod's git wrapper holds no line %q, the subcommands the tmux shim runs without a diff driver", list)
 	}
 	const realGit = "real=/usr/bin/git\n"
 	if !strings.Contains(script, realGit) {
@@ -214,6 +211,47 @@ func podGitWrapper(t *testing.T, git string) string {
 		t.Fatal(err)
 	}
 	return bin
+}
+
+// imageGitWrapper is the text of the image's git wrapper, packages/daemon/docker/git.
+func imageGitWrapper(t *testing.T) string {
+	t.Helper()
+	body, err := os.ReadFile(filepath.Join("..", "..", "docker", "git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
+}
+
+// wrapperCarriesReviewerRule is nil where script, the image's git wrapper, carries the reviewer's
+// rule the tmux shim is written from: its scan's global options (reviewGitGlobalOptions) and its
+// reviewer's branch (reviewerGitRules, two spaces in), each word for word.
+func wrapperCarriesReviewerRule(script string) error {
+	for name, text := range map[string]string{"reviewGitGlobalOptions": reviewGitGlobalOptions, "reviewerGitRules": reviewerGitRules("  ")} {
+		if !strings.Contains(script, text) {
+			return fmt.Errorf("the image's git wrapper does not carry %s word for word:\n%s", name, text)
+		}
+	}
+	return nil
+}
+
+// The tmux shim and the image's git wrapper run one rule for the reviewer's git: the shim is
+// written from reviewGitGlobalOptions and reviewerGitRules, and the wrapper, a file of the image,
+// carries both word for word. The control is the wrapper with one subcommand taken out of its
+// list, which no longer carries the rule.
+func TestTheImagesGitWrapperCarriesTheReviewersRule(t *testing.T) {
+	t.Parallel()
+	script := imageGitWrapper(t)
+	if err := wrapperCarriesReviewerRule(script); err != nil {
+		t.Fatal(err)
+	}
+	shim := reviewGitScript("/state/review-git/bin")
+	if !strings.Contains(shim, reviewGitGlobalOptions) || !strings.Contains(shim, reviewerGitRules("")) {
+		t.Fatal("the tmux shim is not written from reviewGitGlobalOptions and reviewerGitRules")
+	}
+	if err := wrapperCarriesReviewerRule(strings.Replace(script, " | reflog)", ")", 1)); err == nil {
+		t.Fatal("control: a wrapper whose list lacks reflog still reads as carrying the rule")
+	}
 }
 
 // The reviewer's git reads the change from a clone of its own and runs no program the repository
@@ -400,6 +438,17 @@ func TestReviewerGitReadsNoRepositoryConfiguration(t *testing.T) {
 		}
 	}
 
+	// Three commands more run the planted text conversion under a git with none of the reviewer's
+	// settings: a reflog's patch, a range-diff, whose inner log takes no flag of its caller's, and
+	// a grep that asks for text conversion.
+	textconvCommands := [][]string{{"reflog", "-p", "-1"}, {"range-diff", base + ".." + head, base + ".." + head}, {"grep", "--textconv", "-e", "head", head}}
+	for _, command := range textconvCommands {
+		outputs := runReview(t, exposed, reviewDir, [][]string{command})
+		if ran := markersLeft(t, markers); !slices.Contains(ran, "textconv") {
+			t.Fatalf("a git with none of the reviewer's settings ran %v for %q, want the planted text conversion among them, so this row could not see it run: %v", ran, command, outputs)
+		}
+	}
+
 	for _, runtime := range []struct {
 		name string
 		env  func(t *testing.T) []string
@@ -455,6 +504,27 @@ func TestReviewerGitReadsNoRepositoryConfiguration(t *testing.T) {
 			}
 			if ran := markersLeft(t, markers); len(ran) > 0 {
 				t.Fatalf("a reviewer's git log that names --textconv or --ext-diff ran the planted %v", ran)
+			}
+			// A reflog runs with the reviewer's flags, and its patch runs no text conversion; a
+			// range-diff is refused, and so is a grep that names --textconv.
+			outputs = runReview(t, env, reviewDir, [][]string{textconvCommands[0]})
+			if patch := outputs["reflog -p -1"]; !strings.Contains(patch, "+head") {
+				t.Fatalf("the reviewer's git reflog -p -1 printed no +head line, so it read nothing:\n%s", patch)
+			}
+			for _, refused := range []struct {
+				command []string
+				says    string
+			}{
+				{textconvCommands[1], "runs no range-diff"},
+				{textconvCommands[2], "refusing grep --textconv"},
+			} {
+				output, err := (fixturegit.Runner{TB: t, Env: env}).Try(reviewDir, append([]string{envGit(t, env)}, refused.command...)...)
+				if err == nil || !strings.Contains(output, refused.says) {
+					t.Errorf("the reviewer's git %q = %v, want it refused:\n%s", refused.command, err, output)
+				}
+			}
+			if ran := markersLeft(t, markers); len(ran) > 0 {
+				t.Fatalf("the reviewer's git reflog, range-diff or grep --textconv ran the planted %v", ran)
 			}
 			// On a git that runs whatchanged only with --i-still-use-this, the reviewer's git
 			// leaves git's own refusal of the bare words as it is: it adds no option of its own,

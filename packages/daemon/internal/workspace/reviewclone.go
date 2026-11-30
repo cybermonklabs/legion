@@ -129,7 +129,29 @@ type ReviewRequest struct {
 	StoreLock            sync.Locker
 	CheckoutSlot         func(ctx context.Context) (release func(), err error)
 	Log                  func(string)
+	// jjEnv is the environment every jj of the provision runs with (reviewJJEnv), which
+	// ProvisionReviewClone sets.
+	jjEnv []string
 }
+
+// reviewJJEnv is what every jj of ProvisionReviewClone reads in place of the process's own home: a
+// home of the provision's own, home, for every place jj reads a configuration or a state from, as
+// the launcher's workspace read has (internal/launcher's launcherReadEnv), and a JJ_CONFIG naming
+// the empty file reviewJJConfig there. The reviewer writes its own home, and jj keeps the clone's
+// repository configuration there by the clone's id, so a signing program, a file monitor or an
+// alias either names would run in the provision's jj; in this home jj finds neither.
+func reviewJJEnv(home string) []string {
+	return []string{
+		"HOME=" + home,
+		"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
+		"XDG_STATE_HOME=" + filepath.Join(home, ".local", "state"),
+		"XDG_CACHE_HOME=" + filepath.Join(home, ".cache"),
+		"JJ_CONFIG=" + filepath.Join(home, reviewJJConfig),
+	}
+}
+
+// reviewJJConfig is the empty file in the provision's jj home that JJ_CONFIG names.
+const reviewJJConfig = "jj-config.toml"
 
 // reviewProvisionEnv is what the git of ProvisionReviewClone's clone, fetch, head and checkout
 // reads besides the runner's pins: no global or system configuration, the four pack settings
@@ -207,10 +229,14 @@ const reviewStagingSuffix = ".review-"
 // head and checkout read no global or system configuration and run no fsmonitor or hook
 // (reviewProvisionEnv), so nothing planted in the shared clone or the machine's configuration
 // runs here; the reviewer's own git is held the same way (ReviewGitEnv, InstallReviewGit). The
-// shared clone's upload-pack reads the shared clone's configuration, and the one setting of it
-// that would run a command there, uploadpack.packObjectsHook, counts only from protected
-// configuration (system, global and command line), which no transfer here sets. It goes with the
-// issue's workspace (RemoveReviewClone).
+// clone's own configuration is the reviewer's to write, an [include] of any file among it, so no
+// command it names runs: every fetch from the shared clone names its upload-pack on the command
+// line (reviewUploadPack), which outranks every configured one, and every jj runs with a home and
+// a JJ_CONFIG of the provision's own (reviewJJEnv), so neither the reviewer's user configuration
+// nor the one jj keeps for the clone by its id reaches it. The shared clone's upload-pack reads the
+// shared clone's configuration, and the one setting of it that would run a command there,
+// uploadpack.packObjectsHook, counts only from protected configuration (system, global and command
+// line), which no transfer here sets. It goes with the issue's workspace (RemoveReviewClone).
 func ProvisionReviewClone(ctx context.Context, run Runner, request ReviewRequest) error {
 	switch {
 	case !filepath.IsAbs(request.Clone) || !filepath.IsAbs(request.Dir):
@@ -227,6 +253,15 @@ func ProvisionReviewClone(ctx context.Context, run Runner, request ReviewRequest
 	if err := refuseSymlinkedLayout(request.Dir, request.Dir); err != nil {
 		return err
 	}
+	home, err := os.MkdirTemp("", "legion-review-jj-")
+	if err != nil {
+		return fmt.Errorf("make the review clone's jj home: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(home) }()
+	if err := os.WriteFile(filepath.Join(home, reviewJJConfig), nil, 0o600); err != nil {
+		return fmt.Errorf("write the review clone's empty jj configuration: %w", err)
+	}
+	request.jjEnv = reviewJJEnv(home)
 	complete := false
 	if exists, err := pathExists(request.Dir); err != nil {
 		return err
@@ -325,7 +360,7 @@ func makeReviewClone(ctx context.Context, run Runner, request ReviewRequest, rep
 			// transfer before it writes the tree, which jj's colocation below then reads.
 			{temporary, []string{"git", "checkout", "--quiet", "--detach", head}, reviewProvisionEnv},
 			// jj opens no repository here, so it runs in the parent (cloneSteps.dir says why).
-			{parent, []string{"jj", "git", "init", "--colocate", temporary}, nil},
+			{parent, []string{"jj", "git", "init", "--colocate", temporary}, request.jjEnv},
 		} {
 			result, err := runCommandTimeout(ctx, run, step.argv, step.env, step.dir, bound)
 			if _, err := checkedResult(step.argv, result, err); err != nil {
@@ -388,7 +423,7 @@ func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest) 
 			return err
 		}
 		argv := []string{"jj", "new", head, "--color=never", "-R", request.Dir}
-		result, err := runCommandTimeout(ctx, run, argv, nil, request.Dir, bound)
+		result, err := runCommandTimeout(ctx, run, argv, request.jjEnv, request.Dir, bound)
 		_, err = checkedResult(argv, result, err)
 		return err
 	})
@@ -452,7 +487,7 @@ func fetchHeadBlobs(ctx context.Context, run Runner, dir, head string, bound tim
 		return nil
 	}
 	fetch := []string{"git", gitDir, "-c", "fetch.negotiationAlgorithm=noop", "fetch", "--quiet", "--no-tags",
-		"--no-write-fetch-head", "--recurse-submodules=no", "--filter=blob:none", "--stdin", "origin"}
+		"--no-write-fetch-head", "--recurse-submodules=no", "--filter=blob:none", "--upload-pack=" + reviewUploadPack, "--stdin", "origin"}
 	result, err := run.Run(ctx, Command{Argv: fetch, Env: reviewProvisionEnv, Dir: dir, Stdin: lacking.String(), Timeout: bound})
 	_, err = checkedResult(fetch, result, err)
 	return err
@@ -565,7 +600,7 @@ func inCheckoutPlace(ctx context.Context, request ReviewRequest, checkout func(b
 // takes the clone's blob filter: commits and trees, and no blob.
 func fetchForReview(ctx context.Context, run Runner, dir string) error {
 	_, err := RunChecked(ctx, run, []string{"git", "--git-dir=" + filepath.Join(dir, ".git"), "fetch", "--quiet", "--no-tags",
-		"--prune", "origin", "+refs/remotes/origin/*:refs/remotes/origin/*"}, reviewProvisionEnv, dir)
+		"--prune", "--upload-pack=" + reviewUploadPack, "origin", "+refs/remotes/origin/*:refs/remotes/origin/*"}, reviewProvisionEnv, dir)
 	return err
 }
 
@@ -745,10 +780,15 @@ func holdsCommit(ctx context.Context, run Runner, dir, commit string) (bool, err
 }
 
 // RemoveReviewClone removes the reviewer's clone at dir, which its issue's workspace removal does
-// with the workspace. It renames the clone aside first (removingSuffix, as Remove does), so a kill
-// in the slower delete after leaves no half a clone at dir, which ProvisionReviewClone would
-// otherwise take for a whole one; an aside an earlier removal left is cleared first.
+// with the workspace. It refuses a dir reached through a link in the layout below the state
+// directory first (refuseSymlinkedLayout), as Remove and ProvisionReviewClone do, so no step of it
+// follows a link. It renames the clone aside (removingSuffix, as Remove does), so a kill in the
+// slower delete after leaves no half a clone at dir, which ProvisionReviewClone would otherwise
+// take for a whole one; an aside an earlier removal left is cleared first.
 func RemoveReviewClone(dir string) error {
+	if err := refuseSymlinkedLayout(dir, dir); err != nil {
+		return err
+	}
 	aside := removingPath(dir)
 	if err := rolefile.RemoveTree(aside); err != nil {
 		return fmt.Errorf("clear a stale removal of review clone %s: %w", dir, err)
