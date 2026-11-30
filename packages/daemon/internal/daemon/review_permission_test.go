@@ -53,8 +53,8 @@ func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
 		answered string
 		// accountType is the type GitHub's answer gives the account; empty is User.
 		accountType string
-		status   int
-		header   map[string]string
+		status      int
+		header      map[string]string
 		// body is GitHub's refusal; empty is "refused".
 		body      string
 		want      bool

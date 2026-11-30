@@ -384,6 +384,12 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		"DispatchCheckState": {{name: "a check's state of a child that stands in testing keeps its step", arrange: none,
 			source: "dispatch", fact: intake.DispatchCheckState{Key: heldTesting, Mark: record.EventMark{Seq: 4, At: fixedNow}, Repo: "acme/widgets",
 				Head: "3333333333333333333333333333333333333333", Checks: []string{"k1"}, Check: "k1", State: "no", Reason: "fail"}, keeps: heldTesting}},
+		// A verdict past review moves no phase (workflow's reviewVerdict): sent for a child that
+		// stands in testing, before any review step of its task passed, it is refused and the
+		// child keeps its step and its run.
+		"ReviewVerdict": {{name: "a verdict past review of a child that stands in testing keeps its step", arrange: none,
+			fact: intake.ReviewVerdict{Issue: heldTesting, Claim: "legion-legion-legion-301-reviewer", Verdict: "approve",
+				Commit: "3333333333333333333333333333333333333333", Summary: "read the push"}, keeps: heldTesting}},
 		"ControllerTick": {
 			{name: "applied to the running tree", arrange: none, fact: intake.ControllerTick{}},
 			// A Dispatch child opened under a member in the middle of its phase holds it: the pass

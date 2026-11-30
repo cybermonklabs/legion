@@ -97,7 +97,7 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		intake.PullRequestReviewRequests{}, intake.PullRequestMergeStateUnread{},
 		intake.MergeQueueReadDone{}, intake.ConflictConfirmDone{}, intake.PullRequestMissing{}, intake.Push{}, intake.BasePush{},
 		intake.OutsidePullRequest{}, intake.OutsideReview{}, intake.MergeGroup{}, intake.ReviewDismissed{},
-		intake.HandoffComplete{}, intake.ReviewVerdict{}, intake.DispatchCheckState{}, intake.BackwardMove{}, intake.RetryOrEscalate{},
+		intake.HandoffComplete{}, intake.ReviewVerdict{}, intake.BackwardMove{}, intake.RetryOrEscalate{},
 		intake.RestartPhase{}, intake.SignOff{},
 		intake.GateRegistered{}, intake.PlanGiven{}, intake.TaskStopped{}, intake.CloseRoot{}, intake.ClaimFailed{},
 		intake.SessionLost{}, intake.SessionStoreFault{}, intake.ClaimWriteRefused{},

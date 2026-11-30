@@ -162,10 +162,20 @@ func pwReviewed(t *testing.T, pool *pgxpool.Pool) {
 }
 
 // pwReview is a review of head-42 submitted by a maintainer with write access to the repository,
-// delivered by its webhook: a review that decides the round (workflow's DecidesRound).
+// delivered by its webhook: a request for changes decides the round (workflow's RefusesRound), and
+// an approval decides nothing on a head a Legion issue owns.
 func pwReview(state, body string) intake.PullRequestReview {
 	return intake.PullRequestReview{Repo: "acme/widgets", Number: 42, ID: 7, SubmittedAt: fixedNow.Add(-time.Minute), State: state,
 		CommitID: "head-42", HeadSHA: "head-42", Author: "a-maintainer", AuthorCanWrite: true, Body: body}
+}
+
+// pwApprove is the reviewer's approve of head-42, its verdict sent with a completion of reviewing
+// that names a review record written since pwReviewed's, under the issue's reviewer claim, the
+// agent of its step (workflow's stepAgent): the verdict that decides the round.
+func pwApprove(t *testing.T, summary string) intake.HandoffComplete {
+	t.Helper()
+	return intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleReviewer, Claim: pwRoleToken(t, spParent, claim.RoleReviewer),
+		Summary: summary, Verdict: "approve", Commit: "head-42", HandoffRecord: "review-2", HandoffVersion: 1}
 }
 
 // pwNoticeKinds is how many architect notices are queued for key, by kind.
@@ -546,8 +556,8 @@ func pwMoves(t *testing.T) []pwMove {
 			start: phase.Implementing, cause: "the tester completed testing", summary: "a check failed", verdict: "fail",
 			pass: 1, pairs: map[string]int{"testing-implementing": 1}},
 		{name: "the reviewer's approval", from: phase.Reviewing, seed: func(t *testing.T, pool *pgxpool.Pool) { pwReviewed(t, pool) },
-			source: "github", fact: pwReview("APPROVED", "the change is right"),
-			start: phase.Accepting, cause: "a review approved the head", summary: pwReviewSummary},
+			source: "api", fact: pwApprove(t, "the change is right"),
+			start: phase.Accepting, cause: "a review approved the head", summary: "the change is right", verdict: "approve"},
 		{name: "the reviewer's request for changes counts one round", from: phase.Reviewing,
 			seed:   func(t *testing.T, pool *pgxpool.Pool) { pwReviewed(t, pool) },
 			source: "github", fact: pwReview("CHANGES_REQUESTED", "rename the widget"),
