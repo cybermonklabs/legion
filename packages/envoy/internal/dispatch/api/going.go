@@ -109,7 +109,7 @@ func (s *server) recordGoingRequest(ctx context.Context, author model.Actor, pro
 	request, err := scanGoingRequest(tx.QueryRow(ctx, `
 		insert into going_requests (author, project, words, ends_at)
 		values ($1::jsonb, $2::text, $3::text, now() + make_interval(secs => $4))
-		returning `+goingRequestColumns, stored, project, words, goingQuickTime.Seconds()))
+		returning `+goingRequestColumns, stored, project, words, s.goingQuickTime().Seconds()))
 	if err != nil {
 		return goingRequest{}, err
 	}

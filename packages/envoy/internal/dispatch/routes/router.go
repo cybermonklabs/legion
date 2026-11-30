@@ -237,6 +237,9 @@ type AppContextOptions struct {
 	// GoingRunEvents wakes the streams of a command-bar run's events; cmd/dispatch registers it on
 	// its listener hub for api.GoingRunEventsChannel. See api.Deps.GoingRunEvents.
 	GoingRunEvents *api.GoingRunEventSignal
+	// GoingRunWindow replaces the window of a short answer (cmd/dispatch:
+	// DISPATCH_GOING_RUN_WINDOW); zero keeps contracts.GoingRunWindow. See api.Deps.GoingRunWindow.
+	GoingRunWindow time.Duration
 	// APIV1End is the instant /api/v1 ends (cmd/dispatch: DISPATCH_API_V1_END); zero is no end.
 	// While it is ahead each /api/v1 answer carries a Sunset header naming it, and once it has
 	// passed every path under /api/v1 answers 410 API_V1_ENDED (endAPIV1).
@@ -307,6 +310,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Answerer:               opts.Answerer,
 		AnswerModel:            opts.AnswerModel,
 		Decider:                opts.Decider,
+		GoingRunWindow:         opts.GoingRunWindow,
 		Events:                 opts.Events,
 		Renames:                opts.Renames,
 		App:                    opts.App,

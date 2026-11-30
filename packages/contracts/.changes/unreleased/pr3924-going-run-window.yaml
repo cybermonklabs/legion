@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `GOING_RUN_MS` in `src/going.ts` is 1,200,000, 20 minutes, where it was 30,000, and
+  `contracts.GoingRunWindow` follows it: the time `GOING_MODEL_CALL_MAX` model calls of a
+  background run may take, which no card a person waits on meets. `src/going.ts` also declares
+  `GOING_ERROR_SERVER_RESTARTED` (`SERVER_RESTARTED`, written into Go as
+  `contracts.GoingErrorServerRestarted`), the error code of a run that its server ended because
+  it shut down while the run answered.

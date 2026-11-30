@@ -146,8 +146,8 @@ var chartKinds = []string{BlockChart, BlockTable}
 // checkedKinds are the kinds of block whose card the check holds every whole number of to the
 // counts and totals the run's reads returned and the numbers the words write
 // (answerRun.givesAnUnreturnedNumber): a chart and a table (chartKinds), and each kind that draws
-// counts (countedKinds). The answer to words that name one reaches the filter only once its reply
-// is accepted, fed whole by Run (answerRun.attempt).
+// counts (countedKinds). The answer to words that name one streams as every answer does, and
+// where the check refuses its reply, replace voids what streamed (answerRun.replace).
 var checkedKinds = slices.Concat(chartKinds, countedKinds)
 
 // ChartTerms are the words a reply names a chart, a graph, a plot or a table by: each a whole
@@ -324,15 +324,15 @@ type Request struct {
 // The error it returns is emit's or OnOutcome's alone: everything else that fails is an event.
 //
 // A run asks for the Final object first, and its text frames are the answer property's growth
-// across the object's partial snapshots, but for the answer to words that name a kind among
-// checkedKinds, and one withheld keeps, which reach the reader whole once their reply is
-// accepted (answerRun.attempt, answerRun.withheld). A reply the check refuses is asked for once
-// more, and the reply to that is the answer the stream carries and OnOutcome is told: where some
-// of the refused reply's answer had already streamed, a replace frame voids it first and the
-// answer starts again (answerRun.replace). A service that refuses that request with a 400, or
-// answers it with a reply that does not fit the schema, is asked the same again for prose, whose
-// text frames are the prose itself; the run then has no block, and reports the refusal. However
-// it ends, the run says the time of each of its steps in one log line as it returns (logSteps).
+// across the object's partial snapshots, for every kind of question, but for an answer withheld
+// keeps, which reaches the reader whole once its reply is accepted (answerRun.withheld). The
+// check reads each reply whole as its stream ends. A reply it refuses is asked for once more,
+// and the reply to that is the answer the stream carries and OnOutcome is told: where some of
+// the refused reply's answer had already streamed, a replace frame voids it first and the answer
+// starts again (answerRun.replace). A service that refuses that request with a 400, or answers
+// it with a reply that does not fit the schema, is asked the same again for prose, whose text
+// frames are the prose itself; the run then has no block, and reports the refusal. However it
+// ends, the run says the time of each of its steps in one log line as it returns (logSteps).
 func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) error) error {
 	started := time.Now()
 	run := &answerRun{
@@ -396,8 +396,8 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 			var final Final
 			_ = json.Unmarshal(result.Value, &final)
 			// The reader is given the answer whole: whatever of it the snapshots had not
-			// fed the filter, the whole of an answer kept whole among it (attempt), is fed
-			// now. The error is emit's, which run.send kept.
+			// fed the filter, the whole of an answer withheld kept among it, is fed now.
+			// The error is emit's, which run.send kept.
 			if err := run.grow(filter, final.Answer); err != nil {
 				return err
 			}
@@ -641,14 +641,14 @@ type answerRun struct {
 
 // attempt makes one answer call: structured asks for the Final object, told the blocks it may
 // draw, checks it (check), starting the answer again where the check refuses a reply whose answer
-// had begun to stream (replace), and streams its answer property's growth, but for the answer to
-// words that name a kind among checkedKinds, of which it reads no snapshot, and one withheld keeps
-// whole; otherwise the call asks for prose and streams the prose, told no block, since prose
-// carries none. It has what is left of the run's window and calls model calls. Each model call is
-// charged what it spent past its draws as it ends (settle): agentloop gives it to OnStep before
-// the next call is paced, and a call it gives none - one whose reply passed its limit, or that
-// came after a callback failed - is charged as Run returns. Each model call joins the run's
-// steps as it ends (toolBegins, stepGiven, attemptEnded).
+// had begun to stream (replace), and streams its answer property's growth, for every kind of
+// question, but for an answer withheld keeps whole; otherwise the call asks for prose and streams
+// the prose, told no block, since prose carries none. It has what is left of the run's window and
+// calls model calls. Each model call is charged what it spent past its draws as it ends
+// (settle): agentloop gives it to OnStep before the next call is paced, and a call it gives
+// none, one whose reply passed its limit or that came after a callback failed, is charged as Run
+// returns. Each model call joins the run's steps as it ends (toolBegins, stepGiven,
+// attemptEnded).
 func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadline time.Time, calls int,
 	filter *answerFilter, structured bool) (agentloop.Result, error) {
 	left := time.Until(deadline)
@@ -667,26 +667,23 @@ func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadlin
 	if structured {
 		call.Final = finalSchema
 		// A reply the check refuses is asked for once more, and the reply to that is the
-		// answer. An answer withheld keeps reaches the filter only once its reply is accepted;
-		// one that streamed before the check refused its reply is voided by a replace frame.
+		// answer. An answer streams as the model writes it, but one withheld keeps, which
+		// reaches the filter only once its reply is accepted. The check reads the whole reply
+		// as its stream ends: beside a kind among checkedKinds the words name it holds every
+		// number of the answer to the run's reads, and it refuses an answer that names a chart
+		// or a table where the server draws no block, which only the block the reply writes
+		// after its answer tells. So an answer that streamed before the check refused its
+		// reply is voided by a replace frame.
 		call.Check = func(value json.RawMessage) error { return r.asksAgain(r.replace(filter, r.check(value))) }
 		call.AskAgain = 1
-		// Beside a kind among checkedKinds the words name, check holds every number of the
-		// answer to the run's reads, which a later word of the answer may still break, and
-		// refuses an answer that names a chart or a table where the server draws no block,
-		// which only the block the reply writes after its answer tells. So such an answer
-		// reaches the filter only once its reply is accepted, fed whole by Run, and no
-		// snapshot of it is read.
-		if !r.names(checkedKinds) {
-			call.OnPartial = func(snapshot json.RawMessage) error {
-				var partial struct {
-					Answer *string `json:"answer"`
-				}
-				if json.Unmarshal(snapshot, &partial) != nil || partial.Answer == nil || r.withheld(*partial.Answer) {
-					return nil
-				}
-				return r.grow(filter, *partial.Answer)
+		call.OnPartial = func(snapshot json.RawMessage) error {
+			var partial struct {
+				Answer *string `json:"answer"`
 			}
+			if json.Unmarshal(snapshot, &partial) != nil || partial.Answer == nil || r.withheld(*partial.Answer) {
+				return nil
+			}
+			return r.grow(filter, *partial.Answer)
 		}
 	} else {
 		call.OnText = func(delta string) error { return r.write(filter, delta) }
@@ -1058,10 +1055,9 @@ func (r *answerRun) replace(filter *answerFilter, refusal error) error {
 // passes.
 //
 // Every rule holds every reply it is given, whether or not some of its answer has reached the
-// filter: withheld, and attempt for words that name a kind among checkedKinds, keep the answer of
-// a reply check may refuse from the filter where they can tell so early, and where a refused
-// reply's answer had begun to stream, replace voids what streamed before the model is asked
-// again.
+// filter: withheld keeps the answer of a reply check may refuse from the filter where it can tell
+// so early, and where a refused reply's answer had begun to stream, replace voids what streamed
+// before the model is asked again.
 func (r *answerRun) check(value json.RawMessage) error {
 	var final Final
 	if json.Unmarshal(value, &final) != nil {
@@ -1338,8 +1334,7 @@ func readTables(read Read) string {
 // reply the run accepts once agentloop returns it, and a refused reply's words reach no reader.
 // An answer is fed from its first byte at the first snapshot where this does not hold, and
 // streams from there as every other answer does; where check refuses its reply after all,
-// replace voids what streamed. The answer to words that name a kind among checkedKinds is never
-// judged here: attempt reads none of its snapshots, and it reaches the filter whole the same way.
+// replace voids what streamed.
 func (r *answerRun) withheld(answer string) bool {
 	if r.answered() {
 		return false

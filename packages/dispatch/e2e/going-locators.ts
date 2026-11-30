@@ -10,8 +10,9 @@ import { expect, type Locator, type Page } from "@playwright/test";
 // the models lane does. What seeds an issue or reads the server for those rows is
 // `e2e/going-panel.ts`'s.
 
-/** How long a row waits for one answer to end: the run's own window (`GOING_RUN_MS`, 30 s) and
- *  the stream's grace past it. */
+/** How long a row waits for one answer to end: the row's own bound, far inside the run's window
+ *  (`GOING_RUN_MS`, 20 minutes), so a row whose answer does not end fails here rather than
+ *  waiting for the server to end the run. */
 export const ANSWER_ENDS_MS = 40_000;
 
 /** How long a row waits for a run of the fake model to reach a step, a plan or its end. */

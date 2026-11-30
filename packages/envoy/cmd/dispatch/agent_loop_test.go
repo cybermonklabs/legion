@@ -1084,10 +1084,12 @@ func requireTheClaimGate(t *testing.T) {
 // requireTheShortAnswersBounds: the short answer of R3, the model call that stays in the server
 // with Jev's (R15), keeps its bounds in a real server: a person's new question ends the call of the
 // one before; a stream past 4 MiB fails the answer, and one within it does not; an answer the model
-// has not written at 30 s fails; and of 33 questions at once the 33rd waits for a free slot. Jev's
-// call is made in the same run, inside the same bounds, which internal/dispatch/api's
-// TestTheShortAnswerAndJevAreBoundedInTheServer holds with a decision model; this server names
-// none.
+// writes after 31 s completes, inside the run's 20-minute window (contracts.GoingRunWindow); an
+// answer the model never writes fails at the run's window, on a server started with a window of
+// 3 s (DISPATCH_GOING_RUN_WINDOW), since 20 minutes are no wait a test can make; and of 33
+// questions at once the 33rd waits for a free slot. Jev's call is made in the same run, inside the
+// same bounds, which internal/dispatch/api's TestTheShortAnswerAndJevAreBoundedInTheServer holds
+// with a decision model; this server names none.
 func requireTheShortAnswersBounds(t *testing.T) {
 	var mu sync.Mutex
 	replies := map[string]agenttest.Reply{}
@@ -1104,13 +1106,14 @@ func requireTheShortAnswersBounds(t *testing.T) {
 		return agenttest.Reply{Text: "No row of this test asks that."}
 	})
 	server := startAgentServer(t, modelEnv(t, fake))
-	ask := func(t *testing.T, login, words string, reply agenttest.Reply) string {
+	// askOf asks words of at as login, the fake answering them with reply, and answers the run.
+	askOf := func(t *testing.T, at agentServer, login, words string, reply agenttest.Reply) string {
 		t.Helper()
 		mu.Lock()
 		replies[words] = reply
 		mu.Unlock()
 		body, _ := json.Marshal(map[string]any{"words": words})
-		answer := server.send(t, http.MethodPost, "/api/v1/going/requests", string(body), asUser(login))
+		answer := at.send(t, http.MethodPost, "/api/v1/going/requests", string(body), asUser(login))
 		var run struct {
 			ID string `json:"id"`
 		}
@@ -1119,18 +1122,27 @@ func requireTheShortAnswersBounds(t *testing.T) {
 		}
 		return run.ID
 	}
+	ask := func(t *testing.T, login, words string, reply agenttest.Reply) string {
+		t.Helper()
+		return askOf(t, server, login, words, reply)
+	}
 	asked := func(words string) []*agenttest.Request { return fake.Matching(question(words)) }
-	// ending waits up to within for run's terminal frame, and answers its name and data.
-	ending := func(t *testing.T, run string, within time.Duration) (string, string) {
+	// endingOf waits up to within for the terminal frame of at's run, and answers its name and
+	// data.
+	endingOf := func(t *testing.T, at agentServer, run string, within time.Duration) (string, string) {
 		t.Helper()
 		var name, data string
-		server.eventually(t, within, "the ending of run "+run, func() bool {
-			err := server.database.Pool.QueryRow(context.Background(), `
+		at.eventually(t, within, "the ending of run "+run, func() bool {
+			err := at.database.Pool.QueryRow(context.Background(), `
 				select name, data::text from going_events where request_id = $1::uuid and name in ('end', 'error') limit 1
 			`, run).Scan(&name, &data)
 			return err == nil
 		})
 		return name, data
+	}
+	ending := func(t *testing.T, run string, within time.Duration) (string, string) {
+		t.Helper()
+		return endingOf(t, server, run, within)
 	}
 
 	t.Run("a person's new question ends the call of the one before", func(t *testing.T) {
@@ -1156,13 +1168,31 @@ func requireTheShortAnswersBounds(t *testing.T) {
 		}
 	})
 
-	t.Run("an answer not written at 30 s fails", func(t *testing.T) {
+	t.Run("an answer written after 31 s completes", func(t *testing.T) {
+		// The model holds its reply 31 s, and the run ends with that reply inside the server's
+		// own window.
+		written := make(chan struct{})
+		time.AfterFunc(31*time.Second, func() { close(written) })
+		started := time.Now()
+		name, data := ending(t, ask(t, "alice", "a question answered slowly", agenttest.Reply{Hold: written, Text: "An answer."}), 2*time.Minute)
+		if took := time.Since(started); name != "end" || took < 31*time.Second {
+			t.Errorf("an answer the model wrote after 31 s ended %s %s after %s, want its end past 31 s", name, data, took)
+		}
+	})
+
+	t.Run("an answer the model never writes ends at the run's window", func(t *testing.T) {
+		// A server of its own, the one this file starts with the window short: every write of a
+		// run's record and the run itself read that window.
+		const window = 3 * time.Second
+		env := modelEnv(t, fake)
+		env["DISPATCH_GOING_RUN_WINDOW"] = window.String()
+		short := startAgentServer(t, env)
 		never := make(chan struct{})
 		defer close(never)
 		started := time.Now()
-		name, data := ending(t, ask(t, "alice", "a question nobody answers", agenttest.Reply{Hold: never}), 45*time.Second)
-		if took := time.Since(started); name != "error" || !strings.Contains(data, "ANSWER_DID_NOT_ARRIVE") || took < 29*time.Second || took > 36*time.Second {
-			t.Errorf("an answer the model never wrote ended %s %s after %s, want ANSWER_DID_NOT_ARRIVE at its 30 s", name, data, took)
+		name, data := endingOf(t, short, askOf(t, short, "alice", "a question nobody answers", agenttest.Reply{Hold: never}), window+30*time.Second)
+		if took := time.Since(started); name != "error" || !strings.Contains(data, "ANSWER_DID_NOT_ARRIVE") || took < window-time.Second || took > window+6*time.Second {
+			t.Errorf("an answer the model never wrote ended %s %s after %s, want ANSWER_DID_NOT_ARRIVE at its window of %s", name, data, took, window)
 		}
 	})
 

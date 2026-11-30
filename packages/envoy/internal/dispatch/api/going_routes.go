@@ -214,8 +214,8 @@ func (s *server) goingAsker(w http.ResponseWriter, r *http.Request) (model.Actor
 // write both versions of the route make once each has read its body; credential is the asker's
 // (goingAsker), which decides the actions and the reads the run may offer. It answers the stored
 // run, whose id addresses the stream, as soon as the row is committed, and the answer itself runs
-// behind it on s.detached, which shutdown waits for (server.detached): a run takes
-// contracts.GoingRunWindow, which is far too long to hold an answer for.
+// behind it on s.detached, which shutdown waits for (server.detached): a run may take its
+// window (goingQuickTime), which is far too long to hold an answer for.
 //
 // A deployment with no model configured records the question exactly the same way and stores the
 // run's error frame instead of answering it (startGoingRun), so a caller learns that from the
@@ -338,8 +338,9 @@ func goingContextFrom(input *goingContextInput) (*goingContext, error) {
 //
 // The run is bounded as going_quick.go says: it is its person's one question in flight until a
 // newer one of theirs takes its turn, which ends it as its author's cancel does; it asks a model
-// only in one of the server's slots, which it waits for within its window; and its window is
-// goingQuickTime.
+// only in one of the server's slots, which it waits for within its window; its window is
+// goingQuickTime; and the server's shutdown ends it with SERVER_RESTARTED
+// (endGoingRunsAtShutdown).
 //
 // Words the fast tier answers - an issue's key, or a hit's own title or name (goingNamedHit) -
 // are answered with that hit and ask no model at all: not the decider, not the answer (R2).
@@ -374,6 +375,12 @@ func (s *server) startGoingRun(ctx context.Context, request goingRequest, start 
 		}
 	})
 	defer superseded()
+	if s.goingStopping.Load() {
+		// Shutdown began to end the runs before this one took its place among them
+		// (endGoingRunsAtShutdown): it ends as each of those does, and asks nothing.
+		s.endGoingRunAtShutdown(storing, request.ID, cancel)
+		return
+	}
 
 	run := &goingRunning{s: s, request: request, start: start, storing: storing, running: running}
 	answering, endAnswering := context.WithDeadline(running, request.EndsAt)
@@ -773,6 +780,36 @@ func (s *server) cancelGoingRequest(w http.ResponseWriter, r *http.Request) {
 		cancel.(context.CancelFunc)()
 	}
 	WriteJSON(w, http.StatusOK, goingCancellation{ID: request.ID, CancelledAt: cancelled})
+}
+
+// endGoingRunsAtShutdown ends every short answer this process is answering as the server shuts
+// down (waitBackground), so that none holds the shutdown for the rest of its window. Each run is
+// ended with the error frame contracts.GoingErrorServerRestarted, stored by the terminal write
+// every other ending makes (endGoingRun), and then its context is cancelled, so its answer stops
+// at once and stores nothing more: goingAppendEvent stores no frame past a terminal one, and the
+// run's own ending loses to the one stored. A reader of such a run, on any pod, is written the
+// frames the run stored before it and then that error frame, which ends the stream, in place of
+// the end the answer never reached; the record is not marked cancelled, so no reader reads the
+// run as its person's cancel. The writes share goingStreamGrace; a run whose frame cannot be
+// stored in it is still cancelled, and then ends as its cancel ends it. A run that takes its
+// place after this call, from a POST the HTTP drain left running, ends itself the same way
+// (startGoingRun).
+func (s *server) endGoingRunsAtShutdown() {
+	s.goingStopping.Store(true)
+	ending, done := context.WithTimeout(store.ForConcurrentWorker(context.Background()), goingStreamGrace)
+	defer done()
+	s.goingCancels.Range(func(id, cancel any) bool {
+		s.endGoingRunAtShutdown(ending, id.(string), cancel.(context.CancelFunc))
+		return true
+	})
+}
+
+// endGoingRunAtShutdown stores the run's SERVER_RESTARTED ending on ctx, then cancels the run.
+func (s *server) endGoingRunAtShutdown(ctx context.Context, requestID string, cancel context.CancelFunc) {
+	defer cancel()
+	if _, err := s.endGoingRun(ctx, requestID, going.Fault(contracts.GoingErrorServerRestarted)); err != nil {
+		slog.Warn("dispatch going: end a run the server's shutdown stops", "request", requestID, "error", err)
+	}
 }
 
 // writeGoingRequestNotFound is the stream's one refusal; see apicode.GoingRequestNotFound for why

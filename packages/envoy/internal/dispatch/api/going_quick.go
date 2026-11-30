@@ -1,9 +1,11 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -24,18 +26,25 @@ import (
 //   - goingQuickSlots at once in this server: the next waits for a free slot, within its window;
 //   - each model call's stream read through going's 4 MiB limit (answerStreamLimit), past which
 //     that call fails the answer, and Jev's answer through agentloop's own limit of a decision;
-//   - goingQuickTime, 30 s from the POST, for the whole loop - every call, search and read of it
-//     together, not each call - past which the answer fails with ANSWER_DID_NOT_ARRIVE;
+//   - goingQuickTime, 20 minutes from the POST, for the whole loop - every call, search and read
+//     of it together - past which the answer fails with ANSWER_DID_NOT_ARRIVE: the time
+//     contracts.GoingModelCallMax model calls of a background run may take (going/agent's five
+//     minutes for one model call), which no card a person waits on meets, so it ends only a run
+//     whose model service holds a call open and that nobody stopped;
+//   - the server's shutdown, which ends each one in flight with SERVER_RESTARTED rather than
+//     wait out its window (endGoingRunsAtShutdown);
 //   - 25% of the chat model's quota, which the answerer paces its calls to (going's
 //     answerQuotaShare), the agent pacing its runs to the other 75%.
 
-const (
-	// goingQuickSlots is how many short answers this server answers at once.
-	goingQuickSlots = 32
-	// goingQuickTime is how long one short answer may take, from the POST that asked it: its
-	// record's window (going_requests.ends_at).
-	goingQuickTime = contracts.GoingRunWindow
-)
+// goingQuickSlots is how many short answers this server answers at once.
+const goingQuickSlots = 32
+
+// goingQuickTime is how long one short answer may take, from the POST that asked it: its
+// record's window (going_requests.ends_at), contracts.GoingRunWindow unless the server's
+// Deps.GoingRunWindow sets another (cmd/dispatch: DISPATCH_GOING_RUN_WINDOW).
+func (s *server) goingQuickTime() time.Duration {
+	return cmp.Or(s.deps.GoingRunWindow, contracts.GoingRunWindow)
+}
 
 // goingQuick is this server's bounds of its short answers: their slots, and the turn of each
 // person with a question in flight. Its zero value is ready.

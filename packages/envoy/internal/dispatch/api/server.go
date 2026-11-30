@@ -149,6 +149,11 @@ type Deps struct {
 	Decider *Decider
 	Envoy   *envoy.Client
 	Events  *events.Broker
+	// GoingRunWindow replaces how long one short answer may take from the POST that asked it,
+	// the window each run's record keeps as going_requests.ends_at (goingQuickTime). Zero keeps
+	// contracts.GoingRunWindow, 20 minutes; cmd/dispatch sets it from DISPATCH_GOING_RUN_WINDOW,
+	// which a test sets short so that a run whose model never replies ends within seconds.
+	GoingRunWindow time.Duration
 	// GitHub calls the GitHub App API for architecture-source access checks and the web app's
 	// GitHub reads; nil is the "no app credentials yet" state and answers ErrNoAppKey.
 	GitHub *githubapp.Client
@@ -383,6 +388,8 @@ type DepsInput struct {
 	// builds it (newDecider).
 	Decider *Decider
 	Events  *events.Broker
+	// GoingRunWindow replaces the window of a short answer; see Deps.GoingRunWindow.
+	GoingRunWindow time.Duration
 	// Renames is the rename pairs the boot read; see Deps.Renames. The zero value holds none.
 	// NewDeps builds Deps.Attributor of them.
 	Renames refs.Renames
@@ -545,6 +552,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Answerer:               input.Answerer,
 		AnswerModel:            strings.TrimSpace(input.AnswerModel),
 		Decider:                input.Decider,
+		GoingRunWindow:         input.GoingRunWindow,
 		Envoy:                  envoyClient,
 		Events:                 input.Events,
 		GitHub:                 github,
@@ -839,8 +847,12 @@ type server struct {
 	newIssueOverride atomic.Pointer[newIssueSettings]
 	// goingCancels is the cancel function of every going run this process is answering, by its
 	// request id, so a cancel that lands on this process ends that run at once rather than at
-	// its next frame (cancelGoingRequest). startGoingRun adds and removes its own entry.
+	// its next frame (cancelGoingRequest), and shutdown ends each (endGoingRunsAtShutdown).
+	// startGoingRun adds and removes its own entry.
 	goingCancels sync.Map
+	// goingStopping is set as shutdown begins to end the going runs (endGoingRunsAtShutdown), so
+	// a run that takes its place in goingCancels after that ends itself the same way.
+	goingStopping atomic.Bool
 	// quick holds the bounds of the short answers this process answers (going_quick.go): its
 	// slots, and each person's one question in flight.
 	quick goingQuick
@@ -1015,8 +1027,10 @@ type Background struct {
 // listener. The detached work comes first because it is the only work lifetime does not stop: a
 // keyed handler is bounded by keyedHandlerLimit, a delivery by the listener client's receipt
 // timeout per recipient, and each reads and writes through the database pool this wait is holding
-// open for it.
+// open for it. A short answer is detached work too, which its window bounds alone, so this wait
+// ends each one first (endGoingRunsAtShutdown) rather than wait out that window.
 func (s *server) waitBackground() {
+	s.endGoingRunsAtShutdown()
 	s.detached.wait()
 	s.liveSockets.wait()
 	s.deliveryHub.wait()

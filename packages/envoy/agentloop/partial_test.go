@@ -51,8 +51,8 @@ func countedFinal(t *testing.T) (aisdk.Output, *countingOutput) {
 // on snapshots that add up to a few times its length, each valid JSON and each holding more of the
 // prose than the one before. Before, every delta was parsed whole and handed on whole, which the
 // SDK's own check and the run's OnPartial each read again: 129 snapshots of 275 MB, work in the
-// square of the reply that took the command bar's 4 MiB stream past its 30 s under the race
-// detector.
+// square of the reply that kept the command bar's 4 MiB stream reading for more than 30 s under
+// the race detector.
 func TestAFinalReplysSnapshotsAddUpToAFewTimesItsLength(t *testing.T) {
 	t.Parallel()
 	out, err := finalOutput(json.RawMessage(proseSchema))

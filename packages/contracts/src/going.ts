@@ -115,6 +115,13 @@ export const GOING_ERROR_ANSWER_WITHDRAWN = "ANSWER_WITHDRAWN";
  *  into Go as `contracts.GoingErrorAnswerWithdrawnByRun`. */
 export const GOING_ERROR_ANSWER_WITHDRAWN_BY_RUN = "ANSWER_WITHDRAWN_BY_RUN";
 
+/** The error code of a run that the server ended because it shut down while the run answered:
+ *  the server stores this frame as the run's ending, then stops its answer, so a reader on any
+ *  pod reads it in place of an ending the run never reached. The text frames the run stored
+ *  before it stand. Asking again answers it on a server that runs. Generated into Go as
+ *  `contracts.GoingErrorServerRestarted`. */
+export const GOING_ERROR_SERVER_RESTARTED = "SERVER_RESTARTED";
+
 /** The name of the one tool the model is given: another search of Dispatch.
  *  Generated into Go as `contracts.GoingSearchTool`. */
 export const GOING_SEARCH_TOOL = "search_dispatch";
@@ -144,9 +151,15 @@ export const GOING_MODEL_CALL_MAX = 4;
  *  Generated into Go as `contracts.GoingWordsMax`. */
 export const GOING_WORDS_MAX = 2000;
 
-/** How long one run may take, measured from the POST that started it; past it the stream ends
- *  with `GOING_ERROR_ANSWER_DID_NOT_ARRIVE`. Generated into Go as `contracts.GoingRunWindow`. */
-export const GOING_RUN_MS = 30_000;
+/** How long one run may take, measured from the POST that started it: 20 minutes, the time four
+ *  model calls of a background run may take (`GOING_MODEL_CALL_MAX` calls of the five minutes
+ *  `packages/envoy/going/agent` gives one model call), so no call the background agent's own
+ *  bound of one call would let finish is cut. No card a person waits on meets it: it ends only a
+ *  run whose model service holds a call open and that nobody stopped, and past it the stream ends
+ *  with `GOING_ERROR_ANSWER_DID_NOT_ARRIVE`. It is the run record's `ends_at`, by which a reader
+ *  or the server's sweep ends a run whose pod died. A server's `DISPATCH_GOING_RUN_WINDOW` sets
+ *  another. Generated into Go as `contracts.GoingRunWindow`. */
+export const GOING_RUN_MS = 1_200_000;
 
 /** How long a run's rows are kept, so a reader that reconnects still finds its answer and a
  *  finished run is not kept for ever. Generated into Go as `contracts.GoingRequestTTL`. */

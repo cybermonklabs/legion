@@ -263,16 +263,17 @@ const GoingEventError = "error"
 
 // The codes an error frame carries: the run reached its window without an answer, the deployment
 // has no text model configured, the model service refused or failed, a post the run was given was
-// deleted after it, and every such post was deleted by a delete call of the run itself. Generated
-// from GOING_ERROR_ANSWER_DID_NOT_ARRIVE, GOING_ERROR_NO_MODEL_CONFIGURED,
-// GOING_ERROR_ANSWER_FAILED, GOING_ERROR_ANSWER_WITHDRAWN and GOING_ERROR_ANSWER_WITHDRAWN_BY_RUN
-// in packages/contracts so the code the server writes and the wording the page keys on it cannot
-// drift apart.
+// deleted after it, every such post was deleted by a delete call of the run itself, and the server
+// shut down while the run answered. Generated from GOING_ERROR_ANSWER_DID_NOT_ARRIVE,
+// GOING_ERROR_NO_MODEL_CONFIGURED, GOING_ERROR_ANSWER_FAILED, GOING_ERROR_ANSWER_WITHDRAWN,
+// GOING_ERROR_ANSWER_WITHDRAWN_BY_RUN and GOING_ERROR_SERVER_RESTARTED in packages/contracts so
+// the code the server writes and the wording the page keys on it cannot drift apart.
 const GoingErrorAnswerDidNotArrive = "ANSWER_DID_NOT_ARRIVE"
 const GoingErrorNoModelConfigured = "NO_MODEL_CONFIGURED"
 const GoingErrorAnswerFailed = "ANSWER_FAILED"
 const GoingErrorAnswerWithdrawn = "ANSWER_WITHDRAWN"
 const GoingErrorAnswerWithdrawnByRun = "ANSWER_WITHDRAWN_BY_RUN"
+const GoingErrorServerRestarted = "SERVER_RESTARTED"
 
 // GoingSearchTool is the name of the one tool the model is given, another search of Dispatch.
 // Generated from GOING_SEARCH_TOOL in packages/contracts so the name the server declares and the
@@ -305,11 +306,14 @@ const GoingModelCallMax = 4
 // apart.
 const GoingWordsMax = 2000
 
-// GoingRunWindow is how long one run may take, measured from the POST that started it, and
-// GoingRequestTTL how long a run's rows are kept, so a reader that reconnects still finds its
+// GoingRunWindow is how long one run may take, measured from the POST that started it: the time
+// GoingModelCallMax model calls of a background run may take (going/agent's modelCallTime each),
+// which no card a person waits on meets and which ends only a run whose model service holds a
+// call open and that nobody stopped. A Dispatch server's DISPATCH_GOING_RUN_WINDOW sets another.
+// GoingRequestTTL is how long a run's rows are kept, so a reader that reconnects still finds its
 // answer. Generated from GOING_RUN_MS and GOING_REQUEST_TTL_MS in packages/contracts so the
 // server's windows and the page's account of them cannot drift apart.
-const GoingRunWindow = 30000 * time.Millisecond
+const GoingRunWindow = 1200000 * time.Millisecond
 const GoingRequestTTL = 3600000 * time.Millisecond
 
 // MaxIssueBlockers bounds blocked_by input before deduplication. Generated from

@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
@@ -1868,6 +1869,34 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 			refusedWith(t, endpointChatEnvironment(map[string]string{"DISPATCH_CHAT_MODEL": ""}), "DISPATCH_CHAT_MODEL is required")
 			refusedWith(t, map[string]string{"DISPATCH_CHAT_MODEL": "llama-3-70b"}, "DISPATCH_CHAT_MODEL set, but DISPATCH_ANSWERER is unset")
+		},
+		"DISPATCH_GOING_RUN_WINDOW": func(t *testing.T) {
+			// Unset or empty, the window is contracts.GoingRunWindow; a Go duration, trimmed, is
+			// the window the API's Deps carry, which every short answer's record keeps as its
+			// ends_at (api's goingQuickTime).
+			for _, unset := range []string{"", " "} {
+				if boot := resolveWith(t, map[string]string{"DISPATCH_GOING_RUN_WINDOW": unset}); boot.GoingRunWindow != contracts.GoingRunWindow {
+					t.Errorf("DISPATCH_GOING_RUN_WINDOW=%q: GoingRunWindow = %v, want %v", unset, boot.GoingRunWindow, contracts.GoingRunWindow)
+				}
+			}
+			const short = 3 * time.Second
+			boot := resolveWith(t, map[string]string{"DISPATCH_GOING_RUN_WINDOW": " 3s "})
+			if boot.GoingRunWindow != short {
+				t.Errorf("DISPATCH_GOING_RUN_WINDOW=3s: GoingRunWindow = %v, want %v", boot.GoingRunWindow, short)
+			}
+			appCtx, err := appContextFor(t, boot, routes.AppContextOptions{})
+			if err != nil {
+				t.Fatalf("build the router: %v", err)
+			}
+			if got := appCtx.APIDeps().GoingRunWindow; got != short {
+				t.Errorf("DISPATCH_GOING_RUN_WINDOW=3s: the API is handed GoingRunWindow = %v, want %v", got, short)
+			}
+			// A value that is no Go duration, a duration with no unit among them, one at or below
+			// zero and one above contracts.GoingRunWindow refuse the boot, naming the setting.
+			for _, invalid := range []string{"three seconds", "3", "0s", "-1s", (contracts.GoingRunWindow + time.Second).String()} {
+				refusedWith(t, map[string]string{"DISPATCH_GOING_RUN_WINDOW": invalid},
+					fmt.Sprintf("DISPATCH_GOING_RUN_WINDOW=%q (expected a positive Go duration", invalid))
+			}
 		},
 		"DISPATCH_AGENT_SOCKET": func(t *testing.T) {
 			// The agent process calls its server at the socket the setting names, under the secret its

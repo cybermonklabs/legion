@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/goingtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // heldAnswerer is a model that answers no question until its test releases it, one question for
@@ -95,8 +96,11 @@ func (rig goingRoutesRig) terminal(t *testing.T, run string) ([]string, string) 
 // TestTheShortAnswerAndJevAreBoundedInTheServer: the short answer of R3 and Jev's choice of R2,
 // which stay in the server, each keep their bounds there (R15, R16): one question in flight for
 // each person, a newer one ending the one before; 32 at once in the server, the 33rd waiting, its
-// Jev call too, until one is answered; a stream past 4 MiB fails the answer; and an answer still
-// unanswered at 30 s fails, the 30 s bounding the whole loop of its model calls, not each call.
+// Jev call too, until one is answered; a stream past 4 MiB fails the answer; an answer whose model
+// never replies fails at the run's window (goingQuickTime), shortened here to 3 s, which every
+// write of the record and the run itself read; and an answer longer than 30 s, a loop of two calls
+// of 18 s, completes inside the run's own 20 minutes, which bound the whole loop of its model
+// calls.
 func TestTheShortAnswerAndJevAreBoundedInTheServer(t *testing.T) {
 	t.Parallel()
 	t.Run("one in flight for each person", func(t *testing.T) {
@@ -165,39 +169,89 @@ func TestTheShortAnswerAndJevAreBoundedInTheServer(t *testing.T) {
 		}
 	})
 
-	t.Run("30 s fails", func(t *testing.T) {
+	t.Run("a model that never replies ends at the run's window", func(t *testing.T) {
+		// contracts.GoingRunWindow's 20 minutes are no wait a test can make, so this server's
+		// window is short (testServerOptions.goingRunWindow), the one Deps.GoingRunWindow sets.
+		const window = 3 * time.Second
 		answerer, _ := newGoingModelAnswerer(t, goingtest.Reply{Silent: true})
-		rig := newGoingRoutesRig(t, answerer)
+		handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{answerer: answerer, goingRunWindow: window})
+		rig := goingRoutesRig{handler: handler, server: directServer(deps), database: database}
 		asked := time.Now()
-		names, code := rig.terminal(t, askRun(t, rig, "alice", map[string]any{"words": "never answered"}))
+		run := askRun(t, rig, "alice", map[string]any{"words": "never answered"})
+		recorded, err := rig.server.readGoingRequest(context.Background(), run)
+		if err != nil {
+			t.Fatalf("read the run's record: %v", err)
+		}
+		if got := recorded.EndsAt.Sub(recorded.CreatedAt); got != window {
+			t.Errorf("the run's record keeps a window of %v, want the server's %v", got, window)
+		}
+		names, code := rig.terminal(t, run)
 		took := time.Since(asked)
 		if !strings.Contains(code, contracts.GoingErrorAnswerDidNotArrive) {
 			t.Fatalf("an answer the model never wrote ended %v (%s), want %s", names, code, contracts.GoingErrorAnswerDidNotArrive)
 		}
-		if took < 29*time.Second || took > 30*time.Second+goingStreamGrace {
-			t.Errorf("the answer failed %s after it was asked, want at its 30 s", took)
+		if took < window-time.Second || took > window+goingStreamGrace {
+			t.Errorf("the answer failed %s after it was asked, want at its window of %s", took, window)
 		}
 	})
 
-	t.Run("a loop of calls each under 30 s fails at 30 s", func(t *testing.T) {
+	t.Run("a short answer longer than 30 s completes", func(t *testing.T) {
 		// Each call streams for 18 s, two pauses of 9 s between its frames: the search call ends
-		// 18 s in, and the answer call would end 36 s in.
+		// 18 s in, and the answer call 36 s in, inside the run's window.
 		const pause = 9 * time.Second
+		const answer = "An answer written after 30 s."
 		answerer, model := newGoingModelAnswerer(t,
 			goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_1", Name: contracts.GoingSearchTool, Arguments: `{"q":"pelicans"}`}}, Chunk: 1 << 10, Pause: pause},
-			goingtest.Reply{Final: &goingtest.Final{Answer: "An answer that comes too late."}, Chunk: 1 << 10, Pause: pause},
+			goingtest.Reply{Final: &goingtest.Final{Answer: answer}, Chunk: 1 << 10, Pause: pause},
 		)
 		rig := newGoingRoutesRig(t, answerer)
 		asked := time.Now()
 		names, code := rig.terminal(t, askRun(t, rig, "alice", map[string]any{"words": "search, then answer slowly"}))
 		took := time.Since(asked)
-		if !strings.Contains(code, contracts.GoingErrorAnswerDidNotArrive) || model.Calls() != 2 {
-			t.Fatalf("a loop of two 18 s calls ended %v (%s) after %d model calls, want %s in the second", names, code, model.Calls(), contracts.GoingErrorAnswerDidNotArrive)
+		if code != "" || !slices.Contains(names, contracts.GoingEventEnd) || model.Calls() != 2 {
+			t.Fatalf("a loop of two 18 s calls ended %v (%s) after %d model calls, want its answer and the end after the second", names, code, model.Calls())
 		}
-		if took < 29*time.Second || took > 30*time.Second+goingStreamGrace {
-			t.Errorf("the loop failed %s after it was asked, want at its 30 s", took)
+		if took <= 30*time.Second {
+			t.Errorf("the loop ended %s after it was asked, want past 30 s: its two calls take 36 s", took)
 		}
 	})
+}
+
+// TestAShortAnswerInFlightAtShutdownEndsWithServerRestarted: the server's shutdown wait
+// (waitBackground, which cmd/dispatch's shutdown runs once the HTTP drain is over) ends a short
+// answer in flight rather than wait out its window: the run's stream ends with the error frame
+// SERVER_RESTARTED, the answer's context ends, and the wait returns. The record is not marked
+// cancelled, so no reader reads the run as its person's cancel.
+func TestAShortAnswerInFlightAtShutdownEndsWithServerRestarted(t *testing.T) {
+	t.Parallel()
+	held := newHeldAnswerer()
+	lifetime, stop := context.WithCancel(t.Context())
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{answerer: held, lifetime: lifetime})
+	rig := goingRoutesRig{handler: handler, server: directServer(deps), database: database}
+	held.freeAfter(t)
+	const words = "a question the model holds while the server stops"
+	run := askRun(t, rig, "alice", map[string]any{"words": words})
+	waitUntil(t, "the question to reach the model", func() bool { asked, _, _, _ := held.state(); return len(asked) == 1 })
+	// As cmd/dispatch's shutdown does: the process's lifetime ends at the signal, and the wait for
+	// the server's background work runs after the HTTP drain.
+	stop()
+	waited := make(chan struct{})
+	go func() {
+		served.waitBackground()
+		close(waited)
+	}()
+	testwait.Receive(t, "the server's background work to end, a short answer in flight among it", waited)
+	names, code := rig.terminal(t, run)
+	if !strings.Contains(code, contracts.GoingErrorServerRestarted) {
+		t.Errorf("a run in flight at shutdown ended %v (%s), want %s", names, code, contracts.GoingErrorServerRestarted)
+	}
+	if _, ended, _, _ := held.state(); !slices.Equal(ended, []string{words}) {
+		t.Errorf("the answers whose context ended are %q, want the run's own", ended)
+	}
+	var cancelled bool
+	if err := database.Pool.QueryRow(context.Background(), `select cancelled_at is not null from going_requests where id = $1::uuid`, run).Scan(&cancelled); err != nil || cancelled {
+		t.Errorf("the run's record reads cancelled %t (%v), want it not cancelled: shutdown is no cancel of its person's", cancelled, err)
+	}
 }
 
 // answerStreamBytes is going's answerStreamLimit, 4 MiB, which the stream rows cross and keep

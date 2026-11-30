@@ -120,6 +120,48 @@ func (s *answerStream) count(name string) int {
 	return found
 }
 
+// answer is the answer the reader is shown: the text of the frames after the stream's replace
+// frame, which voids every frame of the answer before it, or of every frame where it holds none.
+func (s *answerStream) answer() string {
+	var out strings.Builder
+	for _, event := range s.events[slices.Index(s.names(), contracts.GoingEventReplace)+1:] {
+		if data, ok := event.Data.(going.TextData); ok {
+			out.WriteString(data.Text)
+		}
+	}
+	return out.String()
+}
+
+// replaced checks that the stream holds one replace frame, after the text frames of the answer
+// the check refused and nothing else, where want is 1, and none where it is 0.
+func (s *answerStream) replaced(t *testing.T, want int) {
+	t.Helper()
+	names := s.names()
+	if got := s.count(contracts.GoingEventReplace); got != want {
+		t.Errorf("stream %v holds %d replace frames, want %d", names, got, want)
+		return
+	}
+	at := slices.Index(names, contracts.GoingEventReplace)
+	if want == 1 && (at == 0 || slices.ContainsFunc(names[:at], func(name string) bool { return name != contracts.GoingEventText })) {
+		t.Errorf("stream %v, want the refused answer's text frames before its replace frame, and nothing else", names)
+	}
+}
+
+// streamedRefusals is how many replace frames the stream of replies sends where call askedAt
+// asks again: one where the refused reply, the one served just before that call, is an answer
+// that streamed, as every answer does but one that opens with the no-answer words, which waits
+// for its reply to be accepted; none where that answer waited, or where no call asks again.
+func streamedRefusals(replies []goingtest.Reply, askedAt int) int {
+	if askedAt < 1 {
+		return 0
+	}
+	refused := replies[askedAt-1].Final
+	if refused == nil || strings.HasPrefix(strings.TrimSpace(refused.Answer), "Dispatch holds no answer") {
+		return 0
+	}
+	return 1
+}
+
 // first is the first event of that name, and fails the test when the stream holds none.
 func (s *answerStream) first(t *testing.T, name string) going.Event {
 	t.Helper()
@@ -463,9 +505,10 @@ func TestTheShortAnswerNamesEachItemByItsKey(t *testing.T) {
 // of no answer, or one that writes no count, is asked to make that read first; and beside a block
 // the server does not draw, before any read, a reply of no answer is asked to make a read that
 // fills the chart the words ask for, as with no block. A reply that gives the counts, and one
-// beside no block after the read, are accepted at once. The reader is shown the reply the run
-// accepts and no word of a refused one: the answer to words that name a chart waits whole until
-// its reply is checked.
+// beside no block after the read, are accepted at once. The answer to words that name a chart
+// streams as every answer does: a refused reply whose answer streamed is voided by one replace
+// frame, and one that opens with the no-answer words waited, so its stream holds none; the
+// reader is shown the reply the run accepts alone, after any replace frame.
 func TestTheShortAnswerIsCheckedAgainstTheReadThatFillsItsBlock(t *testing.T) {
 	const (
 		words    = "Show a chart of the DEMO project's issues by status."
@@ -593,9 +636,12 @@ func TestTheShortAnswerIsCheckedAgainstTheReadThatFillsItsBlock(t *testing.T) {
 			if reads != c.reads {
 				t.Errorf("the run read the progress %d times, want %d", reads, c.reads)
 			}
-			// The text frames escape every punctuation byte, the full stop among them.
-			if got, want := stream.text(), strings.ReplaceAll(c.answer, ".", `\.`); got != want {
-				t.Errorf("the reader was shown %q, want the reply the run accepted alone, %q", got, want)
+			// A refused answer that streamed is voided by one replace frame, and the reader is
+			// shown the reply the run accepted alone after it. The text frames escape every
+			// punctuation byte, the full stop among them.
+			stream.replaced(t, streamedRefusals(c.replies, c.askedAt))
+			if got, want := stream.answer(), strings.ReplaceAll(c.answer, ".", `\.`); got != want {
+				t.Errorf("the reader was shown %q as the answer, want the reply the run accepted alone, %q", got, want)
 			}
 			outcome := stream.reported(t)
 			if outcome.StructuredOutput != going.StructuredOutputAccepted || outcome.Final == nil || outcome.Final.Answer != c.answer {
@@ -608,8 +654,9 @@ func TestTheShortAnswerIsCheckedAgainstTheReadThatFillsItsBlock(t *testing.T) {
 // TestTheShortAnswerBesideAChartItsReadCannotFillGivesTheCounts: the server drops a chart whose
 // spec names a table that the read it names does not hold (Block.Fill), so the reader is shown the
 // words alone. Where the run made that read and it holds the counts the question asks for, words
-// that give none of them are asked for once more, as they are beside a chart that read fills, and
-// the reader is shown the reply with the counts.
+// that give none of them are asked for once more, as they are beside a chart that read fills.
+// Those words streamed, so one replace frame voids them, and the reader is shown the reply with
+// the counts alone after it.
 func TestTheShortAnswerBesideAChartItsReadCannotFillGivesTheCounts(t *testing.T) {
 	const (
 		words   = "Show a chart of the DEMO project's issues by status."
@@ -642,9 +689,10 @@ func TestTheShortAnswerBesideAChartItsReadCannotFillGivesTheCounts(t *testing.T)
 	if got := model.Calls(); got != 3 {
 		t.Fatalf("model served %d calls, want 3: words that give none of the counts the read holds are asked for again, also beside a chart that names a table the read does not hold", got)
 	}
+	stream.replaced(t, 1)
 	// The text frames escape every punctuation byte, the full stop among them.
-	if got, want := stream.text(), strings.ReplaceAll(counts, ".", `\.`); got != want {
-		t.Errorf("the reader was shown %q, want the reply with the counts alone, %q", got, want)
+	if got, want := stream.answer(), strings.ReplaceAll(counts, ".", `\.`); got != want {
+		t.Errorf("the reader was shown %q as the answer, want the reply with the counts alone, %q", got, want)
 	}
 }
 
@@ -734,10 +782,11 @@ func TestTheShortAnswerOfNoAnswerBesideNoBlockIsAccepted(t *testing.T) {
 // the same conversation: where the run can make a read that fills the block the words ask for,
 // with a sentence that names that read and asks for the answer with the counts it holds, and
 // otherwise with one that asks for the answer without a number no read returned and without
-// naming a chart. The answer to words that name a chart, a table or a count waits whole until its
-// reply is checked, so the reader is shown the reply the run accepts, no word of a refused one,
-// and no replace frame. An answer of no answer beside a chart whose read holds the answer is the
-// first row of TestTheShortAnswerIsCheckedAgainstTheReadThatFillsItsBlock, so it is no row here.
+// naming a chart. The answer to words that name a chart, a table or a count streams as every
+// answer does, so a refused reply's answer has streamed: its stream holds one replace frame,
+// which voids it, and the reader is shown the reply the run accepts alone after that frame. An
+// answer of no answer beside a chart whose read holds the answer is the first row of
+// TestTheShortAnswerIsCheckedAgainstTheReadThatFillsItsBlock, so it is no row here.
 func TestTheShortAnswerToAChartQuestionEndsWithCountsFromAReadOrItsChart(t *testing.T) {
 	t.Parallel()
 	const (
@@ -901,7 +950,7 @@ func TestTheShortAnswerToAChartQuestionEndsWithCountsFromAReadOrItsChart(t *test
 			noRead:  true,
 		},
 		{
-			name:     "a count a read returned, then one no read returned, to a how-many question waits whole and is asked to read",
+			name:     "a count a read returned, then one no read returned, to a how-many question streams, is replaced and is asked to read",
 			question: "how many issues are in progress in DEMO",
 			replies:  []goingtest.Reply{read, reply("DEMO has 8 issues in progress and 30 open.", none), reply("DEMO has 8 issues in progress.", none)},
 			askedAt:  2,
@@ -910,7 +959,7 @@ func TestTheShortAnswerToAChartQuestionEndsWithCountsFromAReadOrItsChart(t *test
 			reads:    1,
 		},
 		{
-			name:     "a count a read returned, then one no read returned, to a count question waits whole and is asked to read",
+			name:     "a count a read returned, then one no read returned, to a count question streams, is replaced and is asked to read",
 			question: "count the open issues of DEMO",
 			replies:  []goingtest.Reply{read, reply("DEMO holds 9 issues to do and 12 in review.", none), reply("DEMO holds 9 issues to do.", none)},
 			askedAt:  2,
@@ -1000,13 +1049,12 @@ func TestTheShortAnswerToAChartQuestionEndsWithCountsFromAReadOrItsChart(t *test
 			if reads != c.reads {
 				t.Errorf("the run read the progress %d times, want %d", reads, c.reads)
 			}
-			// The text frames escape every punctuation byte, the full stop among them.
-			if got, want := stream.text(), cmp.Or(c.shown, strings.ReplaceAll(c.answer, ".", `\.`)); got != want {
-				t.Errorf("the reader was shown %q, want the reply the run accepted alone, %q", got, want)
-			}
-			// No reply the check refused had streamed a word, so nothing was replaced.
-			if got := stream.count(contracts.GoingEventReplace); got != 0 {
-				t.Errorf("stream %v holds %d replace frames, want none: the answer waits whole until its reply is checked", stream.names(), got)
+			// A refused reply's answer streamed, so one replace frame voids it, and the reader is
+			// shown the reply the run accepted alone after it. The text frames escape every
+			// punctuation byte, the full stop among them.
+			stream.replaced(t, streamedRefusals(c.replies, c.askedAt))
+			if got, want := stream.answer(), cmp.Or(c.shown, strings.ReplaceAll(c.answer, ".", `\.`)); got != want {
+				t.Errorf("the reader was shown %q as the answer, want the reply the run accepted alone, %q", got, want)
 			}
 			outcome := stream.reported(t)
 			if outcome.StructuredOutput != going.StructuredOutputAccepted || outcome.Final == nil || outcome.Final.Answer != c.answer {
@@ -2090,7 +2138,10 @@ func (d *deadlineTransport) sent() ([]time.Time, int) {
 // share is made at once while the share is unspent, and a quota of 1 token a minute paces calls
 // rather than refusing them all; a quota that cannot pace the next call inside the time left
 // ends that run as the deadline does, and no call is made: the quota is taken before the request
-// goes out. The clock stands still, so the second run finds the first run's token still spent.
+// goes out. The time left is the 10 s the caller's context gives the second run, as a server's
+// window of a run puts its deadline on the run's context; the run's own window is far longer
+// than any wait the quota asks. The clock stands still, so the second run finds the first run's
+// token still spent.
 func TestRunEndsWithTheDeadlineWhenTheQuotaCannotPaceTheCall(t *testing.T) {
 	frozen := time.Now()
 	model := goingtest.NewModel(t, answer("The first run's answer."))
@@ -2109,14 +2160,16 @@ func TestRunEndsWithTheDeadlineWhenTheQuotaCannotPaceTheCall(t *testing.T) {
 	}
 
 	second := &answerStream{}
-	if err := answerer.Run(t.Context(), testReads().request("who owns the broadcast order now", second), second.emit); err != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := answerer.Run(ctx, testReads().request("who owns the broadcast order now", second), second.emit); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	if got := second.code(t); got != contracts.GoingErrorAnswerDidNotArrive {
 		t.Errorf("error code = %s, want %s", got, contracts.GoingErrorAnswerDidNotArrive)
 	}
 	if got := model.Calls(); got != 1 {
-		t.Errorf("model served %d calls, want the first run's one alone: the quota could pace no second call within the run's %s", got, contracts.GoingRunWindow)
+		t.Errorf("model served %d calls, want the first run's one alone: the quota could pace no second call within the 10 s its caller left it", got)
 	}
 }
 
@@ -2207,10 +2260,10 @@ func TestARunsEstimateCountsTheToolsItSends(t *testing.T) {
 // quota drew for it - its prompt and its reply, with the reasoning a provider counts apart from
 // the completion tokens - is charged the rest as it ends, and the next run waits for it. Of a
 // share of 100,000 tokens a minute, a call that spent 200,000, 139,000 of them reasoning the
-// provider counts apart, leaves the next run a minute's wait, which its window cannot hold, so it
-// is refused as the deadline ends a run and makes no call. A call that spent 61,000, its
-// reasoning among its completion tokens, leaves the next run room, and it makes its call. The
-// pacer's clock stands still, so the share earns nothing back.
+// provider counts apart, leaves the next run a minute's wait, which the 10 s its caller's context
+// leaves it cannot hold, so it is refused as the deadline ends a run and makes no call. A call
+// that spent 61,000, its reasoning among its completion tokens, leaves the next run room, and it
+// makes its call. The pacer's clock stands still, so the share earns nothing back.
 func TestEachCallIsChargedWhatItSpentPastItsDraw(t *testing.T) {
 	for _, c := range []struct {
 		name, usage string
@@ -2239,7 +2292,9 @@ func TestEachCallIsChargedWhatItSpentPastItsDraw(t *testing.T) {
 			}
 			first.ended(t)
 			second := &answerStream{}
-			if err := answerer.Run(t.Context(), testReads().request("who owns the broadcast order now", second), second.emit); err != nil {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			if err := answerer.Run(ctx, testReads().request("who owns the broadcast order now", second), second.emit); err != nil {
 				t.Fatalf("Run: %v", err)
 			}
 			if c.calls == 1 {

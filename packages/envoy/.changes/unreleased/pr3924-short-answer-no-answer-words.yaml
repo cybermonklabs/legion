@@ -34,13 +34,11 @@ body: |-
   still make one, and otherwise to answer without such a number and without naming a chart or a
   table. The model is asked for a refused answer once more. Where that refusal asks it to call a
   read that no block of the answer has the server make, and the run has made none of the reads it
-  names, the call that answers must call one of them, so the answer cannot skip the read. The
-  short answer to words that ask for a chart, a table, a metric, a progress block or a count
-  reaches the reader
-  whole once its reply is checked, so a refused reply of such words reaches no reader. Every
-  other short answer, but one that opens with "Dispatch holds no answer", streams as the model
-  writes it;
-  where the check refuses one some of whose words had already streamed, the stream carries a
+  names, the call that answers must call one of them, so the answer cannot skip the read. Every
+  short answer, to words of any kind, a chart, a table, a metric, a progress block or a count
+  among them, but one that opens with "Dispatch holds no answer", streams as the model writes
+  it, and the check reads its whole reply as the stream ends; where the check refuses one some
+  of whose words had already streamed, the stream carries a
   `replace` frame before the answer the model is asked for again, which voids every text, item,
   cut, changed and none frame before it, and the bar's card then shows that answer alone with the
   line "Dispatch checked the first answer and replaced it." An answer that writes a count a read of

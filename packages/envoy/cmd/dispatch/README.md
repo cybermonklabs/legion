@@ -168,6 +168,13 @@ Each item below names a variable, then its purpose.
   The boot line of a measured model says whether the record chose it.
   The token file is read on every call and never at boot, so a rotation needs no restart; a file that is absent or empty at a call fails that call as the decision model that cannot be reached, with no request made, and the capability route reports it unreachable.
 
+- `DISPATCH_GOING_RUN_WINDOW`
+
+  How long one short answer of the command bar may take from the `POST` that asked it, a positive Go duration such as `3s`: the window each run's record keeps as `going_requests.ends_at` (Answering a question, below).
+  Unset, it is `20m0s` (`contracts.GoingRunWindow`), the time four model calls of a background run may take, which no card a person waits on meets.
+  A value that does not parse, one at or below zero, or one above `20m0s` refuses boot, naming the setting: the answer's model calls stop at 20 minutes whatever the record's window says.
+  A test sets it short, so a run whose model never replies ends within seconds.
+
 - `DISPATCH_MAX_LIVE_ROOMS`, `DISPATCH_MAX_DOC_CONNECTIONS`
 
   Each process's own caps on the document rooms it holds in memory and the browser connections to them, so two processes of one deployment hold up to twice each;
@@ -5098,20 +5105,21 @@ a target of that scheme that is no RFC 3339 time is reduced to its words as ever
 An answer is cut at 120 words with `cut`, one the model wrote no text for at all ends `none`, and either way `end` closes the stream.
 Where the server's check refuses a short answer some of whose words had already streamed, the run writes `replace` once, which voids every `text`, `item`, `cut`, `changed` and `none` frame before it, and the answer the model is asked for again follows from its first word.
 
-A run has 30 seconds, and that window belongs to the record:
+A run has 20 minutes (`DISPATCH_GOING_RUN_WINDOW`, above), and that window belongs to the record:
 `going_requests.ends_at` is written by the `POST`, never held as a timer in the process running the answer.
 A pod that dies mid-run therefore stores no terminal frame, and the next reader on any pod ends the stream itself with `error` `ANSWER_DID_NOT_ARRIVE`, as the maintenance sweep does for a run nobody reads (Background loops, above), which also deletes a run an hour old.
 At that moment the running answer, a reader and the sweep may each try to end one run, so the table settles which of them does rather than whichever is first:
 `going_events` carries a partial unique index over the run for a terminal frame name, every terminal write is an insert that does nothing on a conflict, and the writer that loses reads the stored frame and reports that one.
 So a reader sees exactly one ending, never two and never none.
+A run still answering when its server shuts down is ended by that server, after the HTTP drain: it stores `error` `SERVER_RESTARTED` as the run's ending with the same terminal write, then stops the answer, so a reader on any pod reads the frames the run stored and then that ending, and the shutdown waits for no run's window (`endGoingRunsAtShutdown`, `api/going_routes.go`).
 
 The delete of a comment or an issue message whose text a run gave its model ends that run's stream for every reader after it, as the stream route's description in `GET /api/v1` says (`goingWithdrawal`, `internal/dispatch/api/going.go`).
 
 The short answer and its decision call stay in this server, each run bounded (`api/going_quick.go`).
 The answer is one request of one person, a loop of at most 4 model calls with its searches and reads between them.
 A run is its person's one question in flight, so a newer `POST` of the same credential ends the one before as its cancel does, its record marked cancelled;
-a server answers 32 runs at once, and the next waits for a free slot within its 30 seconds, its decision call too, ending `ANSWER_DID_NOT_ARRIVE` where the window ends first;
-the 30 seconds bound the whole loop, all its calls together, not each call; each call's stream is read up to 4 MiB, past which the run fails `ANSWER_FAILED`; and the answerer paces its calls to 25% of `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE`, the agent's runs taking the rest: each call is charged a quarter of the characters of its prompt, its tool definitions and the tool output so far before it is made, and the tokens it spent past that, its reasoning among them, as it ends, which the next calls wait out (`going/pacer.go`, the agent's pacer too).
+a server answers 32 runs at once, and the next waits for a free slot within its window, its decision call too, ending `ANSWER_DID_NOT_ARRIVE` where the window ends first;
+the window bounds the whole loop, all its calls together: 20 minutes, the time four model calls of a background run may take (`modelCallTime`, five minutes, `going/agent/levels.go`), which no card a person waits on meets, so it ends only a run whose model service holds a call open and that nobody stopped, and the person stops a run at any time; each call's stream is read up to 4 MiB, past which the run fails `ANSWER_FAILED`; and the answerer paces its calls to 25% of `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE`, the agent's runs taking the rest: each call is charged a quarter of the characters of its prompt, its tool definitions and the tool output so far before it is made, and the tokens it spent past that, its reasoning among them, as it ends, which the next calls wait out (`going/pacer.go`, the agent's pacer too).
 
 Words that are an issue's key, or the very key, title or name of a hit the keyword search finds for them, are the fast tier: the run stores that hit's `item` frame and `end`, and asks no model at all, neither the decision model nor the answer.
 With a measured decision model configured, a run of any other words first makes one decision call, bounded at one second.

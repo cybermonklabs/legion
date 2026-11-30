@@ -23,8 +23,8 @@ const partialHead = 64
 // The SDK parses the whole reply so far on every text delta of a structured call: it copies the
 // text and scans each byte of it, and hands each snapshot on, which its own check and the run's
 // OnPartial read whole again. Over one reply that is work in the square of its length: a 4 MiB
-// reply in 32 KiB deltas was 130 parses and 280 MB scanned, past the 30 s the command bar gives
-// an answer under the race detector, before its 4 MiB StreamLimit was ever reached. So nothing is
+// reply in 32 KiB deltas was 130 parses and 280 MB scanned, more than 30 s of the command bar's
+// answer under the race detector before its 4 MiB StreamLimit was ever reached. So nothing is
 // parsed of a reply whose first byte that is not white space can start no JSON value: such a
 // reply is no JSON, which ParseComplete refuses whatever its snapshots said. And past
 // partialEveryDelta a snapshot is parsed only once the text has grown by half since the last.

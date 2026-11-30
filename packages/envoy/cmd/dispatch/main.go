@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
@@ -425,6 +426,10 @@ type bootConfig struct {
 	// (DISPATCH_DECISION_MODEL, _ENDPOINT and _TOKEN_FILE), checked whole; newDecider builds it,
 	// or none, which the server says at boot rather than refusing to start.
 	Decision decisionConfig
+	// GoingRunWindow is how long one short answer of the command bar may take from the POST that
+	// asked it (DISPATCH_GOING_RUN_WINDOW): contracts.GoingRunWindow unless the setting names
+	// another, which the router hands the API (api.Deps.GoingRunWindow).
+	GoingRunWindow time.Duration
 }
 
 func main() {
@@ -2023,6 +2028,9 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if boot.SearchFillOff, err = searchFillOff(env); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.GoingRunWindow, err = goingRunWindow(env); err != nil {
+		return bootConfig{}, err
+	}
 	for _, setting := range []struct {
 		name   string
 		target *time.Duration
@@ -2645,6 +2653,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.OutboxPublishes = !boot.NATSDisabled
 	built.DevSignIn = boot.DevSignIn
 	built.APIV1End = boot.APIV1End
+	built.GoingRunWindow = boot.GoingRunWindow
 	return built
 }
 
@@ -2702,6 +2711,24 @@ func apiV1End(env settingValues) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("DISPATCH_API_V1_END=%q is not an RFC 3339 time, such as 2027-01-01T00:00:00Z; leave it unset for no end of /api/v1", raw)
 	}
 	return end, nil
+}
+
+// goingRunWindow reads DISPATCH_GOING_RUN_WINDOW, how long one short answer may take, as a Go
+// duration once whitespace at either end is trimmed; unset or empty, it is
+// contracts.GoingRunWindow. A value that is no duration, one at or below zero, or one above
+// contracts.GoingRunWindow refuses startup, naming the variable: no run could be answered in a
+// window at or below zero, and the answerer stops its model calls at contracts.GoingRunWindow
+// whatever the record's window says.
+func goingRunWindow(env settingValues) (time.Duration, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_GOING_RUN_WINDOW"))
+	if raw == "" {
+		return contracts.GoingRunWindow, nil
+	}
+	window, err := time.ParseDuration(raw)
+	if err != nil || window <= 0 || window > contracts.GoingRunWindow {
+		return 0, fmt.Errorf("DISPATCH_GOING_RUN_WINDOW=%q (expected a positive Go duration of at most %s, such as 3s; leave it unset for the %s window)", raw, contracts.GoingRunWindow, contracts.GoingRunWindow)
+	}
+	return window, nil
 }
 
 // searchFillDeferredLine is the line a process logs once at boot when DISPATCH_SEARCH_FILL=off
