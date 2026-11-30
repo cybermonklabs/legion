@@ -94,12 +94,12 @@ func assertStands(t *testing.T, tasks map[string]record.PlanTask, task string, s
 // the step the agent runs, as the route reads it from the claim, and never of the step that waits:
 // task a's step waits for the agent tester, which runs m's tester's step, and a comes before m in
 // task id order. The tester's move back to implementing returns m to its implementer's step and
-// leaves a at its step.
+// leaves a at its step; the tester's pass makes m done, and a is not done.
 //
 // The fault it catches is a worker's call taken as the work of a step whose start waits for its
 // agent (its control: the issue's read of its running steps without the filter of the wait, so the
 // route reads the tester's step as a's, and the move back is refused, a's task having no
-// implementer's step).
+// implementer's step, and the pass makes a done, whose step never started).
 func TestAStepThatWaitsIsNoRunningStepOfItsAgentsCalls(t *testing.T) {
 	const key = "LEGION-212"
 	t.Run("the move back", func(t *testing.T) {
@@ -114,6 +114,17 @@ func TestAStepThatWaitsIsNoRunningStepOfItsAgentsCalls(t *testing.T) {
 		}
 		tasks := plannedTasks(t, h, key)
 		assertStands(t, tasks, "m", record.TaskRunning, 1)
+		assertStands(t, tasks, "a", record.TaskRunning, 1)
+	})
+	t.Run("the completion", func(t *testing.T) {
+		h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
+		seedAWaitsForTheTester(t, h, key)
+		tester := newLiveClaim(t, h, key, claim.RoleTester)
+
+		completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
+			HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}))
+		tasks := plannedTasks(t, h, key)
+		assertStands(t, tasks, "m", record.TaskDone, 2)
 		assertStands(t, tasks, "a", record.TaskRunning, 1)
 	})
 }

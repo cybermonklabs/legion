@@ -93,7 +93,7 @@ var issuePullRequestReads = []string{"PullRequest", "PullRequestRow"}
 var pullRequestReaders = map[readerSite]pullRequestReader{
 	{file: "internal/admit/admit.go", fn: "Admission.readmit"}: {reads: []string{"PullRequest"}, class: theIssues, part: "P8",
 		test: "TestAReadmittedOrphanCarriesEachTasksPullRequest"},
-	{file: "internal/api/handoff_position.go", fn: "server.handoffPosition"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P5",
+	{file: "internal/api/handoff_position.go", fn: "server.handoffPosition"}: {reads: []string{"TaskPullRequestRows"}, class: itsAgent, part: "P5",
 		test: "TestACompletionsKeyNamesItsTasksPhase"},
 	{file: "internal/daemon/issue_reads.go", fn: "issueRecord"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P5",
 		test: "TestTheReadJudgesTheNamedTaskElseTheImplementersElseTheOneThatMerges"},
@@ -111,8 +111,6 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestTheMergeOfAnIssueIsItsMergingTasksPullRequest"},
 	{file: "internal/workflow/effects.go", fn: "PhaseFinished"}: {reads: []string{"MergePullRequestRow"}, class: theMerge, part: "P4",
 		test: "TestTheMergeOfAnIssueIsItsMergingTasksPullRequest"},
-	{file: "internal/workflow/engine.go", fn: "Engine.handoff"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P5",
-		test: "TestTwoCompletionsOfOneRoleAreOfTheirOwnTasks"},
 	{file: "internal/workflow/engine.go", fn: "Engine.backward"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P5",
 		test: "TestAWorkersMoveBackOfAPlanOfOneTaskNamesItsTask"},
 	{file: "internal/workflow/engine.go", fn: "Engine.signOff"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P5",

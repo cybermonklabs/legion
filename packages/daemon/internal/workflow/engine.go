@@ -1314,7 +1314,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	if err != nil {
 		return intake.Result{}, err
 	}
-	pr, err := e.store.PullRequestRow(ctx, tx, fact.Issue)
+	pr, err := e.scopePullRequest(ctx, tx, s)
 	if err != nil {
 		return intake.Result{}, err
 	}

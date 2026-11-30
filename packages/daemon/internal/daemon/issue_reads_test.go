@@ -132,7 +132,7 @@ func TestAHandoffCompletionReadsThatIssuesPullRequestAlone(t *testing.T) {
 		<-stopped
 	}()
 
-	w.handoffCompleted("CAPTURE-1")
+	w.handoffCompleted("CAPTURE-1", "")
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		if _, pr := capturePhase(t, pool); pr.HeadSHA == "pushed" {
