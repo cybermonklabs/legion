@@ -74,10 +74,11 @@ func rowCount(t *testing.T, pool *store.Pool) int {
 	return count
 }
 
-// recent is the passes of the last day as the API answers them.
+// recent is the passes of the last day as the API answers them, with the live window every server
+// the deployment builds judges a process by (processes.LiveWindow).
 func recent(t *testing.T, pool *store.Pool) []PassRecord {
 	t.Helper()
-	passes, err := RecentPasses(t.Context(), pool)
+	passes, err := RecentPasses(t.Context(), pool, processes.LiveWindow)
 	if err != nil {
 		t.Fatalf("read the recent passes: %v", err)
 	}
