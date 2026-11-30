@@ -8,7 +8,7 @@ import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
 import { issueAddress } from "../issue-address";
 import { NoTooltips } from "../NoTooltips";
-import { blocksKey, useOutlineReads } from "../outline-reads";
+import { blocksKey, CHECK_RESULTS_LINE, useOutlineReads } from "../outline-reads";
 import { presetView } from "../presets";
 import type { ReadCheck } from "../verification-filter/statement-state";
 import {
@@ -70,6 +70,13 @@ export function ViewVerificationSlot({
     () => (typed ? presetView(root, "verification", "", named).root : undefined),
     [named, root, typed]
   );
+  // The line of each check's own results read an act of the reader's sent that stands failed,
+  // which the body draws over its tree beside its own: its line of earlier results sends one
+  // (dispatch://INFRA-6679 K1).
+  const checkLines = useMemo(
+    () => failed.filter((line) => line.key.startsWith(CHECK_RESULTS_LINE)),
+    [failed]
+  );
   // Whether the view draws a row of the node the address names, which the stage is told by the
   // rule for refused reads (`useTellsAddressDrawn`). The view draws a line of its own for the
   // coverage read, the results read and, where the results read holds a check, its document's
@@ -96,6 +103,7 @@ export function ViewVerificationSlot({
           // body's landing reads: a reader who acted keeps the page as they left it.
           {...(acts === undefined ? {} : { addressActs: acts })}
           {...(tells ? { addressed } : {})}
+          checkLines={checkLines}
           checks={checks}
           context={view.context}
           namesLine={names}

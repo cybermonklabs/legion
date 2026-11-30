@@ -3,6 +3,7 @@ import {
   type MouseEvent,
   type ReactNode,
   type RefObject,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -39,6 +40,7 @@ import {
 } from "../../refs/reference-names";
 import { parseNodeReference } from "../../refs/routes";
 import { appKeymap } from "../../shell/keymap";
+import { useActReads } from "../act-reads";
 import { agentRoleWord } from "../agent-role";
 import { CutWords } from "../CutWords";
 import { chipName } from "../first-line";
@@ -48,7 +50,7 @@ import { NodeGlyph } from "../NodeGlyph";
 import { NODE_EDITED_MARKS } from "../NodeRow";
 import { DeletedLine, NodeParentLine } from "../node-line";
 import { shortDay } from "../node-time";
-import type { OutlineReads } from "../outline-reads";
+import { CHECK_RESULTS_LINE, NO_FAILED_READS, type OutlineReads } from "../outline-reads";
 import { authorText, pageChrome } from "../page-structure";
 import {
   authorKind,
@@ -65,7 +67,7 @@ import {
   VERIFICATION_WORDS,
 } from "../page-words";
 import { RowText } from "../RowText";
-import { FailedReadLine } from "../slots/failed-read-line";
+import { FAILED_READ_RETRY, FailedReadLine } from "../slots/failed-read-line";
 import { useAddressActed, useAddressLanding } from "../spec-filter/address-landing";
 import { moveToRow } from "../useTreeKeymap";
 import {
@@ -109,6 +111,23 @@ export interface FailedRead {
   readonly failure: number;
   readonly retry: () => void;
   readonly retrying: boolean;
+}
+
+/** What a check's line of earlier results reads beside the view's own reads
+ *  (dispatch://INFRA-6679 K1): the view reads each check's drawn result whole and every other one
+ *  with its standing fields alone (`results=drawn`), so the line's press reads the check's own
+ *  results whole (`results?check=<block id>`, an act of the reader's, `act-reads.tsx`), which the
+ *  page's tree takes in place of the view's row of that check (`useIssueTree`'s `withWholeChecks`).
+ *  What their words cite is then among the addresses of the view's drawn nodes, which the page's
+ *  names read is asked for (`useIssueTree`'s `viewReferences`), so no reference in them reads its
+ *  own name (R8). */
+interface EarlierReads {
+  /** Asks the results of the check with block id `block` whole. */
+  readonly read: (block: string) => void;
+  /** The block id of each check whose own results read stands failed and does not run again
+   *  (`checkLines`): its line of earlier results is open and draws nothing, and its Retry is the
+   *  failed read's line's. */
+  readonly refused: ReadonlySet<string>;
 }
 
 /** Whether a words query is typed: not empty once trimmed, which is how `presetView` reads a
@@ -179,6 +198,7 @@ export function queryTyped(query: string): boolean {
 export function VerificationFilterBody({
   addressActs,
   addressed,
+  checkLines = NO_FAILED_READS,
   checks,
   context,
   namesLine,
@@ -198,6 +218,13 @@ export function VerificationFilterBody({
    *  of it with the reader's chip applied (`tell`), before the browser paints and again as what
    *  it draws changes, once all three reads have answered (`slots/view-verification.tsx`). */
   addressed?: { readonly named: ReadonlySet<string>; readonly tell: (drawn: boolean) => void };
+  /** The line of each check's own results read that an act of the reader's sent and that stands
+   *  failed (`useOutlineReads`' `failed` whose key begins `CHECK_RESULTS_LINE`): a press on a
+   *  check's line of earlier results sends one (`EarlierReads`). The body draws them over the
+   *  tree after the names' line, as the outline draws them after its own, and the Retry of a line
+   *  this body's press sent takes the focus once for each failure it says, as the answer to that
+   *  press. None where the body is drawn without the page's acts. */
+  checkLines?: OutlineReads["failed"];
   /** The issue's checks with the results recorded against them, as the view's results read
    *  answers them (`GET /api/v1/issues/{key}/results`, `results=drawn`: each check's drawn result
    *  whole and every other one with its standing fields alone), which the page has already read
@@ -284,7 +311,8 @@ export function VerificationFilterBody({
   // The lines the body says over the tree: each read that failed before it first answered, by
   // its name with the press that asks it alone again and whether it runs again, in the body's
   // own order (`VERIFICATION_READS`) whatever order the reads are given in, then the names' line
-  // (`namesLine`), as the outline draws it after the lines of the reads its rows come from
+  // (`namesLine`), then the line of each check's own results read that stands failed
+  // (`checkLines`), as the outline draws them after the lines of the reads its rows come from
   // (`outline-reads.ts`'s `useOutlineReads`).
   const failed = reads.state === "failed" ? reads.failed : undefined;
   const failedLines = [
@@ -303,7 +331,49 @@ export function VerificationFilterBody({
           ];
     }),
     ...namesLine,
+    ...checkLines,
   ];
+  // What a check's line of earlier results reads (`EarlierReads`): the check's own results, an act
+  // of the reader's (`act-reads.tsx`), which every reader of the page's tree reads once, and which
+  // this body's slot hands it through its tree and `checkLines`. The checks this body's own
+  // presses read are kept (`pressedChecks`), so only a failure of one of those moves the focus,
+  // never one an act on another view met.
+  const { drew } = useActReads();
+  const pressedChecks = useRef(new Set<string>());
+  const earlierReads = useMemo<EarlierReads>(
+    () => ({
+      read: (block) => {
+        pressedChecks.current.add(block);
+        drew({ checks: [block], names: [] });
+      },
+      refused: new Set(
+        checkLines.flatMap((line) =>
+          line.retrying ? [] : [line.key.slice(CHECK_RESULTS_LINE.length)]
+        )
+      ),
+    }),
+    [checkLines, drew]
+  );
+  // A check's own results read this body's press sent that failed: its line's Retry takes the
+  // focus, as the answer to that press, once for each failure it says (`FailedRead.failure`), as
+  // the outline's does for its own acts (`IssueTree.tsx`), and keeps it while the read runs again.
+  const body = useRef<HTMLDivElement>(null);
+  const focusedFailures = useRef(new Map<string, number>());
+  const refusal = checkLines.find(
+    (line) =>
+      pressedChecks.current.has(line.key.slice(CHECK_RESULTS_LINE.length)) &&
+      line.failure > (focusedFailures.current.get(line.key) ?? 0)
+  );
+  const refusalKey = refusal?.key;
+  const refusalFailure = refusal?.failure;
+  useEffect(() => {
+    if (refusalKey === undefined || refusalFailure === undefined) return;
+    focusedFailures.current.set(refusalKey, refusalFailure);
+    const line = [
+      ...(body.current?.querySelectorAll<HTMLElement>("[data-verification-unreadable]") ?? []),
+    ].find((element) => element.dataset.verificationUnreadable === refusalKey);
+    line?.querySelector<HTMLElement>(FAILED_READ_RETRY)?.focus();
+  }, [refusalFailure, refusalKey]);
   // Whether a row of the address's node is drawn: a statement, a check, or another row.
   useLayoutEffect(() => {
     if (!answered || addressed === undefined) return;
@@ -470,7 +540,7 @@ export function VerificationFilterBody({
     if (acted) event.preventDefault();
   };
   const drawnBody = (
-    <div className={BODY} data-verification-body="">
+    <div className={BODY} data-verification-body="" ref={body}>
       {/* Each line, the page's one line for a failed read (`FailedReadLine`): its words and a
           Retry that asks its read alone again. The view's own reads' lines stand in the body's
           own order whatever order the reads are given in, since the stage the view is drawn in
@@ -530,6 +600,7 @@ export function VerificationFilterBody({
               {shown.map((statement) => (
                 <Statement
                   context={context.has(statement.node.id)}
+                  earlierReads={earlierReads}
                   key={statement.node.id}
                   onPress={press}
                   onPressChecks={pressChecks}
@@ -558,6 +629,7 @@ export function VerificationFilterBody({
               {loose.map((check) => (
                 <Check
                   check={check}
+                  earlierReads={earlierReads}
                   kept={table.kept.get(check.node.id) ?? NO_KEPT_RESULTS}
                   key={check.node.id}
                   loose={true}
@@ -1132,6 +1204,7 @@ function Headings(): ReactNode {
  */
 function Statement({
   context,
+  earlierReads,
   onPress,
   onPressChecks,
   presses,
@@ -1140,6 +1213,8 @@ function Statement({
   tabIndexFor,
 }: {
   context: boolean;
+  /** What its checks' lines of earlier results read (the body's `earlierReads`). */
+  earlierReads: EarlierReads;
   /** Sets the press of the check row with this id (the body's `press`). */
   onPress: (row: string, pressed: boolean | undefined) => void;
   /** Presses the facts of the checks of this statement's row, as Enter on it does (the body's
@@ -1218,6 +1293,7 @@ function Statement({
               return (
                 <Check
                   check={check}
+                  earlierReads={earlierReads}
                   kept={statement.kept.get(check.node.id) ?? NO_KEPT_RESULTS}
                   key={check.node.id}
                   loose={false}
@@ -1261,6 +1337,17 @@ function Statement({
  * other earlier result is, so the view draws no result the reader neither kept by the query nor
  * opened; the line opens them all, each drawn once.
  *
+ * The view reads each check's earlier results with their standing fields alone
+ * (dispatch://INFRA-6679 K1, `results=drawn`): enough for the count on the line, withdrawn ones
+ * among them, and for how the check stands, and nothing of who recorded them or what they saw.
+ * So the line's press, where an earlier result's words are not held, reads the check's own
+ * results whole (`EarlierReads.read`), and the line reads busy (`aria-busy`) from that press
+ * until the answer draws them in their order; a second press meanwhile asks nothing again and
+ * leaves the line open and busy. A read that failed leaves the line open with nothing under it,
+ * and its line over the tree says so with its Retry (`checkLines`). Once read they are the
+ * tree's, so the line shut and opened again draws them with no read. The focus alone, an
+ * address's included, never opens the line, so it reads nothing.
+ *
  * The facts of the check and of its results are drawn while the reader's focus is anywhere in
  * the row - its words, a link in them, its facts, its results, the line of earlier results or
  * the row itself - and while the reader has pressed them open, which is the rule the outline
@@ -1283,6 +1370,7 @@ function Statement({
  */
 function Check({
   check,
+  earlierReads,
   kept,
   loose,
   onPress,
@@ -1292,6 +1380,8 @@ function Check({
   tabIndex,
 }: {
   check: CheckReading;
+  /** What its line of earlier results reads (the body's `earlierReads`). */
+  earlierReads: EarlierReads;
   /** The ids of its earlier results a words query kept, which it draws under its latest result
    *  while its line of earlier results is shut (`keptChecks`); empty with no query, and for a
    *  check the query kept no earlier result of. */
@@ -1326,15 +1416,33 @@ function Check({
   const markPress = () => {
     drawnAtPress.current = opened;
   };
+  // Whether every earlier result is held with its words: one is not where the view read it with
+  // its standing fields alone (`TreeNode.wordsOmitted`) and the check's own read has not answered
+  // it, which names the check by its block id; and whether that read stands refused, which its
+  // line over the tree says. The line reads busy from the press that opened it until the read
+  // answers, or until it stands refused, and again while its Retry runs.
+  const earlierHeld = check.earlier.every((result) => result.wordsOmitted !== true);
+  const block = checkBlockOf(node);
+  const refused = block !== undefined && earlierReads.refused.has(block);
+  const earlierOut = earlierShown && !earlierHeld && !refused;
+  const pressEarlier = () => {
+    // A press while the read is out asks nothing again, and the line stays open and busy.
+    if (earlierOut) return;
+    const open = !earlierShown;
+    setEarlierShown(open);
+    if (open && !earlierHeld && block !== undefined) earlierReads.read(block);
+  };
   // The earlier results it draws, in their order: all of them where the reader opened their
-  // line, else only those a words query kept (`kept`), with the line still shut, so a query that
-  // keeps one of 26 results draws that one and not the 25 others. Opened, the line draws each
-  // once, the kept ones among them, and shut again it leaves the kept ones drawn.
-  const earlierDrawn = earlierShown
-    ? check.earlier
-    : kept.size === 0
-      ? undefined
-      : check.earlier.filter((result) => kept.has(result.id));
+  // line and their words are held, else only those a words query kept (`kept`), with the line
+  // still shut, so a query that keeps one of 26 results draws that one and not the 25 others.
+  // Opened, the line draws each once, the kept ones among them, and shut again it leaves the kept
+  // ones drawn. A query reads every result whole (`view-reads.ts`), so a kept one holds its words.
+  const earlierDrawn =
+    earlierShown && earlierHeld
+      ? check.earlier
+      : kept.size === 0
+        ? undefined
+        : check.earlier.filter((result) => kept.has(result.id));
   // Its words' cell and its result's cell, side by side from 761 px up and one over the other at
   // 760 px and below.
   const cells = (
@@ -1415,10 +1523,11 @@ function Check({
           // this line, which moves it from under the pointer before the press ends, and the
           // click then opens the facts and not the earlier results this line opens in place.
           <button
+            aria-busy={earlierOut || undefined}
             aria-expanded={earlierShown}
-            className={`dispatch-inline-link mt-1 text-xs leading-5 font-medium underline decoration-page-hair underline-offset-[3px] ${pageQuietText}`}
+            className={`dispatch-inline-link mt-1 text-xs leading-5 font-medium underline decoration-page-hair underline-offset-[3px] aria-busy:opacity-50 ${pageQuietText}`}
             data-verification-earlier=""
-            onClick={() => setEarlierShown(!earlierShown)}
+            onClick={pressEarlier}
             onMouseDown={(event) => event.preventDefault()}
             type="button"
             {...pageChrome}
@@ -1476,6 +1585,14 @@ function Check({
       )}
     </div>
   );
+}
+
+/** The block id of the check `node` is, by its node's id, `<slug>#b-<block id>`
+ *  (`statement-rules.ts`'s `blockNodeId`): what the check's own results read names it by
+ *  (`results?check=<block id>`). Undefined for a node with no block in its id. */
+function checkBlockOf(node: TreeNode): string | undefined {
+  const cut = node.id.indexOf("#b-");
+  return cut === -1 || cut + 3 === node.id.length ? undefined : node.id.slice(cut + 3);
 }
 
 /** One result of a check: who recorded it and when, what it observed, whether the check's state

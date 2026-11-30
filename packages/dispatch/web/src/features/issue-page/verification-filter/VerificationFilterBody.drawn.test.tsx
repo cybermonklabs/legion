@@ -14,20 +14,32 @@ import type { ReactElement, ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { countEngineParses, displayTree } from "../../../__tests__/display-trees";
+import { firstLoadRecord } from "../../../__tests__/first-load-fixtures";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
-import { api } from "../../../api/client";
+import { api, type IssueResultsOptions } from "../../../api/client";
+import { eventRefreshTargets } from "../../../api/event-refresh";
 import { issueCoverageQuery } from "../../../api/queries";
-import type { Actor, CheckBlock, IssueCheckResults, IssueCoverage } from "../../../api/types";
+import { refreshQueries } from "../../../api/query-refresh";
+import type {
+  Actor,
+  CheckBlock,
+  DispatchEvent,
+  DisplayTree,
+  IssueCheckResults,
+  IssueCoverage,
+  IssueDetails,
+} from "../../../api/types";
 import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { type PublishedReferences, ReferenceNamesProvider } from "../../refs/reference-names";
+import { buildDispatchReference } from "../../refs/routes";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { appKeymap } from "../../shell/keymap";
 import { measureNearWords } from "../clamp-fixtures";
-import { issueDetails } from "../decisions-filter/decisions-fixtures";
+import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
 import type { IssueTreeReads, TreeNode } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
-import { NO_FAILED_READS } from "../outline-reads";
+import { CHECK_RESULTS_LINE, NO_FAILED_READS } from "../outline-reads";
 import {
   BLOCK_ATTRIBUTE_LABELS,
   CHECK_WHEN_WORDS,
@@ -48,6 +60,7 @@ import {
 import { presetView } from "../presets";
 import { blockReads, Publisher, publishedNames } from "../projection-fixture";
 import { ViewStage } from "../slots/stage";
+import { drawStage, REFUSED, rowTakesFocus, stubReads } from "../slots/stage-fixtures";
 import { useVerificationReads } from "../slots/view-verification";
 import { targetNaming, treeContext } from "../target-naming";
 import { VIEW_READS } from "../view-reads";
@@ -68,6 +81,7 @@ import {
   OTHER_COMMIT,
   result,
   statementNode,
+  VERIFICATION_SLUG,
   verificationView,
 } from "./verification-fixtures";
 
@@ -962,47 +976,561 @@ test("a statement's parent line draws a deleted comment as its deleted line, and
   }
 });
 
+/** The Verification document of the issue the staged cases draw (`recordedIssue`). */
+const RECORDED_DOCUMENT = artifact("artifact-verification", VERIFICATION_SLUG);
+
+/** The issue the staged cases draw: its spec, its decisions document and its Verification
+ *  document, in its role, whose checks the first-load records answer (`recordedCheck`). */
+function recordedIssue(): IssueDetails {
+  const issue = issueDetails();
+  return {
+    ...issue,
+    artifacts: [...(issue.artifacts ?? []), RECORDED_DOCUMENT],
+    verification_artifact_id: RECORDED_DOCUMENT.id,
+  };
+}
+
+/** A result as the first-load records hold it, read as far as these cases read it: whole, or
+ *  with its standing fields alone (`standing_only`). */
+interface RecordedResult {
+  readonly created_at: string;
+  readonly id: string;
+  readonly observed?: string;
+  readonly observed_tree?: DisplayTree;
+  readonly retracted?: unknown;
+  readonly standing_only?: true;
+}
+
+/** A results answer as the first-load records hold it, read as far as these cases read it. */
+interface RecordedResults {
+  readonly checks:
+    | readonly {
+        readonly artifact_id: string;
+        readonly block_id: string;
+        readonly ref: string;
+        readonly results: readonly RecordedResult[] | null;
+      }[]
+    | null;
+  readonly issue: string;
+  readonly verification_artifact_id: string;
+}
+
+/** The check of the first-load records the staged cases draw: three results, the newest of them
+ *  withdrawn, the next the one its state stands on and the view draws whole (`results=drawn`),
+ *  and the oldest. */
+const RECORDED_CHECK = "k-drawn";
+
+/** When the result at `place` among its check's results was recorded, an hour after the one
+ *  after it. A results answer lists a check's results newest first (`api/results.go`'s
+ *  `loadCheckResults`, `created_at desc`), while the records number their times in the order they
+ *  are written (`first_load_options_test.go`'s `normalizeFirstLoad`), which runs the other way;
+ *  the page orders results by their times (`newestFirst`), so each takes the time of its place. */
+function recordedAt(place: number): string {
+  return new Date(Date.UTC(2026, 10, 14, 12 - place)).toISOString();
+}
+
+/** The answer of the first-load record `name` (`testdata/first_load`, the real handlers' own) for
+ *  `RECORDED_CHECK` alone, as `recordedIssue`'s: its key and its Verification document in place
+ *  of the record's own, its results as `change` leaves them, and each one's time that of its
+ *  place (`recordedAt`). */
+function recordedCheck(
+  name: string,
+  change: (results: readonly RecordedResult[]) => readonly RecordedResult[] = (results) => results
+): RecordedResults {
+  const answer = firstLoadRecord<RecordedResults>(name).body;
+  return {
+    ...answer,
+    checks: (answer.checks ?? [])
+      .filter((check) => check.block_id === RECORDED_CHECK)
+      .map((check) => ({
+        ...check,
+        artifact_id: RECORDED_DOCUMENT.id,
+        ref: buildDispatchReference({
+          block: { id: check.block_id },
+          key: ISSUE_KEY,
+          kind: "artifact",
+          slug: VERIFICATION_SLUG,
+        }),
+        results: change(check.results ?? []).map((result, place) => ({
+          ...result,
+          created_at: recordedAt(place),
+        })),
+      })),
+    issue: ISSUE_KEY,
+    verification_artifact_id: RECORDED_DOCUMENT.id,
+  };
+}
+
+/** The check's results as the Verification view reads them (`results=drawn`), and whole, as the
+ *  check's own read answers them (`results?check=<block id>`). */
+const RECORDED_DRAWN = recordedCheck("results.drawn");
+const RECORDED_WHOLE = recordedCheck("results.check");
+
+/** The check's results in the record's order, newest first: the withdrawn one, the one the view
+ *  draws whole, and the oldest. */
+const RECORDED_RESULTS = RECORDED_WHOLE.checks?.[0]?.results ?? [];
+const [WITHDRAWN, DRAWN, OLDEST] = RECORDED_RESULTS.map((one) => one.id);
+
+/** The one request a read of the check's own results is. */
+const CHECK_READ: [string, IssueResultsOptions] = [
+  ISSUE_KEY,
+  { check: RECORDED_CHECK, results: undefined },
+];
+
+/** One read of the check's own results, held: what answers it, and what refuses it. */
+interface HeldRead {
+  readonly reject: (reason: unknown) => void;
+  readonly resolve: (answer: never) => void;
+}
+
+/** The Verification view of `recordedIssue` drawn on the page's stage, every read of its first
+ *  load answered, and the check's own reads each held until the case answers it. */
+interface StagedCheck {
+  /** Gives the view's results read the answer `answer` from its next request on. */
+  readonly answerDrawn: (answer: RecordedResults) => void;
+  /** Each read of the check's own results, in the order sent, held until the case answers it. */
+  readonly answers: readonly HeldRead[];
+  /** The reads of the check's own results sent so far, each as its request. */
+  readonly checkReads: () => unknown[];
+  readonly client: QueryClient;
+  /** Unmounts the stage and puts every read back as it was. */
+  readonly restore: () => void;
+  readonly view: RenderResult;
+}
+
+/** The page's stage at the Verification view's own address of `recordedIssue`, with `after`
+ *  after it, a fragment where a case names a node, under the page's own providers (`drawStage`),
+ *  every read of its first load answered by nothing but the results, which the view reads as
+ *  `drawn` answers them (`results=drawn`). */
+function stageRecordedCheck(drawn: RecordedResults = RECORDED_DRAWN, after = ""): StagedCheck {
+  const stubs = stubReads();
+  const answers: HeldRead[] = [];
+  let viewAnswer = drawn;
+  const reads = spyOn(api, "getNarrowedIssueResults").mockImplementation((async (
+    _key: string,
+    options: IssueResultsOptions
+  ) => {
+    if (options.check === undefined) return viewAnswer;
+    const answer = Promise.withResolvers<never>();
+    answers.push(answer);
+    return answer.promise;
+  }) as typeof api.getNarrowedIssueResults);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = drawStage(after, { client, issue: recordedIssue(), preset: "verification" });
+  return {
+    answerDrawn: (answer) => {
+      viewAnswer = answer;
+    },
+    answers,
+    checkReads: () => reads.mock.calls.filter(([, options]) => options.check !== undefined),
+    client,
+    restore: () => {
+      view.unmount();
+      for (const stub of stubs) stub.mockRestore();
+      client.clear();
+    },
+    view,
+  };
+}
+
+/** The staged check's line of earlier results, once the view draws the check. */
+async function earlierLineOf(staged: StagedCheck): Promise<HTMLElement> {
+  const line = await waitFor(() => {
+    const found = staged.view.container.querySelector<HTMLElement>(
+      "[data-verification-check] [data-verification-earlier]"
+    );
+    if (found === null) throw new Error("the view drew no line of earlier results");
+    return found;
+  });
+  await waitFor(() => expect(staged.client.isFetching()).toBe(0));
+  return line;
+}
+
+/** Each result the check's row draws, in the order drawn: its id, whether the check's state
+ *  stands on it, and its words. */
+function drawnResults(
+  staged: StagedCheck
+): { readonly id: string | null; readonly stands: boolean; readonly words: string }[] {
+  return [
+    ...staged.view.container.querySelectorAll(
+      "[data-verification-check] [data-verification-result]"
+    ),
+  ].map((one) => ({
+    id: one.getAttribute("data-node-id"),
+    stands: one.hasAttribute("data-result-stands"),
+    words: (one.querySelector("[data-node-words]")?.textContent ?? "").replace(/\s+/gu, " "),
+  }));
+}
+
+/** The rows `drawnResults` reads once the check's own read answered `answer`: its drawn result,
+ *  on which its state stands, then each earlier one in the answer's order, each with its words. */
+function drawnFrom(answer: RecordedResults, standsOn = DRAWN) {
+  const results = answer.checks?.[0]?.results ?? [];
+  const words = (one: RecordedResult) => (one.observed ?? "").replace(/\s+/gu, " ");
+  const drawn = results.find((one) => one.id === standsOn);
+  return [
+    ...(drawn === undefined ? [] : [drawn]),
+    ...results.filter((one) => one.id !== standsOn),
+  ].map((one) => ({ id: one.id, stands: one.id === standsOn, words: words(one) }));
+}
+
+/** The line of the check's own results read while it stands failed, once the view draws it. */
+function failedCheckLine(staged: StagedCheck): HTMLElement | null {
+  return staged.view.container.querySelector<HTMLElement>(
+    `[data-verification-unreadable="${CHECK_RESULTS_LINE}${RECORDED_CHECK}"]`
+  );
+}
+
 // The body draws the newest result of each check, as the approved picture does; its earlier
 // results are one line with their count, which opens them in place, and the result the check's
-// state stands on is marked wherever it is drawn.
+// state stands on is marked wherever it is drawn. The view reads each check's drawn result whole
+// and every other one with its standing fields alone (`results=drawn`, the first-load record), so
+// the line opens them once the check's own read answers (dispatch://INFRA-6679 K1).
 test("a check draws its newest result, folds the rest behind their count, and marks the one that stands", async () => {
   const user = userEvent.setup();
-  const busy = check({
-    block_id: "c-one",
-    pass_stands: { answer: "yes" },
-    results: [
-      result({ created_at: "2026-11-12T09:00:00Z", id: "oldest", observed: "38 passed" }),
-      result({ created_at: "2026-11-14T09:00:00Z", id: "newest", observed: "41 passed" }),
-      result({ created_at: "2026-11-13T09:00:00Z", id: "middle", observed: "40 passed" }),
-    ],
-  });
-  const view = drawBody([statementNode("r1", "The page draws it.", [checkNode(busy)])], [busy]);
+  const staged = stageRecordedCheck();
   try {
-    const drawn = () =>
-      [...view.container.querySelectorAll("[data-verification-result]")].map((one) => [
-        one.getAttribute("data-node-id"),
-        one.hasAttribute("data-result-stands"),
-      ]);
-    expect(drawn()).toEqual([["newest", true]]);
+    const earlier = await earlierLineOf(staged);
+    const drawn = () => drawnResults(staged).map((one) => [one.id, one.stands]);
+    expect(drawn()).toEqual([[DRAWN, true]]);
     expect(
-      view.container
+      staged.view.container
         .querySelector("[data-result-stands]")
         ?.textContent?.startsWith(VERIFICATION_WORDS.stands)
     ).toBe(true);
-    const earlier = view.container.querySelector("[data-verification-earlier]");
-    expect(earlier?.textContent?.replace(/\s+/gu, " ")).toBe(
-      `2 ${VERIFICATION_WORDS.earlier_many}`
+    expect(earlier.textContent?.replace(/\s+/gu, " ")).toBe(`2 ${VERIFICATION_WORDS.earlier_many}`);
+    expect(earlier.getAttribute("aria-expanded")).toBe("false");
+    await user.click(earlier);
+    expect(earlier.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => staged.answers[0]?.resolve(RECORDED_WHOLE as never));
+    await waitFor(() =>
+      expect(drawn()).toEqual([
+        [DRAWN, true],
+        [WITHDRAWN, false],
+        [OLDEST, false],
+      ])
     );
-    expect(earlier?.getAttribute("aria-expanded")).toBe("false");
-    await user.click(earlier as Element);
-    expect(earlier?.getAttribute("aria-expanded")).toBe("true");
-    expect(drawn()).toEqual([
-      ["newest", true],
-      ["middle", false],
-      ["oldest", false],
-    ]);
   } finally {
-    view.unmount();
+    staged.restore();
+  }
+});
+
+/** `results` with the oldest withdrawn as the newest is, by the record's own retraction: the
+ *  record holds no check with two of three results withdrawn, so the case withdraws one more. */
+function withOldestWithdrawn(results: readonly RecordedResult[]): readonly RecordedResult[] {
+  return results.map((one, place) =>
+    place === results.length - 1 ? { ...one, retracted: results[0]?.retracted } : one
+  );
+}
+
+// "N earlier results" counts every result of the check but the one drawn, a withdrawn one among
+// them, as the view with every result whole does (`statement-state.ts`'s `checkReading`), from
+// the view's own read, whose earlier results hold their standing fields alone; the line's press
+// draws both once the check's own read answers them whole.
+test("a check of three results, two of them withdrawn, draws 2 earlier results and both rows once its own read answers", async () => {
+  const user = userEvent.setup();
+  const whole = recordedCheck("results.check", withOldestWithdrawn);
+  const staged = stageRecordedCheck(recordedCheck("results.drawn", withOldestWithdrawn));
+  try {
+    const earlier = await earlierLineOf(staged);
+    expect(drawnResults(staged).map((one) => one.id)).toEqual([DRAWN]);
+    expect(earlier.textContent?.replace(/\s+/gu, " ")).toBe(`2 ${VERIFICATION_WORDS.earlier_many}`);
+    await user.click(earlier);
+    await waitFor(() => expect(staged.checkReads()).toEqual([CHECK_READ]));
+    await act(async () => staged.answers[0]?.resolve(whole as never));
+    await waitFor(() => expect(drawnResults(staged)).toEqual(drawnFrom(whole)));
+    expect(drawnResults(staged).map((one) => one.id)).toEqual([DRAWN, WITHDRAWN, OLDEST]);
+  } finally {
+    staged.restore();
+  }
+});
+
+// An address that names a check on Verification focuses the check's row, as any node's does, and
+// leaves its earlier results folded: the focus opens the check's facts and never its line of
+// earlier results, so the view reads none of them beside its first load's reads
+// (dispatch://INFRA-6679 K1; a result row is no block, so no address names one).
+test("an address naming a check focuses it with its earlier results folded, and reads none of them", async () => {
+  const staged = stageRecordedCheck(RECORDED_DRAWN, `#b-${RECORDED_CHECK}`);
+  try {
+    const earlier = await earlierLineOf(staged);
+    const row = await rowTakesFocus(
+      staged.view,
+      "[data-verification-check]",
+      "the check's address"
+    );
+    expect(row.getAttribute("data-node-id")).toBe(`${VERIFICATION_SLUG}#b-${RECORDED_CHECK}`);
+    expect(earlier.getAttribute("aria-expanded")).toBe("false");
+    expect(drawnResults(staged).map((one) => one.id)).toEqual([DRAWN]);
+    await act(async () => Bun.sleep(20));
+    expect(staged.checkReads(), "the check's address read its earlier results").toEqual([]);
+  } finally {
+    staged.restore();
+  }
+});
+
+// dispatch://INFRA-6679's act table, "not read | press": the press on the line reads busy at
+// once, the check's own read goes out at once, and nothing is drawn under the line before it
+// answers, since the view's read holds no earlier result's author or words.
+test("the press on a check's earlier results reads busy and sends the check's own results read within 200 ms", async () => {
+  const user = userEvent.setup();
+  const staged = stageRecordedCheck();
+  try {
+    const earlier = await earlierLineOf(staged);
+    expect(staged.checkReads(), "the first load read the check's own results").toEqual([]);
+    expect(earlier.hasAttribute("aria-busy")).toBe(false);
+    await user.click(earlier);
+    await waitFor(() => expect(earlier.getAttribute("aria-busy")).toBe("true"), { timeout: 200 });
+    await waitFor(() => expect(staged.checkReads()).toEqual([CHECK_READ]), { timeout: 200 });
+    expect(earlier.getAttribute("aria-expanded")).toBe("true");
+    expect(drawnResults(staged).map((one) => one.id)).toEqual([DRAWN]);
+  } finally {
+    staged.restore();
+  }
+});
+
+// The act table's "read out | answer": within 200 ms of the answer the earlier results are drawn
+// in their order, each with its words and the links in them, and the line reads busy no more.
+// The check's own answer is the record's, the oldest result's words citing a link and an issue
+// (`LINKED_WORDS`) as the server reads them (`observed_tree`). What they cite, which the first
+// load's names read could not ask for, is asked of the page's one names read once they are in
+// the tree, and no link reads its own target.
+test("the answer of a check's own results read draws its earlier results, their order and links, within 200 ms", async () => {
+  const user = userEvent.setup();
+  const summary = readsCore2();
+  const linked = recordedCheck("results.check", (results) =>
+    results.map((one) =>
+      one.id === OLDEST
+        ? { ...one, observed: LINKED_WORDS, observed_tree: displayTree(LINKED_WORDS) }
+        : one
+    )
+  );
+  const staged = stageRecordedCheck();
+  try {
+    const names = spyOn(api, "getReferenceTargets");
+    const earlier = await earlierLineOf(staged);
+    const citesCore2 = () => names.mock.calls.some(([refs]) => refs.includes("dispatch://CORE-2"));
+    expect(citesCore2(), "the first load's names read named the earlier words").toBe(false);
+    await user.click(earlier);
+    await waitFor(() => expect(staged.checkReads()).toEqual([CHECK_READ]));
+    await act(async () => staged.answers[0]?.resolve(linked as never));
+    await waitFor(
+      () => {
+        expect(drawnResults(staged).map((one) => one.id)).toEqual([DRAWN, WITHDRAWN, OLDEST]);
+        expect(
+          staged.view.container.querySelector(
+            `[data-verification-result][data-node-id="${OLDEST}"] a[href="https://example.com/runbook"]`
+          )
+        ).not.toBeNull();
+      },
+      { timeout: 200 }
+    );
+    expect(drawnResults(staged).slice(0, 2)).toEqual(drawnFrom(RECORDED_WHOLE).slice(0, 2));
+    expect(earlier.hasAttribute("aria-busy")).toBe(false);
+    await waitFor(() => expect(citesCore2()).toBe(true));
+    await act(async () => Bun.sleep(20));
+    expect(summary, "a link in an earlier result read its own target").not.toHaveBeenCalled();
+  } finally {
+    staged.restore();
+    summary.mockRestore();
+  }
+});
+
+// The act table's "read out | failure": the failed read's line over the tree, in the page's
+// words, with a Retry that takes the focus as the answer to the press; the line of earlier
+// results stays open, reads busy no more, and draws nothing under it.
+test("a check's own results read that fails draws its line with Retry, which takes the focus", async () => {
+  const user = userEvent.setup();
+  const staged = stageRecordedCheck();
+  try {
+    const earlier = await earlierLineOf(staged);
+    await user.click(earlier);
+    await waitFor(() => expect(staged.checkReads()).toEqual([CHECK_READ]));
+    await act(async () => staged.answers[0]?.reject(REFUSED));
+    const line = await waitFor(() => {
+      const found = failedCheckLine(staged);
+      if (found === null) throw new Error("the view drew no line for the refused read");
+      return found;
+    });
+    expect(line.querySelector("[role=alert]")?.textContent).toBe(STATE_LINES.results_unreadable);
+    const retry = line.querySelector<HTMLElement>("button");
+    await waitFor(() => expect(document.activeElement).toBe(retry));
+    expect(earlier.getAttribute("aria-expanded")).toBe("true");
+    expect(earlier.hasAttribute("aria-busy")).toBe(false);
+    expect(drawnResults(staged).map((one) => one.id)).toEqual([DRAWN]);
+  } finally {
+    staged.restore();
+  }
+});
+
+// The act table's "failed | Retry": the Retry asks the check's own read again, the line of
+// earlier results reads busy again, and the answer draws the results and takes the line away.
+test("the Retry of a check's own results read reads it again, and its answer draws the earlier results", async () => {
+  const user = userEvent.setup();
+  const staged = stageRecordedCheck();
+  try {
+    const earlier = await earlierLineOf(staged);
+    await user.click(earlier);
+    await waitFor(() => expect(staged.checkReads()).toEqual([CHECK_READ]));
+    await act(async () => staged.answers[0]?.reject(REFUSED));
+    const retry = await waitFor(() => {
+      const found = failedCheckLine(staged)?.querySelector<HTMLElement>("button") ?? null;
+      if (found === null) throw new Error("the view drew no Retry for the refused read");
+      return found;
+    });
+    await user.click(retry);
+    await waitFor(() => expect(staged.checkReads()).toEqual([CHECK_READ, CHECK_READ]), {
+      timeout: 200,
+    });
+    expect(earlier.getAttribute("aria-busy")).toBe("true");
+    await act(async () => staged.answers[1]?.resolve(RECORDED_WHOLE as never));
+    await waitFor(() => expect(drawnResults(staged)).toEqual(drawnFrom(RECORDED_WHOLE)));
+    expect(failedCheckLine(staged)).toBeNull();
+    expect(earlier.hasAttribute("aria-busy")).toBe(false);
+  } finally {
+    staged.restore();
+  }
+});
+
+// The act table's "read out | a second press": a press on the line while the check's own read
+// is out sends no second request, and the line stays open and busy.
+test("a second press on a check's earlier results while its read is out sends no second request", async () => {
+  const user = userEvent.setup();
+  const staged = stageRecordedCheck();
+  try {
+    const earlier = await earlierLineOf(staged);
+    await user.click(earlier);
+    await waitFor(() => expect(staged.checkReads()).toEqual([CHECK_READ]));
+    await user.click(earlier);
+    await act(async () => Bun.sleep(20));
+    expect(staged.checkReads(), "a second press sent a second request").toEqual([CHECK_READ]);
+    expect(earlier.getAttribute("aria-expanded")).toBe("true");
+    expect(earlier.getAttribute("aria-busy")).toBe("true");
+  } finally {
+    staged.restore();
+  }
+});
+
+// The act table's "answered | press again": the line shut and opened again draws the earlier
+// results the check's own read answered at once, from the cache, with no request.
+test("a check's earlier results shut and opened again are drawn from the cache with no request", async () => {
+  const user = userEvent.setup();
+  const staged = stageRecordedCheck();
+  try {
+    const earlier = await earlierLineOf(staged);
+    await user.click(earlier);
+    await waitFor(() => expect(staged.checkReads()).toEqual([CHECK_READ]));
+    await act(async () => staged.answers[0]?.resolve(RECORDED_WHOLE as never));
+    await waitFor(() => expect(drawnResults(staged)).toEqual(drawnFrom(RECORDED_WHOLE)));
+    await user.click(earlier);
+    expect(earlier.getAttribute("aria-expanded")).toBe("false");
+    expect(drawnResults(staged).map((one) => one.id)).toEqual([DRAWN]);
+    await user.click(earlier);
+    expect(drawnResults(staged), "the cached results were not drawn at once").toEqual(
+      drawnFrom(RECORDED_WHOLE)
+    );
+    expect(earlier.hasAttribute("aria-busy")).toBe(false);
+    await act(async () => Bun.sleep(20));
+    expect(staged.checkReads(), "the results drawn again were read again").toEqual([CHECK_READ]);
+  } finally {
+    staged.restore();
+  }
+});
+
+/** The id of the result the live case's event records. */
+const RECORDED_LATER = "00000000-0000-4000-8000-0000000000ff";
+
+/** The words the result the live case's event records saw. */
+const LATER_WORDS = "The run after the event passed.";
+
+/** The result the live case's event records, whole: the record's drawn result run again, newer
+ *  than every other, with words of its own. */
+function laterResult(results: readonly RecordedResult[]): RecordedResult {
+  const drawn = results.find((one) => one.id === DRAWN);
+  if (drawn === undefined) throw new Error("the record holds no drawn result");
+  return {
+    ...drawn,
+    id: RECORDED_LATER,
+    observed: LATER_WORDS,
+    observed_tree: displayTree(LATER_WORDS),
+  };
+}
+
+/** The fields a result the view reads with its standing fields alone holds, as the record's own
+ *  such result holds them (`results=drawn`'s oldest). */
+const STANDING_FIELDS = Object.keys(
+  RECORDED_DRAWN.checks?.[0]?.results?.find((one) => one.id === OLDEST) ?? {}
+);
+
+/** The check's answers once the live case's event recorded a result: the check's own, every
+ *  result whole, and the view's, the new result whole as the one it draws and the one it drew
+ *  before with its standing fields alone (`STANDING_FIELDS`), marked so. Built inside the case,
+ *  once the page's engine reads the words (`displayTree`). */
+function laterAnswers(): { readonly drawn: RecordedResults; readonly whole: RecordedResults } {
+  const later = laterResult(RECORDED_RESULTS);
+  return {
+    drawn: recordedCheck("results.drawn", (results) => [
+      later,
+      ...results.map((one) =>
+        one.id === DRAWN
+          ? ({
+              ...Object.fromEntries(
+                STANDING_FIELDS.flatMap((field) =>
+                  field in one ? [[field, one[field as keyof RecordedResult]]] : []
+                )
+              ),
+              standing_only: true,
+            } as RecordedResult)
+          : one
+      ),
+    ]),
+    whole: recordedCheck("results.check", (results) => [later, ...results]),
+  };
+}
+
+// The act table's "answered | a live event that refreshes the read": a result recorded against
+// the check while its earlier results are open refreshes the view's read and the check's own
+// (`api/event-refresh.ts`), which is read again under its own key, and the open line draws the
+// new answer: the new result as the one drawn, and the three before it as its earlier results.
+test("a recorded result reads a check's own results again and draws its open earlier results from the new answer", async () => {
+  const user = userEvent.setup();
+  const later = laterAnswers();
+  const staged = stageRecordedCheck();
+  try {
+    const earlier = await earlierLineOf(staged);
+    await user.click(earlier);
+    await waitFor(() => expect(staged.checkReads()).toEqual([CHECK_READ]));
+    await act(async () => staged.answers[0]?.resolve(RECORDED_WHOLE as never));
+    await waitFor(() => expect(drawnResults(staged)).toEqual(drawnFrom(RECORDED_WHOLE)));
+
+    staged.answerDrawn(later.drawn);
+    const recorded = {
+      actor: { id: "ses-tester", kind: "session" },
+      created_at: recordedAt(-1),
+      id: 13,
+      issue_key: ISSUE_KEY,
+      notify: true,
+      payload: {
+        check_block_id: RECORDED_CHECK,
+        check_issue: ISSUE_KEY,
+        commit_sha: "1".repeat(40),
+        issue: ISSUE_KEY,
+        role: "tester",
+        verdict: "pass",
+      },
+      project: "CORE",
+      seq: 5,
+      type: "result.recorded",
+    } as unknown as DispatchEvent;
+    act(() => refreshQueries(staged.client, eventRefreshTargets(recorded, "alice")));
+    await waitFor(() => expect(staged.checkReads()).toEqual([CHECK_READ, CHECK_READ]));
+    await act(async () => staged.answers[1]?.resolve(later.whole as never));
+    await waitFor(() =>
+      expect(drawnResults(staged)).toEqual(drawnFrom(later.whole, RECORDED_LATER))
+    );
+    expect(earlier.textContent?.replace(/\s+/gu, " ")).toBe(`3 ${VERIFICATION_WORDS.earlier_many}`);
+    expect(earlier.getAttribute("aria-expanded")).toBe("true");
+  } finally {
+    staged.restore();
   }
 });
 
