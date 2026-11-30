@@ -77,14 +77,17 @@ type Bucket struct {
 	js nats.JetStreamContext
 	kv bus.KeyValue
 	// seen is whether this process has found the bucket since it started: an open that found it
-	// or created it (handle) sets it, and nothing clears it. A write that only deletes a key, and
-	// the reconcile, create a missing bucket only when it is set (createsEmpty).
+	// or created it (handle) sets it, and nothing clears it. A write that only deletes a key, and a
+	// reconcile with no key to put, create a missing bucket only when it is set (createsEmpty).
 	seen bool
 	// refused is the JetStream context of the connection on which the hub refused an open of the
 	// bucket that creates nothing, and refusal is that open's error: a later such open on the same
 	// connection is answered the same without a request, since a connection's grant stands until
-	// the client replaces it (D15). So the reconcile asks a hub whose grant names no subject of the
-	// bucket once for each connection, not at every privatebucket.ReconcileEvery.
+	// the client replaces it (D15). So an open that creates nothing (a reconcile of tables that
+	// hold no closing or private project and no limited member, and a write that only deletes a
+	// key, of a process that has not seen the bucket) asks a hub whose grant names no subject of
+	// the bucket once for each connection, not at every privatebucket.ReconcileEvery; an open that
+	// would create the bucket asks again at each run.
 	refused nats.JetStreamContext
 	refusal error
 	// pending is each key whose settle after an access write failed, which the bucket's one
@@ -178,12 +181,14 @@ func (b *Bucket) createsEmpty() bool {
 	return b.seen
 }
 
-// onBucket runs do on b's handle (handle, with create). A handle kept from an earlier open still
-// names a bucket the hub has deleted since, and each call through it then fails as gone: when do
-// fails so on a kept handle, b drops that handle and runs do once more on a handle opened again,
-// which finds the bucket missing or, with create, creates it. So the first write that meets a lost
-// bucket reads it as a process that never held a handle on it would.
-func (b *Bucket) onBucket(ctx context.Context, create bool, do func(bus.KeyValue) error) error {
+// onBucket runs do on b's handle (handle), opened to create a missing bucket when the caller puts
+// a key (puts) or this process has seen the bucket (createsEmpty). A handle kept from an earlier
+// open still names a bucket the hub has deleted since, and each call through it then fails as gone:
+// when do fails so on a kept handle, b drops that handle and runs do once more on a handle opened
+// again, which finds the bucket missing or creates it. So the first write that meets a lost bucket
+// reads it as a process that never held a handle on it would.
+func (b *Bucket) onBucket(ctx context.Context, puts bool, do func(bus.KeyValue) error) error {
+	create := puts || b.createsEmpty()
 	kv, cached, err := b.handle(ctx, create)
 	if err != nil {
 		return err
@@ -206,6 +211,16 @@ func (b *Bucket) onBucket(ctx context.Context, create bool, do func(bus.KeyValue
 func gone(err error) bool {
 	return bus.BucketMissing(err) || errors.Is(err, nats.ErrNoResponders) ||
 		errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, jetstream.ErrNoStreamResponse)
+}
+
+// noKeyToDelete is err, the end of a write on the bucket (onBucket), or nil for a write that puts
+// no key (puts false) and finds no bucket: a bucket that does not exist holds no key to delete, so
+// that write has nothing left to do.
+func noKeyToDelete(puts bool, err error) error {
+	if !puts && bus.BucketMissing(err) {
+		return nil
+	}
+	return err
 }
 
 // call is do, one call on the bucket, waited for within ctx and privatebucket.WriteTimeout
@@ -443,7 +458,7 @@ func (w *BucketWrite) rewrite(ctx context.Context, tx pgx.Tx, change bucketChang
 			return err
 		}
 		puts := len(keys) > 0 || limited
-		err = w.bucket.onBucket(ctx, puts || w.bucket.createsEmpty(), func(kv bus.KeyValue) error {
+		err = w.bucket.onBucket(ctx, puts, func(kv bus.KeyValue) error {
 			held, stands, err := limitedMembersStand(ctx, kv)
 			if err != nil {
 				return err
@@ -464,7 +479,7 @@ func (w *BucketWrite) rewrite(ctx context.Context, tx pgx.Tx, change bucketChang
 			}
 			return nil
 		})
-		if err != nil && (puts || !bus.BucketMissing(err)) {
+		if err := noKeyToDelete(puts, err); err != nil {
 			return err
 		}
 		if change.left != "" {
@@ -597,7 +612,7 @@ func (b *Bucket) settle(ctx context.Context, keys []string) error {
 				}
 			}
 			puts := len(values) > 0 || limited
-			err = b.onBucket(ctx, puts || b.createsEmpty(), func(kv bus.KeyValue) error {
+			err = b.onBucket(ctx, puts, func(kv bus.KeyValue) error {
 				for _, project := range values {
 					if _, err := put(ctx, kv, project); err != nil {
 						return err
@@ -617,10 +632,7 @@ func (b *Bucket) settle(ctx context.Context, keys []string) error {
 				}
 				return nil
 			})
-			if err != nil && !puts && bus.BucketMissing(err) {
-				return nil
-			}
-			return err
+			return noKeyToDelete(puts, err)
 		})
 	})
 }
@@ -770,7 +782,7 @@ func (b *Bucket) reconcile(ctx context.Context, tx pgx.Tx) error {
 	}
 	var kv bus.KeyValue
 	held := map[string][]byte{}
-	err = b.onBucket(ctx, !nothing || b.createsEmpty(), func(handle bus.KeyValue) error {
+	err = b.onBucket(ctx, !nothing, func(handle bus.KeyValue) error {
 		kv = handle
 		clear(held)
 		scanCtx, cancel := context.WithTimeout(ctx, privatebucket.WriteTimeout)

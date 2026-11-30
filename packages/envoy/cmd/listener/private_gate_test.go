@@ -574,13 +574,7 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 	})
 
 	t.Run("empty_bucket_lost_reads_missing", func(t *testing.T) {
-		kv, err := rig.adminJS.KeyValue(privatebucket.Bucket)
-		if errors.Is(err, natsgo.ErrBucketNotFound) {
-			kv, err = rig.createBucket(t), nil
-		}
-		if err != nil {
-			t.Fatalf("open the bucket: %v", err)
-		}
+		kv := rig.openOrCreateBucket(t)
 		keys, err := kv.Keys()
 		if err != nil && !errors.Is(err, natsgo.ErrNoKeysFound) {
 			t.Fatalf("list the bucket's keys: %v", err)
@@ -616,11 +610,7 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 
 	t.Run("recreated_empty_keeps_the_lost_keys", func(t *testing.T) {
 		const notice = "notifications.legion.priv.PRIV-31"
-		if _, err := rig.adminJS.KeyValue(privatebucket.Bucket); errors.Is(err, natsgo.ErrBucketNotFound) {
-			rig.createBucket(t)
-		} else if err != nil {
-			t.Fatalf("open the bucket: %v", err)
-		}
+		rig.openOrCreateBucket(t)
 		rig.putValue(t, privatebucket.NewProject(gatePrivate, nil, []string{gateMember}))
 		testwait.Eventually(t, "the view to watch the bucket, current, with PRIV's key", func() bool {
 			return rig.viewState() == privateProjectsWatched && rig.view.current() && rig.view.private(gatePrivate)

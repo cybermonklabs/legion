@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -47,7 +48,7 @@ const (
 	// presents the same seed.
 	privateProjectsRefused
 	// privateProjectsMissing is a hub that answered that the bucket does not exist while the
-	// view's copy held no key: no key exists (D6). The view asks again every
+	// view held no key, of its copy or carried: no key exists (D6). The view asks again every
 	// privatebucket.ProbeEvery, and each answer is a confirmation. Dispatch creates the bucket
 	// before it writes its first key, so a new bucket's first key reaches the view at most
 	// ProbeEvery after the bucket's creation.
@@ -229,13 +230,9 @@ func (v *privateProjects) allLocked() iter.Seq2[string, privatebucket.Value] {
 // mu: each key of its copy, with the copy's value, and each key a carry that lasts from an earlier
 // loss holds, so a second loss during the carry keeps both.
 func (v *privateProjects) carryLocked() {
-	carried := maps.Clone(v.carriedLocked())
-	if carried == nil {
-		carried = make(map[string]privatebucket.Value, v.values.Len())
-	}
-	for key, value := range v.values.All() {
-		carried[key] = value
-	}
+	carried := make(map[string]privatebucket.Value, v.values.Len())
+	maps.Copy(carried, v.carriedLocked())
+	maps.Insert(carried, v.values.All())
 	v.carried = carried
 }
 
@@ -841,8 +838,14 @@ func (v *privateProjects) decode(entry kvwatch.Entry) (privatebucket.Value, bool
 // projectKeyPattern is a whole project key (contracts.ProjectKeyPattern).
 var projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
 
-// removed records a key the copy removed (kvwatch.Rows.Removed), under mu.
-func (v *privateProjects) removed(key string, _ privatebucket.Value) {
+// removed records a key the copy removed (kvwatch.Rows.Removed), under mu. A key the view still
+// carries from a lost bucket with the value removed reads the same after the removal, so it tells
+// the listeners nothing: endCarry tells them once the carry ends. A removal whose carried value
+// differs is told.
+func (v *privateProjects) removed(key string, value privatebucket.Value) {
+	if carried, held := v.carriedLocked()[key]; held && reflect.DeepEqual(carried, value) {
+		return
+	}
 	v.notifyLocked(privateProjectsChange{Key: key})
 }
 
