@@ -66,7 +66,7 @@ func CompareParity(local run.CIResult, pr, full []CIJob) []string {
 			return CIStep{}, false
 		}
 		for _, s := range job.Steps {
-			if s.Number == r.Index+2 {
+			if s.Number == ciNumber(job, r.Index) {
 				return s, true
 			}
 		}
@@ -76,7 +76,7 @@ func CompareParity(local run.CIResult, pr, full []CIJob) []string {
 		if r.Index < 0 || (r.Class != string(run.ClassCheck) && r.Class != string(run.ClassCompletion)) {
 			continue
 		}
-		name := fmt.Sprintf("%s: %s (step %d)", r.Job, r.Name, r.Index+2)
+		name := fmt.Sprintf("%s: %s (step %d)", r.Job, r.Name, ciNumber(prJobs[r.Job], r.Index))
 		ranHere := r.Status != run.StepNotApplicable
 		ci, onCI := stepOf(prJobs, r)
 		if onCI && !sameStep(r, ci) {
@@ -149,7 +149,7 @@ func StoppedBefore(local run.CIResult, pr []CIJob) []string {
 			continue
 		}
 		for _, s := range job.Steps {
-			if s.Number == r.Index+2 && stoppedBefore(job, s) {
+			if s.Number == ciNumber(job, r.Index) && stoppedBefore(job, s) {
 				out = append(out, fmt.Sprintf("%s: %s (step %d)", r.Job, r.Name, s.Number))
 			}
 		}
@@ -351,4 +351,15 @@ func planJob(p run.CIPlan, file, id string) *run.Job {
 		}
 	}
 	return nil
+}
+
+// ciNumber is the number CI's record gives the step of job at index: "Set up job" is 1, and a
+// job with service containers or a container has "Initialize containers" next.
+func ciNumber(job CIJob, index int) int {
+	for _, s := range job.Steps {
+		if s.Name == "Initialize containers" {
+			return index + 3
+		}
+	}
+	return index + 2
 }

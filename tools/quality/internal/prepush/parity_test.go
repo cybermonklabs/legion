@@ -74,3 +74,20 @@ func TestCompareParitySkipsWhatCIStoppedBefore(t *testing.T) {
 		t.Fatalf("not compared %v, want Second", notCompared)
 	}
 }
+
+// A job with service containers has "Initialize containers" as CI's step 2, so its steps are
+// numbered one further: the comparison finds each check at its number all the same.
+func TestCompareParityCountsInitializeContainers(t *testing.T) {
+	local := local(localCheck("docs / build", "Typecheck the site", 1, run.StepPassed, "ci"))
+	ci := []CIJob{ciJob("docs / build", 1,
+		CIStep{Number: 1, Name: "Set up job", Conclusion: "success"},
+		CIStep{Number: 2, Name: "Initialize containers", Conclusion: "success"},
+		CIStep{Number: 3, Name: "Run bun install", Conclusion: "success"},
+		CIStep{Number: 4, Name: "Typecheck the site", Conclusion: "success"})}
+	if got := CompareParity(local, ci, nil); len(got) != 0 {
+		t.Fatalf("a job with services: %v", got)
+	}
+	if got := StoppedBefore(local, ci); len(got) != 0 {
+		t.Fatalf("StoppedBefore with services: %v", got)
+	}
+}

@@ -126,6 +126,10 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		// The step logs, which the test's state home takes with it.
+		if err := os.CopyFS(filepath.Join(out, "logs"), os.DirFS(res.Logs)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, f := range findings {
 		t.Errorf("parity: %s", f)
@@ -136,7 +140,11 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 	// do not have.
 	baseline := runAt(true, nil)
 	before := CompareParity(baseline, jobs, full)
-	plan, err := Load(ctx, dir)
+	loadPlan := Load
+	if load != nil {
+		loadPlan = load
+	}
+	plan, err := loadPlan(ctx, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
