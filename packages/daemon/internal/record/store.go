@@ -4433,9 +4433,10 @@ func (s *Postgres) StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project, 
 	if err != nil {
 		return nil, fmt.Errorf("list the starts of %s that wait for their pod: %w", project, err)
 	}
+	// unnamed is each issue once: PhaseEntries counts and sizes its answer by the issues it is given.
 	var unnamed []string
 	for _, row := range read {
-		if row.start.Claim == "" {
+		if row.start.Claim == "" && !slices.Contains(unnamed, row.issue) {
 			unnamed = append(unnamed, row.issue)
 		}
 	}

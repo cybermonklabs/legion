@@ -3653,8 +3653,8 @@ func (m *Machine) stoppingProcess() func() {
 // the claim, ends in unlock, and a section that takes mu without it reads the claim or counts
 // goroutines and changes none of them. The sections that defer it are Handle, which every event
 // and every timer of this package comes through, ReleaseUncertainLaunch, markRound
-// (PodUpdateTold), PublishUpdateAsk, StartedBy, EntryGiven, RetireStoppedTask, ReleaseNames,
-// ReadProcess, Retree, Rerole and the refresh gate's reclaimCredit; the sections that take mu
+// (PodUpdateTold), PublishUpdateAsk, StartedBy, EntryGiven, RetireStoppedTask, RetireLookTask,
+// ReleaseNames, ReadProcess, Retree, Rerole and the refresh gate's reclaimCredit; the sections that take mu
 // without it are Claim, OnDurableState, Wait, compaction and the two goroutine tails in delivery.go
 // and secrets.go. It is that rule a section added later has to keep, rather than this list of the
 // sections there are now.
