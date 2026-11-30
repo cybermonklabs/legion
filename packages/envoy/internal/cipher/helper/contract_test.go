@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -47,10 +48,13 @@ type contractRig struct {
 }
 
 // newContractRig mounts a real broker (ciphertest.NewRig, with options) and serves a helper
-// against it (startContractHelper) with a machine file of its own.
+// against it (startContractHelper) with a machine file of its own. Its Broker runs on a fake
+// clock of its own that starts at the wall clock's now, which approve moves to a login's first
+// poll; its Server keeps the wall clock.
 func newContractRig(t *testing.T, options ...ciphertest.Option) *contractRig {
 	t.Helper()
-	return startContractHelper(t, ciphertest.NewRig(t, options...), filepath.Join(t.TempDir(), "agent-secrets", "machine.json"), http.DefaultClient)
+	return startContractHelper(t, ciphertest.NewRig(t, options...), filepath.Join(t.TempDir(), "agent-secrets", "machine.json"), http.DefaultClient,
+		func(s *Server) { s.Broker.Clock = clocktest.New(time.Now()) })
 }
 
 // startContractHelper serves this package's own Server on a real unix socket, its Broker pointed
@@ -108,15 +112,31 @@ func startContractHelper(t *testing.T, broker *ciphertest.Rig, machineFile strin
 	return cr
 }
 
-// login logs cr's helper in, has the rig's operator approve it, and waits for the credential.
+// login logs cr's helper in, has the rig's operator approve it and fires its first poll
+// (approve), and waits for the credential.
 func (cr *contractRig) login(t *testing.T) string {
 	t.Helper()
 	code, err := cr.srv.Broker.Login(context.Background(), cr.srv.Hostname)
 	if err != nil {
 		t.Fatalf("Broker.Login: %v", err)
 	}
-	credentialID := cr.broker.DecideMachineLogin(t, code, true)
+	credentialID := cr.approve(t, code)
 	waitForIssued(t, cr.srv.Broker)
+	return credentialID
+}
+
+// approve has the rig's operator approve code, the code of the login cr's helper has begun
+// (Broker.Login), and only then moves the Broker's fake to that login's first token poll, the
+// real broker's interval after the moment the fake stands at (fireFirstPollAfter), and returns
+// the approved credential's id. The fire waits for the decision: the real broker answers a poll
+// before it with authorization_pending (internal/cipher/api/refusal_record_test.go, the
+// authorization_pending row), the helper then waits its interval again, and the next poll, fired
+// at once and so inside the interval the broker counts on the wall clock, is answered slow_down
+// (the slow_down row), which adds 5 s to the helper's interval (pollLogin, deviceIntervalStep).
+func (cr *contractRig) approve(t *testing.T, code string) string {
+	t.Helper()
+	credentialID := cr.broker.DecideMachineLogin(t, code, true)
+	fireFirstPollAfter(t, cr.srv.Broker, rigBrokerPollInterval)
 	return credentialID
 }
 
@@ -127,8 +147,10 @@ func (cr *contractRig) call(t *testing.T, req Request) Response {
 	return replyOf(t, sendCall(t, cr.sock, req), "the helper's answer to "+strconv.Quote(req.Op))
 }
 
-// waitForIssued blocks until the background login poller installs the machine credential:
-// pollLogin, at the interval the broker names (5 s), on its own wait (loginWait).
+// waitForIssued blocks until b's login reads issued, which for a login under way is when the
+// background login poller installs the machine credential. That poll (pollLogin) waits the
+// broker's interval on the Broker's clock (loginWait), a contract rig's fake, and so comes when
+// the row fires it (approve), not 5 s later on the wall clock.
 func waitForIssued(t *testing.T, b *Broker) {
 	t.Helper()
 	testwait.Until(t, "the machine login to reach issued", func() (loginState, bool) {
@@ -190,8 +212,8 @@ func TestContractLoginApprovalEnrollSignAndExpiry(t *testing.T) {
 		t.Fatal("Login returned no confirmation code")
 	}
 
-	// --- approve (human/operator side, over the rig's own UI-bearer HTTP calls) ---
-	credentialID := cr.broker.DecideMachineLogin(t, code, true)
+	// --- approve (human/operator side, over the rig's own UI-bearer HTTP calls), then the poll ---
+	credentialID := cr.approve(t, code)
 
 	// --- LoginStatus reaches issued ---
 	waitForIssued(t, b)
@@ -344,7 +366,7 @@ func TestContractARefusedLauncherCredentialIsAnErrorAndTheHelperKeepsServing(t *
 	if err != nil {
 		t.Fatalf("Broker.Login: %v", err)
 	}
-	credentialID := cr.broker.DecideMachineLogin(t, code, true)
+	credentialID := cr.approve(t, code)
 	waitForIssued(t, b)
 	if _, err := cr.broker.Store.Pool.Exec(context.Background(),
 		`update launcher_credentials set expires_at = now() - interval '1 minute' where id = $1::uuid`, credentialID); err != nil {
@@ -385,7 +407,7 @@ func TestContractLoginStatusNamesWhenTheLauncherCredentialExpires(t *testing.T) 
 	if err != nil {
 		t.Fatalf("Broker.Login: %v", err)
 	}
-	credentialID := cr.broker.DecideMachineLogin(t, code, true)
+	credentialID := cr.approve(t, code)
 	waitForIssued(t, b)
 	var minted time.Time
 	if err := cr.broker.Store.Pool.QueryRow(context.Background(), `select expires_at from launcher_credentials where id = $1::uuid`, credentialID).Scan(&minted); err != nil {
@@ -411,7 +433,7 @@ func TestContractRevokingTheMachineLoginEndsItsSessionsAndTheHelperDropsIt(t *te
 	if err != nil {
 		t.Fatalf("Broker.Login: %v", err)
 	}
-	credentialID := cr.broker.DecideMachineLogin(t, code, true)
+	credentialID := cr.approve(t, code)
 	waitForIssued(t, b)
 	reg := cr.call(t, Request{Op: "register", WaitSeconds: 10})
 	if !reg.OK || reg.State != "enrolled" || reg.EnrollmentID == "" {
@@ -451,7 +473,7 @@ func TestContractSignLauncherProvesTheOperatorRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Broker.Login: %v", err)
 	}
-	credentialID := cr.broker.DecideMachineLogin(t, code, true)
+	credentialID := cr.approve(t, code)
 	waitForIssued(t, b)
 
 	signed := cr.call(t, Request{Op: "sign-launcher", Method: http.MethodGet, URL: cr.broker.URL + "/v1/operator/machines"})

@@ -242,7 +242,7 @@ func TestContractAReLoginReplacesTheKeptLogin(t *testing.T) {
 	if kept, err := LoadMachineFile(cr.machineFile); err != nil || kept.CredentialID != first {
 		t.Fatalf("machine file while the re-login is pending: %+v %v; want the first login %s", kept, err, first)
 	}
-	second := cr.broker.DecideMachineLogin(t, code, true)
+	second := cr.approve(t, code)
 	testwait.Until(t, "the re-login was never installed", func() (loginState, bool) {
 		cred := cr.srv.Broker.cred.Load()
 		return cr.srv.Broker.LoginStatus(), cred != nil && cred.id == second
@@ -269,7 +269,7 @@ func TestContractAReLoginRetiresTheCredentialItReplaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	second := cr.broker.DecideMachineLogin(t, code, true)
+	second := cr.approve(t, code)
 	awaitLogLine(t, cr.logBuf, "retired the machine login a new one replaced", fmt.Sprintf("the replaced credential %s was never retired", first))
 	var revoked, expired bool
 	if err := cr.broker.Store.Pool.QueryRow(context.Background(), `select revoked_at is not null, expires_at <= now() from launcher_credentials where id = $1`, first).Scan(&revoked, &expired); err != nil || revoked || !expired {

@@ -752,18 +752,31 @@ func fireArmedAt(t *testing.T, fake *clocktest.Fake, at time.Time, what string) 
 // ("interval": 1): the wait before each token poll of a login (loginWait).
 const fakeBrokerPollInterval = time.Second
 
-// fireFirstPoll moves b's own clock (Broker.Clock), where it is a fake, to the first token poll of
-// the login b has just begun against the fake broker, which loginWait arms on that clock the
-// interval after the moment the fake stands at, and so lets that poll run. A row calls it after
-// Login, since nothing else moves that wait on a fake; where b's clock is not a fake, the wait
-// runs out by itself and this returns at once.
+// rigBrokerPollInterval is the device authorization's interval the real broker names: its OAuth
+// provider's RFC8628TokenPollingInterval (internal/cipher/oauth/provider.go:294), 5 s, which
+// ciphertest.Rig serves. It is the wait before each token poll of a contract rig's login
+// (loginWait), which contractRig.approve fires.
+const rigBrokerPollInterval = 5 * time.Second
+
+// fireFirstPoll is fireFirstPollAfter for a login against the fake broker, at the interval the
+// fake names (fakeBrokerPollInterval).
 func fireFirstPoll(t *testing.T, b *Broker) {
+	t.Helper()
+	fireFirstPollAfter(t, b, fakeBrokerPollInterval)
+}
+
+// fireFirstPollAfter moves b's own clock (Broker.Clock), where it is a fake, to the first token
+// poll of the login b has begun, which loginWait arms on that clock interval after the moment the
+// fake stands at, interval being the one the login's broker names, and so lets that poll run. A
+// row calls it after Login, since nothing else moves that wait on a fake; where b's clock is not a
+// fake, the wait runs out by itself and this returns at once.
+func fireFirstPollAfter(t *testing.T, b *Broker, interval time.Duration) {
 	t.Helper()
 	fake, ok := b.Clock.(*clocktest.Fake)
 	if !ok {
 		return
 	}
-	fireArmedAt(t, fake, fake.Now().Add(fakeBrokerPollInterval), "the login's first token poll, the interval the fake broker names")
+	fireArmedAt(t, fake, fake.Now().Add(interval), "the login's first token poll, the "+interval.String()+" interval its broker names")
 }
 
 func TestLoginHoldsTheKeyAndEnrollSignsLauncherProofs(t *testing.T) {

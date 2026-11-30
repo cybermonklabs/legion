@@ -29,7 +29,7 @@ func TestEnrollSessionKeyEnrollsAndRevokesAnExternalKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Broker.Login: %v", err)
 	}
-	cr.broker.DecideMachineLogin(t, code, true)
+	cr.approve(t, code)
 	waitForIssued(t, b)
 
 	key, err := proof.NewKey()
