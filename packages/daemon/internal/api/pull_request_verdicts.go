@@ -289,7 +289,7 @@ func (s *server) sidePullRequest(w http.ResponseWriter, r *http.Request, repo st
 	if pull.State != "open" {
 		return forbid("pull request #%d of %s is %s, and a side review decides only an open pull request", number, repository, pull.State)
 	}
-	if key, issueBranch := claim.LegionBranchIssue(pull.Head.Ref); issueBranch && pull.HeadInBase() {
+	if key, legion := claim.LegionHead(pull.Head.Ref, pull.HeadInBase()); legion {
 		return forbid("pull request #%d of %s is on %s, Legion issue %s's branch, whose own round's reviewer decides it", number, repository, pull.Head.Ref, key)
 	}
 	if pull.Head.SHA != head {

@@ -175,18 +175,6 @@ func decidedOver[P any](open []P, fork func(P) bool) []P {
 	return own
 }
 
-// legionHead is the issue a pull request's head is a Legion head of, and whether it is one: its
-// head branch is an issue's or a task's (claim.LegionBranchIssue) and lives in the repository
-// itself. A fork's pull request is no Legion head, whatever its branch is named: anyone may open
-// one on a public repository, at any commit and under any name. A pull request the project's
-// records hold is a Legion head whatever its branch (decideRecorded).
-func legionHead(branch string, inRepository bool) (string, bool) {
-	if !inRepository {
-		return "", false
-	}
-	return claim.LegionBranchIssue(branch)
-}
-
 // verdictReadClient is the client for repository's REST API on the implement App's read token for
 // that repository's owner account, which the writer of legion-verdict reads pull requests with: it
 // reads, and writes only with its own verdict token (writeDecided).
@@ -223,7 +211,7 @@ const currentHead = ""
 // request is an outside one, decided from its reviews and, where the entry takes them, its side
 // reviewer's verdict (outsideInputs). A pull request no record holds yet - one opened before the
 // daemon heard its repository, or a fork's - is read from GitHub once (GET /pulls/{number}): one
-// GitHub shows closed merges nothing and has no verdict; a Legion head (legionHead) holds no
+// GitHub shows closed merges nothing and has no verdict; a Legion head (claim.LegionHead) holds no
 // verdict here, of this project's issue since no record holds it and of another project's as
 // above; and any other is recorded as an outside pull request at the head GitHub shows and decided
 // as one.
@@ -242,7 +230,7 @@ func (w *workflowRuntime) decideVerdict(ctx context.Context, entry config.Verdic
 	if pull.State != "open" {
 		return verdictDecision{head: head, kind: headOutside, fork: !pull.HeadInBase()}, nil
 	}
-	if key, legion := legionHead(pull.Head.Ref, pull.HeadInBase()); legion {
+	if key, legion := claim.LegionHead(pull.Head.Ref, pull.HeadInBase()); legion {
 		if !claim.KeyOfProject(w.dispatchProject, key) {
 			return w.otherProjectsHead(repository, number, key, head), nil
 		}
@@ -316,7 +304,7 @@ func (w *workflowRuntime) decideRecorded(ctx context.Context, entry config.Verdi
 }
 
 // decideListed decides the head the writers' sweep listed pull at, from the record alone: a pull
-// request the record does not hold is a Legion head (legionHead), since the sweep records each
+// request the record does not hold is a Legion head (claim.LegionHead), since the sweep records each
 // other listed pull request before it decides (recordSwept), and a Legion head that no record holds
 // has no verdict here, as decideVerdict decides one it reads from GitHub. So the sweep's decisions
 // read nothing of GitHub.
@@ -326,7 +314,7 @@ func (w *workflowRuntime) decideListed(ctx context.Context, entry config.Verdict
 		return decided, err
 	}
 	kind := headOutside
-	if _, legion := legionHead(pull.HeadRefName, !pull.IsCrossRepository); legion {
+	if _, legion := claim.LegionHead(pull.HeadRefName, !pull.IsCrossRepository); legion {
 		kind = headLegion
 	}
 	return verdictDecision{head: pull.HeadRefOid, kind: kind, fork: pull.IsCrossRepository}, nil

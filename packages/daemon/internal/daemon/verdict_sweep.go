@@ -346,10 +346,10 @@ func (w *workflowRuntime) verdictLimit(owner string, budget githubrest.Budget) e
 // (overForeign): the writer decides the head from the record again, creates the run a lost or failed
 // write left unwritten, turns each run of the App there to the head's conclusion, and writes that
 // conclusion - failure where none stands - over each status of the App its record does not hold. A
-// head where nothing is owed costs no REST call. A Legion head (legionHead) is swept too, of this
-// project's issue or another's, as a head no success stands at. Each head is decided, and written,
-// over the open pull requests the listing shows there, taken by the one rule a fact's write takes
-// them by too (decidedOver); the write reads GitHub for none of them (pullRequestsAt).
+// head where nothing is owed costs no REST call. A Legion head (claim.LegionHead) is swept too, of
+// this project's issue or another's, as a head no success stands at. Each head is decided, and
+// written, over the open pull requests the listing shows there, taken by the one rule a fact's
+// write takes them by too (decidedOver); the write reads GitHub for none of them (pullRequestsAt).
 // Last, it reads the merge queue of the repository's default branch from GitHub (queueEntries) and
 // queues a write on each entry's group commit, for that entry's pull request (queueMergeGroupWrite).
 // It writes nothing on a gh-readonly-queue/ branch that is no entry of the queue: a writer of the
@@ -387,7 +387,7 @@ func (w *workflowRuntime) sweepRepository(ctx context.Context, entry config.Verd
 	atHead := map[string][]sweptPullRequest{}
 	newest := map[string]bool{}
 	for _, pull := range listed.pulls {
-		key, legion := legionHead(pull.HeadRefName, !pull.IsCrossRepository)
+		key, legion := claim.LegionHead(pull.HeadRefName, !pull.IsCrossRepository)
 		switch {
 		case legion && !claim.KeyOfProject(w.dispatchProject, key):
 			w.noteOtherProject(entry.Repository.String(), pull.Number, key)
@@ -646,9 +646,9 @@ func refusedNode(path []any) (int, bool) {
 }
 
 // recordSwept records what the sweep read of an open pull request that is no Legion head
-// (legionHead), where the record lacks it: the head GitHub lists, whether it lives in a fork, and
-// GitHub's clock of the pull request, as a sighting of the outside pull request when its newest
-// sighting stands at another head, says otherwise of a fork, is of its closing, or there is none;
+// (claim.LegionHead), where the record lacks it: the head GitHub lists, whether it lives in a
+// fork, and GitHub's clock of the pull request, as a sighting of the outside pull request when its
+// newest sighting stands at another head, says otherwise of a fork, is of its closing, or there is none;
 // and the CI reviewer's listed review of that head (ciReviewerReview), once. A listed review whose
 // id does not read is logged and counts for nothing. A person's listed review is recorded nowhere:
 // GitHub lists a review at the pull request's current head whatever head it read, so only a

@@ -89,3 +89,25 @@ func TestATaskBranchNamesItsIssueAndSlug(t *testing.T) {
 		}
 	}
 }
+
+// A Legion head is an issue's or a task's branch that lives in the repository itself. A fork's
+// pull request is none, whatever its branch is named: anyone may open one on a public repository,
+// at any commit and under any name.
+func TestALegionHeadIsALegionBranchOfTheRepositoryItself(t *testing.T) {
+	for _, c := range []struct {
+		branch       string
+		inRepository bool
+		issue        string
+		ok           bool
+	}{
+		{"legion/ACME-1", true, "ACME-1", true},
+		{"legion/ACME-1.tests", true, "ACME-1", true},
+		{"legion/ACME-1", false, "", false},
+		{"legion/ACME-1.tests", false, "", false},
+		{"feature/faster-builds", true, "", false},
+	} {
+		if issue, ok := LegionHead(c.branch, c.inRepository); issue != c.issue || ok != c.ok {
+			t.Errorf("LegionHead(%q, %t) = %q, %t; want %q, %t", c.branch, c.inRepository, issue, ok, c.issue, c.ok)
+		}
+	}
+}
