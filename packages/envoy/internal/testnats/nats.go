@@ -287,7 +287,8 @@ func (u *accountUsers) Check(c natsserver.ClientAuthentication) bool {
 // add registers the account of user on srv, the running server, with JetStream and no limits, as a
 // configuration's `jetstream: enabled` gives an account, and admits user into it from then on.
 // EnableJetStream makes the account's store and its imports of the JetStream API before it
-// returns, on a server whose JetStream is on, as Start turns it on before it accepts a client.
+// returns (enableJetStream), on a server whose JetStream is on, as Start turns it on before it
+// accepts a client.
 func (u *accountUsers) add(srv *natsserver.Server, user string) error {
 	if srv == nil {
 		return errors.New("the NATS server is stopped")
@@ -296,13 +297,34 @@ func (u *accountUsers) add(srv *natsserver.Server, user string) error {
 	if err != nil {
 		return err
 	}
-	if err := account.EnableJetStream(nil, nil); err != nil {
+	if err := enableJetStream(account); err != nil {
 		return fmt.Errorf("enable JetStream: %w", err)
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.accounts[user] = account
 	return nil
+}
+
+// enableJetStream turns JetStream on for account with no limits, through the method of
+// nats-server's Account this build links. v2.15.1 takes the limits and a queue its recovery of the
+// account's streams runs on, `EnableJetStream(limits map[string]JetStreamAccountLimits, tq chan<-
+// func()) error`, and a nil queue recovers them on the calling goroutine (server/jetstream.go:1192
+// and :1710-1714); v2.10.29 takes the limits alone, `EnableJetStream(limits
+// map[string]JetStreamAccountLimits) error` (server/jetstream.go:1050). scripts/forced-order.sh
+// -server builds this package against v2.10.29, so the call names neither signature directly.
+func enableJetStream(account *natsserver.Account) error {
+	switch enabler := any(account).(type) {
+	case interface {
+		EnableJetStream(map[string]natsserver.JetStreamAccountLimits, chan<- func()) error
+	}:
+		return enabler.EnableJetStream(nil, nil)
+	case interface {
+		EnableJetStream(map[string]natsserver.JetStreamAccountLimits) error
+	}:
+		return enabler.EnableJetStream(nil)
+	}
+	return fmt.Errorf("nats-server %s's Account has neither EnableJetStream this package calls", natsserver.VERSION)
 }
 
 // deleteStreams deletes every stream in the account uri names, as its test ends.
