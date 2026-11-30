@@ -69,6 +69,15 @@ const firefoxTagged = tagged("firefox");
 // the proxy's own routes; two-process mode (DISPATCH_E2E_PROCESSES=2, `bun run e2e:multiprocess`)
 // runs them alone, in Chromium, since every other spec runs against one server already.
 const multiprocessSpecs = /\.multiprocess\.e2e\.ts$/;
+// Specs that read this tree's dashboard beside the one built at the merge base, each named
+// `*.main-bundle.e2e.ts`, whose rows start e2e/main-bundle.ts to serve that build. No CI lane
+// builds it, so every run ignores them but one that names the build's web/dist in
+// DISPATCH_E2E_MAIN_WEB_DIST, here and in every project that names a `testIgnore` of its own,
+// since a project's replaces this config's. The config reads only whether the variable is set and
+// checks no directory: a listing runs with no build behind it, and e2e/main-bundle.ts checks the
+// directory when the rows run.
+const mainBundleSpecs = /\.main-bundle\.e2e\.ts$/;
+const mainBundleIgnored = process.env.DISPATCH_E2E_MAIN_WEB_DIST ? [] : [mainBundleSpecs];
 // Specs of the stubbed layer, each named `*.stub.e2e.ts`: a real browser against a recording of
 // the API, with no Go server, no Postgres, no fakes, no sign-in and no reset (e2e/stub/). The
 // `stub` project at the end of this file runs them and nothing else runs them: this config's own
@@ -297,13 +306,27 @@ const parallelProjects = [
   // `delivery-live.e2e.ts` that `webkit-iphone` owns has none either.
   {
     name: "chromium",
-    testIgnore: [plainHttpSpecs, multiprocessSpecs, clockSpecPattern, visualSpecs, stubSpecs],
+    testIgnore: [
+      plainHttpSpecs,
+      multiprocessSpecs,
+      clockSpecPattern,
+      visualSpecs,
+      stubSpecs,
+      ...mainBundleIgnored,
+    ],
     grepInvert: [phoneOnlyTagged, webkitPhoneDeliveryRow],
     use: { ...devices["Desktop Chrome"] },
   },
   {
     name: "iphone",
-    testIgnore: [plainHttpSpecs, multiprocessSpecs, clockSpecPattern, visualSpecs, stubSpecs],
+    testIgnore: [
+      plainHttpSpecs,
+      multiprocessSpecs,
+      clockSpecPattern,
+      visualSpecs,
+      stubSpecs,
+      ...mainBundleIgnored,
+    ],
     grep: phoneRowTagged,
     use: { ...devices["iPhone 13"], browserName: "chromium" as const },
   },
@@ -402,7 +425,14 @@ const parallelProjects = [
   // that name it.
   {
     name: "webkit",
-    testIgnore: [plainHttpSpecs, multiprocessSpecs, clockSpecPattern, visualSpecs, stubSpecs],
+    testIgnore: [
+      plainHttpSpecs,
+      multiprocessSpecs,
+      clockSpecPattern,
+      visualSpecs,
+      stubSpecs,
+      ...mainBundleIgnored,
+    ],
     grep: webkitTagged,
     use: { ...devices["Desktop Safari"] },
   },
@@ -504,7 +534,14 @@ const parallelProjects = [
   // The `testIgnore` is `chromium`'s, for the reason given above `webkit`.
   {
     name: "firefox",
-    testIgnore: [plainHttpSpecs, multiprocessSpecs, clockSpecPattern, visualSpecs, stubSpecs],
+    testIgnore: [
+      plainHttpSpecs,
+      multiprocessSpecs,
+      clockSpecPattern,
+      visualSpecs,
+      stubSpecs,
+      ...mainBundleIgnored,
+    ],
     grep: firefoxTagged,
     use: { ...devices["Desktop Firefox"] },
   },
@@ -797,7 +834,10 @@ export default defineConfig({
   // The projects below that name no `testIgnore` of their own inherit this one. `stubSpecs` is
   // here so that a project which names neither selector never picks a stubbed row up: the `stub`
   // project names `testIgnore: []`, which is what lets those rows reach it.
-  testIgnore: harnessProcessCount === 1 ? [multiprocessSpecs, stubSpecs] : [stubSpecs],
+  testIgnore:
+    harnessProcessCount === 1
+      ? [multiprocessSpecs, stubSpecs, ...mainBundleIgnored]
+      : [stubSpecs, ...mainBundleIgnored],
   outputDir: "test-results",
   // Every row is independent: it empties its stack's database and fake listeners itself
   // (e2e/seed.ts), and a worker never runs two rows at once, so rows of one file may run in

@@ -18,10 +18,10 @@ import { listing, projectArguments, retained } from "./playwright-listing";
 // reads the suite from the specs' own source and the listings from subprocesses.
 const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
 
-// All four listings are read-only subprocesses, so they start here rather than in the test that
-// awaits them: the second, third and fourth collect while the first does, and the two scans
-// below run while all four do, which is most of this file's cost. All four are needed. The
-// default run ignores every `*.multiprocess.e2e.ts`; the two-process run takes those and ignores
+// All five listings are read-only subprocesses, so they start here rather than in the test that
+// awaits them: the other four collect while the first does, and the two scans below run while
+// all five do, which is most of this file's cost. All five are needed. The default run ignores
+// every `*.multiprocess.e2e.ts`; the two-process run takes those and ignores
 // `signin.multiprocess.e2e.ts`; and only DISPATCH_E2E_SIGNIN=oidc with DISPATCH_E2E_PROCESSES=2
 // lists that last spec, whose servers sign people in through the dev OIDC issuer alone
 // (e2e/playwright.config.ts's project lists, e2e/harness-signin.ts:20-40). The fourth names the
@@ -29,7 +29,10 @@ const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
 // `default: false` since dispatch://INFRA-1280, so a listing that names no project holds no row
 // of theirs, and `agent-workspace-timing.e2e.ts`, `heavy-bodies.e2e.ts` and
 // `nested-directive.e2e.ts` - 51 rows in this head's wall-clock listing - reach the union below
-// from it alone.
+// from it alone. The fifth sets DISPATCH_E2E_MAIN_WEB_DIST, without which the config ignores
+// every `*.main-bundle.e2e.ts`, whose rows read the dashboard built at the merge base beside this
+// tree's: the config reads only whether the variable is set, so a path nothing holds lists them
+// as well as a build would, and no row of the listing runs.
 //
 // Each listing names its own DISPATCH_E2E_PROCESSES and DISPATCH_E2E_SIGNIN and never the
 // ambient ones, so this file reads the same suite wherever it runs. That is also what lets the
@@ -50,6 +53,11 @@ const signInListing = retained(
 );
 const clockListing = retained(
   listing(import.meta.url, "e2e/playwright.config.ts", {}, projectArguments(clockProjectNames))
+);
+const mainBundleListing = retained(
+  listing(import.meta.url, "e2e/playwright.config.ts", {
+    DISPATCH_E2E_MAIN_WEB_DIST: "/no/main/web/dist/is/read/by/a/listing",
+  })
 );
 
 const scannedFiles = specFiles(e2eDirectory);
@@ -120,13 +128,14 @@ test("no exemption names a row the suite lost or a row that drives a browser", (
 });
 
 test(
-  "the scanned files are exactly the files the four Playwright listings run",
+  "the scanned files are exactly the files the five Playwright listings run",
   async () => {
-    const [plain, multiprocess, signIn, clock] = await Promise.all([
+    const [plain, multiprocess, signIn, clock, mainBundle] = await Promise.all([
       defaultListing,
       multiprocessListing,
       signInListing,
       clockListing,
+      mainBundleListing,
     ]);
     const filesOf = (report: Listing): string[] =>
       [...new Set(rowsOfListing(report).map((row) => row.file))].sort();
@@ -134,16 +143,24 @@ test(
     const multiprocessFiles = filesOf(multiprocess);
     const signInFiles = filesOf(signIn);
     const clockFiles = filesOf(clock);
+    const mainBundleFiles = filesOf(mainBundle);
 
-    // A listing that collected nothing would leave the union to the other three and hide that
+    // A listing that collected nothing would leave the union to the other four and hide that
     // this run reads a different suite from the one Playwright runs.
     expect(plainFiles.length).toBeGreaterThan(0);
     expect(multiprocessFiles.length).toBeGreaterThan(0);
     expect(signInFiles.length).toBeGreaterThan(0);
     expect(clockFiles.length).toBeGreaterThan(0);
+    expect(mainBundleFiles.length).toBeGreaterThan(0);
 
     const listed = [
-      ...new Set([...plainFiles, ...multiprocessFiles, ...signInFiles, ...clockFiles]),
+      ...new Set([
+        ...plainFiles,
+        ...multiprocessFiles,
+        ...signInFiles,
+        ...clockFiles,
+        ...mainBundleFiles,
+      ]),
     ].sort();
     expect(listed).toEqual(scannedFiles);
 
@@ -152,15 +169,15 @@ test(
     if (realUnexplained.length === 0 && realStale.length === 0) {
       console.log(
         "no-browser rows: read the default, DISPATCH_E2E_PROCESSES=2, DISPATCH_E2E_SIGNIN=oidc " +
-          "DISPATCH_E2E_PROCESSES=2 and wall-clock-project listings " +
-          `(${plainFiles.length}, ${multiprocessFiles.length}, ${signInFiles.length} and ` +
-          `${clockFiles.length} files, ${listed.length} together); scanned ` +
-          `${scannedFiles.length} files and ${realRows.length} rows; found no unexplained ` +
-          "no-browser row and no stale exemption."
+          "DISPATCH_E2E_PROCESSES=2, wall-clock-project and DISPATCH_E2E_MAIN_WEB_DIST listings " +
+          `(${plainFiles.length}, ${multiprocessFiles.length}, ${signInFiles.length}, ` +
+          `${clockFiles.length} and ${mainBundleFiles.length} files, ${listed.length} together); ` +
+          `scanned ${scannedFiles.length} files and ${realRows.length} rows; found no ` +
+          "unexplained no-browser row and no stale exemption."
       );
     }
   },
-  rowLimit({ atOnce: ["listing", "listing", "listing", "listing"] })
+  rowLimit({ atOnce: ["listing", "listing", "listing", "listing", "listing"] })
 );
 
 test("a planted row that drives no browser is named, and one that drives a browser is not", () => {
