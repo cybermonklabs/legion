@@ -18,15 +18,18 @@
 // for needs it to: the relay subject stays open, so no redial or resubscribe delay comes into it,
 // the host writes each card after a microtask, and the stand-in listener answers each call at
 // once. Work answered in process runs on real turns, so a wait for it holds the clock for its
-// count of turns (`hold`, `run`). A row whose work reads a file from disk waits with `wait`,
-// which ends at the row's deadline, read in real time: in `consumer-delivery-cards.test.ts`, the
-// late-BTW row, whose read of the body first reads the session's envoy.json files
-// (`readEnvoyConfig`). The row boots before, on the real clock: the boot holds no frame, so it
-// arms no interval. Most consumer rows boot so; the refused-registration rows boot on the test's
-// clock instead. What can hang in such a row is the boot's wait for its first registration
-// (`bootConsumer`, on the real clock) or the late-BTW row's `wait`, each of which ends at the
-// row's deadline; every other wait on the test's clock ends by its own count of turns
-// (`onPassClock`).
+// count of turns (`hold`, `run`). Work that reads the session's envoy.json files from disk
+// (`readEnvoyConfig`) takes a time no count of turns measures, so a row waits for it with `wait`
+// or `waitOn`, which end at the row's deadline, read in real time. Three rows of
+// `consumer-delivery-cards.test.ts` wait so: the late-BTW row, whose read of the body first reads
+// those files; the row of a BTW whose side turn is still running, whose Dispatch reply reads
+// them; and the row of a card the host writes hours after its send, whose every model request
+// reads them (the `context` handler's read of people's answers). A row on the test's clock boots
+// first, on the real clock: the boot holds no frame, so it arms no interval. Most consumer rows
+// boot so; the refused-registration rows boot on the test's clock instead. What can hang in such
+// a row is the boot's wait for its first registration (`bootConsumer`, on the real clock) or a
+// `wait` or `waitOn` of those three rows, each of which ends at the row's deadline; every other
+// wait on the test's clock ends by its own count of turns (`onPassClock`).
 import { describe, expect, test } from "bun:test";
 import { legacyDispatchIssueSubject } from "@legion/contracts";
 import { deliverSubject, RelayHeader } from "@legion/envoy-client/consumer-delivery";

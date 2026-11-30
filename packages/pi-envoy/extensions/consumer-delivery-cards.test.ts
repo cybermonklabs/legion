@@ -236,7 +236,12 @@ describe("consumer delivery", () => {
 
       // The BTW is held from its relay to its answer, and the next frame from its relay to its done,
       // so the frames are relayed on the test's clock (`onPassClock`), as the header of
-      // `consumer-delivery.test.ts` says. Beside what it lists, the side turn arms no timer
+      // `consumer-delivery.test.ts` says. The side turn's start and the next frame's card and done
+      // are answered in process and read no file, so the row holds the clock for them (`hold`). The
+      // BTW's Dispatch reply first reads the session's envoy.json files from disk
+      // (`readEnvoyConfig`, through `postDispatchReply`'s `dispatchConfigFor`), work no count of
+      // turns measures, so the row waits for the BTW's done with `wait`, which ends at the row's
+      // deadline, read in real time. Beside what the header lists, the side turn arms no timer
       // (`runEphemeralTurn`; the stand-in answers once the row resolves it), and the Dispatch reply's
       // deadline and its attempt's silence bound (`DispatchClient`, 60 s and 20 s) end only once the
       // clock moves, while the stand-in listener answers the reply at once.
@@ -252,7 +257,7 @@ describe("consumer delivery", () => {
         expect(session.replies(btw)).toEqual(["received"]);
 
         answering.resolve({ replyText: "the answer" });
-        await clock.hold("the BTW's done", () => session.replies(btw).includes("done"));
+        await clock.wait("the BTW's done", () => session.replies(btw).includes("done"));
         expect(session.dispatchReplies).toHaveLength(1);
         expect(session.cards("dispatch-btw-running")).toHaveLength(0);
       });
@@ -365,6 +370,11 @@ describe("consumer delivery", () => {
         // (`onPassClock`), whose `Date.now()` moves only as the row moves it, which it never does
         // here. No timer matters, as the header of `consumer-delivery.test.ts` says of a row that
         // holds a frame, and the row reads no time of the boot, which runs before, on the real clock.
+        // The card's hand-over and its take are answered in process and read no file, so the row
+        // holds the clock for them (`hold`, `run`). Each model request first reads the session's
+        // envoy.json files from disk (`readEnvoyConfig`, through the `context` handler's read of
+        // people's answers, `sessionAnswersText`), work no count of turns measures, so the row
+        // waits for each request with `waitOn`, which ends at the row's deadline, read in real time.
         await onPassClock(async (clock) => {
           const sentAt = Date.now() - (5 * 3_600_000 + 30_000);
           const frame = JSON.stringify({ ...JSON.parse(peer("card-age-late")), issued_at: sentAt });
@@ -390,10 +400,16 @@ describe("consumer delivery", () => {
           const contextHandler = session.fixture.handlers.get("context");
           if (contextHandler === undefined) throw new Error("no context handler was registered");
           const first = JSON.stringify(
-            await clock.run("the first request", contextHandler({ messages: [written] }, context))
+            await clock.waitOn(
+              "the first request",
+              contextHandler({ messages: [written] }, context)
+            )
           );
           const second = JSON.stringify(
-            await clock.run("the second request", contextHandler({ messages: [written] }, context))
+            await clock.waitOn(
+              "the second request",
+              contextHandler({ messages: [written] }, context)
+            )
           );
 
           expect(first).toMatch(/\\n {2}delivered: \\"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\\"\\n/);
