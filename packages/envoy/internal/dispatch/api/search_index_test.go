@@ -710,8 +710,9 @@ func (tree searchPlanTree) describe(nodes []int) string {
 // build's text and main's at 497581c7 (search_oracle_test.go), with the arguments its caller
 // binds over documentSearchFixture. Both texts take the same parameters.
 type meaningStatementPair struct {
-	name, live, main string
-	arguments        []any
+	name, live, main    string
+	arguments           []any
+	documentArmExcluded bool
 }
 
 // meaningStatementPairs is search's three meaning statements in each of the 32 sets of kinds
@@ -748,35 +749,29 @@ func (f documentSearchFixture) meaningStatementPairs() []meaningStatementPair {
 			}
 			pairs = append(pairs, meaningStatementPair{
 				searchSetStatementName(set, field.name), field.text, main[i].text, search(project),
+				set != searchNoKind && !slices.Contains(searchKindsAsked(set), "document"),
 			})
 		}
 	}
 	return append(pairs, []meaningStatementPair{
-		{"relatedMeaningQuery", relatedMeaningQuery, mainAt4975RelatedMeaningQuery, related("", false)},
-		{"relatedMeaningScopedQuery", relatedMeaningScopedQuery, mainAt4975RelatedMeaningScopedQuery, related(f.project, false)},
-		{"relatedMeaningJoinedQuery", relatedMeaningJoinedQuery, mainAt4975RelatedMeaningJoinedQuery, related(f.project, false)},
-		{"relatedMeaningExcludingQuery", relatedMeaningExcludingQuery, mainAt4975RelatedMeaningExcludingQuery, related("", true)},
+		{"relatedMeaningQuery", relatedMeaningQuery, mainAt4975RelatedMeaningQuery, related("", false), false},
+		{"relatedMeaningScopedQuery", relatedMeaningScopedQuery, mainAt4975RelatedMeaningScopedQuery, related(f.project, false), false},
+		{"relatedMeaningJoinedQuery", relatedMeaningJoinedQuery, mainAt4975RelatedMeaningJoinedQuery, related(f.project, false), false},
+		{"relatedMeaningExcludingQuery", relatedMeaningExcludingQuery, mainAt4975RelatedMeaningExcludingQuery, related("", true), false},
 		{"relatedMeaningScopedExcludingQuery", relatedMeaningScopedExcludingQuery, mainAt4975RelatedMeaningScopedExcludingQuery,
-			related(f.project, true)},
+			related(f.project, true), false},
 		{"relatedMeaningJoinedExcludingQuery", relatedMeaningJoinedExcludingQuery, mainAt4975RelatedMeaningJoinedExcludingQuery,
-			related(f.project, true)},
+			related(f.project, true), false},
 	}...)
 }
 
-// TestNoMeaningDocumentArmReadsArtifactVersions holds R2b: the meaning document arm of each of
-// search's three meaning statements, in each of the 32 sets of kinds searchKinds.statements builds
-// them for, and of the related-item check's six reads its date from document_search and reads no
-// artifact_versions, in the generic plan a prepared statement settles on and in the plan with its
-// values. A plan without VERBOSE names no output, so the arm is found by what it reads: the arm of
-// the kinds CTE's union under which a scan of embeddings tests the kind 'document_block'
-// (meaningArms), and a plan holding no such arm fails, since it says nothing of the arm. That
-// holds for a set that leaves documents out as well: the set drops the arm's rows above the
-// union, and the plan of every such set still holds the arm.
-//
-// main's text at 497581c7, of the same set, is the negative control, read the same way over the
-// same rows: its arm reads the newest version's created_at through a lateral over
-// artifact_versions, so the same reading of its plans must find artifact_versions in the arm, or
-// the assertion on this build's text decides nothing.
+// TestNoMeaningDocumentArmReadsArtifactVersions checks generic and custom plans. Search
+// kinds that exclude documents must not plan a document arm. Search and related-item
+// checks that include documents must plan that arm without reading artifact_versions.
+// The same check must see artifact_versions on the old statement's document arm,
+// including when the old statement discarded its document results after the union.
+// No request uses searchNoKind. Its statement retains all the arms to keep
+// their SQL types and excludes their rows after the union.
 func TestNoMeaningDocumentArmReadsArtifactVersions(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)
@@ -793,19 +788,24 @@ func TestNoMeaningDocumentArmReadsArtifactVersions(t *testing.T) {
 		t.Run(statement.name, func(t *testing.T) {
 			for _, side := range []struct {
 				text, whose           string
+				documentArmExcluded   bool
 				readsArtifactVersions bool
 			}{
-				{statement.live, "this build's", false},
-				{statement.main, "main's at 497581c7", true},
+				{statement.live, "this build's", statement.documentArmExcluded, false},
+				{statement.main, "main's at 497581c7", false, true},
 			} {
 				prepared++
 				for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("meaning_document_arm_%d", prepared), side.text, statement.arguments) {
 					tree := newSearchPlanTree(t, plan.plan)
 					arms, found := tree.meaningArms(t, catalog)
 					arm, documents := arms["document_block"]
-					if !found || !documents {
-						t.Fatalf("%s, %s text's %s plan has no arm of CTE kinds' Append under which a scan of embeddings tests 'document_block', so it says nothing of the meaning document arm:\n%s",
-							statement.name, side.whose, plan.mode, tree.describe(explaintest.Subtree(tree.nodes, 0)))
+					if !found || documents == side.documentArmExcluded {
+						t.Fatalf("%s, %s text's %s plan: kinds union found=%t, document arm found=%t, want document arm=%t:\n%s",
+							statement.name, side.whose, plan.mode, found, documents, !side.documentArmExcluded,
+							tree.describe(explaintest.Subtree(tree.nodes, 0)))
+					}
+					if side.documentArmExcluded {
+						continue
 					}
 					switch reads := tree.reads(t, arm, "artifact_versions", catalog); {
 					case reads && !side.readsArtifactVersions:
