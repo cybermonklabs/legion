@@ -51,6 +51,7 @@ import { DecisionActions } from "./DecisionActions";
 import { useDocumentStage } from "./document-stage";
 import { chipName } from "./first-line";
 import { lastHeldPath } from "./graph-edit/last-held";
+import { rowNamesRedrawn } from "./graph-edit/moved-row-anchor";
 import { RowEditLine, RowMenu, RowMenuPlace } from "./graph-edit/RowMenu";
 import { NewRowField, type RowEdit } from "./graph-edit/row-edits";
 import { ChildIssueFacts } from "./IssueChildren";
@@ -493,6 +494,7 @@ const RowCard = memo(function RowCard({
                 <RowText
                   focused={focused}
                   markdown={node.text}
+                  onRedrawn={rowNamesRedrawn}
                   source={node.source}
                   tabStops={tabStops}
                   tree={node.tree}
@@ -1450,6 +1452,7 @@ export function AskAnswer({
           <RowText
             focused={focused}
             markdown={answer.text}
+            onRedrawn={rowNamesRedrawn}
             source={node.source}
             tabStops={tabStops}
             tree={answer.textTree}

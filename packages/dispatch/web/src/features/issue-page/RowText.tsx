@@ -102,9 +102,7 @@ export function RowText({
   focused?: boolean;
   /** The text as stored: parsed on the page where `tree` is absent. */
   markdown: string;
-  /** Called once the words the text draws change after they were first drawn - a reference
-   *  takes the name that came to it - so the row measures its cut again, as it does for words of
-   *  another value (`NodeRow.tsx`'s `useClamp`). */
+  /** Called when the words drawn for a reference change. It does not run on the first draw. */
   onRedrawn?: () => void;
   /** The record the text is (`MarkdownBody`'s `source`). */
   source?: TextSource;

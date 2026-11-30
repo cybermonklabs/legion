@@ -97,7 +97,14 @@ import {
 import { useMoveKeyBridge } from "./move-keys";
 import { useNewRowEditing } from "./new-row-editing";
 import { drawNewRow, newRowsOf, useNewRows } from "./new-rows";
-import { heldRead, readOutlinesAgain, serverRead, useTakenTree, withNodeAt } from "./node-writes";
+import {
+  heldRead,
+  nodeBusy,
+  readOutlinesAgain,
+  serverRead,
+  useTakenTree,
+  withNodeAt,
+} from "./node-writes";
 import { ROW_MENU_ATTRIBUTE } from "./RowMenu";
 import { GRAPH_EDIT_META } from "./room-writes";
 import { type NodeDrawnRow, type RowEdit, useRowEdits } from "./row-edits";
@@ -2718,19 +2725,11 @@ test("a move from the menu that puts the node past a parent's drawn children dra
   });
 });
 
-// R1: a row moved past the loaded pages is drawn after the last row the page draws, and the rows
-// of the pages the page then reads for its place are drawn before it while the row keeps its place
-// in the viewport: the render that draws them scrolls the window by as much as they moved the row's
-// top, found by its node wherever the move draws it, until the reader acts. The harness lays
-// nothing out, so each row's top is made here from its place among the rows the page draws, and
-// the window's scroll is only recorded: that the row's top then stands still on the screen is the
-// browser's to show. The fixture's second page is answered as two pages here, so the reader acts
-// between them.
-test("a row moved past the loaded pages keeps its place in the viewport as the pages read for it are drawn, until the reader acts", async () => {
-  const user = userEvent.setup();
-  const LAST_OWN = "<tree/code_block>";
+/** Holds the Outdent's answer and each of the pages read for its place. */
+function pagedOutdent(withWords = (node: TreeAnswerNode) => node) {
   const firstPage = renamed(fixture.paged.pages[0]?.body) as unknown as TreeAnswer;
   const secondPage = renamed(fixture.paged.pages[1]?.body) as unknown as TreeAnswer;
+  const lastOwn = nodeOf(secondPage, "<tree/code_block>");
   const paragraph = nodeOf(secondPage, "<tree/paragraph>");
   const firstNodes = firstPage.nodes ?? [];
   const contextAt = firstNodes.findIndex((node) => node.role === "context");
@@ -2748,10 +2747,12 @@ test("a row moved past the loaded pages keeps its place in the viewport as the p
   // as two pages, the first up to the heading.
   const rest = (secondPage.nodes ?? [])
     .filter((node) => node.id !== paragraph.id)
-    .flatMap((node) => (node.id === LAST_OWN ? [node, paragraph] : [node]));
+    .map(withWords)
+    .flatMap((node) => (node.id === lastOwn.id ? [node, paragraph] : [node]));
   const split = rest.findIndex((node) => node.id === HEADING.id);
   const SPLIT_CURSOR = "<cursor:block:<tree/heading>>";
   const pages = { first: Promise.withResolvers<void>(), second: Promise.withResolvers<void>() };
+  let served = false;
   spyOn(api, "getIssueTree").mockImplementation(async (_key, query = {}) => {
     if (query.cursor === firstPage.cursor) {
       await pages.first.promise;
@@ -2766,6 +2767,10 @@ test("a row moved past the loaded pages keeps its place in the viewport as the p
       await pages.second.promise;
       return { ...secondPage, nodes: rest.slice(split) };
     }
+    if (isOutline(query) && !served) {
+      served = true;
+      return underQuestion;
+    }
     return NEVER;
   });
   const out = Promise.withResolvers<void>();
@@ -2773,12 +2778,30 @@ test("a row moved past the loaded pages keeps its place in the viewport as the p
     deletes: [deleted.dry_run],
     patches: [
       {
-        body: { after: LAST_OWN, parent: `issue/${KEY}`, placement_seq: "<seq:tree/paragraph>@2" },
+        body: {
+          after: lastOwn.id,
+          parent: `issue/${KEY}`,
+          placement_seq: "<seq:tree/paragraph>@2",
+        },
         gate: out.promise,
         status: 200,
       },
     ],
   });
+  return { lastOwn, out, pages, paragraph, underQuestion };
+}
+
+// R1: a row moved past the loaded pages is drawn after the last row the page draws, and the rows
+// of the pages the page then reads for its place are drawn before it while the row keeps its place
+// in the viewport: the render that draws them scrolls the window by as much as they moved the row's
+// top, found by its node wherever the move draws it, until the reader acts. The harness lays
+// nothing out, so each row's top is made here from its place among the rows the page draws, and
+// the window's scroll is only recorded: that the row's top then stands still on the screen is the
+// browser's to show. The fixture's second page is answered as two pages here, so the reader acts
+// between them.
+test("a row moved past the loaded pages keeps its place in the viewport as the pages read for it are drawn, until the reader acts", async () => {
+  const user = userEvent.setup();
+  const { out, pages, paragraph, underQuestion } = pagedOutdent();
   // Each row's top: 4 px for each row drawn before it, which keeps every row on the screen.
   const tops = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
@@ -2830,6 +2853,88 @@ test("a row moved past the loaded pages keeps its place in the viewport as the p
   await waitInAct(50);
   expect(scrolls, "the window scrolled after the reader acted").toEqual([4 * (drawn - pressed)]);
   await act(async () => out.resolve());
+});
+
+// R1: the names of the rows drawn for a move past the loaded pages are part of their drawing. After
+// the move's answer and its pages are drawn, two rows above the moved row take a reference's name
+// in one answer of the names read and grow; the window scrolls once by as much as they moved the
+// row's top. After the reader acts, a later name moves the row and the window stays. Each row's
+// box is made from the titles its words hold, since the harness lays nothing out.
+test("reference names keep a moved row in place after its pages are drawn, until the reader acts", async () => {
+  const firstRef = "dispatch://CORE-901";
+  const secondRef = "dispatch://CORE-902";
+  const firstTitle = "The first reference title";
+  const secondTitle = "The second reference title";
+  const { lastOwn, out, pages, paragraph } = pagedOutdent((node) => {
+    if (node.id !== HEADING.id && node.id !== DECISION.id) return node;
+    const text = node.id === HEADING.id ? firstRef : `${firstRef} and ${secondRef}`;
+    return { ...node, text, text_tree: { content: [paragraphOf(text)], type: "doc" } };
+  });
+  const firstName = Promise.withResolvers<void>();
+  const titles = new Map([[firstRef, firstTitle]]);
+  const names = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => {
+    if (!refs.includes(firstRef)) return { targets: [] };
+    await firstName.promise;
+    const targets = [];
+    for (const ref of refs) {
+      const name = titles.get(ref);
+      if (name !== undefined) targets.push({ gone: false, kind: "issue" as const, name, ref });
+    }
+    return { targets };
+  });
+  // The DOM harness has no layout. Each row is 4 px tall plus 22 px per title in its words.
+  stubs.push(
+    spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const rows = [...document.querySelectorAll("[data-node-row]")];
+      const at = rows.indexOf(this);
+      if (at < 0) return new DOMRect();
+      const height = (row: Element) => {
+        const words = row.querySelector("[data-node-words]")?.textContent ?? "";
+        return 4 + 22 * [firstTitle, secondTitle].filter((title) => words.includes(title)).length;
+      };
+      const top = rows.slice(0, at).reduce((sum, row) => sum + height(row), 0);
+      return new DOMRect(0, top, 0, height(this));
+    })
+  );
+  const scrolls = recordScrolls();
+  const client = signedIn();
+  const view = draw(undefined, undefined, client);
+  const user = userEvent.setup();
+  await openMenu(view, user, paragraph);
+  await user.click(entry(view, CONTROL_LABELS.edit_outdent));
+  await waitFor(() => expect(rowIds(view).at(-1)).toBe(rowId(paragraph)));
+
+  await act(async () => {
+    out.resolve();
+    pages.first.resolve();
+    pages.second.resolve();
+  });
+  await waitFor(() => {
+    expect(rowOf(view, HEADING)).not.toBeNull();
+    expect(rowOf(view, paragraph)?.previousElementSibling).toBe(rowOf(view, lastOwn));
+    expect(nodeBusy(client, KEY, paragraph.id)).toBe(false);
+    expect(names.mock.calls.some(([refs]) => refs.includes(firstRef))).toBe(true);
+  });
+  const row = rowOf(view, paragraph);
+  const settledTop = row?.getBoundingClientRect().top ?? 0;
+  scrolls.length = 0;
+
+  await act(async () => firstName.resolve());
+  await waitFor(() => {
+    expect(rowOf(view, HEADING)?.textContent).toContain(firstTitle);
+    expect(rowOf(view, DECISION)?.textContent).toContain(firstTitle);
+  });
+  expect(row?.getBoundingClientRect().top).toBe(settledTop + 44);
+  expect(scrolls, "the window did not scroll once for both names").toEqual([44]);
+
+  act(() => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift" }));
+  });
+  titles.set(secondRef, secondTitle);
+  await act(async () => client.invalidateQueries({ queryKey: ["reference-targets"] }));
+  await waitFor(() => expect(rowOf(view, DECISION)?.textContent).toContain(secondTitle));
+  expect(row?.getBoundingClientRect().top).toBe(settledTop + 66);
+  expect(scrolls, "the window scrolled after the reader acted").toEqual([44]);
 });
 
 // R4: Move up and Move down keep the node's parent, so the server answers the `placement_seq` the
