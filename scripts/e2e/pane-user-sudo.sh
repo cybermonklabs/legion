@@ -107,9 +107,10 @@ provision_the_box() {
   apt-get update >>"$evidence/logs/apt.log" 2>&1 || fail "apt-get update failed; see $evidence/logs/apt.log"
   # tmux, which the daemon supervises its panes under; sudo, which a pane switches user through;
   # PostgreSQL, the daemon's store, with the client the run makes its own database with; python3,
-  # which the rig's helpers run; curl, which reads the daemon's health and fetches the two tools
-  # below; and procps, for the `ps` that reads whether the pane user has a process left.
-  apt-get install -y --no-install-recommends tmux sudo postgresql postgresql-client python3 curl \
+  # which the rig's helpers run; jq, which scripts/daemon-contract.sh and the rig read JSON with;
+  # curl, which reads the daemon's health and fetches the two tools below; and procps, for the
+  # `ps` that reads whether the pane user has a process left.
+  apt-get install -y --no-install-recommends tmux sudo postgresql postgresql-client python3 jq curl \
     procps ca-certificates >>"$evidence/logs/apt.log" 2>&1 ||
     fail "the packages this proof needs did not install; see $evidence/logs/apt.log"
   note "installed $(tmux -V), $(sudo --version | sed -n 1p) and $(psql --version)"
