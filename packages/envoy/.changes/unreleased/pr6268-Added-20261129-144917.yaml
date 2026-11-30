@@ -24,10 +24,10 @@ body: |-
   finds the new bucket — or after its watch reads a bucket lost and created again before a probe
   finds it gone — it keeps each key it held, and a project whose key either bucket holds stays
   private, one the tables no longer hold among them until those 15 seconds end. A listener whose
-  copy held no key reads a missing or recreated bucket as it is. A start answers `/v1` and the
-  webhooks `503 service starting` until the bucket's first
-  answer. A listener whose NATS grant refuses the bucket, an edge listener's among them, logs the
-  refusal at WARN and reads it as no project being closing or private.
+  copy held no key reads a missing bucket as no project being closing or private, and a recreated
+  one as it holds. A start answers `/v1` and the webhooks `503 service starting` until the
+  bucket's first answer. A listener whose NATS grant refuses the bucket, an edge listener's among
+  them, logs the refusal at WARN and reads it as no project being closing or private.
 time: 2026-11-29T14:49:17Z
 custom:
     Issue: pr6268

@@ -97,6 +97,13 @@ func (r *bucketRig) onlyPRIVPrivate() {
 	r.exec(`update projects set visibility = 'public' where key = 'OTHER'; update people set member_kind = 'full'`)
 }
 
+// nothingPrivate leaves no project closing or private and nobody limited: every project public
+// and not closing and every person a full member, as an SQL statement sets them, writing no bucket.
+func (r *bucketRig) nothingPrivate() {
+	r.t.Helper()
+	r.exec(`update projects set visibility = 'public', closing_since = null; update people set member_kind = 'full'`)
+}
+
 // makePRIVPublic is the owner's switch of PRIV to public, an access write that deletes PRIV's key
 // once it commits.
 func (r *bucketRig) makePRIVPublic(what string) {

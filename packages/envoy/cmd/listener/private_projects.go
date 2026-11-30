@@ -236,7 +236,8 @@ func (v *privateProjects) holdsKeyLocked() bool {
 
 // carryLocked records, as the view loses its bucket or begins a recreated read, each key the view
 // holds as carried, under mu: each key of its copy, with the copy's value, and each key a carry
-// that lasts from an earlier loss holds, so a second loss during the carry keeps both.
+// that lasts from an earlier loss or recreated read holds, so a second loss or recreated read
+// during the carry keeps both.
 func (v *privateProjects) carryLocked() {
 	carried := make(map[string]privatebucket.Value, v.values.Len())
 	maps.Copy(carried, v.carriedLocked())

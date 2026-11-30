@@ -739,8 +739,8 @@ var (
 // transaction commits (access.WriteWithBucket).
 var (
 	// PrivateBucketMissing is an access write that must write the bucket while Dispatch cannot: the
-	// hub refused the call or did not answer it in time, or Dispatch has no bus connected
-	// (access.ErrBucketUnavailable).
+	// hub refused the call or did not answer it in time, the server's NATS client connects by an
+	// nkey seed, or Dispatch has no bus connected (access.ErrBucketUnavailable).
 	PrivateBucketMissing = Condition{"private projects bucket unavailable"}
 	// PrivateBucketValuePastPayload is an access write whose value of the bucket is larger than the
 	// hub's maximum payload (privatebucket.ErrValueTooLarge).
