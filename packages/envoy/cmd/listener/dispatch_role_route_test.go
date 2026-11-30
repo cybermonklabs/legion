@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -744,6 +745,90 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		state, failure := attemptOf(t, message)
 		if state != "failed" || failure == nil || !strings.Contains(*failure, "nothing was kept, because the send names no source_session") {
 			t.Fatalf("the attempt is %s (error %v) after a sweep past the hour, want failed naming why nothing was kept", state, failure)
+		}
+	})
+
+	t.Run("(8c) an off-route comment mention survives a holder gap or fails at its bound", func(t *testing.T) {
+		for _, recoverHolder := range []bool{true, false} {
+			name := "the holder returns inside the hour"
+			if !recoverHolder {
+				name = "no holder returns inside the hour"
+			}
+			t.Run(name, func(t *testing.T) {
+				role := fmt.Sprintf("route-gap-mention-%t", recoverHolder)
+				body := "Off-route mention " + role
+				holder := rig.register(t, "ses_"+role+"_a", "Holder A")
+				rig.claim(t, holder.id, role)
+				claims, err := rig.warm.client.JS().KeyValue(bus.RoleClaimBucket)
+				if err != nil {
+					t.Fatal(err)
+				}
+				released := make(chan error, 1)
+				rig.sends.beforeNextSend(func() { released <- claims.Delete(role) })
+				before := len(rig.sends.answered())
+				response := rig.asHuman(t, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{
+					"body": body, "delivery": rigDeliveryMode, "mentions": []map[string]any{{"target": "role:" + role}},
+				})
+				if response.Code != http.StatusCreated {
+					t.Fatalf("create comment: status %d, body %s", response.Code, response.Body.String())
+				}
+				comment := decodeRigBody[rigComment](t, response)
+				testwait.Eventually(t, "the listener answers the comment's first send", func() bool {
+					return len(rig.sends.answered()) > before
+				})
+				if err := <-released; err != nil {
+					t.Fatalf("delete role claim before send: %v", err)
+				}
+				requireNotKept(t, rig.sends.answered()[before:], role)
+				var state string
+				var failure *string
+				var free bool
+				readAttempt := func() {
+					t.Helper()
+					if err := rig.database.Pool.QueryRow(t.Context(), `
+						select state, error, claimed_at is null from comment_deliveries
+						where comment_id = $1 and target = $2 and attempt = 1`,
+						comment.ID, "role:"+role).Scan(&state, &failure, &free); err != nil {
+						t.Fatalf("read the mention attempt: %v", err)
+					}
+				}
+				testwait.Eventually(t, "the mention gives back its claim or settles", func() bool {
+					readAttempt()
+					return free || state != "pending"
+				})
+				if state != "pending" || !free || failure != nil {
+					t.Fatalf("after the refusal: state %s, claim free=%t, error %v; want the original attempt pending and unclaimed", state, free, failure)
+				}
+				age := 61 * time.Minute
+				if recoverHolder {
+					age = 2 * time.Minute
+				}
+				if _, err := rig.database.Pool.Exec(t.Context(), `
+					update comment_deliveries set created_at = now() - make_interval(secs => $3)
+					where comment_id = $1 and target = $2 and attempt = 1`, comment.ID, "role:"+role, age.Seconds()); err != nil {
+					t.Fatalf("set the mention attempt's age: %v", err)
+				}
+				if recoverHolder {
+					next := rig.register(t, "ses_"+role+"_b", "Holder B")
+					rig.claim(t, next.id, role)
+					if err := rig.resume(t.Context()); err != nil {
+						t.Fatalf("resume owed mentions: %v", err)
+					}
+					receivedOnce(t, next, role, received(next, 20*time.Second, body), body)
+					readAttempt()
+					if state != "sent" || failure != nil {
+						t.Fatalf("after B claims the role: state %s, error %v; want sent", state, failure)
+					}
+					return
+				}
+				if err := rig.resume(t.Context()); err != nil {
+					t.Fatalf("resume owed mentions: %v", err)
+				}
+				readAttempt()
+				if state != "failed" || failure == nil || !strings.Contains(*failure, "nothing was kept, because the send names no source_session") {
+					t.Fatalf("after the hour: state %s, error %v; want failed with the listener's reason", state, failure)
+				}
+			})
 		}
 	})
 

@@ -145,13 +145,7 @@ func dispatchFieldRefusal(r *http.Request, dispatchPrincipal, field string) stri
 // the 404 a role publish that names no source session gets from a role with no live holder
 // (roleSend.noHolder), recorded role_no_source_session (requestRecord.refuseRoleSendNoSourceSession),
 // with the resolution's reason and holder fields and the code listenerwire.CodeRoleNotKept.
-// Dispatch, its sender, keeps a targeted message's attempt pending on that code and sends it again
-// on its delivery sweep, about once a minute, until a session holds the role or the hour a kept
-// copy would have waited (roleKeepWindow) has passed since the attempt opened, and then records
-// the answer on the attempt (awaitRoleHolder in internal/dispatch/api); a comment's mention of the
-// role records the answer at once, and Dispatch's outbox keeps the comment's copy on the role's
-// kept lane for its next holder (fallbackRoleForward in internal/dispatch/outbox). A message for a
-// role that a session holds live is kept for that holder
+// A message for a role that a session holds live is kept for that holder
 // whether or not it names a source session, as above, and so is one that names one, which the
 // walk sends a dead letter when its hour ends.
 //

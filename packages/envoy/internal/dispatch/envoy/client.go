@@ -79,12 +79,14 @@ var ErrNotFound = errors.New("envoy listener: session not found")
 // and every ErrUnavailable say nothing about who holds the role.
 var ErrNoRoleHolder = errors.New("envoy listener: no live session holds the role")
 
-// noRoleHolderError is an ErrNoRoleHolder carrying the listener's own reason as its text, so a
-// caller that records the failure records the words it recorded before.
-type noRoleHolderError struct{ reason string }
+// roleRefusalError preserves the listener's reason and classifies the refusal for errors.Is.
+type roleRefusalError struct {
+	kind   error
+	reason string
+}
 
-func (e noRoleHolderError) Error() string        { return e.reason }
-func (e noRoleHolderError) Is(target error) bool { return target == ErrNoRoleHolder }
+func (e roleRefusalError) Error() string        { return e.reason }
+func (e roleRefusalError) Is(target error) bool { return target == e.kind }
 
 // ErrRoleNotKept reports the listener's 404 to a send marked with a role (SendInput.Role) that
 // kept nothing (listenerwire.CodeRoleNotKept): the role's claim no longer named the send's target,
@@ -92,14 +94,8 @@ func (e noRoleHolderError) Is(target error) bool { return target == ErrNoRoleHol
 // source session, so a kept copy would have ended with no word to anyone. The listener raised the
 // role's wake report, so a released pod may claim the role again, and a send made again then
 // reaches it. Every such error matches it under errors.Is and reads as the listener's own reason,
-// which a delivery records as before.
+// which the delivery attempt records.
 var ErrRoleNotKept = errors.New("envoy listener: a send for a role no session holds live was not kept")
-
-// roleNotKeptError is an ErrRoleNotKept carrying the listener's own reason as its text.
-type roleNotKeptError struct{ reason string }
-
-func (e roleNotKeptError) Error() string        { return e.reason }
-func (e roleNotKeptError) Is(target error) bool { return target == ErrRoleNotKept }
 
 // ErrRefilling reports a list read (Sessions, ListInterests) the listener refused because its
 // copy of the bucket cannot be served yet: it has not completed a read of the bucket, or has not
@@ -786,7 +782,7 @@ func (c *Client) lapsedRoleHolder(ctx context.Context, response *http.Response) 
 	}
 	err := listenerRefusal(response, refusal.Error)
 	if roleholder.IsNoHolderReason(string(refusal.Reason)) && !errors.Is(err, ErrUnavailable) {
-		return Session{}, noRoleHolderError{reason: err.Error()}
+		return Session{}, roleRefusalError{kind: ErrNoRoleHolder, reason: err.Error()}
 	}
 	return Session{}, err
 }
@@ -1149,7 +1145,7 @@ func listenerResponseError(response *http.Response) error {
 		return unreachable(fmt.Errorf("%w: %w: listener returned %d: %s", ErrUnavailable, ErrStoreUnconfirmed, response.StatusCode, body.Error))
 	}
 	if response.StatusCode == http.StatusNotFound && body.Code == listenerwire.CodeRoleNotKept && body.Error != "" {
-		return roleNotKeptError{reason: body.Error}
+		return roleRefusalError{kind: ErrRoleNotKept, reason: body.Error}
 	}
 	return listenerRefusal(response, body.Error)
 }

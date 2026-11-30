@@ -8,24 +8,16 @@ body: |-
   never told. The 404 carries the role publish's `reason` (`unclaimed`, or `holder_lapsed` with the
   holder fields) and the code `role_not_kept`, its `error` names the role and says that nothing was
   kept because the send names no `source_session`, the request's log line names the outcome
-  `role_no_source_session`, and the role's wake report is still raised. On that code Dispatch keeps
-  a person's message's attempt pending and its delivery sweep sends it again about once a minute,
-  so a pod the wake brings back that claims the role within an hour of the attempt's start gets it;
-  a send refused the same way after that hour settles the attempt failed with the listener's
-  reason. A comment's mention of the role settles failed at once, as before, and Dispatch's outbox
-  keeps the comment's copy on the role's kept lane for its next holder. The hand-off to a Legion
-  daemon saves no such send until a daemon writes its project's answering record. A marked
-  send whose role moved to another session that holds it live is kept for that holder as before,
-  and so is one that names a `source_session`. A kept role copy that names no source session and
-  that Dispatch does not answer for, whose end therefore tells no one, is now logged at ERROR when
-  the walk drops it, where it was a WARN: its drop line at the end of its hour, and its delivery
-  mode line when the role's live holder does not take its delivery mode. Each such end is counted
-  on the new `envoy_role_kept_expired_unaccounted_total`, and its line names `forward_unconfirmed`
-  where a forward of the copy may have reached the holder. Every other dropped copy is logged at
-  WARN as before. A copy Dispatch's outbox kept that the role's live holder does not take for its
-  delivery mode now ends with the expiry notice to Dispatch that the end of its hour sends, where it
-  ended with a WARN line alone, so Dispatch's outbox keeps the event again or records it
-  undelivered.
+  `role_no_source_session`, and the listener raises the role's wake report. On that code Dispatch
+  keeps a message or comment mention attempt pending. The delivery sweep retries the same attempt
+  about once a minute. If the listener still refuses after the hour, Dispatch records the attempt
+  as failed with the listener's reason. The daemon hand-off requires the project's answering
+  record. The listener still keeps sends that name a source session or whose new holder is live.
+  A kept role copy that names no source session and
+  that Dispatch does not answer for tells no one when its walk drops it. The walk logs an ERROR
+  and increments `envoy_role_kept_expired_unaccounted_total` at its hour, for a delivery mode the
+  live holder does not take, or at a terminal key conflict. The line names `forward_unconfirmed`
+  if the forward may have reached the holder.
 time: 2026-11-29T01:12:35.000000000Z
 custom:
   Issue: role-send-source-refusal

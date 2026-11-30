@@ -138,10 +138,8 @@ const CodeHandoverUnrecorded = "handover_unrecorded"
 // CodeRoleNotKept is the code of POST /v1/messages/send's 404 for a send marked with a role
 // (SendRequest.Role) that names no source session, whose role no session holds live and no Legion
 // daemon took: the listener kept nothing, since a kept copy no session took within its hour would
-// end with no word to its sender. Its body is a RoleRefusal. A caller that can send the message
-// again reads it as "no holder yet": Dispatch, which marks such sends, sends the attempt again
-// until a holder claims the role or the hour a kept copy would have waited has passed. The
-// publish route's 404 for a role publish that names no source session leaves the code out.
+// end with no word to its sender. Its body is a RoleRefusal. The publish route's 404 for a role
+// publish that names no source session leaves the code out.
 const CodeRoleNotKept = "role_not_kept"
 
 // CodeMalformedRecord is the code of the Legion agent registry routes' FaultStatus for a record

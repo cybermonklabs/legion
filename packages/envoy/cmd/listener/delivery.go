@@ -105,10 +105,9 @@ type listenerDeliveryHandlerConfig struct {
 	roleKeptExpired *metrics.Counter
 	// roleKeptExpiredUnaccounted counts the kept role copies a walk ended telling no one
 	// (envoy_role_kept_expired_unaccounted_total): a copy the listener kept whose publish named no
-	// source session (bus.KeptCopyUnanswered), owed no dead letter and no expiry notice, dropped at
-	// the end of its hour (keptRoleDroppedReport, also counted on roleKeptExpired) or inside it
-	// because the role's live holder does not take its delivery mode (keptRoleForwardAllowed), each
-	// logged at ERROR. A reading above zero is a role message whose sender was never told it ended.
+	// source session (bus.KeptCopyUnanswered), owed no dead letter or expiry notice. The walk
+	// logs at ERROR when the copy ends at its hour, on a delivery-mode refusal, or at a
+	// terminal key conflict. An hour-end drop also increments roleKeptExpired.
 	roleKeptExpiredUnaccounted *metrics.Counter
 	// roleDeadLetters counts the dead letters a walk sent the sender of a kept copy it dropped
 	// (envoy_role_dead_letters_total, endKeptCopyWithDeadLetter), under the label result: stored

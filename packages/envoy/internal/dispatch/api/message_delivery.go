@@ -8,10 +8,10 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -987,12 +987,9 @@ func (s *server) holdMessageDeliveryClaim(
 	return next, true, nil
 }
 
-// roleHolderWait is how long, from the moment an attempt of a targeted message to a role opened,
-// Dispatch keeps sending it again after the listener refused it for a role no session holds live
-// (awaitRoleHolder): the hour the listener's kept lane would have kept the message for the role's
-// next holder (roleKeepWindow in cmd/listener), which the listener now refuses to keep for a send
-// that names no source session, as Dispatch's never do.
-const roleHolderWait = time.Hour
+// roleHolderWait bounds retries after a refused send to a role with no live holder. It uses
+// the same hour as a kept role copy, from the attempt's creation rather than a stream write.
+const roleHolderWait = bus.KeptRoleWindow
 
 // awaitRoleHolder keeps an attempt pending whose last try the listener refused because the role
 // the message is for has no live holder and no Legion daemon took it, and the send named no source
@@ -1006,11 +1003,7 @@ const roleHolderWait = time.Hour
 // does so only while the attempt opened less than roleHolderWait ago, by Postgres's clock as every
 // delivery predicate reads it. It answers the attempt as it now stands and ok; and ok = false when
 // the wait has passed or the claim is no longer this sender's, so the caller settles the attempt
-// with the listener's reason as before, or reads what settled it.
-//
-// A comment's mention of a role is not kept waiting: its attempt settles failed at once, and the
-// outbox's fallback pass keeps the comment's copy on the role's kept lane for the role's next
-// holder (fallbackRoleForward in internal/dispatch/outbox).
+// with the listener's reason, or reads what settled it.
 func (s *server) awaitRoleHolder(
 	ctx context.Context, message model.Message, pending pendingMessageDelivery,
 ) (model.MessageDelivery, bool, error) {
