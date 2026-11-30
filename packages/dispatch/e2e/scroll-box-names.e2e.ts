@@ -6,7 +6,10 @@
  *  (`e2e/playwright.config.ts`, the clause above the `firefox` project), so a reader on the
  *  keyboard lands on it, and a box with no role and no name is a stop nothing names. The first
  *  row finds every such box on each page of the review corpus by its computed style, at a desktop
- *  and a phone width, rather than by a list of sites. The second walks the Tab order over the wide
+ *  and a phone width, rather than by a list of sites, and on two pages of an issue it seeds
+ *  itself, which draw a wide code block in a node's words that is a Tab stop (the corpus draws
+ *  none): a comment in the Conversation and a note of the spec in the outline, each with the focus
+ *  on its row. The second walks it over the wide
  *  blocks `styles.css` and the editor let scroll - a table holding a link, a code block and a
  *  Mermaid preview - in a document and in a node's words on the new issue page's outline, and over
  *  a code block in an ask block's footer. The third walks it over a handoff's data in the issue's
@@ -15,7 +18,14 @@
  *  focusable control and whose content runs past it: the sweep reads styles, which no engine
  *  changes, and a walk there meets a subset of the stops Firefox makes. `e2e/scroll-box-stops.ts`
  *  holds the readers. */
-import { answerAsk, createHandoff, createIssue, createProject, getIssue } from "./api";
+import {
+  answerAsk,
+  createComment,
+  createHandoff,
+  createIssue,
+  createProject,
+  getIssue,
+} from "./api";
 import { documentEditor, indexedBlockAsk, openSpec } from "./editor";
 import { expectTimeout } from "./expect-timeout";
 import {
@@ -34,6 +44,7 @@ import {
   expectBoxIsNamedStop,
   expectNoUnnamedScrollStop,
   expectRunsPast,
+  type ScrollBoxSweep,
   sweepScrollBoxes,
   type TabStop,
   walkTabStops,
@@ -50,13 +61,13 @@ const SWEEP_SIZES = [
 
 // @firefox: the engine makes a box that scrolls a Tab stop of its own, holding controls or not.
 // SLOW(>=2s): the review corpus seeded once, then every scanned page loaded, settled and swept at
-// two widths.
+// two widths, then two pages of an issue of its own at the same two widths.
 test("on each page, every box that scrolls, found by computed style, has a name or no Tab stop @firefox", async ({
   browser,
 }) => {
   // Measured at 118 s in Firefox in an issue pod of two cores, on the base build, which fails
   // only after the whole sweep: sixty loads, thirty pages at two widths, each settled for the
-  // Inbox number's half second.
+  // Inbox number's half second; the issue's own pages add four loads.
   test.setTimeout(600_000);
   const seed = await seedReviewRoutes({ boundMs: expectTimeout });
   await withAlice(browser, async (page) => {
@@ -71,14 +82,27 @@ test("on each page, every box that scrolls, found by computed style, has a name 
         await page.goto(route.path(seed));
         await waitForRouteSettled(page, route, listedRequests(page));
         const sweep = await sweepScrollBoxes(page, where);
-        console.log(
-          `SCROLL-BOXES ${where}: found=${sweep.found} holding-control=${sweep.holdingControl} ` +
-            `overflowing-empty=${sweep.overflowingEmpty} refused=${sweep.refused.length}`
-        );
+        logSweep(where, sweep);
         holdingControl += sweep.holdingControl;
         refusals.push(...sweep.refused.map((refusal) => `${where}: ${refusal}`));
       }
       if (holdingControl === 0) unread.push(size.width);
+    }
+    // The issue's own pages come after the corpus's, which is then read as it was seeded: the
+    // issue is in a project of its own, so no key of the corpus changes either.
+    const own = await seedOwnIssue();
+    // The pages at which the sweep found no box that scrolls, holds no control, runs past its
+    // box and is a Tab stop in a node's words.
+    const unreadWords: string[] = [];
+    for (const size of SWEEP_SIZES) {
+      await page.setViewportSize(size);
+      for (const ownPage of ownPages(own)) {
+        const where = `${ownPage.name} at ${size.width}`;
+        const sweep = await sweepOwnPage(page, own.issue, ownPage, where);
+        logSweep(where, sweep);
+        if (sweep.stopsInWords === 0) unreadWords.push(where);
+        refusals.push(...sweep.refused.map((refusal) => `${where}: ${refusal}`));
+      }
     }
     // What makes the refusals below a reading of the pages at all: a sweep that read no style, or
     // a width at which the pages drew nothing, finds no box that holds a control, and refuses
@@ -86,6 +110,12 @@ test("on each page, every box that scrolls, found by computed style, has a name 
     expect(
       unread,
       "widths at which the sweep found no box that scrolls and holds a control"
+    ).toEqual([]);
+    // Likewise for the issue's own pages: a page that drew its code block cut or kept out of the
+    // tab order would be swept with no wide code block to name, and refuse none.
+    expect(
+      unreadWords,
+      "pages at which the sweep found no box that scrolls, holds no control, runs past its box and is a Tab stop in a node's words"
     ).toEqual([]);
     expect(
       refusals,
@@ -106,6 +136,11 @@ const DIAGRAM_WORDS = "The chain runs left to right.";
  *  another the answer note holds, so a locator of one never finds the other. */
 const NOTE_COMMAND = `bun run e2e -- ${flags("note")}`;
 const ANSWER_COMMAND = `bun run e2e -- ${flags("answer")}`;
+
+/** A comment's words, and the line of code under them, about 340 characters: its own flags, so a
+ *  locator of the comment's block never finds the spec note's. */
+const COMMENT_WORDS = "The comment's command runs on one line.";
+const COMMENT_COMMAND = `bun run e2e -- ${flags("comment")}`;
 
 /** Twenty-four flags named after `name`, joined by spaces. */
 function flags(name: string): string {
@@ -136,6 +171,119 @@ function wideSpec(): string {
     note("n-diagram", `${DIAGRAM_WORDS}\n\n\`\`\`mermaid\ngraph LR\n${steps.join("\n")}\n\`\`\``),
     ':::ask{#decision urgency="med" multiple="false"}\nWhich one?\n\n- A\n- B\n:::',
   ].join("\n\n")}\n`;
+}
+
+/** The project of the issue the sweep seeds for its own pages: neither of the review corpus's
+ *  (`CORE`, `OPS`; `e2e/review-seed.ts`). */
+const OWN_PROJECT = "SWEEP";
+
+/** The issue the sweep draws its own pages from, and the nodes whose rows it focuses. */
+interface OwnIssue {
+  readonly issue: string;
+  /** The comment's node id, which its row carries. */
+  readonly comment: string;
+  /** The spec note holding the code block, as a node id. */
+  readonly note: string;
+}
+
+/** One page of the sweep that the review corpus does not draw. */
+interface OwnPage {
+  readonly name: string;
+  /** The node whose row holds the focus. */
+  readonly row: string;
+  /** The line of code its words hold, which finds the block among the page's others. */
+  readonly command: string;
+}
+
+/**
+ * An issue of its own, in a project of its own, whose Conversation holds a comment and whose spec
+ * holds `wideSpec`'s notes: a comment whose body is a sentence and a fenced code block of one line
+ * far wider than any box, and, in the spec, a note holding one too. The outline draws each as the
+ * words of a row (`[data-node-words]`), and the new issue page keeps the wide blocks of the row
+ * that holds the focus in the tab order (`useOutOfTabOrder` in
+ * `web/src/features/issue-page/RowText.tsx`), which is what the sweep reads of them.
+ */
+async function seedOwnIssue(): Promise<OwnIssue> {
+  await createProject({ key: OWN_PROJECT, name: "Sweep" });
+  const issue = await createIssue({
+    project: OWN_PROJECT,
+    spec: wideSpec(),
+    title: "Wide code blocks in a node's words",
+  });
+  const comment = await createComment(issue.key, {
+    body: `${COMMENT_WORDS}\n\n\`\`\`text\n${COMMENT_COMMAND}\n\`\`\`\n`,
+  });
+  const spec = ((await getIssue(issue.key)).artifacts ?? []).find((artifact) => artifact.primary);
+  expect(spec, `${issue.key} carries no spec`).toBeDefined();
+  return {
+    comment: comment.id,
+    issue: issue.key,
+    note: blockNode(spec?.slug ?? "", "n-code"),
+  };
+}
+
+/** The pages of the issue's own that the sweep reads: the same address, with the focus on the
+ *  row of the comment, and on the row of the spec note. */
+function ownPages(own: OwnIssue): readonly OwnPage[] {
+  return [
+    {
+      command: COMMENT_COMMAND,
+      name: "the Conversation with the focus on a comment",
+      row: own.comment,
+    },
+    { command: NOTE_COMMAND, name: "the outline with the focus on a spec note", row: own.note },
+  ];
+}
+
+/**
+ * Opens the new issue page's Conversation, which draws the whole tree as rows, waits until the
+ * code block in `ownPage`'s row has laid out wider than its box, puts the focus on that row, and
+ * sweeps the page: a row keeps its wide blocks in the tab order only while it holds the focus
+ * (decision 317).
+ */
+async function sweepOwnPage(
+  page: Page,
+  issue: string,
+  ownPage: OwnPage,
+  where: string
+): Promise<ScrollBoxSweep> {
+  await page.goto(`/issues/${issue}/conversation?issue_page=new`);
+  await expectIssuePageDrawn(page);
+  await expectOpeningLanded(page);
+  const code = page
+    .locator("[data-node-words] pre")
+    .filter({ hasText: ownPage.command.slice(0, 40) });
+  // The outline folds to the frontier, and a node that arrives late may arrive folded.
+  await expect
+    .poll(
+      async () => {
+        await unfoldEveryBranch(page);
+        return code.count();
+      },
+      { message: `${where}: the outline never drew the code block in a node's words` }
+    )
+    .toBe(1);
+  await expectRunsPast(code, `${where}: the code block in the words of the row`, {
+    axis: "either",
+  });
+  await focusRow(page, ownPage.row);
+  // The focused row keeps its wide block in the tab order, so the block this page is read for is
+  // a Tab stop, and not another row's, which a row without the focus keeps out of it.
+  await expect(code, `${where}: the code block of the focused row is no Tab stop`).toHaveAttribute(
+    "tabindex",
+    "0"
+  );
+  return sweepScrollBoxes(page, where);
+}
+
+/** Prints what the sweep found on `where`, for the run's log: the reading the assertions are made
+ *  on. */
+function logSweep(where: string, sweep: ScrollBoxSweep): void {
+  console.log(
+    `SCROLL-BOXES ${where}: found=${sweep.found} holding-control=${sweep.holdingControl} ` +
+      `overflowing-empty=${sweep.overflowingEmpty} stops-in-words=${sweep.stopsInWords} ` +
+      `refused=${sweep.refused.length}`
+  );
 }
 
 /** How many presses a walk of one of these pages takes at most: past the stops any of them draws

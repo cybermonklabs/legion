@@ -54,6 +54,12 @@ export interface ScrollBoxSweep {
   readonly holdingControl: number;
   /** Of those, the boxes that hold no control and whose content runs past them now. */
   readonly overflowingEmpty: number;
+  /** Of those, the boxes that hold no control, whose content runs past them now, that stay in the
+   *  tab order (no `tabindex="-1"`) and are drawn inside a node's words (`[data-node-words]`): the
+   *  Tab stops a reader lands on in a row's words, such as a code block in the focused row. A row
+   *  that visits a page to read these boxes asserts this is not zero, so it cannot pass on a page
+   *  that draws none. */
+  readonly stopsInWords: number;
   /** Each box that can take the focus with no fitting role or no name, described so a reader can
    *  find it: what it is, its role and name, what it holds, and the nearest box around it that
    *  carries an `id` or a `data-testid`. */
@@ -68,6 +74,8 @@ interface SweptBox {
   readonly name: string;
   /** Whether its own `tabindex` is `-1`, which keeps it from taking the focus. */
   readonly keptOut: boolean;
+  /** Whether it is drawn inside a node's words (`[data-node-words]`). */
+  readonly inWords: boolean;
   /** The first control inside it that Tab can reach, described with its first words; null where
    *  it holds none, and then its content runs past it. */
   readonly holds: string | null;
@@ -344,6 +352,7 @@ function askIn<K extends PageRequest>(target: Locator, request: K): Promise<Page
               description: describe(box),
               holds:
                 control === null ? null : `${describe(control)} "${textOf(control).slice(0, 40)}"`,
+              inWords: box.closest("[data-node-words]") !== null,
               keptOut: box.getAttribute("tabindex") === "-1",
               name,
               role: roleOf(box, name),
@@ -498,6 +507,10 @@ export async function expectBoxIsNamedStop(
  * - a box that holds no such control takes the focus only while its content runs past it, so one
  *   that overflows now passes only on the same terms, and one that does not passes.
  *
+ * It also counts the boxes that hold no control, run past their box now, stay in the tab order
+ * and sit inside a node's words (`stopsInWords`), so a row that visits a page for such a box can
+ * assert the page drew one.
+ *
  * The page is read until two reads a poll apart agree (`settledValue`); `what` names the page for
  * that wait's failure.
  */
@@ -517,6 +530,7 @@ export async function sweepScrollBoxes(page: Page, what: string): Promise<Scroll
           `${box.holds === null ? "holds no control and its content runs past it" : `holds ${box.holds}`}` +
           `${box.around === null ? "" : `; inside ${box.around}`})`
       ),
+    stopsInWords: judged.filter((box) => box.holds === null && !box.keptOut && box.inWords).length,
   };
 }
 
