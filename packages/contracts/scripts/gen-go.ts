@@ -674,14 +674,11 @@ ${DISPATCH_EVENT_TYPES.map((type) => `\t${JSON.stringify(type)},`).join("\n")}
 }
 
 // CheckCICasesEnded and CheckCICasesNotEnded are the cases a check.state_changed of a check a CI
-// job runs names in ci_case: where the job ended at the head, a conclusion GitHub wrote or
-// job_recorded; and where it has not ended, or Dispatch could not read its end. Generated from
-// CHECK_CI_CASES_ENDED and CHECK_CI_CASES_NOT_ENDED in packages/contracts, which the event's schema
-// closes ci_case to: Dispatch writes no other case, and the Legion daemon reads them through
-// github.com/sjawhar/envoy/cicase. CheckCICasesNotEnded holds the cases Dispatch writes itself,
-// each spelled as a constant of internal/dispatch/api/results_ci.go; CheckCICasesEnded holds the
-// conclusions GitHub writes, which Dispatch writes through, and job_recorded, which is its own.
-// api's TestEveryCICaseIsOneOfContractsCases holds both lists to those constants.
+// job runs may name in ci_case: where the job ended at the head, a conclusion GitHub wrote or
+// job_recorded; and where it has not ended, or its end could not be read. Generated from
+// CHECK_CI_CASES_ENDED and CHECK_CI_CASES_NOT_ENDED in packages/contracts, the lists the event's
+// schema closes ci_case to, so a Go reader holds the same lists; github.com/sjawhar/envoy/cicase
+// gives them to a module outside envoy.
 var CheckCICasesEnded = []string{
 ${CHECK_CI_CASES_ENDED.map((ciCase) => `\t${JSON.stringify(ciCase)},`).join("\n")}
 }

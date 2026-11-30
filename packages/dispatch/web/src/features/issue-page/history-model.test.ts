@@ -189,6 +189,41 @@ test("the history leaves out every event of a row the outline draws, and a docum
   expect(kept).toEqual(["issue.closed", "issue.claimed", "issue.updated"]);
 });
 
+// A check's state at a head is drawn by the outline's check row, as its results are, so the
+// history leaves each `check.state_changed` out; the issue log and the Activity tab keep its line.
+test("the history leaves out a check's state at a head, as it leaves out the check's results", () => {
+  seq = 0;
+  const events = [
+    event("issue.claimed", "2026-11-15T09:00:00Z", {}),
+    event("check.state_changed", "2026-11-15T09:01:00Z", {
+      check: "k1",
+      checks: ["k1"],
+      ci_case: "",
+      head: "a".repeat(40),
+      pull_requests: [70],
+      reason: "fail",
+      repo: "acme/widgets",
+      state: "no",
+    }),
+    event("result.recorded", "2026-11-15T09:02:00Z", {}),
+  ];
+  const kept = flat(
+    buildHistory({
+      artifacts: [],
+      asks: [],
+      blocks: new Map(),
+      comments: [],
+      events,
+      ...NO_RUNS_READ,
+      lastReadSeq: 0,
+      messages: [],
+      today: "2026-11-15",
+    })
+  ).flatMap((entry) => (entry.kind === "event" ? [entry.event.type] : []));
+
+  expect(kept).toEqual(["issue.claimed"]);
+});
+
 // An approval request is no row of the outline: the identity block draws its step. So where the
 // history leaves a question's asking, answer and hand-back to the outline, it keeps a request's.
 test("the history keeps the events of an approval request, which the outline draws no row for", () => {

@@ -272,11 +272,16 @@ test("a check's state at a head, and a head's set of checks, say what Dispatch r
     type: "check.state_changed",
   });
   expect(activityDescription(stateChanged({}))).toEqual([
-    `reported that check k1 reads no (fail) at ${head} of #70`,
+    `reported that check k1 reads no (a fail counts) at ${head} of acme/widgets#70`,
+  ]);
+  expect(
+    activityDescription(stateChanged({ ci_case: "not_completed", reason: "no_result" }))
+  ).toEqual([
+    `reported that check k1 reads no (no result counts; its CI run has not completed) at ${head} of acme/widgets#70`,
   ]);
   expect(
     activityDescription(stateChanged({ check: null, check_version: null, reason: "", state: null }))
-  ).toEqual([`reported that head ${head} of #70 has the checks k1, k2`]);
+  ).toEqual([`reported that head ${head} of acme/widgets#70 has the checks k1, k2`]);
 });
 
 // A result's role is the one the recording session holds on the issue it recorded on, and empty
