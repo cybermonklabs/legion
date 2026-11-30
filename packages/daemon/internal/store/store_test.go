@@ -1107,10 +1107,11 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // the task copies (20261128210914) add a column to 20261117034837's issue_plans and plan_tasks,
 // 20261128145833 adds a column to its plan_steps, and the design news agents' 20261129005419 adds
 // two to 20261119203047's design_news_told, or reads one, as the observed step role
-// (20261127224354) fills issues.observed_step_role from plan_tasks and plan_steps, and the held
+// (20261127224354) fills issues.observed_step_role from plan_tasks and plan_steps, the held
 // task (20261129171703) writes plan_tasks' state check again, adds plan_tasks.hold_reason and the
-// three columns of a task's held start, and holds
-// the running task of each held issue from issues: applied as main's, before that table exists,
+// three columns of a task's held start, and holds the running task of each held issue from
+// issues, and the step wait (20261130064330) adds plan_tasks.step_wait, step_wait_since and
+// start_reason: applied as main's, before that table exists,
 // each fails on the missing table; and one that replaces an index a version of the list creates,
 // as 20261128145834 replaces 20261105183200's
 // pod_resumes_one_open_per_role. So does the launch totals' 20261125171320, which alters
@@ -1141,7 +1142,7 @@ var thisRelease = map[int]bool{
 	20261119203047: true, 20261122154643: true, 20261123212127: true, 20261124022547: true,
 	20261124033010: true, 20261125171320: true, 20261126110259: true, 20261126163320: true, 20261126164240: true,
 	20261127224354: true, 20261128145833: true, 20261128145834: true, 20261128210914: true, 20261129005419: true,
-	20261129171703: true,
+	20261129171703: true, 20261130064330: true,
 }
 
 const idleRelease = 20261101222956

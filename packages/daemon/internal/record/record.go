@@ -885,7 +885,10 @@ func (i Issue) WorkingPhase() phase.Phase {
 }
 
 // RunningStep is one running step of an issue (Issue.Running): the step at the place of one
-// running task of its run, while the issue stands at a step (standsAtStep).
+// running task of its run whose start was delivered, so that it waits for nothing
+// (PlanTask.StepWait), while the issue stands at a step (standsAtStep). A step whose start waits
+// for its agent is no running step: the task is running and stands at that step, nothing of the
+// step has started, and no reader that gives work reaches it.
 //
 // Task and Place are the task and where it stands. Phase is the phase of that place: at a step the
 // phase its role runs as (plan.RunsAs, as the walk's line reads it, plan.Line), retro at the
@@ -916,16 +919,16 @@ type RunningStep struct {
 // RunningOf is the running steps of issue (Issue.Running) from the read of its run's plan rows
 // (pods.RunningColumn, pods.DecodeRunning): none where the issue stands at no step
 // (standsAtStep: at admitted, awaiting_person, awaiting_children and done, whatever place its task
-// keeps); where planned, one for each of rows, in their order, which is the tasks' id order; and
-// where the run has no plan rows, the one step of the task default it walks on today's line
-// (plan.DefaultTask, phase.Order), at the phase it works (WorkingPhase, the phase its hold is from
-// while it is held) and that phase's place on the line, with the role of that phase. Each is held
-// while the issue is held, and a step of plan rows also while its own task is held (TaskHeld): a
-// held task stands at its place as the running task of a held issue does, so its step reads as
-// that step read. It is the one reading of a running step: the issue's own read (scanIssue), the
-// read of the running steps alone (Postgres.RunningSteps), each read of an issue's pod
-// (IssueStanding) and the read of the step a stop of a run with no plan rows ended
-// (Postgres.StoppedStep) read through it.
+// keeps); where planned, one for each of rows, in their order, which is the tasks' id order, and
+// which hold no step that waits for its agent (PlanTask.StepWait); and where the run has no plan
+// rows, the one step of the task default it walks on today's line (plan.DefaultTask, phase.Order),
+// at the phase it works (WorkingPhase, the phase its hold is from while it is held) and that
+// phase's place on the line, with the role of that phase. Each is held while the issue is held, and
+// a step of plan rows also while its own task is held (TaskHeld): a held task stands at its place
+// as the running task of a held issue does, so its step reads as that step read. It is the one
+// reading of a running step: the issue's own read (scanIssue), the read of the running steps alone
+// (Postgres.RunningSteps), each read of an issue's pod (IssueStanding) and the read of the step a
+// stop of a run with no plan rows ended (Postgres.StoppedStep) read through it.
 func RunningOf(issue Issue, planned bool, rows []pods.RunningRow) []RunningStep {
 	at := issue.WorkingPhase()
 	if !standsAtStep(at) {
@@ -959,8 +962,9 @@ func standsAtStep(p phase.Phase) bool {
 
 // stepOfRow is the step one row of the read of an issue's plan rows works (pods.RunningRow): its
 // task and place, the phase and the role of that place and the agent that works it, as RunningStep
-// says, not held. It is the one reading of a row: the running steps (RunningOf) and the step a
-// stop ended (Postgres.StoppedStep) each read it.
+// says, not held. It is the one reading of a row: the running steps (RunningOf), the step a stop
+// ended (Postgres.StoppedStep) and the step that waited longest for its agent
+// (Postgres.AgentWaiter) each read it.
 func stepOfRow(row pods.RunningRow) RunningStep {
 	step := RunningStep{Task: row.Task, Place: TaskPlace{Kind: row.Kind, Position: row.Position}}
 	switch row.Kind {
@@ -3433,9 +3437,10 @@ type Store interface {
 	// the version names that giver already.
 	AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, generation uint64, version int, giver claim.Token, at time.Time) (bool, error)
 	// CarryPlan copies the plan of issue at from to to, each version with its givers: with
-	// carried, each task where it stands, with its branch, the needs whose join conflicted and its
-	// held start, and every name from gave a task; without, each task waiting at no act with its
-	// counts at 0, no branch and no held start. It writes nothing where from has no plan rows.
+	// carried, each task where it stands, with its branch, the needs whose join conflicted, its
+	// held start and its step's wait, and every name from gave a task; without, each task waiting
+	// at no act with its counts at 0, no branch, no held start and no step wait. It writes nothing
+	// where from has no plan rows.
 	CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error
 	// DeletePlan deletes the plan of issue at generation from its three tables.
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
@@ -3448,16 +3453,23 @@ type Store interface {
 	// from its plan rows as a running step is read; ok is false for any other issue.
 	StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue) (step RunningStep, ok bool, err error)
 	// MoveTask writes where task stands and its state, which is not stopped (StopTask) or held
-	// (HoldTask), clears a stop's reason and ends a hold's reason and the task's held start.
+	// (HoldTask), clears a stop's reason and ends a hold's reason, the task's held start, its
+	// step's wait and why a move back started that step.
 	MoveTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place TaskPlace, state TaskState) error
-	// StopTask writes task stopped for reason, at the place it stands, ending a hold's reason and
-	// the task's held start.
+	// StopTask writes task stopped for reason, at the place it stands, ending a hold's reason, the
+	// task's held start and its step's wait.
 	StopTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, reason string) error
 	// HoldTask writes a running or held task held at the place it stands, for reason: "" for a
 	// failed claim, HoldEscalated or HoldForChildren.
 	HoldTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, reason HoldReason) error
 	// ReleaseTask writes a held task running at the place it stands, with no hold reason.
 	ReleaseTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) error
+	// SetStepWait writes what the step at a running task's place waits for, since at;
+	// StepWaitNone with a nil at ends its wait.
+	SetStepWait(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, wait StepWait, at *time.Time) error
+	// AgentWaiter is the running task whose step has waited longest for agent (its wait agent, by
+	// the moment it began, then by task id), "" where no step waits for it.
+	AgentWaiter(ctx context.Context, tx pgx.Tx, issue string, generation uint64, agent claim.Agent) (string, error)
 	// SetHeldStart writes start as the start of a running task that the open Dispatch children of
 	// its issue hold, in place of what the task held; the zero HeldStart clears it, on a task in any
 	// state.

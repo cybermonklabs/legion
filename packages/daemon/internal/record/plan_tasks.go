@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -167,6 +168,32 @@ func (s *Postgres) ReleaseTask(ctx context.Context, tx pgx.Tx, issue string, gen
 	}
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("%s: the plan holds no such task that is held", describe)
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
+// SetStepWait writes what the step at the place of the running task of the plan of issue at
+// generation waits for, since at: StepWaitAgent with the moment its wait began, and StepWaitNone
+// with a nil at, which ends a wait. A step that waits is one whose start was not delivered, which
+// only a running task's place holds, and a later wait takes its own moment. A wait with no moment,
+// no wait with one, a wait of no kind, a task that is not running and a task the plan does not hold
+// are refused, naming it.
+func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, wait StepWait, at *time.Time) error {
+	describe := fmt.Sprintf("write what the step of task %s of %s at generation %d waits for, %q", task, issue, generation, wait)
+	switch {
+	case wait != StepWaitNone && wait != StepWaitAgent:
+		return fmt.Errorf("%s: a step waits for no such thing", describe)
+	case (wait == StepWaitNone) != (at == nil):
+		return fmt.Errorf("%s: a wait names the moment it began, and no wait names one", describe)
+	}
+	tag, err := tx.Exec(ctx, `update plan_tasks set step_wait = $4, step_wait_since = $5
+		where issue = $1 and generation = $2 and task = $3 and state = 'running'`, issue, int64(generation), task, string(wait), at)
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%s: the plan holds no such task that is running", describe)
 	}
 	noteRecordWrite(ctx)
 	return nil
