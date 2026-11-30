@@ -9,10 +9,11 @@
 //
 // Nothing of the record path is stood in for. Dispatch is the real server this checkout builds
 // (startHandoffDispatch, as handoff_records_live_test.go starts it), on a database of its own on
-// LEGION_TEST_PG_DSN's server, with NATS off; it is stopped and started again on the same database
-// and port for the outage. The daemon is the whole daemon (run, the function `legion start` calls,
-// through startDaemonLogging) with dispatch_url at that server, so every step record it writes goes
-// through its outbox and its Dispatch client to the real route. The issue walks as the package's
+// LEGION_TEST_PG_DSN's server, with NATS off; it is stopped for the outage and started again on
+// the same database and port before the merge, whose start reads Dispatch (outage). The daemon is
+// the whole daemon (run, the function `legion start` calls, through startDaemonLogging) with
+// dispatch_url at that server, so every step record it writes goes through its outbox and its
+// Dispatch client to the real route. The issue walks as the package's
 // whole-daemon tests walk it (stepRecordsRig, step_records_rig_test.go): each role over the worker
 // stream and the daemon's own routes, its handoff record written to Dispatch under its own
 // session, a person's review and the merge as GitHub's envelopes on the broker, and the
@@ -61,8 +62,10 @@ type stepRecordsLive struct {
 // TestStepRecordsLive drives the proof's steps against one booted daemon and one Dispatch, over
 // one issue that walks planning to done with one failed review. The handoff of planning,
 // implementing and testing is read from Dispatch at each completion, so Dispatch is stopped only
-// once the issue is in reviewing for the second time: the second review, the acceptance, the retro
-// and the merge then walk it to done with Dispatch stopped.
+// once the issue is in reviewing for the second time: the second review, the acceptance and the
+// retro then walk it to merging with Dispatch stopped. The merger's start reads Dispatch's
+// approval of the tree's spec before it acts (#5919, R4 of dispatch://INFRA-6065: the outbox's
+// designGateStandsInDispatch), so Dispatch starts again before the merge walks the issue to done.
 func TestStepRecordsLive(t *testing.T) {
 	// Not parallel: a live proof of the whole daemon, whose steps hold wall-clock bounds (liveSettle's
 	// quiet watch and each wait's own) that the parallel tests' load could make it miss.
@@ -118,12 +121,16 @@ func (l *stepRecordsLive) walkToTheSecondReview() {
 	l.note("implementing and testing completed again: %s in reviewing for the second time", l.key)
 }
 
-// outage stops Dispatch and walks the issue to done: the second review approves, the architect
-// signs off, the retro completes and GitHub merges the pull request, with no Dispatch to write the
-// records of those steps to. Dispatch then starts again on the same database, and the records of
-// the steps that ran while it was stopped reach it, each ended. The control holds the outage real:
-// once the walk is done and Dispatch still stopped, `dispatch steps` fails naming the server it
-// could not reach, and the daemon's outbox holds the issue's step records unfinished.
+// outage stops Dispatch and walks the issue to merging: the second review approves, the architect
+// signs off and the retro completes, with no Dispatch to write the records of those steps to. The
+// control holds the outage real: with the issue in merging and Dispatch still stopped, `dispatch
+// steps` fails naming the server it could not reach, and the daemon's outbox holds the issue's
+// step records unfinished. Dispatch then starts again on the same database, and only then does
+// GitHub's merge walk the issue to done: since #5919 the merger's start reads Dispatch's approval
+// of each document the tree's design gate registered before it acts (R4 of dispatch://INFRA-6065:
+// the outbox's designGateStandsInDispatch), and a read that fails holds the start on its row's
+// backoff, so no merger launches while Dispatch is stopped. The records of the four steps from the
+// second review on then reach Dispatch, each ended.
 func (l *stepRecordsLive) outage() {
 	t := l.t
 	l.dispatch.stop()
@@ -131,8 +138,7 @@ func (l *stepRecordsLive) outage() {
 	l.review("APPROVED", phase.Accepting)
 	l.accept()
 	l.retro()
-	l.merge()
-	l.note("the review, the acceptance, the retro and the merge walked %s to done with Dispatch stopped", l.key)
+	l.note("the review, the acceptance and the retro walked %s to merging with Dispatch stopped", l.key)
 
 	out, code := l.steps()
 	if code == 0 || !strings.Contains(out, "is unreachable") {
@@ -146,13 +152,19 @@ func (l *stepRecordsLive) outage() {
 	l.note("control: the daemon's outbox holds %d unfinished step records of %s", unfinished, l.key)
 
 	l.dispatch.start()
+	started := time.Now()
 	l.note("Dispatch started again on the same database and port")
+	// The merger's start row, refused while Dispatch was stopped, runs again once its backoff is
+	// out, at most record.RetryBackoffMost after Dispatch's start, and the sweep finds a lease that
+	// lapsed within one more (outboxLease). merge's wait for the merger's launch (awaitLaunch) is
+	// stepRecordsWait, two minutes, longer than the two together, so it needs no widening here.
+	l.merge()
+	l.note("GitHub merged the pull request once Dispatch was back: %s is done", l.key)
 	want := []stepWant{stepRecordsTen[6], stepRecordsTen[7], stepRecordsTen[8], stepRecordsTen[9]}
 	// A row Dispatch refused while it was stopped waits out its backoff, at most
-	// record.RetryBackoffMost, before it runs again, and the sweep finds a lease that lapsed within
-	// one more lease.
+	// record.RetryBackoffMost from its last refusal, which came before Dispatch's start and so
+	// before this wait, and the sweep finds a lease that lapsed within one more lease.
 	within := record.RetryBackoffMost + outboxLease
-	started := time.Now()
 	var last error
 	var lines []stepLine
 	if !testwait.Holds(within, 2*time.Second, func() bool {
@@ -169,7 +181,7 @@ func (l *stepRecordsLive) outage() {
 		last = holdsLines(parsed.lines, want, false)
 		return last == nil
 	}) {
-		t.Fatalf("within %s of Dispatch's start `dispatch steps` did not hold the four steps that ran while it was stopped: %v", within, last)
+		t.Fatalf("within %s of the merge, which followed Dispatch's start, `dispatch steps` did not hold the records of the second review, the acceptance, the retro and the merge, each ended: %v", within, last)
 	}
 	l.note("the records reached Dispatch %s after its start:", time.Since(started).Round(time.Second))
 	for _, w := range want {

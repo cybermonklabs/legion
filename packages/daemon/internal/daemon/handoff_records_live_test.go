@@ -29,11 +29,12 @@
 // tokens are workflowTokenRecorder's placeholders, Envoy's listener is the package's
 // noticeListener, and no
 // agent runs: each claim is launched by the package's fake runtime, which provisions its workspace
-// in its own pod, and is driven over the daemon's worker stream as its pane's shim drives it
-// (handoffClaimant). The issues, their pull requests, their trees' slots and the claims the boot
-// relaunches are seeded through the store, as every daemon test seeds its fixture; every
-// assertion is a read of GET /legion/v1/state, of a route's answer, of what the CLI printed, of
-// Dispatch's own routes, or of the task a started worker's shim was prompted with.
+// in its own pod, and is driven over the daemon's worker stream as its pane's shim drives it, each
+// turn ending as Oh My Pi ends one, its activity report before its agent_end (handoffClaimant).
+// The issues, their pull requests, their trees' slots and the claims the boot relaunches are
+// seeded through the store, as every daemon test seeds its fixture; every assertion is a read of
+// GET /legion/v1/state, of a route's answer, of what the CLI printed, of Dispatch's own routes, or
+// of the task a started worker's shim was prompted with.
 package daemon
 
 import (
@@ -440,7 +441,9 @@ func (r *handoffRecordsLive) a7DaemonSessionRecord() {
 	r.note("POST /legion/v1/handoff/complete as %s naming %s (verdict pass): %d", tester.session, rewritten.id, status)
 	// The tester's turn ends with its completion, as a worker's does. Main's supervision holds a
 	// phase task while another role of the issue is in a turn, since the two would share the
-	// working copy (supervise's sendPending), so the reviewer is prompted only once it has.
+	// working copy (supervise's sendPending), and after that turn until its report says it left
+	// nothing running (endTurn), so the reviewer is prompted only once the turn has ended and
+	// reported.
 	tester.endTurn()
 	got := r.waitPhase(r.a7, phase.Reviewing)
 	r.note("read back: %s is in %s", r.a7, got.Phase)
@@ -481,7 +484,8 @@ func (r *handoffRecordsLive) notNew() {
 	}
 	r.note("POST /legion/v1/handoff/complete as %s naming %s: %d", implementer.session, first.id, status)
 	// The implementer's turn ends with its completion, as the tester's does below: the tester's
-	// task is held while another role of the issue is in a turn (supervise's sendPending).
+	// task is held while another role of the issue is in a turn (supervise's sendPending), and
+	// after it until that turn's report comes (endTurn).
 	implementer.endTurn()
 	r.waitPhase(r.renew, phase.Testing)
 	r.note("read back: %s is in testing", r.renew)
@@ -920,7 +924,8 @@ func digest(b []byte) string {
 
 // handoffClaimant is one role's claim as its pane reaches it: the shim connected with the launch's
 // boot token, the session registered and ready, and a reader that answers what the daemon asks of
-// the shim and hands each prompt to the step, starting its turn as the agent would.
+// the shim and hands each prompt to the step, starting its turn as the agent would. The step ends
+// that turn as Oh My Pi ends one (endTurn): the turn's activity report, then its agent_end.
 type handoffClaimant struct {
 	r       *handoffRecordsLive
 	token   claim.Token
@@ -1026,15 +1031,38 @@ func (c *handoffClaimant) send(frame shimwire.Frame) {
 	}
 }
 
-// endTurn ends the turn the last prompt started, when one is running, as the agent's turn ends.
+// endTurn ends the turn the last prompt started, when one is running, as Oh My Pi ends one: the
+// turn's activity report, no background work running, posted to the claim-activity route while the
+// turn is still open, so a get_state meanwhile still reads it streaming, then the agent_end. Since
+// #6270 the daemon holds another role's phase task out of the working copy the two share after a
+// claim's turn ends until that claim's report says what the turn left running, or until the grace
+// it gives the report runs out (internal/daemon's awaitsTurnReport and turnEndReportGrace). That
+// grace ends on a timer of the machines' clock, which this rig's never fires (stillClock), so a
+// turn ended with no report would hold the next role's task past every wait of the proof.
+//
+// The route reads the claim from its machine (api's authenticated, supervise.Machine.Claim), which
+// waits out the decision in flight, and such a decision can wait for an answer only serve writes,
+// which takes c.mu, so the post holds no lock. It runs on the step's goroutine and fails the test
+// on any answer but 204.
 func (c *handoffClaimant) endTurn() {
+	t := c.r.t
+	t.Helper()
 	c.mu.Lock()
 	running := c.turn
+	c.mu.Unlock()
+	if !running {
+		return
+	}
+	if status, body := c.r.d.request(http.MethodPost, "/legion/v1/claims/activity", claim.ActivityRequest{
+		ClaimToken: c.token, SessionID: c.session, Secret: c.secret,
+		Activity: claim.SessionActivity{At: time.Now().UTC(), BackgroundWork: claim.BackgroundWork{}},
+	}, false); status != http.StatusNoContent {
+		t.Fatalf("the turn's report of %s = %d %s, want 204", c.token, status, body)
+	}
+	c.mu.Lock()
 	c.turn = false
 	c.mu.Unlock()
-	if running {
-		c.send(shimwire.AgentEnd{})
-	}
+	c.send(shimwire.AgentEnd{})
 }
 
 // awaitPrompt waits for the next task the daemon prompts this claim with whose message holds each
