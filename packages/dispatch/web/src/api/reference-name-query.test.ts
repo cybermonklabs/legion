@@ -604,11 +604,18 @@ test("a label's names read is not sent again when the tab comes back 31 s after 
       expect(label.result.current).toBe("Steady title");
       expect(names).toHaveBeenCalledTimes(1);
 
-      // Tab hidden and shown 31 s later (past the 30 s default staleTime).
+      // Tab hidden and shown 31 s later (past the 30 s default staleTime). The client asks for
+      // its stale reads a turn after the focus, which the act's last step lets run.
       await act(async () => {
         focusManager.setFocused(false);
         jest.advanceTimersByTime(31_000);
         focusManager.setFocused(true);
+        await settle();
+      });
+      // A names read asked for at the focus is sent only once its gathering ends, so the clock
+      // moves past the longest gathering after that turn, never before it: a read the focus
+      // asked for has been sent by the count below.
+      await act(async () => {
         jest.advanceTimersByTime(NAME_GATHER_CAP_MS);
         await settle();
       });

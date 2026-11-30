@@ -1,8 +1,17 @@
-import { expect, test } from "bun:test";
-import { QueryClient, type QueryKey } from "@tanstack/react-query";
+import { expect, spyOn, test } from "bun:test";
+import { QueryClient, type QueryKey, QueryObserver } from "@tanstack/react-query";
 
+import { onFakeClock, tick } from "../__tests__/fake-clock";
+import { questionsQuery } from "../features/refs/reference-target";
+import { api } from "./client";
 import { eventRefreshTargets, QUESTION_MAP_RULES, questionMapTargets } from "./event-refresh";
-import type { RefreshTarget } from "./query-refresh";
+import {
+  MIN_REFETCH_INTERVAL_MS,
+  REFRESH_GATHER_CAP_MS,
+  type RefreshTarget,
+  refreshQueries,
+  trackQueryFetches,
+} from "./query-refresh";
 import type { DispatchEvent, EventType, ReferenceQuestions } from "./types";
 
 /**
@@ -68,11 +77,50 @@ function acceptsMapHolding(target: RefreshTarget, asks: readonly string[]): bool
   return target.when === undefined || target.when(answer, query);
 }
 
-test("a version reads the map of its own document and no other", () => {
+// A page that draws texts of two documents holds the map of each, read as a text bound to the
+// document reads it (`questionsQuery` of the document as a source, `useQuestionMap`). A version
+// of D refreshes the page as the feed does (`eventRefreshTargets`, then `refreshQueries`), on the
+// fake clock, which is moved past every wait the scheduler holds a read for: the second from a
+// map's first read, and the longest gathering. D's map is read again and E's is not. A rule that
+// read every question map on a version reads E's too, and the row fails on that read.
+test("a version reads the map of its own document and no other", async () => {
   expect(QUESTION_MAP_RULES["artifact.version"]).toBe("version");
-  const ofPayload = questionMapTargets(
-    eventOf("artifact.version", { artifact_id: "doc-d", version: { number: 2 } })
+  const version = eventOf("artifact.version", { artifact_id: "doc-d", version: { number: 2 } });
+  const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockImplementation(
+    async (_kind, id) => ({ document: id, questions: [] })
   );
+  const client = new QueryClient();
+  try {
+    await onFakeClock(async () => {
+      // The feed starts the scheduler's record of each fetch as it subscribes (`useEventFeed`).
+      trackQueryFetches(client);
+      const unmounts = ["doc-d", "doc-e"].map((id) =>
+        new QueryObserver(
+          client,
+          questionsQuery({ id, issue: undefined, kind: "artifact" })
+        ).subscribe(() => {})
+      );
+      try {
+        await tick(0);
+        // The page read each map once as it mounted it: E's is a map it holds, and could have
+        // read again.
+        expect(getReferenceQuestions.mock.calls).toEqual([
+          ["artifact", "doc-d"],
+          ["artifact", "doc-e"],
+        ]);
+        getReferenceQuestions.mockClear();
+        refreshQueries(client, eventRefreshTargets(version, "alice"));
+        await tick(REFRESH_GATHER_CAP_MS + MIN_REFETCH_INTERVAL_MS, 100);
+        expect(getReferenceQuestions.mock.calls).toEqual([["artifact", "doc-d"]]);
+      } finally {
+        for (const unmount of unmounts) unmount();
+      }
+    });
+  } finally {
+    client.clear();
+    getReferenceQuestions.mockRestore();
+  }
+  const ofPayload = questionMapTargets(version);
   expect(ofPayload.map(shapeOf)).toEqual([
     { exact: true, queryKey: ["references", "questions", "artifact", "doc-d"], tested: false },
   ]);

@@ -44,6 +44,9 @@ const LONG_HEAD =
   "Should the issue page ship on Friday with the redrawn header and the new outline";
 const FORMATTED_HEAD =
   "**Blocking:** should [the rollout plan](https://example.com/plan) ship with the redrawn header";
+// Opens on a link whose address alone is longer than the 240 characters a member's name holds of
+// its question, so the name ends inside the link (A2).
+const LINKED_HEAD = `Should [the rollout plan](https://example.com/plans/${"rollout-".repeat(30)}plan) ship on Friday with the redrawn header`;
 const QUESTIONS: Readonly<Record<string, { readonly whole: string; readonly lead: string }>> = {
   // Shorter than 60 characters in all: every block is sent, and the title holds every word.
   "ask-short": { lead: "Ship it?\n\nYes or no.", whole: "Ship it?\n\nYes or no." },
@@ -64,6 +67,13 @@ const QUESTIONS: Readonly<Record<string, { readonly whole: string; readonly lead
   "ask-formatted": {
     lead: `${FORMATTED_HEAD}? ${"Detail ".repeat(40)}`,
     whole: `${FORMATTED_HEAD}? ${"Detail ".repeat(40)}\n\nSecond paragraph.`,
+  },
+  // A first block that opens on a link the member's name ends inside: the name's own markdown
+  // draws the link's bracket and address, and only the tree of the leading blocks draws the
+  // link's words, as the whole question does (A2).
+  "ask-linked": {
+    lead: `${LINKED_HEAD}? ${"Detail ".repeat(40)}`,
+    whole: `${LINKED_HEAD}? ${"Detail ".repeat(40)}\n\nSecond paragraph.`,
   },
 };
 const route = (id: string): DispatchReferenceRoute => ({ id, key: "CORE-1", kind: "ask" });
@@ -134,7 +144,12 @@ test("the labels of many asks drawn at once send one names read and no whole ask
   }
 });
 
-// A2
+// A2. A member carries its question twice: `name`, the question's first 240 characters, and
+// `text_tree`, the reading of its leading blocks, which the label draws. A label drawn from the
+// name alone parses the name and strips its markers as the tree does, so it draws the same title
+// for every question here but `ask-linked`. That question's name ends inside its link, so such a
+// label draws `Should [the rollout plan](https://example.com/plans/rollout-…` where the whole
+// question draws the link's words, and the row fails on that title.
 test("a label draws from the leading blocks the title the whole question draws", async () => {
   spyReads();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -153,6 +168,11 @@ test("a label draws from the leading blocks the title the whole question draws",
       if (id === "ask-formatted") {
         expect(both.result.current.label).not.toContain("**");
         expect(both.result.current.label).not.toContain("https://example.com");
+      }
+      if (id === "ask-linked") {
+        expect(both.result.current.label).toBe(
+          "Should the rollout plan ship on Friday with the redrawn head…"
+        );
       }
     } finally {
       both.unmount();
@@ -198,7 +218,11 @@ test("a card reads the ask whole, and no names read", async () => {
   }
 });
 
-// A5
+// A5. The hover itself asks for the ask's read before the card draws (`prefetchReference`), so
+// that read is sent whatever the card reads, and the row holds what the card draws from it: the
+// whole question, past the 60 characters of the label and past the leading blocks the names read
+// holds (`More.` is in the ask's own read and in no other). A card that read the ask by name
+// draws the reference's short form, and the row fails on the question's words.
 test("a link to an ask reads no ask at its mount, and reads it whole once its hover card opens", async () => {
   const { asks, names } = spyReads();
   await onFakeClock(async () => {
@@ -207,7 +231,7 @@ test("a link to an ask reads no ask at its mount, and reads it whole once its ho
       createElement(
         "div",
         null,
-        createElement(MarkdownBody, { markdown: `See ${address("ask-short")} here.` }),
+        createElement(MarkdownBody, { markdown: `See ${address("ask-long")} here.` }),
         createElement(RefPreviewHost)
       ),
       { wrapper: wrapperOf(client) }
@@ -217,7 +241,9 @@ test("a link to an ask reads no ask at its mount, and reads it whole once its ho
         jest.advanceTimersByTime(NAME_GATHER_QUIET_MS);
         await settle();
       });
-      const link = within(view.container).getByRole("link", { name: "Ship it? Yes or no." });
+      const link = within(view.container).getByRole("link", {
+        name: `${LONG_HEAD.slice(0, 60)}…`,
+      });
       expect(names).toHaveBeenCalledTimes(1);
       expect(asks).not.toHaveBeenCalled();
 
@@ -227,8 +253,11 @@ test("a link to an ask reads no ask at its mount, and reads it whole once its ho
         jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
         await settle();
       });
-      expect(asks).toHaveBeenCalledWith("ask-short");
-      expect(screen.getByRole("tooltip")).toBeInTheDocument();
+      expect(asks).toHaveBeenCalledWith("ask-long");
+      const card = screen.getByRole("tooltip");
+      expect(card).toBeInTheDocument();
+      expect(card.textContent).toContain(LONG_HEAD);
+      expect(card.textContent).toContain("More.");
     } finally {
       view.unmount();
     }

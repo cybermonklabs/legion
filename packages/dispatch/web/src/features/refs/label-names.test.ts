@@ -687,12 +687,12 @@ describe("each label surface names from the names read, and each card reads its 
     kind: "comment",
   };
   const commentBody = "Surface comment body.";
-  const commentRead = (): CommentRead =>
+  const commentRead = (body = commentBody): CommentRead =>
     ({
       comment: {
         author: { id: "alice", kind: "user" },
-        body: commentBody,
-        body_tree: displayTree(commentBody),
+        body,
+        body_tree: displayTree(body),
         created_at: "2026-11-01T00:00:00Z",
         deleted_at: null,
         deleted_by: null,
@@ -893,15 +893,27 @@ describe("each label surface names from the names read, and each card reads its 
     }
   });
 
+  // The hover itself asks for the comment's read before the card draws (`prefetchReference`), so
+  // that read is sent whatever the card reads, and the row holds what the card draws from it: the
+  // whole body, past the 60 characters of the label and past the leading blocks the names read
+  // holds. A card that read the comment by name draws the reference's short form, and the row
+  // fails on the body's closing words.
   test("the hover card at the hover", async () => {
+    // A first block past 240 characters, which the names read answers alone as the leading
+    // blocks, and a closing paragraph that the comment's own read holds and no other.
+    const firstBlock = `${commentBody} ${"Detail ".repeat(40)}end.`;
+    const closing = "Closing words past the leading blocks.";
+    const wholeBody = `${firstBlock}\n\n${closing}`;
     const names = keep(
       answerReferenceNames((ref) =>
         ref === commentRef
-          ? postNameMember("comment", ref, commentBody, { tree: displayTree(commentBody) })
+          ? postNameMember("comment", ref, wholeBody.slice(0, 240), {
+              tree: displayTree(firstBlock),
+            })
           : undefined
       )
     );
-    const getComment = keep(spyOn(api, "getComment").mockResolvedValue(commentRead()));
+    const getComment = keep(spyOn(api, "getComment").mockResolvedValue(commentRead(wholeBody)));
 
     await onFakeClock(async () => {
       const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -919,7 +931,9 @@ describe("each label surface names from the names read, and each card reads its 
           jest.advanceTimersByTime(NAME_GATHER_QUIET_MS);
           await settle();
         });
-        const link = within(view.container).getByRole("link", { name: commentBody });
+        const link = within(view.container).getByRole("link", {
+          name: `${firstBlock.slice(0, 60)}…`,
+        });
         expect(names).toHaveBeenCalledTimes(1);
         expect(getComment).not.toHaveBeenCalled();
 
@@ -930,7 +944,9 @@ describe("each label surface names from the names read, and each card reads its 
           await settle();
         });
         expect(getComment).toHaveBeenCalledWith("comment-1");
-        expect(screen.getByRole("tooltip")).toBeInTheDocument();
+        const card = screen.getByRole("tooltip");
+        expect(card).toBeInTheDocument();
+        expect(words(card)).toContain(closing);
       } finally {
         view.unmount();
       }
@@ -1165,7 +1181,13 @@ test("a label draws the marks its record's read drew: missing for each kind's go
   }
 });
 
-// L4
+// L4. A member carries its body twice: `name`, the body's first 240 characters, and `text_tree`,
+// the reading of its leading blocks, which the label draws. A label drawn from the name alone
+// parses the name and strips its markers as the tree does, so it draws the same title for the
+// formatted comment and message. The linked comment's and message's names each end inside a
+// link, so such a label draws the link's bracket and address (`See [the rollout
+// guide](https://example.com/guides/rollout-r…`) where the whole body draws the link's words, and
+// the row fails on that title.
 test("a formatted comment's and message's label draws from its leading blocks the title its whole body draws", async () => {
   // First block is over 240 runes so the server sends that first block alone as leading blocks;
   // the label must strip formatting (`**bold**`, link) and cut to 60 chars with ellipsis identically
@@ -1174,8 +1196,17 @@ test("a formatted comment's and message's label draws from its leading blocks th
   const formattedComment = `${commentFirstBlock}\n\nSecond paragraph that never appears in leading blocks.`;
   const messageFirstBlock = `**Heads up:** [the preview](https://example.com/preview) is live for review across all shards. ${"Note ".repeat(40)}end.`;
   const formattedMessage = `${messageFirstBlock}\n\nMore details after the leading block.`;
+  // Each opens on a link whose address alone is longer than the 240 characters a member's name
+  // holds of its body.
+  const longAddress = `https://example.com/guides/${"rollout-".repeat(30)}guide`;
+  const linkedCommentFirstBlock = `See [the rollout guide](${longAddress}) before merging this change to the header. ${"Detail ".repeat(35)}end.`;
+  const linkedComment = `${linkedCommentFirstBlock}\n\nSecond paragraph that never appears in leading blocks.`;
+  const linkedMessageFirstBlock = `Read [the preview notes](${longAddress}) before the review opens across all shards. ${"Note ".repeat(40)}end.`;
+  const linkedMessage = `${linkedMessageFirstBlock}\n\nMore details after the leading block.`;
   const commentRef = "dispatch://CORE-1/comment/c-fmt";
   const messageRef = "dispatch://CORE-1/message/m-fmt";
+  const linkedCommentRef = "dispatch://CORE-1/comment/c-link";
+  const linkedMessageRef = "dispatch://CORE-1/message/m-link";
 
   keep(
     answerReferenceNames((ref) => {
@@ -1189,39 +1220,71 @@ test("a formatted comment's and message's label draws from its leading blocks th
           tree: displayTree(messageFirstBlock),
         });
       }
+      if (ref === linkedCommentRef) {
+        return postNameMember("comment", ref, linkedComment.slice(0, 240), {
+          tree: displayTree(linkedCommentFirstBlock),
+        });
+      }
+      if (ref === linkedMessageRef) {
+        return postNameMember("message", ref, linkedMessage.slice(0, 240), {
+          tree: displayTree(linkedMessageFirstBlock),
+        });
+      }
       return undefined;
     })
   );
+  const commentBodies: Record<string, string> = {
+    "c-fmt": formattedComment,
+    "c-link": linkedComment,
+  };
   keep(
-    spyOn(api, "getComment").mockResolvedValue({
-      comment: {
-        body: formattedComment,
-        body_tree: displayTree(formattedComment),
-        id: "c-fmt",
-        issue_key: "CORE-1",
-      },
-      replies: [],
-    } as unknown as CommentRead)
+    spyOn(api, "getComment").mockImplementation(async (id) => {
+      const body = commentBodies[id] ?? "";
+      return {
+        comment: { body, body_tree: displayTree(body), id, issue_key: "CORE-1" },
+        replies: [],
+      } as unknown as CommentRead;
+    })
   );
+  const messageBodies: Record<string, string> = {
+    "m-fmt": formattedMessage,
+    "m-link": linkedMessage,
+  };
   keep(
-    spyOn(api, "getMessage").mockResolvedValue({
-      message: {
-        body: formattedMessage,
-        body_tree: displayTree(formattedMessage),
-        id: "m-fmt",
-        issue_key: "CORE-1",
-      },
-      replies: [],
-    } as unknown as MessageRead)
+    spyOn(api, "getMessage").mockImplementation(async (_key, id) => {
+      const body = messageBodies[id] ?? "";
+      return {
+        message: { body, body_tree: displayTree(body), id, issue_key: "CORE-1" },
+        replies: [],
+      } as unknown as MessageRead;
+    })
   );
 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const commentRoute: DispatchReferenceRoute = { id: "c-fmt", key: "CORE-1", kind: "comment" };
   const messageRoute: DispatchReferenceRoute = { id: "m-fmt", key: "CORE-1", kind: "message" };
+  const linkedCommentRoute: DispatchReferenceRoute = {
+    id: "c-link",
+    key: "CORE-1",
+    kind: "comment",
+  };
+  const linkedMessageRoute: DispatchReferenceRoute = {
+    id: "m-link",
+    key: "CORE-1",
+    kind: "message",
+  };
   const both = renderHook(
     () => ({
       commentLabel: useReferenceTarget(commentRoute, { read: "name", text: false }).title,
       commentWhole: useReferenceTarget(commentRoute, { read: "whole", text: false }).title,
+      linkedCommentLabel: useReferenceTarget(linkedCommentRoute, { read: "name", text: false })
+        .title,
+      linkedCommentWhole: useReferenceTarget(linkedCommentRoute, { read: "whole", text: false })
+        .title,
+      linkedMessageLabel: useReferenceTarget(linkedMessageRoute, { read: "name", text: false })
+        .title,
+      linkedMessageWhole: useReferenceTarget(linkedMessageRoute, { read: "whole", text: false })
+        .title,
       messageLabel: useReferenceTarget(messageRoute, { read: "name", text: false }).title,
       messageWhole: useReferenceTarget(messageRoute, { read: "whole", text: false }).title,
     }),
@@ -1236,6 +1299,10 @@ test("a formatted comment's and message's label draws from its leading blocks th
       expect(both.result.current.commentWhole).toBeDefined();
       expect(both.result.current.messageLabel).toBeDefined();
       expect(both.result.current.messageWhole).toBeDefined();
+      expect(both.result.current.linkedCommentLabel).toBeDefined();
+      expect(both.result.current.linkedCommentWhole).toBeDefined();
+      expect(both.result.current.linkedMessageLabel).toBeDefined();
+      expect(both.result.current.linkedMessageWhole).toBeDefined();
     });
     expect(both.result.current.commentLabel).toBe(both.result.current.commentWhole);
     expect(both.result.current.commentLabel).not.toContain("**");
@@ -1243,6 +1310,14 @@ test("a formatted comment's and message's label draws from its leading blocks th
     expect(both.result.current.messageLabel).toBe(both.result.current.messageWhole);
     expect(both.result.current.messageLabel).not.toContain("**");
     expect(both.result.current.messageLabel).not.toContain("https://example.com");
+    expect(both.result.current.linkedCommentLabel).toBe(both.result.current.linkedCommentWhole);
+    expect(both.result.current.linkedCommentLabel).toBe(
+      "See the rollout guide before merging this change to the head…"
+    );
+    expect(both.result.current.linkedMessageLabel).toBe(both.result.current.linkedMessageWhole);
+    expect(both.result.current.linkedMessageLabel).toBe(
+      "Read the preview notes before the review opens across all sh…"
+    );
   } finally {
     both.unmount();
   }
