@@ -9,7 +9,9 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/events", Auth: authAny, Versions: onlyV2,
-		Read: answersAtACut(declaredRead("GET /api/v1/events/log"), asOfNotReadYet),
+		Read: answersAtACut(declaredRead("GET /api/v1/events/log"), "At a cut the route pages only the events written at or before the cut, "+
+			"by id as now, and no page reaches past the largest id among them. An after above that id is 400 POSITION_INVALID. "+
+			asOfEventLogAtACut),
 		Description: "Page the event log, whatever owns each event (an issue, a document, a project or none), read up to the " +
 			"log's safe horizon. Position: id, each " +
 			"event's id. after=<id> keeps the events above it and before=<id> those below it; sort=id (the default, oldest " +

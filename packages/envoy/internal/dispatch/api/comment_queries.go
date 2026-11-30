@@ -281,7 +281,7 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	read, err := s.readCommentThread(r.Context(), who, r.PathValue("id"), wantsDisplayTrees(r))
+	read, err := s.readCommentThread(r.Context(), who, r.PathValue("id"), "/comment", wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -292,8 +292,10 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 // readCommentThread is the comment id names with its mentions, its delivery attempts and its
 // anchor's block position, and every comment replying to it, as who may see them, as GET
 // /api/v1/comments/{id} and GET /api/v2/comments/{id} both read it; a comment that does not exist
-// is pgx.ErrNoRows.
-func (s *server) readCommentThread(ctx context.Context, who model.Actor, id string, trees bool) (commentRead, error) {
+// is pgx.ErrNoRows. root is the place of the comment in the answer, which a read at a cut names
+// what it leaves out of the comment by: /comment on /api/v1, which nests it under comment, and ""
+// on /api/v2, which answers its members at the top; its replies are at /replies on both.
+func (s *server) readCommentThread(ctx context.Context, who model.Actor, id, root string, trees bool) (commentRead, error) {
 	comment, err := s.loadComment(ctx, s.deps.Store.Pool, id)
 	if err != nil {
 		return commentRead{}, err
@@ -306,8 +308,8 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	if err != nil {
 		return commentRead{}, err
 	}
-	// At a cut one call reads the comment and its replies: the comment at /comment, each reply
-	// at /replies/<n>. It answers whether no record gives the block id of the comment's anchor at
+	// At a cut one call reads the comment and its replies: the comment at root, each reply at
+	// /replies/<n>. It answers whether no record gives the block id of the comment's anchor at
 	// the cut, which anchorAtTheCut takes to leave out the place of the comment's block.
 	var undatedBlocks map[string]bool
 	if _, atCut := asof.CutFrom(ctx); atCut {
@@ -315,7 +317,7 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 		reply := elementsOf("/replies")
 		undatedBlocks, err = s.commentsAtTheCut(ctx, thread, func(index int) string {
 			if index == 0 {
-				return "/comment"
+				return root
 			}
 			return reply(index - 1)
 		}, trees)
@@ -323,7 +325,7 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 			return commentRead{}, err
 		}
 	}
-	if !anchorAtTheCut(ctx, comments[0].Anchor, "/comment", undatedBlocks[comments[0].ID]) {
+	if !anchorAtTheCut(ctx, comments[0].Anchor, root, undatedBlocks[comments[0].ID]) {
 		comments[0].AnchorPosition, err = s.anchorBlock(ctx, comments[0].Anchor)
 		if err != nil {
 			return commentRead{}, err

@@ -9,7 +9,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/comments/{id}", Auth: authAny, Versions: onlyV2,
-		Read: answersAtACut(declaredRead("GET /api/v1/comments/{id}"), asOfNotReadYet, "include=blocks"),
+		Read: answersAtACut(declaredRead("GET /api/v1/comments/{id}"), "At a cut the route reads the comment and its replies as they stood at the cut. "+
+			"A comment made after the cut is 404 COMMENT_NOT_FOUND. "+asOfDeletedCommentAtACut, "include=blocks"),
 		Description: "Read one comment: its own fields at top level, " +
 			"and replies, every comment replying to it, oldest first (a reply or an ask thread's " +
 			"comment has none of its own; an ask's thread is read on GET /api/v2/asks/{id}?include=thread). include=blocks " +

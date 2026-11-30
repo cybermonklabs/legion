@@ -7,7 +7,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/comments", Auth: authAny, Versions: onlyV2,
-		Read: answersAtACut(declaredRead("GET /api/v1/issues/{key}/comments"), asOfNotReadYet),
+		Read: answersAtACut(declaredRead("GET /api/v1/issues/{key}/comments"), asOfCommentListV2AtACut+
+			" artifact= keeps the comments anchored in that document at the cut. An issue made after the cut is 404 ISSUE_NOT_FOUND."),
 		Description: "List an issue's comments, oldest first: its own, those anchored in its documents, the replies and " +
 			"the ask threads' comments. " +
 			"artifact=<document id> keeps the comments anchored in one document of the issue, which are its root comments " +

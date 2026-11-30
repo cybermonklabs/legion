@@ -30,6 +30,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -237,11 +238,11 @@ func sqlDirection(sort querySort) string {
 }
 
 // listEventLogV2 answers GET /api/v2/events: one page of the global event log by id, capped at the
-// safe horizon as GET /api/v1/events/log is (listEventLog), with a null total.
+// safe horizon as GET /api/v1/events/log is (listEventLog), with a null total. At a cut, as that
+// route at a cut, the page also ends at the newest event id at the cut (newestEventIDAtTheCut),
+// the wait for the horizon runs with no cut, and the page leaves out what the records at the cut
+// do not give (eventPageAtTheCut).
 func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
-	if refuseACutNotReadYet(w, r) {
-		return
-	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -251,10 +252,18 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	through, err := s.sinceHorizon(r.Context())
+	through, err := s.sinceHorizon(asof.WithoutCut(r.Context()))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if _, atCut := asof.CutFrom(r.Context()); atCut {
+		newest, err := s.newestEventIDAtTheCut(r.Context())
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		through = min(through, newest)
 	}
 	order := logOrder(r, query.Sort, eventIDPosition.Field, positions)
 	after := int64(0)
@@ -271,6 +280,10 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	statement += fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
 	events, err := s.readEventRows(r.Context(), s.requestReader(r), statement, arguments...)
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := eventPageAtTheCut(r.Context(), events, "/items"); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -378,11 +391,13 @@ func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEve
 
 // listIssueEventsV2 answers GET /api/v2/issues/{key}/events: one page of an issue's event log by
 // seq, under the ETag and the kept answers GET /api/v1/issues/{key}/events answers under
-// (listIssueEvents), keyed apart from that feed's.
+// (listIssueEvents), keyed apart from that feed's. At a cut, as that feed at a cut, the page is
+// read every time: the issue's sequence at the cut does not move for a post deleted after the cut,
+// which the page then reads as deleted, and nothing kept names a cut. So it leaves out what the
+// records at the cut do not give (eventPageAtTheCut), and goes out under an ETag over the cut and
+// its own bytes, kept under no key (writePastListAnswer). The issue's row at the cut gives its
+// sequence then, which an after is held to.
 func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
-	if refuseACutNotReadYet(w, r) {
-		return
-	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -402,16 +417,24 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	etag := s.eventFeedV2ETag(lastSeq, createdAt, read, trees)
-	if answerNotModified(w, r, etag) {
-		return
-	}
-	kept := listAnswerKeyFor(r, eventFeedV2Route, key, etag)
-	if s.listAnswers.answer(w, kept) {
-		return
+	cut, atCut := asof.CutFrom(r.Context())
+	var kept listAnswerKey
+	if !atCut {
+		etag := s.eventFeedV2ETag(lastSeq, createdAt, read, trees)
+		if answerNotModified(w, r, etag) {
+			return
+		}
+		kept = listAnswerKeyFor(r, eventFeedV2Route, key, etag)
+		if s.listAnswers.answer(w, kept) {
+			return
+		}
 	}
 	events, err := s.readOwnerEventsV2(r.Context(), s.requestReader(r), issueOwner(key), read)
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := eventPageAtTheCut(r.Context(), events.Items, "/items"); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -423,16 +446,18 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if atCut {
+		s.writePastListAnswer(w, r, cut, encoded, trees)
+		return
+	}
 	s.writeListAnswer(w, kept, encoded, true)
 }
 
 // listArtifactEventsV2 answers GET /api/v2/artifacts/{id}/events: one page of a project document's
 // event log by seq, the document held to what GET /api/v1/artifacts/{id}/events holds it to
-// (documentOwnerFromRequest).
+// (documentOwnerFromRequest). At a cut the document's row at the cut gives its sequence then, and
+// the page leaves out what the records at the cut do not give (eventPageAtTheCut).
 func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
-	if refuseACutNotReadYet(w, r) {
-		return
-	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -458,6 +483,10 @@ func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	events, err := s.readOwnerEventsV2(r.Context(), s.requestReader(r), owner, read)
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := eventPageAtTheCut(r.Context(), events.Items, "/items"); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

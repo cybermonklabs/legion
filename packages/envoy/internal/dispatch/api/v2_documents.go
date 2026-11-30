@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -724,11 +725,10 @@ func (s *server) artifactCommentsV2ETag(artifactID string, basis commentListBasi
 
 // listArtifactCommentsV2 answers GET /api/v2/artifacts/{id}/comments: one page of the comment list
 // GET /api/v1/artifacts/{id}/comments answers (answerCommentList), under a validator of its own and
-// kept under the /api/v2 route's own key.
+// kept under the /api/v2 route's own key. At a cut, as /api/v1's list at a cut, it reads no
+// validator, whose counters keep no history, and nothing kept: the page is read every time
+// (answerCommentPageV2).
 func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) {
-	if refuseACutNotReadYet(w, r) {
-		return
-	}
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -738,13 +738,16 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	query := v2Query[artifactCommentsV2Query](r).pageQuery
+	if _, atCut := asof.CutFrom(r.Context()); atCut {
+		s.answerCommentPageV2(w, r, owner, "", query, listAnswerKey{}, false)
+		return
+	}
 	basis, err := s.readCommentListBasis(r.Context(), owner)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees := wantsDisplayTrees(r)
-	etag := s.artifactCommentsV2ETag(artifact.ID, basis, query, trees)
+	etag := s.artifactCommentsV2ETag(artifact.ID, basis, query, wantsDisplayTrees(r))
 	if answerNotModified(w, r, etag) {
 		return
 	}
@@ -752,20 +755,7 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	if s.listAnswers.answer(w, kept) {
 		return
 	}
-	listed, err := s.commentPageV2(r.Context(), everyReader, owner, "", query)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	reader := s.readDisplayTrees(r.Context(), trees)
-	reads := shapedComments(listed.Items, reader)
-	reader.resolve()
-	encoded, err := encodeListAnswer(newPage(newCommentsV2(reads), listed.Total, query))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	s.writeListAnswer(w, kept, encoded, basis.ownerHeld)
+	s.answerCommentPageV2(w, r, owner, "", query, kept, basis.ownerHeld)
 }
 
 // createArtifactCommentV2 answers POST /api/v2/artifacts/{id}/comments: the comment POST

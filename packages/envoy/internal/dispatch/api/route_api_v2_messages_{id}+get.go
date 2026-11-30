@@ -9,7 +9,9 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/messages/{id}", Auth: authAny, Versions: onlyV2,
-		Read: answersAtACut(declaredRead("GET /api/v1/messages/{id}"), asOfNotReadYet, "include=blocks"),
+		Read: answersAtACut(declaredRead("GET /api/v1/messages/{id}"), "At a cut the route reads the conversation as it stood at the cut, "+
+			"each message with the text that it had then. A message made after the cut is 404 MESSAGE_NOT_FOUND. "+asOfDeletedMessageAtACut,
+			"include=blocks"),
 		Description: "Read the conversation a message belongs to, by the id of any message in it, issue-less or not: " +
 			"the thread root's own fields at top level with its delivery attempts, and replies, the messages replying to " +
 			"it, oldest first, each with its own attempts. include=blocks adds blocks, the current blocks of the message " +

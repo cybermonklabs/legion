@@ -11,11 +11,17 @@
 //
 // The rows are one per route of kind answers (asOfEqualityRows), and
 // TestEveryAnswersRouteHasAnEqualityRow holds them to the routes' declarations (routeDecl.Read),
-// so a route that joins the kind later fails there until it has a row here.
+// so a /api/v1 route that joins the kind later fails there until it has a row here. The rows of
+// the /api/v2 routes that answer at a cut (R7 of dispatch://INFRA-6278/spec) are read the same
+// way, and each answer of theirs at the cut is held to dispatch-openapi-v2.json too, each member
+// it leaves out optional there, and to the /api/v1 answer the same caller is given at the same cut
+// by the /api/v1 read it answers for (asOfRead.v1): each member the /api/v2 answer carries from
+// it (asOfRow.carried) is the member the /api/v1 answer gives.
 package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -34,6 +40,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -394,29 +401,68 @@ func (w *asOfWorld) writeAfterTheCut(t *testing.T, handler http.Handler) {
 
 // asOfRead is one request of a row: its target, path and query; whether it names the document
 // removed after the cut, which answers 404 as of the cut; whether it names what the world holds
-// only after the cut, which answers 404 at the cut and so as of it; and whether it is a search
-// whose query matches the comment reserved for its author (asOfWorld.hidden) at the cut, which
-// must show that comment to its author and hide it from asOfOtherPerson (hiddenShown).
+// only after the cut, which answers 404 at the cut and so as of it; whether it is a search whose
+// query matches the comment reserved for its author (asOfWorld.hidden) at the cut, which must
+// show that comment to its author and hide it from asOfOtherPerson (hiddenShown); and, on a row of
+// a /api/v2 route, v1, the target of the /api/v1 read it answers for, whose answer at the same
+// cut each member the row carries (asOfRow.carried) is held to.
 type asOfRead struct {
 	target  string
 	removed bool
 	missing bool
 	hidden  bool
+	v1      string
 }
 
 // asOfRow is one route of kind answers and the reads the harness makes of it. window, where it
 // is set, holds the members of the answer that count from the time of the read: it checks them
 // against the cut in the as_of answer and takes them out of both answers before they are
-// compared.
+// compared. carried, on a row of a /api/v2 route, maps each member its answer carries from the
+// answer of its /api/v1 read (asOfRead.v1), by its pointer into the /api/v2 answer, to that
+// member's pointer into the /api/v1 answer, * standing for each element of an array in both and
+// the elements of the two pointers' arrays paired in order (carriedProblems).
 type asOfRow struct {
-	route  string
-	reads  func(w *asOfWorld) []asOfRead
-	window func(cut asof.Cut, then, asOf any) []string
+	route   string
+	reads   func(w *asOfWorld) []asOfRead
+	window  func(cut asof.Cut, then, asOf any) []string
+	carried map[string]string
 }
 
 // asOfOne is a row's one read of target.
 func asOfOne(target func(w *asOfWorld) string) func(w *asOfWorld) []asOfRead {
 	return func(w *asOfWorld) []asOfRead { return []asOfRead{{target: target(w)}} }
+}
+
+// asOfBeside is a /api/v2 row's reads, each of the pairs of targets: the /api/v2 target, and the
+// target of the /api/v1 read it answers for (asOfRead.v1).
+func asOfBeside(targets func(w *asOfWorld) [][2]string) func(w *asOfWorld) []asOfRead {
+	return func(w *asOfWorld) []asOfRead {
+		var reads []asOfRead
+		for _, pair := range targets(w) {
+			reads = append(reads, asOfRead{target: pair[0], v1: pair[1]})
+		}
+		return reads
+	}
+}
+
+// The members of a /api/v2 answer carried from a /api/v1 answer (asOfRow.carried): the /api/v2
+// list whose items are the /api/v1 answer's array (asOfCarriedItems), the /api/v2 answer that is
+// the /api/v1 answer (asOfCarriedWhole), and a post's corrections, the /api/v1 history's entries
+// the items, with their own ids beside them, which no /api/v1 entry names (asOfCarriedCorrections).
+var (
+	asOfCarriedItems       = map[string]string{"/items": ""}
+	asOfCarriedWhole       = map[string]string{"": ""}
+	asOfCarriedCorrections = map[string]string{
+		"/deleted_at": "/deleted_at", "/deleted_by": "/deleted_by",
+		"/items/*/body": "/entries/*/body", "/items/*/edited_by": "/entries/*/edited_by", "/items/*/edited_at": "/entries/*/edited_at",
+	}
+)
+
+// asOfCarriedPost is the members a /api/v2 read of a post of kind (comment, message) carries from
+// the /api/v1 read: the post's own members, at the top of the /api/v2 answer and under kind in
+// the /api/v1 answer, and its replies beside them in both.
+func asOfCarriedPost(kind string) map[string]string {
+	return map[string]string{"": "/" + kind, "/replies": "/replies"}
 }
 
 // asOfSearchReads is a search route's three reads: a query the world's text matched at the cut,
@@ -433,7 +479,11 @@ func asOfSearchReads(path string) func(w *asOfWorld) []asOfRead {
 	}
 }
 
-// asOfEqualityRows is one row per route of kind answers, each with the request's path and query.
+// asOfEqualityRows is one row per route of kind answers, each with the request's path and query:
+// each /api/v1 route, and then each /api/v2 route whose handler reads at the cut, read beside the
+// /api/v1 read it answers for. A /api/v2 row's reads seed each case a cut leaves a member out of
+// that its answer can hold: a post edited after the cut, whose body is the one the records give,
+// and a post deleted after the cut, which reads as deleted with its body left out and named.
 var asOfEqualityRows = []asOfRow{
 	{route: "GET /api/v1/issues/{key}", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/issues/" + w.parent })},
 	{route: "GET /api/v1/issues", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/issues?project=" + asOfProject })},
@@ -490,6 +540,51 @@ var asOfEqualityRows = []asOfRow{
 	})},
 	{route: "GET /api/v1/asks/open", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/asks/open?project=" + asOfProject }), window: openAsksWindow},
 	{route: "GET /api/v1/inbox", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/inbox?assignee=me" })},
+
+	{route: "GET /api/v2/issues/{key}/comments", reads: asOfBeside(func(w *asOfWorld) [][2]string {
+		return [][2]string{{"/api/v2/issues/" + w.parent + "/comments", "/api/v1/issues/" + w.parent + "/comments"}}
+	}), carried: asOfCarriedItems},
+	{route: "GET /api/v2/artifacts/{id}/comments", reads: asOfBeside(func(w *asOfWorld) [][2]string {
+		return [][2]string{{"/api/v2/artifacts/" + w.handbook + "/comments", "/api/v1/artifacts/" + w.handbook + "/comments"}}
+	}), carried: asOfCarriedItems},
+	{route: "GET /api/v2/comments/{id}", reads: asOfBeside(func(w *asOfWorld) [][2]string {
+		return [][2]string{
+			{"/api/v2/comments/" + w.threadRoot, "/api/v1/comments/" + w.threadRoot},
+			{"/api/v2/comments/" + w.longComment, "/api/v1/comments/" + w.longComment},
+			{"/api/v2/comments/" + w.deletedComment, "/api/v1/comments/" + w.deletedComment},
+		}
+	}), carried: asOfCarriedPost("comment")},
+	{route: "GET /api/v2/comments/{id}/corrections", reads: asOfBeside(func(w *asOfWorld) [][2]string {
+		return [][2]string{{"/api/v2/comments/" + w.threadRoot + "/corrections", "/api/v1/comments/" + w.threadRoot + "/history"}}
+	}), carried: asOfCarriedCorrections},
+	{route: "GET /api/v2/issues/{key}/messages", reads: asOfBeside(func(w *asOfWorld) [][2]string {
+		return [][2]string{{"/api/v2/issues/" + w.parent + "/messages", "/api/v1/issues/" + w.parent + "/messages"}}
+	}), carried: map[string]string{"/items/*": "/*/message", "/items/*/replies": "/*/replies"}},
+	{route: "GET /api/v2/messages/{id}", reads: asOfBeside(func(w *asOfWorld) [][2]string {
+		return [][2]string{
+			{"/api/v2/messages/" + w.delivered, "/api/v1/messages/" + w.delivered},
+			{"/api/v2/messages/" + w.editedMessage, "/api/v1/issues/" + w.parent + "/messages/" + w.editedMessage},
+			{"/api/v2/messages/" + w.deletedMessage, "/api/v1/messages/" + w.deletedMessage},
+		}
+	}), carried: asOfCarriedPost("message")},
+	{route: "GET /api/v2/messages/{id}/corrections", reads: asOfBeside(func(w *asOfWorld) [][2]string {
+		return [][2]string{{"/api/v2/messages/" + w.editedMessage + "/corrections", "/api/v1/messages/" + w.editedMessage + "/history"}}
+	}), carried: asOfCarriedCorrections},
+	{route: "GET /api/v2/issues/{key}/events", reads: asOfBeside(func(w *asOfWorld) [][2]string {
+		return [][2]string{{"/api/v2/issues/" + w.parent + "/events", "/api/v1/issues/" + w.parent + "/events"}}
+	}), carried: asOfCarriedItems},
+	{route: "GET /api/v2/artifacts/{id}/events", reads: asOfBeside(func(w *asOfWorld) [][2]string {
+		return [][2]string{{"/api/v2/artifacts/" + w.handbook + "/events", "/api/v1/artifacts/" + w.handbook + "/events"}}
+	}), carried: asOfCarriedItems},
+	{route: "GET /api/v2/events", reads: asOfBeside(func(*asOfWorld) [][2]string {
+		return [][2]string{{"/api/v2/events?after=0", "/api/v1/events/log?after=0"}}
+	}), carried: asOfCarriedItems},
+	{route: "GET /api/v2/artifacts/{id}/versions/{number}", reads: func(w *asOfWorld) []asOfRead {
+		return []asOfRead{
+			{target: "/api/v2/artifacts/" + w.notes + "/versions/2", v1: "/api/v1/artifacts/" + w.notes + "/versions/2"},
+			{target: "/api/v2/artifacts/" + w.notes + "/versions/3", v1: "/api/v1/artifacts/" + w.notes + "/versions/3", missing: true},
+		}
+	}, carried: asOfCarriedWhole},
 }
 
 // asOfReader is one credential the rows are read with: what a failure calls it, the token the
@@ -694,6 +789,12 @@ func withAsOfValue(t *testing.T, target, value string) string {
 // the writes after the cut made. And the writes after the cut must change what each row reads at
 // the present, for one caller at least, so no row passes because nothing it reads moved.
 //
+// Each answer of a /api/v2 row at the cut, the as_of read's and the cut token's, is held to the
+// committed /api/v2 document beside that (v2AtTheCutProblems): it holds to the schema the document
+// declares for the route's 200, the document declares each member the answer names absent and
+// requires none of them, and each member the row carries from the /api/v1 read it answers for is
+// the member the same caller's /api/v1 answer at the same cut gives (carriedProblems).
+//
 // Before the cut, the world gains a comment of alice's that its search word matches and whose
 // node is reserved for her (seedHiddenComment), so INFRA-1149's visibility hides it from one of
 // the callers, bob's (asOfOtherPerson). Each search read whose query matches it (asOfRead.hidden)
@@ -714,6 +815,7 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 	if !ok {
 		t.Fatalf("the rig's handler is %T, want the *http.ServeMux register mounted", rig.handler)
 	}
+	contract := newTourContract(t)
 	rig.settle(t)
 
 	type readKey struct{ row, read, caller int }
@@ -759,6 +861,10 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 					if problem := world.hiddenShown(read, caller, answer); problem != "" {
 						problems = append(problems, "as of the cut, "+problem)
 					}
+					if read.v1 != "" {
+						v1 := rig.read(t, caller, withAsOf(t, read.v1, cut), false)
+						problems = append(problems, v2AtTheCutProblems(t, contract, row, read, answer, v1)...)
+					}
 					if len(problems) > 0 {
 						t.Errorf("%s as %s, %s:\n  %s", row.route, caller.name, read.target, strings.Join(problems, "\n  "))
 					}
@@ -768,6 +874,9 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 				comparison := asOfComparison{route: row.route, cut: cut, world: world, window: row.window, removed: read.removed}
 				problems := comparison.problems(then[readKey{rowIndex, readIndex, author}], answer)
 				problems = append(problems, asOfReadWrites(rig.statements.take())...)
+				if read.v1 != "" {
+					problems = append(problems, v2AtTheCutProblems(t, contract, row, read, answer, rig.read(t, cutCaller, read.v1, false))...)
+				}
 				if len(problems) > 0 {
 					t.Errorf("%s as %s, %s:\n  %s", row.route, cutCaller.name, read.target, strings.Join(problems, "\n  "))
 				}
@@ -822,10 +931,10 @@ func movedSinceTheCut(then, present asOfAnswer) bool {
 
 // servedAtTheCut says how a read at the cut fails to be one a row can compare against, and is
 // empty when it is one: 200 for a caller the route's scopes admit, 403 OAUTH_SCOPE_REQUIRED for a
-// caller without person on a route that needs it, and 404 for a read of what only the writes
-// after the cut made.
+// caller without person on a route that needs it (readNeedsPerson), and 404 for a read of what
+// only the writes after the cut made.
 func servedAtTheCut(route string, read asOfRead, caller asOfReader, answer asOfAnswer) string {
-	needsPerson := slices.Contains(declared(route).OAuthScopes, model.ScopePerson)
+	needsPerson := readNeedsPerson(route, read)
 	if needsPerson && !caller.person {
 		var refusal refusalAnswer
 		_ = json.Unmarshal(answer.body, &refusal)
@@ -842,6 +951,219 @@ func servedAtTheCut(route string, read asOfRead, caller asOfReader, answer asOfA
 		return fmt.Sprintf("answered %d %s at the cut, want %d", answer.status, abbreviateAnswer(answer.body), want)
 	}
 	return ""
+}
+
+// mountedReads is every GET route the server mounts, of both versions, by its mounted name ("GET
+// /api/v2/issues/{key}/comments"), as routes() builds the table the gates read: the routes the
+// harness reads.
+var mountedReads = sync.OnceValue(func() map[string]apiRoute {
+	routes := map[string]apiRoute{}
+	for _, route := range (&server{}).routes() {
+		if route.Method == http.MethodGet {
+			routes[route.Method+" "+route.Pattern] = route
+		}
+	}
+	return routes
+})
+
+// readNeedsPerson reports whether read, a read of the mounted route named route, needs the person
+// scope: the route's own scopes hold it, or those of an authority rule that holds for the read's
+// query, as gateV2Authorities reads it, a comma list split into its members.
+func readNeedsPerson(route string, read asOfRead) bool {
+	mounted := mountedReads()[route]
+	if slices.Contains(mounted.OAuthScopes, model.ScopePerson) {
+		return true
+	}
+	parsed, err := url.Parse(read.target)
+	if err != nil {
+		return false
+	}
+	values := map[string][]string{}
+	for key, given := range parsed.Query() {
+		for _, value := range given {
+			values[key] = append(values[key], strings.Split(value, ",")...)
+		}
+	}
+	probe := &v2Request{values: values}
+	return slices.ContainsFunc(mounted.Authorities, func(rule authorityRule) bool {
+		return rule.holdsFor(probe) && slices.Contains(rule.Scopes, model.ScopePerson)
+	})
+}
+
+// v2AtTheCutProblems says how asOf, a /api/v2 row's answer to read at the cut, fails the committed
+// /api/v2 document or the /api/v1 answer at the same cut, v1, the same caller's answer to the
+// /api/v1 read it answers for (asOfRead.v1), and is empty when it holds to both. A 200 holds to the
+// schema the document declares for the route's 200 answer, and each member it names absent is
+// one the document declares there and requires nowhere (openAPIMemberPlaces), so the answer leaves
+// out only what the document lets it. And each member the row carries from the /api/v1 answer is
+// the member that answer gives (carriedProblems).
+func v2AtTheCutProblems(t *testing.T, contract *tourContract, row asOfRow, read asOfRead, asOf, v1 asOfAnswer) []string {
+	t.Helper()
+	var problems []string
+	if asOf.status == http.StatusOK {
+		_, pattern, _ := strings.Cut(row.route, " ")
+		schema := contract.schemaAt(t, "paths", pattern, "get", "responses", "200", "content", "application/json", "schema")
+		value, err := jsonschema.UnmarshalJSON(bytes.NewReader(asOf.body))
+		if err == nil {
+			err = schema.Validate(value)
+		}
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("its answer at the cut holds to no schema dispatch-openapi-v2.json declares for its 200:\n%v", err))
+		}
+		declared := v2AnswerSchema(contract.document, row.route)
+		for _, pointer := range absentPointers(asOf.header.Get(contracts.DispatchAsOfAbsentHeader)) {
+			if slices.Contains(absentListMembers, pointer) {
+				problems = append(problems, fmt.Sprintf("it names %s absent, which a list always holds", pointer))
+				continue
+			}
+			places := openAPIMemberPlaces(contract.document, declared, row.route, strings.Split(strings.TrimPrefix(pointer, "/"), "/"))
+			if len(places) == 0 {
+				problems = append(problems, fmt.Sprintf("it names %s absent, which dispatch-openapi-v2.json does not declare in its answer", pointer))
+			}
+			for _, place := range places {
+				if place.required {
+					problems = append(problems, fmt.Sprintf("it names %s absent, which dispatch-openapi-v2.json requires at %s", pointer, place.at))
+				}
+			}
+		}
+	}
+	return append(problems, carriedProblems(row.carried, read.v1, asOf, v1)...)
+}
+
+// carriedProblems says how asOf, a /api/v2 answer at the cut, fails to carry each member carried
+// maps from v1, the answer of the /api/v1 read target at the same cut, and is empty when it
+// carries each: both answers have one status, and for a 200, each member a /api/v2 pointer of
+// carried reaches is the member its /api/v1 pointer reaches, each element of an array that a * of
+// one pointer reaches paired with the element at the same place in the array of the other's. A
+// member that one answer gives and the other does not, as one answer leaving out a member the
+// other gives, is a difference. A member compared is compared without the members that a longer
+// pointer of carried names beneath it, in each answer, which are compared there: a post's replies,
+// beside its own members in both answers, are no member of the post.
+func carriedProblems(carried map[string]string, target string, asOf, v1 asOfAnswer) []string {
+	if asOf.status != v1.status {
+		return []string{fmt.Sprintf("answers %d as of the cut, and %s answered %d %s at the same cut",
+			asOf.status, target, v1.status, abbreviateAnswer(v1.body))}
+	}
+	if asOf.status != http.StatusOK {
+		return nil
+	}
+	v2Doc, v2Err := decodeAsOfBody(asOf.body)
+	v1Doc, v1Err := decodeAsOfBody(v1.body)
+	if v2Err != nil || v1Err != nil {
+		return []string{fmt.Sprintf("its answer (%v) or that of %s (%v) at the cut is no JSON", v2Err, target, v1Err)}
+	}
+	var problems []string
+	// at names a pointer of either answer in a problem, the root as the answer's root.
+	at := func(pointer string) string { return cmp.Or(pointer, "the root") }
+	for _, v2Pointer := range slices.Sorted(maps.Keys(carried)) {
+		v1Pointer := carried[v2Pointer]
+		var v2Beneath, v1Beneath []string
+		for other, otherV1 := range carried {
+			if beneath, held := strings.CutPrefix(other, v2Pointer+"/"); held {
+				v2Beneath = append(v2Beneath, "/"+beneath)
+				if beneath, held := strings.CutPrefix(otherV1, v1Pointer+"/"); held {
+					v1Beneath = append(v1Beneath, "/"+beneath)
+				}
+			}
+		}
+		v2Values, v1Values := pointedValues(v2Doc, v2Pointer), pointedValues(v1Doc, v1Pointer)
+		places := slices.Sorted(maps.Keys(v2Values))
+		for place := range v1Values {
+			if _, held := v2Values[place]; !held {
+				places = append(places, place)
+			}
+		}
+		slices.Sort(places)
+		for _, place := range places {
+			v2Value, v2Held := v2Values[place]
+			v1Value, v1Held := v1Values[place]
+			switch {
+			case !v2Held:
+				problems = append(problems, fmt.Sprintf("it gives nothing at %s, and %s gives %s at %s",
+					at(v2Pointer), target, abbreviateValue(v1Value.value), at(v1Value.path)))
+			case !v1Held:
+				problems = append(problems, fmt.Sprintf("it gives %s at %s, and %s gives nothing at %s",
+					abbreviateValue(v2Value.value), at(v2Value.path), target, at(v1Pointer)))
+			default:
+				if difference, found := differenceBetween(carriedWords, v2Value.path, without(v1Value.value, v1Beneath), without(v2Value.value, v2Beneath)); found {
+					problems = append(problems, fmt.Sprintf("it does not carry %s of the answer of %s: %s", at(v1Value.path), target, difference))
+				}
+			}
+		}
+	}
+	return problems
+}
+
+// pointedValue is one member a pointer reaches: its concrete pointer, and its value.
+type pointedValue struct {
+	path  string
+	value any
+}
+
+// pointedValues is each member of doc that pointer reaches, a * reaching each element of an
+// array, keyed by the indices its *s took, in order and comma-joined: "" for a pointer with none.
+func pointedValues(doc any, pointer string) map[string]pointedValue {
+	values := map[string]pointedValue{}
+	var walk func(value any, tokens []string, path string, indices []string)
+	walk = func(value any, tokens []string, path string, indices []string) {
+		if len(tokens) == 0 {
+			values[strings.Join(indices, ",")] = pointedValue{path: path, value: value}
+			return
+		}
+		token, rest := tokens[0], tokens[1:]
+		switch node := value.(type) {
+		case map[string]any:
+			if member, held := node[token]; held {
+				walk(member, rest, pointerJoin(path, token), indices)
+			}
+		case []any:
+			if token == "*" {
+				for index, element := range node {
+					walk(element, rest, pointerJoin(path, strconv.Itoa(index)), append(slices.Clone(indices), strconv.Itoa(index)))
+				}
+				return
+			}
+			if index, err := strconv.Atoi(token); err == nil && index >= 0 && index < len(node) {
+				walk(node[index], rest, pointerJoin(path, token), indices)
+			}
+		}
+	}
+	walk(doc, pointerTokens(pointer), "", nil)
+	return values
+}
+
+// without is a copy of value, a decoded JSON value, with each member a pointer of pointers
+// reaches taken out of it.
+func without(value any, pointers []string) any {
+	if len(pointers) == 0 {
+		return value
+	}
+	var clone func(value any) any
+	clone = func(value any) any {
+		switch node := value.(type) {
+		case map[string]any:
+			copied := make(map[string]any, len(node))
+			for key, member := range node {
+				copied[key] = clone(member)
+			}
+			return copied
+		case []any:
+			copied := make([]any, len(node))
+			for index, element := range node {
+				copied[index] = clone(element)
+			}
+			return copied
+		}
+		return value
+	}
+	copied := clone(value)
+	for _, pointer := range pointers {
+		tokens := pointerTokens(pointer)
+		eachParent(copied, tokens[:len(tokens)-1], "", func(_ string, parent map[string]any) {
+			delete(parent, tokens[len(tokens)-1])
+		})
+	}
+	return copied
 }
 
 // asOfAnswer is one answer as the harness keeps it.
@@ -1355,6 +1677,36 @@ func namesInstant(raw string, instant time.Time) bool {
 // firstDifference names the first member of got, the as_of answer, that is not want's, the answer
 // at the cut, in key order, and whether there is one.
 func firstDifference(path string, want, got any) (string, bool) {
+	return differenceBetween(asOfThenWords, path, want, got)
+}
+
+// differenceWords are the sentences that name a difference of got from want, each with the
+// member's pointer first: got lacks a member (and want's value), want lacks it (and got's value),
+// the two arrays' lengths (got's and then want's), and the two values (got's and then want's).
+type differenceWords struct {
+	gotLacks, wantLacks, lengths, values string
+}
+
+var (
+	// asOfThenWords are firstDifference's: an answer as of the cut against the answer at the cut.
+	asOfThenWords = differenceWords{
+		gotLacks:  "%s is not in the answer as of the cut, and was %s at the cut",
+		wantLacks: "%s is %s as of the cut, and was not in the answer at the cut",
+		lengths:   "%s holds %d elements as of the cut, and held %d at the cut",
+		values:    "%s is %s as of the cut, and was %s at the cut",
+	}
+	// carriedWords are carriedProblems': a /api/v2 answer against the /api/v1 answer at the same cut.
+	carriedWords = differenceWords{
+		gotLacks:  "%s is not in the /api/v2 answer, and the /api/v1 answer gives %s",
+		wantLacks: "%s is %s in the /api/v2 answer, and the /api/v1 answer gives nothing there",
+		lengths:   "%s holds %d elements in the /api/v2 answer, and %d in the /api/v1 answer",
+		values:    "%s is %s in the /api/v2 answer, and %s in the /api/v1 answer",
+	}
+)
+
+// differenceBetween names the first member of got that is not want's, in key order, in words, and
+// whether there is one.
+func differenceBetween(words differenceWords, path string, want, got any) (string, bool) {
 	switch wanted := want.(type) {
 	case map[string]any:
 		gotObject, ok := got.(map[string]any)
@@ -1374,11 +1726,11 @@ func firstDifference(path string, want, got any) (string, bool) {
 			member := pointerJoin(path, key)
 			switch {
 			case !gotHeld:
-				return fmt.Sprintf("%s is not in the answer as of the cut, and was %s at the cut", member, abbreviateValue(wantMember)), true
+				return fmt.Sprintf(words.gotLacks, member, abbreviateValue(wantMember)), true
 			case !wantHeld:
-				return fmt.Sprintf("%s is %s as of the cut, and was not in the answer at the cut", member, abbreviateValue(gotMember)), true
+				return fmt.Sprintf(words.wantLacks, member, abbreviateValue(gotMember)), true
 			}
-			if difference, found := firstDifference(member, wantMember, gotMember); found {
+			if difference, found := differenceBetween(words, member, wantMember, gotMember); found {
 				return difference, true
 			}
 		}
@@ -1389,19 +1741,19 @@ func firstDifference(path string, want, got any) (string, bool) {
 			break
 		}
 		for index := range min(len(wanted), len(gotArray)) {
-			if difference, found := firstDifference(pointerJoin(path, strconv.Itoa(index)), wanted[index], gotArray[index]); found {
+			if difference, found := differenceBetween(words, pointerJoin(path, strconv.Itoa(index)), wanted[index], gotArray[index]); found {
 				return difference, true
 			}
 		}
 		if len(wanted) != len(gotArray) {
-			return fmt.Sprintf("%s holds %d elements as of the cut, and held %d at the cut", orRoot(path), len(gotArray), len(wanted)), true
+			return fmt.Sprintf(words.lengths, orRoot(path), len(gotArray), len(wanted)), true
 		}
 		return "", false
 	}
 	if reflect.DeepEqual(want, got) {
 		return "", false
 	}
-	return fmt.Sprintf("%s is %s as of the cut, and was %s at the cut", orRoot(path), abbreviateValue(got), abbreviateValue(want)), true
+	return fmt.Sprintf(words.values, orRoot(path), abbreviateValue(got), abbreviateValue(want)), true
 }
 
 // orRoot is path, or "the answer" for the pointer to the whole answer.
@@ -1433,7 +1785,10 @@ func abbreviateAnswer(body []byte) string {
 
 // TestEveryAnswersRouteHasAnEqualityRow holds the harness's rows to the routes of kind answers
 // their declarations state (declaredReads), both ways and each once: a route that answers as_of
-// with no row, and a row whose route does not answer as_of, each fail by name.
+// with no row, and a row whose route does not answer as_of, each fail by name. A /api/v2 row is
+// held to the mounted /api/v2 routes (mountedReads): its route must be one of kind answers, and a
+// row of a /api/v2 route carries members from the /api/v1 read it answers for (asOfRow.carried,
+// asOfRead.v1), which a /api/v1 row does not.
 func TestEveryAnswersRouteHasAnEqualityRow(t *testing.T) {
 	t.Parallel()
 	rows := map[string]bool{}
@@ -1458,9 +1813,31 @@ func TestEveryAnswersRouteHasAnEqualityRow(t *testing.T) {
 			problems = append(problems, name+": it answers as_of, and the harness holds no equality row for it")
 		}
 	}
-	for name := range rows {
-		if !answers[name] {
-			problems = append(problems, name+": the harness holds an equality row for it, and its read class's AsOf is "+asOfKindName(declared(name).Read.AsOf))
+	v2 := http.MethodGet + " " + versionPrefix(apiV2) + "/"
+	for _, row := range asOfEqualityRows {
+		if !strings.HasPrefix(row.route, v2) {
+			if !answers[row.route] {
+				problems = append(problems, row.route+": the harness holds an equality row for it, and its read class's AsOf is "+asOfKindName(declared(row.route).Read.AsOf))
+			}
+			if row.carried != nil {
+				problems = append(problems, row.route+": its row carries members from a /api/v1 answer, which only a /api/v2 row does")
+			}
+			continue
+		}
+		mounted, held := mountedReads()[row.route]
+		switch {
+		case !held:
+			problems = append(problems, row.route+": the harness holds an equality row for it, and the server mounts no such /api/v2 route")
+		case mounted.Read.AsOf != asOfAnswers:
+			problems = append(problems, row.route+": the harness holds an equality row for it, and the mounted /api/v2 route's AsOf is "+asOfKindName(mounted.Read.AsOf))
+		}
+		if len(row.carried) == 0 {
+			problems = append(problems, row.route+": its row carries no member from the /api/v1 answer its reads answer for")
+		}
+		for _, read := range row.reads(&asOfWorld{}) {
+			if read.v1 == "" {
+				problems = append(problems, row.route+": its read "+read.target+" names no /api/v1 read it answers for")
+			}
 		}
 	}
 	slices.Sort(problems)

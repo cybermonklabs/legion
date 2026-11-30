@@ -1067,3 +1067,66 @@ func TestEachMemberACutCanLeaveOutIsInThePresentAnswer(t *testing.T) {
 		}
 	})
 }
+
+// TestAV2ListAtACutTakesNoKeptAnswer reads each /api/v2 list that reads at a cut and answers an
+// ETag at the present, the comments of an issue and of a project document and an issue's event
+// log, at the present: it answers 200 under an ETag, keeps that answer under it (listAnswers), and
+// answers that ETag sent back in If-None-Match 304. Then it reads the list with as_of at a cut
+// taken after the list's last write, so the list held at the cut what it holds now, sending that
+// ETag in If-None-Match. A list that read its present validator at the cut would answer 304, and
+// one that took its kept answer would answer it under the present ETag. Each answers 200 naming
+// the cut in Dispatch-As-Of, under an ETag of its own, with the items its present answer holds.
+func TestAV2ListAtACutTakesNoKeptAnswer(t *testing.T) {
+	t.Parallel()
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
+	const project = "AKPT"
+	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Kept answers at a cut"}, "alice")
+	issue := asOfIssue(t, handler, map[string]any{"project": project, "title": "A list read at a cut"}).Key
+	asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A comment the list holds."}, "alice")
+	handbook := decodeBody[struct {
+		Artifact model.Artifact `json:"artifact"`
+	}](t, asOfWrite(t, handler, http.MethodPost, "/api/v1/projects/"+project+"/artifacts", map[string]string{
+		"name": "handbook.md", "content": "# Handbook\n\nThe handbook the remark is on.\n",
+	}, "alice")).Artifact.ID
+	asOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+handbook+"/comments", map[string]any{"body": "A remark the list holds."}, "alice")
+	cut := databaseCut(t, database)
+	items := func(t *testing.T, what string, response *httptest.ResponseRecorder) any {
+		t.Helper()
+		doc, err := decodeAsOfBody(response.Body.Bytes())
+		root, isObject := doc.(map[string]any)
+		listed, isList := root["items"].([]any)
+		if err != nil || !isObject || !isList || len(listed) == 0 {
+			t.Fatalf("%s answered %s (%v), want a page of one item or more", what, abbreviateAnswer(response.Body.Bytes()), err)
+		}
+		return listed
+	}
+	for _, target := range []string{
+		"/api/v2/issues/" + issue + "/comments",
+		"/api/v2/artifacts/" + handbook + "/comments",
+		"/api/v2/issues/" + issue + "/events",
+	} {
+		t.Run(target, func(t *testing.T) {
+			present := listRead(t, handler, target, listReadOptions{})
+			etag := listETagOf(t, present, target+" at the present")
+			if again := listRead(t, handler, target, listReadOptions{etag: etag}); again.Code != http.StatusNotModified {
+				t.Fatalf("%s at the present with If-None-Match %s answered %d %s, want 304: the list does not keep its answer under its ETag",
+					target, etag, again.Code, abbreviateAnswer(again.Body.Bytes()))
+			}
+			past := listRead(t, handler, withAsOf(t, target, cut), listReadOptions{etag: etag})
+			if past.Code != http.StatusOK {
+				t.Fatalf("%s as of the cut with If-None-Match %s, the present answer's ETag, answered %d %s, want 200: a list at a cut takes no present validator",
+					target, etag, past.Code, abbreviateAnswer(past.Body.Bytes()))
+			}
+			if named := past.Header().Get(contracts.DispatchAsOfHeader); named != cut.String() {
+				t.Errorf("%s as of the cut names %s %q, want the cut %s", target, contracts.DispatchAsOfHeader, named, cut)
+			}
+			if got := past.Header().Get("ETag"); got == "" || got == etag {
+				t.Errorf("%s as of the cut answered under the ETag %q, want one of its own: the present answer's is %s, and an answer at a cut is kept under no key",
+					target, got, etag)
+			}
+			if difference, found := firstDifference("/items", items(t, target+" at the present", present), items(t, target+" as of the cut", past)); found {
+				t.Errorf("%s as of the cut, after the list's last write, does not list what the present lists: %s", target, difference)
+			}
+		})
+	}
+}
