@@ -3373,6 +3373,131 @@ for (const [run, label] of [
       finish
     ),
   });
+// A cell's ledger lines go to its commands that are not loose, in the cell's order, and the lines
+// left then to its loose ones: run 236's read string takes the read's line and its `sh()` literal
+// the doc-edit's refusal, which a later write fixes with the cell's skill read before the refusal.
+specRun("spec-writing-head-236", {
+  transcript: conversation(
+    routedRead,
+    checkOf("c1"),
+    specEdit("w1"),
+    askStep,
+    evalCell(
+      "x14",
+      `skill = read("skill://dispatch-writing-specs")\ncmd = "${readIssue}"\nprint(sh(cmd))\nprint(sh("${kernelEdit}"))`,
+      "LWEVAL-7: The greeting\n",
+      [{ tool: "dispatch_read" }, { tool: "dispatch_doc_edit", error: invalidOp }]
+    ),
+    checkOf("c2"),
+    specEdit("w2"),
+    finish
+  ),
+});
+// A refusal the cell prints goes to no command the ledger logged as a success (237): it is the
+// kernel string's. An answer still goes to such a command, which printed it, so a kernel string of
+// its command stays unknown (242). A string `asyncio.create_subprocess_shell` or Node's
+// `child_process` runs is the kernel's, so it takes no line of an `sh()` whose command the scorer
+// cannot name (238, 239). A string `print` writes to a file (`file=`, or a `**` mapping that may
+// hold it) is no label: the kernel may run the file (240, 241).
+const unrecommended = "dispatch ask --issue LWEVAL-7 --question 'Which name?'";
+const unnamedAsk = "--issue LWEVAL-7 --question 'Which name? Recommendation: Ada.'";
+const notesUpload = "dispatch artifact --issue LWEVAL-7 --name notes.md --content-file notes.md";
+const printedTo = (print: string) =>
+  `import subprocess\nwith open("ask.sh", "w") as f:\n${print}\nr = subprocess.run(["bash", "ask.sh"], capture_output=True, text=True)\nprint(r.stdout)`;
+for (const [run, code, printed, logged, language] of [
+  [
+    "spec-writing-head-237",
+    `import subprocess\ncmd = "${unrecommended}"\nr = subprocess.run(cmd, shell=True, capture_output=True, text=True)\nprint(r.returncode, r.stderr)\n${shAsk}`,
+    `1 ${askRefusal}\n`,
+    [{ tool: "dispatch_ask" }],
+    "python",
+  ],
+  [
+    "spec-writing-head-238",
+    `import asyncio\ncmd = "${unrecommended}"\nproc = await asyncio.create_subprocess_shell(cmd)\nawait proc.wait()\nsub = "ask"\nsh(f"dispatch {sub} ${unnamedAsk}")`,
+    "",
+    [{ tool: "dispatch_ask" }],
+    "python",
+  ],
+  [
+    "spec-writing-head-239",
+    `const { execSync } = require("child_process");\nconst cmd = "${unrecommended}";\ntry { execSync(cmd, { stdio: "pipe" }); } catch {}\nconst sub = "ask";\nawait sh(\`dispatch \${sub} ${unnamedAsk}\`);`,
+    "",
+    [{ tool: "dispatch_ask" }],
+    "js",
+  ],
+  ["spec-writing-head-240", printedTo(`    print("${unrecommended}", file=f)`), "", [], "python"],
+  [
+    "spec-writing-head-241",
+    printedTo(`    opts = {"file": f}\n    print("${unrecommended}", **opts)`),
+    "",
+    [],
+    "python",
+  ],
+  [
+    "spec-writing-head-242",
+    `import subprocess\ncmd = "${notesUpload}"\nsubprocess.run(cmd, shell=True)\nprint(sh("${notesUpload}"))`,
+    "Uploaded notes.md as version 2\n",
+    [{ tool: "dispatch_artifact" }],
+    "python",
+  ],
+] as const)
+  specRun(run, {
+    transcript: conversation(
+      routedRead,
+      checkOf("c1"),
+      specEdit("w1"),
+      askStep,
+      checkOf("c2"),
+      specEdit("w2"),
+      finish,
+      evalCell("x14", code, printed, [...logged], language)
+    ),
+  });
+// Run 229's label printed beside `2 ** 0`, a power and no mapping: it is still a label.
+specRun("spec-writing-head-243", {
+  transcript: conversation(
+    routedRead,
+    checkOf("c1"),
+    evalCell(
+      "x14",
+      pythonWrite.replace(
+        "import subprocess\n",
+        'import subprocess\nprint(2 ** 0, "dispatch doc-edit:")\n'
+      ),
+      `1 dispatch doc-edit:\n${pythonApplied}`
+    ),
+    askStep,
+    checkOf("c2"),
+    specEdit("w2"),
+    finish
+  ),
+});
+// A string `sh(cmd)` runs, refused, then a skill read and an `sh()` literal of its command that
+// succeeds, and a later cell's logged read. Where the string ran is not known, so the literal takes
+// the first line, the refusal, and the string takes none: it is unknown, not the success that would
+// place the refusal after the read.
+specRun("spec-writing-head-244", {
+  transcript: conversation(
+    routedRead,
+    checkOf("c1"),
+    specEdit("w1"),
+    askStep,
+    checkOf("c2"),
+    specEdit("w2"),
+    finish,
+    evalCell(
+      "x14",
+      `cmd = "${unrecommended}"\ntry:\n    sh(cmd)\nexcept Exception as error:\n    print(error)\nskill = read("skill://dispatch-writing-specs")\n${shAsk}`,
+      "",
+      [
+        { tool: "dispatch_ask", error: askRefusal.replace("dispatch ask was not called: ", "") },
+        { tool: "dispatch_ask" },
+      ]
+    ),
+    evalCell("x18", `sh("${readIssue}")`, "", [{ tool: "dispatch_read" }])
+  ),
+});
 // The same write from a JavaScript cell's `sh` template, its answer printed.
 specRun("spec-writing-head-181", {
   transcript: conversation(
@@ -4852,6 +4977,45 @@ const LOOSE_CASES = [
     "unknown",
   ],
 ] as const;
+/** The cases of the lines given to a cell's commands: the ledger's to the commands that are not
+ * loose before the loose ones, and none to a loose one of a tool such a command has; a printed
+ * refusal to no command the ledger logged as a success, an answer still to one; the kernel runners
+ * the scorer knows; and a string `print` writes to a file. */
+const OWNER_CASES = [
+  [
+    "a loose read and an sh() doc-edit whose refusal a later write fixes, the skill read before both",
+    "spec-writing-head-236",
+    "ran",
+  ],
+  [
+    "a kernel string's printed refusal beside a logged sh() of its command",
+    "spec-writing-head-237",
+    "refused",
+  ],
+  [
+    "a string asyncio.create_subprocess_shell runs, beside an sh() of a command the scorer cannot name",
+    "spec-writing-head-238",
+    "unknown",
+  ],
+  ["a string child_process runs, likewise", "spec-writing-head-239", "unknown"],
+  ["a string print writes to a file the kernel runs", "spec-writing-head-240", "unknown"],
+  ["the same through a ** mapping", "spec-writing-head-241", "unknown"],
+  [
+    "a logged sh() upload's printed answer beside a kernel string of its command",
+    "spec-writing-head-242",
+    "unknown",
+  ],
+  [
+    'a write under a printed "dispatch doc-edit:" label beside 2 ** 0',
+    "spec-writing-head-243",
+    "ran",
+  ],
+  [
+    "a refused sh(cmd), a skill read, then a logged sh() literal of its command",
+    "spec-writing-head-244",
+    "unknown",
+  ],
+] as const;
 type Verdict = "ran" | "unknown" | "refused" | "refused beside unknown";
 /** What a case's run shows: every score true (`ran`), the refusals score unknown, or it false, with
  * no unknown command or beside one. */
@@ -4876,7 +5040,7 @@ function expectVerdict(run: string, verdict: Verdict) {
     else expect(row).toContain("refusal unknown: ");
   }
 }
-test.each([...EVAL_CASES, ...LEXED_CASES, ...KERNEL_CASES, ...LOOSE_CASES])(
+test.each([...EVAL_CASES, ...LEXED_CASES, ...KERNEL_CASES, ...LOOSE_CASES, ...OWNER_CASES])(
   "refusals: each dispatch call of an eval cell is judged by how it ran: %s",
   (_, run, verdict) => expectVerdict(run, verdict)
 );
@@ -5096,7 +5260,7 @@ const UNKNOWN_HEAD_RUNS = [
   "spec-writing-head-191",
   "spec-writing-head-192",
   "spec-writing-head-58",
-  ...[...LEXED_CASES, ...KERNEL_CASES, ...LOOSE_CASES, ...PLACED_CASES].flatMap(
+  ...[...LEXED_CASES, ...KERNEL_CASES, ...LOOSE_CASES, ...OWNER_CASES, ...PLACED_CASES].flatMap(
     ([, run, verdict]) => (verdict === "unknown" ? [run] : [])
   ),
 ].sort();

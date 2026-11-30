@@ -1169,9 +1169,14 @@ const KERNEL_SHELL =
  * which names no program, unless the call runs a shell (`shell=True`). */
 const RUNS_PROGRAM = /^subprocess\.(?:run|call|check_call|check_output|Popen)\b/;
 /** What in an eval cell's code may run a command in its kernel: Python's `subprocess` (the module,
- * or a name imported from it), `os.system`, `os.popen`, Bun's `$` template and `Bun.spawn`. An
- * IPython `!` line (Python) and a list call (listCommands) are such code too. */
-const KERNEL_RUNNER = /\bsubprocess\b|\bos\.(?:system|popen)\b|\bBun\.spawn|(?<![\w$])\$`/g;
+ * or a name imported from it), `asyncio`'s `create_subprocess_shell` and `create_subprocess_exec`,
+ * `os.system`, `os.popen`, Bun's `$` template and `Bun.spawn`, and Node's `child_process`, which
+ * the code names in the string of a `require`, an `import` or a `from`. An IPython `!` line
+ * (Python) and a list call (listCommands) are such code too. These are the runners the scorer
+ * knows, not every one: a cell that calls `sh` and runs a string through another (`pty.spawn`,
+ * `os.posix_spawn`) has that string's commands read as the session's shell's. */
+const KERNEL_RUNNER =
+  /\bsubprocess\b|\bcreate_subprocess_(?:shell|exec)\b|\bos\.(?:system|popen)\b|\bBun\.spawn|(?<![\w$])\$`|\b(?:(?:require|import)\s*\(\s*|from\s*)["'`](?:node:)?child_process["'`]/g;
 /** Text with the place of each of its characters in the code it was read from, and one more place
  * for its end. */
 interface Placed {
@@ -1378,22 +1383,43 @@ function runsHostShell(step: Step): boolean {
 }
 /** The quote of each string of an eval cell's code (lexed) that a call prints: one whose innermost
  * bracket is the `(` of Python's `print` or JavaScript's `console.log`, `error`, `warn` or `info`.
- * Such a string is a label, which nothing runs. */
+ * Such a string is a label, which nothing runs. A Python `print` with `file=`, or with a `**`
+ * mapping that may hold it, prints none: it may write a script the kernel then runs. */
 function printedStrings(code: string, cell: Lexed, js: boolean): Set<number> {
   const printer = js
     ? /(?<![\w$.])console\s*\.\s*(?:log|error|warn|info)\s*$/
     : /(?<![\w$.])print\s*$/;
   const opens = new Set(cell.strings.map((string) => string.open));
-  // For each bracket still open, whether it is a printing call's `(`.
-  const brackets: boolean[] = [];
+  // Each bracket still open: a printing call's `(`, with the strings in it and whether it may write
+  // to a file, or undefined.
+  const brackets: ({ strings: number[]; file: boolean } | undefined)[] = [];
   const printed = new Set<number>();
   for (let at = 0; at < code.length; at++) {
-    if (opens.has(at) && brackets.at(-1) === true) printed.add(at);
+    const call = brackets.at(-1);
+    if (opens.has(at)) call?.strings.push(at);
     if (cell.kinds[at] !== "code") continue;
     const char = code[at] ?? "";
-    if (char === "(") brackets.push(printer.test(code.slice(Math.max(0, at - 64), at)));
-    else if (char === "[" || char === "{") brackets.push(false);
-    else if (char === ")" || char === "]" || char === "}") brackets.pop();
+    // An argument of a Python `print` that may name the file it writes to, `file=` or a `**`
+    // mapping, at an argument's start (after the `(` or a `,`), so `2 ** 3` is none.
+    if (
+      call !== undefined &&
+      !js &&
+      /^(?:file\s*=(?!=)|\*\*)/.test(code.slice(at, at + 16)) &&
+      /[(,]\s*$/.test(code.slice(Math.max(0, at - 64), at))
+    )
+      call.file = true;
+    if (char === "(")
+      brackets.push(
+        printer.test(code.slice(Math.max(0, at - 64), at))
+          ? { strings: [], file: false }
+          : undefined
+      );
+    else if (char === "[" || char === "{") brackets.push(undefined);
+    else if (char === ")" || char === "]" || char === "}") {
+      const closed = brackets.pop();
+      if (closed !== undefined && !closed.file)
+        for (const open of closed.strings) printed.add(open);
+    }
   }
   return printed;
 }
@@ -2047,11 +2073,13 @@ const toolOf = (call: DispatchCall) => `dispatch_${call.command.replace(/-/g, "_
  *   whose result time is at or after it; of two such calls (one message's parallel calls), to the
  *   one whose result came first. An `eval` cell is such a call only when its code runs a command in
  *   the session's shell (HOST_SHELL): the CLI logs nothing the cell's kernel runs (below). Within
- *   that call it belongs to the next `dispatch` command of its tool, in the call's order, that the
- *   CLI logs, which is never one the kernel ran, and a command that is not loose before a loose one
- *   (operationsOf). A line that no command takes (a command in a loop, one Python ran, one `sh()`
- *   ran from a variable in a cell that may also run commands in its kernel) belongs to the call
- *   alone, and one outside every call's time to no call.
+ *   that call it belongs to a `dispatch` command of its tool that the CLI logs, which is never one
+ *   the kernel ran: first the next such command that is not loose, in the call's order, then, of
+ *   the lines left, the next loose one (operationsOf), whose string may never run, of a tool no
+ *   command that is not loose has. A line that no command takes (a command in a loop, one Python
+ *   ran, one `sh()` ran from a variable in a cell that may also run commands in its kernel or
+ *   beside an `sh()` literal of its tool) belongs to the call alone, and one outside every call's
+ *   time to no call.
  * - A refusal is fixed by the first ledger line with no `error` whose tool call the agent made after
  *   the refused call's result came back (after the line's time, for a line of no call): a call
  *   made before then cannot show that the agent fixed the refusal from its text.
@@ -2096,6 +2124,8 @@ function refusalBlocks(
     op: undefined as number | undefined,
   }));
   const logged = new Set<number>();
+  // The commands a ledger line with no `error` belongs to: the CLI logged each as a success.
+  const succeeded = new Set<number>();
   for (const call of calls) {
     // The commands of the call the CLI may have logged: every one but a `--help` that printed help,
     // and a `--dry-run` only when the CLI refused it, whichever check did (the check of a text it
@@ -2104,42 +2134,54 @@ function refusalBlocks(
     // neither, so no ledger line has their tool. The CLI checks a command's name before its flags,
     // so a help call of an unknown command is refused and logged like any usage refusal. A usage
     // refusal (`dispatch: …`) is logged under tool `dispatch` when the CLI could not name the
-    // command, so the ledger line and the printed refusal are one refusal and match here. A command
-    // that is not loose takes a line before a loose one (operationsOf), whose string may never run.
-    const candidates = ops
-      .flatMap((op, place) =>
-        op.kind === "dispatch" &&
-        op.step.id === call.step.id &&
-        !op.kernel &&
-        (op.call.flag("help") === undefined || op.refusal !== undefined) &&
-        (op.call.flag("dry-run") === undefined || op.refusal !== undefined)
-          ? [
-              {
-                place,
-                tool: toolOf(op.call),
-                refused: op.refusal !== undefined,
-                usage: cliRefusals(op.refusal ?? "")[0]?.command === null,
-                loose: op.loose,
-              },
-            ]
-          : []
-      )
-      .sort((a, b) => Number(a.loose) - Number(b.loose));
-    let next = 0;
-    for (const entry of lines.filter((one) => one.call === call)) {
-      // A line the CLI logged as a success is no command whose output shows a refusal.
-      const found = candidates.findIndex(
-        (candidate, index) =>
-          index >= next &&
-          (candidate.tool === entry.line.tool ||
-            (entry.line.tool === "dispatch" && candidate.usage)) &&
-          (entry.line.error !== undefined || !candidate.refused)
+    // command, so the ledger line and the printed refusal are one refusal and match here.
+    const candidates = ops.flatMap((op, place) =>
+      op.kind === "dispatch" &&
+      op.step.id === call.step.id &&
+      !op.kernel &&
+      (op.call.flag("help") === undefined || op.refusal !== undefined) &&
+      (op.call.flag("dry-run") === undefined || op.refusal !== undefined)
+        ? [
+            {
+              place,
+              tool: toolOf(op.call),
+              refused: op.refusal !== undefined,
+              usage: cliRefusals(op.refusal ?? "")[0]?.command === null,
+              loose: op.loose,
+            },
+          ]
+        : []
+    );
+    // The commands that are not loose take the call's lines first, in the call's order from their
+    // own place, so a loose command that takes a line passes over none of them. The loose ones
+    // (whose string may never run) then take the lines left, but none of a tool that a command
+    // that is not loose has: where a loose string runs is not known, so it may have run first and
+    // logged the line that command took, and a refusal placed at that command would leave out a
+    // skill read between the two.
+    const own = lines.filter((one) => one.call === call);
+    const firmTools = new Set(candidates.flatMap(({ loose, tool }) => (loose ? [] : [tool])));
+    for (const loose of [false, true]) {
+      const pass = candidates.filter(
+        (candidate) => candidate.loose === loose && !(loose && firmTools.has(candidate.tool))
       );
-      const candidate = candidates[found];
-      if (candidate === undefined) continue;
-      entry.op = candidate.place;
-      logged.add(candidate.place);
-      next = found + 1;
+      let next = 0;
+      for (const entry of own) {
+        if (entry.op !== undefined) continue;
+        // A line the CLI logged as a success is no command whose output shows a refusal.
+        const found = pass.findIndex(
+          (candidate, index) =>
+            index >= next &&
+            (candidate.tool === entry.line.tool ||
+              (entry.line.tool === "dispatch" && candidate.usage)) &&
+            (entry.line.error !== undefined || !candidate.refused)
+        );
+        const candidate = pass[found];
+        if (candidate === undefined) continue;
+        entry.op = candidate.place;
+        logged.add(candidate.place);
+        if (entry.line.error === undefined) succeeded.add(candidate.place);
+        next = found + 1;
+      }
     }
   }
   const callOf = (step: Step) => calls.find((call) => call.step.id === step.id);
@@ -2168,9 +2210,11 @@ function refusalBlocks(
   // A command with a refusal among its lines is refused; with lines and no refusal among them it
   // ran; with none it is unknown. A line that names a command goes to the cell's one call of it, or
   // to its one call that is not loose (operationsOf), since a loose command's string may never run.
-  // A refusal no call takes (a usage refusal, `dispatch: …`, which names no command, or one of a
-  // command the cell calls twice) is a refusal of the cell. What operationsOf read of such a cell's
-  // output is not this rule, so no refusal it found there counts.
+  // A refusal goes only to a call the ledger did not log as a success, since the CLI refused no
+  // such call; an answer still goes to one, which printed it. A refusal no call takes (a usage
+  // refusal, `dispatch: …`, which names no command, or one of a command the cell calls twice or
+  // whose call the ledger logged as a success) is a refusal of the cell. What operationsOf read of
+  // such a cell's output is not this rule, so no refusal it found there counts.
   const uncertain: Refusal[] = [];
   const evalRefusals = calls.flatMap((call): Refusal[] => {
     if (call.step.tool !== "eval") return [];
@@ -2191,7 +2235,14 @@ function refusalBlocks(
           ? refusal.command
           : (help ?? Object.entries(ANSWER).find(([, answer]) => answer.test(line))?.[0]);
       if (named === undefined) continue;
-      const owners = named === null ? [] : cell.filter((one) => one.op.call.command === named);
+      const owners =
+        named === null
+          ? []
+          : cell.filter(
+              (one) =>
+                one.op.call.command === named &&
+                (refusal === undefined || !succeeded.has(one.place))
+            );
       const firm = owners.filter((one) => !one.op.loose);
       const owner = firm.length === 1 ? firm[0] : owners.length === 1 ? owners[0] : undefined;
       if (owner === undefined) {
