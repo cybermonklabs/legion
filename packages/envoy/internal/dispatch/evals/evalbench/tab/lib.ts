@@ -116,6 +116,12 @@ export function recordLine(line: string): void {
   console.log(`RECORD ${line}`);
 }
 
+/** Prints a load the kernel throttled the driver during (cpuThrottled), which is not judged, as a
+ *  THROTTLED line (paint.ts's header). */
+export function throttledLine(line: string): void {
+  console.log(`THROTTLED ${line}`);
+}
+
 /** Prints what the step did, for the reader of the log. */
 export function mark(line: string): void {
   console.log(`MARK ${new Date().toISOString()} ${line}`);
@@ -580,6 +586,123 @@ export function speedFields(
     `cpu_stepping=${word(cpu.stepping)} cpu_microcode=${word(cpu.microcode)} ` +
     `logical_cpus=${cpu.logical === 0 ? "unread" : cpu.logical}`
   );
+}
+
+/** The driver container's own cgroup's CPU accounting, cgroup v2's cpu.stat as the container sees
+ *  its cgroup at the root of its cgroup namespace: the CPU time the driver (bun, Chromium) used, and
+ *  how often and how long the kernel throttled it at its CPU limit. */
+const CPU_STAT = "/sys/fs/cgroup/cpu.stat";
+
+/** One reading of cpu.stat (cpuStatOf): when it was read, in milliseconds of the step's own clock
+ *  (performance.now), the CPU time used so far (`usage_usec`), the enforcement periods elapsed
+ *  (`nr_periods`), those of them the kernel throttled the cgroup in (`nr_throttled`) and how long it
+ *  held it throttled in all (`throttled_usec`), in microseconds; each null where the file states
+ *  none. */
+export interface CpuStat {
+  at: number;
+  usageUs: number | null;
+  periods: number | null;
+  throttledPeriods: number | null;
+  throttledUs: number | null;
+}
+
+/** The CpuStat the text of cpu.stat states, read at `at`: one `<key> <value>` a line. */
+export function cpuStatOf(text: string, at: number): CpuStat {
+  const values = new Map<string, number>();
+  for (const line of text.split("\n")) {
+    const [key, value, ...rest] = line.trim().split(/\s+/);
+    const parsed = Number(value);
+    if (key !== undefined && value !== undefined && rest.length === 0 && Number.isFinite(parsed))
+      values.set(key, parsed);
+  }
+  const of = (key: string) => values.get(key) ?? null;
+  return {
+    at,
+    usageUs: of("usage_usec"),
+    periods: of("nr_periods"),
+    throttledPeriods: of("nr_throttled"),
+    throttledUs: of("throttled_usec"),
+  };
+}
+
+/** The driver's cpu.stat now (cpuStatOf), null where the file cannot be read. */
+export function readCpuStat(): CpuStat | null {
+  try {
+    return cpuStatOf(readFileSync(CPU_STAT, "utf8"), performance.now());
+  } catch {
+    return null;
+  }
+}
+
+/** What the driver did and the kernel did to it between two readings of cpu.stat (cpuSpan): the
+ *  wall time between them and the CPU time the driver used in it, in milliseconds, and the
+ *  periods the kernel throttled it in and how long it held it throttled; each null where either
+ *  reading is unread or states none. */
+export interface CpuSpan {
+  wallMs: number | null;
+  cpuMs: number | null;
+  throttledPeriods: number | null;
+  throttledMs: number | null;
+}
+
+/** The CpuSpan from `before` to `after`. */
+export function cpuSpan(before: CpuStat | null, after: CpuStat | null): CpuSpan {
+  const moved = (read: (stat: CpuStat) => number | null) => {
+    const from = before === null ? null : read(before);
+    const to = after === null ? null : read(after);
+    return from === null || to === null ? null : to - from;
+  };
+  const usage = moved((stat) => stat.usageUs);
+  const throttledUs = moved((stat) => stat.throttledUs);
+  return {
+    wallMs: moved((stat) => stat.at),
+    cpuMs: usage === null ? null : usage / 1000,
+    throttledPeriods: moved((stat) => stat.throttledPeriods),
+    throttledMs: throttledUs === null ? null : throttledUs / 1000,
+  };
+}
+
+/** Whether the kernel throttled the driver within `span`: its count of throttled periods moved.
+ *  Null where that count is unread, which judges nothing either way. A load run so is not judged
+ *  (ruling 75af800e's point B, dispatch://INFRA-2918/comment/69b1a80f-80bd-4093-a76f-038979a1c726:
+ *  no time is judged in a page the CPU was held back in). */
+export function cpuThrottled(span: CpuSpan): boolean | null {
+  return span.throttledPeriods === null ? null : span.throttledPeriods > 0;
+}
+
+/** A span's throttling on a load's line: the periods the kernel throttled the driver in and how
+ *  long, each `unread` where cpu.stat was not read. */
+export function throttleFields(span: CpuSpan): string {
+  return (
+    `throttled_periods=${span.throttledPeriods ?? "unread"} ` +
+    `throttled_ms=${span.throttledMs === null ? "unread" : ms(span.throttledMs)}`
+  );
+}
+
+/** A step's `tab driver cpu` line: the driver's CPU time over the step, its wall time, the cores
+ *  the driver kept busy on average over it (the one over the other, two decimals), and the
+ *  kernel's throttling of it (throttleFields); `unread` where cpu.stat was not read. */
+export function driverCpuLine(step: string, span: CpuSpan): string {
+  const cores =
+    span.cpuMs === null || span.wallMs === null || span.wallMs <= 0
+      ? "unread"
+      : (span.cpuMs / span.wallMs).toFixed(2);
+  return (
+    `tab driver cpu step=${step} cpu_ms=${span.cpuMs === null ? "unread" : ms(span.cpuMs)} ` +
+    `wall_ms=${span.wallMs === null ? "unread" : ms(span.wallMs)} cores=${cores} ${throttleFields(span)}`
+  );
+}
+
+/** A case's loads split by whether they are judged: a load the kernel throttled the driver during
+ *  (cpuThrottled true) is not, and one whose throttling is unread or that ran unthrottled is. A
+ *  case all of whose loads were throttled has no judged time, and fails. */
+export function judgedLoads<T extends { throttled: boolean | null }>(
+  loads: readonly T[]
+): { judged: T[]; throttled: T[] } {
+  return {
+    judged: loads.filter((one) => one.throttled !== true),
+    throttled: loads.filter((one) => one.throttled === true),
+  };
 }
 
 /** Slows `page`'s CPU at `rate` before its navigation through a DevTools session, as Lighthouse's

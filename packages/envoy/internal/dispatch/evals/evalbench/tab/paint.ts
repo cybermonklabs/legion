@@ -33,6 +33,21 @@
 // before its first paint by part (`first_paint_busy_parts`: script, style and layout, paint,
 // garbage collection, parse, other; lib.ts's busyIn and partsText).
 //
+// The driver's CPU limit. The pod holds the driver's container, bun and Chromium, to its CPU limit,
+// and the kernel throttles it there, which ruling 75af800e forbids during a judged load (its point
+// B, dispatch://INFRA-2918/comment/69b1a80f-80bd-4093-a76f-038979a1c726). So right before each
+// load's navigation and right after its last moment (every section drawn and, in the author case,
+// the narrowed cards) the step reads the driver's cgroup v2 cpu.stat (lib.ts's readCpuStat,
+// cpuSpan), and each load's line states the periods the kernel throttled the driver in and how
+// long (`throttled_periods`, `throttled_ms`, `unread` where the file cannot be read). A load whose
+// count moved is not judged (lib.ts's cpuThrottled): its judged times are none, and a `THROTTLED
+// tab paint` line names it; a case whose every timed load was throttled fails by name (lib.ts's
+// judgedLoads), so a throttled run never passes. A load whose throttling is unread is judged as
+// before. Each load also prints a `RESULT tab driver cpu step=paint_load:<case>:<load>` line, the
+// driver's CPU time over the load, its wall time and the cores it kept busy on average
+// (lib.ts's driverCpuLine); run.sh and job.sh print the same line for each case, the recompute
+// drive and the web app's build.
+//
 // The proof that the timed load is hot: its trace holds at least one compile of a script that ran
 // on code V8 had stored for it (lib.ts's codeCacheOf): `hot_compiles`, of which `hot_v8_compile`
 // are classic scripts' v8.compile events and `hot_v8_compile_module` module scripts'
@@ -237,13 +252,17 @@ import {
   type CodeCache,
   type Counted,
   type CpuProfile,
+  type CpuSpan,
   chromiumAtLeast,
   counted,
+  cpuSpan,
+  cpuThrottled,
   database,
   dbTopLines,
   deflateWire,
   domAt,
   domLine,
+  driverCpuLine,
   exitStatus,
   type Frame,
   fail,
@@ -256,6 +275,7 @@ import {
   judge,
   judgedByRule,
   judgedFields,
+  judgedLoads,
   LiveLog,
   LOGGED,
   type Logged,
@@ -282,6 +302,7 @@ import {
   REFERENCE_INDEX,
   type Rect,
   readCpu,
+  readCpuStat,
   readInstrument,
   recomputedOf,
   recomputes,
@@ -309,6 +330,8 @@ import {
   type TaskPart,
   TRACE_CATEGORIES,
   throttle,
+  throttledLine,
+  throttleFields,
   traceOf,
   VIEWPORT,
   type View,
@@ -558,8 +581,10 @@ if (speed === null)
  *  (0 where they did not all draw), where `readDatabase` the database's statements then and once
  *  the narrowed cards drew (none for a load that reads no database), the instrument's record and
  *  the screen, from the load's trace its main thread and its compiles, with the CPU throttling the
- *  page ran under (`throttled`, null where it ran with none), and where it was profiled V8's CPU
- *  profile of its main thread (`cpuProfile`, null where it was not or Chromium answered none). */
+ *  page ran under (`throttled`, null where it ran with none), where it was profiled V8's CPU
+ *  profile of its main thread (`cpuProfile`, null where it was not or Chromium answered none), and
+ *  the driver's CPU and the kernel's throttling of it from just before the navigation to just
+ *  after the load's last moment (`cpu`, lib.ts's cpuSpan). */
 interface Navigation {
   called: number;
   paintedAt: number;
@@ -572,6 +597,7 @@ interface Navigation {
   cache: CodeCache | null;
   throttled: number | null;
   cpuProfile: CpuProfile | null;
+  cpu: CpuSpan;
 }
 
 /** Navigates `page` of `one` to the tab, traced (lib.ts's TRACE_CATEGORIES) from just before its
@@ -590,6 +616,9 @@ async function navigate(
 ): Promise<Navigation> {
   const profiler = profiled ? await startProfile(one.context, page) : null;
   await one.browser.startTracing(page, { categories: TRACE_CATEGORIES, screenshots: false });
+  // The driver's cpu.stat right before the load starts and right after its last moment (the
+  // header): whether the kernel throttled the driver during it.
+  const cpuBefore = readCpuStat();
   const called = Date.now();
   await page.goto(`${base}${path}`, { waitUntil: "commit", timeout: timeoutMs });
   // When the step saw every section drawn: the first payload and the paint's database time are
@@ -626,6 +655,7 @@ async function navigate(
       );
     }
   }
+  const cpu = cpuSpan(cpuBefore, readCpuStat());
   const trace: unknown = JSON.parse((await one.browser.stopTracing()).toString("utf8"));
   const record = await readInstrument(page);
   const { main, cache } = traceOf(trace, path);
@@ -641,11 +671,13 @@ async function navigate(
     cache,
     throttled,
     cpuProfile,
+    cpu,
   };
 }
 
 /** A load's moments from its navigation (paintTimes), in the author case the narrowed cards' too,
- *  each judged (lib.ts's judge): its main-thread time is the trace's busy time before it. Also the
+ *  each judged (lib.ts's judge): its main-thread time is the trace's busy time before it; none
+ *  judged where the kernel throttled the driver during the load (lib.ts's cpuThrottled). Also the
  *  main thread's time before the first paint by part (`firstPaintBusy`, lib.ts's busyIn), null
  *  where the first paint or the trace's main thread is unread. */
 function momentsOf(navigation: Navigation) {
@@ -656,8 +688,9 @@ function momentsOf(navigation: Navigation) {
   const { main } = navigation;
   const busyBefore = (moment: number | null) =>
     moment === null || main === null ? null : busyIn(main.tasks, 0, moment);
+  const unthrottled = cpuThrottled(navigation.cpu) !== true;
   const judgedAt = (moment: number | null, busy: { ms: number } | null) =>
-    judge(moment, busy?.ms ?? null, speed, navigation.throttled);
+    unthrottled ? judge(moment, busy?.ms ?? null, speed, navigation.throttled) : null;
   const firstPaintBusy = busyBefore(times.firstPaint);
   return {
     ...times,
@@ -731,8 +764,9 @@ async function recordLoad(
 }
 
 /** Prints a recorded load's RECORD line (the header): its judged moments, its main thread's time
- *  before its first paint by part, its compiles and its CPU throttling, after `before` loads in its
- *  profile. */
+ *  before its first paint by part, its compiles, its CPU throttling and the kernel's throttling of
+ *  the driver, after `before` loads in its profile; then its lines of the driver's CPU
+ *  (loadCpuLines). */
 function recordLoadLine(name: string, before: number, load: RecordedLoad): void {
   recordLine(
     `tab paint load=${name} case=${which} rate=${rate} loads_before=${before} profile=${profileKind} ` +
@@ -740,8 +774,29 @@ function recordLoadLine(name: string, before: number, load: RecordedLoad): void 
       `first_paint_busy_parts=[${partsText(load.firstPaintBusy)}] ` +
       `${judgedFields("every_section", load.everySection, load.everySectionJudged)} ` +
       `${chosen.narrowed ? `${judgedFields("narrowed_cards", load.narrowedAt, load.narrowedJudged)} ` : ""}` +
-      `${cacheFields(load.navigation.cache)} cpu_throttle_rate=${load.navigation.throttled ?? "none"} ${machine}`
+      `${cacheFields(load.navigation.cache)} cpu_throttle_rate=${load.navigation.throttled ?? "none"} ` +
+      `${throttleFields(load.navigation.cpu)} ${machine}`
   );
+  loadCpuLines(name, before, load.navigation.cpu, load.firstPaint, load.everySection);
+}
+
+/** A load's lines of the driver's CPU (the header): a THROTTLED line where the kernel throttled
+ *  the driver during the load, which is therefore not judged, and the load's `tab driver cpu`
+ *  line, the cores the driver kept busy over it. */
+function loadCpuLines(
+  name: string,
+  before: number,
+  cpu: CpuSpan,
+  firstPaint: number | null,
+  everySection: number | null
+): void {
+  if (cpuThrottled(cpu) === true)
+    throttledLine(
+      `tab paint case=${which} rate=${rate} load=${name} loads_before=${before} ${throttleFields(cpu)} ` +
+        `first_paint_raw_ms=${ms(firstPaint)} every_section_raw_ms=${ms(everySection)}: the kernel ` +
+        "throttled the driver at its CPU limit during the load, so the load is not judged"
+    );
+  result(driverCpuLine(`paint_load:${which}:${name}`, cpu));
 }
 
 // The cold load: the tab opened in the profile while it is empty, which loads the app's
@@ -1064,12 +1119,14 @@ result(
     `sections=[${perSection.map((one) => `${one.id}=${ms(one.shown)}/${ms(one.drawn)}${one.inView ? "(first screen)" : ""}`).join(" ")}] ` +
     `job_lists=[${listTimes.map(([id, at, bad]) => `${id}=${ms(at)}${bad ? "(failed)" : ""}`).join(" ")}] timeline=${timelineState} ` +
     `hot_bundle_transfer_bytes=${hotBundle.transfer} hot_bundle_load_ms=${ms(hotBundle.loadedMs)} ` +
-    `${cacheFields(timed.cache)} cpu_throttle_rate=${timed.throttled ?? "none"} loads_before=2 profile=${profileKind} ` +
+    `${cacheFields(timed.cache)} cpu_throttle_rate=${timed.throttled ?? "none"} ${throttleFields(timed.cpu)} ` +
+    `loads_before=2 profile=${profileKind} ` +
     `cold_first_paint_raw_ms=${ms(coldLoad.firstPaint)} cold_first_paint_scaled_ms=${ms(coldLoad.firstPaintJudged?.scaled)} ` +
     `cold_first_paint_judged_ms=${ms(coldLoad.firstPaintJudged?.judged)} cold_every_section_raw_ms=${ms(coldLoad.everySection)} ` +
     `warm_run_first_paint_raw_ms=${ms(warmLoad.firstPaint)} warm_run_first_paint_scaled_ms=${ms(warmLoad.firstPaintJudged?.scaled)} ` +
     `warm_run_first_paint_judged_ms=${ms(warmLoad.firstPaintJudged?.judged)}`
 );
+loadCpuLines("timed", 2, timed.cpu, firstPaint, everySection);
 result(
   `tab paint boxes case=${which} rate=${rate} box_marks=${boxes.filter((one) => one.marked).length} ` +
     `resized=${boxes.filter((one) => one.changed === true).length} unread=${boxes.filter((one) => one.changed === null).length} ` +
@@ -1375,10 +1432,21 @@ function judgedBound(what: string, raw: number | null, moment: Judged | null, bu
       `tab paint case=${which} rate=${rate}: ${what} took ${ms(moment.judged)} ms judged (${ms(moment.raw)} ms raw, ${ms(moment.scaled)} ms scaled), over its ${budget} ms`
     );
 }
-judgedBound("the first paint", firstPaint, firstPaintJudged, BUDGET_PAINT_MS);
-judgedBound("every section's drawing", everySection, everySectionJudged, BUDGET_EVERY_SECTION_MS);
-if (chosen.narrowed)
-  judgedBound("the narrowed cards' drawing", narrowedAt, narrowedJudged, BUDGET_NARROWED_MS);
+// The case's timed loads, each judged unless the kernel throttled the driver during it (the
+// header, lib.ts's judgedLoads): a case whose every timed load was throttled has no judged time,
+// and fails by name, so a throttled run never passes.
+const timedLoads = judgedLoads([{ throttled: cpuThrottled(timed.cpu) }]);
+if (timedLoads.judged.length === 0)
+  fail(
+    `tab paint case=${which} rate=${rate}: every timed load ran while the kernel throttled the driver at its CPU limit ` +
+      `(${throttleFields(timed.cpu)}), so no time of the case is judged (ruling 75af800e, point B)`
+  );
+else {
+  judgedBound("the first paint", firstPaint, firstPaintJudged, BUDGET_PAINT_MS);
+  judgedBound("every section's drawing", everySection, everySectionJudged, BUDGET_EVERY_SECTION_MS);
+  if (chosen.narrowed)
+    judgedBound("the narrowed cards' drawing", narrowedAt, narrowedJudged, BUDGET_NARROWED_MS);
+}
 // The proof that the timed load is hot (the header): a compile in its trace that ran on code V8
 // had stored for the script.
 if (timed.cache === null || timed.cache.hot === 0)

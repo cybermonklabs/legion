@@ -44,7 +44,9 @@
 #   job.sh tab     the Evals tab's paint and recompute in Chromium (k4 at the stated rate, k19 at
 #                  ten times; run.sh's tab): this head's server serving the web app built from the
 #                  checkout, over the full fixture, with track_commit_timestamp on, so the drive
-#                  reads each write's commit
+#                  reads each write's commit; the install, the web app's build and the tab's
+#                  checks each print the driver's CPU over them (`RESULT tab driver cpu`,
+#                  driver_cpu), beside run.sh's of each paint case and the recompute drive
 #
 # With EVALBENCH_ONE_PROJECT=1, head and base load the one-project fixture of k22 and k24
 # (evalbench's -one-project: INFRA alone, its pull requests in two repositories) and run k22's
@@ -129,6 +131,38 @@ if [ -z "${PGBIN:-}" ]; then
 fi
 mkdir -p "$work/bin" "$work/pglog" "$work/sock"
 mark() { echo "MARK $(date -u +%FT%TZ) $*"; }
+# cpu_stat and driver_cpu are run.sh's: a reading of the driver container's cgroup v2 cpu.stat
+# (`<usage_usec> <nr_throttled> <throttled_usec> <ms since the epoch>`, `-` where unread), and a
+# step's `RESULT tab driver cpu` line from such a reading to now (tab/lib.ts's driverCpuLine).
+cpu_stat() {
+  local usage=- throttled=- throttled_us=- key value
+  if [ -r /sys/fs/cgroup/cpu.stat ]; then
+    while read -r key value; do
+      case "$key" in
+      usage_usec) usage=$value ;;
+      nr_throttled) throttled=$value ;;
+      throttled_usec) throttled_us=$value ;;
+      esac
+    done </sys/fs/cgroup/cpu.stat
+  fi
+  echo "$usage $throttled $throttled_us $(($(date +%s%N) / 1000000))"
+}
+driver_cpu() {
+  local usage0 throttled0 us0 wall0 usage1 throttled1 us1 wall1
+  read -r usage0 throttled0 us0 wall0 <<<"$2"
+  read -r usage1 throttled1 us1 wall1 <<<"$(cpu_stat)"
+  local wall=$((wall1 - wall0)) cpu=unread cores=unread periods=unread throttled_ms=unread
+  if [ "$usage0" != - ] && [ "$usage1" != - ]; then
+    cpu=$(((usage1 - usage0) / 1000))
+    if [ "$wall" -gt 0 ]; then
+      local hundredths=$((cpu * 100 / wall))
+      cores=$((hundredths / 100)).$(printf '%02d' $((hundredths % 100)))
+    fi
+  fi
+  if [ "$throttled0" != - ] && [ "$throttled1" != - ]; then periods=$((throttled1 - throttled0)); fi
+  if [ "$us0" != - ] && [ "$us1" != - ]; then throttled_ms=$(((us1 - us0) / 1000)); fi
+  echo "RESULT tab driver cpu step=$1 cpu_ms=$cpu wall_ms=$wall cores=$cores throttled_periods=$periods throttled_ms=$throttled_ms"
+}
 one_project=${EVALBENCH_ONE_PROJECT:-0}
 if [ "$one_project" = 1 ] && [ "$mode" != head ] && [ "$mode" != base ]; then
   echo "job.sh: $mode measures the full fixture; EVALBENCH_ONE_PROJECT is for head and base" >&2
@@ -331,11 +365,15 @@ if [ "$mode" = tab ]; then
   # packages/dispatch locks, which drives Chrome for Testing (below). The tab's two steps are read,
   # and its unit tests run, once before the load, so a step that cannot be read or a test that fails
   # fails here, before the hour the load and the catch-up take.
+  # The driver's CPU over each step before the load (driver_cpu): the install, the web app's build,
+  # and the tab's checks, beside run.sh's of the paint's cases and the recompute drive.
+  step_cpu=$(cpu_stat)
   (cd "$source_dir" && bun install --frozen-lockfile >"$work/bun-install.log" 2>&1) || {
     tail -n 40 "$work/bun-install.log"
     echo "FAIL job.sh: bun install failed, so the tab is not measured"
     exit 1
   }
+  driver_cpu bun_install "$step_cpu"
   # A split run's web app is built with source maps (Vite's `--sourcemap hidden`, which writes each
   # chunk's map beside it and no comment in the chunk that names it, so each script the page runs
   # is the one a plain run's build makes), and each map is moved out of the dist the server serves
@@ -344,6 +382,7 @@ if [ "$mode" = tab ]; then
   # tab/paint.ts's alone, which places its first paint's CPU profile in the app's sources with
   # them (run.sh's tab).
   web_build_flags=()
+  step_cpu=$(cpu_stat)
   if [ "${EVALBENCH_SPLIT:-0}" = 1 ]; then
     web_build_flags=(--sourcemap hidden)
   fi
@@ -352,6 +391,7 @@ if [ "$mode" = tab ]; then
     echo "FAIL job.sh: the web app did not build, so the tab is not measured"
     exit 1
   }
+  driver_cpu web_build "$step_cpu"
   export EVALBENCH_WEB_DIST=$source_dir/packages/dispatch/web/dist EVALBENCH_DISPATCH_DIR=$source_dir/packages/dispatch
   if [ "${EVALBENCH_SPLIT:-0}" = 1 ]; then
     export EVALBENCH_WEB_MAPS=$work/web-maps
@@ -380,6 +420,7 @@ if [ "$mode" = tab ]; then
     export EVALBENCH_CHROMIUM=$work/chrome-for-testing/chrome-linux64/chrome
     mark "Chrome for Testing $EVALBENCH_CHROME_VERSION ($EVALBENCH_CHROME_CHANNEL) at $EVALBENCH_CHROMIUM"
   fi
+  step_cpu=$(cpu_stat)
   if ! bun build --target=bun --outdir "$work/tab-read" "$here/tab/paint.ts" "$here/tab/recompute.ts" >"$work/tab-read.log" 2>&1; then
     cat "$work/tab-read.log"
     echo "FAIL job.sh: bun cannot read the tab's steps, so the tab is not measured"
@@ -396,6 +437,7 @@ if [ "$mode" = tab ]; then
   (cd "$source_dir" && bunx biome check "$here/tab" >"$work/tab-lint.log" 2>&1) || lint=$?
   sed 's/^/MARK biome /' "$work/tab-lint.log" | tail -n 80
   echo "RESULT tab lint biome_exit=$lint"
+  driver_cpu tab_checks "$step_cpu"
   mark "built the web app at $EVALBENCH_WEB_DIST; Chromium $EVALBENCH_CHROMIUM"
 fi
 

@@ -32,16 +32,21 @@ import {
   chromiumAtLeast,
   codeCacheOf,
   cpuOf,
+  cpuSpan,
+  cpuStatOf,
+  cpuThrottled,
   type DomCount,
   dbTopLines,
   domAt,
   domLine,
+  driverCpuLine,
   framesIn,
   type Instrumented,
   inFirstScreen,
   instrument,
   judge,
   judgedByRule,
+  judgedLoads,
   LOGGED,
   type Logged,
   type MeasureWire,
@@ -78,6 +83,7 @@ import {
   splitPayload,
   startProfile,
   stopProfile,
+  throttleFields,
   type View,
   type WireBytes,
   wireOf,
@@ -1537,5 +1543,96 @@ describe("the refresher's slow passes", () => {
     );
     expect(passPartsText(slowPassOf(lines, T + 1000))).toBe("[settings:100,commit:20]");
     expect(passPartsText(null)).toBe("none");
+  });
+});
+
+describe("the driver's CPU and the kernel's throttling of it", () => {
+  // cgroup v2's cpu.stat, as the kernel writes it, at two moments 1.5 s apart.
+  const before = cpuStatOf(
+    [
+      "usage_usec 81000000",
+      "user_usec 70000000",
+      "system_usec 11000000",
+      "nr_periods 900",
+      "nr_throttled 12",
+      "throttled_usec 340000",
+      "nr_bursts 0",
+      "burst_usec 0",
+      "",
+    ].join("\n"),
+    1000
+  );
+  const after = cpuStatOf(
+    "usage_usec 85500000\nnr_periods 915\nnr_throttled 15\nthrottled_usec 412500\n",
+    2500
+  );
+  const calm = cpuStatOf(
+    "usage_usec 83000000\nnr_periods 915\nnr_throttled 12\nthrottled_usec 340000\n",
+    2500
+  );
+
+  test("cpu.stat's fields, none where the file states none", () => {
+    expect(before).toEqual({
+      at: 1000,
+      usageUs: 81_000_000,
+      periods: 900,
+      throttledPeriods: 12,
+      throttledUs: 340_000,
+    });
+    expect(cpuStatOf("nr_periods 3\nnot a line at all\n", 0)).toEqual({
+      at: 0,
+      usageUs: null,
+      periods: 3,
+      throttledPeriods: null,
+      throttledUs: null,
+    });
+  });
+
+  test("a load's span: the driver's CPU, and whether and how long the kernel throttled it", () => {
+    const throttled = cpuSpan(before, after);
+    expect(throttled).toEqual({
+      wallMs: 1500,
+      cpuMs: 4500,
+      throttledPeriods: 3,
+      throttledMs: 72.5,
+    });
+    expect(cpuThrottled(throttled)).toBe(true);
+    expect(throttleFields(throttled)).toBe("throttled_periods=3 throttled_ms=72.5");
+    expect(driverCpuLine("paint_load:84d-compare:timed", throttled)).toBe(
+      "tab driver cpu step=paint_load:84d-compare:timed cpu_ms=4500.0 wall_ms=1500.0 cores=3.00 " +
+        "throttled_periods=3 throttled_ms=72.5"
+    );
+    const unthrottled = cpuSpan(before, calm);
+    expect(cpuThrottled(unthrottled)).toBe(false);
+    expect(throttleFields(unthrottled)).toBe("throttled_periods=0 throttled_ms=0.0");
+    // A file that cannot be read: unread, which judges nothing either way.
+    const unread = cpuSpan(null, after);
+    expect(cpuThrottled(unread)).toBeNull();
+    expect(throttleFields(unread)).toBe("throttled_periods=unread throttled_ms=unread");
+    expect(driverCpuLine("paint_load:28d:cold", unread)).toBe(
+      "tab driver cpu step=paint_load:28d:cold cpu_ms=unread wall_ms=unread cores=unread " +
+        "throttled_periods=unread throttled_ms=unread"
+    );
+  });
+
+  test("a throttled load is not judged, and a case whose every timed load was throttled has none", () => {
+    const loads = [
+      { name: "first", throttled: true },
+      { name: "second", throttled: false },
+      { name: "third", throttled: null },
+    ];
+    expect(judgedLoads(loads)).toEqual({
+      judged: [loads[1], loads[2]],
+      throttled: [loads[0]],
+    });
+    expect(
+      judgedLoads([{ name: "timed", throttled: cpuThrottled(cpuSpan(before, after)) }])
+    ).toEqual({
+      judged: [],
+      throttled: [{ name: "timed", throttled: true }],
+    });
+    expect(
+      judgedLoads([{ name: "timed", throttled: cpuThrottled(cpuSpan(before, calm)) }]).judged
+    ).toHaveLength(1);
   });
 });

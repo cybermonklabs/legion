@@ -106,6 +106,11 @@
 # FAIL line shows. EVALBENCH_BOTH_WAYS=1, which judges nothing, adds to each case a fourth load
 # after the timed one, after one more restart, with the CPU throttled at index ÷ 1500 on a host
 # above 1500, and a RECORD line that sets its times beside the timed load's scaled and judged ones.
+# A load during which the kernel throttled the driver at its CPU limit (its cgroup's cpu.stat
+# nr_throttled moved; tab/paint.ts's header) is not judged and prints a THROTTLED line, and a case
+# whose every timed load was throttled fails. Each paint case and the recompute drive print a
+# `RESULT tab driver cpu step=<step>` line (driver_cpu): the driver's CPU time over it, its wall
+# time, the cores it kept busy on average and the kernel's throttling of it.
 #
 # capture-base is k22's capture at the base head (legion/INFRA-978 82380570f8) over the
 # one-project fixture: once the consumers have caught up, GET /api/v1/delivery/timeline for the 84
@@ -260,6 +265,44 @@ one_or_zero() {
     echo "FAIL run.sh: $1 is 1 or 0, not $2"
     exit 2
   fi
+}
+
+# cpu_stat prints the driver container's CPU so far as its cgroup v2 cpu.stat states it, and when
+# it read it: `<usage_usec> <nr_throttled> <throttled_usec> <ms since the epoch>`, `-` for a field
+# the file does not state or where it cannot be read.
+cpu_stat() {
+  local usage=- throttled=- throttled_us=- key value
+  if [ -r /sys/fs/cgroup/cpu.stat ]; then
+    while read -r key value; do
+      case "$key" in
+      usage_usec) usage=$value ;;
+      nr_throttled) throttled=$value ;;
+      throttled_usec) throttled_us=$value ;;
+      esac
+    done </sys/fs/cgroup/cpu.stat
+  fi
+  echo "$usage $throttled $throttled_us $(($(date +%s%N) / 1000000))"
+}
+
+# driver_cpu STEP BEFORE prints the step's `RESULT tab driver cpu` line (tab/lib.ts's
+# driverCpuLine) from the reading BEFORE (cpu_stat) to now: the driver's CPU time over the step,
+# its wall time, the cores it kept busy on average, and the periods the kernel throttled it in and
+# how long, each `unread` where cpu.stat states none.
+driver_cpu() {
+  local usage0 throttled0 us0 wall0 usage1 throttled1 us1 wall1
+  read -r usage0 throttled0 us0 wall0 <<<"$2"
+  read -r usage1 throttled1 us1 wall1 <<<"$(cpu_stat)"
+  local wall=$((wall1 - wall0)) cpu=unread cores=unread periods=unread throttled_ms=unread
+  if [ "$usage0" != - ] && [ "$usage1" != - ]; then
+    cpu=$(((usage1 - usage0) / 1000))
+    if [ "$wall" -gt 0 ]; then
+      local hundredths=$((cpu * 100 / wall))
+      cores=$((hundredths / 100)).$(printf '%02d' $((hundredths % 100)))
+    fi
+  fi
+  if [ "$throttled0" != - ] && [ "$throttled1" != - ]; then periods=$((throttled1 - throttled0)); fi
+  if [ "$us0" != - ] && [ "$us1" != - ]; then throttled_ms=$(((us1 - us0) / 1000)); fi
+  echo "RESULT tab driver cpu step=$1 cpu_ms=$cpu wall_ms=$wall cores=$cores throttled_periods=$periods throttled_ms=$throttled_ms"
 }
 
 # The identity the server reads people by: the Go tests' trusted header, or, for the tab, the
@@ -450,6 +493,7 @@ if [ "$command" = tab ]; then
     mkdir -p "$profile" "$restarts"
     start_server "$server_log"
     split_flags_of "$server_log"
+    paint_cpu=$(cpu_stat)
     bun "$EVALBENCH_TAB/paint.ts" --url "$url" --database "$database_url" --project INFRA --case "$paint_case" --rate "$mode" \
       --quiet "${EVALBENCH_TAB_QUIET:-30}" --catalog "${EVALBENCH_TAB_CATALOG:-65}" --profile "$profile" --restarts "$restarts" \
       --measure "$EVALBENCH_MEASURE" --fresh-profile "$fresh_profile" --both-ways "$both_ways" \
@@ -473,6 +517,7 @@ if [ "$command" = tab ]; then
     wait "$paint_pid" || drive=$?
     paint_pid=""
     tab_drive_status paint.ts "--case $paint_case" "$drive"
+    driver_cpu "paint:$paint_case" "$paint_cpu"
     stop_server
     rm -rf "$profile"
   done
@@ -482,11 +527,13 @@ if [ "$command" = tab ]; then
   recompute_log_from=$(stat -c %s "$recompute_log" 2>/dev/null || echo 0)
   start_server "$recompute_log"
   split_flags_of "$recompute_log"
+  recompute_cpu=$(cpu_stat)
   # shellcheck disable=SC2086 # EVALBENCH_RECOMPUTE_ARGS is flags, split on purpose.
   drive=0
   bun "$EVALBENCH_TAB/recompute.ts" --url "$url" --database "$database_url" --project INFRA --rate "$mode" \
     --token-file "$token_file" "${split_flags[@]}" ${EVALBENCH_RECOMPUTE_ARGS:-} || drive=$?
   tab_drive_status recompute.ts "" "$drive"
+  driver_cpu recompute "$recompute_cpu"
   stop_server
   # A split run's recompute server lines, whole and in log order (the header). The drives run under
   # bun, which leaves this script's stdout (a pipe the Job's log reads) non-blocking, so a burst of
