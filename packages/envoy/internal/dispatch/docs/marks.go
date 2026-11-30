@@ -414,14 +414,16 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		// whole; text that writes a mark of the span's type itself keeps its own. Only text that
 		// stays in the textblock carries them: a block replacement can land a code block, which an
 		// ask's mark cannot cover. A suggestion over part of a link written as its own text is
-		// refused before this (refuseCutLink).
+		// refused before this (refuseCutLink), and one over the whole of it leaves the link to the
+		// replacement, as an edit's find does (pmdoc.WithoutWholeLinkWrittenAsItsText): an address
+		// in it is a link of its own, and words are written with no link.
 		inline := code || isInlineDocument(replacement)
 		if inline {
 			anchors, spans := pmdoc.MarksCovering(tree, range_)
 			pmdoc.AddMarks(replacement, slices.DeleteFunc(anchors, func(mark pmdoc.Mark) bool {
 				return mark.Type == string(MarkSuggestion) && mark.Attrs["id"] == id
 			}))
-			pmdoc.AddSpanMarks(replacement, spans)
+			pmdoc.AddSpanMarks(replacement, pmdoc.WithoutWholeLinkWrittenAsItsText(tree, spans, range_))
 		}
 		next, err := valid.Splice(range_, replacement)
 		if err != nil {

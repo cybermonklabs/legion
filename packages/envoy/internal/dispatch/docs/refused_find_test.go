@@ -58,7 +58,6 @@ func TestARefusedFindNamesTheFindThatKeepsItsRange(t *testing.T) {
 		crosses = "crosses the edge of the link \"one two\": it covers text inside the link and text outside it, and " +
 			"it spells the link with another URL or title than the one it has; "
 		replaces = ", which then replaces the markup too, so with decides that formatting"
-		inside   = ", which writes with inside the link"
 	)
 	occurrence := func(index int) *int { return &index }
 	for _, test := range []struct {
@@ -216,8 +215,8 @@ func TestARefusedFindNamesTheFindThatKeepsItsRange(t *testing.T) {
 		{
 			shape: "a bare link", name: "alone", markdown: bare, op: "replace", find: "[https://a.example/1](https://b.example/2)",
 			refusal: `find "[https://a.example/1](https://b.example/2)" spells the link "https://a.example/1" with another URL or title than the one it has; ` +
-				`write the link as it is in find ("https://a.example/1")` + inside,
-			leaves: "Read [NEW](https://a.example/1) today.\n",
+				`write the link as it is in find ("https://a.example/1")` + replaces,
+			leaves: "Read NEW today.\n",
 		},
 		{
 			shape: "a bare link", name: "in a longer find", markdown: bare, op: "delete", find: "Read [https://a.example/1](https://b.example/2) today",

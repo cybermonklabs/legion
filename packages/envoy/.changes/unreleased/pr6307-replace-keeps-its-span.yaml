@@ -54,6 +54,9 @@ body: |-
   span and the text outside it are replaced in two operations. A span is kept only by a `with` of
   one paragraph: a `with` that parses to blocks keeps the ask and comment anchors the match lies
   inside, and none of its spans.
+  A link written as its own text has no markup but that text, so a `find` or an accepted suggestion
+  over the whole of it lets its replacement decide the link: an address there is a link to that
+  address, and words that are no address are written with no link.
 time: 2026-11-16T20:55:00Z
 custom:
     Issue: pr6307

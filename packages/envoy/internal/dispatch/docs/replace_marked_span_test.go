@@ -25,9 +25,9 @@ import (
 // the same had the document's link been kept, so the next row is the first find under a with of
 // plain text, which then holds no link, and the row after it a find inside a link spelled under the
 // link's own URL, whose with is then written outside the link. A bare URL and a bare www link are
-// their own markup, so a find that covers one whole across its edge spells it; and a find that is a
-// bare link's own text alone, matched as written, spells no markup, so its with is written inside
-// the link. A find that spells the span's markup over part of the text it covers (`a **b** c` over
+// their own markup, so a find that covers one whole spells it, across its edge or alone, though
+// the finder matches a bare link's own text alone as written: its with of words then holds no
+// link. A find that spells the span's markup over part of the text it covers (`a **b** c` over
 // `**a b c**`) spells it over that part alone, so the span keeps its mark. A find that runs past a
 // span's edge without spelling its markup, or spells with another URL or title a link its replace
 // would remove whole, is refused (TestReplaceAcrossAMarkedSpansEdgeIsRefused). Then a find that
@@ -208,11 +208,11 @@ func TestReplaceInsideAMarkedSpanKeepsTheSpanWhole(t *testing.T) {
 			text:     "See www.example.org now.",
 		},
 		{
-			name:     "a find that is a bare link's own text alone writes its with inside the link",
+			name:     "a find that is a bare link's own text alone leaves the link to the with",
 			markdown: "Read https://a.example/1 today.\n",
 			find:     "https://a.example/1",
 			with:     "that",
-			want:     "Read [that](https://a.example/1) today.\n",
+			want:     "Read that today.\n",
 			text:     "Read that today.",
 		},
 		{

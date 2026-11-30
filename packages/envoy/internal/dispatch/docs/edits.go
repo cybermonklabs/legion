@@ -296,8 +296,8 @@ func (e *ErrQuoteSpansBlocks) Unwrap() error { return pmdoc.ErrTargetSpansBlocks
 // operations; for a bold or italic span the find cuts so that the part it leaves would meet the
 // written text at a space, to move that space out of the span (Kept); and otherwise that no find
 // written from the document's text covers that text, and to read the document again. A replace's
-// find that spells a span's markup replaces that markup too, so with decides that formatting, and
-// one that is a bare link's own text writes with inside the link.
+// find that spells a span's markup replaces that markup too, so with decides that formatting: a
+// link written as its own text, which a find over all of its text spells, included.
 type ErrFindCrossesSpan struct {
 	opIndex
 	Quote string
@@ -311,9 +311,6 @@ type ErrFindCrossesSpan struct {
 	// (pmdoc.TextblockAt.SpanOver). It is zero where no match of it is that text, selected as the
 	// find selected it, or it would be refused there itself (findKeepingRange).
 	Own NamedFind
-	// OwnIsText says SpanOver wrote the span the find crosses as its bare text, as it writes a bare
-	// link, whose markup is that text: a replace's with is then written inside the link.
-	OwnIsText bool
 	// Blocked is the span that stops every find where Own is zero: the span the find written from
 	// the document's text crosses where it matches that text and is refused there, and Span
 	// otherwise.
@@ -371,13 +368,10 @@ func spanNoun(markType string) string {
 	return spanKind(markType) + " span"
 }
 
-// What a replace's with does over a find: one that spells a span's markup replaces that markup
-// too, and one that is a bare link's own text, which a find matches as written, spells none, so
-// the with is written inside the link (pmdoc.WithoutQuotedMarkup).
-const (
-	replacesMarkup   = ", which then replaces the markup too, so with decides that formatting"
-	writesInsideLink = ", which writes with inside the link"
-)
+// What a replace's with does over a find that spells a span's markup: it replaces that markup too.
+// A find over the whole text of a link written as its own text spells that link's markup, its
+// text, however the finder read it (pmdoc.WithoutWholeLinkWrittenAsItsText).
+const replacesMarkup = ", which then replaces the markup too, so with decides that formatting"
 
 // writesNewAddress is what a replace's with holds over the whole of a link written as its own
 // text, whose find a refusal names: the whole new address, which with then links on its own.
@@ -408,11 +402,6 @@ func (e *ErrFindCrossesSpan) Error() string {
 	switch e.Crossing {
 	// A find, a delete's or a replace's, over a whole link it spells with another URL or title.
 	case pmdoc.SpellsAnotherLinkAlone:
-		// A bare link's markup is its own text, so a replace's find that is that text, after the
-		// marker that selected its item, spells no markup, and its with is written inside the link.
-		if e.OwnIsText {
-			return spellsAnother + e.named("write the link as it is in find", writesInsideLink)
-		}
 		return spellsAnother + e.named("write the link as it is in find", replacesMarkup)
 	case pmdoc.SpellsAnotherLink:
 		return crossesEdge + "it spells the link with another URL or title than the one it has; " +
@@ -1303,8 +1292,10 @@ const editReadBackBound = 2000
 // readBack is what the batch wrote, for the person or agent who reads the edit's answer: the
 // markdown of each of the document's own blocks that the written tree holds and the tree before
 // the batch did not, or holds with other content or in another place, in document order, and one
-// line for each block the batch removed or emptied. A batch that left the document as it was
-// reads back as nothing.
+// line for each block the batch removed or emptied. A block the written tree still holds at any
+// depth is never named removed: one a move took into a typed block, a list item or a quote reads
+// back inside the block it landed in, whose content changed (removedDocumentBlocks). A batch that
+// left the document as it was reads back as nothing.
 //
 // written is the validated tree the batch's verdict was taken from (editBatch.outcome), which the
 // caller hands to pmdoc.UpdateDocument: it is rendered once here, for the markdown and for each
@@ -1340,7 +1331,7 @@ func (b editBatch) readBack(written pmdoc.ValidDocument) (string, error) {
 	for _, block := range after {
 		standing[block.id] = struct{}{}
 	}
-	first, removed := removedDocumentBlocks(before, standing)
+	first, removed := removedDocumentBlocks(before, standing, written.Node())
 	moved := movedDocumentBlocks(after, order)
 	entries := make([]readBackEntry, 0, len(after)+len(first))
 	for _, block := range first {
@@ -1413,16 +1404,29 @@ func documentBlockNodes(tree *pmdoc.Node) []documentBlock {
 	return blocks
 }
 
-// removedDocumentBlocks are the blocks of before that standing, the written tree's block ids, no
-// longer holds, placed where they stood: first is the run that stood before any block the write
-// kept, and after holds, for each kept block, the run that stood behind it. A read-back names them
-// there, so it reads in document order.
-func removedDocumentBlocks(before []documentBlock, standing map[string]struct{}) (first []documentBlock, after map[string][]documentBlock) {
+// removedDocumentBlocks are the blocks of before that written, the tree the batch wrote, no longer
+// holds anywhere, placed where they stood: first is the run that stood before any block the write
+// kept as one of the document's own, and after holds, for each such block, the run that stood
+// behind it. A read-back names them there, so it reads in document order. standing is the block
+// ids of written's own blocks, its root's children. A block of before that written holds below its
+// root, which a move took into a typed block, a list item or a quote, is neither removed nor a
+// place to name removed blocks after: it reads back inside the block it landed in, whose content
+// changed.
+func removedDocumentBlocks(before []documentBlock, standing map[string]struct{}, written *pmdoc.Node) (first []documentBlock, after map[string][]documentBlock) {
 	after = map[string][]documentBlock{}
+	// holds is every block id of written, at any depth, read only once a block of before stands
+	// among written's own no longer.
+	var holds map[string]struct{}
 	anchor := ""
 	for _, block := range before {
 		if _, stands := standing[block.id]; stands {
 			anchor = block.id
+			continue
+		}
+		if holds == nil {
+			holds = heldBlockIDs(written)
+		}
+		if _, held := holds[block.id]; held {
 			continue
 		}
 		if anchor == "" {
@@ -1432,6 +1436,18 @@ func removedDocumentBlocks(before []documentBlock, standing map[string]struct{})
 		after[anchor] = append(after[anchor], block)
 	}
 	return first, after
+}
+
+// heldBlockIDs is the id of every block tree holds, at any depth.
+func heldBlockIDs(tree *pmdoc.Node) map[string]struct{} {
+	ids := map[string]struct{}{}
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if id := blockID(node); id != "" {
+			ids[id] = struct{}{}
+		}
+		return true
+	})
+	return ids
 }
 
 // movedDocumentBlocks are the blocks of after, the written tree's own, that stand in another
@@ -2653,7 +2669,6 @@ func refuseCrossing(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, r, r
 	if err != nil {
 		return err
 	}
-	refusal.OwnIsText = own == span.Text
 	quotes := []string{own}
 	if cutsLink {
 		// A link written as its own text has no markup but the text it shows, so the find named
@@ -3218,7 +3233,10 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (
 	// the with (pmdoc.WithoutQuotedMarkup), which keeps it by writing it or drops it by leaving it
 	// off; one that spells it over part of the match alone (`a **b** c` over `**a b c**`) keeps
 	// the span. Only a find the finder read as markdown spells markup: one it matched as written
-	// is text, so `2*3*4` in `*a 2\*3\*4 b*` keeps the italic.
+	// is text, so `2*3*4` in `*a 2\*3\*4 b*` keeps the italic. A link written as its own text has
+	// no markup but that text, so a find over the whole of it leaves the link to the with however
+	// the finder read it (pmdoc.WithoutWholeLinkWrittenAsItsText): an address in with is a link of
+	// its own, and words are written with no link, never under a link to the old address.
 	anchors, spans := pmdoc.MarksCovering(tree.node, r)
 	if blocks {
 		if err := markBlockReplacement(with, anchors, op.With); err != nil {
@@ -3226,7 +3244,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (
 		}
 	} else {
 		pmdoc.AddMarks(with, anchors)
-		pmdoc.AddSpanMarks(with, pmdoc.WithoutQuotedMarkup(spans, spelled))
+		pmdoc.AddSpanMarks(with, pmdoc.WithoutWholeLinkWrittenAsItsText(tree.node, pmdoc.WithoutQuotedMarkup(spans, spelled), r))
 	}
 	valid, err := tree.validated("Splice")
 	if err != nil {

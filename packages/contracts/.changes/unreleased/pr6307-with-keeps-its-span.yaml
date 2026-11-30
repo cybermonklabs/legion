@@ -22,6 +22,9 @@ body: |-
   the rule: no `find` spells strikethrough's markup, so the text outside a struck span is replaced
   in an operation of its own; and a span is kept only by a `with` of one paragraph, since a `with`
   that parses to blocks keeps none of the spans the match lies inside.
+  A `find` over the whole text of a link written as its own text spells its markup, so `with`
+  decides the link: an address in `with` is a link to that address, and words are written with no
+  link.
   `packages/envoy/internal/contracts/dispatch_tools_generated.go` carries the same text.
 time: 2026-11-16T20:55:00Z
 custom:

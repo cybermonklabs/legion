@@ -23,9 +23,10 @@ import (
 // and the whole link, with nothing written and the suggestion left open: the accepted text would
 // leave a link that shows one address and goes to another, the rest of the link keeping the
 // address its text no longer shows (pmdoc.TextblockAt.CutLinkWrittenAsItsText). A suggestion over
-// the whole link is taken, and an address it writes is a link of its own. The match may run on
-// into later textblocks, so the textblock it ends in is weighed too; one between them it covers
-// whole.
+// the whole link is taken, and its replacement decides the link: an address it writes is a link of
+// its own, and words are written with no link (pmdoc.WithoutWholeLinkWrittenAsItsText). The match
+// may run on into later textblocks, so the textblock it ends in is weighed too; one between them it
+// covers whole.
 func refuseCutLink(tree *pmdoc.Node, at pmdoc.TextblockAt, match pmdoc.Range, with string) error {
 	link, cut := at.CutLinkWrittenAsItsText(match)
 	if end, ok := pmdoc.ContainingTextblock(tree, match.To); !cut && ok && end.Node != at.Node {

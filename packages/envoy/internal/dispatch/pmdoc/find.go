@@ -1516,7 +1516,8 @@ func (s *markSearch) close() {
 // link, and the rest of the link keeps the document's URL and title (`that[ one](…)`); a quote
 // over the whole link spelled so would remove the link, and is refused before it writes
 // (TextblockAt.CrossedSpan). Strikethrough is never markup the finder reads, so it is never taken
-// off.
+// off. A link written as its own text that the match covers whole is taken off by the range alone,
+// whatever the quote spells (WithoutWholeLinkWrittenAsItsText).
 func WithoutQuotedMarkup(marks []Mark, spelled Spelling) []Mark {
 	if len(spelled.units) == 0 {
 		return marks

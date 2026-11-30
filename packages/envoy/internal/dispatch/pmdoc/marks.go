@@ -369,7 +369,63 @@ func newSpan(mark Mark, runs []*Node, r Range) Span {
 // written over such a part leaves a link that shows one address and goes to another, inside the
 // link or beside its rest, which keeps the address: an accepted suggestion's is refused for it, as
 // a document edit's find is (CutsLinkWrittenAsItsText).
-func (at TextblockAt) CutLinkWrittenAsItsText(r Range) (Span, bool) {
+func (at TextblockAt) CutLinkWrittenAsItsText(r Range) (cut Span, found bool) {
+	at.eachLink(r, func(link Mark, runs []*Node, span Range) bool {
+		if found = (span.From < r.From || r.To < span.To) && writtenAsItsText(link, runs); found {
+			cut = newSpan(link, runs, span)
+		}
+		return !found
+	})
+	return cut, found
+}
+
+// WithoutWholeLinkWrittenAsItsText is spans, each a span covering the whole of r in doc
+// (MarksCovering), less a link written as its own text - a bare URL, an autolink, a www link or an
+// email address (writtenAsItsText) - that r covers whole: every run of that link in each textblock
+// r reaches lies inside r. Such a link has no markup but its text, so a range over all of that text
+// takes its markup too, as a quote that spells a span's markup does (WithoutQuotedMarkup), and the
+// text written over it decides the link: an address in it is a link of its own to that address,
+// and words that are no address are written with no link. Carried over those words, the link would
+// show them and go to the old address (`[the docs](https://a.example/docs/1)` for `the docs` over
+// `https://a.example/docs/1`). A range over part of such a link is refused before anything is
+// written over it (TextblockAt.CrossedSpan, TextblockAt.CutLinkWrittenAsItsText), and every other
+// span stays in spans, a link written with markup of its own among them.
+func WithoutWholeLinkWrittenAsItsText(doc *Node, spans []Mark, r Range) []Mark {
+	index := slices.IndexFunc(spans, func(mark Mark) bool { return mark.Type == "link" })
+	if index < 0 {
+		return spans
+	}
+	link := spans[index]
+	// whole says every run of the link r reaches so far is written as its own text and lies
+	// inside r, and reached that r reaches one.
+	whole, reached := true, false
+	walk(doc, func(node *Node, _ []int, pos, end int) bool {
+		if pos >= r.To {
+			return false
+		}
+		if !isTextblock(node.Type) || end <= r.From {
+			return true
+		}
+		at := TextblockAt{Node: node, Content: Range{From: pos + 1, To: end - 1}}
+		at.eachLink(r, func(mark Mark, runs []*Node, span Range) bool {
+			if sameMark(mark, link) {
+				reached = true
+				whole = r.From <= span.From && span.To <= r.To && writtenAsItsText(mark, runs)
+			}
+			return whole
+		})
+		return whole
+	})
+	if !reached || !whole {
+		return spans
+	}
+	return slices.Delete(spans, index, index+1)
+}
+
+// eachLink calls visit with each link of the textblock that r reaches - its mark, the run of the
+// textblock's children it covers and where that run stands - in document order, until visit
+// returns false. A link mark covers one run of children, since no link overlaps another.
+func (at TextblockAt) eachLink(r Range, visit func(link Mark, runs []*Node, span Range) bool) {
 	children := at.Node.Children
 	pos := at.Content.From
 	for index := 0; index < len(children) && pos < r.To; {
@@ -386,17 +442,14 @@ func (at TextblockAt) CutLinkWrittenAsItsText(r Range) (Span, bool) {
 		if link.Type == "" {
 			continue
 		}
-		// A link mark covers one run of children, since no link overlaps another.
 		for index < len(children) && containsSameMark(children[index].Marks, link) {
 			pos += nodeSize(children[index])
 			index++
 		}
-		span, runs := Range{From: from, To: pos}, children[first:index]
-		if r.From < span.To && span.From < r.To && (span.From < r.From || r.To < span.To) && writtenAsItsText(link, runs) {
-			return newSpan(link, runs, span), true
+		if span := (Range{From: from, To: pos}); r.From < span.To && span.From < r.To && !visit(link, children[first:index], span) {
+			return
 		}
 	}
-	return Span{}, false
 }
 
 // SpanOver is the text of the textblock that r covers as a find spells it to name that very text,

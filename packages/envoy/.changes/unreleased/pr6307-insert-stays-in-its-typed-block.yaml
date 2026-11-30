@@ -20,6 +20,8 @@ body: |-
   where it was moved beside the whole typed block, and a moved block that parent's content rule
   cannot hold there is refused with `400 INSERT_DOES_NOT_FIT`, nothing written, while a list item
   still moves among the items of the innermost list holding its anchor.
+  The edit's answer reads such a moved block back inside the block it landed in, and names no
+  block removed that the document still holds.
 time: 2026-11-17T03:40:00Z
 custom:
     Issue: pr6307
