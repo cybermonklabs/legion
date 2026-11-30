@@ -364,8 +364,9 @@ const (
 	// callKeyedRunLimit is a keyed run's own context, which only its limit ends (keyedRunLimit):
 	// the keyed layer takes the client's cancellation off it.
 	callKeyedRunLimit callEnd = "the keyed run's limit"
-	// callWriteBound is the bound Join puts on the call's document operations from its request's
-	// start (docs.WriteRequestBound).
+	// callWriteBound is the call's write-request bound from its request's start
+	// (docs.WriteRequestBound), which the store puts on the owner locks its write waits for and
+	// Join on its document operations.
 	callWriteBound callEnd = "the whole-write bound"
 	// callRequestEnded is the request's own context, which its client or net/http ends. Where the
 	// error is that cancel, the client closed the call, and accesslog.ClosedByClient logs it 499
@@ -380,9 +381,10 @@ const (
 // Those are the server's lifetime, which ends at a shutdown; the context the call runs on, r's,
 // which inside a keyed run is the run's own, bounded by keyedRunLimit (the keyed layer hands its
 // handler the request on that context), and otherwise the request's, which its client or
-// net/http ends; and the bound Join puts on the call's document operations from its request's
-// start (docs.WriteRequestBoundPassed). Each says the same thing to the caller - the server could
-// not serve this call in time, and the call may be made again - so each is refused alike. A cold
+// net/http ends; and the call's write-request bound from its request's start, which ends the owner
+// locks its write waits for and its document operations (docs.WriteRequestBoundPassed). Each says
+// the same thing to the caller - the server could not serve this call in time, and the call may
+// be made again - so each is refused alike. A cold
 // read's bound (docs' coldReadTimeout) is not read here: the document service answers it
 // docs.ErrServiceUnavailable, which documentErrorCode has answered before this runs.
 //

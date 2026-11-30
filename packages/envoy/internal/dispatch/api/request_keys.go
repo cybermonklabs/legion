@@ -409,10 +409,12 @@ func readOnlyCredential(ctx context.Context) *model.Credential {
 // transactions back and leave the next attempt to start again from nothing, so a write that takes
 // the server longer than the client waits could never land.
 //
-// One bound of the request's own still holds the run: its document work, what Docs.Join runs,
-// ends at docs.WriteRequestBound, 45 s after the request arrived, and a retry's 45 s after the
-// retry arrived. The run's context keeps the request's mark (docs.WithCallerRequest) and has a
-// Done, its keyedHandlerLimit deadline's, so Join bounds it as it bounds any caller's write.
+// One bound of the request's own still holds the run: the owner locks its write waits for and its
+// document work, what Docs.Join runs, end at docs.WriteRequestBound, 45 s after the request
+// arrived, and a retry's 45 s after the retry arrived. The run's context keeps the request's mark
+// (docs.WithCallerRequest, which carries the owner locks' deadline, store.WithOwnerLockDeadline)
+// and has a Done, its keyedHandlerLimit deadline's, so the store and Join bound it as they bound
+// any caller's write.
 func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	method, pattern := mounted.Method, mounted.Pattern
 	wildcards := patternWildcards(pattern)

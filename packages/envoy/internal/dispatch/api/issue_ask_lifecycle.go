@@ -329,15 +329,17 @@ func (s *server) recordRestoredAsksTx(ctx context.Context, ledger *docs.Ledger, 
 //
 // The sweep's transaction ends no later than docs.WriteRequestBound after it begins
 // (sweepClosedIssueAsksTx, issueAskWriteBound), whatever ctx allows. On an unkeyed close ctx is
-// the request's context with its cancellation taken off, which has no Done, so Join alone puts no
-// bound on it (docs' boundCallerWrite), and a transaction waiting for the issue's owner lock or a
-// document's lock would hold its connection and its slot of the write limit (apiWriteLimit) for as
-// long as the holder kept it. ctx keeps its request's mark (docs.WithCallerRequest), so with the
-// deadline's Done the sweep is held to a caller's bounds too, measured from the request's start:
-// its document work to docs.WriteRequestBound (Join) and its wait for a slot of the write limit to
-// docs.WriteWaitBound (writeLimiter.take), as a keyed close's sweep, on the keyed run's context,
-// is. A sweep a bound ends rolls back and is logged so, naming the issue; the ask repair's pass
-// sweeps the issue while one of its documents owes a settlement (above).
+// the request's context with its cancellation taken off, which has no Done, so neither the store's
+// owner lock nor Join alone puts a bound on it (store.WithOwnerLockDeadline, docs'
+// boundCallerWrite), and a transaction waiting for the issue's owner lock or a document's lock
+// would hold its connection and its slot of the write limit (apiWriteLimit) for as long as the
+// holder kept it. ctx keeps its request's mark (docs.WithCallerRequest), so with the deadline's
+// Done the sweep is held to a caller's bounds too, measured from the request's start: its owner
+// lock and its document work to docs.WriteRequestBound (the store's owner lock, Join) and its wait
+// for a slot of the write limit to docs.WriteWaitBound (writeLimiter.take), as a keyed close's
+// sweep, on the keyed run's context, is. A sweep a bound ends rolls back and is logged so, naming
+// the issue; the ask repair's pass sweeps the issue while one of its documents owes a settlement
+// (above).
 func (s *server) sweepClosedIssueAsks(ctx context.Context, issueKey string, withdrawn []model.Ask, actor model.Actor) {
 	if err := s.sweepClosedIssueAsksTx(ctx, issueKey, withdrawn, actor); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {

@@ -229,12 +229,14 @@ func TestAWriteWhoseRequestEndsWhileItWaitsForTheOwnersRowIsDocServiceUnavailabl
 	requireRetryEditsOnce(t, handler, artifactID)
 }
 
-// The same refusal for a write the server's own bound ends while its request is still live: Join
-// puts docs.WriteRequestBound on the document operations of a caller's write, from its request's
-// start, and a write that bound ends is answered 503 DOC_SERVICE_UNAVAILABLE as one its request's
-// end cuts short is. The error the bound leaves carries context.DeadlineExceeded and nothing that
-// says whose deadline it was, as a bound a handler puts on one of its own waits would leave, which
-// stays a 500; what makes this one the call's is the bound passed on the call the request runs on
+// The same refusal for a write the server's own bound ends while its request is still live: the
+// store puts docs.WriteRequestBound on the owner locks a caller's write waits for and Join on its
+// document operations, each from its request's start, and a write that bound ends is answered 503
+// DOC_SERVICE_UNAVAILABLE as one its request's end cuts short is. A request that has spent the
+// whole bound meets it at the first of those, the issue's owner lock, before Join. The error the
+// bound leaves carries context.DeadlineExceeded and nothing that says whose deadline it was, as a
+// bound a handler puts on one of its own waits would leave, which stays a 500; what makes this one
+// the call's is the bound passed on the call the request runs on
 // (docs.WriteRequestBoundPassed, endedWithACancelledContext). The refusal writes one WARN line
 // naming that bound, since nothing else an operator reads tells it from a failed room: its
 // request line reads 503 as the room's does.
@@ -277,6 +279,88 @@ func TestAWriteTheWholeWriteBoundEndsWhileItsRequestIsLiveIsDocServiceUnavailabl
 		t.Fatalf("logged %q for a write the whole-write bound ended, want one WARN line naming %q", warned, callWriteBound)
 	}
 	assertUnchanged(t, "a write whose request had spent the whole-write bound", before, databaseFingerprint(t, database))
+
+	requireRetryEditsOnce(t, handler, artifactID)
+}
+
+// The same refusal, at the same bound, for a write that waits on its owner's lock before its
+// document work: the issue's owner lock, which every edit takes before it joins the document
+// service (requireOpenOwnerStatus, store.LockOwnerAndRead), held here by another writer of the
+// issue. The store waits for a caller's read-phase owner locks no later than its write-request
+// bound, from the same start as the bound Join puts on its document work
+// (store.WithOwnerLockDeadline, which docs.CallerRequestSinceForTest marks as
+// docs.WithCallerRequest does), so the edit is answered when that bound passes, not when the other
+// writer lets the lock go. Its transaction, which had written nothing that took effect, rolls
+// back, and the caller's retry applies the edit exactly once.
+//
+// The proof is the order of events and not how long the answer took: the answer comes while the
+// lock is still held, which a wait that ended with the lock alone could not give. The request is
+// marked as begun the bound less a few seconds ago, so it queues on the lock with that much of the
+// bound still ahead; its answer comes no earlier than the bound, a lower bound alone, and the
+// request's own context, which the test never ends, is still live after it. It runs beside the
+// package's other tests: it reads no line of the shared logger, and load only moves its answer
+// later, which a lower bound allows.
+func TestAWriteThatWaitsOnItsOwnersLockIsAnsweredAtTheWriteRequestBound(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
+	issueKey, artifactID := seedCancelledWriteIssue(t, handler, served)
+	before := databaseFingerprint(t, database)
+
+	// The edit route's handler inside compressAnswers, on the request's context as the test marks
+	// it, where routeContext would mark it begun now.
+	const editRoute = "POST /api/v1/artifacts/{id}/edits"
+	edits := http.NewServeMux()
+	mounted := false
+	for _, route := range served.routes() {
+		if route.Method+" "+route.Pattern == editRoute {
+			mounted = true
+			edits.HandleFunc(editRoute, compressAnswers(route.Handler))
+		}
+	}
+	if !mounted {
+		t.Fatalf("the server serves no %s", editRoute)
+	}
+
+	holder, err := database.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("open the transaction holding the issue's owner lock: %v", err)
+	}
+	defer holder.Rollback(context.Background())
+	if err := store.LockOwner(context.Background(), holder, store.IssueOwner(issueKey)); err != nil {
+		t.Fatalf("hold the issue's owner lock: %v", err)
+	}
+
+	// What is left of the bound when the request is marked: time for the edit to reach the lock
+	// and queue on it on a runner the package's parallel tests load, which the test then waits out.
+	const left = 5 * time.Second
+	request, endRequest := context.WithCancel(context.Background())
+	defer endRequest()
+	marking := time.Now()
+	marked := docs.CallerRequestSinceForTest(store.WithTransactionTracking(request), docs.WriteRequestBound-left)
+	edit := editRequest(t, artifactID).WithContext(marked)
+	responses := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		recorder := httptest.NewRecorder()
+		edits.ServeHTTP(recorder, edit)
+		responses <- recorder
+	}()
+	if early, answered, _ := storetest.AwaitOwnerLockWaiter(t, database, "the edit", responses); answered {
+		t.Fatalf("the edit was answered %d %s before it waited on the issue's owner lock", early.Code, early.Body.String())
+	}
+	response := testwait.Receive(t, "the edit's answer while the issue's owner lock is still held", responses)
+	since := time.Since(marking)
+
+	requireDocServiceUnavailable(t, "a write that waited on its owner's lock past its write-request bound", response)
+	if since < left {
+		t.Fatalf("the edit was answered %s after its request was marked, before the %s of its write-request bound left then: something other than that bound ended its wait", since, left)
+	}
+	if request.Err() != nil {
+		t.Fatalf("the request ended (%v): the refusal must be the server's own bound", request.Err())
+	}
+	if err := holder.Rollback(context.Background()); err != nil {
+		t.Fatalf("let go of the issue's owner lock: %v", err)
+	}
+	assertUnchanged(t, "a write that waited on its owner's lock past its write-request bound", before, databaseFingerprint(t, database))
 
 	requireRetryEditsOnce(t, handler, artifactID)
 }

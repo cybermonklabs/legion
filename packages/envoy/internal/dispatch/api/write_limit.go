@@ -237,12 +237,13 @@ func (s *server) idleBound() time.Duration {
 //   - A body still arriving a minute after its first read is one no `dispatch` command is waiting
 //     for: every call's deadline is 60 s (envoy-client's DISPATCH_TOOL_DEADLINE_MS).
 //
-// The ceiling is not docs.WriteRequestBound's 45 s, though a document write whose body is still
-// arriving then has no time left for its document work, which that bound ends from its request's
-// start whatever its body did (docs' Service.Join). That holds for a document write and for
-// nothing else: a message joins no document and meets no such bound, and under a 45 s ceiling its
-// body - 64 bytes sent a byte every 800 ms, never silent past 0.8 s - would be cut at 45 s and
-// refused BODY_TOO_SLOW.
+// The ceiling is not docs.WriteRequestBound's 45 s, though a write whose body is still arriving
+// then has no time left for what that bound ends from its request's start whatever its body did:
+// the owner locks it waits for before its work (store.WithOwnerLockDeadline) and its document work
+// (docs' Service.Join). That holds for a write that takes an owner's lock or joins a document and
+// for nothing else: a direct message does neither and meets no such bound, and under a 45 s
+// ceiling its body - 64 bytes sent a byte every 800 ms, never silent past 0.8 s - would be cut at
+// 45 s and refused BODY_TOO_SLOW.
 //
 // The idle deadline is a bound only while it falls before the ceiling: an idle deadline at or
 // past the ceiling leaves the ceiling the only deadline a read meets, so a body that stopped and a

@@ -427,7 +427,22 @@ func LockOwners(ctx context.Context, q OwnerLocker, owners ...Owner) error {
 // taken too: read then ran before the rows were locked, and a process of an earlier build may have
 // been writing them. So in that mode its answer is dropped unread, and the round trip that takes
 // the rows runs read again behind them: one more round trip, in that mode alone.
+//
+// A caller's read-phase owner locks wait no later than its write-request bound: the deadline
+// WithOwnerLockDeadline marks its request's context with, which docs.WithCallerRequest sets at the
+// request's start plus docs.WriteRequestBound. boundOwnerLockWait puts it on the context first, so
+// the lock's statement, the read sent with it and, beside an earlier build, the row locks all run
+// under it. A lock not granted by then fails with the context's deadline, which level.failed keeps
+// in the chain, and its transaction, which has written nothing that took effect, rolls back; the
+// API answers such a write 503 DOC_SERVICE_UNAVAILABLE, as it answers one whose document work the
+// same bound ended (api's endedWithACancelledContext). A context detached from its request
+// (context.WithoutCancel) keeps the mark and loses its Done, so the server's own work waits on its
+// own context alone, until it takes a deadline of its own again. The commit is never bounded here:
+// the write phase, whose re-take of a lock is QueueLockOwner's and never comes through here, and
+// the commit run on the context the caller passes to them.
 func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, owners []Owner, read *guardedRead) ([]Owner, bool, error) {
+	ctx, cancel := boundOwnerLockWait(ctx)
+	defer cancel()
 	keys := lockKeys(owners)
 	var (
 		rows    pgx.Rows
@@ -469,6 +484,35 @@ func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, own
 		err = read.scan(results)
 	}
 	return held, legacy, err
+}
+
+// ownerLockDeadlineKey carries, on a caller's request context, the deadline its read-phase owner
+// locks wait until (WithOwnerLockDeadline).
+type ownerLockDeadlineKey struct{}
+
+// WithOwnerLockDeadline marks ctx as the context of a caller's request whose read-phase owner locks
+// wait no later than deadline, its write-request bound: docs.WithCallerRequest marks every request
+// the API serves with its start plus docs.WriteRequestBound. The rule is lockOwnersAt's. A mark set
+// again replaces the one before it.
+func WithOwnerLockDeadline(ctx context.Context, deadline time.Time) context.Context {
+	return context.WithValue(ctx, ownerLockDeadlineKey{}, deadline)
+}
+
+// boundOwnerLockWait is ctx with the deadline its mark carries (WithOwnerLockDeadline), for a
+// context that carries one and has a Done, and any other context as it is, with a cancel that does
+// nothing: a context with no mark is the server's own, and one with no Done a continuation
+// detached from its request (lockOwnersAt). A context whose own deadline comes no later than the
+// mark's is left as it is too, since the mark's would end nothing sooner: Join's, whose deadline is
+// the same bound from the same start.
+func boundOwnerLockWait(ctx context.Context) (context.Context, context.CancelFunc) {
+	deadline, marked := ctx.Value(ownerLockDeadlineKey{}).(time.Time)
+	if !marked || ctx.Done() == nil {
+		return ctx, func() {}
+	}
+	if own, bounded := ctx.Deadline(); bounded && !own.After(deadline) {
+		return ctx, func() {}
+	}
+	return context.WithDeadline(ctx, deadline)
 }
 
 // LockOwnerAndRead takes owner's lock (LockOwner) and then runs read with args, the statement the

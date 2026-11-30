@@ -1310,7 +1310,8 @@ func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 // makes tagged as the API's (GitHubCaller), as TagGitHubCalls tags it, and the mark of a live
 // caller's request beginning now (docs.WithCallerRequest). The mark is what bounds the time a
 // write of the request may spend waiting for a slot of the write limit (docs.BoundWriteWait,
-// writeLimiter.take) and the document operations it runs on Join's context (docs' Service.Join,
+// writeLimiter.take), and the owner locks it waits for and the document operations it runs on
+// Join's context (store.WithOwnerLockDeadline, which the mark carries, and docs' Service.Join;
 // docs.WriteRequestBound), each measured from it. Every row passes through here, which is why the
 // mark is put here rather than in each write's handler. A request whose work a handler detaches
 // to outlive it keeps the mark and loses its cancellation, and is the server's own work from then
