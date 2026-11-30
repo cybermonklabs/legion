@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  `envoy-infra:gcp:Dispatch` takes `rbacSecurityGroup`, an optional plain string: the security
+  group of Google Groups for RBAC, `gke-security-groups@<domain>`. With it, the GKE cluster that
+  the component makes carries `authenticatorGroupsConfig.securityGroup` with that address, in the
+  default mode and under `clusterOnly`, so a RoleBinding whose `Group` subject names a Google group
+  nested in that security group grants that group's members. Set on a stack whose cluster exists,
+  it updates that cluster in place. The component refuses it beside `existingCluster`, and refuses
+  any value other than `gke-security-groups@` followed by a lowercase domain name of two labels or
+  more, naming `rbacSecurityGroup`; it refuses a seed in it as in every plain string input. Without
+  it, every resource renders as before.
+time: 2026-11-30T18:34:20Z
+custom:
+  Issue: pr6546
