@@ -35,7 +35,12 @@ func (s *server) stateReader(next http.HandlerFunc) http.HandlerFunc {
 }
 
 // readsState reports whether r presents a credential stateReader admits. A store that cannot be
-// read admits no one.
+// read admits no one. The controller's record is read without controllerMu: the controller's
+// token can be derived (claim.ControllerToken), so any caller can name it with a bearer of its own
+// choosing, and a read under the lock would let a stream of such reads hold back the controller's
+// mint, registration and grant. A compare needs no order against a mint: it reads the secret
+// hash the store holds when it reads, the replaced one before the mint commits and the new one
+// after.
 func (s *server) readsState(r *http.Request) bool {
 	given, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !bearer || given == "" {
@@ -50,9 +55,7 @@ func (s *server) readsState(r *http.Request) bool {
 		if s.controller == nil {
 			return false
 		}
-		s.controllerMu.Lock()
 		stored, found, err := s.controller.Controller(r.Context(), s.project)
-		s.controllerMu.Unlock()
 		if err != nil {
 			s.logRequestFailure(r, err, "api: read the controller record for a state read")
 			return false

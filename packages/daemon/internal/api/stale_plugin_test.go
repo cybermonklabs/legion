@@ -400,15 +400,27 @@ func TestUndecodableRegisterBodyReachesRegistration(t *testing.T) {
 
 // GET /legion/v1/state refuses no reader on account of a stale claim: the stale-plugin rule is the
 // claim routes', and the state route admits its readers by their credential alone (stateReader).
+// The reader here is the stale claim itself, seeded as the stale-caller rule reads one (makeStale:
+// recorded at the contract below the daemon's, live and holding its capability), presenting the
+// secret its registration issued with its claim in Legion-Claim, as a plugin of contract entry
+// 20261130025255 or later sends it. The control is the same secret with no claim named, which the
+// route refuses: the read is admitted for the claim's credential, not for any bearer.
 func TestStateRouteUntouchedForAStaleClaim(t *testing.T) {
 	h, _ := newStaleHarness(t)
-	_, boot := h.launch("LEGION-208", claim.RoleImplementer)
-	h.registerContract(boot, "ses_implementer", DaemonAPIVersion()-1, true)
+	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
+	current := h.registerContract(boot, "ses_implementer", DaemonAPIVersion(), true)
+	h.makeStale(t, token, "ses_implementer", current.Secret, DaemonAPIVersion()-1)
+	if c := h.stored(token); c.PluginContract == DaemonAPIVersion() || !supervise.HoldsCapability(c.State) {
+		t.Fatalf("%s is at contract %d in %s: this case proves nothing unless the claim is stale and holds its capability", token, c.PluginContract, c.State)
+	}
 
-	recorder := h.operator(http.MethodGet, "/legion/v1/state", nil)
-
+	recorder := h.request(http.MethodGet, "/legion/v1/state", nil, readerHeader(current.Secret, token))
 	if recorder.Code != http.StatusOK {
-		t.Fatalf("state = %d, want 200; body %s", recorder.Code, recorder.Body)
+		t.Fatalf("state read with the stale claim's own secret and claim = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+
+	if control := h.request(http.MethodGet, "/legion/v1/state", nil, readerHeader(current.Secret, "")); control.Code != http.StatusForbidden {
+		t.Fatalf("control: state read with the stale claim's secret and no claim named = %d, want 403; body %s", control.Code, control.Body)
 	}
 }
 

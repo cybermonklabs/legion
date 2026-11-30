@@ -4,8 +4,11 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -192,6 +195,75 @@ func TestStateReadsAdmitARegisteredClaimAndTheController(t *testing.T) {
 			if got := readState(handler, path, header); got.Code != http.StatusForbidden {
 				t.Errorf("%s: GET %s = %d, want 403: %s", name, path, got.Code, got.Body)
 			}
+		}
+	}
+}
+
+// heldMint is a controller store whose capability mint, which POST /legion/v1/controller/secret
+// makes under controllerMu, waits until release closes; entered closes once a mint is waiting.
+type heldMint struct {
+	ControllerStore
+	entered, release chan struct{}
+}
+
+func (m heldMint) MintControllerThen(ctx context.Context, project string, capabilityHash []byte, onCommit func(generation uint64)) (uint64, error) {
+	close(m.entered)
+	<-m.release
+	return m.ControllerStore.MintControllerThen(ctx, project, capabilityHash, onCommit)
+}
+
+// The controller's token can be derived (claim.ControllerToken), so any caller that reaches the
+// port can name it in Legion-Claim with a bearer of its own choosing. Such a read must not wait on
+// controllerMu, the lock the controller's mint, registration and grant take: the read compares
+// the presented secret against the controller's record without it, so a stream of such reads
+// holds back no mint, and a mint in flight holds back no read. Here a mint waits under the lock,
+// and a guessed bearer under the controller's token is refused at once, and the controller's own
+// secret admitted at once, both while the mint still waits.
+func TestAControllerStateReadTakesNoControllerLock(t *testing.T) {
+	h := newHarness(t)
+	controller := h.registeredController(h.mintedSecret(), "ses_controller")
+	held := heldMint{ControllerStore: h.store, entered: make(chan struct{}), release: make(chan struct{})}
+	handler, _ := stateReadServer(testStateToken, Options{Supervisor: h.supervisor, Controller: held, BootTokens: h.tokens})
+
+	minted := make(chan int, 1)
+	go func() {
+		request := httptest.NewRequest(http.MethodPost, "/legion/v1/controller/secret",
+			strings.NewReader(`{"pluginContract":`+strconv.Itoa(DaemonAPIVersion())+`}`))
+		request.Header.Set("Authorization", "Bearer "+testOperatorToken)
+		request.Header.Set("Content-Type", "application/json")
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		minted <- recorder.Code
+	}()
+	select {
+	case <-held.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the controller secret's mint never started")
+	}
+	t.Cleanup(func() {
+		close(held.release)
+		if code := <-minted; code != http.StatusOK {
+			t.Errorf("the held mint answered %d once released, want 200", code)
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		header http.Header
+		want   int
+	}{
+		{"a guessed bearer under the controller's token", readerHeader("a-guessed-bearer", controller.ClaimToken), http.StatusForbidden},
+		{"the controller's own secret", readerHeader(controller.Secret, controller.ClaimToken), http.StatusOK},
+	} {
+		answered := make(chan int, 1)
+		go func() { answered <- readState(handler, "/legion/v1/state", tc.header).Code }()
+		select {
+		case got := <-answered:
+			if got != tc.want {
+				t.Errorf("%s while a mint holds controllerMu: GET /legion/v1/state = %d, want %d", tc.name, got, tc.want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("%s: GET /legion/v1/state did not answer within 5s while a mint held controllerMu", tc.name)
 		}
 	}
 }
