@@ -148,6 +148,7 @@ func holdFromReviewing(t *testing.T, pool *store.Pool) {
 // round the reviewer completed with no verdict stays in reviewing with nothing recorded, held or
 // not.
 func TestNoReviewGitHubListsDecidesARoundOnTheRead(t *testing.T) {
+	t.Parallel()
 	const (
 		early = "2026-10-08T22:15:40Z"
 		late  = "2026-10-08T22:15:52Z"
@@ -204,6 +205,7 @@ func TestNoReviewGitHubListsDecidesARoundOnTheRead(t *testing.T) {
 // list and keeps them as refused, and passes every comment over unjudged: the issue stays in
 // reviewing and the reviewer's row records nothing.
 func TestTheReviewsReadDecodesGitHubsOwnAnswer(t *testing.T) {
+	t.Parallel()
 	const head = "a2cd06879ab30d0e8fbeca82b2970826a2c3b6b3"
 	answer, err := os.ReadFile("testdata/legion-smoke-pull-550-reviews.json")
 	if err != nil {
@@ -234,6 +236,7 @@ func TestTheReviewsReadDecodesGitHubsOwnAnswer(t *testing.T) {
 // cannot turn a listed review into a decision. A listed approval is judged and kept the same way:
 // its state can decide an outside head, so it is a candidate, and the list refuses it here.
 func TestTheReadKeepsEveryReviewItRefuses(t *testing.T) {
+	t.Parallel()
 	const passedOver = "this read passes over it and reads the review below it"
 	for _, tc := range []struct {
 		name   string
@@ -289,6 +292,7 @@ func TestTheReadKeepsEveryReviewItRefuses(t *testing.T) {
 // never brought, and passes the approval over: the issue stays in reviewing and the reviewer's row
 // holds no decision.
 func TestAListedApprovalDecidesNothingAcrossAForcePush(t *testing.T) {
+	t.Parallel()
 	read := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)
 	pool := isolatedOutboxPool(t)
 	seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
@@ -318,6 +322,7 @@ func TestAListedApprovalDecidesNothingAcrossAForcePush(t *testing.T) {
 // one: here every review is refused, and the read judges and keeps each of them, the newest and
 // the one below it alike.
 func TestTheReadPassesOverEveryRefusedReview(t *testing.T) {
+	t.Parallel()
 	const (
 		early = "2026-10-08T22:15:40Z"
 		late  = "2026-10-08T22:15:52Z"
@@ -354,6 +359,7 @@ func TestTheReadPassesOverEveryRefusedReview(t *testing.T) {
 // share it. The stand-in answers the first pull request's own read and refuses its reviews read; a
 // second open pull request is recorded, and nothing of either is read after the refusal.
 func TestARateLimitOnTheReviewsReadEndsTheRead(t *testing.T) {
+	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
