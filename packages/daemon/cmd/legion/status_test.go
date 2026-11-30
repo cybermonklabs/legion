@@ -175,10 +175,9 @@ func TestStatusIssueUsage(t *testing.T) {
 
 // The operator's `legion issue status` sends the sequence of the reading it was given, --sequence,
 // as the request's expectedSequence, so the daemon writes the status at that sequence and a move
-// made since the operator's reading is refused rather than written over
-// (dispatch://INFRA-3109/spec R-stale-status). --sequence is required and is at least 1: a run
-// with none, or with 0, is a usage error, and the daemon is never reached. The request is read as
-// the JSON the daemon took, not as the Go type that encodes it.
+// made since the operator's reading is refused rather than written over. --sequence is required
+// and is at least 1: a run with none, or with 0, is a usage error, and the daemon is never
+// reached. The request is read as the JSON the daemon took, not as the Go type that encodes it.
 func TestIssueStatusSendsTheSequenceItIsGiven(t *testing.T) {
 	t.Parallel()
 	tokenFile := writeFile(t, "operator-token", controllerOperatorToken+"\n")

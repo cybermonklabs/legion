@@ -53,13 +53,17 @@ type statusWriteRoute struct {
 	// name is the route's operation: set_status, release_children or rerun_child.
 	name string
 	// changed is the text of the route's 409 ISSUE_CHANGED for the write at reading, which
-	// Dispatch refused because the issue changed after that reading.
+	// Dispatch refused because the reading's sequence is not the issue's last_seq.
 	changed func(reading dispatch.Issue) string
 }
 
-// setStatusRoute is set_status, the controller's and the operator's status write.
+// setStatusRoute is set_status, the controller's and the operator's status write. Its reading is
+// the caller's expectedSequence alone, and Dispatch refuses any that is not the issue's last_seq:
+// the issue changed after the caller's reading at it, or it is no sequence of the issue, one above
+// the last_seq among them. Its text names both causes.
 var setStatusRoute = statusWriteRoute{name: "set_status", changed: func(reading dispatch.Issue) string {
-	return fmt.Sprintf("%[1]s changed in Dispatch after the reading at sequence %[2]d that this status was decided on, so nothing was written. "+
+	return fmt.Sprintf("Dispatch refused the status write of %[1]s at sequence %[2]d: %[2]d is not %[1]s's last_seq in Dispatch, "+
+		"because %[1]s changed after the reading at that sequence or %[2]d is not a sequence of %[1]s, so nothing was written. "+
 		"Read %[1]s again (dispatch api --path /api/v1/issues/%[1]s), decide again, and call with its last_seq.", reading.Key, reading.LastSeq)
 }}
 
@@ -159,10 +163,10 @@ func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route
 // (intake.DispatchIssue.StatusMove): it lands ahead of events the consumer has not delivered, so the
 // workflow takes its status even where the record last saw Dispatch at it. A Dispatch that
 // answered no sequence gives the event no fence to find, so nothing applies here and the event
-// applies the write, as before. No route writes an issue of another Dispatch project, since each
-// refuses one before it writes (issueOfOwnProject), and the record would not take one either: the
-// consumer drops every event of another project (intake's decodeDispatchFact), so
-// recordOwnStatusWrite keeps its own check of the project.
+// applies the write when the consumer delivers it. No route writes an issue of another Dispatch
+// project, since each refuses one before it writes (issueOfOwnProject), and the record would not
+// take one either: the consumer drops every event of another project (intake's
+// decodeDispatchFact), so recordOwnStatusWrite keeps its own check of the project.
 //
 // Once the write has landed, a failure here leaves the record to the event, and the caller is
 // answered so (recordOwnStatusWrite says which failure). A route that writes the status again on

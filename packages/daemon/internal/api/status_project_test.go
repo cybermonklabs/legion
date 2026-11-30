@@ -19,11 +19,12 @@ import (
 // the daemon's is testDispatchProject.
 const foreignProject = "OTHER"
 
-// wantBothProjects holds a refusal's text to naming the issue's project and the daemon's.
+// wantBothProjects holds a refusal's text to naming the issue's project and the daemon's, each as
+// the refusal names it, "Dispatch project <project>", not by the issue key that holds the first.
 func wantBothProjects(t *testing.T, text string) {
 	t.Helper()
-	if !strings.Contains(text, foreignProject) || !strings.Contains(text, testDispatchProject) {
-		t.Errorf("the ISSUE_OF_ANOTHER_PROJECT answer says %q, want it to name the issue's project %s and the daemon's %s", text, foreignProject, testDispatchProject)
+	if !strings.Contains(text, "Dispatch project "+foreignProject) || !strings.Contains(text, "Dispatch project "+testDispatchProject) {
+		t.Errorf("the ISSUE_OF_ANOTHER_PROJECT answer says %q, want it to name the issue's Dispatch project %s and the daemon's Dispatch project %s", text, foreignProject, testDispatchProject)
 	}
 }
 
@@ -39,11 +40,10 @@ var controllerGrantMints = []struct {
 
 // A controller's set_status on an issue of another Dispatch project is refused 403
 // ISSUE_OF_ANOTHER_PROJECT, naming that project and the daemon's, before anything is read or
-// written (dispatch://INFRA-3109/spec R1): Dispatch holds no write of it, read from the fake after
-// the refusal, and the record and the outbox hold nothing of it. Before, the route wrote the issue
-// in Dispatch and only the record's own write left it out, so a daemon moved another project's
-// issue. A key that is no issue key is refused 400 INVALID_ISSUE before it reaches Dispatch, by the
-// rule the Dispatch consumer reads an event's key with (intake's projectIssueKey).
+// written: Dispatch holds no write of it, read from the fake after the refusal, and the record and
+// the outbox hold nothing of it. A key that is no issue key is refused 400 INVALID_ISSUE before it
+// reaches Dispatch, by the rule the Dispatch consumer reads an event's key with (intake's
+// projectIssueKey).
 func TestSetStatusOnAnotherProjectsIssueIsRefusedBeforeAnyDispatchWrite(t *testing.T) {
 	const foreign = foreignProject + "-12"
 	for _, grant := range controllerGrantMints {
@@ -86,10 +86,9 @@ func TestSetStatusOnAnotherProjectsIssueIsRefusedBeforeAnyDispatchWrite(t *testi
 
 // An architect's release_children that names a child of another Dispatch project is refused 403
 // ISSUE_OF_ANOTHER_PROJECT for the whole wave, naming that project and the daemon's, before the
-// release reads any child (dispatch://INFRA-3109/spec R1): no child of the wave is read, adopted,
-// recorded or written, wherever the foreign child stands in the wave. Before, the release wrote a
-// foreign child todo, which no daemon records, or recorded one Dispatch already showed todo in the
-// tree (enterTodoChild).
+// release reads any child: no child of the wave is read, adopted, recorded or written, wherever the
+// foreign child stands in the wave and whether Dispatch shows it backlog or already todo, which a
+// release records in the tree (enterTodoChild).
 func TestReleaseChildrenRefusesAChildOfAnotherProjectBeforeAnyWrite(t *testing.T) {
 	const own, foreign = "LEGION-301", foreignProject + "-31"
 	for _, foreignStatus := range []string{"backlog", "todo"} {
@@ -121,10 +120,9 @@ func TestReleaseChildrenRefusesAChildOfAnotherProjectBeforeAnyWrite(t *testing.T
 }
 
 // An architect's rerun_child of a child of another Dispatch project is refused 403
-// ISSUE_OF_ANOTHER_PROJECT, naming that project and the daemon's (dispatch://INFRA-3109/spec R1):
-// the record can hold one from before the release refused them, recorded in the tree from
-// Dispatch's todo, and the rerun neither reads it from Dispatch nor writes it, and leaves its record
-// as it was. Before, the rerun wrote the foreign child todo.
+// ISSUE_OF_ANOTHER_PROJECT, naming that project and the daemon's: the record can hold one,
+// recorded in the tree from Dispatch's todo, and the rerun neither reads it from Dispatch nor
+// writes it, and leaves its record as it was.
 func TestRerunChildRefusesAChildOfAnotherProject(t *testing.T) {
 	const foreign = foreignProject + "-40"
 	h, _, statuses := statusHarness(t)
@@ -153,8 +151,8 @@ func TestRerunChildRefusesAChildOfAnotherProject(t *testing.T) {
 
 // The control of the project refusal: a controller's set_status on an issue of the daemon's own
 // project, at the sequence of a current reading, writes Dispatch at that sequence, and the record
-// takes the write in the same request (dispatch://INFRA-3109/spec R2): the running child is parked
-// at the write's own sequence before the route answers.
+// takes the write in the same request: the running child is parked at the write's own sequence
+// before the route answers.
 func TestSetStatusOnTheGrantsOwnProjectWritesDispatchAndTheRecord(t *testing.T) {
 	h, _, statuses := statusHarness(t)
 	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", map[string]any{
@@ -171,12 +169,12 @@ func TestSetStatusOnTheGrantsOwnProjectWritesDispatchAndTheRecord(t *testing.T) 
 	}
 }
 
-// set_status answers its refusals in one order (dispatch://INFRA-3109/spec R-grant-first): a blank
-// field, a missing or non-positive expectedSequence among them (400 MISSING_FIELD), then the
-// grant's refusals, then a grant that is no controller's (CONTROLLER_REQUIRED), then an issue of
-// another project (ISSUE_OF_ANOTHER_PROJECT), then the status (INVALID_STATUS). Each row sends a bad
-// status beside the refusal it drives, so a check of the status made earlier answers instead, as it
-// did before: a revoked grant with a bad status was answered INVALID_STATUS. No row writes Dispatch.
+// set_status answers its refusals in one order: a blank field, a missing or non-positive
+// expectedSequence among them (400 MISSING_FIELD), then the grant's refusals, then a grant that is
+// no controller's (CONTROLLER_REQUIRED), then an issue of another project
+// (ISSUE_OF_ANOTHER_PROJECT), then the status (INVALID_STATUS). Each row sends a bad status beside
+// the refusal it drives, so a check of the status made earlier answers instead. No row writes
+// Dispatch.
 func TestSetStatusAnswersItsRefusalsInOrder(t *testing.T) {
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	h, _, statuses := newArchitectHarness(t, credential.New(func() time.Time { return now }), nil)

@@ -16,8 +16,8 @@ import (
 )
 
 // The two lines a status write of a route leaves in the daemon's log, one for a write Dispatch
-// took and one for a write it refused or that failed before it answered. The production check of
-// INFRA-3109 reads the first by its message, so each is held whole.
+// took and one for a write it refused or that failed before it answered. The production check
+// reads the first by its message, so each is held whole.
 const (
 	statusWrittenLine    = "api: a route wrote an issue status in Dispatch for its caller"
 	statusNotWrittenLine = "api: a route did not write an issue status in Dispatch for its caller"
@@ -84,12 +84,10 @@ func childOfStatusRoot(key, status string, seq int64) dispatch.Issue {
 
 // Each status write that set_status, release_children or rerun_child makes in Dispatch leaves one
 // line in the daemon's log, naming the route, the issue, the status written, the sequence it was
-// fenced on and the caller (dispatch://INFRA-3109/spec R-caller-logged): the controller session
-// that minted a controller grant, `operator` for one the operator's bearer minted, and the claim
-// an architect's grant was minted for. The caller is built from who minted the grant, never from
-// the grant's id, which is the bearer of its calls and is never logged (credential.Grant.ID). On
-// 2026-11-15, 17 children of INFRA-3118 moved to backlog under the daemon's one session, and its
-// log named no caller for any of them.
+// fenced on and the caller: the controller session that minted a controller grant, `operator` for
+// one the operator's bearer minted, and the claim an architect's grant was minted for. The caller
+// is built from who minted the grant, never from the grant's id, which is the bearer of its calls
+// and is never logged (credential.Grant.ID).
 func TestStatusWritesLogTheirCaller(t *testing.T) {
 	for _, row := range statusRoutes {
 		t.Run(row.name, func(t *testing.T) {
@@ -110,12 +108,11 @@ func TestStatusWritesLogTheirCaller(t *testing.T) {
 // A status write of set_status, release_children or rerun_child that Dispatch refuses, or that
 // fails before Dispatch answers, leaves one line naming the route, the issue, the status, the
 // sequence, the caller, the code and the error, and the route's answer carries the cause beside its
-// code (dispatch://INFRA-3109/spec R-write-cause): `Dispatch status write of <KEY> to <status>
-// failed: <the error>` for a write that got no answer, `Dispatch refused the status write of <KEY>
-// to <status>: <Dispatch's message>` for Dispatch's refusal. The Dispatch of the first rows answers
-// each read and fails the status write before it answers: the write meets a refused connection,
-// which the architect routes reach only after their reads, as INFRA-3577's reader found at
-// d9299f7a, where the answer said `Dispatch status update failed` and the log said nothing.
+// code: `Dispatch status write of <KEY> to <status> failed: <the error>` for a write that got no
+// answer, `Dispatch refused the status write of <KEY> to <status>: <Dispatch's message>` for
+// Dispatch's refusal. The Dispatch of the first rows answers each read and fails the status write
+// before it answers: the write meets a refused connection, which the architect routes reach only
+// after their reads.
 func TestFailedStatusWritesRecordTheirCause(t *testing.T) {
 	for _, row := range statusRoutes {
 		t.Run(row.name+" whose write meets a refused connection", func(t *testing.T) {
@@ -238,10 +235,10 @@ func textLogAttributes(line string) (map[string]string, error) {
 	return attributes, nil
 }
 
-// refusedStatusWrites is the Dispatch of c-write-cause-recorded: every read answers from the fake,
-// and every status write goes through the real client (dispatch.HTTPClient) to an address that
-// refuses the connection (testport.Refused), so the write fails before Dispatch answers, as a
-// Dispatch that is down fails it.
+// refusedStatusWrites is the Dispatch: every read answers from the fake, and every status write
+// goes through the real client (dispatch.HTTPClient) to an address that refuses the connection
+// (testport.Refused), so the write fails before Dispatch answers, as a Dispatch that is down fails
+// it.
 type refusedStatusWrites struct {
 	*statusRecorder
 	client *dispatch.HTTPClient

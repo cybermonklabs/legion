@@ -76,11 +76,10 @@ var fencedRows = []fencedRow{
 }
 
 // The controller's set_status carries the sequence of the reading it decided on, and the daemon
-// writes at that sequence (dispatch://INFRA-3109/spec R-stale-status): a person's icebox that lands
-// between the controller's reading and its todo is kept, the route answers 409 ISSUE_CHANGED
-// naming the issue, and the record and the outbox take nothing. Before, the daemon wrote with no
-// sequence, so the todo landed over the icebox, as INFRA-3577's readers ran it. The wire row goes
-// through the real client, so the sequence is the member Dispatch reads, expected_sequence.
+// writes at that sequence: a person's icebox that lands between the controller's reading and its
+// todo is kept, the route answers 409 ISSUE_CHANGED naming the issue, and the record and the
+// outbox take nothing. The wire row goes through the real client, so the sequence is the member
+// Dispatch reads, expected_sequence.
 func TestAControllerStatusWriteOverAPersonsNewerMoveIsRefusedIssueChanged(t *testing.T) {
 	for _, row := range fencedRows {
 		t.Run(row.name, func(t *testing.T) {
@@ -148,11 +147,55 @@ func TestAControllerStatusWriteWithNoMoveBetweenLands(t *testing.T) {
 	}
 }
 
+// A set_status whose expectedSequence is not the issue's last_seq in Dispatch, one below it or one
+// above it, is refused by Dispatch's fence: the route answers 409 ISSUE_CHANGED saying that the
+// sequence is not the issue's last_seq, because the issue changed after the reading at it or it is
+// no sequence of the issue, and nothing is written: Dispatch shows the issue as before the call,
+// and the record and the outbox take nothing of it.
+func TestASetStatusAtASequenceNotTheIssuesLastSeqIsRefusedIssueChanged(t *testing.T) {
+	for _, row := range []struct {
+		name     string
+		sequence int64
+		// says is the whole text of the refusal.
+		says string
+	}{
+		{"a sequence below the issue's last_seq", 7,
+			"Dispatch refused the status write of LEGION-213 at sequence 7: 7 is not LEGION-213's last_seq in Dispatch, " +
+				"because LEGION-213 changed after the reading at that sequence or 7 is not a sequence of LEGION-213, so nothing was written. " +
+				"Read LEGION-213 again (dispatch api --path /api/v1/issues/LEGION-213), decide again, and call with its last_seq."},
+		{"a sequence above the issue's last_seq", 12,
+			"Dispatch refused the status write of LEGION-213 at sequence 12: 12 is not LEGION-213's last_seq in Dispatch, " +
+				"because LEGION-213 changed after the reading at that sequence or 12 is not a sequence of LEGION-213, so nothing was written. " +
+				"Read LEGION-213 again (dispatch api --path /api/v1/issues/LEGION-213), decide again, and call with its last_seq."},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			h, _, statuses := statusHarness(t)
+			shown := childOfStatusRoot(fencedIssue, "todo", 10)
+			statuses.issues[fencedIssue] = shown
+			recorder := h.request(http.MethodPost, "/legion/v1/issues/status", map[string]any{
+				"grantId": h.controllerSession(), "issue": fencedIssue, "status": "backlog", "expectedSequence": row.sequence,
+			}, nil)
+			refusedSaying(t, recorder, http.StatusConflict, "ISSUE_CHANGED", row.says)
+			if len(statuses.writes) != 0 {
+				t.Errorf("Dispatch took the writes %#v, want none", statuses.writes)
+			}
+			if got := statuses.issues[fencedIssue]; !reflect.DeepEqual(got, shown) {
+				t.Errorf("Dispatch shows %#v, want %#v as before the refused write", got, shown)
+			}
+			if got := recordedChild(t, h, fencedIssue); got != nil {
+				t.Errorf("the record of %s = %#v, want none", fencedIssue, got)
+			}
+			if rows := outboxRows(t, h, fencedIssue); len(rows) != 0 {
+				t.Errorf("the outbox rows of %s = %v, want none", fencedIssue, rows)
+			}
+		})
+	}
+}
+
 // A set_status that carries no sequence, or one below 1, is a request with a blank field, refused
-// first as every blank field is (dispatch://INFRA-3109/spec R-grant-first): 400 MISSING_FIELD
-// naming expectedSequence, before anything is read or written. Go's int64 cannot tell an absent
-// member from 0, and Dispatch takes a write with no expected_sequence as unfenced, so neither may
-// reach the write.
+// first as every blank field is: 400 MISSING_FIELD naming expectedSequence, before anything is
+// read or written. Go's int64 cannot tell an absent member from 0, and Dispatch takes a write with
+// no expected_sequence as unfenced, so neither may reach the write.
 func TestASetStatusWithNoSequenceWritesNothing(t *testing.T) {
 	for _, grant := range controllerGrantMints {
 		for _, sequence := range []struct {
@@ -248,13 +291,12 @@ const (
 )
 
 // release_children writes each child at the sequence of its own reading in the request, the one it
-// judged the child on (dispatch://INFRA-3109/spec R-stale-status). A person's icebox that lands on
-// the second child of a wave after the release read it is kept: the release answers 409
-// ISSUE_CHANGED naming that child and the child written before it, and what the request did before
-// the refused write stands, which the architect's call of the same wave again finishes: the first
-// child's write, the record of a child that was already todo, and an adoption. The record takes
-// nothing from the refused write. The same wave with no move writes both children at their own
-// readings. Before, the release wrote with no sequence, so its todo landed over the icebox.
+// judged the child on. A person's icebox that lands on the second child of a wave after the release
+// read it is kept: the release answers 409 ISSUE_CHANGED naming that child and the child written
+// before it, and what the request did before the refused write stands, which the architect's call
+// of the same wave again finishes: the first child's write, the record of a child that was already
+// todo, and an adoption. The record takes nothing from the refused write. The same wave with no
+// move writes both children at their own readings.
 func TestReleaseChildrenOverAMoveAfterItsReadIsRefusedIssueChanged(t *testing.T) {
 	// refusedSecond releases the wave of the two children, whose second a person moves to icebox
 	// as its write begins, and holds the release to the refusal of that write, answering its text.
@@ -376,11 +418,11 @@ func rerunHarness(t *testing.T) (*harness, *statusRecorder, liveClaim, record.Is
 	return h, statuses, architect, *recordedChild(t, h, statusChild)
 }
 
-// rerun_child reads the child from Dispatch in its request (dispatch://INFRA-3109/spec
-// R-stale-status). A person's icebox that Dispatch shows and the record has not taken yet stops the
-// rerun: the reading shows another status than the record's, so the route answers 409
-// ISSUE_CHANGED naming both statuses and writes nothing. Before, the rerun read nothing and wrote
-// todo over the icebox.
+// rerun_child reads the child from Dispatch in its request. A person's icebox that Dispatch shows
+// and the record has not taken yet stops the rerun: the reading shows another status than the
+// record's, so the route answers 409 ISSUE_CHANGED naming both statuses and writes nothing. The
+// answer sends the architect to the child in Dispatch (dispatch read), and not to read_record,
+// which withholds the record's Dispatch status.
 func TestRerunChildOverAMoveTheRecordHasNotTakenIsRefusedIssueChanged(t *testing.T) {
 	h, statuses, architect, before := rerunHarness(t)
 	statuses.moved(statusChild, "icebox")
@@ -389,6 +431,9 @@ func TestRerunChildOverAMoveTheRecordHasNotTakenIsRefusedIssueChanged(t *testing
 	text := refused(t, recorder, http.StatusConflict, "ISSUE_CHANGED")
 	if !strings.Contains(text, statusChild) || !strings.Contains(text, "backlog") || !strings.Contains(text, "icebox") {
 		t.Errorf("the ISSUE_CHANGED answer says %q, want it to name %s, the record's backlog and Dispatch's icebox", text, statusChild)
+	}
+	if !strings.Contains(text, "dispatch read --issue "+statusChild) || strings.Contains(text, "read_record") {
+		t.Errorf("the ISSUE_CHANGED answer says %q, want it to send the architect to dispatch read --issue %s and never to read_record", text, statusChild)
 	}
 	if len(statuses.writes) != 0 {
 		t.Errorf("Dispatch took the writes %#v, want none", statuses.writes)
@@ -403,8 +448,7 @@ func TestRerunChildOverAMoveTheRecordHasNotTakenIsRefusedIssueChanged(t *testing
 
 // rerun_child writes at the sequence of its own reading of the child, so a person's icebox that
 // lands after that reading is kept: Dispatch refuses the write, the route answers 409 ISSUE_CHANGED
-// naming the child, and the record takes nothing from the refused write. Before, the rerun wrote
-// with no sequence and its todo landed over the icebox.
+// naming the child, and the record takes nothing from the refused write.
 func TestRerunChildOverAMoveAfterItsReadIsRefusedIssueChanged(t *testing.T) {
 	h, statuses, architect, before := rerunHarness(t)
 	statuses.before = map[string]func(){statusChild: func() { statuses.moved(statusChild, "icebox") }}

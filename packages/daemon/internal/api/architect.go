@@ -1846,11 +1846,14 @@ func (s *server) rerunChild(w http.ResponseWriter, r *http.Request) {
 
 // rerunUntaken is rerun_child's 409 ISSUE_CHANGED for a child whose reading in the request shows
 // another status than the Dispatch status its record took: a move the daemon has not taken yet,
-// which a rerun would write over. It clears once the record takes the move, or once Dispatch shows
-// the record's status again.
+// which a rerun would write over. It clears once the record takes the move from its Dispatch
+// event, or once Dispatch shows the record's status again. read_record withholds the record's
+// Dispatch status, so the text names what the architect can read, the child in Dispatch, and when
+// to call again: once the daemon has taken the move.
 func rerunUntaken(child record.Issue, reading dispatch.Issue) string {
 	return fmt.Sprintf("Dispatch shows %[1]s %[2]s, but the daemon's record took %[3]s: a move that the daemon has not taken yet. Nothing was written. "+
-		"Call rerun_child again when read_record shows %[1]s at Dispatch status %[2]s, or when dispatch read shows %[3]s again.",
+		"The daemon takes that move from its Dispatch event. Read %[1]s in Dispatch (dispatch read --issue %[1]s), decide on what it shows, "+
+		"and call rerun_child again once the daemon has taken that move; until then, the same call is refused the same way.",
 		child.Key, reading.Status, child.DispatchStatus)
 }
 
@@ -1908,10 +1911,9 @@ type treeChild struct {
 // and its ownership over those records, then answers them, so rerunChild makes every judgement of
 // the request over that one read. Before that read, and after the architect's grant, it takes the
 // project step (issueOfOwnProject): an issue of another Dispatch project is refused 403
-// ISSUE_OF_ANOTHER_PROJECT, so the record of a foreign child, which a release could leave before
-// releases refused one, is never read and never moved. Ownership is judged first among the
-// record's judgements, so a sub-architect that names an issue not under its own is told only that,
-// whatever the issue's run.
+// ISSUE_OF_ANOTHER_PROJECT, so the record of a foreign child, where the record holds one, is never
+// read and never moved. Ownership is judged first among the record's judgements, so a
+// sub-architect that names an issue not under its own is told only that, whatever the issue's run.
 // The tree root's architect owns every issue of its tree, so it gets each of the route's answers,
 // CHILD_REQUIRED for the root included. It answers the architect's grant beside the child, since
 // the rerun's status write names the claim it was minted for (callerOf).
