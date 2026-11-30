@@ -240,6 +240,7 @@ func TestTheBinaryTakesAPersonsSignInOnAMachine(t *testing.T) {
 // TestTheBinaryGivesASignInApproveOnlyThroughDispatchsBrowserFlag trades a real sign-in
 // through the compiled broker and confirms its box key through the browser relay routes.
 func TestTheBinaryGivesASignInApproveOnlyThroughDispatchsBrowserFlag(t *testing.T) {
+	t.Parallel()
 	databaseURL := storetest.URL(t)
 	cluster, github, google := oidctest.New(t), oidctest.New(t), oidctest.New(t)
 	github.PublishKey(t, "github-key")

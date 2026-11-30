@@ -283,6 +283,7 @@ func browserHeaders(token, value string) map[string]string {
 // TestABoxApproveRequestIsLookedUpAndDecidedOnlyWithTheBrowserHeader drives the relayed
 // browser lookup and both decisions, including the controls that leave the sign-in unchanged.
 func TestABoxApproveRequestIsLookedUpAndDecidedOnlyWithTheBrowserHeader(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	opened := ts.openBoxApprove(t, adaBoxOne, false)
 	refused := ts.openBoxApprove(t, adaBoxTwo, false)
@@ -451,6 +452,7 @@ func (ts *testServer) requireBoxApprove(t *testing.T, thumbprint string, want bo
 }
 
 func TestOnlyARelayingCallerReachesTheBoxApproveRoutes(t *testing.T) {
+	t.Parallel()
 	ts := newTestServerWith(t, func(d *api.Deps) {
 		d.APIAccounts[listenerAccount] = ciphertest.Caller(t, listenerCaller)
 	})
@@ -478,6 +480,7 @@ func TestOnlyARelayingCallerReachesTheBoxApproveRoutes(t *testing.T) {
 }
 
 func TestAMachineLoginAndADispatchSignInAreDecidedAlikeWithOrWithoutTheHeader(t *testing.T) {
+	t.Parallel()
 	for _, header := range []string{"", "true"} {
 		for _, dispatchSignIn := range []bool{false, true} {
 			for _, action := range []string{"approve", "deny"} {
