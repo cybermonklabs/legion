@@ -288,6 +288,20 @@ func (read commentsOnTextRead) requireIssue(t *testing.T, comments []commentOnTe
 	}
 }
 
+// requireAbove fails t where read, a view of a child, answers requirement, the requirement of the
+// issue above owner that the child's check serves, other than as context, marked with owner as its
+// issue and read-only (R8, R23): the view carries it as context. requireComments fails t where read
+// answers no such node.
+func (read commentsOnTextRead) requireAbove(t *testing.T, requirement, owner string) {
+	t.Helper()
+	for _, node := range read.named(refs.BlockNodeKind, requirement) {
+		if node.Role != treeRoleContext || node.Issue != owner || !node.ReadOnly {
+			t.Errorf("%s answers the requirement above %s as %q, with the issue %q, read-only %t, want it as %q, with the issue %s, read-only: a child's view carries the requirement of the issue above that its check serves as context",
+				read.label, requirement, node.Role, node.Issue, node.ReadOnly, treeRoleContext, owner)
+		}
+	}
+}
+
 // commentsOnTextMoveAnchor moves the anchor of the comment comment to the block address away, which
 // no node holds, as a write of the release before would, by plain SQL in one statement: it takes
 // back the comment's anchored_in and part_of, states both to away, and states a moved_to from away
@@ -344,15 +358,16 @@ func commentsOnTextMoveAnchor(t *testing.T, database *store.Store, comment, away
 // those on the criterion's and ?view=plan those on the plan task's.
 //
 // A second pair, an issue born converted whose spec holds a requirement and a child of it, born
-// converted, whose Verification document holds a check that serves that requirement: the person
-// comments on the requirement's text and the agent replies, which the child's ?view=spec and
-// ?view=verification carry as context with the requirement they carry as context (R8, R23), each
-// marked with the key of the issue above and read-only, and the child's read with no view, which
-// returns no node of the issue above, does not. The agent comments on the child's check's text and
-// the person replies; a write of the release before then moves that comment's anchor to an address
-// no node holds, whose moved_to carries it to the block its anchor named: the issue above's read
-// with no view and ?view=verification answer both under the child's check as the issue's own are
-// answered, and its ?view=spec, which returns no check, neither.
+// converted, whose Verification document holds a check that serves that requirement: the child's
+// ?view=spec and ?view=verification carry the requirement as context, marked with the key of the
+// issue above and read-only (R8, R23). The person comments on the requirement's text and the agent
+// replies, which both views carry as context with the requirement, each marked with the key of the
+// issue above and read-only, and the child's read with no view, which returns no node of the issue
+// above, does not. The agent comments on the child's check's text and the person replies; a write
+// of the release before then moves that comment's anchor to an address no node holds, whose
+// moved_to carries it to the block its anchor named: the issue above's read with no view and
+// ?view=verification answer both under the child's check as the issue's own are answered, and its
+// ?view=spec, which returns no check, neither.
 //
 // A second live process whose capabilities hold no issue_room makes the next issue born not
 // converted (createDigestIssue), whose spec holds a requirement and the agent's decision: the
@@ -548,13 +563,14 @@ func TestEveryTreeReadCarriesTheCommentsOnItsNodesText(t *testing.T) {
 		comments   []commentOnText
 		owner      string
 		others     []commentOnText
+		carried    string
 	}{
-		{above.Key, "", false, []string{aboveRequirement, belowCheck}, slices.Concat(aboveText, movedText), below.Key, movedText},
-		{above.Key, "?view=verification", true, []string{aboveRequirement, belowCheck}, slices.Concat(aboveText, movedText), below.Key, movedText},
-		{above.Key, "?view=spec", true, []string{aboveRequirement}, slices.Concat(aboveText, movedText), below.Key, movedText},
-		{below.Key, "?view=spec", true, []string{aboveRequirement}, aboveText, above.Key, aboveText},
-		{below.Key, "?view=verification", true, []string{belowCheck, aboveRequirement}, aboveText, above.Key, aboveText},
-		{below.Key, "", false, []string{belowCheck}, aboveText, above.Key, aboveText},
+		{above.Key, "", false, []string{aboveRequirement, belowCheck}, slices.Concat(aboveText, movedText), below.Key, movedText, ""},
+		{above.Key, "?view=verification", true, []string{aboveRequirement, belowCheck}, slices.Concat(aboveText, movedText), below.Key, movedText, ""},
+		{above.Key, "?view=spec", true, []string{aboveRequirement}, slices.Concat(aboveText, movedText), below.Key, movedText, ""},
+		{below.Key, "?view=spec", true, []string{aboveRequirement}, aboveText, above.Key, aboveText, aboveRequirement},
+		{below.Key, "?view=verification", true, []string{belowCheck, aboveRequirement}, aboveText, above.Key, aboveText, aboveRequirement},
+		{below.Key, "", false, []string{belowCheck}, aboveText, above.Key, aboveText, ""},
 	} {
 		answer, ok := commentsOnTextGet(t, handler, read.key, read.query, label(read.query, read.key))
 		if !ok {
@@ -562,6 +578,9 @@ func TestEveryTreeReadCarriesTheCommentsOnItsNodesText(t *testing.T) {
 		}
 		answer.requireComments(t, read.view, read.returned, read.comments, status)
 		answer.requireIssue(t, read.others, read.owner)
+		if read.carried != "" {
+			answer.requireAbove(t, read.carried, read.owner)
+		}
 	}
 
 	other := createDigestIssue(t, handler, database, "TEXT", "Comments on the text of an issue that is not converted",
