@@ -649,10 +649,14 @@ at most an hour), and the line carries the hold as its `error`. A reading that f
 `error` in place of the counters: for example, when GitHub refuses the installation's token, does
 not answer, or a counter resets before the server reads its own-call counts. A zero-used answer
 is an idle counter: it starts no window and moves none. While a window is live, a non-idle reset
-more than five minutes from its first reset produces a separate `github_rate_conflict` diagnostic;
-the reading still carries the held counters and has no error. Accepted resets cannot extend the
-window beyond five minutes after its first reset. Each accepted answer's own reset schedules its
-last-minute reading. A new window starts only after the stored reset passes. An `error` holds at
+more than five minutes from its first reset produces a separate `github_rate_conflict` diagnostic.
+For the reading's own conflicting answer, it carries `counter`, raw `core_used`, `core_limit`
+and `core_reset` (or the `graphql_` fields), and the reading's `program`, `process`, `app_id`,
+`owner` and `installation_id`. Include those raw used counts when measuring an owner's hourly
+peak: they can exceed the held counters on the normal reading, which has no error.
+Accepted resets cannot extend the window beyond five minutes after its first reset. Each
+accepted answer's own reset schedules its last-minute reading. A new window starts only after
+the stored reset passes. An `error` holds at
 most 1,024 bytes: a longer one is cut at a whole character and ends with the length it was cut
 from. So a reading logs a line for each installation listed. A list that fails, or that holds no
 installation, logs one line with its `error` and no `permissions`. A reading that fails keeps the

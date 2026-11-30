@@ -382,11 +382,23 @@ func (c *Counter) Observe(installation, resource string, bucket Bucket) (Bucket,
 	return held, nil
 }
 
-// WriteConflict logs a counter conflict without marking the normal rate reading as failed.
-func WriteConflict(log *slog.Logger, installation, resource string, conflict error) {
-	if conflict != nil {
-		log.Warn(ConflictMsg, "installation_id", installation, "counter", resource, "error", conflict)
+// WriteConflict logs the reading's conflicting answer and identity, without marking the normal
+// reading as failed. The raw counter values remain evidence even when the held window is lower.
+func WriteConflict(log *slog.Logger, reading *Reading, resource string, answer *Bucket, conflict error) {
+	if conflict == nil {
+		return
 	}
+	log.LogAttrs(context.Background(), slog.LevelWarn, ConflictMsg,
+		slog.String("program", reading.Program),
+		slog.String("process", reading.Process),
+		slog.String("app_id", reading.AppID),
+		slog.String("owner", reading.Owner),
+		slog.String("installation_id", reading.InstallationID),
+		slog.String("counter", resource),
+		slog.Int(resource+"_used", answer.Used),
+		slog.Int(resource+"_limit", answer.Limit),
+		slog.String(resource+"_reset", answer.Reset.UTC().Format(time.RFC3339)),
+		slog.String("error", conflict.Error()))
 }
 
 // bearer is the token an Authorization header carries under the two schemes GitHub reads an

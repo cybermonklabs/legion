@@ -48,6 +48,8 @@ type rateInstallation struct {
 	// listing and workflows are the status GitHub answers GET /installation/repositories and the
 	// workflows read with, zero for 200. A refusal names the core counter spent, used at its limit.
 	listing, workflows int
+	// workflowsUsed overrides the workflows response's used count when nonzero.
+	workflowsUsed int
 	// listingBody, when set, is the body GitHub answers the repository listing with, 200 and the
 	// installation's core counter in its headers: a listing that names no repository to read.
 	listingBody string
@@ -340,7 +342,11 @@ func (g *rateGitHub) answer(t *testing.T, w http.ResponseWriter, r *http.Request
 		case installation.workflows != 0:
 			spentRefusal(w, installation.workflows, reset)
 		default:
-			counterHeaders(w, githubrate.Core, coreUsed(installation.id), reset)
+			used := coreUsed(installation.id)
+			if installation.workflowsUsed != 0 {
+				used = installation.workflowsUsed
+			}
+			counterHeaders(w, githubrate.Core, used, reset)
 			fmt.Fprint(w, `{"total_count":0,"workflows":[]}`)
 		}
 	case "/users/example-implement[bot]", "/users/example-review[bot]":
@@ -1524,6 +1530,7 @@ func TestRateReadingRejectsConflictingWindows(t *testing.T) {
 		changed := installation
 		if next == 2 {
 			changed.coreAhead = 70 * time.Minute
+			changed.workflowsUsed = 5477
 		}
 		github.list("1", changed)
 	})
@@ -1531,8 +1538,31 @@ func TestRateReadingRejectsConflictingWindows(t *testing.T) {
 		t.Fatalf("want one installation in each of three passes: %+v", passes)
 	}
 	checkReadLine(t, github, passes[1][0], installation)
-	if !strings.Contains(rig.logs.String(), `"msg":"`+githubrate.ConflictMsg+`"`) {
-		t.Fatalf("the conflict has no separate diagnostic: %s", rig.logs.String())
+	conflicts := 0
+	var normal map[string]any
+	for _, text := range strings.Split(strings.TrimSpace(rig.logs.String()), "\n") {
+		var line map[string]any
+		if err := json.Unmarshal([]byte(text), &line); err != nil {
+			t.Fatal(err)
+		}
+		if line["msg"] == githubrate.Msg {
+			normal = line
+		}
+		if line["msg"] != githubrate.ConflictMsg {
+			continue
+		}
+		conflicts++
+		if line["core_used"] != float64(5477) || line["core_limit"] != float64(readingLimit) || line["core_reset"] != github.start.Add(70*time.Minute).UTC().Format(time.RFC3339) {
+			t.Errorf("the conflict must carry the raw counter: %v", line)
+		}
+		for _, field := range []string{"program", "process", "app_id", "owner", "installation_id"} {
+			if normal == nil || line[field] == nil || line[field] == "" || line[field] != normal[field] {
+				t.Errorf("the conflict identity differs from the reading's at %s: conflict %v, reading %v", field, line, normal)
+			}
+		}
+	}
+	if conflicts != 1 {
+		t.Fatalf("got %d conflict diagnostics, want 1: %s", conflicts, rig.logs.String())
 	}
 	checkDueAt(t, "after the conflict", dues[1], github.start.Add(15*time.Minute-githubrate.BeforeReset))
 	last := passes[2][0]
