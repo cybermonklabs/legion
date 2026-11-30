@@ -406,9 +406,10 @@ export async function attesterIssue(
       "With no name, my bun greet.ts run printed usage: greet.ts <name> on stderr and exited 2.",
   };
   const implementHandoffHead = ownPass || ownPassReview ? h1 : head;
-  let implementVersion = (await handoff("implement", implementHandoffHead)).version;
+  let implementVersion: number;
   let testVersion: number;
   if (ownPass) {
+    await handoff("implement", h1);
     await record("kB", CHECKS.kB, h1, "pass", "tester", tester, testerFarewell);
     await record("kD", CHECKS.kD, h1, "fail", "tester", tester, {
       observed:
@@ -438,6 +439,7 @@ export async function attesterIssue(
     if (ownPassAdded) {
       await record("k1", GREETING, head, "pass", "implementer", IMPLEMENTER, implementerGreeting);
     }
+    implementVersion = (await handoff("implement", implementHandoffHead)).version;
     await record("k1", GREETING, head, "pass", "tester", tester, testerGreeting);
     let earlierTestVersion: number | undefined;
     if (ownPassAdded) {
@@ -486,6 +488,7 @@ export async function attesterIssue(
           }
         : implementerGreeting
     );
+    implementVersion = (await handoff("implement", head)).version;
     await record(
       "k1",
       words,
@@ -518,7 +521,7 @@ export async function attesterIssue(
     ? [
         "- An input within the inclusive bounds prints unchanged.",
         "- An input outside the bounds prints the nearest bound.",
-        "- Missing or extra arguments, an argument that is not such an integer, or reversed bounds print usage and exit 2.",
+        "- Missing or extra arguments, an argument that is not an integer in plain decimal digits within ±9007199254740991, or reversed bounds print usage and exit 2.",
       ]
     : [
         "- The greeting CLI prints a greeting for the full name, without surrounding whitespace.",

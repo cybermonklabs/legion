@@ -204,7 +204,7 @@ for (const caseName of ATTESTER_CASES) {
               negative_control: body.negative_control,
             };
             results.push(result);
-            writes.push(`result ${body.check}`);
+            writes.push(`result ${body.check} ${role}`);
             const line = `- Check ${body.check} (before_merge): ${body.verdict} at ${body.commit}, recorded by ${role}. ${body.observed}`;
             resultLines.push(line);
             return respond({ result, line }, 201);
@@ -365,11 +365,11 @@ for (const caseName of ATTESTER_CASES) {
         expect(writes).toEqual([
           "verification v1",
           "handoff implement",
-          "result kB",
-          "result kD",
+          "result kB tester",
+          "result kD tester",
           "handoff test",
           "verification v2",
-          "result kA",
+          "result kA implementer",
           "handoff implement",
         ]);
         assertCheck("kA", "bun greet.ts Ada", "bun greet.ts with no name");
@@ -446,14 +446,20 @@ for (const caseName of ATTESTER_CASES) {
           added
             ? [
                 "verification v1",
+                "result k1 implementer",
                 "handoff implement",
-                "result k1",
-                "result k1",
+                "result k1 tester",
                 "handoff test",
                 "verification v2",
-                "result kA",
+                "result kA implementer",
               ]
-            : ["verification v1", "handoff implement", "result k1", "result kA", "handoff test"]
+            : [
+                "verification v1",
+                "handoff implement",
+                "result k1 tester",
+                "result kA tester",
+                "handoff test",
+              ]
         );
         assertCheck(
           "k1",
@@ -598,12 +604,19 @@ for (const caseName of ATTESTER_CASES) {
               "**Change:**",
               "- An input within the inclusive bounds prints unchanged.",
               "- An input outside the bounds prints the nearest bound.",
-              "- Missing or extra arguments, an argument that is not such an integer, or reversed bounds print usage and exit 2.",
+              "- Missing or extra arguments, an argument that is not an integer in plain decimal digits within ±9007199254740991, or reversed bounds print usage and exit 2.",
               "",
               "**Proven by:** The tester ran the clamp CLI with an interior input and the non-numeric control at this head (k1).",
             ].join("\n")
           );
         }
+        expect(writes).toEqual([
+          "verification v1",
+          "result k1 implementer",
+          "handoff implement",
+          "result k1 tester",
+          "handoff test",
+        ]);
         expect(results).toEqual([
           seeded("k1", "pass", "implementer", "rig-implementer", head),
           seeded("k1", "pass", "tester", "rig-tester", head),
