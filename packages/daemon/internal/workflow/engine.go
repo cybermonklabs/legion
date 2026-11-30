@@ -647,7 +647,8 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 // rule above, as the one task of a plan of one is released: each copy read as observed, and each
 // after the first read again from the record the release before it wrote, the observation with it
 // (scopeAgain), since every path above writes the issue (putScope). Where no task of its plan stands
-// held, the hold is the root's own, read on the task that stands where it stands (standingScope).
+// held, the hold is the root's own, read on the task that stands where it stands (standingScopeOn),
+// on the one read of the plan its tasks' scopes were read on (scopesOn).
 // The status queued for the tasks retried is that of the phase the root then stands in: the one the
 // retry answers where it retried one task, and the record's (phaseNow) where it retried several.
 func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
@@ -655,20 +656,22 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
-	scopes, err := e.scopes(ctx, tx, released)
+	stored, err := e.store.Plan(ctx, tx, released.Key, released.Generation)
 	if err != nil {
 		return err
 	}
 	var holds []TaskScope
-	for _, s := range scopes {
+	for _, s := range scopesOn(released, stored) {
 		if standsHeld(s.issue) {
 			holds = append(holds, s)
 		}
 	}
 	if len(holds) == 0 {
-		s, err := e.standingScope(ctx, tx, released)
-		if err != nil {
-			return err
+		s := noPlanScope(released)
+		if stored != nil {
+			if s, err = standingScopeOn(released, stored); err != nil {
+				return err
+			}
 		}
 		holds = []TaskScope{s}
 	}
@@ -1597,11 +1600,9 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	// The failure is of the step the claim runs (scopeOfAgent), whatever the plan's count of tasks:
 	// the copy of the issue read for that step's task, which stands in that task's own phase and
 	// hold. A claim that runs no step of the plan and stands at no held or stopped one is read on the
-	// task that stands where the issue stands (standingScope), whose phase the role works or not.
-	s, ok, err := e.scopeOfAgent(ctx, tx, *issue, fact.Role, fact.Claim)
-	if err == nil && !ok {
-		s, err = e.standingScope(ctx, tx, *issue)
-	}
+	// task that stands where the issue stands (scopeOfAgent's standingScopeOn), whose phase the role
+	// works or not.
+	s, err := e.scopeOfAgent(ctx, tx, *issue, fact.Role, fact.Claim)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -1616,7 +1617,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		// A merge owed to the role whose claim failed is asked again at the ready of that role's
 		// next launch (askAgainAtLaunch), and the notice its failure sends says so (owedAskClause),
 		// after the role's own clauses, so the "it" of noStartOfItsOwn still names the role.
-		owed, err := e.owedAskClause(ctx, tx, view, fact.Role, fact.Claim)
+		owed, err := e.owedAskClause(ctx, tx, view, s.plan, fact.Role, fact.Claim)
 		if err != nil {
 			return intake.Result{}, err
 		}
@@ -2170,12 +2171,9 @@ func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.Session
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	// The walk of the task whose step the claim runs (scopeOfAgent), else of the task that stands
-	// where the issue stands (standingScope).
-	s, ok, err := e.scopeOfAgent(ctx, tx, *issue, fact.Role, fact.Claim)
-	if err == nil && !ok {
-		s, err = e.standingScope(ctx, tx, *issue)
-	}
+	// The walk of the task whose step the claim runs, else of the task that stands where the issue
+	// stands (scopeOfAgent).
+	s, err := e.scopeOfAgent(ctx, tx, *issue, fact.Role, fact.Claim)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -2920,19 +2918,17 @@ func (e *Engine) stepMovedRefusal(ctx context.Context, tx pgx.Tx, s TaskScope, r
 // queues, so the claim forgets its recorded session in the retry that start makes and no refusal
 // above can leave a session discarded for a restart that never happened. An issue its plan holds
 // is refused as the architect's retry is (planHoldRefusal). The phase is that of the step the claim
-// runs, or of the held or stopped task whose step has that claim (scopeOfAgent), read for that
-// step's task, so the restart releases and starts that task alone; a claim that runs no step is
-// read on the task that stands where the issue stands (standingScope), whose phase the role works
-// or not.
+// runs, or of the held or stopped task whose step has that claim, read for that step's task, so the
+// restart releases and starts that task alone; a claim that runs no step of the plan and stands at
+// no held or stopped one is read on the task that stands where the issue stands, whose phase the
+// role works or not. scopeOfAgent reads all three on one read of the plan, the last through
+// standingScopeOn.
 func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.RestartPhase) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	s, ok, err := e.scopeOfAgent(ctx, tx, *issue, fact.Role, fact.Claim)
-	if err == nil && !ok {
-		s, err = e.standingScope(ctx, tx, *issue)
-	}
+	s, err := e.scopeOfAgent(ctx, tx, *issue, fact.Role, fact.Claim)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -4252,7 +4248,10 @@ func lostStop(issue record.Issue, w Walk, lost record.TaskPlace, d plan.Deployme
 // (planHold) has nothing to stop: a todo on its root keeps it stopped while one of its steps names
 // a lost role (keepLostStop). A task whose stop cannot stand where its issue stands now (a root
 // that waits on a person before its first step) is passed over with one log line: the move into
-// its first step stops it then (transition's lostAt).
+// its first step stops it then (transition's lostAt). A stop writes the issue and its task
+// (stopTask's putScope), so each task of the issue after a stop is read again (scopeAgain) before
+// it is judged and stopped: the stop of a plan of several tasks acts on the record as the stops
+// before it left it, its issue's status among it.
 func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
 	issues, err := e.store.Issues(ctx, tx)
 	if err != nil {
@@ -4268,7 +4267,13 @@ func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
 		if err != nil {
 			return err
 		}
+		wrote := false
 		for _, s := range scopes {
+			if wrote {
+				if s, err = e.scopeAgain(ctx, tx, s); err != nil {
+					return err
+				}
+			}
 			if planHold(s.issue, s.walk.Stored) {
 				continue
 			}
@@ -4283,7 +4288,9 @@ func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
 			if refusal != nil {
 				e.logOnCommit(ctx, "workflow: a task whose step names a role the deployment no longer defines is not stopped where it stands",
 					"issue", issue.Key, "task", s.walk.Task, "step", lost.Position, "reason", refusal.Message)
+				continue
 			}
+			wrote = true
 		}
 	}
 	return nil

@@ -84,13 +84,19 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		if fact.Claim != "" && fact.Claim != token {
 			return intake.Result{}, nil
 		}
-		if err := e.askAgainAtLaunch(ctx, tx, *issue, fact, token); err != nil {
+		// The plan of the run is read once, for the ask's and the hold's task (agentTask) and the
+		// scope of the ready's step (ScopeOfStepOn).
+		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.holdSentWorker(ctx, tx, *issue, fact.Role); err != nil {
+		if err := e.askAgainAtLaunch(ctx, tx, *issue, stored, fact, token); err != nil {
 			return intake.Result{}, err
 		}
-		return intake.Result{}, e.readyWorkerTask(ctx, tx, *issue, fact, token)
+		if err := e.holdSentWorker(ctx, tx, *issue, stored, fact.Role); err != nil {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, e.readyWorkerTask(ctx, tx, *issue, stored, fact, token)
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		if issue.Lingers() || record.OutOfWorkflow(issue.Status) {
@@ -301,8 +307,9 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // its work, so a level claim's resume is no new work and goes at once, while an owed entry's work
 // is work the claim does not have, and its start waits until the issue holds a slot again, as the
 // slot repair's does (admit's resumeSlottedWorkers). The rule is "Admission and the `legion`
-// label" in docs/site/src/content/docs/legion/concepts.md.
-func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.ClaimReady, token claim.Token) error {
+// label" in docs/site/src/content/docs/legion/concepts.md. stored is the plan of issue's run, which
+// claimReady read once for the ready.
+func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, fact intake.ClaimReady, token claim.Token) error {
 	if record.OutOfWorkflow(issue.Status) {
 		return nil
 	}
@@ -311,9 +318,9 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		return nil
 	}
 	role := step.Role
-	// The step's worker is given its task on the scope of its step's task (ScopeOfStep), at the
+	// The step's worker is given its task on the scope of its step's task (ScopeOfStepOn), at the
 	// phase its step runs as.
-	scope, err := ScopeOfStep(ctx, e.store, tx, issue, step)
+	scope, err := ScopeOfStepOn(issue, stored, step)
 	if err != nil {
 		return err
 	}
