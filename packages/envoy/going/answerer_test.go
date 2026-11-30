@@ -635,6 +635,52 @@ func TestTheShortAnswerBesideAChartItsReadCannotFillGivesTheCounts(t *testing.T)
 	}
 }
 
+// TestTheShortAnswerOfNoAnswerToAChartItsReadHoldsIsAskedToRead: words that ask for a chart name
+// the block kind and the reads that fill it, so a reply that says Dispatch holds no answer, draws no
+// block and was written before the run made any of those reads is asked once more to make the read
+// and answer from it, as such a reply beside a chart whose read the run has not made is. The reader
+// is shown the reply with the counts, and no word of the refused one.
+func TestTheShortAnswerOfNoAnswerToAChartItsReadHoldsIsAskedToRead(t *testing.T) {
+	const (
+		words    = "Show a chart of the DEMO project's issues by status."
+		noAnswer = "Dispatch holds no answer to the question."
+		counts   = "DEMO has 3 issues in progress and 2 done."
+	)
+	chart := goingtest.Block{Kind: going.BlockChart, Title: "DEMO by status",
+		Spec: `{"source":"read_progress","params":{"project":"DEMO"},"table":"statuses","x":"status","y":"count"}`}
+	read := goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_read", Name: going.ReadProgress, Arguments: `{"project":"DEMO"}`}}}
+	model := goingtest.NewModel(t,
+		goingtest.Reply{Final: &goingtest.Final{Answer: noAnswer}, Chunk: 5},
+		read,
+		goingtest.Reply{Final: &goingtest.Final{Answer: counts, Block: chart}, Chunk: 5})
+	answerer := testAnswerer(t, model, going.AnswererConfig{})
+	stream := &answerStream{}
+	request := testReads().request(words, stream)
+	reads := 0
+	request.Reads = map[string]going.ReadFunc{going.ReadProgress: func(context.Context, json.RawMessage) (going.Read, error) {
+		reads++
+		return going.Read{Tables: map[string][]map[string]any{"statuses": {
+			{"status": "in_progress", "count": 3},
+			{"status": "done", "count": 2},
+		}}}, nil
+	}}
+	if err := answerer.Run(t.Context(), request, stream.emit); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	stream.ended(t)
+	if got := model.Calls(); got != 3 {
+		t.Fatalf("model served %d calls, want 3: a reply of no answer to words that ask for a chart, written before the run made the chart's read, is asked to make that read", got)
+	}
+	if reads != 1 {
+		t.Errorf("the run read the progress %d times, want 1", reads)
+	}
+	// The text frames escape every punctuation byte, the full stop among them.
+	if got, want := stream.text(), strings.ReplaceAll(counts, ".", `\.`); got != want {
+		t.Errorf("the reader was shown %q, want the reply with the counts alone, %q", got, want)
+	}
+}
+
 // TestTheShortAnswerOfNoAnswerBesideNoBlockIsAccepted: an answer that says Dispatch holds no answer
 // and draws no block is what the rules ask for where the items and reads hold none, so the run
 // accepts it at once, with one model call, and the reader is shown it whole once its reply ends.
