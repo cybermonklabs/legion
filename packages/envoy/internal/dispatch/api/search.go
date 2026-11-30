@@ -1566,9 +1566,10 @@ const (
 // beside the meaning statement's own search_shape. keyword is a keyword read whose answer decided
 // a search whose meaning statement ran out: marked hits on a 200, or a 503 SEARCH_TIMEOUT where the
 // read failed or found nothing (runMeaningSearchWithFallback, runHedgedMeaningSearch).
-// keyword-cancelled is a keyword read a hedged search started beside its meaning statement and
-// cancelled once the meaning answer came in time, so the search answered as if no read had run
-// (runHedgedMeaningSearch). A line with neither ran no second statement.
+// keyword-cancelled is written where, after the hedge started the keyword read, the meaning
+// statement answered or failed otherwise than at its bound, and the search discarded the read,
+// cancelling it if it still ran; on a 200 that is a full answer (runHedgedMeaningSearch). A line
+// naming neither ran no keyword read beside or after its meaning statement.
 const (
 	searchFallbackKeyword          = searchShapeKeyword
 	searchFallbackKeywordCancelled = "keyword-cancelled"
@@ -1908,7 +1909,7 @@ func (s *server) runSearch(ctx context.Context, parameters searchParameters) (mo
 // whatever that setting is.
 func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters searchParameters, vector []float32) (model.SearchResponse, error) {
 	if _, atCut := asof.CutFrom(ctx); !atCut && s.deps.SearchHedgeAfter > 0 {
-		return s.runHedgedMeaningSearch(ctx, parameters, vector, s.deps.SearchHedgeAfter)
+		return s.runHedgedMeaningSearch(ctx, parameters, vector)
 	}
 	started := time.Now()
 	response, err := s.runMeaningSearch(ctx, parameters, vector)
@@ -1953,33 +1954,35 @@ func logMeaningStatementEnded(ctx context.Context, parameters searchParameters, 
 }
 
 // runHedgedMeaningSearch is runMeaningSearchWithFallback for a search of the present on a server
-// that sets Deps.SearchHedgeAfter, hedgeAfter here. It runs the meaning statement under
-// searchStatementBound, as every search of the present does, and once that statement has run for
-// hedgeAfter it starts the keyword statement beside it on a second connection of the pool
-// (runKeywordSearch, in a transaction of its own) under what is left of the bound, so the two end
-// within the bound together. A meaning statement that answers before hedgeAfter runs no second
-// statement, and one that Postgres ended before then (an operator's pg_cancel_backend) starts the
-// keyword read at once, under what is left of the bound.
+// that sets Deps.SearchHedgeAfter. It runs the meaning statement under searchStatementBound, as
+// every search of the present does, and once that statement has run for Deps.SearchHedgeAfter it
+// starts the keyword statement beside it on a second connection of the pool (runKeywordSearch, in
+// a transaction of its own) under what is left of the bound, so the two end within the bound
+// together. A meaning statement that answers before then runs no second statement, and one that
+// Postgres ended before then (an operator's pg_cancel_backend) starts the keyword read at once,
+// under what is left of the bound.
 //
 // The meaning answer wins whenever it comes: a meaning statement that answers, or that fails
 // otherwise than at its bound, is answered as it came, and the keyword read the hedge started has
-// lost and is cancelled. Its context ends, pgx closes the connection the statement runs on, and
-// Postgres ends the statement once it finds that connection closed (searchClientConnectionCheck).
-// A meaning statement its bound ended (errSearchTimedOut) is answered once the keyword read has
-// ended: by its hits, marked meaning_timeout, or, where it failed or found nothing, by the meaning
-// statement's own error, the 503 SEARCH_TIMEOUT naming the meaning statement's bound, as
-// runMeaningSearchWithFallback answers it. Keyword hits are served only once Postgres has ended
-// the meaning statement, so the statement they beat has stopped before the search answers.
+// lost and is discarded, and cancelled if it still runs: its context ends, pgx closes the
+// connection the statement runs on, and Postgres ends the statement once it finds that connection
+// closed (searchClientConnectionCheck). A meaning statement its bound ended (errSearchTimedOut) is
+// answered once the keyword read has ended: by its hits, marked meaning_timeout, or, where it
+// failed or found nothing, by the meaning statement's own error, the 503 SEARCH_TIMEOUT naming the
+// meaning statement's bound, as runMeaningSearchWithFallback answers it. Keyword hits are served
+// only once Postgres has ended the meaning statement, so the statement they beat has stopped
+// before the search answers.
 //
 // The meaning statement and the keyword read run side by side, each in a read transaction of its
 // own that takes no lock the other could wait on, so each takes its connection on a hold mark of
 // its own (store.ForConcurrentRead): on the request's one mark the pool would refuse the second
-// (store.ErrNestedAcquire). A search whose meaning statement runs past hedgeAfter therefore holds
-// two of the pool's connections until it answers.
+// (store.ErrNestedAcquire). A search whose meaning statement runs past Deps.SearchHedgeAfter
+// therefore holds two of the pool's connections until it answers.
 //
 // The request line names searchFallbackKeyword where the keyword read's answer decided the search,
-// and searchFallbackKeywordCancelled where the read ran and the meaning answer beat it.
-func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchParameters, vector []float32, hedgeAfter time.Duration) (model.SearchResponse, error) {
+// and searchFallbackKeywordCancelled where the hedge started the read and the meaning statement
+// then decided the search.
+func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchParameters, vector []float32) (model.SearchResponse, error) {
 	meaningCtx, err := store.ForConcurrentRead(ctx)
 	if err != nil {
 		return model.SearchResponse{}, err
@@ -1990,53 +1993,54 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 	}
 	started := time.Now()
 	deadline := started.Add(searchStatementBound)
-	keywordCtx, cancelKeyword := context.WithDeadline(keywordRead, deadline)
 	read := make(chan hedgedKeywordRead, 1)
-	// keywordRan is written once, under start, and read only after a call of start.Do has
-	// returned, which orders the write before the read.
+	// cancelKeyword is nil until a keyword read starts, and ends that read's context. It is
+	// written once, under start, and read only after a call of start.Do has returned, which orders
+	// the write before the read.
 	var start sync.Once
-	keywordRan := false
+	var cancelKeyword context.CancelFunc
 	startKeyword := func() {
 		start.Do(func() {
 			bound := time.Until(deadline)
 			if bound < time.Millisecond {
 				return
 			}
-			keywordRan = true
+			keywordCtx, cancel := context.WithDeadline(keywordRead, deadline)
+			cancelKeyword = cancel
 			go func() {
 				response, err := s.runKeywordSearch(keywordCtx, parameters, bound)
-				read <- hedgedKeywordRead{response: response, err: err}
+				read <- hedgedKeywordRead{response: response, err: err, ended: keywordCtx.Err() != nil}
 			}()
 		})
 	}
-	hedge := time.AfterFunc(hedgeAfter, startKeyword)
+	hedge := time.AfterFunc(s.deps.SearchHedgeAfter, startKeyword)
 	response, err := s.runMeaningSearch(meaningCtx, parameters, vector)
 	hedge.Stop()
 	if !errors.Is(searchFailed(ctx, err), errSearchTimedOut) {
 		// A start the hedge's timer began has ended once this returns, and none begins after it.
 		start.Do(func() {})
-		if keywordRan && parameters.logKey != "" {
-			accesslog.NoteSearchFallback(ctx, searchFallbackKeywordCancelled)
+		if cancelKeyword != nil {
+			if parameters.logKey != "" {
+				accesslog.NoteSearchFallback(ctx, searchFallbackKeywordCancelled)
+			}
+			if !s.keepLosingKeywordRead {
+				cancelKeyword()
+			}
 		}
-		lost := cancelKeyword
-		if s.keepLosingKeywordRead {
-			lost = func() {}
-		}
-		lost()
 		return response, err
 	}
-	defer cancelKeyword()
 
 	shape := logMeaningStatementEnded(ctx, parameters, err)
 	startKeyword()
-	if !keywordRan {
+	if cancelKeyword == nil {
 		return model.SearchResponse{}, err
 	}
+	defer cancelKeyword()
 	if parameters.logKey != "" {
 		accesslog.NoteSearchFallback(ctx, searchFallbackKeyword)
 	}
 	keyword := <-read
-	if keyword.err != nil && keywordCtx.Err() == nil && !searchStatementEnded(keyword.err) {
+	if keyword.err != nil && !keyword.ended && !searchStatementEnded(keyword.err) {
 		slog.WarnContext(ctx, "dispatch search: keyword fallback failed", "error", keyword.err, "search_key", parameters.logKey, "search_shape", shape)
 	}
 	if keyword.err != nil || len(keyword.response.Results) == 0 {
@@ -2048,10 +2052,13 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 }
 
 // hedgedKeywordRead is what the keyword read a hedged search started answered
-// (runHedgedMeaningSearch).
+// (runHedgedMeaningSearch), and whether its context had ended as it answered: the search reads
+// the answer only once the meaning statement has run out, past the context's deadline, so it
+// asks then what runMeaningSearchWithFallback asks of fallbackCtx as its read returns.
 type hedgedKeywordRead struct {
 	response model.SearchResponse
 	err      error
+	ended    bool
 }
 
 // stampSearchPostMarks sets the marks of each comment and message hit of results whose author

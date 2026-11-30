@@ -16,8 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -75,14 +73,7 @@ type searchAtCutWorld struct {
 // newSearchAtCutWorld starts the server and writes project with an issue of title and spec.
 func newSearchAtCutWorld(t *testing.T, project, title, spec string) *searchAtCutWorld {
 	t.Helper()
-	return newSearchAtCutWorldOn(t, nil, project, title, spec)
-}
-
-// newSearchAtCutWorldOn is newSearchAtCutWorld on a pool tracer traces (testServerOptions.tracer);
-// a nil tracer leaves the pool untraced.
-func newSearchAtCutWorldOn(t *testing.T, tracer pgx.QueryTracer, project, title, spec string) *searchAtCutWorld {
-	t.Helper()
-	return newSearchAtCutWorldWith(t, testServerOptions{tracer: tracer}, project, title, spec)
+	return newSearchAtCutWorldWith(t, testServerOptions{}, project, title, spec)
 }
 
 // newSearchAtCutWorldWith is newSearchAtCutWorld on a server built with options, whose embedder
