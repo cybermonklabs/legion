@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+    The daemon reads which tasks of a plan merge by themselves (`plan.Merging`): each task whose
+    block says `merges="true"`, and each task of the top level that no task needs. Over a stored
+    plan it reads the same rule without the tasks that left the workflow, whether a task's work
+    merged (a task done at its merge), and the tasks that merge with each left task as it stood
+    before it left. Nothing acts on more than one such task yet: `register_plan` still refuses a
+    task that merges when another task of the plan needs it.
+time: 2026-11-30T08:41:05Z
+custom:
+    Issue: INFRA-4116
