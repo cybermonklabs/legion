@@ -504,7 +504,7 @@ function backwardMoveCall(entry: TranscriptEntry): boolean {
 
 /**
  * Reads a session's answers about the merge in transcript order, before the role's own
- * `request_backward_move` call. A cut GitHub result with no usable answer leaves the read
+ * `request_backward_move` call. A cut GitHub result gives no answer and leaves the transcript
  * `unread`. A complete result with no payload about the merge gives no answer. A `gh pr merge`
  * that GitHub refused in its own words (MERGE_REFUSAL_WORDS) gives a `blocked` answer about the
  * head its own `--match-head-commit` names. The transcript joins each result to the call by id.
@@ -528,6 +528,10 @@ export function transcriptReadOf(
     if (call === undefined) continue;
     const read = githubRead(call, options.apiHosts);
     if (read === null) continue;
+    if (entry.resultLength !== undefined && entry.resultLength > STORE_RESULT_BYTES) {
+      state = "unread";
+      continue;
+    }
     if (read.merge !== null && entry.isError === true && refusedByGitHub(entry.text ?? "")) {
       answers.push({
         source: "transcript",
@@ -538,15 +542,7 @@ export function transcriptReadOf(
       });
       continue;
     }
-    const text = entry.text ?? "";
-    const payload = answerOfPayload(text);
-    if (
-      entry.resultLength !== undefined &&
-      entry.resultLength > STORE_RESULT_BYTES &&
-      (payload === null || payload.head === null || payload.value === "indeterminate")
-    ) {
-      state = "unread";
-    }
+    const payload = answerOfPayload(entry.text ?? "");
     if (payload === null) continue;
     answers.push({
       source: "transcript",

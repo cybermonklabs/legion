@@ -76,8 +76,10 @@ Two errors are possible, and the count avoids both by leaving a return `pending`
   a block that GitHub never showed.
 
 If no eligible answer establishes or contradicts a block you confirm, the return stays `pending`
-and prevents the window from passing. If the last eligible answer is `clear` and the complete
-timeline has no item after it, the return counts against R23 when you identify the role's own defect.
+and prevents the window from passing. If the last eligible answer is `clear`, consider only
+timeline items about the same head. The answer contradicts the block if the complete timeline
+has no item after it or at its time and no item whose time cannot be compared with the answer's.
+If the answer contradicts the block and you identify the role's own defect, the return counts against R23.
 Answer what the reason states. The records, not your answer alone, decide what holds.
 
 ## The form of a reading

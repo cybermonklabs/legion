@@ -2055,39 +2055,103 @@ describe("collect and resolve with local readers", () => {
     expect(collectedReturn(out).sources.timeline).toBe("unread");
   });
 
-  test("a GitHub result cut before its deciding fields leaves the transcript unread", async () => {
-    const out = scratch();
-    const clear = JSON.stringify({
-      body: "x".repeat(41_000),
-      head: { sha: HEAD },
-      mergeable: true,
-      mergeable_state: "clean",
-    });
-    const resultRow = (id: string, minute: string, result: string) => ({
-      session_id: merge.session,
-      call_id: id,
-      tool: "bash",
-      command: "gh api repos/acme/example/pulls/41",
-      started_at: `2026-11-20 10:${minute}:00`,
-      ended_at: `2026-11-20 10:${minute}:01`,
-      result: result.slice(0, 40_000),
-      result_length: String(Buffer.byteLength(result)),
-    });
-    const rows = [resultRow("blocked", "20", CONFLICTING), resultRow("clear", "40", clear)];
-    await collectFromStandIns(out, {
-      record: merge,
-      timeline: () => emptyPage,
-      tq: `case "$4" in
-  *'substring(text, 1, 40000)'*'length(text)'*) printf '%s\\n' '${rows.map((row) => JSON.stringify(row)).join("\n")}' ;;
+  const storeResultBytes = 40_000;
+
+  const resultRow = (id: string, minute: string, result: string) => ({
+    session_id: merge.session,
+    call_id: id,
+    tool: "bash",
+    command: "gh api repos/acme/example/pulls/41",
+    started_at: `2026-11-20 10:${minute}:00`,
+    ended_at: `2026-11-20 10:${minute}:01`,
+    result: result.slice(0, storeResultBytes),
+    result_length: String(Buffer.byteLength(result)),
+  });
+
+  function storeResults(rows: Record<string, unknown>[]): string {
+    const jsonLines = rows.map((row) => JSON.stringify(row)).join("\n");
+    return `case "$4" in
+  *'substring(text, 1, ${storeResultBytes})'*'length(text)'*) printf '%s\\n' '${jsonLines}' ;;
   *'request_backward_move'*) exit 0 ;;
   *) exit 2 ;;
-esac`,
+esac`;
+  }
+
+  test("a changes-requested review created before the return but submitted after it gives no answer", async () => {
+    const out = scratch();
+    await collectFromStandIns(out, {
+      record: merge,
+      tq: storeResults([resultRow("pull", "20", "{}")]),
+      timeline: () => ({
+        ...emptyPage,
+        nodes: [
+          {
+            __typename: "PullRequestReview",
+            state: "CHANGES_REQUESTED",
+            createdAt: "2026-11-20T10:50:00Z",
+            submittedAt: "2026-11-20T11:10:00Z",
+            commit: { oid: HEAD },
+          },
+        ],
+      }),
     });
     const ret = collectedReturn(out);
-    expect(ret.answers.map((answer) => answer.value)).toEqual(["blocked"]);
-    expect(ret.sources.transcript).toBe("unread");
-    expect(ret.causes).toEqual([{ cause: "merge-blocked", state: "unread", step: 2 }]);
+    expect(ret.sources).toMatchObject({ transcript: "read", timeline: "read" });
+    expect(ret.causes).toEqual([{ cause: "merge-blocked", state: "undetermined", step: 4 }]);
+    expect(ret.answers).toEqual([]);
   });
+
+  const cutResults = [
+    {
+      where: "before its deciding fields",
+      row: resultRow(
+        "cut",
+        "40",
+        JSON.stringify({
+          body: "x".repeat(storeResultBytes),
+          head: { sha: HEAD },
+          mergeable: true,
+          mergeable_state: "clean",
+        })
+      ),
+    },
+    {
+      where: "between mergeable and mergeable_state",
+      row: resultRow(
+        "cut",
+        "40",
+        JSON.stringify({
+          head: { sha: HEAD },
+          body: "x".repeat(storeResultBytes - 100),
+          mergeable: true,
+          rebaseable: true,
+          mergeable_state: "blocked",
+        })
+      ),
+    },
+    {
+      where: "after a merge refusal",
+      row: {
+        ...resultRow("cut", "40", `GraphQL: required status check ${"x".repeat(storeResultBytes)}`),
+        command: `gh pr merge 41 --squash --match-head-commit ${HEAD}`,
+        is_error: true,
+      },
+    },
+  ];
+  for (const { where, row } of cutResults) {
+    test(`a GitHub result cut ${where} leaves the transcript unread`, async () => {
+      const out = scratch();
+      await collectFromStandIns(out, {
+        record: merge,
+        timeline: () => emptyPage,
+        tq: storeResults([resultRow("blocked", "20", CONFLICTING), row]),
+      });
+      const ret = collectedReturn(out);
+      expect(ret.sources.transcript).toBe("unread");
+      expect(ret.answers.map((answer) => answer.value)).toEqual(["blocked"]);
+      expect(ret.causes).toEqual([{ cause: "merge-blocked", state: "unread", step: 2 }]);
+    });
+  }
 
   test("resolve refuses each live reader who skips any planted return", async () => {
     const out = scratch();
