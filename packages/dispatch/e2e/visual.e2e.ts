@@ -103,6 +103,10 @@ import { reviewSessions } from "./workspace";
  *  paid once rather than twice, and each shot names its scheme. */
 const SCHEMES = ["light", "dark"] as const;
 
+/** How many times a touch row grows its viewport to the page's height before it gives up: a
+ *  page whose height follows its viewport's without end fails its row and names each height. */
+const TOUCH_HEIGHT_READS = 5;
+
 /** The stylesheet each shot is taken under, which paints every `<time>` over (the mask list
  *  below says why it is painted and not masked). */
 const TIME_PAINT = fileURLToPath(new URL("./visual-time.css", import.meta.url));
@@ -362,13 +366,35 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
       }
 
       // Chromium's capture beyond the viewport lays the page out without touch emulation, so
-      // the page drawn for it loses `(any-pointer: coarse)` and the 44 px floor: every phone
-      // row of CI run 46419021218 lost it in light and dark, while the live page kept it. A shot
-      // that fits the viewport keeps touch on, so the viewport takes the whole page's height.
-      const height = await page.evaluate(() => document.documentElement.scrollHeight);
+      // the page drawn for it loses `(any-pointer: coarse)`: its 44 px floor, and each control
+      // that `(hover: none)` shows, such as an Inbox thread row's Dismiss. Every phone row of CI
+      // run 46419021218 lost the floor in light and dark, while the live page kept it. A shot that
+      // fits the viewport keeps touch on, so the viewport takes the page's whole height, read again
+      // after each resize until it holds, at most `TOUCH_HEIGHT_READS` times. The cost: a layout
+      // that reads the viewport's height draws at the grown height, as no phone draws it - the
+      // issues table sizes its box from the window (`DataTable.tsx`, `layout.boxHeight`) and so
+      // draws every row, and the review sheet fixed to the viewport's bottom stands at the page's
+      // foot (CI run 46429971425's `priority` and `issue-spec` rows).
+      const heights: number[] = [];
       try {
-        await page.setViewportSize({ width: touchViewport.width, height });
-        await nextFrames(page);
+        // The route has settled, waited for above, so this height is the page's own.
+        let height = await page.evaluate(() => document.documentElement.scrollHeight);
+        heights.push(height);
+        for (let read = 1; read <= TOUCH_HEIGHT_READS; read++) {
+          await page.setViewportSize({ width: touchViewport.width, height });
+          await nextFrames(page);
+          // Two frames after the resize, so the layout it caused is the one read here.
+          const grown = await page.evaluate(() => document.documentElement.scrollHeight);
+          heights.push(grown);
+          if (grown === height) break;
+          height = grown;
+        }
+        const [last, before] = [heights.at(-1), heights.at(-2)];
+        if (last !== before) {
+          throw new Error(
+            `${name}: the page's height did not hold within ${TOUCH_HEIGHT_READS} resizes: ${heights.join(", ")} px`
+          );
+        }
         await expect.soft(page).toHaveScreenshot(name, screenshotOptions);
       } finally {
         await page.setViewportSize(touchViewport);
