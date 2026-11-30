@@ -187,12 +187,12 @@ const (
 //     also signals after each LISTEN), one Refresh under the same lease with no period. A wake
 //     during a pass or a refresh is kept, so a move a running read began too early for is read
 //     after it. A complete pass that succeeds serves every wake before it began, since it reads
-//     all a refresh reads; one that fails, or that another process served, is followed by a
-//     refresh a gap later. An attempt that runs neither, its lease held elsewhere, is tried again
-//     a gap later, each try writing duty.Exclusive's skip line, as every leased woken loop's does.
-//     A refresh selects what is due from the facts rows, so a wake whose refresh did not run is
-//     not lost. A refresh that fails is not tried again on its own: the next wake or the next
-//     complete pass reads again.
+//     all a refresh reads; one that fails is followed by a refresh a gap later, and a period
+//     another process served by a refresh at once. An attempt that runs neither, its lease held
+//     elsewhere, is tried again a gap later, each try writing duty.Exclusive's skip line, as every
+//     leased woken loop's does. A refresh selects what is due from the facts rows, so a wake whose
+//     refresh did not run is not lost. A refresh that fails is not tried again on its own: the next
+//     wake or the next complete pass reads again.
 func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
 	if r == nil || len(r.repos) == 0 {
 		return
@@ -263,12 +263,12 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 //     (recordWindowReview), so a writer's approval counts once GitHub says the reviewer can write
 //     to the repository, and an approval of an account that cannot write never does.
 //
-// A pull request whose reviews are unread waits for the complete pass, which reads its reviews
-// whatever they hold: a read that failed or was refused, or one past windowReviewPages, is not
-// read again on every wake. One deadline (windowPassTimeout), one pace and one log line cover the
-// whole refresh. A rate limit or the deadline ends it; any other failure of one read leaves the
-// other reads to run. Run calls it under the lease; a caller that runs no Run, a test harness, may
-// call it directly.
+// A pull request whose reviews are unread waits for the complete pass, which reads it, by the
+// search or directly (readRetained), whether or not it still holds an approval or a queue place: a
+// read that failed or was refused, or one past windowReviewPages, is not read again on every wake.
+// One deadline (windowPassTimeout), one pace and one log line cover the whole refresh. A rate limit
+// or the deadline ends it; any other failure of one read leaves the other reads to run. Run calls
+// it under the lease; a caller that runs no Run, a test harness, may call it directly.
 func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
@@ -693,16 +693,18 @@ func (r *WindowReconcile) readApproved(ctx context.Context, repo windowRepo, cos
 	}
 }
 
-// readRetained reads directly (readDirect) each pull request Dispatch holds with an APPROVED
-// review, one a writers-only read answered or one an event recorded that no such read has answered
-// yet, or as queued, that the search did not return and that is not closed: the search index can
-// trail an approval, so only a direct read changes such a row.
+// readRetained reads directly (readDirect) each pull request the search did not return and that is
+// not closed, of those Dispatch holds with an APPROVED review, one a writers-only read answered or
+// one an event recorded that no such read has answered yet, as queued, or with its reviews unread.
+// The search index can trail an approval, so only a direct read changes such a row. And only a read
+// that answers clears a pull request's reviews from unread, no event does, so one whose approval
+// went after a failed read is read here too, else the mark would outlive the approval.
 func (r *WindowReconcile) readRetained(ctx context.Context, repo windowRepo, seen map[int]bool, cost *windowPassCost) error {
 	rows, err := r.pool.Query(ctx, `
 		select number from pull_request_reviews where repo = $1 and state = 'APPROVED'
-		union select number from pull_request_window_facts where repo = $1 and queued
+		union select number from pull_request_window_facts where repo = $1 and (queued or $2 = any(unread))
 		except select number from pull_request_heads where lower(repo) = lower($1) and state <> 'open'
-		order by number`, repo.full)
+		order by number`, repo.full, mergewindow.UnreadReviews)
 	if err != nil {
 		return err
 	}

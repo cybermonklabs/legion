@@ -460,11 +460,15 @@ func periodServed(ctx context.Context, conn *pgxpool.Conn, name string, due time
 // falls in, whichever process ran it: the record Exclusive reads before a pass and writes after
 // one (readPeriod). It is the evidence a loop whose Exclusive answered false reads to tell a period
 // another process served from a lease another process holds for other work under the same name,
-// which serves no period. A period of zero or less is never served.
+// which serves no period. A period of zero or less is never served. The read ends with ctx or at
+// leaseCallTimeout, the bound of Exclusive's own read of the record: a woken loop's context has no
+// deadline, and a read with none waits on a half-open connection until TCP gives up.
 func PeriodServed(ctx context.Context, db LeaseReader, name string, due time.Time, period time.Duration) (bool, error) {
 	if period <= 0 {
 		return false, nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, leaseCallTimeout)
+	defer cancel()
 	var served bool
 	err := db.QueryRow(ctx, readPeriod, passKey(name, period), period.Nanoseconds(), periodBoundary(due, period), name).Scan(&served)
 	return served, err

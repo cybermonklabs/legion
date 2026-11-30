@@ -21,7 +21,7 @@ The refresh reads repositories with a queue move due and pull requests with revi
 The same loop attempts a complete read every five minutes to recover missed events.
 A sibling's refresh does not satisfy a due complete read under the shared `merge-window-reconcile` lease.
 A failed queue read marks queue membership unread.
-A failed direct or paginated writers-only read marks the affected reviews unread.
+A failed direct or paginated writers-only read marks the affected reviews unread until the next complete read reads those pull requests again, approved or not.
 A failed or absent read of the CI record marks the head's checks unread.
 A failed search or rules read does not advance the repository's last complete read time.
 `ReadWindow` returns facts for each selected current head and the layer on each head branch.
