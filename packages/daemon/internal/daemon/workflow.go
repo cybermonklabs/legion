@@ -1069,7 +1069,8 @@ func (w *workflowRuntime) queueGatedStepsPublish(ctx context.Context) error {
 // and issue (readBasis), which the workflow judges by its one verdict (workflow's judgeBasisRead),
 // so the person's approval of the version opens the step and a changes request, a newer version,
 // the request's close or the ancestor's leave ends its wait (dispatch://INFRA-3320, R1). The seeds
-// carry their roots' generations, read in one query (IssuesOf) where any step waits so and in none
+// carry their roots' generations, which the pass reads once (record.ReadIssuesAndTreeRoots, the
+// read the gate seeds below share) where any step waits so or any gate reads closed, and not at all
 // otherwise, and run on each root's lifecycle lane once the outbox attaches. An issue Dispatch
 // shows done is left out by the read (record.GatedIssues), as its gates are left out of the
 // publication. A restart loop that queues a second seed beside one still waiting costs one more
