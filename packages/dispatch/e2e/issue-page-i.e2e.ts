@@ -2234,12 +2234,8 @@ function caretAgainstFirstLine(
 
 // A key pressed just after the page places the caret reaches the editor. The page puts the caret
 // in the row's block as the editable takes the focus (`caretInBlock`), and ProseMirror's focus
-// handler checks the page's caret 20 ms after that focus: where the editor had not read the caret
-// yet, it wrote its own selection over it. On a busy page that check runs late, after a key the
-// reader pressed straight after the placement: End had moved the caret to the line's end, the
-// browser had not yet reported that move, and the check put the caret back at the block's start,
-// so the key was lost. The check now reads the caret where a key came in between
-// (patches/prosemirror-view@1.42.3.patch). The row holds both sides of that race itself, and no
+// handler checks the page's caret 20 ms after that focus (patches/prosemirror-view@1.42.3.patch).
+// The row holds both sides of the race between that check and a key pressed before it, and no
 // time decides it: the editor's check waits until the row runs it, and the browser's reports of a
 // caret's move are held, so the editor has read no move of End's when the check runs. The
 // statement is one run with no space in it, which the box breaks at its width.

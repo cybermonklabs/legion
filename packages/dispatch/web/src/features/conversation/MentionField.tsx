@@ -270,8 +270,6 @@ export function MentionField({
     owedCaret.current = { acted: abortOnReaderAct(), caret: after.caret, text: after.text };
     onChange({ body: after.text });
   };
-  // The commit that draws a pick's text into the box sets the caret the pick owes (`takePick`),
-  // unless the reader has acted since the pick.
   useLayoutEffect(() => {
     const owed = owedCaret.current;
     if (owed === undefined || owed.text !== body) return;
