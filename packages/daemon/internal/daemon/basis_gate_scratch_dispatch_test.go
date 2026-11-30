@@ -1654,11 +1654,17 @@ func repairTickInsideSignOff(r *personHandoverRig, ticks chan<- time.Time, key s
 }
 
 // c5's second half (R1 across projects): sign_off and close_root refuse an open child of another
-// project filed after the last controller tick, naming it, and sign_off takes the issue once that
-// child is in icebox. LEGION-1 stands in accepting after a tick, Dispatch showing needs_review;
-// OTHR-5, in triage, is then put under it and no tick runs. LEGION-2 stands at admitted, and
-// OTHR-6, in triage, is put under it after the tick. Only LEGION's daemon runs: OTHR is a project
-// of the same Dispatch whose daemon this proof needs no part of.
+// project filed after the last controller tick, naming it, and each takes the issue once that
+// child is in icebox: the sign-off moves it to retro, and the close writes it done and lingers
+// its tree. LEGION-1 stands in accepting after a tick, Dispatch showing needs_review; OTHR-1, in
+// triage, is then put under it and no tick runs. LEGION-2 stands at admitted, and OTHR-2, in
+// triage, is put under it after the tick. Only LEGION's daemon runs: OTHR is a project of the same
+// Dispatch whose daemon this proof needs no part of. The close is taken over the iceboxed child
+// with Dispatch's parent status rule off (DISPATCH_PARENT_STATUS_RULE), as the scratch Dispatch
+// runs it. With that rule on, Dispatch refuses a done over any child that is not done, an
+// iceboxed one included (PARENT_STATUS_CONFLICT), and close_root answers SIGNOFF_CHILD_OPEN
+// naming that child, which TestACloseRootRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt
+// (internal/api) holds.
 func TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick(t *testing.T) {
 	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past; its five callers already parallel carry that risk until the rig waits on the events instead (#5735).
 	ticks := make(chan time.Time)
@@ -1683,7 +1689,7 @@ func TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick(t *tes
 		t.Fatalf("%s stands at %s after the tick, want accepting", accepting.Key, standing)
 	}
 
-	// OTHR-5 filed under the issue in accepting after the tick; no tick runs.
+	// OTHR-1 filed under the issue in accepting after the tick; no tick runs.
 	filed := inOther("Tidal gauge calibration")
 	r.mustLinkAcross(filed.Key, accepting.Key)
 	status, refusal := r.architectCall("/legion/v1/signoff", map[string]any{"grantId": acceptingGrant(), "issue": accepting.Key})
@@ -1698,7 +1704,7 @@ func TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick(t *tes
 	}
 	t.Logf("the sign-off of %s was refused: %s", accepting.Key, refusal.Error)
 
-	// OTHR-5 in icebox: the sign-off takes the issue.
+	// OTHR-1 in icebox: the sign-off takes the issue.
 	r.setStatus(filed.Key, "icebox")
 	if status, refusal := r.architectCall("/legion/v1/signoff", map[string]any{"grantId": acceptingGrant(), "issue": accepting.Key}); status != http.StatusOK {
 		t.Fatalf("the sign-off of %s with %s in icebox = %d %+v, want 200", accepting.Key, filed.Key, status, refusal)
@@ -1710,7 +1716,7 @@ func TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick(t *tes
 		t.Fatalf("Dispatch shows %s %s after its sign-off, want retro", accepting.Key, shown)
 	}
 
-	// OTHR-6 filed under the admitted root after the tick.
+	// OTHR-2 filed under the admitted root after the tick.
 	under := inOther("Buoy maintenance roster")
 	r.mustLinkAcross(under.Key, admitted.Key)
 	status, refusal = r.architectCall("/legion/v1/roots/close", map[string]any{"grantId": admittedGrant(), "issue": admitted.Key,
@@ -1725,6 +1731,22 @@ func TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick(t *tes
 		t.Fatalf("Dispatch shows %s %s after its refused close, want in_progress", admitted.Key, shown)
 	}
 	t.Logf("the close of %s was refused: %s", admitted.Key, refusal.Error)
+
+	// OTHR-2 in icebox: the close takes the issue, and the daemon parks it in done and lingers its
+	// tree.
+	r.setStatus(under.Key, "icebox")
+	if status, refusal := r.architectCall("/legion/v1/roots/close", map[string]any{"grantId": admittedGrant(), "issue": admitted.Key,
+		"reason": "The human decided no change is needed."}); status != http.StatusOK {
+		t.Fatalf("the close of %s with %s in icebox = %d %+v, want 200", admitted.Key, under.Key, status, refusal)
+	}
+	testwait.Eventually(t, "the daemon to record "+admitted.Key+" done, parked in done and lingering", func() bool {
+		closed := r.record(admitted.Key)
+		return closed.Status == record.DoneStatus && closed.Phase == phase.Done && closed.Lingers()
+	})
+	if shown := r.issue(admitted.Key).Status; shown != "done" {
+		t.Fatalf("Dispatch shows %s %s after its close, want done", admitted.Key, shown)
+	}
+	t.Logf("the close of %s was taken with %s in icebox", admitted.Key, under.Key)
 }
 
 // The real daemon over a real Dispatch: a person closes an issue in accepting, and parks an
