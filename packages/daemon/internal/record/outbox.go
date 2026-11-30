@@ -1215,6 +1215,14 @@ const (
 	ProjectResumedNotice    NoticeKind = "project-resumed"
 	IntakeGaveUpNotice      NoticeKind = "intake-gave-up"
 	ClaimWriteRefusedNotice NoticeKind = "claim-write-refused"
+	// ArchitectEscalationNotice is an architect's escalation to the controller (the `legion`
+	// tool's `escalate`, `POST /legion/v1/escalations`): Role is the architect, and Reason the
+	// architect's words, which say what it needs of the controller.
+	ArchitectEscalationNotice NoticeKind = "architect-escalation"
+	// StallStoppedNotice is a root architect's report that its stall watch stopped short of the
+	// step that would free a stuck tool call (`POST /legion/v1/stall/stopped`): Role is the
+	// architect, and Reason the daemon's own sentence built from the report's typed fields.
+	StallStoppedNotice NoticeKind = "stall-stopped"
 )
 
 // ArchitectStallArm names which reading raised an architect-stalled notice. It is part of the
@@ -3361,8 +3369,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return err
 		}
 	case ControllerNotice:
-		if !controllerOnlyNoticeKind(value.Kind) && !validNoticeKind(value.Kind) {
-			return fmt.Errorf("unknown controller notice kind %q", value.Kind)
+		if _, classed := ControllerNoticeClass(value.Kind); !classed {
+			return fmt.Errorf("unknown controller notice kind %q: it has no class (wake, escalation or alert) in the controller notice table", value.Kind)
 		}
 		if value.Kind == ParkedDecisionNotice {
 			if !validDecisionKind(value.Decision) || value.Root == "" || value.Ref == "" || !PersonActor(value.Actor) {
@@ -4066,16 +4074,66 @@ func validateNoticeStopper(kind NoticeKind, stoppedBy claim.Token) error {
 	return nil
 }
 
-// controllerOnlyNoticeKind says whether kind is a notice for the controller alone, never an
-// architect's.
-func controllerOnlyNoticeKind(kind NoticeKind) bool {
-	switch kind {
-	case TriageNotice, SlotFreeNotice, TodoNotice, TickNotice, ParkedDecisionNotice, UpdateStalledNotice, TreeStalledNotice,
-		ArchitectStalledNotice, MemoryGuardKillNotice, ProjectPausedNotice, ProjectResumedNotice, IntakeGaveUpNotice:
-		return true
-	default:
-		return false
-	}
+// NoticeClass says who acts on a notice. The controller receives wakes and escalations. The
+// daemon's alert route delivers operational alerts outside the controller once it has an alert
+// topic, and the controller receives them only while the route has none.
+type NoticeClass string
+
+// The three classes of a controller notice.
+const (
+	ClassWake       NoticeClass = "wake"
+	ClassEscalation NoticeClass = "escalation"
+	ClassAlert      NoticeClass = "alert"
+)
+
+// controllerNoticeClasses is the class of each kind a controller notice can carry, one row per
+// kind, and the one list of what a controller notice may be: a ControllerNotice of a kind no row
+// classes is refused when its row is built or decoded (validateOutboxPayload).
+//
+// A wake is a kind the controller's job acts on: admission and the tick, a person's decision on
+// a parked tree, the operator's pause and resume, a stopped tree or root architect, the intake's
+// give-ups, a tree root architect whose claim failed (`worker-died`, workflow's claimFailed), a
+// disk no architect will hear of (the daemon's tellControllerOfKeptPod), an update round held
+// past its bound, whose holds the controller lifts or names to the operator
+// (supervision.tellUpdateStalled), a program of the controller's own that the memory guard ended
+// (workflow's controllerMemoryGuardKill), and a run of provider errors, whose session the
+// controller compacts or starts fresh (the daemon's providerErrorRunReached). An escalation is an
+// architect's hand-off: the escalated hold (`held`, workflow's retryOrEscalate) and the
+// architect's own escalation (ArchitectEscalationNotice). An alert is a fault of the deployment
+// that the controller's job does not act on: a refused claim write, a session store that does not
+// answer, a tree root architect's stall whose stop the runtime did not confirm
+// (`worker-stalled`, the daemon's enqueueStallNotice), and a root architect's stall watch that
+// stopped short of the step that would free its stuck call (StallStoppedNotice).
+var controllerNoticeClasses = map[NoticeKind]NoticeClass{
+	TriageNotice:              ClassWake,
+	SlotFreeNotice:            ClassWake,
+	TodoNotice:                ClassWake,
+	TickNotice:                ClassWake,
+	ParkedDecisionNotice:      ClassWake,
+	ProjectPausedNotice:       ClassWake,
+	ProjectResumedNotice:      ClassWake,
+	TreeStalledNotice:         ClassWake,
+	ArchitectStalledNotice:    ClassWake,
+	IntakeGaveUpNotice:        ClassWake,
+	"worker-died":             ClassWake,
+	WorkspaceKeptNotice:       ClassWake,
+	WorkspaceTakenNotice:      ClassWake,
+	UpdateStalledNotice:       ClassWake,
+	MemoryGuardKillNotice:     ClassWake,
+	ProviderErrorsNotice:      ClassWake,
+	"held":                    ClassEscalation,
+	ArchitectEscalationNotice: ClassEscalation,
+	ClaimWriteRefusedNotice:   ClassAlert,
+	"session-store-fault":     ClassAlert,
+	"worker-stalled":          ClassAlert,
+	StallStoppedNotice:        ClassAlert,
+}
+
+// ControllerNoticeClass is kind's class, and false for a kind no row of controllerNoticeClasses
+// classes, which no controller notice may carry.
+func ControllerNoticeClass(kind NoticeKind) (NoticeClass, bool) {
+	class, classed := controllerNoticeClasses[kind]
+	return class, classed
 }
 
 func validSuperviseOp(op SuperviseOp) bool {

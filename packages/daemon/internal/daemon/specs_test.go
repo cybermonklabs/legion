@@ -435,23 +435,25 @@ func TestTheControllersLaunchNamesTheProjectsSlackChannels(t *testing.T) {
 	}
 }
 
-// The daemon's controller is told the project's watched workflows after its Slack channels: each
-// entry as `<owner>/<repo>/<file>` with its events, the runs its session hears while it holds the
-// controller role, and the skill reference that says what a run asks of it. The system prompt is
-// what a turn an Envoy card starts still reads after a compaction, so the line is there rather
-// than in a message. A project that watches none gets no line. No variable of the spec carries
-// the list: the plugin reads it from its registration's answer.
-func TestTheControllersLaunchNamesTheProjectsWatchedWorkflows(t *testing.T) {
+// While the daemon's alert route has no topic, its controller is told the project's watched
+// workflows after its Slack channels: each entry as `<owner>/<repo>/<file>` with its events, the
+// runs its session hears while it holds the controller role, and the skill reference that says
+// what a run asks of it. The system prompt is what a turn an Envoy card starts still reads after
+// a compaction, so the line is there rather than in a message. A project that watches none gets
+// no line, and so does every project once the route has a topic, since the daemon then sends each
+// failed run to that topic and the controller follows none. No variable of the spec carries the
+// list: the plugin reads it from its registration's answer.
+func TestTheControllersLaunchNamesTheWatchedWorkflowsOnlyWhileAlertsHaveNoTopic(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatalf("compose the shipped prompts: %v", err)
 	}
-	launch := func(channels []string, watched []config.WatchedWorkflow) runtime.SpawnSpec {
+	launch := func(channels []string, watched []config.WatchedWorkflow, alertTopic string) runtime.SpawnSpec {
 		t.Helper()
 		s := specs{
 			stateDir: t.TempDir(), project: "s1", prompts: composer, designSteps: config.DesignGateOff.Steps(),
-			slackChannels: channels, watchedWorkflows: watched, appOwners: noAppOwners,
+			slackChannels: channels, watchedWorkflows: watched, alertTopic: alertTopic, appOwners: noAppOwners,
 		}
 		spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: claim.ControllerToken("s1"), Project: "s1", Role: claim.RoleController})
 		if err != nil {
@@ -463,24 +465,27 @@ func TestTheControllersLaunchNamesTheProjectsWatchedWorkflows(t *testing.T) {
 	const line = "Watched workflows: `acme/widgets/x.yaml` (`schedule`, `push`), `Acme/Gadgets/nightly.yml` (`schedule`): " +
 		"your session hears each one's completed runs on its repository's default branch, of the events named, " +
 		"while it holds the controller role. Read skill://legion-controller/references/watched-workflows.md at every start and on each delivered run."
+	const topic = "projects/scratch-project/topics/alerts-to-slack"
 	watched := []config.WatchedWorkflow{
 		{Repository: ghrepo.MustParse("acme/widgets"), File: "x.yaml", Events: []string{"schedule", "push"}},
 		{Repository: ghrepo.MustParse("Acme/Gadgets"), File: "nightly.yml", Events: []string{"schedule"}},
 	}
 	for _, tc := range []struct {
-		name     string
-		channels []string
-		watched  []config.WatchedWorkflow
-		want     string
+		name       string
+		channels   []string
+		watched    []config.WatchedWorkflow
+		alertTopic string
+		want       string
 	}{
-		{"two workflows, after the Slack channels", []string{"C00000000"}, watched,
+		{"two workflows, after the Slack channels", []string{"C00000000"}, watched, "",
 			reach + " Slack channels: `C00000000`: your session hears each one's app mentions while it holds the controller role; " +
 				"answer each in its thread, and nothing from any other channel (skill://legion-controller/references/slack-mentions.md). " + line},
-		{"two workflows and no channel", nil, watched, reach + " " + line},
-		{"no workflow", nil, nil, reach},
+		{"two workflows and no channel", nil, watched, "", reach + " " + line},
+		{"no workflow", nil, nil, "", reach},
+		{"two workflows and an alert topic", nil, watched, topic, reach},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			spec := launch(tc.channels, tc.watched)
+			spec := launch(tc.channels, tc.watched, tc.alertTopic)
 			if spec.Prompt.Addressing != tc.want {
 				t.Errorf("addressing = %q, want %q", spec.Prompt.Addressing, tc.want)
 			}

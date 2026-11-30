@@ -16,7 +16,11 @@ import {
   roleClaimWords,
 } from "@legion/pi-shared/legion-claim-core";
 import type { CommandContext, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
-import { claimEnvoyRole, subscribeLegionNotice } from "@legion/pi-shared/role-claim-bridge";
+import {
+  claimEnvoyRole,
+  legionRoleClaimBridge,
+  subscribeLegionNotice,
+} from "@legion/pi-shared/role-claim-bridge";
 import { claimRefusedForStop } from "@legion/pi-shared/role-claim-stopping";
 import {
   clearStartupTurn,
@@ -32,6 +36,7 @@ import {
   requiredEnvironment,
   requiredSecret,
 } from "./classify";
+import { controllerNoticeReader } from "./controller-notice-reader";
 import { exitAfterHostStop, type HostStopExit } from "./host-stop";
 import { daemonControllerSlackChannels, daemonLaunchedController } from "./slack-channels";
 import {
@@ -166,12 +171,15 @@ export function createControllerSession(
 
   /**
    * Subscribes this process's watched workflows for the session of a claim that has just finished
-   * (`claimWith`), in a task the claim does not wait for (`subscribeWatchedTopics`). Each claim
-   * subscribes the same list for its own session, as each claim subscribes the Slack channels. A
-   * later registration, a session change or the session's stop ends the task. `liveSession` reads
-   * the session the claim's context is on now: a claim that finds it moved off `sessionID` (a
-   * `/new` or `/resume` while the claim ran, past its role claim) starts no task, since the
-   * session change's re-claim found no task of this claim to end, and makes its own.
+   * (`claimWith`), in a task the claim does not wait for (`subscribeWatchedTopics`). The list is
+   * the one the daemon's registration names: a daemon that delivers each failed run of a watched
+   * workflow to its own alert route names none, so the controller follows no GitHub topic, and a
+   * daemon of an earlier release names its project's list. Each claim subscribes the same list for
+   * its own session, as each claim subscribes the Slack channels. A later registration, a session
+   * change or the session's stop ends the task. `liveSession` reads the session the claim's context
+   * is on now: a claim that finds it moved off `sessionID` (a `/new` or `/resume` while the claim
+   * ran, past its role claim) starts no task, since the session change's re-claim found no task of
+   * this claim to end, and makes its own.
    */
   const subscribeWatchedWorkflows = (
     sessionID: string,
@@ -292,16 +300,18 @@ export function createControllerSession(
    * other, which needs the capability and stops before any daemon call without it.
    *
    * Either launch form, once its claim is done (the daemon's controller after its ready), follows
-   * the project's watched workflows (`watchedWorkflows`) for as long as it holds the role: one
-   * default-branch topic for each event of each entry, the completed runs of that workflow on its
-   * repository's default branch. The list is the one the process's first registration names. The
-   * process keeps that list for its whole life, as it keeps its Slack channels. Each later claim
-   * subscribes it for its own session, a claim after `/new`, `/resume`, `/fork` or `/branch` and a
-   * claim of the same session again included. A later registration that names another list
-   * changes nothing but one log line: the changed list takes effect at the controller's next
-   * launch (`watchedWorkflowsKept`). The topics are subscribed in a task the claim does not wait
-   * for (`subscribeWatchedWorkflows`), so nothing Envoy answers about one of them fails the claim
-   * or exits the process.
+   * the watched workflows its registration names (`watchedWorkflows`) for as long as it holds the
+   * role: one default-branch topic for each event of each entry, the completed runs of that
+   * workflow on its repository's default branch. A daemon that delivers each failed run of a
+   * watched workflow to its own alert route names none, so its controller hears no GitHub event; a
+   * daemon of an earlier release names its project's list. The list is the one the process's first
+   * registration names. The process keeps that list for its whole life, as it keeps its Slack
+   * channels. Each later claim subscribes it for its own session, a claim after `/new`, `/resume`,
+   * `/fork` or `/branch` and a claim of the same session again included. A later registration that
+   * names another list changes nothing but one log line: the changed list takes effect at the
+   * controller's next launch (`watchedWorkflowsKept`). The topics are subscribed in a task the
+   * claim does not wait for (`subscribeWatchedWorkflows`), so nothing Envoy answers about one of
+   * them fails the claim or exits the process.
    *
    * One claim runs at a time, in the order they were asked for: each registration replaces the
    * controller secret the daemon holds, so two claims racing could leave this session holding the
@@ -450,8 +460,18 @@ export function createControllerSession(
     // `legion` tool answers for this session with it from here on, before the start message below
     // starts a turn that calls the tool, and whether or not the role claim after it succeeds.
     claimComplete = false;
-    mintControllerGrant = () =>
+    const mint = (): Promise<LegionGrant> =>
       client.controllerGrant({ sessionId: sessionID, secret: registration.secret });
+    mintControllerGrant = mint;
+    // The read-back of the daemon's notices goes in with the grant that authenticates it, before
+    // the role claim below opens the role's lane, so no notice that lane carries reaches a
+    // session with no reader of this registration (pi-envoy's `controllerInbound`). Both launch
+    // forms claim here.
+    legionRoleClaimBridge().readControllerNotice = controllerNoticeReader({
+      daemon: client,
+      grant: mint,
+      pluginContract: PLUGIN_CONTRACT,
+    });
     controllerSessionID = sessionID;
     controllerTranscript = launched ? sessionFile : undefined;
     progress.registered = true;

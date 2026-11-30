@@ -7,6 +7,7 @@ package daemon
 // for each key, also across a restart.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -208,38 +209,40 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			}
 			publisher := &holderPublisher{}
 			publisher.holds(legionController, "ses-controller")
-			runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}
+			var logged bytes.Buffer
+			topic := &alertTopic{}
+			runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
+				notices: publisher, supervisor: sup, project: "legion", now: time.Now, alerts: alertRouteTo(t, &logged, topic)}
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the notices: %v", err)
 			}
+			// The controller's copy is an alert (record.ClassAlert): with an alert topic, the daemon
+			// publishes it there and writes its alert line, and publishes nothing to the controller
+			// (controller_notice_routes_test.go holds the route without a topic).
 			_, delivered := publisher.snapshot()
-			byTopic := map[string]outboxPublish{}
-			for _, published := range delivered {
-				byTopic[published.topic] = published
-			}
-			controller := controllerRoleTopic
-			topics := []string{controller}
+			var topics []string
 			if tc.architect != "" {
 				topics = append(topics, architectTopic(t, tc.architect))
 			}
-			if len(delivered) != len(topics) || len(byTopic) != len(topics) || outboxRows(t, pool) != 0 {
-				t.Fatalf("delivered %+v with %d rows left, want one publish on each of %v, none on any other topic, and no row left",
-					delivered, outboxRows(t, pool), topics)
+			if _, alerts := topic.state(); len(delivered) != len(topics) || len(alerts) != 1 || outboxRows(t, pool) != 0 {
+				t.Fatalf("delivered %+v and alerted %v with %d rows left, want one publish on each of %v, none on any other topic, one alert and no row left",
+					delivered, alerts, outboxRows(t, pool), topics)
 			}
-			told := byTopic[controller].payload
-			for _, topic := range topics {
-				published, ok := byTopic[topic]
-				if !ok {
-					t.Fatalf("delivered %+v, want a publish on %s", delivered, topic)
+			lines := alertLines(t, &logged)
+			if len(lines) != 1 || lines[0]["kind"] != string(record.ClaimWriteRefusedNotice) || lines[0]["issue"] != tc.issue ||
+				lines[0]["role"] != string(tc.role) {
+				t.Fatalf("logged the alert lines %v, want one claim-write-refused alert of the %s of %s", lines, tc.role, tc.issue)
+			}
+			reason, _ := lines[0]["text"].(string)
+			if tc.architect != "" {
+				published := delivered[0]
+				notice, ok := published.payload.(record.Notice)
+				if message := "claim-write-refused on " + tc.issue; published.message != message || !ok ||
+					notice.Kind != record.ClaimWriteRefusedNotice || notice.Role != tc.role || notice.Reason != reason {
+					t.Fatalf("the publish on %s = %q %+v, want %s carrying the alert's notice, reason %q", published.topic, published.message, published.payload, message, reason)
 				}
-				if message := "claim-write-refused on " + tc.issue; published.message != message || !reflect.DeepEqual(published.payload, told) {
-					t.Fatalf("the publish on %s = %q %+v, want %s carrying the controller's notice %+v", topic, published.message, published.payload, message, told)
-				}
 			}
-			notice, ok := told.(record.Notice)
-			if !ok || notice.Kind != record.ClaimWriteRefusedNotice || notice.Role != tc.role {
-				t.Fatalf("the controller was published %+v, want a claim-write-refused notice of the %s", told, tc.role)
-			}
+			notice := record.Notice{Reason: reason}
 			says := []string{"the " + string(tc.role) + " claim of " + tc.issue + " at generation 3", call, "is idle", "was suspended",
 				strconv.Quote(tc.constraint), strconv.Quote(supervise.RefusedWriteLine), strconv.Quote(supervise.RereadLine)}
 			if tc.sqlstate != "" {

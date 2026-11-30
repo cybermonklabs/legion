@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import {
   controllerToken,
@@ -14,6 +14,7 @@ import { daemonContract } from "@legion/contracts/daemon-contract";
 import { LegionHealthResponse } from "@legion/contracts/legion-api";
 import { deliverSubject, RelayHeader } from "@legion/envoy-client/consumer-delivery";
 import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
+import { CONTROLLER_REQUEST_ENTRY } from "@legion/pi-shared/controller-requests";
 import {
   type Block,
   type Cleanup,
@@ -26,6 +27,7 @@ import {
   ompRoot,
   type RelayConnection,
   type Request,
+  type Rpc,
   relayFirstAnswers,
   sendRelayFrame,
   serveStandin,
@@ -50,7 +52,17 @@ import {
   StringCodec,
 } from "nats";
 import { z } from "zod";
+import {
+  dispatchCliLive,
+  useDispatchCliDirectories,
+} from "@legion/envoy-client/test/dispatch-cli-live";
+import {
+  type DispatchStack,
+  dispatchStackEnabled,
+  startDispatchStack,
+} from "@legion/envoy-client/test/dispatch-stack";
 import pkg from "../package.json";
+import { REQUEST_LIST_SLUG, RESTORED_MARKER } from "../src/controller-request-list";
 
 // The operator's controller on the real, interactive Oh My Pi, as `legion controller start` runs
 // it: both plugins, the controller's environment, and `/legion-controller-start` on the command
@@ -384,6 +396,17 @@ interface StandinHooks {
    * packages/pi-envoy/src/registration-state.ts).
    */
   readonly roleHeldBy?: () => string | undefined;
+  /**
+   * Answers a listener route (`/v1/…`) with its request's body before the stand-in's own answer;
+   * undefined leaves the route to the stand-in. The request-list case serves here the two routes
+   * a real Dispatch calls to deliver a person's message (`dispatchListener`).
+   */
+  readonly listener?: (
+    url: URL,
+    body: Record<string, unknown>
+  ) => Response | Promise<Response> | undefined;
+  /** Lines appended to the profile's config.yml (`writeStandinProfile`). */
+  readonly config?: readonly string[];
 }
 
 /** A controller's scratch root, and the stand-in it runs against. */
@@ -508,6 +531,8 @@ async function serveController(
     }
     const sid = typeof body.session_id === "string" ? body.session_id : "";
     hooks.onListener?.(sid);
+    const answered = await hooks.listener?.(url, body);
+    if (answered !== undefined) return answered;
     // The role the controller holds is another live session's from the moment a case names one:
     // the read below answers that session, and a claim of the role is refused with it, as the
     // listener refuses a claim of a role a live session holds.
@@ -579,7 +604,7 @@ async function serveController(
     hooks.ready?.release();
     for (const turn of turns) turn.reply("Case over.");
   });
-  await writeStandinProfile(home, base);
+  await writeStandinProfile(home, base, hooks.config);
   if (hooks.keybindings !== undefined) {
     await writeFile(path.join(home, ".omp", "agent", "keybindings.yml"), hooks.keybindings);
   }
@@ -728,6 +753,14 @@ interface DaemonController {
   state(): Promise<z.infer<typeof RpcStateSchema>>;
   /** Sends one RPC `abort`, as the terminal's Esc does, and resolves on its answer. */
   abort(): Promise<void>;
+  /** Sends one RPC `compact`, Oh My Pi's own compaction, and resolves on its answer's data. */
+  compact(): Promise<unknown>;
+  /**
+   * Kills Oh My Pi with SIGKILL, as a process dies, and launches it again as before, against the
+   * same stand-in and in the same scratch root, with `args` after its flags (`--resume <id>`
+   * resumes the session the transcript under `sessions` names; none starts a new session).
+   */
+  restart(args?: readonly string[]): Promise<void>;
   /** The one transcript's lines, raw; none until Oh My Pi writes the file. */
   transcriptLines(): Promise<string[]>;
   /** Waits through the shared wait until `probe` returns a value, failing at the row's deadline
@@ -747,55 +780,92 @@ interface DaemonController {
  */
 async function startDaemonController(
   hooks: StandinHooks,
-  launch: { readonly slackChannels?: readonly string[]; readonly heartbeatMs?: number } = {}
+  launch: {
+    readonly slackChannels?: readonly string[];
+    readonly heartbeatMs?: number;
+    readonly stuckToolDeadlineMs?: number;
+    /** Extensions loaded after both plugins. */
+    readonly extensions?: readonly string[];
+    /** Environment of the launch beside its own, made once the stand-in at `base` serves. */
+    readonly environment?: (base: string) => Promise<Readonly<Record<string, string>>>;
+  } = {}
 ): Promise<DaemonController> {
   const { binary, nats, root, home, workspace, sessions, state, base, turns } =
     await serveController("state-controller-claim.json", hooks);
   const bootFile = path.join(root, "LEGION_BOOT_TOKEN");
   // Random, as the daemon's boot token is (see the capability above).
   await writeFile(bootFile, `${fixtureSecret("boot")}\n`, { mode: 0o600 });
+  let extensions = [...CONTROLLER_EXTENSIONS, ...(launch.extensions ?? [])];
+  if (launch.stuckToolDeadlineMs !== undefined) {
+    const tool = path.join(root, "stuck-controller-tool.ts");
+    await writeFile(
+      tool,
+      `export default function (pi) {
+        pi.registerTool({
+          name: "stuck_controller_tool", label: "Stuck tool", description: "Waits forever",
+          parameters: { type: "object", properties: {} },
+          execute: () => new Promise(() => {}),
+        });
+      }`
+    );
+    extensions = [...extensions, tool];
+  }
 
+  const environment = (await launch.environment?.(base)) ?? {};
   const responses = new Map<string, PromiseWithResolvers<Record<string, unknown>>>();
-  const closed: { error?: unknown } = {};
-  const rpc = spawnRpc(
-    binary,
-    {
-      extensions: CONTROLLER_EXTENSIONS,
-      home,
-      workspace,
-      sessions,
-      env: {
-        LEGION_CONTROLLER: "1",
-        LEGION_ROLE: "controller",
-        LEGION_BOOT_TOKEN_FILE: bootFile,
-        LEGION_SLACK_CHANNELS: (launch.slackChannels ?? []).join(","),
-        ...(launch.heartbeatMs === undefined
-          ? {}
-          : { ENVOY_HEARTBEAT_MS: String(launch.heartbeatMs) }),
-        LEGION_DAEMON_URL: base,
-        LEGION_PROJECT: PROJECT,
-        LEGION_STATE_DIR: state,
-        ENVOY_URL: base,
-        ENVOY_NATS_URL: nats,
+  // One life of the process: its RPC stream, and the error its stream closed on. A restart
+  // replaces it, so the stream of the process the restart killed fails no later wait.
+  const spawn = (
+    args: readonly string[]
+  ): { readonly rpc: Rpc; readonly closed: { error?: unknown } } => {
+    const closed: { error?: unknown } = {};
+    const rpc = spawnRpc(
+      binary,
+      {
+        extensions,
+        home,
+        workspace,
+        sessions,
+        env: {
+          LEGION_CONTROLLER: "1",
+          LEGION_ROLE: "controller",
+          LEGION_BOOT_TOKEN_FILE: bootFile,
+          LEGION_SLACK_CHANNELS: (launch.slackChannels ?? []).join(","),
+          ...(launch.heartbeatMs === undefined
+            ? {}
+            : { ENVOY_HEARTBEAT_MS: String(launch.heartbeatMs) }),
+          ...(launch.stuckToolDeadlineMs === undefined
+            ? {}
+            : { LEGION_STALL_CALL_BOUND_MS: String(launch.stuckToolDeadlineMs) }),
+          LEGION_DAEMON_URL: base,
+          LEGION_PROJECT: PROJECT,
+          LEGION_STATE_DIR: state,
+          ENVOY_URL: base,
+          ENVOY_NATS_URL: nats,
+          ...environment,
+        },
+        args,
+        onFrame: (frame) => {
+          if ("type" in frame && frame.type === "response" && "id" in frame) {
+            responses.get(String(frame.id))?.resolve(frame as Record<string, unknown>);
+          }
+        },
       },
-      onFrame: (frame) => {
-        if ("type" in frame && frame.type === "response" && "id" in frame) {
-          responses.get(String(frame.id))?.resolve(frame as Record<string, unknown>);
-        }
-      },
-    },
-    cleanup
-  );
-  rpc.closed.catch((error: unknown) => {
-    closed.error = error;
-  });
+      cleanup
+    );
+    rpc.closed.catch((error: unknown) => {
+      closed.error = error;
+    });
+    return { rpc, closed };
+  };
+  let life = spawn([]);
 
   const waitFor = async <T>(
     what: string,
     probe: () => T | undefined | Promise<T | undefined>
   ): Promise<T> => {
     const answered = await until(what, async () => {
-      if (closed.error !== undefined) throw closed.error;
+      if (life.closed.error !== undefined) throw life.closed.error;
       // As in `startController`: a refusal a stand-in callback recorded ends this wait at once.
       const fault = hooks.fault?.();
       if (fault !== undefined) throw fault;
@@ -811,8 +881,8 @@ async function startDaemonController(
     const id = randomUUID();
     const waiting = Promise.withResolvers<Record<string, unknown>>();
     responses.set(id, waiting);
-    rpc.send({ ...body, id });
-    const response = await Promise.race([waiting.promise, rpc.closed]);
+    life.rpc.send({ ...body, id });
+    const response = await Promise.race([waiting.promise, life.rpc.closed]);
     if (response.success !== true) {
       throw new Error(`omp refused ${String(body.type)}: ${JSON.stringify(response)}`);
     }
@@ -828,7 +898,7 @@ async function startDaemonController(
       return turn;
     },
     deliver(message) {
-      rpc.send({ type: "prompt", id: randomUUID(), message });
+      life.rpc.send({ type: "prompt", id: randomUUID(), message });
     },
     async state() {
       return RpcStateSchema.parse((await command({ type: "get_state" })).data);
@@ -836,9 +906,19 @@ async function startDaemonController(
     async abort() {
       await command({ type: "abort" });
     },
+    async compact() {
+      return (await command({ type: "compact" })).data;
+    },
+    async restart(args = []) {
+      const { rpc } = life;
+      process.kill(rpc.pid, "SIGKILL");
+      await rpc.exited;
+      life = spawn(args);
+    },
     // As in `startController`, the writer's state is read before the file: the RPC stream closes
     // when Oh My Pi exits, so an error on `closed` is a transcript nothing appends to any more.
-    transcriptLines: () => transcriptLines(sessions, closed.error === undefined ? "alive" : "gone"),
+    transcriptLines: () =>
+      transcriptLines(sessions, life.closed.error === undefined ? "alive" : "gone"),
     until: waitFor,
   };
 }
@@ -2105,6 +2185,647 @@ test.skipIf(skip)(
       (await session.state()).isSettled ? true : undefined
     );
     expect(session.turns).toHaveLength(2);
+  },
+  COLD_PANE_GUARD_MS
+);
+
+test.skipIf(skip)(
+  "the daemon-launched controller continues its turn after a stuck tool reaches its deadline",
+  async () => {
+    useRowGuard(25_000);
+    const ready = newHold();
+    const session = await startDaemonController({ ready }, { stuckToolDeadlineMs: 100 });
+    await session.until("the controller's ready", () => (ready.reached() ? true : undefined));
+    ready.release();
+    await session.state();
+    session.deliver(START_MESSAGE);
+    const first = await session.nextTurn("the controller's first model request");
+    first.replyBlocks([{ type: "tool_use", name: "stuck_controller_tool", input: {} }]);
+
+    const next = await session.nextTurn("a model request after the stuck call deadline");
+    expect(conversation(next.request)).toContain("did not finish within its deadline of 100 ms");
+    next.reply("The tool timed out. I can still handle requests.");
+    await session.until("the controller to finish its turn", async () =>
+      (await session.state()).isSettled ? true : undefined
+    );
+  },
+  30_000
+);
+
+// A person's request to a daemon-launched controller becomes an open item
+// of the project's request list (`controller-requests-md`), and the first model request after a
+// compaction and after a restart holds the open items and no closed one, with no second message
+// from the person. Dispatch is the real server this checkout builds (`startDispatchStack`, on a
+// database of its own), and every write and read of the list is that server's: the session's own,
+// as pi-legion makes them, and the closes the real `dispatch doc-edit` makes as the controller's
+// session, as a controller closes an item. A person's message is the real Dispatch's too, sent as
+// a person sends it (POST /api/v1/agents/<session>/messages, header identity), and so is the
+// accept the session asks Dispatch for before it takes the message as its turn. What stands in is
+// what stands in for every case of this file: the model, whose requests the case reads and
+// answers; the daemon; and the Envoy listener, which here also serves the two routes Dispatch
+// delivers a message through (`dispatchListener`).
+//
+// Three requests a person sends; the controller closes one as done and one as declined; an agent
+// sends a message for its person through Dispatch (its actor's `act` names the agent) and an
+// agent's own Envoy message arrives, and neither is a person's request. Then, each followed by a
+// prompt of the daemon's:
+//   - a compaction, Oh My Pi's own (RPC `compact`), under `compaction.keepRecentTokens: 1`, so the
+//     turns that carried the requests are summarized;
+//   - a restart of the process that resumes the session (`--resume`), as the daemon resumes its
+//     controller's recorded session after a death;
+//   - a restart into a new session, as the daemon's controller starts one when it replaces a
+//     session, which has no transcript of any request.
+// The first request after each holds the open request in the newest restoration of the list and
+// no closed one there. Outside the list, the open request's words are in fewer texts after the
+// compaction than before it: what carries them there is pi-envoy's reference of what people wrote
+// to the session in the last 72 hours, which it reads from Dispatch by the session's id, and which
+// holds the closed requests too. A new session's id reads none of it, so in the new session the
+// list, read again from Dispatch, is the one path the open request's words come by.
+//
+// The control is LEGION_TEST_CONTROLLER_REQUESTS=unrestored, which a person sets by hand (nothing
+// in CI or in this repository sets it): an extension loaded after both plugins takes every
+// restoration of the list out of each request from the moment the compaction is asked for, as a
+// controller with the re-read turned off sends them, and the case fails on the first request after
+// the compaction, by name.
+//
+// The case needs a real Dispatch, which builds ./cmd/dispatch with Go and makes a database on the
+// Postgres DISPATCH_TEST_DATABASE_URL names, so it runs only where LEGION_E2E_DISPATCH_STACK=1
+// says both are there (`dispatchStackEnabled`), beside LEGION_TEST_OMP and LEGION_TEST_NATS_URL.
+const REQUEST_ARMS = ["unrestored"] as const;
+const requestArm = ((): (typeof REQUEST_ARMS)[number] | undefined => {
+  const given = process.env.LEGION_TEST_CONTROLLER_REQUESTS;
+  if (given === undefined) return undefined;
+  if (!(REQUEST_ARMS as readonly string[]).includes(given)) {
+    throw new Error(
+      `LEGION_TEST_CONTROLLER_REQUESTS is ${JSON.stringify(given)}, which is none of ` +
+        `${REQUEST_ARMS.join(", ")}; leave it unset for the shipped shape`
+    );
+  }
+  return given as (typeof REQUEST_ARMS)[number];
+})();
+
+/**
+ * The control's extension: once the file LEGION_TEST_UNRESTORED_FROM names exists, each request
+ * carries no restoration of the request list (a user message whose first text opens with
+ * `RESTORED_MARKER`).
+ */
+const UNRESTORED_EXTENSION = `import { existsSync } from "node:fs";
+const marker = ${JSON.stringify(RESTORED_MARKER)};
+const restoration = (message) =>
+  message?.role === "user" &&
+  Array.isArray(message.content) &&
+  typeof message.content[0]?.text === "string" &&
+  message.content[0].text.startsWith(marker);
+export default function unrestored(pi) {
+  pi.on("context", (event) => {
+    if (!existsSync(process.env.LEGION_TEST_UNRESTORED_FROM)) return undefined;
+    return { messages: event.messages.filter((message) => !restoration(message)) };
+  });
+}
+`;
+
+/** The directories the case's Dispatch works in: the stack's own and the CLI's state. */
+const requestDirectories = useDispatchCliDirectories();
+
+/** The project's key in Dispatch: the daemon's project, as pi-legion names the list's project. */
+const DISPATCH_PROJECT = PROJECT.toUpperCase();
+/** The person whose requests these are, as the scratch Dispatch's header identity names them. */
+const REQUEST_PERSON = "alice";
+/** The session of the agent that sends the controller a message for its person. */
+const PEER_SESSION = "ses-peer-agent";
+
+/** The listener routes a real Dispatch delivers a message to a session through. */
+interface DispatchListener {
+  /** The stand-in's `listener` hook. */
+  readonly route: NonNullable<StandinHooks["listener"]>;
+  /**
+   * Relays `envelope`, as the stream stored it on the session's agent subject, to the session's
+   * own consumer after every frame relayed before it, and resolves with the word the session took
+   * it with.
+   */
+  relay(sid: string, envelope: Record<string, unknown>, storedAt?: string): Promise<unknown>;
+  /** Every send Dispatch made, in order: its target and the envelope relayed for it. */
+  readonly sends: readonly {
+    readonly target: string;
+    readonly envelope: Record<string, unknown>;
+  }[];
+  /** The first frame the session did not take, for the stand-in's `fault` hook. */
+  fault(): Error | undefined;
+}
+
+/** Envoy's one-line summary of a message (contracts.OneLineSummary in packages/envoy). */
+function oneLineSummary(text: string): string {
+  const line =
+    text
+      .split("\n")
+      .map((each) => each.replace(/^[ \t\r]+/, ""))
+      .find((each) => each.trim() !== "") ?? "";
+  const runes = [...line];
+  return runes.length <= 160 ? line : `${runes.slice(0, 159).join("")}…`;
+}
+
+/**
+ * The two routes a real Dispatch calls to deliver a person's message to one session, served as
+ * the Envoy listener serves them (packages/envoy/cmd/listener): `GET /v1/registry/<session>`
+ * answers the session's last registration (`POST /v1/interests/subscribe`, whose capabilities say
+ * which delivery modes it takes), and `POST /v1/messages/send` builds the envelope the listener
+ * stores (contracts.AgentSendEnvelope: the sender's source, the session's agent subject, the key
+ * `agent.<session>.<idempotency key>`, Dispatch's frame as its payload whole), answers it, and
+ * relays it to the session's own consumer over the real NATS server after the answer, as the
+ * listener's relay hands a stored message on. Every other route is the stand-in's.
+ */
+async function dispatchListener(nats: string): Promise<DispatchListener> {
+  const connection = await connect({ servers: nats });
+  cleanup.push(() => connection.close());
+  await deleteRelayCapturingStreams(connection);
+  const codec = StringCodec();
+  const registrations = new Map<string, Record<string, unknown>>();
+  const sends: { readonly target: string; readonly envelope: Record<string, unknown> }[] = [];
+  let sequence = 0;
+  let behind: Promise<unknown> = Promise.resolve();
+  let relayFault: Error | undefined;
+  const relay = (
+    sid: string,
+    envelope: Record<string, unknown>,
+    storedAt = new Date().toISOString()
+  ): Promise<unknown> => {
+    sequence += 1;
+    const seq = sequence;
+    const sent = behind
+      .catch(() => undefined)
+      .then(() =>
+        sendRelayFrame({
+          connection,
+          newHeaders: natsHeaders,
+          sessionID: sid,
+          subject: `notifications.agent.${sid}`,
+          payload: codec.encode(JSON.stringify(envelope)),
+          seq,
+          storedAt,
+          delivered: 1,
+        })
+      );
+    behind = sent;
+    sent.catch((error: unknown) => {
+      relayFault ??= new Error(
+        `the frame ${String(envelope.event_id)} never reached ${sid}: ${String(error)}`
+      );
+    });
+    return sent;
+  };
+  const text = (value: unknown): string => (typeof value === "string" ? value : "");
+  const route = (url: URL, body: Record<string, unknown>): Response | undefined => {
+    if (url.pathname === "/v1/interests/subscribe" && text(body.session_id) !== "") {
+      registrations.set(text(body.session_id), body);
+      return undefined;
+    }
+    const registry = /^\/v1\/registry\/([^/]+)$/.exec(url.pathname);
+    if (registry !== null) {
+      const sid = decodeURIComponent(registry[1] ?? "");
+      const registered = registrations.get(sid);
+      if (registered === undefined) {
+        return Response.json({ error: `no live session ${sid}` }, { status: 404 });
+      }
+      const now = Date.now();
+      return Response.json({
+        session_id: sid,
+        state: "live",
+        machine_id: "controller-start-machine",
+        host: "controller-start-machine",
+        dir: text(registered.dir),
+        port: 0,
+        title: text(registered.title),
+        capabilities: Array.isArray(registered.capabilities) ? registered.capabilities : [],
+        self_subscribed: false,
+        topics: Array.isArray(registered.topics) ? registered.topics : [],
+        roles: [],
+        updated_at: now,
+        last_seen: now,
+        delivery: "consumer",
+      });
+    }
+    if (url.pathname !== "/v1/messages/send") return undefined;
+    const target = text(body.target_session);
+    const message = text(body.message);
+    const summary = oneLineSummary(message);
+    const envelope: Record<string, unknown> = {
+      event_id: randomUUID(),
+      source: text(body.source) === "" ? "agent" : text(body.source),
+      ...(text(body.source_session) === "" ? {} : { source_session: text(body.source_session) }),
+      source_event_id: randomUUID(),
+      topic: `notifications.agent.${target}`,
+      dedupe_key: `agent.${target}.${text(body.idempotency_key) || randomUUID()}`,
+      issued_at: Date.now(),
+      payload_summary: summary,
+      payload: typeof body.payload === "string" ? body.payload : message === summary ? "" : message,
+      trace_id: randomUUID(),
+      ...(typeof body.urgency === "string" ? { urgency: body.urgency } : {}),
+      ...(body.expects_reply === undefined ? {} : { expects_reply: body.expects_reply }),
+    };
+    sends.push({ target, envelope });
+    const storedAt = new Date().toISOString();
+    // Relayed once this answer is out, on the event loop's next turn and not on a clock: the
+    // listener answers a send once the stream stored it, and its relay hands the stored copy on
+    // after, so the session's accept of the message never reaches Dispatch ahead of this answer.
+    setTimeout(() => void relay(target, envelope, storedAt).catch(() => undefined), 0);
+    return Response.json({
+      ...envelope,
+      recipient: target,
+      recipient_state: "live",
+      state: "connected",
+    });
+  };
+  return { route, relay, sends, fault: () => relayFault };
+}
+
+/** Each text a Messages request's conversation carries, a block at a time; any other block whole. */
+function requestTexts(request: Request): string[] {
+  const messages = Array.isArray(request.body.messages) ? request.body.messages : [];
+  return messages.flatMap((message: unknown): string[] => {
+    const content =
+      typeof message === "object" && message !== null && "content" in message
+        ? message.content
+        : undefined;
+    if (typeof content === "string") return [content];
+    if (!Array.isArray(content)) return [JSON.stringify(message)];
+    return content.map((block: unknown) =>
+      typeof block === "object" &&
+      block !== null &&
+      "type" in block &&
+      block.type === "text" &&
+      "text" in block &&
+      typeof block.text === "string"
+        ? block.text
+        : JSON.stringify(block)
+    );
+  });
+}
+
+/** What a request holds of the request list: each restoration of it, in order, and every other
+ *  text it carries. */
+function listIn(request: Request): { readonly restored: readonly string[]; readonly rest: string } {
+  const texts = requestTexts(request);
+  return {
+    restored: texts.filter((each) => each.startsWith(RESTORED_MARKER)),
+    rest: texts.filter((each) => !each.startsWith(RESTORED_MARKER)).join("\n"),
+  };
+}
+
+/** A request a person sent the controller: the list's name for it, and the person's words. */
+interface PersonRequest {
+  readonly id: string;
+  readonly words: string;
+}
+
+/**
+ * Appends `entry`, with the time it was written, as one JSON line to the file
+ * LEGION_TEST_CONTROLLER_REQUESTS_RECORD names, which a person sets by hand to keep what the case
+ * read (nothing in CI or in this repository sets it); nothing where it is unset.
+ */
+async function recordProof(entry: Readonly<Record<string, unknown>>): Promise<void> {
+  const file = process.env.LEGION_TEST_CONTROLLER_REQUESTS_RECORD;
+  if (file === undefined || file === "") return;
+  await appendFile(file, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`);
+}
+
+/** Each place outside the list `words` appear in `rest`: the 300 characters before, and the words. */
+function placesOutsideTheList(rest: string, words: string): string[] {
+  return rest
+    .split(words)
+    .slice(0, -1)
+    .map((before) => `${before.slice(-300)}${words}`);
+}
+
+/**
+ * Holds that `request`, the first model request after `when`, restores the list with `open`
+ * open and none of `closed`, and answers the places outside the list the open request's words
+ * appear in it. With `only`, there are none: the list read again is the one path they came by.
+ * What it read is recorded first (`recordProof`), so a failing run keeps it too.
+ */
+async function expectTheOpenRequest(
+  request: Request,
+  open: PersonRequest,
+  closed: readonly PersonRequest[],
+  when: string,
+  { only }: { readonly only: boolean }
+): Promise<number> {
+  const { restored, rest } = listIn(request);
+  const newest = restored.at(-1);
+  const elsewhere = placesOutsideTheList(rest, open.words);
+  await recordProof({
+    when: `the first model request ${when}`,
+    restorations: restored.length,
+    newest: newest ?? null,
+    openWordsOutsideTheList: elsewhere,
+    closedWordsOutsideTheList: closed.flatMap((each) => placesOutsideTheList(rest, each.words)),
+  });
+  if (newest === undefined) {
+    throw new Error(`the first model request ${when} holds no restoration of the request list`);
+  }
+  expect(newest).toMatch(new RegExp(`^[-*] \\[ \\] ${open.id} `, "m"));
+  expect(newest).toContain(open.words);
+  for (const each of closed) expect(newest).not.toContain(each.id);
+  if (only) {
+    expect(elsewhere).toEqual([]);
+    for (const each of closed) expect(rest).not.toContain(each.words);
+  }
+  return elsewhere.length;
+}
+
+test.skipIf(skip || !dispatchStackEnabled)(
+  "a person's requests are open items of the request list on a real Dispatch, and the first model request after a compaction, a resume and a new session holds the open one and no closed one",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    let stack: DispatchStack | undefined;
+    const running = (): DispatchStack => {
+      if (stack === undefined) throw new Error("the Dispatch stack did not start");
+      return stack;
+    };
+    const live = dispatchCliLive({
+      stack: () => stack,
+      session: PEER_SESSION,
+      person: REQUEST_PERSON,
+      spec: "",
+      directories: requestDirectories,
+    });
+    const listener = await dispatchListener(setup().nats);
+    const unrestored = path.join(requestDirectories.state, "unrestored.ts");
+    const unrestoredFrom = path.join(requestDirectories.state, "unrestored-from");
+    if (requestArm === "unrestored") await writeFile(unrestored, UNRESTORED_EXTENSION);
+    const ready = newHold();
+    let sid: string | undefined;
+    const session = await startDaemonController(
+      {
+        ready,
+        onRoleClaim: (claimed) => {
+          sid = claimed;
+        },
+        listener: listener.route,
+        fault: listener.fault,
+        config: ["compaction:", "  keepRecentTokens: 1"],
+      },
+      {
+        extensions: requestArm === "unrestored" ? [unrestored] : [],
+        environment: async (base) => {
+          stack = await startDispatchStack({
+            work: requestDirectories.stack,
+            env: { ENVOY_URL: base },
+          });
+          cleanup.push(() => running().stop());
+          await live.asPerson("POST", "/api/v1/projects", {
+            key: DISPATCH_PROJECT,
+            name: "Legion request list",
+          });
+          return {
+            DISPATCH_URL: running().url,
+            DISPATCH_TOKEN: running().token,
+            LEGION_TEST_UNRESTORED_FROM: unrestoredFrom,
+          };
+        },
+      }
+    );
+    const settles = async (what: string): Promise<void> => {
+      await session.until(what, async () => ((await session.state()).isSettled ? true : undefined));
+    };
+    // The list as the real CLI reads it as the controller's session: each item's name, open or
+    // closed, and the whole text.
+    const list = async (controller: string) => {
+      const read = await live.runAs(controller, "doc-read", [
+        "--project",
+        DISPATCH_PROJECT,
+        "--artifact",
+        REQUEST_LIST_SLUG,
+      ]);
+      if (read.code !== 0)
+        throw new Error(`dispatch doc-read exited ${read.code}: ${read.stdout}${read.stderr}`);
+      // Dispatch writes adjacent lists with alternating markers, so an item opens with `-` or `*`.
+      const named = (box: string): string[] =>
+        [...read.stdout.matchAll(new RegExp(`^[-*] \\[${box}\\] (R-[0-9a-f]{8})`, "gm"))].map(
+          (match) => match[1] ?? ""
+        );
+      return { open: named(" "), closed: named("x"), text: read.stdout };
+    };
+
+    await session.until("the controller's ready", () => (ready.reached() ? true : undefined));
+    const controller = await session.until("the controller role's claim", () => sid);
+    ready.release();
+    await session.state();
+    session.deliver(START_MESSAGE);
+    const start = await session.nextTurn("the start turn's model request");
+    // The list's first read: the project held none, so the runtime made it, empty.
+    expect(listIn(start.request).restored.at(-1)).toContain("It holds no open item.");
+    start.reply("Start procedure done.");
+    await settles("the start turn to settle");
+    expect(await list(controller)).toMatchObject({ open: [], closed: [] });
+
+    // Three requests a person sends: each is the turn it starts, and an open item of the list that
+    // turn's request already holds.
+    const requests: PersonRequest[] = [];
+    for (const label of ["DONE", "DECLINED", "OPEN"]) {
+      const words = `REQUEST-${label}-${randomUUID().slice(0, 8)}: please look at the board.`;
+      const sent = await live.asPerson<{ readonly id: string }>(
+        "POST",
+        `/api/v1/agents/${controller}/messages`,
+        { body: words, delivery: "steer" }
+      );
+      const id = `R-${createHash("sha256").update(`dispatch:message:${sent.id}`).digest("hex").slice(0, 8)}`;
+      requests.push({ id, words });
+      const turn = await session.nextTurn(`the model request of the person's ${label} request`);
+      const { restored, rest } = listIn(turn.request);
+      await recordProof({
+        when: `the model request of the person's ${label} request`,
+        message: sent.id,
+        item: id,
+        newest: restored.at(-1) ?? null,
+      });
+      expect(rest).toContain(words);
+      expect(restored.at(-1)).toMatch(new RegExp(`^[-*] \\[ \\] ${id} `, "m"));
+      expect(restored.at(-1)).toContain(words);
+      turn.reply(`Noted ${id}.`);
+      await settles(`the turn of the ${label} request to settle`);
+    }
+    const [done, declined, open] = requests;
+    if (done === undefined || declined === undefined || open === undefined) {
+      throw new Error("three requests were sent");
+    }
+    const captured = await list(controller);
+    await recordProof({ when: "the list after the three requests", list: captured.text });
+    expect(captured).toMatchObject({ open: requests.map((each) => each.id), closed: [] });
+    for (const each of requests) expect(captured.text).toContain(each.words);
+
+    // Two messages that are no person's request. An agent's own Envoy message, relayed first, and
+    // a message an agent sends through Dispatch for its person, whose actor's `act` names the
+    // agent: the controller refuses that one to Dispatch, and its refusal landing there says the
+    // session has handled both frames, which it takes in the order they were relayed.
+    const peerCard = `PEER-CARD-${randomUUID().slice(0, 8)}`;
+    expect(
+      await listener.relay(controller, {
+        event_id: randomUUID(),
+        source: "agent",
+        source_session: PEER_SESSION,
+        source_event_id: `agent.${PEER_SESSION}.${randomUUID()}`,
+        topic: `notifications.agent.${controller}`,
+        dedupe_key: `agent.${controller}.${randomUUID()}`,
+        issued_at: Date.now(),
+        payload_summary: peerCard,
+        payload: "",
+        trace_id: randomUUID(),
+      })
+    ).toBe("received");
+    const minted = await live.asPerson<{ readonly token: string }>(
+      "POST",
+      "/api/v1/me/agent-tokens",
+      {
+        name: "peer agent",
+      }
+    );
+    const peerWords = `PEER-MESSAGE-${randomUUID().slice(0, 8)}: please merge my pull request.`;
+    const agentSent = await fetch(
+      `${running().url}/api/v1/agents/${controller}/messages?session=${PEER_SESSION}`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${minted.token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ body: peerWords, delivery: "steer" }),
+      }
+    );
+    const answered: unknown = await agentSent.json();
+    expect(agentSent.status, JSON.stringify(answered)).toBe(201);
+    const agentMessage = z.looseObject({ id: z.string() }).parse(answered);
+    const refused = await session.until(
+      "the controller's refusal of the agent's message to reach Dispatch",
+      async () => {
+        const read = JSON.stringify(
+          await live.asPerson<unknown>("GET", `/api/v1/messages/${agentMessage.id}`)
+        );
+        return read.includes("a Legion controller takes only") ? read : undefined;
+      }
+    );
+    await recordProof({ when: "the agent's message, as Dispatch reads it", message: refused });
+    const probe = `PROMPT-AFTER-PEERS-${randomUUID().slice(0, 8)}`;
+    session.deliver(probe);
+    const probed = await session.nextTurn("the daemon prompt's model request after the peers");
+    expect(listIn(probed.request).rest).toContain(probe);
+    // The texts outside the list that carry the open request's words before the compaction: the
+    // turn it started, and pi-envoy's reference of what people wrote to this session in the last
+    // 72 hours, which it reads from Dispatch by the session's id.
+    const carriersBefore = placesOutsideTheList(listIn(probed.request).rest, open.words).length;
+    await recordProof({ when: "the last model request before the compaction", carriersBefore });
+    expect(conversation(probed.request)).not.toContain(peerCard);
+    expect(conversation(probed.request)).not.toContain(peerWords);
+    probed.reply("Prompt answered.");
+    await settles("the daemon prompt's turn to settle");
+    // One turn each: the start, the three requests and the prompt; neither peer started one.
+    expect(session.turns).toHaveLength(5);
+    expect(await list(controller)).toMatchObject({ open: requests.map((each) => each.id) });
+    const CapturedEntrySchema = z.looseObject({
+      type: z.literal("custom"),
+      customType: z.literal(CONTROLLER_REQUEST_ENTRY),
+      data: z.looseObject({ id: z.string() }),
+    });
+    const captures = (await session.transcriptLines()).flatMap((line) => {
+      const entry = CapturedEntrySchema.safeParse(JSON.parse(line));
+      return entry.success ? [entry.data.data.id] : [];
+    });
+    expect(captures).toEqual(requests.map((each) => each.id));
+
+    // The controller closes two, as its job says it closes an item: with its outcome.
+    const edit = await live.runAs(controller, "doc-edit", [
+      "--project",
+      DISPATCH_PROJECT,
+      "--artifact",
+      REQUEST_LIST_SLUG,
+      "--ops-json",
+      JSON.stringify([
+        {
+          op: "replace",
+          find: done.id,
+          with: `[x] ${done.id} · outcome: done, the board shows it`,
+        },
+        {
+          op: "replace",
+          find: declined.id,
+          with: `[x] ${declined.id} · outcome: declined, the project holds no such board`,
+        },
+      ]),
+    ]);
+    expect(edit.code, `${edit.stdout}${edit.stderr}`).toBe(0);
+    const closedList = await list(controller);
+    await recordProof({ when: "the list after the controller's closes", list: closedList.text });
+    expect(closedList).toMatchObject({ open: [open.id], closed: [done.id, declined.id] });
+    expect(closedList.text).toContain("outcome: done, the board shows it");
+    expect(closedList.text).toContain("outcome: declined, the project holds no such board");
+
+    // The compaction, and the daemon's next prompt.
+    if (requestArm === "unrestored") await writeFile(unrestoredFrom, "");
+    const summary = `SUMMARY-${randomUUID().slice(0, 8)}: the controller handled the turns before.`;
+    const asked = session.turns.length;
+    let compactionEnded = false;
+    const compacting = session.compact().finally(() => {
+      compactionEnded = true;
+    });
+    await session.until("the compaction to end", () => {
+      for (const turn of session.turns.slice(asked)) turn.reply(summary);
+      return compactionEnded ? true : undefined;
+    });
+    await compacting;
+    expect(session.turns.length).toBeGreaterThan(asked);
+    for (let index = asked; index < session.turns.length; index += 1) {
+      await session.nextTurn("a request of the compaction");
+    }
+    const afterCompaction = `PROMPT-AFTER-COMPACTION-${randomUUID().slice(0, 8)}`;
+    session.deliver(afterCompaction);
+    const compacted = await session.nextTurn("the first model request after the compaction");
+    // The restoration goes after the request's last message, the daemon's prompt.
+    expect(listIn(compacted.request).rest).toContain(afterCompaction);
+    expect(conversation(compacted.request)).toContain(summary);
+    // The compaction summarized the turn the open request started, so fewer texts outside the list
+    // carry its words than before it.
+    const carriersAfter = await expectTheOpenRequest(
+      compacted.request,
+      open,
+      [done, declined],
+      "after the compaction",
+      { only: false }
+    );
+    expect(carriersAfter).toBeLessThan(carriersBefore);
+    compacted.reply("Prompt after the compaction answered.");
+    await settles("the turn after the compaction to settle");
+
+    // The process dies and the daemon resumes the session, then gives it its start prompt.
+    await session.restart(["--resume", controller]);
+    expect((await session.state()).sessionId).toBe(controller);
+    session.deliver(START_MESSAGE);
+    const resumed = await session.nextTurn("the first model request after the resume");
+    await expectTheOpenRequest(resumed.request, open, [done, declined], "after the resume", {
+      only: false,
+    });
+    resumed.reply("Start procedure done after the resume.");
+    await settles("the resumed start turn to settle");
+
+    // The process dies and the daemon starts a new session, which holds no transcript of any
+    // request: the list on Dispatch is all it has.
+    await session.restart();
+    const fresh = (await session.state()).sessionId;
+    expect(typeof fresh === "string" && fresh !== controller).toBe(true);
+    session.deliver(START_MESSAGE);
+    const renewed = await session.nextTurn("the first model request of the new session");
+    // A new session's id reads no answers of the old one's, so the list is the one path here.
+    await expectTheOpenRequest(renewed.request, open, [done, declined], "of the new session", {
+      only: true,
+    });
+    renewed.reply("Start procedure done in the new session.");
+    await settles("the new session's start turn to settle");
+
+    // No message of the person's but the three: the list holds the same three items as before.
+    expect(listener.sends.map((each) => each.target)).toEqual([
+      controller,
+      controller,
+      controller,
+      controller,
+    ]);
+    const final = await list(controller);
+    await recordProof({ when: "the list at the end", list: final.text });
+    expect(final).toMatchObject({ open: [open.id], closed: [done.id, declined.id] });
   },
   COLD_PANE_GUARD_MS
 );

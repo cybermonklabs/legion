@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  The daemon has an alert route for the faults the people who run the deployment act on. Each
+  alert is one WARN line of its log, `legion alert`, with the fields `project`, `kind`, `issue`,
+  `role` where the alert names one, `key` and `text`, the whole alert. Where the daemon's
+  environment sets `LEGION_ALERT_TOPIC` to a Pub/Sub topic's full name,
+  `projects/<project>/topics/<topic>`, the daemon also publishes each alert to that topic as a
+  program notification, which an alert sink posts to Slack once for each key and UTC day:
+  `program` is `Legion daemon of <KEY>`, `key` is `legion/<KEY>/<alert key>`, `state` is
+  `firing`, `summary` is `<kind> on <issue>`, then `, role <role>` where the alert names one, and
+  `instructions` is the whole text. The daemon publishes as its own Google identity, through
+  Application Default Credentials; on GKE its Workload Identity principal needs
+  `roles/pubsub.publisher` on the topic. A value that is not a topic's full name stops the boot,
+  naming the variable, and `legion config check` does not read it. A failed publish is retried.
+  With the variable unset, the daemon sends alert notices to the project's controller.
+  A root architect reports stopped stall recovery through `POST /legion/v1/stall/stopped`
+  (contract entry `20261130090804`, `stall-stopped`). The daemon treats it as an alert.
+time: 2026-11-30T09:27:03Z
+custom:
+  Issue: alert-route

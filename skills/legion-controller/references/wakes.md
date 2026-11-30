@@ -32,21 +32,21 @@ It comes only with `reason: "escalated"`: check `phase: held` and `holdReason: e
 
 The root's architect ran out of launches or prompts; it comes only while the root's `phase` is not `done`. When the root reads `done` by the time you read it, the tree is parked: take nothing. Otherwise look for the cause: `issues.<KEY>.architect.failure`, an open `capabilities` row naming its session, its last message on the root. With none, or a cause that is gone, restart the tree: `set_status` the root to `backlog`, then `todo`, in the same turn. When the cause stays, ask whether to park it (`skill://legion-controller/references/park-asks.md`).
 
-## `worker-stalled` (architect)
-
-It comes only when the stall's replacement failed the architect's claim and the runtime did not confirm the stop of the stalled process. Open a finding ask for that stop, and answer the `worker-died` that comes with it.
-
-## `session-store-fault`
-
-The daemon could not ask the session store for a role's start. Open one finding ask for the operator that names the issue, the role and `reason`, however many notices the fault sends. Send no role a message, park nothing and write no status.
-
 ## `provider-errors`
 
 Six turns of `role` in a row ended in a provider error; the daemon keeps prompting. It tells an architect too, except for a tree root architect's own run, which comes to you alone. Name the run and its model in the day's report, and send no architect anything. When one agent stays stuck, `compact` it; `fresh_session` it only when a later notice says it is still refused. A dead role (`CLAIM_NOT_RUNNING`) takes `fresh_session`.
 
 ## A root architect's stuck tool call
 
-Its plugin tells you ``The architect of <KEY> has a `<tool>` call it cannot recover from on its own: <reason>``. The session will not end that call: `suspend` the root's architect, then `resume_agent` it once `read_state` shows its claim suspended, so it starts again in its own session with the task it owes (`skill://legion-controller/references/operations.md`).
+It comes as a `stall-stopped` notice on the root, whose `reason` names the call and why its stall watch stopped. The session will not end that call: `suspend` the root's architect, then `resume_agent` it once `read_state` shows its claim suspended, so it starts again in its own session with the task it owes (`skill://legion-controller/references/operations.md`).
+
+## Alerts: `claim-write-refused`, `session-store-fault`, `worker-stalled`, `stall-stopped`
+
+These reach you only from a daemon whose alert route has no topic. A daemon with one sends them to the people who run the deployment, and you never see them. `stall-stopped` is the stuck tool call above.
+
+- `claim-write-refused`: do what its `Operator:` part says.
+- `worker-stalled` (architect): it comes only when the stall's replacement failed the architect's claim and the runtime did not confirm the stop of the stalled process. Open a finding ask for that stop, and answer the `worker-died` that comes with it.
+- `session-store-fault`: the daemon could not ask the session store for a role's start. Open one finding ask for the operator that names the issue, the role and `reason`, however many notices the fault sends. Send no role a message, park nothing and write no status.
 
 ## GitHub mentions
 

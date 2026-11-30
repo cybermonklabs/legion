@@ -101,6 +101,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "release_children",
     "request_backward_move",
     "retry_or_escalate",
+    "escalate",
     "sign_off",
     "close_root",
     "rerun_child",
@@ -143,6 +144,7 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   stop_task: ["issue", "task"],
   release_children: ["issues"],
   retry_or_escalate: ["issue", "decision", "reason"],
+  escalate: ["reason"],
   sign_off: ["issue"],
   close_root: ["issue", "reason"],
   rerun_child: ["issue"],
@@ -597,7 +599,7 @@ function toolSchema(pi: PiApi): unknown {
     reason: z
       .string()
       .describe(
-        "close_root's and request_backward_move's why, retry_or_escalate's optional why, the controller's pause's why, set_p0_bound's and clear_p0_bound's why, register_gate's reason for its basis, and discard_give_up's why, which it requires. No other operation takes it, replay_give_up included. rerun_child takes only issue: say why in a dispatch comment on the child"
+        "close_root's and request_backward_move's why, retry_or_escalate's optional why, escalate's evidence, the controller's pause's why, set_p0_bound's and clear_p0_bound's why, register_gate's reason for its basis, and discard_give_up's why, which it requires. No other operation takes it, replay_give_up included. rerun_child takes only issue: say why in a dispatch comment on the child"
       )
       .optional(),
     decision: z.enum(["retry", "escalate"]).optional(),
@@ -912,6 +914,11 @@ export function createLegionTool(deps: {
         "back in the phase it was held from and starts that phase's worker again, escalate leaves it held for the controller, " +
         "and an optional reason says why you decided as you did: a retry writes it into the restarted worker's task and the " +
         "daemon's own log line for the release, and an escalation sends it to the controller with the hold. " +
+        "escalate (reason) asks the controller of your project for what only the controller does: an action on an agent, " +
+        "or a move of a tree to the backlog. reason names the agent or the tree, the action and the evidence. The daemon " +
+        "queues it for the controller as an architect-escalation notice on your own issue, which the controller is sent " +
+        "as the daemon's other notices are, and changes nothing itself. A call the tool sends again after a daemon " +
+        "restart queues one notice. " +
         "register_plan (issue, artifactId, version) gives Legion the plan of an issue you own: a document on that issue, by its id, slug " +
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Its one `plan_task` block names in `steps` the " +
         "steps its task runs, in the order they run: some of `planner implementer tester reviewer acceptance:owner`, with `implementer` " +
@@ -1169,8 +1176,8 @@ export function createLegionTool(deps: {
     parameters: toolSchema(pi),
     execute: async (_id, parameters, signal, onUpdate, context) => {
       // The writes the daemon applies at most once however often they arrive (handoff_complete,
-      // sign_off, register_gate, register_plan, stop_task) wait out its restart until the
-      // agent's abort.
+      // sign_off, register_gate, register_plan, stop_task, escalate) wait out its restart until
+      // the agent's abort.
       // The retry notice goes out once as a partial result, which Oh My Pi shows in its TUI and
       // RPC event stream; the model sees only the final result.
       const restart: DaemonRestartRetry = {
@@ -1444,6 +1451,23 @@ export function createLegionTool(deps: {
               decision,
               ...reason,
             });
+            return jsonSuccess({});
+          }
+          case "escalate": {
+            const reason = requiredString(parameters, operation, "reason");
+            // One id for every attempt of this call: the daemon queues one notice per architect
+            // and id, so a retry across its restart sends the controller no second escalation.
+            const requestId = crypto.randomUUID();
+            await retryWhileDaemonRestarts(
+              "escalate",
+              async () =>
+                client.escalate({
+                  grantId: await mintClaimGrant(client, active),
+                  requestId,
+                  reason,
+                }),
+              restart
+            );
             return jsonSuccess({});
           }
           case "sign_off": {

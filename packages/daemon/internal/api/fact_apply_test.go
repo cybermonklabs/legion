@@ -134,6 +134,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/claims/release-records":       {none: "a read of the claim's release records; " + noFact},
 		"POST /legion/v1/grants":                       {none: "a grant's mint; " + noFact},
 		"POST /legion/v1/controller/secret":            {none: "the controller's secret; " + noFact},
+		"POST /legion/v1/controller/notice":            {none: "reads a published controller notice; " + noFact},
 		"POST /legion/v1/controller/github-credential": {none: "the controller's GitHub credential; " + noFact},
 		"POST /legion/v1/issues/status":                {none: controller},
 		"POST /legion/v1/issues/pod-update":            {none: "it applies no fact: it posts the update round of the issue's pod to that issue's claims' machines (Options.RequestPodUpdate), and " + controller},
@@ -187,6 +188,8 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 			}}}
 		}},
 		"POST /legion/v1/children/park": {none: "a removed route's refusal; " + noFact},
+		"POST /legion/v1/escalations":   {none: "it applies no fact: it queues the architect's escalation to the controller in a transaction of its own"},
+		"POST /legion/v1/stall/stopped": {none: "it applies no fact: it queues a root architect's stopped stall watch as an alert in a transaction of its own"},
 		"POST /legion/v1/phase/retry": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
 			// A failure of the architect's claim holds an issue in accepting, whose role is the
 			// architect's (workflow's claimFailed), and the held run is the step of the phase its

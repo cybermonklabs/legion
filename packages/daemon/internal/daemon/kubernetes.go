@@ -16,6 +16,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
@@ -392,8 +393,12 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 			MinAgeMinutes: t.MinAgeMinutes, IntervalSeconds: t.IntervalSeconds,
 		}
 	}
+	// lookup names the alert topic the daemon's alert route reads too (alertRouteFromEnvironment):
+	// the controller follows the project's watched workflows only while it names none.
+	alertTopic, _ := lookup(alertline.TopicVariable)
+	controllerWatched, _ := watchedWorkflowsFor(cfg.Projects[cfg.Project].WatchedWorkflows, alertTopic)
 	var watchedWorkflows []sandbox.WatchedWorkflow
-	for _, entry := range cfg.Projects[cfg.Project].WatchedWorkflows {
+	for _, entry := range controllerWatched {
 		watchedWorkflows = append(watchedWorkflows, sandbox.WatchedWorkflow(entry))
 	}
 	opts := sandbox.Options{
@@ -404,9 +409,10 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		DaemonURL:  cfg.DaemonURL, EnvoyURL: cfg.EnvoyURL, DispatchURL: cfg.DispatchURL,
 		Dispatch: credential,
 		NATSURLs: cfg.NatsURLs,
-		// The controller this runtime launches reads the project's watched workflows from its
+		// The controller this runtime launches reads the watched workflows it follows from its
 		// registration's answer, and is relaunched when they change (sandbox's address record), so
-		// its new registration answers the new list.
+		// its new registration answers the new list: the project's list while the daemon's alert
+		// route has no topic, and none once it has one (watchedWorkflowsFor).
 		ControllerWatchedWorkflows: watchedWorkflows,
 		// The controller this runtime launches is told the project's channels, and is relaunched
 		// when they change (sandbox's address record).

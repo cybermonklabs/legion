@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The controller subscribes only to the workflows its registration names. A daemon with
+  its own alert topic names no workflows. A daemon without one provides its project's list.
+  When a root architect's stall recovery stops, the plugin reports it to the daemon.
+  It retries the report while the daemon restarts.
+time: 2026-11-30T09:27:03Z
+custom:
+  Issue: alert-route

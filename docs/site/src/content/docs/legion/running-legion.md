@@ -186,8 +186,10 @@ reads all answered `unknown`, or a second read of a conflict whose five attempts
 state, again and again with waits of one, two, four and eight minutes and then ten, until GitHub
 answers a state, the head moves or the pull request is no longer open, each
 read logged with its wait; a minute after a read found the head conflicting with its base, to
-read it once more before it acts on the conflict; and once after GitHub reports the pull request
-out of the merge queue. Nothing else runs on a timer but the rate reading below, and it reads one
+read it once more before it acts on the conflict; once after GitHub reports the pull request
+out of the merge queue; and, for each cancelled run of a watched workflow, once to read that
+workflow's newest runs on the run's branch ([`watched_workflows`](#legionyaml)). Nothing else runs
+on a timer but the rate reading below, and it reads one
 issue's own pull request rather than a listing of every open one. A read that finds the head
 conflicting also reads the base branch's rules, its rulesets and its classic branch protection,
 for the checks the base requires and whether it requires a current branch, since that decides
@@ -727,8 +729,9 @@ What each part is for:
   The loader refuses a name that is no `owner/name` and a repository the list names twice,
   compared without case and through `repository_renames`, and a daemon that predates the key
   refuses it at boot, as it does any key it does not know.
-- **`projects.<KEY>.watched_workflows`** (optional) names the workflows whose completed runs on
-  their repository's default branch reach the project's controller:
+- **`projects.<KEY>.watched_workflows`** (optional) names workflows to watch on their
+  repository's default branch. With `LEGION_ALERT_TOPIC` set, the daemon sends failed runs
+  to its [alert route](#alerts). Otherwise, the controller watches the listed workflows.
 
   ```yaml
   projects:
@@ -751,25 +754,25 @@ What each part is for:
   (`gh api repos/<owner>/<repo> --jq .full_name` prints it): Envoy names a run's topic with that
   spelling, a topic is case-sensitive, and the loader cannot ask GitHub, so an entry spelled
   otherwise loads and hears nothing.
-  Envoy publishes no run that a pull request names, so such a run never reaches the controller,
-  and neither does a run on another branch, or one from a fork's branch that has the default
-  branch's name.
+  Envoy publishes no run that a pull request names, so such a run never alerts, and neither does
+  a run on another branch, or one from a fork's branch that has the default branch's name.
   The loader takes every trigger event, and an entry that names only events that never start a run
   on the repository's own default branch — `pull_request`, `pull_request_target`,
   `pull_request_review`, `pull_request_review_comment`, `merge_group` and `workflow_call`, and
   `release` and `create` for a tag — hears nothing.
-  The key needs no `controller` setting, no runtime and no secrets broker.
-  The daemon gives the list to its controller when the controller registers, under either
-  `controller` setting, and the controller's prompt names each entry with its events.
-  A running controller keeps the list of its first registration for as long as its process
-  lives: each later claim, after a `/new`, a `/resume`, a `/fork`, a `/branch` or a typed
-  `/legion-claim-controller`, subscribes that same list for its own session, and a later
-  registration that names another list is one log line and changes nothing.
-  Every launch form takes a changed list at its next launch.
-  Under the sandbox runtime a daemon restarted with another list relaunches its controller into
-  its session, and the relaunched controller hears the new list.
-  Under the tmux runtime, and under `legion controller start`, the next start of the controller
-  takes it: its prompt, its subscriptions and the read of each entry's newest run at its start.
+  With the alert topic set, the daemon's GitHub intake hears completed runs even on a repository no issue
+  names. A run fails when it ends `failure`, `timed_out`, `startup_failure` or `cancelled`, and
+  each failed run is one alert keyed `run/<owner>/<repo>/<run id>/<attempt>`, so a re-run that
+  fails again alerts again.
+  A cancelled run is quiet when a newer run of the same workflow on the same branch, of an event
+  the entry names, started before it ended: that newer run's own end decides. The daemon reads the
+  workflow's newest runs from GitHub as the implement App, and a cancelled run whose read fails
+  alerts anyway, naming the read it did not make.
+  An alert the daemon could not publish is not lost: the intake takes the run again on its backoff,
+  and once it gives the run up the controller is told, as for any message it gives up
+  ([Replay or discard a message the intake gave up](#replay-or-discard-a-message-the-intake-gave-up)).
+  The key needs no `controller` setting, no runtime and no secrets broker, and a changed list
+  takes effect at the daemon's next start.
   The loader refuses an entry of the wrong shape, an `@` with no event, an empty event, an unrecognized event, a duplicate event, or the same workflow in two entries.
   It compares event and workflow file names with case, and owner and repository names without case.
   The refusal gives the key and the entry's place in the list.
@@ -1338,8 +1341,8 @@ relaunched.
 ## Check and start the daemon
 
 Validate the file first. `legion config check` makes every refusal boot would make from the
-configuration, the environment and the files it names, without starting anything, running a key
-command or writing a file:
+configuration, the environment (but `LEGION_ALERT_TOPIC`, [Alerts](#alerts)) and the files it
+names, without starting anything, running a key command or writing a file:
 
 ```sh
 legion config check --config legion.yaml
@@ -1936,7 +1939,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   ```
 
 - **The daemon's log** (standard error) names every launch, death, refusal and relaunch; the lines
-  [Troubleshooting](/legion/legion/troubleshooting/) quotes are the ones to search for.
+  [Troubleshooting](/legion/legion/troubleshooting/) quotes are the ones to search for, and each
+  alert is a `legion alert` line ([Alerts](#alerts)).
 - **Dispatch** shows each issue's status, the architect's questions and messages, and the
   controller's daily report on the project's `Legion daily report` issue.
 - **The controller's terminal** is where the controller says what it did each turn. You can type to
@@ -1949,6 +1953,36 @@ Closing the terminal leaves the project without one, and the daemon logs
   kubectl -n legion logs <pod> -c roles | grep '^implementer: '   # that role's launcher, its shim and Oh My Pi
   kubectl -n legion logs <pod> -c workspace-init    # the workspace provisioning
   ```
+
+### Alerts
+
+With `LEGION_ALERT_TOPIC` set, the daemon sends alerts to the people who run the deployment,
+not to the project's controller. Each failed watched run has the key
+`run/<owner>/<repo>/<run id>/<attempt>`. Each `claim-write-refused`, `session-store-fault`,
+`worker-stalled`, or `stall-stopped` notice has the key `outbox/<row id>`.
+
+Each alert is one WARN line of the daemon's log, `legion alert`, with the fields `project`,
+`kind`, `issue` (the project key for an alert about no issue), `role` where the alert names one,
+`key`, and `text`, the whole alert.
+
+That line reaches no person by itself. Set `LEGION_ALERT_TOPIC` in the daemon's environment to a
+Pub/Sub topic's full name, `projects/<project>/topics/<topic>`, and the daemon also publishes each
+alert to that topic as a program notification, the message an alert sink posts to Slack once for
+each key and UTC day. The message is a JSON object of six strings (`programNotification`,
+`packages/daemon/internal/alertline/alertline.go`): `origin`, the sink's fixed origin for a
+program's own notification; `program`, `Legion daemon of <KEY>`; `key`,
+`legion/<KEY>/<alert key>`; `state`, `firing`; `summary`, `<kind> on <issue>`, then
+`, role <role>` where the alert names a role; and `instructions`, the whole text.
+
+The daemon publishes as its own Google identity, through Application Default Credentials: on GKE
+its pod's Workload Identity principal, which needs `roles/pubsub.publisher` on the topic. A value
+that is not a topic's full name stops the daemon at boot, naming the variable;
+`legion config check` does not read it. A publish that fails is tried again, so no alert is lost
+to it: a notice's outbox row stays for its backoff, and a watched run's message is delivered again
+until the intake gives it up and tells the controller
+([Replay or discard a message the intake gave up](#replay-or-discard-a-message-the-intake-gave-up)).
+With the variable unset, the daemon sends these notices to the controller. The controller
+receives the watched workflow list and handles those runs as well.
 
 ## Take a tree out
 

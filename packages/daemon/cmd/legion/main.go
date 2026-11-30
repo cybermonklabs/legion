@@ -25,6 +25,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/envoy/listenfd"
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -437,8 +438,9 @@ func defaultStepsLine(key string, project config.Project) string {
 
 // watchedWorkflowsLine is `legion config check`'s line for one project's `watched_workflows`:
 // each entry with the events it resolved to (`schedule` for an entry that named none), quoted so
-// its commas stay inside it, and what they decide. A project that names none gets no line, so
-// every configuration without the key prints what it printed before.
+// its commas stay inside it, and who hears the runs, by the daemon's LEGION_ALERT_TOPIC, which the
+// check does not read. A project that names none gets no line, so every configuration without the
+// key prints what it printed before.
 func watchedWorkflowsLine(key string, project config.Project) string {
 	if len(project.WatchedWorkflows) == 0 {
 		return ""
@@ -447,8 +449,9 @@ func watchedWorkflowsLine(key string, project config.Project) string {
 	for i, workflow := range project.WatchedWorkflows {
 		entries[i] = fmt.Sprintf("%q", workflow.String())
 	}
-	return fmt.Sprintf("projects.%s.watched_workflows: [%s] — the project's controller hears each workflow's completed runs on its repository's default branch, of the events after its @, and no run a pull request names",
-		key, strings.Join(entries, ", "))
+	return fmt.Sprintf("projects.%s.watched_workflows: [%s] — each workflow's runs on its repository's default branch, of the events after its @, and no run a pull request names: "+
+		"the daemon alerts on each failed one where its %s names a topic, and the project's controller hears each completed one where it names none",
+		key, strings.Join(entries, ", "), alertline.TopicVariable)
 }
 
 // reservedUnder is a cpu or memory reservation as `legion config check` names it: the one quantity when

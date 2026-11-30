@@ -2000,7 +2000,7 @@ func (e *Engine) claimWriteRefused(ctx context.Context, tx pgx.Tx, fact intake.C
 
 // claimWriteRefusedReason is the reason of a claim-write-refused notice, built from the fact's
 // fields alone: what the store refused and what the daemon did, then what each reader does. The
-// architect's part is left out where no architect is told (tellsArchitect). The controller's part
+// architect's part is left out where no architect is told (tellsArchitect). The operator's part
 // names supervise's two log lines whole (supervise.RefusedWriteLine, supervise.RereadLine): the
 // refused write, with its store call, states, SQLSTATE and constraint, and the read of the claim's
 // row after it. The constraint is the server's name for it or the store's rule word, so it is
@@ -2028,10 +2028,9 @@ func claimWriteRefusedReason(issue string, fact intake.ClaimWriteRefused, tellsA
 	}
 	out.WriteString("The daemon put the claim back to the row in the store, and it asks the agent for its state. ")
 	if tellsArchitect {
-		out.WriteString("Architect: act only if the role stays stuck for more than one probe interval (probe_interval_seconds). " +
-			"Then send the claim and this notice to the controller. ")
+		out.WriteString("Architect: recover the role only if it stays stuck for more than one probe interval (probe_interval_seconds). ")
 	}
-	fmt.Fprintf(&out, "Controller: treat this as a defect of the daemon. In the daemon's log, find the lines %s and %s for this claim. "+
+	fmt.Fprintf(&out, "Operator: treat this as a defect of the daemon. In the daemon's log, find the lines %s and %s for this claim. "+
 		"File the defect with the claim, the SQLSTATE and the constraint.", strconv.Quote(supervise.RefusedWriteLine), strconv.Quote(supervise.RereadLine))
 	return out.String()
 }

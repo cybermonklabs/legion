@@ -1,5 +1,7 @@
 # Watched workflows
 
+Use this procedure when your system prompt carries a `Watched workflows:` line. A daemon that sends workflow alerts to its own alert topic does not name a list.
+
 Read this at every start and on each delivered run of a watched workflow. Your system prompt's `Watched workflows:` line names each entry as `<owner>/<repo>/<file>`, with the events whose runs count. It is the list of this launch, and no notice or message changes it. With no such line and no such run delivered, nothing here applies.
 
 ## Which runs count

@@ -1358,7 +1358,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         managedSessions: new Set(),
         regained: undefined,
         slackRoleOwned: false,
-        watchedWorkflowsRoleOwned: false,
+        controllerProcess: false,
+        readControllerNotice: undefined,
       },
       injectedUserTurns: new Map(),
       bootstrappedSession: { file: undefined },
@@ -4654,6 +4655,9 @@ interface LaunchedControllerOptions {
   readonly sendUserMessage?: () => Promise<void>;
   /** The project's watched workflows the controller's registration names; none unless given. */
   readonly watchedWorkflows?: readonly WatchedWorkflow[];
+  /** The daemon API contract the daemon's health route states; none unless given, as a daemon
+   * before the header states. */
+  readonly daemonContract?: number;
 }
 
 /** The session `legion controller start` launches against the daemon: the `LEGION_CONTROLLER`
@@ -4732,7 +4736,12 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
     // The controller's boot check reads the project here (dispatch://INFRA-2694), where it read
     // the whole project body before.
     if (url.pathname === "/healthz") {
-      return Response.json({ status: "ok", project: daemonState.daemon.project });
+      return Response.json(
+        { status: "ok", project: daemonState.daemon.project },
+        options.daemonContract === undefined
+          ? undefined
+          : { headers: { "Legion-Daemon-Contract": String(options.daemonContract) } }
+      );
     }
     if (url.pathname === "/legion/v1/issues/status") return Response.json({});
     if (url.pathname === "/legion/v1/claims/ready") return new Response(null, { status: 204 });
@@ -7472,7 +7481,11 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
   });
 
   // The project's watched workflows, which the daemon names in the controller's registration
-  // (`watchedWorkflows`) under both launch forms. The controller follows one default-branch topic
+  // (`watchedWorkflows`) under both launch forms. A daemon at this build's contract writes each
+  // failed run of a watched workflow to its own alert line, and its controller registers none of
+  // their topics (the row "a daemon at this build's contract"). The other rows are the controller
+  // of a daemon that states a contract below this build's (`olderDaemon`), which routes none of
+  // those runs. That controller follows one default-branch topic
   // for each event of each entry, for as long as it holds its role, subscribed once the rest of
   // its claim is done and never registered as a plain interest, so the role's end hands them back
   // with its lane. Envoy's answer to one of them stops nothing of the claim: a topic the edge
@@ -7484,6 +7497,8 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
   // role claim and the notice lane through such an outage. A process keeps the list its first
   // registration names for its whole life, as it keeps its Slack channels.
   describe("watched workflows", () => {
+    /** The contract of a daemon that writes no watched run to its alert line. */
+    const olderDaemon = PLUGIN_CONTRACT - 1;
     const lane = "notifications.legion.omp.controller";
     const mention = slackMentionTopic("C00000000");
     const nightly: WatchedWorkflow = {
@@ -7553,6 +7568,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     test("watched workflows: the daemon's controller registers each entry's topics while it holds its role, and unregisters them when the role ends", async () => {
       const controller = await daemonController("ses_controller_watched", "", {
         watchedWorkflows: [nightly],
+        daemonContract: olderDaemon,
       });
       const ticks: (() => void)[] = [];
       const refused = Promise.withResolvers<void>();
@@ -7609,10 +7625,49 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       expect(watchedAmong(await followedTopics(controller, context))).toEqual([]);
     });
 
+    // Through the real Envoy plugin: the controller of a daemon at this build's contract, which
+    // writes each failed watched run to its own alert line, registers no watched topic with the
+    // listener, so no GitHub event reaches it, and its one line says why. The row above, whose
+    // daemon states a contract below this build's, is the control that registers them.
+    test("watched workflows: the controller of a daemon at this build's contract registers no watched topic and logs that the daemon routes their runs", async () => {
+      const decided = Promise.withResolvers<void>();
+      const lines: string[] = [];
+      const stopSink = logger.registerLogSink((entry) => {
+        if (entry.message.includes("this session follows none of their topics")) {
+          lines.push(entry.message);
+          decided.resolve();
+        }
+      });
+      try {
+        const controller = await daemonController("ses_controller_watched_routed", "C00000000", {
+          watchedWorkflows: [nightly],
+          daemonContract: PLUGIN_CONTRACT,
+        });
+        const context = controller.context("ses_controller_watched_routed");
+        await controller.handlers.get("session_start")?.({}, context);
+        await decided.promise;
+        await turn();
+
+        expect(controller.exits).toEqual([]);
+        const held = registeredTopics(controller.requests, "ses_controller_watched_routed");
+        expect(held).toContain(lane);
+        expect(held).toContain(mention);
+        expect(watchedAmong(held)).toEqual([]);
+        expect(watchedAmong(await followedTopics(controller, context))).toEqual([]);
+        expect(lines).toEqual([
+          expect.stringContaining(`at or above this build's ${PLUGIN_CONTRACT}`),
+        ]);
+        expect(toldWatched(controller)).toEqual([]);
+      } finally {
+        stopSink();
+      }
+    });
+
     test("watched workflows: the operator's controller subscribes its registration's list", async () => {
       const controller = await launchedController({
         sessionId: "ses_controller_operator_watched",
         watchedWorkflows: [nightly, release],
+        daemonContract: olderDaemon,
       });
       const context = controller.context("ses_controller_operator_watched");
       expect(await startOperatorController(controller, context)).toEqual([]);
@@ -7651,6 +7706,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         "",
         {
           watchedWorkflows: [nightly],
+          daemonContract: olderDaemon,
           // The project's list has changed by the time the session is resumed.
           register: () =>
             resumed
@@ -7732,6 +7788,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       let typed = false;
       const controller: LaunchedController = await daemonController(session, "", {
         watchedWorkflows: [nightly],
+        daemonContract: olderDaemon,
         register: () =>
           typed
             ? Response.json({
@@ -7790,6 +7847,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       let refusals = 0;
       const controller = await daemonController("ses_controller_watched_refused", "C00000000", {
         watchedWorkflows: [{ ...nightly, events: ["schedule"] }],
+        daemonContract: olderDaemon,
         answer: (route, body) => {
           if (route !== "/v1/interests/subscribe" || !topicsOf(body).includes(scheduled)) {
             return undefined;
@@ -7842,6 +7900,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       let taken = 0;
       const controller = await daemonController("ses_controller_watched_withheld", "C00000000", {
         watchedWorkflows: [{ ...nightly, events: ["schedule"] }],
+        daemonContract: olderDaemon,
         answer: (route, body) => {
           if (route !== "/v1/interests/subscribe" || !topicsOf(body).includes(scheduled)) {
             return undefined;

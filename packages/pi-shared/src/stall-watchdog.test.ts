@@ -16,6 +16,7 @@ import {
   type StallEvidence,
   type StallProcessTree,
   type StallStepRecord,
+  type StallStopKind,
   type StallWatchdog,
   type StallWatchdogDeps,
 } from "./stall-watchdog";
@@ -60,7 +61,7 @@ interface Rig {
   readonly now: () => number;
   readonly told: StallEvidence[];
   readonly steps: StallStepRecord[];
-  readonly stopped: { call: StallCall; reason: string }[];
+  readonly stopped: { call: StallCall; reason: string; kind: StallStopKind }[];
   /** The calls `endCall` was given, by id. */
   readonly endedCalls: string[];
   readonly aborts: number[];
@@ -142,8 +143,8 @@ function rig(options: { role?: string; limits?: Partial<StallLimits> } = {}): Ri
       recordStep: (record) => {
         state.steps.push(record);
       },
-      tellStopped: (call, reason) => {
-        state.stopped.push({ call, reason });
+      tellStopped: (call, stop) => {
+        state.stopped.push({ call, reason: stop.reason, kind: stop.kind });
       },
     },
     aborter: {
@@ -910,6 +911,7 @@ test("a run whose evidence was not written does not reach the exit", async () =>
   expect(r.exitCodes).toEqual([]);
   expect(r.exitsWritten).toEqual([]);
   expect(r.stopped[0]?.reason).toContain("the evidence for this call was not written");
+  expect(r.stopped[0]?.kind).toBe("evidence-unwritten");
 });
 
 test("a worker at its exit cap ends nothing further and tells its owner", async () => {
@@ -926,6 +928,7 @@ test("a worker at its exit cap ends nothing further and tells its owner", async 
   expect(r.exitsWritten).toEqual([]);
   expect(r.stopped).toHaveLength(1);
   expect(r.stopped[0]?.reason).toContain(`cap of ${STALL_EXIT_CAP}`);
+  expect(r.stopped[0]?.kind).toBe("exit-cap");
 });
 
 test("a counter file that cannot be read or written ends no process and tells the owner", async () => {
@@ -943,6 +946,9 @@ test("a counter file that cannot be read or written ends no process and tells th
     expect(r.exitCodes, broken).toEqual([]);
     expect(r.stopped[0]?.reason, broken).toContain(
       broken === "unreadable" ? "could not be read" : "could not be written"
+    );
+    expect(r.stopped[0]?.kind, broken).toBe(
+      broken === "unreadable" ? "exit-count-unreadable" : "exit-count-unwritable"
     );
   }
 });

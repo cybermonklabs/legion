@@ -9,6 +9,18 @@
       "types": "./src/interface.ts",
       "bun": "./src/interface.ts"
     },
+    "./controller-requests": {
+      "types": "./src/controller-requests.ts",
+      "bun": "./src/controller-requests.ts"
+    },
+    "./custom-entry": {
+      "types": "./src/custom-entry.ts",
+      "bun": "./src/custom-entry.ts"
+    },
+    "./context-request": {
+      "types": "./src/context-request.ts",
+      "bun": "./src/context-request.ts"
+    },
     "./injected-user-turns": {
       "types": "./src/injected-user-turns.ts",
       "bun": "./src/injected-user-turns.ts"

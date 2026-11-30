@@ -581,6 +581,34 @@ test("watched workflows: a controller launched with two entries, one with two ev
   }
 });
 
+// A daemon that delivers each failed run of a watched workflow to its own alert route names no
+// watched workflow in the controller's registration, whatever its project watches, so the
+// controller asks Envoy for no watched topic and hears no GitHub event; which daemon it is, the
+// controller reads from the registration alone, never from a contract number. The control is the
+// row above, whose registration names two entries and whose controller asks for their topics.
+test("watched workflows: a registration that names none subscribes no watched topic", async () => {
+  const run = watchingController({ register: registeredWith([]) });
+  try {
+    await run.controller.handleSessionStart(run.context);
+    await until("the claim's ready", () => run.order.includes("post /legion/v1/claims/ready"));
+    for (let spare = 0; spare < 20; spare++) await settled();
+
+    expect(run.subscriptions).toEqual([NOTICE_TOPIC, SLACK_TOPIC]);
+    expect(run.order).toEqual([
+      "post /healthz",
+      "post /legion/v1/claims/register",
+      "claim legion-legion-controller",
+      `subscribe ${NOTICE_TOPIC}`,
+      `subscribe ${SLACK_TOPIC}`,
+      "post /legion/v1/claims/ready",
+    ]);
+    expect(run.told).toEqual([]);
+    expect(run.exits).toEqual([]);
+  } finally {
+    run.stopSink();
+  }
+});
+
 // A relaunch is a new process, whose registration names the list as the project names it now:
 // it follows that list and no topic of the list its earlier process followed.
 test("watched workflows: launched again with one entry, it subscribes only that entry's topic", async () => {

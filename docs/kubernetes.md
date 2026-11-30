@@ -2884,7 +2884,7 @@ A suspension of a running process, a stop and a close ask the runtime to stop or
 The daemon's next observation of the claim finds the process gone and recovers the claim as a daemon start over the same row would.
 A failure, an exit and every other end write the claim first, so a refusal of their write stops nothing.
 The claim's writes wait one probe interval after that read.
-The daemon tells the issue's architect and the project's controller of the refusal once, in a `claim-write-refused` notice.
+The daemon tells the refusal once, as an alert ([Alerts](https://cybermonklabs.github.io/legion/legion/running-legion/#alerts)) and, for every claim but a tree root architect's own, in a `claim-write-refused` notice to the architect over that claim.
 
 **Who can write the set.**
 The route takes a write that names the actor `legion-daemon:<project>`, and with Dispatch's `DISPATCH_LEGION_STATUS_SCOPE` on only one from the daemon's own broker token.
@@ -11486,6 +11486,13 @@ each issue's pod (every role of it alike) and the image probe's.
   the retry of a held issue is a fifth, and it starts the worker only after something else has held the issue, since the stop holds nothing.
   Each of these brings the worker back in the session the claim kept.
 
+- **The daemon's alert topic.**
+  `LEGION_ALERT_TOPIC` in the daemon's environment names a Pub/Sub topic by its full name, `projects/<project>/topics/<topic>`, and the daemon publishes each of its alerts there beside its `legion alert` log line ([Alerts](https://cybermonklabs.github.io/legion/legion/running-legion/#alerts) says what an alert is, what the message carries and what a malformed value does).
+  The daemon publishes as its own Google identity, through Application Default Credentials: in the cluster, the Workload Identity principal of the daemon pod's ServiceAccount, which needs `roles/pubsub.publisher` on the topic.
+  With this variable unset, the daemon sends alert notices to the controller and supplies its watched workflow list.
+  Upgrade the daemon before the worker plugin so the daemon can accept root architect stall reports.
+  If you roll back, roll back the worker plugin before the daemon.
+
 - **The Legion machine-user sign-in.**
   `legion model-token` is a model `apiKey` command that signs a pod in to Cognito with its projected service-account token and prints the access token;
   the [operator route README](../deploy/kubernetes/operator-route/README.md) shows the line and what the command does.
@@ -12927,7 +12934,7 @@ In order, and keeping nothing until the daemon has answered, the command:
    The daemon compares the token in constant time, then refuses a contract that is not its own with 409, naming both, before it mints anything, so a `legion` and a daemon from different releases never cut the running controller off.
    Otherwise it mints a fresh controller capability, which replaces the previous one and its registration and ends every controller grant: the last start wins.
    The answer also carries the daemon's `gates.design` as the list of steps it gates (`designGateSteps`, empty for a deployment that gates none), and an answer that names no list, or one naming a step that is not `decisions`, `criteria` or `spec`, is refused with a request to upgrade the daemon.
-   It carries the project's `watched_workflows` too (`watchedWorkflows`, each `{owner, repo, workflow, events}`, empty for a project that watches none), which the command names in the controller's prompt; an answer that names no such list is refused with a request to upgrade the daemon;
+   It carries `watchedWorkflows`, each `{owner, repo, workflow, events}`. With `LEGION_ALERT_TOPIC` set, the daemon returns `[]` because it handles the runs itself. Otherwise this list appears in the controller's prompt. If the daemon omits the field, the command asks for a daemon upgrade.
 
 4. writes the secret 0600 under the local state directory (`state_dir`, by default `$XDG_STATE_HOME/legion/<project>-controller`), beside the `legion` launcher and the deployment instructions;
 

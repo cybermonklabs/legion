@@ -267,6 +267,7 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
         "release_children",
         "request_backward_move",
         "retry_or_escalate",
+        "escalate",
         "sign_off",
         "close_root",
         "rerun_child",
@@ -357,6 +358,7 @@ const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
     "close_root",
     "request_backward_move",
     "retry_or_escalate",
+    "escalate",
     "pause",
     "set_p0_bound",
     "clear_p0_bound",
@@ -2777,7 +2779,7 @@ test("an architect's operation set is the tree's operations and none of the agen
   const opSchema = z.toJSONSchema(toolFor(claimSession("architect")).parameters as z.ZodType)
     .properties?.op;
   const declared = typeof opSchema === "object" ? (opSchema.enum ?? []).map(String) : [];
-  expect(declared).toHaveLength(29);
+  expect(declared).toHaveLength(30);
   for (const architect of [claimSession("architect"), claimSession("architect", "LEGION-209")]) {
     const tool = toolFor(architect);
     const available: string[] = [];
@@ -2796,6 +2798,7 @@ test("an architect's operation set is the tree's operations and none of the agen
       "release_children",
       "request_backward_move",
       "retry_or_escalate",
+      "escalate",
       "sign_off",
       "close_root",
       "rerun_child",

@@ -321,10 +321,11 @@ type controllerRoleListener struct {
 }
 
 type controllerRolePublish struct {
-	Topic     string `json:"topic"`
-	Message   string `json:"message"`
-	DedupeKey string `json:"dedupe_key"`
-	Keep      *bool  `json:"keep"`
+	Topic     string  `json:"topic"`
+	Message   string  `json:"message"`
+	Payload   *string `json:"payload"`
+	DedupeKey string  `json:"dedupe_key"`
+	Keep      *bool   `json:"keep"`
 }
 
 func newControllerRoleListener() *controllerRoleListener { return &controllerRoleListener{} }

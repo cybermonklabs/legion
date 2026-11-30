@@ -65,10 +65,14 @@ type specs struct {
 	// slackChannels is the project's slack_channels, which the controller is told after the
 	// design gate steps (SlackChannelsFragment); its LEGION_SLACK_CHANNELS is the runtime's to set.
 	slackChannels []string
-	// watchedWorkflows is the project's watched_workflows, which the controller is told after its
-	// Slack channels (WatchedWorkflowsFragment); its plugin reads the list from its registration's
-	// answer, and no variable carries it.
+	// watchedWorkflows is the project's watched_workflows, and alertTopic the topic of the daemon's
+	// alert route ("" for none, alertline.TopicVariable). While the route has no topic the
+	// controller is told the list after its Slack channels (WatchedWorkflowsFragment); once it has
+	// one the daemon sends each failed run there and the controller is told none
+	// (watchedWorkflowsFor). Its plugin reads the list from its registration's answer, and no
+	// variable carries it.
 	watchedWorkflows []config.WatchedWorkflow
+	alertTopic       string
 	// commitIssueTrailerRepos is the project's commit_issue_trailer_repos, the repositories whose
 	// commits a pane stamps with its issue key (runtime.SpawnSpec.IssueTrailer); nil for a
 	// project that names none, whose panes stamp nothing.
@@ -524,9 +528,12 @@ func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *r
 // the headless part; as its addressing the design-gate steps the project gates, then the reach
 // its GitHub App gives it as a sentence of its own (RepositoriesSentence, which also says when
 // its App is installed on no owner, so that it has no GitHub owner) and, when it names any, its
-// Slack channels and then its watched workflows; then the deployment instructions and the launch
-// secrets. The operator's controller (`legion controller start`) is told the steps, the reach and
-// the watched workflows the same way, never channels, since only the daemon's may have channels
+// Slack channels and then, while the daemon's alert route has no topic, its watched workflows
+// (watchedWorkflowsFor); then the deployment instructions and the launch secrets. Once the route
+// has a topic it names no watched workflow: the daemon sends each failed run of one to that topic
+// itself, so the controller hears none. The operator's controller (`legion controller start`) is
+// told the steps, the reach and the watched workflows the daemon answers the same way
+// (WatchedWorkflowsFragment), never channels, since only the daemon's may have channels
 // (config.checkSlackChannels). The channels reach its environment as LEGION_SLACK_CHANNELS from
 // the runtime (sandbox.Options.ControllerSlackChannels), which compares them with the list a
 // running controller was launched under and relaunches it when they change; a spec cannot set that
@@ -556,8 +563,8 @@ func (s specs) controllerSpawnSpec() (runtime.SpawnSpec, error) {
 	if len(s.slackChannels) > 0 {
 		addressing += " " + SlackChannelsFragment(s.slackChannels)
 	}
-	if len(s.watchedWorkflows) > 0 {
-		addressing += " " + WatchedWorkflowsFragment(api.WatchedWorkflowsOf(s.watchedWorkflows))
+	if watched, _ := watchedWorkflowsFor(s.watchedWorkflows, s.alertTopic); len(watched) > 0 {
+		addressing += " " + WatchedWorkflowsFragment(api.WatchedWorkflowsOf(watched))
 	}
 	env := map[string]string{}
 	passthrough(env, refusalCooldownVariables...)

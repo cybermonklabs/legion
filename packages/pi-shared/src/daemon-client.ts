@@ -6,10 +6,13 @@ import {
   LegionClaimRequest,
   LegionCompactResponse,
   LegionControllerGrantRequest,
+  LegionControllerNoticeRequest,
+  LegionControllerNoticeResponse,
   LegionControllerRegisterResponse,
   type LegionControllerRegistration,
   LegionEmptyResponse,
   LegionErrorResponse,
+  LegionEscalateRequest,
   LegionFreshSessionResponse,
   LegionGateRegisterRequest,
   LegionGrantRequest,
@@ -49,6 +52,7 @@ import {
   LegionReleaseRecordsResponse,
   LegionRootCloseRequest,
   LegionSignOffRequest,
+  LegionStallStoppedRequest,
   type LegionState,
   LegionStateResponse,
   LegionTaskStopRequest,
@@ -279,6 +283,18 @@ export interface LegionDaemonClient {
   readonly issuePodUpdate: (
     input: z.input<typeof LegionPodUpdateRequest>
   ) => Promise<z.output<typeof LegionPodUpdateResponse>>;
+  /** The controller's read-back of one of its daemon notices: the notice the daemon published to
+   * this project's controller under `key`, the outbox key a notice's Envoy delivery names, as the
+   * daemon published it, and the issue it is of. A daemon notice that reaches the controller over
+   * Envoy is a hint and no proof, and the notice this answers is the one the controller is shown
+   * (pi-envoy's `controllerInbound`). Refused for a grant that is no controller's
+   * (`CONTROLLER_REQUIRED`), a key that is no outbox key (`INVALID_KEY`), and a key under which
+   * the daemon published no notice to this project's controller, or no longer keeps one past its
+   * retention (`NOTICE_NOT_FOUND`, 404). A daemon that predates the route answers 404 with no
+   * code. */
+  readonly controllerNotice: (
+    input: z.input<typeof LegionControllerNoticeRequest>
+  ) => Promise<z.output<typeof LegionControllerNoticeResponse>>;
   /** The controller's `pause`: the daemon pauses its own project for `reason`, the effect
    * `legion project pause` runs for an operator. Every role but the controller stops, one in a
    * turn when that turn ends, and every start waits for the resume. The answer is the pause it
@@ -327,6 +343,26 @@ export interface LegionDaemonClient {
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
   readonly phaseRetry: (
     input: z.input<typeof LegionPhaseRetryRequest>
+  ) => Promise<z.output<typeof LegionEmptyResponse>>;
+  /** The architect's `escalate` (`POST /legion/v1/escalations`, entry 20261130065724,
+   * architect-escalation): the daemon queues one `architect-escalation` notice on the architect's
+   * own issue for the project's controller, with `reason`, the architect's words and evidence for
+   * an action on an agent or a move of a tree to the backlog. A request under a `requestId` the
+   * same architect already sent queues nothing and is answered the same, so one call keeps one id
+   * across its retries. Refused for a grant that is no architect's (`ARCHITECT_REQUIRED`). */
+  readonly escalate: (
+    input: z.input<typeof LegionEscalateRequest>
+  ) => Promise<z.output<typeof LegionEmptyResponse>>;
+  /** A root architect's report that its stall watch stopped short of the step that would free a
+   * stuck tool call (`POST /legion/v1/stall/stopped`, entry 20261130090804, stall-stopped): the
+   * call, and which stop it was, as typed fields. The daemon writes the alert from them and
+   * delivers it to its alert topic, or, where its alert route has no topic, to the controller;
+   * the same stop of the same call reported again queues nothing. Refused for a grant that is no
+   * architect's (`ARCHITECT_REQUIRED`), and for a stop or call the route does not take
+   * (`INVALID_STALL_STOP`, `INVALID_STALL_CALL`). A daemon that predates the route answers 404
+   * with no code. */
+  readonly stallStopped: (
+    input: z.input<typeof LegionStallStoppedRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
   readonly signOff: (
     input: z.input<typeof LegionSignOffRequest>
@@ -579,9 +615,11 @@ export function daemonUnreachable(error: unknown): "refused" | "dropped" | undef
  * store: a repeat of a give it applied is answered as taken while that version is in force, and
  * writes nothing; its answer names the same plan, and the act each running task stands at
  * (`running`) as the record holds it at the repeat, which can be a later act), `stop_task` (a
- * repeat finds the task stopped and changes nothing) and
- * `claims/turn-outcome` (one outcome per claim, generation and sequence, so a repeat writes the
- * cell its first attempt wrote). `call` is the whole
+ * repeat finds the task stopped and changes nothing), `escalate` (the daemon queues one notice per
+ * architect and `requestId`, which the call keeps across its attempts, so a repeat queues nothing),
+ * `stall/stopped` (the daemon queues one alert per claim, tool call and stop, so a repeat queues
+ * nothing) and `claims/turn-outcome` (one outcome per claim, generation and sequence, so a repeat
+ * writes the cell its first attempt wrote). `call` is the whole
  * operation, grant mint included, since grants live in the daemon's memory and do not survive
  * its restart. `onRetrying` is told once. A daemon refusal after a dropped attempt is told that
  * the dropped one may have been applied.
@@ -954,6 +992,13 @@ export function createLegionDaemonClient(
       post("/legion/v1/agents/resume", LegionClaimRequest, LegionAgentActionResponse, input),
     issuePodUpdate: (input) =>
       post("/legion/v1/issues/pod-update", LegionPodUpdateRequest, LegionPodUpdateResponse, input),
+    controllerNotice: (input) =>
+      post(
+        "/legion/v1/controller/notice",
+        LegionControllerNoticeRequest,
+        LegionControllerNoticeResponse,
+        input
+      ),
     projectPause: (input) =>
       post(
         "/legion/v1/project/pause",
@@ -1004,6 +1049,10 @@ export function createLegionDaemonClient(
       post("/legion/v1/phase/backward", LegionPhaseBackwardRequest, LegionEmptyResponse, input),
     phaseRetry: (input) =>
       post("/legion/v1/phase/retry", LegionPhaseRetryRequest, LegionEmptyResponse, input),
+    escalate: (input) =>
+      post("/legion/v1/escalations", LegionEscalateRequest, LegionEmptyResponse, input),
+    stallStopped: (input) =>
+      post("/legion/v1/stall/stopped", LegionStallStoppedRequest, LegionEmptyResponse, input),
     signOff: (input) =>
       post("/legion/v1/signoff", LegionSignOffRequest, LegionEmptyResponse, input),
     rootClose: (input) =>

@@ -261,8 +261,20 @@ export interface StallWatchdogTeller {
   /** Records what one step did, where the evidence went. */
   readonly recordStep: (record: StallStepRecord) => Promise<void> | void;
   /** The ladder stopped short of a step it would otherwise have run, and the owner must read
-   * why: the exit cap, an unreadable or unwritable counter file, unwritten evidence. */
-  readonly tellStopped: (call: StallCall, reason: string) => Promise<void> | void;
+   * why (`StallStop`). */
+  readonly tellStopped: (call: StallCall, stop: StallStop) => Promise<void> | void;
+}
+
+/** Why the ladder stopped short of ending the process: the evidence for the call unwritten, the
+ * stall exit count unreadable or unwritable, or the exit cap reached (`exits`, the exits already
+ * made). `kind` is what the daemon's `stall/stopped` route takes; `reason` is the sentence the
+ * transcript and the log keep. */
+export type StallStopKind = "evidence-unwritten" | "exit-count-unreadable" | "exit-count-unwritable" | "exit-cap";
+
+export interface StallStop {
+  readonly kind: StallStopKind;
+  readonly reason: string;
+  readonly exits?: number;
 }
 
 /** The host's `abort()` and the message the worker then sends its own session. */
@@ -563,13 +575,13 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
     }
   }
 
-  async function stopped(call: StallCall, reason: string): Promise<void> {
+  async function stopped(call: StallCall, stop: StallStop): Promise<void> {
     try {
-      await deps.teller.tellStopped(call, reason);
+      await deps.teller.tellStopped(call, stop);
     } catch (error) {
       deps.log.warn("legion: the stall watch could not tell the owner why it stopped", {
         toolCallId: call.toolCallId,
-        reason,
+        reason: stop.reason,
         error: messageFor(error),
       });
     }
@@ -643,25 +655,37 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
   async function exitProcess(call: StallCall, overdue: StallOverdue): Promise<void> {
     /** The tail every branch that ends nothing shares: the step is recorded with why it ended
      * nothing, and the owner is told the ladder stopped short. */
-    const stopShort = async (reason: string): Promise<void> => {
-      await record(call, "exit-process", overdue.openMs, reason);
-      await stopped(call, reason);
+    const stopShort = async (stop: StallStop): Promise<void> => {
+      await record(call, "exit-process", overdue.openMs, stop.reason);
+      await stopped(call, stop);
     };
     if (call.told?.evidenceWritten !== true) {
-      return stopShort("the evidence for this call was not written, so the process was not ended");
+      return stopShort({
+        kind: "evidence-unwritten",
+        reason: "the evidence for this call was not written, so the process was not ended",
+      });
     }
     const made = await deps.exits.read();
     if (made === undefined) {
-      return stopShort("the stall exit count could not be read, so the process was not ended");
+      return stopShort({
+        kind: "exit-count-unreadable",
+        reason: "the stall exit count could not be read, so the process was not ended",
+      });
     }
     if (made >= STALL_EXIT_CAP) {
-      return stopShort(
-        `this worker has already ended itself ${made} times for a stuck call, which is its cap ` +
-          `of ${STALL_EXIT_CAP}; the process was not ended`
-      );
+      return stopShort({
+        kind: "exit-cap",
+        exits: made,
+        reason:
+          `this worker has already ended itself ${made} times for a stuck call, which is its cap ` +
+          `of ${STALL_EXIT_CAP}; the process was not ended`,
+      });
     }
     if (!(await deps.exits.write(made + 1))) {
-      return stopShort("the stall exit count could not be written, so the process was not ended");
+      return stopShort({
+        kind: "exit-count-unwritable",
+        reason: "the stall exit count could not be written, so the process was not ended",
+      });
     }
     await record(
       call,
