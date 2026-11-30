@@ -80,7 +80,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   It lists client connections alone, not leaf nodes, routes or gateways; it reads an in-process `*testnats.Server`, not a container; on a server that has dropped closed records past `max_closed_clients` it fails where `testwait.Until` ends, 30 s before the test binary's deadline; and it waits for no connection that has not been made yet, so a test that counts an operation's connections waits for that operation first.
   A reader of open connections alone keeps its own body, since a closed record's lateness does not reach it: `cmd/dispatch`'s `natsSubscribers`, which looks for live subscribers, and `packages/daemon/internal/testnats`'s `Connections`, which lists the open clients its drain and leak check read.
 
-- A test that a command line keeps the rules of a cobra command line takes `packages/envoy/clitest`, one body for both modules: `packages/daemon` can import it through its `replace` of `packages/envoy`, and it imports the standard library alone.
+- A test that a command line keeps the rules of a cobra command line takes `packages/envoy/clitest`, one body for both modules: `packages/daemon` can import it through its `replace` of `packages/envoy`, and it imports the standard library and `packages/envoy`'s `internal/clock` and `internal/testwait`, which import the standard library alone.
   `Conformance` runs the built binary, of any framework, and checks help on every command; a typo, an unknown flag at the root and on each command, an unknown shell for `completion` and an unknown topic for `help` that each exit 2, print the word they refuse, are no Go runtime crash and make no contact with its `Recorder`; a flag read after a positional; the completion script of each shell; and `__complete`.
   The package documentation is the whole list and the rule each check holds.
   It does not check what a command does with its arguments, its other exit codes or the shape of its tree, which each conversion's own tests hold, and it builds no binary: the caller hands it one.
@@ -886,22 +886,27 @@ test that asserts which deadline a wait meets sets a `clocktest.Fake` as the run
 
 ## A test in Dispatch's smaller packages runs beside the others
 
-Every top-level test of these 19 packages of `packages/envoy` calls `t.Parallel()` as its first
+Every top-level test of these 20 packages of `packages/envoy` calls `t.Parallel()` as its first
 statement, or says on its first line, in a `// Not parallel:` comment, why it cannot:
 
 - `internal/dispatch/architecture`, `internal/dispatch/architecture/notes`,
   `internal/dispatch/duty`, `internal/dispatch/events`, `internal/dispatch/files`,
   `internal/dispatch/horizontest`, `internal/dispatch/processes`, `internal/dispatch/redeliver`,
-  `internal/dispatch/routes`, `internal/dispatch/sessionanswers`, `internal/dispatch/startup`;
+  `internal/dispatch/routes`, `internal/dispatch/sessionanswers`, `internal/dispatch/startup`,
+  `internal/dispatch/textversions`;
 - `internal/cmdtest`, `internal/contracts`, `internal/integration`, `internal/pglisten`,
   `internal/testport`, `internal/textcheck`;
 - `natsversion`, `natsversion/cmd/natsfloor`.
 
-The ten of them whose tests open a database (architecture, duty, events, files, processes,
-redeliver, routes, sessionanswers, startup and pglisten) run 4 at once: each `TestMain` calls
-`storetest.SetDefaultParallel` before `storetest.Main` or `storetest.Run`, and
+The eleven of them whose tests open a database (architecture, duty, events, files, processes,
+redeliver, routes, sessionanswers, startup, textversions and pglisten) run 4 at once: each
+`TestMain` calls `storetest.SetDefaultParallel` before `storetest.Main` or `storetest.Run`, and
 `storetest.DefaultParallel` says why it is 4. Each test has a database of its own
 (`storetest.Open`), a NATS account of its own (`testnats`, in redeliver), or nothing it shares.
+In textversions the first test to open a database is `TestTheFillWritesNothingUntilTheServerListens`
+(`hold_test.go`), which stays serial for its span of real time: Go resumes no parallel top-level
+test until every serial one has run, so it builds the template the others clone (`storetest.Open`)
+before any of them runs, and none of them waits in that build.
 
 `internal/dispatch/refs` follows the same rule and runs 4 at once through the same
 `storetest.SetDefaultParallel`. Five of its tests stay serial, each with its comment: the grammar
@@ -1557,7 +1562,8 @@ So the pool stamps the lines itself.
 Beside each harness it starts `.github/scripts/harness_line_times.py` on that harness's log, which writes one record per line to `<entry>.lines`, `<epoch seconds with microseconds>` and a tab and the line's own bytes.
 A line's time is when the stamper read it, which is after the line was written and normally within one poll of it, 50 ms; the sleep between polls is a least time, not a most, so a loaded runner can make that later.
 A last line the harness left without a newline carries the time its bytes were last read, since nothing says when such a line ended.
-The harness starts only once the stamper is reading, and a stamper that is not reading two seconds after its harness's slot is granted is killed, so that no line is stamped with the time of a late first read: that entry then has no record, which the reader reports as UNKNOWN.
+The recorder starts the stamper once its harness is next in line for a slot, every harness queued before it having started, so a harness further back in the queue holds no stamper while it waits.
+The harness starts only once it has its slot and the stamper is reading, and a stamper that is not reading two seconds after its harness's slot is granted is killed, so that no line is stamped with the time of a late first read: that entry then has no record, which the reader reports as UNKNOWN.
 When the harness ends, the recorder first gives up the harness's slot (`<entry>.ended`), so the next harness queued never waits on the record, and then asks the stamper to stop.
 The stamper reads the log to its end, checks what it stamped against the log's own bytes, and writes the bytes it read to `<entry>.lines.end`; the recorder writes the log's size to `<entry>.logbytes`, and the entry's exit status is written last of all, which is what the wait waits for.
 A reader takes the record as whole only when those two numbers agree, and the wait drops `<entry>.logbytes` where a harness's log has grown since — a process the harness left behind — so that record reads as a part rather than as a whole one.
