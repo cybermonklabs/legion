@@ -1,0 +1,31 @@
+-- pgmigrate:non-transactional
+-- graph_edges' tuple arm (20261109215947) keeps a block's link only while the block_refs row of the
+-- pair carries the block's node, and probes block_refs once for each such link with five
+-- equalities, each bound from the tuple: node_kind, node_address, kind, to_kind and to_id. No index
+-- keyed all five, so the planner read the probe as a BitmapAnd of block_refs_to_source (to_kind,
+-- to_id, ...), which gives every block link into the node, and block_refs_node_address
+-- (node_kind, node_address), once for each block link. On production on 2026-11-30 that was 3,096
+-- probes of 3,116 index entries each for the issue with the most links, 1,526 ms of a read of its
+-- Referenced by list that took 2,664.5 ms at the median, and it grows with the square of a node's
+-- block links. Keyed by all five columns, each probe reads the one row it asks for
+-- (refs.TestTheTupleArmReadsItsBlockRefsRowThroughTheNodeLinkIndex). refs.BacklinkCounts' tuple
+-- arm tests the same row as a semi-join keyed on the block's node alone (blockRefCarries), which
+-- reads the node's few rows through block_refs_node_address as before.
+--
+-- Its widest key stays under the about 2,704 bytes a btree entry holds: a row that names its node
+-- holds a node_address and a to_id of at most graphstore.MaxAddressBytes (1,024) each, since the
+-- block index names no node for a block or a far end past that (refs' queueBlockRefs and
+-- planBlockRefs, MaxBlockNodeBytes), and a row that names none holds a to_id of at most
+-- text.MaxTargetBytes (2,048) beside two nulls
+-- (refs.TestABlockRefAtItsBoundsIsWrittenWithTheNodeLinkIndex). block_refs_node_address stays as
+-- it is: a drop is a migration of its own, a release later.
+--
+-- It is built `concurrently`, outside the runner's transaction: a plain build holds SHARE on
+-- block_refs, which blocks every write of a document's block index, for a read of the whole table.
+-- A concurrent build takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on, and
+-- the census exempts it from its table size limit on that ground. A failed build leaves an INVALID
+-- index of this name, which the runner drops with DROP INDEX CONCURRENTLY and builds again on the
+-- next attempt. It is a performance index: it changes no answer, and no constraint and no later
+-- migration depends on it.
+create index concurrently if not exists block_refs_node_link
+    on block_refs (node_kind, node_address, kind, to_kind, to_id);
