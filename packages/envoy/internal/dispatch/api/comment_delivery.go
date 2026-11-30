@@ -141,13 +141,16 @@ func resolvedMention(target, delivery string, found deliveryTarget) ResolvedMent
 // registry named - a stopped agent's session the listener refused with no live session or only
 // stored the message for, or a role kept for its next holder that the delivery may not be kept
 // for - and is the listener's own resolution of the route, which the attempt records in place of
-// the registry's.
+// the registry's. roleNotKept says the failure is the listener's refusal of a send marked with a
+// role no session holds live, which kept nothing (dispatchenvoy.ErrRoleNotKept); the sender can
+// let the delivery sweep retry the same attempt.
 type sendOutcome struct {
-	envelopeID *string
-	duplicate  bool
-	queued     bool
-	failure    string
-	refused    *ResolvedMention
+	envelopeID  *string
+	duplicate   bool
+	queued      bool
+	failure     string
+	refused     *ResolvedMention
+	roleNotKept bool
 }
 
 // refusedWith is the outcome of a send to a target the Legion agent registry named that answers
@@ -257,7 +260,7 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 		return refusedWith(&target.redirect.listenerAnswer)
 	}
 	if err != nil {
-		return sendOutcome{failure: listenerFailureText(err)}
+		return sendOutcome{failure: listenerFailureText(err), roleNotKept: errors.Is(err, dispatchenvoy.ErrRoleNotKept)}
 	}
 	// The listener's own word for what it did with the message: handed to a running session, or
 	// stored for one it knows that is not running. A listener that predates the field answers
@@ -1221,6 +1224,15 @@ func (s *server) deliverResolvedCommentMention(
 		recorded.SessionID, recorded.ResolveError = answer.SessionID, &answer.ResolveError
 		outcome.failure = answer.ResolveError
 	}
+	// A marked send the listener refused for a role no session holds live kept nothing: the
+	// attempt stays pending and unclaimed for the delivery sweep to send again while it waits for
+	// the role's holder (awaitMentionRoleHolder).
+	if outcome.roleNotKept {
+		waiting, released, err := s.awaitMentionRoleHolder(ctx, recorded, held)
+		if err != nil || released {
+			return waiting, nil, err
+		}
+	}
 	settled, err := s.completeCommentDelivery(ctx, stored, recorded, actor, held, outcome)
 	if err != nil {
 		return model.CommentDelivery{}, nil, err
@@ -1234,6 +1246,34 @@ func (s *server) deliverResolvedCommentMention(
 			"comment", stored.ID, "target", settled.Target, "attempt", settled.Attempt, "error", err)
 	}
 	return settled, nil, nil
+}
+
+// awaitMentionRoleHolder gives back this sender's claim on a refused role mention. The sweep
+// retries the same attempt under the mention's original key, with no extra receipt or copy.
+func (s *server) awaitMentionRoleHolder(ctx context.Context, attempt model.CommentDelivery, claim attemptClaim) (model.CommentDelivery, bool, error) {
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return model.CommentDelivery{}, false, err
+	}
+	defer tx.Rollback(ctx)
+	waiting, err := scanCommentDelivery(tx.QueryRow(ctx, `
+		update comment_deliveries set claimed_at = null
+		where comment_id = $1 and target = $2 and attempt = $3
+		  and state = 'pending' and claimed_at = $4
+		  and created_at > now() - make_interval(secs => $5)
+		returning `+commentDeliveryColumns,
+		attempt.CommentID, attempt.Target, claim.attempt, claim.claimedAt, roleHolderWait.Seconds(),
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return model.CommentDelivery{}, false, nil
+	}
+	if err != nil {
+		return model.CommentDelivery{}, false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return model.CommentDelivery{}, false, err
+	}
+	return waiting, true, nil
 }
 
 // mentionWaitsFailure is what a try that waited for an earlier event answers the take-over loop:

@@ -81,17 +81,29 @@ var ErrNotFound = errors.New("envoy listener: session not found")
 // and every ErrUnavailable say nothing about who holds the role.
 var ErrNoRoleHolder = errors.New("envoy listener: no live session holds the role")
 
-// noRoleHolderError is an ErrNoRoleHolder carrying the listener's own reason as its text, so a
-// caller that records the failure records the words it recorded before.
-type noRoleHolderError struct{ reason string }
+// roleRefusalError preserves the listener's reason and classifies the refusal for errors.Is.
+type roleRefusalError struct {
+	kind   error
+	reason string
+}
 
-func (e noRoleHolderError) Error() string        { return e.reason }
-func (e noRoleHolderError) Is(target error) bool { return target == ErrNoRoleHolder }
+func (e roleRefusalError) Error() string        { return e.reason }
+func (e roleRefusalError) Is(target error) bool { return target == e.kind }
 
-// noSessionError is every 404 of Send whose body names the listener's reason: the listener holds
-// no live session under the target, knows no record of it and handed the message to no daemon
-// (cmd/listener/api.go). It carries the listener's text, so a caller recording it records exactly
-// what the listener said, and matches ErrNotFound under errors.Is.
+// ErrRoleNotKept reports the listener's 404 to a send marked with a role (SendInput.Role) that
+// kept nothing (listenerwire.CodeRoleNotKept): the role's claim no longer named the send's target,
+// no session holds the role live and no Legion daemon took the message, and the send names no
+// source session, so a kept copy would have ended with no word to anyone. The listener raised the
+// role's wake report, so a released pod may claim the role again, and a send made again then
+// reaches it. Every such error matches it under errors.Is and reads as the listener's own reason,
+// which the delivery attempt records.
+var ErrRoleNotKept = errors.New("envoy listener: a send for a role no session holds live was not kept")
+
+// noSessionError is every 404 of Send whose body names the listener's reason, but a marked send's
+// role_not_kept (ErrRoleNotKept): the listener holds no live session under the target, knows no
+// record of it and handed the message to no daemon (cmd/listener/api.go). It carries the
+// listener's text, so a caller recording it records exactly what the listener said, and matches
+// ErrNotFound under errors.Is.
 type noSessionError struct{ text string }
 
 func (e noSessionError) Error() string { return e.text }
@@ -805,7 +817,7 @@ func (c *Client) lapsedRoleHolder(ctx context.Context, response *http.Response) 
 	}
 	err := listenerRefusal(response, refusal.Error)
 	if roleholder.IsNoHolderReason(string(refusal.Reason)) && !errors.Is(err, ErrUnavailable) {
-		return Session{}, noRoleHolderError{reason: err.Error()}
+		return Session{}, roleRefusalError{kind: ErrNoRoleHolder, reason: err.Error()}
 	}
 	return Session{}, err
 }
@@ -1060,15 +1072,18 @@ func (input SendInput) EnvelopeMessage() contracts.Message {
 // session was when the listener stored the message: connected, or stopped and stored for its own
 // consumer (SendResult). A send that set ConnectedOnly and met a stopped session is refused
 // instead, 409 with the listener's reason "the session is stopped", which arrives here as that
-// reason alone (listenerResponseError). Every 404 whose body names the listener's reason is an
-// error carrying that text that matches ErrNotFound (noSessionError): for a send with no role
-// mark, the listener holds no live session under the target, knows no record of it and handed the
-// message to no daemon. A send for a role (SendInput.Role) gets that 404 for the same reason and in
-// the same words: the route reads the role's claim first, and goes on to the target, and to its
-// 404, only when the claim names the target; a claim naming another session, or none, is the
-// route's 200 for a send it handed to the role's daemon or its 202 for one it kept. A 404 whose
-// body names no reason is ErrUnavailable, and no other refusal matches ErrNotFound. A send for a
-// role that the listener kept for the role's next holder is its 202, which names the kept copy
+// reason alone (listenerResponseError). Every 404 whose body names the listener's reason, but a
+// marked send's that kept nothing (below), is an error carrying that text that matches
+// ErrNotFound (noSessionError): for a send with no role mark, the listener holds no live session
+// under the target, knows no record of it and handed the message to no daemon. A send for a role
+// (SendInput.Role) gets that 404 for the same reason and in the same words: the route reads the
+// role's claim first, and goes on to the target, and to its 404, only when the claim names the
+// target; a claim naming another session, or none, is the route's 200 for a send it handed to the
+// role's daemon, its 202 for one it kept, or, where no session holds the role live, no daemon
+// took the send and the send names no source session, its 404 with the code role_not_kept
+// (listenerwire.CodeRoleNotKept), which is ErrRoleNotKept and never ErrNotFound. A 404 whose body
+// names no reason is ErrUnavailable, and no other refusal matches ErrNotFound. A send for a role
+// that the listener kept for the role's next holder is its 202, which names the kept copy
 // (keptSend).
 //
 // A send for a role carries its role mark, which the listener takes from Dispatch's own identity
@@ -1109,7 +1124,7 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 		return SendResult{}, identityRefusedError(response, sendRoute, input.Role, "a send for a role", "the role mark")
 	case response.StatusCode != http.StatusOK:
 		err := listenerResponseError(response)
-		if response.StatusCode == http.StatusNotFound && !errors.Is(err, ErrUnavailable) {
+		if response.StatusCode == http.StatusNotFound && !errors.Is(err, ErrUnavailable) && !errors.Is(err, ErrRoleNotKept) {
 			return SendResult{}, noSessionError{text: err.Error()}
 		}
 		return SendResult{}, err
@@ -1212,7 +1227,7 @@ func (c *Client) PublishToRole(ctx context.Context, input RolePublishInput) (Rol
 	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusAccepted {
 		err := listenerResponseError(response)
 		if response.StatusCode == http.StatusNotFound && !errors.Is(err, ErrUnavailable) {
-			return RolePublishResult{}, noRoleHolderError{reason: err.Error()}
+			return RolePublishResult{}, roleRefusalError{kind: ErrNoRoleHolder, reason: err.Error()}
 		}
 		return RolePublishResult{}, err
 	}
@@ -1307,8 +1322,10 @@ func sendTransportError(route string, err error, requestWritten bool) error {
 // time answers 408, so each is "ask again" rather than the listener's verdict on the request. Any
 // other status with a JSON reason is that reason alone, which a delivery records and a person
 // reads verbatim ("no live session <id>", "message is required", "unauthorized"). The reason is
-// kept on the unavailable error too, for the same reader. Any other status without one is
-// ErrUnavailable alone: the listener answered, and asking again repeats it.
+// kept on the unavailable error too, for the same reader. A send's 404 whose code says a marked
+// send kept nothing (listenerwire.CodeRoleNotKept) is ErrRoleNotKept, its text that same reason.
+// Any other status without one is ErrUnavailable alone: the listener answered, and asking again
+// repeats it.
 func listenerResponseError(response *http.Response) error {
 	var body listenerwire.APIError
 	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
@@ -1316,6 +1333,9 @@ func listenerResponseError(response *http.Response) error {
 	}
 	if response.StatusCode == http.StatusServiceUnavailable && body.Code == listenerwire.CodeMaybeStored {
 		return unreachable(fmt.Errorf("%w: %w: listener returned %d: %s", ErrUnavailable, ErrStoreUnconfirmed, response.StatusCode, body.Error))
+	}
+	if response.StatusCode == http.StatusNotFound && body.Code == listenerwire.CodeRoleNotKept && body.Error != "" {
+		return roleRefusalError{kind: ErrRoleNotKept, reason: body.Error}
 	}
 	return listenerRefusal(response, body.Error)
 }
