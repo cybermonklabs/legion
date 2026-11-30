@@ -18,7 +18,8 @@ import (
 
 // ownerReadRule is one rule of plan D5's list: a read or write that must see what the request's
 // caller cannot, so it reads through store.AsOwner on the request's own transaction, or through
-// store.AsOwnerIn on what it is handed. functions are the functions ("<package directory under the
+// store.AsOwnerIn on what it is handed, or queues its writes in an owner section of the request's
+// write phase (store.QueueAsOwner). functions are the functions ("<package directory under the
 // module> <function>", a method as "<receiver type>.<name>") that may make the call for it; the
 // rule holds where one of them does.
 type ownerReadRule struct {
@@ -26,7 +27,8 @@ type ownerReadRule struct {
 	functions []string
 }
 
-// ownerReadRules is plan D5's list of every caller of store.AsOwner and store.AsOwnerIn.
+// ownerReadRules is plan D5's list of every caller of store.AsOwner, store.AsOwnerIn and
+// store.QueueAsOwner.
 var ownerReadRules = []ownerReadRule{
 	{"the cycle and depth rules: the issue's ancestors", []string{"internal/dispatch/refs IssueAncestors"}},
 	{"the cycle and depth rules: the issue's descendants", []string{"internal/dispatch/refs readIssueDescendantRows"}},
@@ -49,14 +51,18 @@ var ownerReadRules = []ownerReadRule{
 	{"the priority inheritance's descent: every issue under a written issue that takes its priority from it, in any project, so a write that moves what the issue passes down reaches each of them, seen or not (dispatch://INFRA-6168/comment/41bdf384-7261-4e01-bc2f-8334ff604990)", []string{"internal/dispatch/refs readIssueDescendantRows"}},
 	{"the issue.updated a priority move appends on a descendant the caller does not see: the descendant read as the owner and its event appended as the owner, the hidden issue's bookkeeping of the caller's own write, answered and published nowhere (dispatch://INFRA-6168/comment/41bdf384-7261-4e01-bc2f-8334ff604990)", []string{"internal/dispatch/api server.queueInheritedPriorityEvents", "internal/dispatch/api server.appendAsOwnerAfterWrites"}},
 	{"the p0 checks' read of the priority an issue resolves to (J2 of dispatch://INFRA-5793): the walk reads the chain whole, as the walks that decide whether a write makes work P0 do, so a new child under a public child of a private P0 root still needs p0; a key whose project the caller does not see answers as a missing one, and a refusal names no more than it names on main", []string{"internal/dispatch/api readIssuePriorityStanding"}},
+	{"the reference rows a write derives from its own text - its citations' insert and delete, their stamp with its event, their excerpts, and a removed document's delete - written as the owner inside the request's transaction, since refs' policy passes a row only where the viewer sees both ends: a write never fails because of what its text cites, and a citation edited out leaves no row behind for the cited object's viewers; no statement returns a row, and the writer reads its references through the policy (the architect's ruling 1 on review 6109973196)", []string{
+		"internal/dispatch/refs Replacement.Queue", "internal/dispatch/refs queueStamp", "internal/dispatch/refs QueueRecordExcerpts", "internal/dispatch/refs ForgetDocument",
+	}},
+	{"the tuples of a block's mentions and pointers a write derives from its own text (graphstore.UncausedTuple.Cited), asserted or retracted, appended as the owner in a statement of their own inside the request's write phase, the write's other facts staying under the request role, since graph_tuples' policy refuses a tuple to a node the writer does not see or no row holds; and the retraction of a stale document's links its version no longer holds (graphstore.UnheldLinks), which reads them itself in the statement that retracts them; neither returns a row the request reads (the architect's ruling 1 on review 6109973196)", []string{"internal/dispatch/graphstore queueAppend"}},
 }
 
-// TestOwnerReadsAreTheListedRules (plan D5, R3): every call of store.AsOwner or store.AsOwnerIn in
-// the module's non-test Go files is made by a function a rule of ownerReadRules names, and every
-// rule of the list has one of its functions make it. A caller the list does not name fails, since
-// a read as the owner the list does not hold is a read nobody judged; so does a rule none of whose
-// functions calls it, since the rule would read under the request role and miss the hidden rows it
-// judges.
+// TestOwnerReadsAreTheListedRules (plan D5, R3): every call of store.AsOwner, store.AsOwnerIn or
+// store.QueueAsOwner in the module's non-test Go files is made by a function a rule of
+// ownerReadRules names, and every rule of the list has one of its functions make it. A caller the
+// list does not name fails, since a read or write as the owner the list does not hold is one
+// nobody judged; so does a rule none of whose functions calls it, since the rule would run under
+// the request role and miss the hidden rows it judges.
 func TestOwnerReadsAreTheListedRules(t *testing.T) {
 	t.Parallel()
 	callers := asOwnerCallers(t, moduleRoot)
@@ -68,22 +74,22 @@ func TestOwnerReadsAreTheListedRules(t *testing.T) {
 	}
 	for _, caller := range slices.Sorted(maps.Keys(callers)) {
 		if !named[caller] {
-			t.Errorf("%s calls store.AsOwner or store.AsOwnerIn (%s), and no rule of plan D5's list names it", caller, strings.Join(callers[caller], ", "))
+			t.Errorf("%s calls store.AsOwner, store.AsOwnerIn or store.QueueAsOwner (%s), and no rule of plan D5's list names it", caller, strings.Join(callers[caller], ", "))
 		}
 	}
 	for _, rule := range ownerReadRules {
 		if !slices.ContainsFunc(rule.functions, func(function string) bool { return len(callers[function]) > 0 }) {
-			t.Errorf("%s: none of %s calls store.AsOwner or store.AsOwnerIn", rule.rule, strings.Join(rule.functions, ", "))
+			t.Errorf("%s: none of %s calls store.AsOwner, store.AsOwnerIn or store.QueueAsOwner", rule.rule, strings.Join(rule.functions, ", "))
 		}
 	}
-	t.Logf("%d functions of the module call store.AsOwner or store.AsOwnerIn", len(callers))
+	t.Logf("%d functions of the module call store.AsOwner, store.AsOwnerIn or store.QueueAsOwner", len(callers))
 }
 
-// asOwnerCallers is every function of the module under root whose body calls store.AsOwner or
-// store.AsOwnerIn (or either bare name, inside package store), keyed "<package directory under
-// root> <function>", with the file and line of each call. AsOwnerIn itself, which runs a rule it is
-// handed through AsOwner, is the helper and no caller. It reads the non-test files go/build's
-// default context selects.
+// asOwnerCallers is every function of the module under root whose body calls store.AsOwner,
+// store.AsOwnerIn or store.QueueAsOwner (or one of the bare names, inside package store), keyed
+// "<package directory under root> <function>", with the file and line of each call. AsOwnerIn
+// itself, which runs a rule it is handed through AsOwner, is the helper and no caller. It reads the
+// non-test files go/build's default context selects.
 func asOwnerCallers(t *testing.T, root string) map[string][]string {
 	t.Helper()
 	dirs := map[string]bool{}
@@ -147,15 +153,16 @@ func asOwnerCallers(t *testing.T, root string) map[string][]string {
 	return callers
 }
 
-// callsAsOwner reports whether fun, the function a call names, is store.AsOwner or
-// store.AsOwnerIn: the selector, or the bare name inside package store.
+// callsAsOwner reports whether fun, the function a call names, is store.AsOwner, store.AsOwnerIn
+// or store.QueueAsOwner: the selector, or the bare name inside package store.
 func callsAsOwner(fun ast.Expr, pkg string) bool {
+	owner := func(name string) bool { return name == "AsOwner" || name == "AsOwnerIn" || name == "QueueAsOwner" }
 	switch fun := fun.(type) {
 	case *ast.SelectorExpr:
 		ident, ok := fun.X.(*ast.Ident)
-		return ok && ident.Name == "store" && (fun.Sel.Name == "AsOwner" || fun.Sel.Name == "AsOwnerIn")
+		return ok && ident.Name == "store" && owner(fun.Sel.Name)
 	case *ast.Ident:
-		return pkg == "store" && (fun.Name == "AsOwner" || fun.Name == "AsOwnerIn")
+		return pkg == "store" && owner(fun.Name)
 	}
 	return false
 }

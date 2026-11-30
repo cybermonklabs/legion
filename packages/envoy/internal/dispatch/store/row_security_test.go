@@ -555,3 +555,77 @@ func TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole(t *testing.
 		t.Errorf("the reviewed list names %d functions the migrated database does not hold: %s", len(absent), strings.Join(absent, ", "))
 	}
 }
+
+// TestTheConversationRulesFailClosedAndFoldTheStoredLogin (plan D2, D4): dispatch_party_visible
+// answers false for a party list that holds a NULL party, as for any party the viewer does not
+// see, with no viewer setting at all (every reader at its fail-closed default) and for an open
+// viewer of a deployment that holds a private project; and dispatch_broadcast_visible folds the
+// stored author's login (dispatch_canonical_login) before it compares it with the viewer's person,
+// as the message rule does, so a limited member reads its own broadcast whose author was stored
+// in another spelling. Each row runs as dispatch_app in a transaction it rolls back.
+func TestTheConversationRulesFailClosedAndFoldTheStoredLogin(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, latestVersion)
+	answer := func(t *testing.T, settings map[string]string, setup, statement string, args ...any) bool {
+		t.Helper()
+		tx, err := store.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if setup != "" {
+			if _, err := tx.Exec(ctx, setup); err != nil {
+				t.Fatalf("seed (%s): %v", setup, err)
+			}
+		}
+		for name, value := range settings {
+			if _, err := tx.Exec(ctx, `select set_config($1, $2, true)`, name, value); err != nil {
+				t.Fatalf("set %s: %v", name, err)
+			}
+		}
+		if _, err := tx.Exec(ctx, `select set_config('role', $1, true)`, requestRole); err != nil {
+			t.Fatalf("set the role %s: %v", requestRole, err)
+		}
+		var got bool
+		if err := tx.QueryRow(ctx, statement, args...).Scan(&got); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+		return got
+	}
+	openPrivate := map[string]string{"dispatch.viewer_person": "bob@example.com", "dispatch.viewer_open": "true", "dispatch.viewer_private": "true"}
+	for _, row := range []struct {
+		name     string
+		settings map[string]string
+		parties  string
+		want     bool
+	}{
+		{"a_null_party_with_no_setting", nil, `array[null::text]`, false},
+		{"a_null_party_beside_a_person_to_an_open_viewer_while_a_project_is_private", openPrivate, `array['person:dave@example.com', null::text]`, false},
+		{"a_null_party_to_an_open_viewer_while_a_project_is_private", openPrivate, `array[null::text]`, false},
+		{"a_person_party_to_an_open_viewer_while_a_project_is_private", openPrivate, `array['person:dave@example.com']`, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := answer(t, row.settings, "", `select dispatch_party_visible(`+row.parties+`)`); got != row.want {
+				t.Errorf("dispatch_party_visible(%s) = %t under %v, want %t: a NULL party is one the viewer does not see", row.parties, got, row.settings, row.want)
+			}
+		})
+	}
+	t.Run("a_limited_members_own_broadcast_stored_in_another_spelling", func(t *testing.T) {
+		const broadcast = "00000000-0000-4000-8000-0000000000b1"
+		const author = `{"kind": "user", "id": " Lena@Example.com "}`
+		seed := `insert into broadcasts (id, author, body, delivery) values ('` + broadcast + `', '` + author + `', 'A note to every session.', 'btw')`
+		const rule = `select dispatch_broadcast_visible($1::uuid, $2::jsonb)`
+		limited := map[string]string{"dispatch.viewer_person": "lena@example.com", "dispatch.viewer_open": "false", "dispatch.viewer_private": "true"}
+		if got := answer(t, limited, seed, rule, broadcast, author); !got {
+			t.Errorf("lena, a limited member, does not read her own broadcast whose author is stored as %s: the rule compares the stored login unfolded", author)
+		}
+		if got := answer(t, limited, "", rule, broadcast, author); !got {
+			t.Errorf("lena does not pass the insert of her own broadcast, whose author names her as %s: the rule compares the new row's login unfolded", author)
+		}
+		other := map[string]string{"dispatch.viewer_person": "liam@example.com", "dispatch.viewer_open": "false", "dispatch.viewer_private": "true"}
+		if got := answer(t, other, seed, rule, broadcast, author); got {
+			t.Errorf("liam, a limited member who did not send it, reads lena's broadcast")
+		}
+	})
+}

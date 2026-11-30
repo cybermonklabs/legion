@@ -185,23 +185,33 @@ func (r Replacement) SettlingForms() Replacement {
 // Queue queues the replacement's writes on a write phase's batch: the delete of the edges found no
 // longer names, the insert of the new ones, and the settlement of what the source owes the
 // re-index queues (queueSettleSourceOwed). A surviving edge keeps its created_at and source_seq.
+//
+// The delete and the insert run as the owner (store.QueueAsOwner): the rows are what the source's
+// own text derives, and refs' policy passes a row to the request role only where the viewer sees
+// both its ends, so as the request role a write whose text cites a key nobody holds or an object
+// the writer does not see would be refused (CountedChanges: a write never fails because of what
+// its body cites), and an edit that drops such a citation would leave its row behind for the
+// viewers of that object. Neither statement returns a row: the writer reads its references through
+// that policy, which names nothing it does not see.
 func (r Replacement) Queue(b *store.WriteBatch) {
-	b.Queue("clear references", `
-		delete from refs
-		where from_kind = $1 and from_id = $2 and to_kind = any($5)
-		  and not exists (
-		    select 1 from unnest($3::text[], $4::text[]) as target(kind, id)
-		    where target.kind = refs.to_kind and target.id = refs.to_id
-		  )
-	`, r.fromKind, r.fromID, r.kinds, r.ids, nodeKinds)
-	if len(r.kinds) > 0 {
-		b.Queue("write reference", `
-			insert into refs (from_kind, from_id, to_kind, to_id, created_at)
-			select $1, $2, target.kind, target.id, coalesce($5::timestamptz, now())
-			from unnest($3::text[], $4::text[]) as target(kind, id)
-			on conflict (from_kind, from_id, to_kind, to_id) do nothing
-		`, r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt)
-	}
+	store.QueueAsOwner(b, func(b *store.WriteBatch) {
+		b.Queue("clear references", `
+			delete from refs
+			where from_kind = $1 and from_id = $2 and to_kind = any($5)
+			  and not exists (
+			    select 1 from unnest($3::text[], $4::text[]) as target(kind, id)
+			    where target.kind = refs.to_kind and target.id = refs.to_id
+			  )
+		`, r.fromKind, r.fromID, r.kinds, r.ids, nodeKinds)
+		if len(r.kinds) > 0 {
+			b.Queue("write reference", `
+				insert into refs (from_kind, from_id, to_kind, to_id, created_at)
+				select $1, $2, target.kind, target.id, coalesce($5::timestamptz, now())
+				from unnest($3::text[], $4::text[]) as target(kind, id)
+				on conflict (from_kind, from_id, to_kind, to_id) do nothing
+			`, r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt)
+		}
+	})
 	queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
 }
 
@@ -310,6 +320,9 @@ func QueueStamp(b *store.WriteBatch, fromKind, fromID string) {
 }
 
 // queueStamp queues Stamp's statements with eventID, or with store.LatestEventID when it is nil.
+// The stamp of the source's refs rows runs as the owner (store.QueueAsOwner), as Replacement.Queue
+// writes them: a row whose far end the writer does not see is the source's too, and its viewers
+// read it with the event that wrote it. It returns no row.
 func queueStamp(b *store.WriteBatch, fromKind, fromID string, eventID *int64) {
 	refsID, refsArgs := store.LatestEventID, []any{fromKind, fromID}
 	blocksID, blocksArgs := store.LatestEventID, []any{fromID}
@@ -317,10 +330,12 @@ func queueStamp(b *store.WriteBatch, fromKind, fromID string, eventID *int64) {
 		refsID, refsArgs = "$3", append(refsArgs, *eventID)
 		blocksID, blocksArgs = "$2", append(blocksArgs, *eventID)
 	}
-	b.Queue("stamp references", `
-		update refs set source_seq = `+refsID+`
-		where from_kind = $1 and from_id = $2 and source_seq is null
-	`, refsArgs...)
+	store.QueueAsOwner(b, func(b *store.WriteBatch) {
+		b.Queue("stamp references", `
+			update refs set source_seq = `+refsID+`
+			where from_kind = $1 and from_id = $2 and source_seq is null
+		`, refsArgs...)
+	})
 	var blockRefs string
 	switch fromKind {
 	case "artifact":
