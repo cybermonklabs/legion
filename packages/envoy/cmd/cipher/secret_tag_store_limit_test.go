@@ -16,6 +16,7 @@ import (
 // writes on AWS: a group owner, and the requesters rollback guard a project tag brings. moto and
 // the stand-in stores enforce none of AWS's rule, so the client's own check is what is tested.
 func TestEachStoreTakesTheTagValuesItCan(t *testing.T) {
+	// Not parallel: t.Setenv through onEachStore (startSecretBrokerWith, awstest.Use, gcptest.UseIdentity)
 	long := strings.Repeat("g", 257)
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		aws := strings.HasSuffix(t.Name(), "/aws")

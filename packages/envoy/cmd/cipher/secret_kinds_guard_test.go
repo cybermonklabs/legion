@@ -33,6 +33,7 @@ func bothGuarded(list string) string { return policy.WithGuards(list, true, true
 // itself, so a field the table leaves out fails here rather than drop out of a printed command or
 // a retag's removal.
 func TestTheTagFlagTableHoldsEveryTagFlag(t *testing.T) {
+	t.Parallel()
 	fields := reflect.TypeOf(tagFlags{})
 	if len(tagFlagTable) != fields.NumField() {
 		t.Fatalf("tagFlagTable holds %d flags and tagFlags %d fields", len(tagFlagTable), fields.NumField())
@@ -95,6 +96,7 @@ func TestTheTagFlagTableHoldsEveryTagFlag(t *testing.T) {
 // answers each guard at and policy.WithGuards takes it at, so each row's guard is the one that
 // index answers, and the table's tags name each tag that brings a guard once.
 func TestTheRollbackGuardsAreInSplitGuardsOrder(t *testing.T) {
+	t.Parallel()
 	for i, g := range rollbackGuards {
 		_, project, kinds := policy.SplitGuards(g.guard)
 		if got, want := [2]bool{project, kinds}, [2]bool{i == 0, i == 1}; got != want {
@@ -117,6 +119,7 @@ func TestTheRollbackGuardsAreInSplitGuardsOrder(t *testing.T) {
 // tier names its one owner, and the guard, which has no @, would otherwise read as a service listed
 // below human tier.
 func TestCreateWritesTheKindsGuardBesideAProxyTag(t *testing.T) {
+	// Not parallel: t.Setenv through onEachStore (startSecretBrokerWith, awstest.Use, gcptest.UseIdentity); swaps secretStdin (useStdin); its creates change the process's signal handling and set onSignalDeath and onSecondSignal (runCreate, (*pendingCreate).watch, watchCreateSignals, signal.Notify)
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		for _, c := range []struct {
 			name  string
@@ -150,6 +153,7 @@ func TestCreateWritesTheKindsGuardBesideAProxyTag(t *testing.T) {
 // last of them. --requesters none on a secret that keeps a proxy tag removes the list and keeps the
 // guard, and beside another removal it is refused before any write, as for the project tags.
 func TestRetagKeepsTheKindsGuardWhileAProxyTagRemains(t *testing.T) {
+	// Not parallel: t.Setenv through onEachStore (startSecretBrokerWith, awstest.Use, gcptest.UseIdentity)
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		store.put(t, "API_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierHuman, policy.TagRequesters: "ada@example.com", policy.TagAdmin: policy.AdminTrue, policy.TagMaxGrant: "1h"}, "v1")
 		step := func(want string, args ...string) {
@@ -193,6 +197,7 @@ func TestRetagKeepsTheKindsGuardWhileAProxyTagRemains(t *testing.T) {
 // that is two writes, the removal and then the list's rewrite, in that order, so a refused removal
 // leaves the proxy tag and the guard as they were.
 func TestRetagTakesTheKindsGuardOutOfAListWithTheLastProxyTag(t *testing.T) {
+	// Not parallel: t.Setenv through onEachStore and startSecretBroker (startSecretBrokerWith, awstest.Use, gcptest.UseIdentity)
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		store.put(t, "LISTED_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierHuman, policy.TagProxy: "github", policy.TagRequesters: kindsGuarded("ada@example.com")}, "v1")
 		if stdout, stderr, code := runSecretOn(t, store.stores(), "retag", "LISTED_KEY", "--proxy", "none"); code != 0 {
@@ -235,6 +240,7 @@ func TestRetagTakesTheKindsGuardOutOfAListWithTheLastProxyTag(t *testing.T) {
 // any entry that is neither an email nor a service name is, so the guard reaches a requesters tag
 // only beside a proxy tag, where this CLI writes it itself.
 func TestTheKindsGuardIsNoRequesterACommandCanName(t *testing.T) {
+	t.Parallel()
 	if _, err := checkRequesters(policy.KindsRollbackGuard, true); err == nil {
 		t.Fatalf("checkRequesters(%q) passed; want it refused", policy.KindsRollbackGuard)
 	}
@@ -245,6 +251,7 @@ func TestTheKindsGuardIsNoRequesterACommandCanName(t *testing.T) {
 // on AWS before anything is written, naming the requesters tag and the store's limit, and written
 // on GCP, whose annotations take it. The same list alone fits on both.
 func TestTheKindsGuardHoldsToAWSsTagLimit(t *testing.T) {
+	// Not parallel: t.Setenv through onEachStore (startSecretBrokerWith, awstest.Use, gcptest.UseIdentity)
 	people := make([]string, 12)
 	for i := range people {
 		people[i] = fmt.Sprintf("person%02d@example.com", i)
@@ -280,6 +287,7 @@ func TestTheKindsGuardHoldsToAWSsTagLimit(t *testing.T) {
 // finds every secret behind the proxy that carries no guard: a proxy tag written without this CLI,
 // which a broker from before the kinds would release as its value.
 func TestShowPrintsTheKindsGuardApart(t *testing.T) {
+	// Not parallel: t.Setenv through startSecretBroker (startSecretBrokerWith) and awstest.Use
 	both := awstest.Secret("BOTH_KEY", "ada@example.com", policy.TierHuman, "v1")
 	both.Tags[policy.TagProject] = "PRIV"
 	both.Tags[policy.TagProxy] = "github"

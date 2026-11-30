@@ -230,6 +230,7 @@ func TestAirlockNoProxyKeepsTheBoundHostsOnTheProxy(t *testing.T) {
 // broker's own tailnet name, which the release does not bind, stays, and so does every other fixed
 // entry. A grant bound to a host outside the tailnet keeps `.ts.net`.
 func TestAFixedNoProxyEntryOverABoundHostIsDropped(t *testing.T) {
+	t.Parallel()
 	environ := []string{"AGENT_SECRETS_URL=https://secrets.example-tailnet.ts.net"}
 	entries := func(hosts ...string) []string {
 		return strings.Split(airlockNoProxy(environ, testRelease("DISPATCH_RESULTS_TOKEN", hosts, map[string]string{"value": testAirlockPlaceholder})), ",")
