@@ -21,9 +21,12 @@ export function HeaderTree({ issue }: { issue: IssueDetails }): ReactNode {
     enabled: issue.parent !== null,
   });
   return (
+    // One line, as the design draws it (Part 2, 11.1 row 1; Part 5, 21.2 rule 5): the project and
+    // the issue's key keep their room, and the parent's title gives way, cut after it runs out of
+    // room, its whole key and title its tooltip.
     <nav
       aria-label="Tree"
-      className={`flex min-w-0 flex-1 basis-64 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs leading-4 ${textMutedOnSurface}`}
+      className={`flex min-w-0 flex-1 basis-64 items-center gap-x-2 text-xs leading-4 ${textMutedOnSurface}`}
       data-header-tree=""
     >
       <Link
@@ -32,20 +35,26 @@ export function HeaderTree({ issue }: { issue: IssueDetails }): ReactNode {
       >
         {issue.project}
       </Link>
-      <span aria-hidden="true">›</span>
+      <span aria-hidden="true" className="shrink-0">
+        ›
+      </span>
       {issue.parent === null ? null : (
         <>
           <Link
-            className={`min-w-0 [overflow-wrap:anywhere] hover:underline ${linkHoverText}`}
-            title={parent.data?.title}
+            className={`min-w-0 truncate hover:underline ${linkHoverText}`}
+            title={
+              parent.data === undefined ? issue.parent : `${issue.parent} ${parent.data.title}`
+            }
             to={buildIssuePath({ key: issue.parent, kind: "issue" })}
           >
-            <span className="whitespace-nowrap">{issue.parent}</span>
+            {issue.parent}
             {parent.data === undefined ? null : (
               <span className={textPrimaryOnSurface}> {parent.data.title}</span>
             )}
           </Link>
-          <span aria-hidden="true">›</span>
+          <span aria-hidden="true" className="shrink-0">
+            ›
+          </span>
         </>
       )}
       <span className={`shrink-0 font-semibold ${textPrimaryOnSurface}`}>{issue.key}</span>

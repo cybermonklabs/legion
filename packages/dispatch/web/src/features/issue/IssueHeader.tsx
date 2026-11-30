@@ -42,6 +42,7 @@ import {
   calloutWarningBorder,
   calloutWarningText,
   dangerText,
+  dsOrangeText,
   focusBorder,
   focusVisibleRing,
   linkHoverText,
@@ -733,7 +734,7 @@ export function IssueHeader({
             <input
               aria-describedby={drafts.titleError === null ? undefined : "issue-title-help"}
               aria-label="Issue title"
-              className={`min-w-0 flex-1 rounded-md border px-1 text-xl leading-7 font-semibold outline-none ${borderTransparent} ${bgTransparent} ${textPrimaryOnSurface} ${borderStrongHover} ${focusBorder}`}
+              className={`-mx-[5px] min-w-0 flex-1 rounded-md border px-1 text-xl leading-7 font-semibold outline-none ${borderTransparent} ${bgTransparent} ${textPrimaryOnSurface} ${borderStrongHover} ${focusBorder}`}
               disabled={isClosed}
               maxLength={ISSUE_TITLE_MAX}
               onBlur={() => {
@@ -759,7 +760,7 @@ export function IssueHeader({
             />
           ) : (
             <h1
-              className={`min-w-0 flex-1 break-words rounded-md border px-1 text-xl leading-7 font-semibold ${borderTransparent} ${textPrimaryOnSurface} ${
+              className={`-mx-[5px] min-w-0 flex-1 break-words rounded-md border px-1 text-xl leading-7 font-semibold ${borderTransparent} ${textPrimaryOnSurface} ${
                 isClosed ? "" : `cursor-text ${borderStrongHover}`
               }`}
               onClick={() => {
@@ -818,14 +819,23 @@ export function IssueHeader({
           <PriorityEditor
             disabled={isClosed || updateIssue.isPending}
             issueKey={issue.key}
+            variant="design"
             write={priorityWrite}
           />
           <span className="contents max-[760px]:hidden">{pullRequestNode}</span>
+          {/* Whose turn it is: what waits on the reader in the one orange, as a dot and words
+              with no fill, and what waits on agents in the quiet grey (the design's Part 5,
+              21.2 rule 7, and 22.4 row 9). */}
           {whoseTurn === null ? null : (
             <span
-              className={`inline-flex h-7 shrink-0 items-center rounded-md border px-2 text-xs font-semibold ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
+              className={`inline-flex h-7 shrink-0 items-center gap-2 text-xs font-semibold ${
+                waitingForHuman.length > 0 ? dsOrangeText : textMutedOnSurface
+              }`}
               data-testid="issue-whose-turn"
             >
+              {waitingForHuman.length > 0 ? (
+                <span aria-hidden="true" className="size-2 rounded-full bg-current" />
+              ) : null}
               {whoseTurn}
             </span>
           )}
