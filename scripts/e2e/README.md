@@ -7106,6 +7106,7 @@ A run takes ten to twenty-five minutes: three daemons boot, and nine issues walk
 
 The driver (`internal/daemon/forward_count_live_test.go`, `-tags e2e`, `TestForwardCountControlEventsLive`) runs `collect` itself, because the Dispatch and the GitHub it reads live inside the driver's own process; the script runs `resolve` after the driver and judges each project's summary, line by line, with `grep -x`.
 The program writes each line it judges, so the script's own echo of a line cannot match it.
+The driver counts the days from yesterday to tomorrow with `collect --now` at the start of the day after that window: every run of the control has ended before `collect` starts, and the summaries print that clock.
 
 | project | what walks | what the summary must hold |
 | :--- | :--- | :--- |

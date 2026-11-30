@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 //
 //   bun forward-count.ts collect --dispatch-url <url> --token-file <file> [--github-api-url <url>] \
 //     [--github-token-file <file>] --projects <K1,K2,…> --from <YYYY-MM-DD> --to <YYYY-MM-DD> \
-//     [--transcripts tq|dir:<path>|none] [--reasons all|none] --out <dir>
+//     [--transcripts tq|dir:<path>|none] [--reasons all|none] [--now <RFC 3339 time>] --out <dir>
 //   bun forward-count.ts resolve --out <dir> [--readings <readings.jsonl>]
 //
 // With `--github-token-file`, the reads are HTTP requests to `--github-api-url` carrying that
@@ -987,6 +987,8 @@ export function summaryOf(input: {
   returns: SummaryReturn[];
   lastStepsPassed: number;
   unknown: Unknown[];
+  /** The time `--now` gave collect, printed so that no verdict hides the clock it was read on. */
+  clock?: string;
 }): string {
   const count = (name: ResolvedClass) => input.returns.filter((ret) => ret.class === name).length;
   const lines = [
@@ -1007,6 +1009,7 @@ export function summaryOf(input: {
             )
             .join(", ")
     }`,
+    ...(input.clock === undefined ? [] : [`clock: ${input.clock} (given with --now)`]),
   ];
   const failed = count("against-R23") > 0;
   // An unexplained return holds the verdict at unknown. It rests on a cause no record establishes,
@@ -1393,6 +1396,8 @@ interface Batch {
   transcripts: string;
   reasons: string;
   collectedAt: string;
+  /** The time `--now` gave, which the days were read against; absent when collect read its own clock. */
+  clock?: string;
   lastStepsPassed: { project: string; count: number }[];
   unknown: Unknown[];
 }
@@ -1440,10 +1445,17 @@ interface CollectArgs {
   transcripts: { kind: "tq" } | { kind: "dir"; path: string } | { kind: "none" };
   reasons: "all" | "none";
   out: string;
+  /**
+   * The time collect reads the window's days against, in place of its own clock: a day that has
+   * not ended by then is unknown. A control whose records are made the same day it counts them
+   * gives the end of its window here; every summary then prints the time it was given.
+   */
+  now?: Date;
 }
 
 export async function collect(args: CollectArgs): Promise<void> {
   const started = new Date();
+  const clock = args.now ?? started;
   const dispatch = new Dispatch(args.dispatchUrl, args.token);
   const heldReads = new Map<string, Promise<unknown>>();
   const returnDispatch: DispatchReader = {
@@ -1468,7 +1480,7 @@ export async function collect(args: CollectArgs): Promise<void> {
   const windowTo = Date.parse(`${args.to}T00:00:00Z`) + DAY_MS;
   const days = daysOf(args.from, args.to);
   const unfinished = days.filter(
-    (day) => Date.parse(`${day}T00:00:00Z`) + DAY_MS > started.getTime()
+    (day) => Date.parse(`${day}T00:00:00Z`) + DAY_MS > clock.getTime()
   );
   let directoryTranscripts: Map<string, TranscriptEntry[]> | undefined;
   let storeMoves: { rows: StoreBackwardMove[] } | { error: unknown } | undefined;
@@ -1591,6 +1603,7 @@ export async function collect(args: CollectArgs): Promise<void> {
       args.transcripts.kind === "dir" ? `dir:${args.transcripts.path}` : args.transcripts.kind,
     reasons: args.reasons,
     collectedAt: started.toISOString(),
+    ...(args.now === undefined ? {} : { clock: args.now.toISOString() }),
     lastStepsPassed,
     unknown,
   };
@@ -2230,6 +2243,7 @@ function resolve(out: string, readingsFile: string): void {
       returns: resolved.filter((ret) => ret.project === project),
       lastStepsPassed: batch.lastStepsPassed.find((entry) => entry.project === project)?.count ?? 0,
       unknown: batch.unknown.filter((entry) => entry.project === project),
+      clock: batch.clock,
     });
     writeFileSync(path.join(out, `summary-${project}.txt`), text, { mode: 0o644 });
   }
@@ -2237,6 +2251,7 @@ function resolve(out: string, readingsFile: string): void {
     returns: resolved,
     lastStepsPassed: batch.lastStepsPassed.reduce((sum, entry) => sum + entry.count, 0),
     unknown: batch.unknown,
+    clock: batch.clock,
   });
   writeFileSync(path.join(out, "summary.txt"), whole, { mode: 0o644 });
   process.stdout.write(whole);
@@ -2249,7 +2264,7 @@ function resolve(out: string, readingsFile: string): void {
 const USAGE = `usage:
   bun forward-count.ts collect --dispatch-url <url> --token-file <file> [--github-api-url <url>] \\
     [--github-token-file <file>] --projects <K1,K2,…> --from <YYYY-MM-DD> --to <YYYY-MM-DD> \\
-    [--transcripts tq|dir:<path>|none] [--reasons all|none] --out <dir>
+    [--transcripts tq|dir:<path>|none] [--reasons all|none] [--now <RFC 3339 time>] --out <dir>
   bun forward-count.ts resolve --out <dir> [--readings <readings.jsonl>]`;
 
 function flags(argv: string[]): Map<string, string> {
@@ -2300,6 +2315,12 @@ async function main(argv: string[]): Promise<void> {
     process.stderr.write(`collect needs ${missing.join(", ")}\n${USAGE}\n`);
     process.exit(2);
   }
+  const nowText = given.get("now");
+  const now = nowText === undefined ? undefined : new Date(nowText);
+  if (now !== undefined && Number.isNaN(now.getTime())) {
+    process.stderr.write(`--now takes an RFC 3339 time, not ${nowText}\n${USAGE}\n`);
+    process.exit(2);
+  }
   await collect({
     dispatchUrl: (given.get("dispatch-url") ?? "").replace(/\/+$/, ""),
     token: fileText(given.get("token-file") ?? "", "--token-file"),
@@ -2321,6 +2342,7 @@ async function main(argv: string[]): Promise<void> {
         : { kind: "none" },
     reasons: given.get("reasons") === "none" ? "none" : "all",
     out: given.get("out") ?? "",
+    ...(now === undefined ? {} : { now }),
   });
 }
 

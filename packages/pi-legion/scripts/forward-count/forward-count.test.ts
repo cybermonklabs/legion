@@ -1879,6 +1879,7 @@ describe("collect and resolve with local readers", () => {
       timeline?: (before: string | undefined) => unknown;
       tq?: string;
       runAt?: string;
+      now?: string;
       nextRun?: (firstCursors: readonly (string | undefined)[]) => {
         record: StepRecord;
         runAt: string;
@@ -1957,6 +1958,7 @@ describe("collect and resolve with local readers", () => {
           githubApiUrl: server.url.origin,
           githubToken: "fake-github",
           projects: ["ACME"],
+          ...(options.now === undefined ? {} : { now: new Date(options.now) }),
           from: "2026-11-09",
           to: "2026-11-22",
           transcripts: { kind: options.tq === undefined ? "none" : "tq" },
@@ -2018,6 +2020,19 @@ describe("collect and resolve with local readers", () => {
       { project: "ACME", day: "2026-11-21" },
       { project: "ACME", day: "2026-11-22" },
     ]);
+  });
+
+  // Catches: a --now that collect takes but does not read the days against, or a pass that
+  // hides the clock it was read on.
+  test("a window read against --now after its end is decided, and the summary names that clock", async () => {
+    const out = scratch();
+    await collectFromStandIns(out, { runAt: "2026-11-21T00:00:00Z", now: "2026-11-23T00:00:00Z" });
+    const [exitCode, stdout, stderr] = await runResolve(out);
+    expect(exitCode, stderr).toBe(0);
+    const lines = stdout.split("\n");
+    expect(lines).toContain("unknown: none");
+    expect(lines).toContain("clock: 2026-11-23T00:00:00.000Z (given with --now)");
+    expect(lines).toContain("verdict: pass");
   });
 
   test("the timeline finds a removal on an older page after crossing the return", async () => {

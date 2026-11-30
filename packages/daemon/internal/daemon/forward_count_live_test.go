@@ -226,12 +226,15 @@ func (l *forwardCountLive) collect() {
 	}
 	from := time.Now().AddDate(0, 0, -1).UTC().Format("2006-01-02")
 	to := time.Now().AddDate(0, 0, 1).UTC().Format("2006-01-02")
+	// Every run of the control is done before collect starts, so its window has ended for it:
+	// collect reads the days against the start of the day after the window.
+	now := time.Now().AddDate(0, 0, 2).UTC().Format("2006-01-02") + "T00:00:00Z"
 	program := filepath.Join(l.root, "packages", "pi-legion", "scripts", "forward-count", "forward-count.ts")
 	command := exec.Command("bun", program, "collect",
 		"--dispatch-url", l.dispatch.base, "--token-file", dispatchToken,
 		"--github-api-url", l.standIn.url, "--github-token-file", githubToken,
 		"--projects", strings.Join([]string{forwardCountACME, forwardCountDECOY, forwardCountCLEAR}, ","),
-		"--from", from, "--to", to, "--transcripts", "dir:"+l.transcripts, "--reasons", "all", "--out", out)
+		"--from", from, "--to", to, "--now", now, "--transcripts", "dir:"+l.transcripts, "--reasons", "all", "--out", out)
 	command.Dir = l.root
 	said, err := command.CombinedOutput()
 	t.Logf("collect over %s to %s:\n%s", from, to, strings.TrimSpace(string(said)))
@@ -765,6 +768,7 @@ func (g *forwardCountGitHub) graphql(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.write(w, http.StatusOK, map[string]any{"data": map[string]any{"repository": map[string]any{
-		"pullRequest": map[string]any{"timelineItems": map[string]any{"nodes": nodes}},
+		"pullRequest": map[string]any{"timelineItems": map[string]any{"nodes": nodes,
+			"pageInfo": map[string]any{"hasPreviousPage": false, "startCursor": nil}}},
 	}}})
 }
