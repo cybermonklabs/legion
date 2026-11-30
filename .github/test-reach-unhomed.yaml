@@ -234,5 +234,3 @@ unhomed:
     row: "test-value-md 9.13 register-gate-basis.sh's driver, the gate of the same test: delete; INFRA-5797"
   - finding: "variable: packages/daemon/internal/daemon/dispatch_broker_live_test.go: LEGION_E2E_PROXY"
     row: "test-value-md 9.19 TestTheProxyServesAToolRunWithOneTradeForEachRenewal, dispatch-broker.sh's C2: a tool beside K2 and K4 of 9.1; INFRA-5797"
-  - finding: "variable: packages/envoy/internal/dispatch/delivery/window_live_test.go: DISPATCH_WINDOW_LIVE"
-    row: "no row yet: #6267 added TestWindowReconcileLive, the merge window's measurement against GitHub, to main after test-value-md was written; it skips unless DISPATCH_WINDOW_LIVE=1, which no job sets, and INFRA-3411's architect owes it a row"

@@ -1,5 +1,7 @@
 package delivery
 
+// legion: tool - what a complete merge window pass costs against production GitHub (its queries, its points, its GitHub time, its waits and its wall time) and what GitHub answers each of its reads, which it writes into DISPATCH_WINDOW_LIVE_DIR as the delivery/testdata/window_*.json fixtures and as cmd/dispatch/README.md's "Merge window" measurement, for a person who changes the window's reads; run with DISPATCH_WINDOW_LIVE=1 DISPATCH_WINDOW_LIVE_DIR=<a private capture directory> go test -count=1 -v -run '^$' -bench '^BenchmarkWindowReconcileLive$' -benchtime 1x ./internal/dispatch/delivery
+
 import (
 	"bufio"
 	"bytes"
@@ -17,18 +19,38 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 )
 
-// TestWindowReconcileLive runs the production Pass, with its waits, against GitHub through gh
-// and its user token, and writes each read's first answer, every call and the pass's log lines to
-// DISPATCH_WINDOW_LIVE_DIR: the answers delivery/testdata/window_*.json hold, and the measurement
-// cmd/dispatch/README.md's "Merge window" gives. Only the installation token is the local
-// fixture's; no App private key is read. Set DISPATCH_WINDOW_LIVE=1 to run it, and
-// DISPATCH_WINDOW_LIVE_REPOS to read other repositories than cybermonklabs/legion.
-func TestWindowReconcileLive(t *testing.T) {
+// BenchmarkWindowReconcileLive is the measurement, a tool and not a test. It runs the production
+// Pass, with its waits, against GitHub through gh and its user token, and writes each read's first
+// answer, every call and the pass's log lines to DISPATCH_WINDOW_LIVE_DIR: the answers
+// delivery/testdata/window_*.json hold, and the measurement cmd/dispatch/README.md's "Merge
+// window" gives. Only the installation token is the local fixture's; no App private key is read.
+// DISPATCH_WINDOW_LIVE=1 is its input, the runner's word that it means to read production GitHub:
+// it skips without it. DISPATCH_WINDOW_LIVE_DIR names the private directory it writes its capture
+// to, and DISPATCH_WINDOW_LIVE_REPOS reads other repositories than cybermonklabs/legion. It needs
+// the package's test database, as the package's tests do. Run it once, with -benchtime 1x: each
+// run of its body is a complete pass of every repository, whose own waits are most of its time.
+//
+//	DISPATCH_WINDOW_LIVE=1 DISPATCH_WINDOW_LIVE_DIR=<a private capture directory> go test -count=1 -v -run '^$' -bench '^BenchmarkWindowReconcileLive$' -benchtime 1x ./internal/dispatch/delivery
+//
+// The body runs as one test of its own (benchtime.RunOnce, which says why), and a body that
+// failed, or that skipped and so measured nothing, fails the benchmark.
+func BenchmarkWindowReconcileLive(b *testing.B) {
 	if os.Getenv("DISPATCH_WINDOW_LIVE") != "1" {
-		t.Skip("set DISPATCH_WINDOW_LIVE=1 to measure complete reads against GitHub")
+		b.Skip("a measurement: set DISPATCH_WINDOW_LIVE=1 to measure complete reads against GitHub")
 	}
+	benchtime.RunOnce(b, "WindowReconcileLive",
+		"the complete pass failed; each failure is above",
+		"the complete pass skipped, so it measured nothing; its reason is above",
+		windowReconcileLive)
+}
+
+// windowReconcileLive is the body: a complete pass of each repository, then a second pass of each
+// with a closed pull request's retained approval, which the direct read must clear.
+func windowReconcileLive(t *testing.T) {
 	out := os.Getenv("DISPATCH_WINDOW_LIVE_DIR")
 	if out == "" {
 		t.Fatal("DISPATCH_WINDOW_LIVE_DIR must name a private capture directory")
@@ -129,7 +151,7 @@ func TestWindowReconcileLive(t *testing.T) {
 		gh := append([]string{"gh"}, args...)
 		calls = append(calls, map[string]any{"kind": kind, "command": gh, "request": json.RawMessage(input), "elapsed_seconds": elapsed.Seconds(), "status": response.StatusCode})
 		if _, exists := captures[kind]; !exists {
-			about := fmt.Sprintf("GitHub's answer to the merge window reconcile's %s read, captured on %s by TestWindowReconcileLive (DISPATCH_WINDOW_LIVE=1) through gh's user token, not Dispatch's App installation token: `%s`", kind, time.Now().UTC().Format(time.DateOnly), strings.Join(gh, " "))
+			about := fmt.Sprintf("GitHub's answer to the merge window reconcile's %s read, captured on %s by BenchmarkWindowReconcileLive (DISPATCH_WINDOW_LIVE=1) through gh's user token, not Dispatch's App installation token: `%s`", kind, time.Now().UTC().Format(time.DateOnly), strings.Join(gh, " "))
 			if len(input) > 0 {
 				about += ", with request on its standard input"
 			}
@@ -248,7 +270,7 @@ func liveStackSchema(t *testing.T, ctx context.Context, repos []string) map[stri
 		}
 	}
 	return map[string]any{
-		"about": fmt.Sprintf("GitHub's GraphQL schema of pull request stacks and the stacked pull requests among the newest 1,000 of each repository read, captured on %s by TestWindowReconcileLive through gh's user token with the commands below; "+
+		"about": fmt.Sprintf("GitHub's GraphQL schema of pull request stacks and the stacked pull requests among the newest 1,000 of each repository read, captured on %s by BenchmarkWindowReconcileLive through gh's user token with the commands below; "+
 			"the PullRequest type is cut to its stack and stackEntry fields. The window reads stack{number baseRefName} in its search and direct reads. "+
 			"Where stacked lists no pull request for a repository, no stack object was there to capture, and its shape is this schema's.", time.Now().UTC().Format(time.DateOnly)),
 		"commands":  commands,

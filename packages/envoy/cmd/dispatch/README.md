@@ -767,7 +767,7 @@ One repository's failed read does not stop the next one's; a rate limit, on a Gr
 Each window query is followed by a wait of twice its duration (`githubapp.GraphQLWait`, the one wait formula of every GraphQL reader), so the reconcile takes 20 seconds of GraphQL time a minute (`delivery.WindowGraphQLTimePerMinute`), the CI reconcile 30, and 10 are left for delivery's search and other reads, inside GitHub's 60 seconds a minute for the App ([GitHub's GraphQL limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)).
 A query without a mutation costs one point of GitHub's secondary limit of 2,000 a minute, and a pass's queries cost one primary point each, of an installation's 5,000 an hour (more as the organization grows, up to 12,500, or 10,000 on Enterprise Cloud).
 Each pass logs its queries, points, GitHub time, waits, what it could not read and its wall time (`dispatch: merge window reconcile pass`).
-A complete pass measured on 2026-11-29 with `TestWindowReconcileLive` (`DISPATCH_WINDOW_LIVE=1`), which runs the production pass and its waits through `gh` and a user token, so each time includes `gh`'s start:
+A complete pass measured on 2026-11-29 with `BenchmarkWindowReconcileLive` (`DISPATCH_WINDOW_LIVE=1 DISPATCH_WINDOW_LIVE_DIR=<a private capture directory> go test -count=1 -v -run '^$' -bench '^BenchmarkWindowReconcileLive$' -benchtime 1x ./internal/dispatch/delivery`), a tool and not a test, which runs the production pass and its waits through `gh` and a user token, so each time includes `gh`'s start:
 
 | Repository | Approved open pull requests | Queries | Points | GitHub time | Waits | Complete pass |
 | --- | --- | --- | --- | --- | --- | --- |

@@ -764,8 +764,9 @@ func TestTheReviewPagesOfOnePullRequestAreBounded(t *testing.T) {
 	}
 }
 
-// windowCapture is one of testdata/window_*.json, an answer of GitHub's that TestWindowReconcileLive
-// captured from cybermonklabs/legion: the request's variables, and GitHub's response.
+// windowCapture is one of testdata/window_*.json, an answer of GitHub's that
+// BenchmarkWindowReconcileLive captured from cybermonklabs/legion: the request's variables, and
+// GitHub's response.
 func windowCapture(t *testing.T, kind string) (map[string]any, json.RawMessage) {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "window_"+kind+".json"))
@@ -784,7 +785,7 @@ func windowCapture(t *testing.T, kind string) (map[string]any, json.RawMessage) 
 	return capture.Request.Variables, capture.Response
 }
 
-// The reconcile reads GitHub's own answers as TestWindowReconcileLive captured them from
+// The reconcile reads GitHub's own answers as BenchmarkWindowReconcileLive captured them from
 // cybermonklabs/legion (testdata/window_*.json): its merge queue, the first page of its approval
 // search, served as the last, a direct read of a merged pull request, and its branch rules. Each
 // searched pull request is recorded at its head with each of its opinionated reviews, each queue

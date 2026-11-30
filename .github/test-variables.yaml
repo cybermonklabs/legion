@@ -131,6 +131,9 @@ variables:
   DISPATCH_TOKEN_CORPUS:
     class: tool
     why: The directory of real specs BenchmarkTokenCorpus, BenchmarkTokenCorpusLargest and BenchmarkWriteCorpus read, which the person running one hands it.
+  DISPATCH_WINDOW_LIVE:
+    class: tool
+    why: The runner's word that BenchmarkWindowReconcileLive, the merge window's measurement against GitHub that no job runs, is to run the production pass through gh's user token and write what GitHub answers.
   DISPATCH_XID_REQUIRE_GAP_JUDGMENT:
     class: set
     jobs: [envoy-go]
