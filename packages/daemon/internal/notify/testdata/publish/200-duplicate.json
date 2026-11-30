@@ -1,9 +1,9 @@
 {
   "answer": "200-duplicate",
   "listener": "1917c68c619e8ead89046ff83011df4e392d5810",
-  "base": "0744e763f40678ea1fa443833bc749711daae77b",
+  "base": "95e48ddff441eeea57a7b7a548e34144768351e1",
   "command": "capture.sh 1917c68c619e8ead89046ff83011df4e392d5810",
-  "run": "job/<capture-job> in namespace builds of cluster <cluster>",
+  "run": "job/<capture-job>",
   "request": {
     "method": "POST",
     "path": "/v1/messages/publish",
@@ -28,9 +28,6 @@
       "Content-Length": "840",
       "Content-Type": "application/json"
     },
-    "body": "{\"event_id\":\"f76c40df4a3e40181c4cdd72bdf66a04\",\"source\":\"agent\",\"source_event_id\":\"cb62a904fa9e0d4fdd305c52a6735fa3\",\"topic\":\"notifications.role.legion-acme-acme-9001-architect\",\"dedupe_key\":\"legion-outbox:106\",\"issued_at\":1795946377752,\"payload_summary\":\"owner-step on ACME-9001\",\"payload\":\"{\\\"kind\\\":\\\"owner-step\\\",\\\"role\\\":\\\"architect\\\",\\\"phase\\\":\\\"accepting\\\",\\\"reason\\\":\\\"Accept ACME-9001: read the pull request's checks against the issue's verification, then sign off or ask for changes.\\\",\\\"ownerStep\\\":{\\\"task\\\":\\\"default\\\",\\\"kind\\\":\\\"step\\\",\\\"place\\\":5,\\\"starts\\\":1}}\",\"trace_id\":\"a08a24a87bcef406a6559aad4446a5a1\",\"holder\":\"ses_capture_holder\",\"holder_state\":\"live\",\"duplicate\":true,\"warnings\":[\"legion-acme-acme-9001-architect is the old form of ACME.legion-acme-acme-9001-architect; name ACME.legion-acme-acme-9001-architect\"]}\n"
-  },
-  "published": {
-    "holder": "ses_capture_holder"
+    "body": "{\"event_id\":\"42c5085fb6a90bcbc2d7456ba89f3e29\",\"source\":\"agent\",\"source_event_id\":\"17aabfe91c1ff2c614e9b2d7e3d56bec\",\"topic\":\"notifications.role.legion-acme-acme-9001-architect\",\"dedupe_key\":\"legion-outbox:106\",\"issued_at\":1796059548905,\"payload_summary\":\"owner-step on ACME-9001\",\"payload\":\"{\\\"kind\\\":\\\"owner-step\\\",\\\"role\\\":\\\"architect\\\",\\\"phase\\\":\\\"accepting\\\",\\\"reason\\\":\\\"Accept ACME-9001: read the pull request's checks against the issue's verification, then sign off or ask for changes.\\\",\\\"ownerStep\\\":{\\\"task\\\":\\\"default\\\",\\\"kind\\\":\\\"step\\\",\\\"place\\\":5,\\\"starts\\\":1}}\",\"trace_id\":\"5bcbec7a972730094e214c76d99581bb\",\"holder\":\"ses_capture_holder\",\"holder_state\":\"live\",\"duplicate\":true,\"warnings\":[\"legion-acme-acme-9001-architect is the old form of ACME.legion-acme-acme-9001-architect; name ACME.legion-acme-acme-9001-architect\"]}\n"
   }
 }

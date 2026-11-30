@@ -1,21 +1,23 @@
 // Command publishcapture makes one publish of an owner-step notice to an Envoy listener through
 // notify.HTTPPublisher.Publish, the daemon's own client at the commit this program is built at, and
 // saves the listener's answer beside the request that publish sent, as one fixture of the publish
-// route's answers (../testdata/publish/README.md says the layout, ../testdata/publish/capture.sh,
-// which builds and runs this program, how each answer is made).
+// route's answers, which publishfixture.Write writes in the one format publishfixture.Read reads
+// (../testdata/publish/README.md says the layout, ../testdata/publish/capture.sh, which builds and
+// runs this program, how each answer is made).
 //
 // The request is recorded by an http.RoundTripper of this program's own, which Publish reaches as
 // http.DefaultTransport, so the bytes saved are the bytes Publish sent and the listener read. The
 // program writes the fixture whatever the listener answered, and exits 1 only where no answer came
 // back at all; capture.sh judges whether the answer is the one the fixture is named for.
+//
+// With -print-role it publishes nothing and prints the role token of the owner of -issue's
+// acceptance, the topic its publish names after notify.RoleTopicPrefix, which capture.sh claims
+// for the session that is to hold it.
 package main
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -23,21 +25,20 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/notify/publishfixture"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// inlineBodyLimit is the largest request body a fixture holds inline. A larger one, the 4.5 MiB
-// and 1.5 MiB publishes of 413-body and 413-forward-too-large, is saved gzipped in a file of its
-// own beside the fixture, which keeps every fixture under the repository's 2 MiB file bound.
-const inlineBodyLimit = 256 << 10
+// project is the Dispatch project of every issue the program publishes for. Its claim project
+// token, acme, is the project capture.sh's registry calls name.
+const project = "ACME"
 
 // redactedAuthorization is the Authorization header as a fixture saves it: the scheme alone. The
 // tokens capture.sh uses are its own and grant nothing, but one is JWT-shaped, so none is saved.
@@ -46,11 +47,11 @@ const redactedAuthorization = "Bearer <redacted>"
 func main() {
 	var (
 		listener       = flag.String("listener", "", "the listener's base URL, as the daemon's envoy_url")
-		token          = flag.String("token", "", "the bearer the publish sends, as the daemon's envoy_token_file")
+		tokenFile      = flag.String("token-file", "", "the file holding the bearer the publish sends, read as the daemon reads its envoy_token_file; none sends no bearer")
+		host           = flag.String("host", "", "the Host the publish names in place of the listener URL's host, whose address it still connects to")
 		answer         = flag.String("answer", "", "the id of the answer, which names the fixture (<id>.json)")
 		out            = flag.String("out", ".", "the directory the fixture is written to")
 		issue          = flag.String("issue", "ACME-9001", "the issue whose owner the notice tells; its architect's role is the topic")
-		project        = flag.String("project", "ACME", "the issue's project")
 		row            = flag.Int64("row", 1, "the outbox row the notice is, whose key is the publish's dedupe key")
 		taskBytes      = flag.Int("task-bytes", 0, "pad the notice's task to this many bytes (0 keeps it as it is)")
 		deliveryMode   = flag.String("delivery-mode", "", "add a top-level delivery.mode to the payload")
@@ -58,50 +59,66 @@ func main() {
 		baseCommit     = flag.String("base-commit", "", "the commit this program and its Publish are built at")
 		command        = flag.String("command", "", "the capture.sh command that made the fixture")
 		run            = flag.String("run", "", "the Job or run that made the fixture")
-		timeout        = flag.Duration("timeout", 30*time.Second, "the bound of the whole publish")
+		printRole      = flag.Bool("print-role", false, "print the role token of -issue's owner, the publish's topic after its prefix, and publish nothing")
 	)
 	flag.Parse()
+	if *printRole {
+		owner, err := ownerRole(*issue)
+		if err != nil {
+			fail(err)
+		}
+		fmt.Println(owner)
+		return
+	}
 	if *listener == "" || *answer == "" {
 		fail(errors.New("-listener and -answer are required"))
 	}
-	topic, message, payload, key, err := ownerStep(*project, *issue, *row, *taskBytes, *deliveryMode)
+	var token string
+	if *tokenFile != "" {
+		read, err := config.ReadSecretPointer("-token-file", *tokenFile)
+		if err != nil {
+			fail(err)
+		}
+		token = read
+	}
+	topic, message, payload, key, err := ownerStep(*issue, *row, *taskBytes, *deliveryMode)
 	if err != nil {
 		fail(err)
 	}
-	seen := &recorder{next: http.DefaultTransport}
+	seen := &recorder{next: http.DefaultTransport, host: *host}
 	http.DefaultTransport = seen
-	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
-	defer cancel()
-	holder, published := notify.New(*listener, *token).Publish(ctx, topic, message, payload, key)
+	_, publishErr := notify.New(*listener, token).Publish(context.Background(), topic, message, payload, key)
 	exchanged, err := seen.one()
 	if err != nil {
-		fail(fmt.Errorf("%s: %w (Publish answered %v)", *answer, err, published))
+		fail(fmt.Errorf("%s: %w (Publish answered %v)", *answer, err, publishErr))
 	}
-	fixture := capturedAnswer{
-		Answer:    *answer,
-		Listener:  *listenerCommit,
-		Base:      *baseCommit,
-		Command:   *command,
-		Run:       *run,
-		Request:   exchanged.sent,
-		Response:  exchanged.answered,
-		Published: publishAnswer{Holder: holder},
+	fixture := publishfixture.Fixture{
+		Answer:   *answer,
+		Listener: *listenerCommit,
+		Base:     *baseCommit,
+		Command:  *command,
+		Run:      *run,
+		Request:  exchanged.sent,
+		Response: exchanged.answered,
 	}
-	if published != nil {
-		fixture.Published.Error = published.Error()
-	}
-	if err := fixture.write(*out, exchanged.body); err != nil {
+	if err := publishfixture.Write(*out, fixture, exchanged.body); err != nil {
 		fail(err)
 	}
 	fmt.Printf("%s: %d %s\n", *answer, fixture.Response.Status, oneLine(fixture.Response.Body))
 }
 
+// ownerRole is the role of the owner of issue's acceptance by rule (record.OwnerClaim): the
+// architect claim of issue itself.
+func ownerRole(issue string) (claim.Token, error) {
+	return record.OwnerClaim(record.Issue{Key: issue, Project: project})
+}
+
 // ownerStep is the owner-step notice of issue's acceptance as the daemon's outbox publishes it
-// (deliverNotice in internal/daemon/outbox.go): its topic is the role of the issue's owner by rule
-// (record.OwnerClaim), its message the notice's summary, its payload the notice as Published gives
-// it, and its key the outbox row's.
-func ownerStep(project, issue string, row int64, taskBytes int, deliveryMode string) (topic, message string, payload any, key string, err error) {
-	owner, err := record.OwnerClaim(record.Issue{Key: issue, Project: project})
+// (deliverNotice in internal/daemon/outbox.go): its topic is the role of the issue's owner
+// (ownerRole), its message the notice's summary, its payload the notice as Published gives it,
+// and its key the outbox row's.
+func ownerStep(issue string, row int64, taskBytes int, deliveryMode string) (topic, message string, payload any, key string, err error) {
+	owner, err := ownerRole(issue)
 	if err != nil {
 		return "", "", nil, "", err
 	}
@@ -138,82 +155,15 @@ func ownerStep(project, issue string, row int64, taskBytes int, deliveryMode str
 	return notify.RoleTopicPrefix + string(owner), string(notice.Kind) + " on " + issue, payload, key, nil
 }
 
-// capturedAnswer is one fixture: the answer the listener gave, the request the publish sent, and
-// where both came from.
-type capturedAnswer struct {
-	Answer    string         `json:"answer"`
-	Listener  string         `json:"listener"`
-	Base      string         `json:"base"`
-	Command   string         `json:"command"`
-	Run       string         `json:"run"`
-	Request   sentRequest    `json:"request"`
-	Response  listenerAnswer `json:"response"`
-	Published publishAnswer  `json:"published"`
-}
-
-// sentRequest is the request the publish sent: Body is its JSON body where it is no larger than
-// inlineBodyLimit, else BodyGzip names the file beside the fixture that holds it gzipped.
-// BodySHA256 is the digest of the exact bytes sent, either way.
-type sentRequest struct {
-	Method     string            `json:"method"`
-	Path       string            `json:"path"`
-	Headers    map[string]string `json:"headers"`
-	Body       json.RawMessage   `json:"body,omitempty"`
-	BodyGzip   string            `json:"body_gzip,omitempty"`
-	BodySHA256 string            `json:"body_sha256"`
-}
-
-// listenerAnswer is the listener's answer: its status, every header but Date, and its body as it
-// came.
-type listenerAnswer struct {
-	Status  int               `json:"status"`
-	Headers map[string]string `json:"headers"`
-	Body    string            `json:"body"`
-}
-
-// publishAnswer is what Publish returned for the answer: the holder, and its error's text.
-type publishAnswer struct {
-	Holder string `json:"holder"`
-	Error  string `json:"error,omitempty"`
-}
-
-// write writes the fixture to dir as <answer>.json, with body, the request's exact bytes, inline
-// or in <answer>.request.json.gz beside it.
-func (f capturedAnswer) write(dir string, body []byte) error {
-	digest := sha256.Sum256(body)
-	f.Request.BodySHA256 = hex.EncodeToString(digest[:])
-	if len(body) > inlineBodyLimit {
-		f.Request.BodyGzip = f.Answer + ".request.json.gz"
-		var zipped bytes.Buffer
-		writer := gzip.NewWriter(&zipped)
-		if _, err := writer.Write(body); err != nil {
-			return err
-		}
-		if err := writer.Close(); err != nil {
-			return err
-		}
-		if err := os.WriteFile(filepath.Join(dir, f.Request.BodyGzip), zipped.Bytes(), 0o644); err != nil {
-			return err
-		}
-	} else {
-		f.Request.Body = body
-	}
-	// Written with no HTML escaping, so a body's "<" and "&" read as the listener wrote them; the
-	// request's body keeps the escapes Publish's own encoding gave it, which compacting leaves.
-	var encoded bytes.Buffer
-	encoder := json.NewEncoder(&encoded)
-	encoder.SetEscapeHTML(false)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(f); err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(dir, f.Answer+".json"), encoded.Bytes(), 0o644)
-}
-
-// recorder is the program's own http.RoundTripper: it hands each request to next unchanged and
-// keeps the bytes of the request's body and of the answer's.
+// recorder is the program's own http.RoundTripper: it hands each request to next, with the Host
+// host names where it names one and otherwise unchanged, and keeps the bytes of the request's
+// body and of the answer's.
 type recorder struct {
 	next http.RoundTripper
+	// host is the Host every request is sent with in place of its URL's host, "" for that host.
+	// The connection still goes to the URL's address, so a listener on loopback is reached with a
+	// Host that is not loopback.
+	host string
 
 	mu   sync.Mutex
 	seen []exchange
@@ -222,9 +172,9 @@ type recorder struct {
 // exchange is one request the recorder passed on and what came back: the answer, or err where
 // none did.
 type exchange struct {
-	sent     sentRequest
+	sent     publishfixture.Request
 	body     []byte
-	answered listenerAnswer
+	answered publishfixture.Response
 	err      error
 }
 
@@ -244,17 +194,21 @@ func (r *recorder) RoundTrip(request *http.Request) (*http.Response, error) {
 	passed.ContentLength = int64(len(body))
 	headers := flatten(request.Header, "")
 	headers["Host"] = request.URL.Host
+	if r.host != "" {
+		passed.Host = r.host
+		headers["Host"] = r.host
+	}
 	if _, ok := headers["Authorization"]; ok {
 		headers["Authorization"] = redactedAuthorization
 	}
-	seen := exchange{sent: sentRequest{Method: request.Method, Path: request.URL.Path, Headers: headers}, body: body}
+	seen := exchange{sent: publishfixture.Request{Method: request.Method, Path: request.URL.Path, Headers: headers}, body: body}
 	response, err := r.next.RoundTrip(passed)
 	if err == nil {
 		var answered []byte
 		answered, err = io.ReadAll(response.Body)
 		response.Body.Close()
 		response.Body = io.NopCloser(bytes.NewReader(answered))
-		seen.answered = listenerAnswer{Status: response.StatusCode, Headers: flatten(response.Header, "Date"), Body: string(answered)}
+		seen.answered = publishfixture.Response{Status: response.StatusCode, Headers: flatten(response.Header, "Date"), Body: string(answered)}
 	}
 	seen.err = err
 	r.mu.Lock()

@@ -1,9 +1,9 @@
 {
   "answer": "504-delivery-failed",
   "listener": "1917c68c619e8ead89046ff83011df4e392d5810",
-  "base": "0744e763f40678ea1fa443833bc749711daae77b",
+  "base": "95e48ddff441eeea57a7b7a548e34144768351e1",
   "command": "capture.sh 1917c68c619e8ead89046ff83011df4e392d5810",
-  "run": "job/<capture-job> in namespace builds of cluster <cluster>",
+  "run": "job/<capture-job>",
   "request": {
     "method": "POST",
     "path": "/v1/messages/publish",
@@ -28,10 +28,6 @@
       "Content-Length": "316",
       "Content-Type": "application/json"
     },
-    "body": "{\"error\":\"role legion-acme-acme-9009-architect: event accbc4c53dda00fecf5aa97cbe05bbb7 was not stored for its holder ses_capture_full_a within 4s (delivery_failed)\",\"reason\":\"delivery_failed\",\"event_id\":\"accbc4c53dda00fecf5aa97cbe05bbb7\",\"dedupe_key\":\"legion-outbox:120\",\"holder\":\"ses_capture_full_a\",\"attempts\":40}\n"
-  },
-  "published": {
-    "holder": "",
-    "error": "publish notice to notifications.role.legion-acme-acme-9009-architect: listener returned 504 Gateway Timeout: {\"error\":\"role legion-acme-acme-9009-architect: event accbc4c53dda00fecf5aa97cbe05bbb7 was not stored for its holder ses_capture_full_a within 4s (delivery_failed)\",\"reason\":\"delivery_failed\",\"event_id\":\"accbc4c53dda00fecf5aa97cbe05bbb7\",\"dedupe_key\":\"legion-outbox:120\",\"holder\":\"ses_capture_full_a\",\"attempts\":40}: the role's holder \"ses_capture_full_a\" did not confirm event accbc4c53dda00fecf5aa97cbe05bbb7 (delivery_failed)"
+    "body": "{\"error\":\"role legion-acme-acme-9009-architect: event a7e169d232b56e6ecdd051f5478c9c2b was not stored for its holder ses_capture_full_a within 4s (delivery_failed)\",\"reason\":\"delivery_failed\",\"event_id\":\"a7e169d232b56e6ecdd051f5478c9c2b\",\"dedupe_key\":\"legion-outbox:120\",\"holder\":\"ses_capture_full_a\",\"attempts\":40}\n"
   }
 }

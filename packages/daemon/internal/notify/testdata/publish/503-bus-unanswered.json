@@ -1,9 +1,9 @@
 {
   "answer": "503-bus-unanswered",
   "listener": "1917c68c619e8ead89046ff83011df4e392d5810",
-  "base": "0744e763f40678ea1fa443833bc749711daae77b",
+  "base": "95e48ddff441eeea57a7b7a548e34144768351e1",
   "command": "capture.sh 1917c68c619e8ead89046ff83011df4e392d5810",
-  "run": "job/<capture-job> in namespace builds of cluster <cluster>",
+  "run": "job/<capture-job>",
   "request": {
     "method": "POST",
     "path": "/v1/messages/publish",
@@ -30,9 +30,5 @@
       "Retry-After": "1"
     },
     "body": "{\"error\":\"envoy: the message bus did not answer: read role legion-acme-acme-9001-architect's claim: bus: NATS is reconnecting: context deadline exceeded\"}\n"
-  },
-  "published": {
-    "holder": "",
-    "error": "publish notice to notifications.role.legion-acme-acme-9001-architect: listener returned 503 Service Unavailable: {\"error\":\"envoy: the message bus did not answer: read role legion-acme-acme-9001-architect's claim: bus: NATS is reconnecting: context deadline exceeded\"}"
   }
 }

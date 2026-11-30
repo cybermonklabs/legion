@@ -1,9 +1,9 @@
 {
   "answer": "404-unclaimed",
   "listener": "1917c68c619e8ead89046ff83011df4e392d5810",
-  "base": "0744e763f40678ea1fa443833bc749711daae77b",
+  "base": "95e48ddff441eeea57a7b7a548e34144768351e1",
   "command": "capture.sh 1917c68c619e8ead89046ff83011df4e392d5810",
-  "run": "job/<capture-job> in namespace builds of cluster <cluster>",
+  "run": "job/<capture-job>",
   "request": {
     "method": "POST",
     "path": "/v1/messages/publish",
@@ -29,9 +29,5 @@
       "Content-Type": "application/json"
     },
     "body": "{\"error\":\"no holder for role legion-acme-acme-9002-architect\",\"reason\":\"unclaimed\",\"claim_revision\":0}\n"
-  },
-  "published": {
-    "holder": "",
-    "error": "publish notice to notifications.role.legion-acme-acme-9002-architect: listener returned 404 Not Found: {\"error\":\"no holder for role legion-acme-acme-9002-architect\",\"reason\":\"unclaimed\",\"claim_revision\":0}: no live session holds the role"
   }
 }
