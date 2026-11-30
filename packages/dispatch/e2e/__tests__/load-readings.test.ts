@@ -20,10 +20,12 @@ import {
   HEADER_SELECTORS,
   LOAD_ACTS,
   LOAD_ROW_SELECTOR,
+  LOADS,
   makeSteps,
   namedRow,
   ROWS_PAGE_CONTROL,
   rowAddress,
+  untilReadings,
   VIEW_ROW_SELECTOR,
 } from "../issue-page-load";
 import { TYPEFACE } from "../issue-page-typeface";
@@ -420,6 +422,145 @@ test("Row 7 reads each row in the viewport that changed its place after the fold
   });
   // From the frame that moved them on, nothing moved.
   expect(rowsMovedSince(record, 3, 110)).toEqual([]);
+});
+
+// `untilReadings`, the rule by which Row 7 reads its loads: a load that gives no reading is made
+// again, up to `LOADS` more loads in all, and the row fails unless `LOADS` loads give a reading.
+// Each case makes its loads with a fake load maker, which hands out the loads of a list in order
+// and throws on a load past its end.
+
+/** A fake load: its place among the loads made, from 1, and whether it gives a reading. */
+interface FakeLoad {
+  readonly n: number;
+  readonly reading: boolean;
+}
+
+/** A load maker whose nth load gives a reading where `readings[n - 1]` is true, and the count of
+ *  the loads it made. */
+function fakeLoads(readings: readonly boolean[]): {
+  readonly load: () => Promise<FakeLoad>;
+  readonly made: () => number;
+} {
+  let made = 0;
+  return {
+    load: async () => {
+      const reading = readings[made];
+      if (reading === undefined) {
+        throw new Error(`load ${made + 1} was made, past the ${readings.length} the case holds`);
+      }
+      made += 1;
+      return { n: made, reading };
+    },
+    made: () => made,
+  };
+}
+
+/** The test of a reading that each case of `untilReadings` hands it. */
+function readingOf(load: FakeLoad): boolean {
+  return load.reading;
+}
+
+const READING = true;
+const NO_READING = false;
+
+test("five loads that each give a reading are the five readings, and no other load is made", async () => {
+  const fake = fakeLoads([READING, READING, READING, READING, READING, READING, READING]);
+  const { failure, loads, readings } = await untilReadings(fake.load, readingOf);
+  expect(fake.made()).toBe(LOADS);
+  expect(loads.map(({ load, reading }) => [load.n, reading])).toEqual([
+    [1, READING],
+    [2, READING],
+    [3, READING],
+    [4, READING],
+    [5, READING],
+  ]);
+  expect(readings.map((load) => load.n)).toEqual([1, 2, 3, 4, 5]);
+  expect(failure).toBeNull();
+});
+
+test("each load that gives no reading makes one more load, and the readings handed back are the readings alone, in order", async () => {
+  const fake = fakeLoads([
+    READING,
+    NO_READING,
+    READING,
+    NO_READING,
+    NO_READING,
+    READING,
+    READING,
+    READING,
+    READING,
+    READING,
+  ]);
+  const { failure, loads, readings } = await untilReadings(fake.load, readingOf);
+  expect(fake.made()).toBe(LOADS + 3);
+  expect(loads.map(({ load, reading }) => [load.n, reading])).toEqual([
+    [1, READING],
+    [2, NO_READING],
+    [3, READING],
+    [4, NO_READING],
+    [5, NO_READING],
+    [6, READING],
+    [7, READING],
+    [8, READING],
+  ]);
+  expect(readings.map((load) => load.n)).toEqual([1, 3, 6, 7, 8]);
+  expect(failure).toBeNull();
+});
+
+test("five loads with no reading in ten leave five readings at the tenth load, and the row reads them", async () => {
+  const fake = fakeLoads([
+    NO_READING,
+    READING,
+    NO_READING,
+    READING,
+    NO_READING,
+    READING,
+    NO_READING,
+    READING,
+    NO_READING,
+    READING,
+    READING,
+  ]);
+  const { failure, loads, readings } = await untilReadings(fake.load, readingOf);
+  expect(fake.made()).toBe(2 * LOADS);
+  expect(loads.filter(({ reading }) => !reading).map(({ load }) => load.n)).toEqual([
+    1, 3, 5, 7, 9,
+  ]);
+  expect(readings.map((load) => load.n)).toEqual([2, 4, 6, 8, 10]);
+  expect(failure).toBeNull();
+});
+
+test("six loads with no reading in ten end the loads at the tenth with four readings, and the row fails", async () => {
+  const fake = fakeLoads([
+    READING,
+    NO_READING,
+    NO_READING,
+    READING,
+    NO_READING,
+    NO_READING,
+    READING,
+    NO_READING,
+    NO_READING,
+    READING,
+    READING,
+    READING,
+  ]);
+  const { failure, loads, readings } = await untilReadings(fake.load, readingOf);
+  expect(fake.made()).toBe(2 * LOADS);
+  expect(loads.map(({ load, reading }) => [load.n, reading])).toEqual([
+    [1, READING],
+    [2, NO_READING],
+    [3, NO_READING],
+    [4, READING],
+    [5, NO_READING],
+    [6, NO_READING],
+    [7, READING],
+    [8, NO_READING],
+    [9, NO_READING],
+    [10, READING],
+  ]);
+  expect(readings.map((load) => load.n)).toEqual([1, 4, 7, 10]);
+  expect(failure).toBe(`4 of 10 loads gave a reading, and the row needs ${LOADS}`);
 });
 
 // Builds Job `e2e-rows-44zms` traced ten loads of the press on Spec at 390 px with the frame's
