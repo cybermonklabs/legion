@@ -1,7 +1,7 @@
 /**
- * The Inbox page's two layouts by the window's width (INFRA-6778): from one split width the list
- * and the reading pane stand side by side, and below it the phone layout of #6159 draws the list
- * under its one bar and an opened item under its one strip. Side by side, no vertical band of the
+ * The Inbox page's two layouts by the window's width: from one split width the list and the
+ * reading pane stand side by side, and below it the phone layout draws the list under its one
+ * bar and an opened item under its one strip. Side by side, no vertical band of the
  * Inbox is left empty, and the divider keeps the list and the pane readable; on the phone layout
  * a row holds only who wrote, where, when, its marks and two lines of its text.
  */
@@ -20,6 +20,7 @@ import { inboxPane, selectRow } from "./inbox-pane";
 import {
   agentRowId,
   asSession,
+  COMPACT_VIEWPORT_WIDTH,
   replyRowId,
   seedAgentThread,
   seedCommentThread,
@@ -111,53 +112,81 @@ async function openInbox(page: Page, width: number, rows: number): Promise<void>
 }
 
 /**
- * The layout the Inbox draws now, read once two reads a frame apart agree: `side` where the list
- * and the reading pane are both shown and neither covers the other, `phone` where #6159's bar
+ * The layout the Inbox draws at one instant, after two frames: `side` where the list and the
+ * reading pane are both shown and neither covers the other, `phone` where the phone layout's bar
  * stands over the list and the opened item is its phone reading view under its one strip.
  * Anything else is named as found, for the failure.
  */
-async function layoutNow(page: Page): Promise<string> {
-  const read = () =>
-    page.evaluate(async () => {
-      const frames = Promise.withResolvers<void>();
-      requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
-      await frames.promise;
-      const shown = (element: Element | null) =>
-        element?.checkVisibility() === true && element.getBoundingClientRect().width > 0;
-      const list = document.querySelector('[data-testid="inbox-list"]');
-      const pane = document.querySelector('[data-testid="inbox-pane"]');
-      const view = document.querySelector('[data-testid="inbox-reading-view"]');
-      const bar = document.querySelector("[data-inbox-phone-bar]");
-      if (view !== null) {
-        if (view.querySelector("[data-inbox-reading-bar]") === null) {
-          return "main's ReadingView (a reading view with no strip) in place of the list";
-        }
-        if (bar === null || list === null)
-          return "a phone reading view with no phone bar over a list";
-        if ((bar.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) {
-          return "a phone reading view whose phone bar does not stand over the list";
-        }
-        if (shown(list)) return "a phone reading view beside a shown list";
-        return shown(view) ? "phone" : "a phone reading view that is not shown";
+function drawnLayout(page: Page): Promise<string> {
+  return page.evaluate(async () => {
+    const frames = Promise.withResolvers<void>();
+    requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
+    await frames.promise;
+    const shown = (element: Element | null) =>
+      element?.checkVisibility() === true && element.getBoundingClientRect().width > 0;
+    const list = document.querySelector('[data-testid="inbox-list"]');
+    const pane = document.querySelector('[data-testid="inbox-pane"]');
+    const view = document.querySelector('[data-testid="inbox-reading-view"]');
+    const bar = document.querySelector("[data-inbox-phone-bar]");
+    if (view !== null) {
+      if (view.querySelector("[data-inbox-reading-bar]") === null) {
+        return "main's ReadingView (a reading view with no strip) in place of the list";
       }
-      if (shown(list) && shown(pane) && list !== null && pane !== null) {
-        if (bar !== null) return "the list and the pane under the phone bar";
-        const left = list.getBoundingClientRect();
-        const right = pane.getBoundingClientRect();
-        if (left.right > right.left + 0.5) {
-          return `the list (${Math.round(left.left)}..${Math.round(left.right)} px) over the pane (${Math.round(right.left)}..${Math.round(right.right)} px)`;
-        }
-        return "side";
+      if (bar === null || list === null)
+        return "a phone reading view with no phone bar over a list";
+      if ((bar.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) {
+        return "a phone reading view whose phone bar does not stand over the list";
       }
-      return `neither layout: the list ${shown(list) ? "shown" : "hidden"}, the pane ${pane === null ? "absent" : shown(pane) ? "shown" : "hidden"} and no reading view`;
-    });
-  let last = await read();
-  for (let tries = 0; tries < 30; tries += 1) {
-    const now = await read();
-    if (now === last) return now;
-    last = now;
+      if (shown(list)) return "a phone reading view beside a shown list";
+      return shown(view) ? "phone" : "a phone reading view that is not shown";
+    }
+    if (shown(list) && shown(pane) && list !== null && pane !== null) {
+      if (bar !== null) return "the list and the pane under the phone bar";
+      const left = list.getBoundingClientRect();
+      const right = pane.getBoundingClientRect();
+      if (left.right > right.left + 0.5) {
+        return `the list (${Math.round(left.left)}..${Math.round(left.right)} px) over the pane (${Math.round(right.left)}..${Math.round(right.right)} px)`;
+      }
+      return "side";
+    }
+    return `neither layout: the list ${shown(list) ? "shown" : "hidden"}, the pane ${pane === null ? "absent" : shown(pane) ? "shown" : "hidden"} and no reading view`;
+  });
+}
+
+/** The layout the Inbox draws at the window's width now, once two reads agree. Each read waits
+ *  two frames of its own, so the reads follow one another with no gap of the poll's. */
+function layoutNow(page: Page): Promise<string> {
+  const width = page.viewportSize()?.width;
+  return settledValue(`the layout at ${width}x${HEIGHT}`, () => drawnLayout(page), [0]);
+}
+
+/**
+ * The sidebar on a fresh load of the Inbox at `width`, against R1's last sentence: below 1280 px
+ * a drawer, whose navigation stays hidden until the Menu button opens it, and at 1280 px docked
+ * beside the Inbox with no Menu button. The page is loaded with no item in its address, so below
+ * the split width the list and its bar are drawn and the bar's Menu with them.
+ */
+async function expectSidebar(page: Page, width: number): Promise<void> {
+  await openInbox(page, width, 12);
+  const at = `at ${width}x${HEIGHT}`;
+  const navigation = page.locator('aside[aria-label="Navigation"]');
+  const menu = page.getByRole("button", { name: "Open navigation" });
+  if (width >= COMPACT_VIEWPORT_WIDTH) {
+    await expect
+      .soft(navigation.and(page.locator(':not([role="dialog"])')), `${at} the sidebar is docked`)
+      .toBeVisible();
+    await expect.soft(menu, `${at} the sidebar draws no Menu button`).toHaveCount(0);
+    return;
   }
-  return last;
+  await expect
+    .soft(navigation, `${at} the sidebar is a drawer, its navigation hidden until Menu opens it`)
+    .toBeHidden();
+  // The Menu is what the click below presses, so a sidebar that draws none ends the row here.
+  await expect(menu, `${at} the sidebar's drawer has its Menu button`).toBeVisible();
+  await menu.click();
+  await expect
+    .soft(page.getByRole("dialog", { name: "Navigation" }), `${at} Menu opens the sidebar's drawer`)
+    .toBeVisible();
 }
 
 /** The widths of the list's column and the pane's box, once two reads agree. The list's column
@@ -180,7 +209,10 @@ function columnWidths(page: Page, what: string): Promise<{ list: number; pane: n
 
 /** Drags the divider between the list and the pane to `x`, the way a pointer does. */
 async function dragDividerTo(page: Page, x: number): Promise<void> {
-  const box = await page.getByTestId("inbox-pane-divider").boundingBox();
+  const divider = page.getByTestId("inbox-pane-divider");
+  await expect(divider, "the divider between the list and the pane").toBeVisible();
+  // The divider is visible, as the line above waited for, so its box is drawn by now.
+  const box = await divider.boundingBox();
   if (box === null) throw new Error("the divider between the list and the pane is not drawn");
   const y = box.y + box.height / 2;
   await page.mouse.move(box.x + box.width / 2, y);
@@ -198,10 +230,12 @@ async function recordNumbers(testInfo: TestInfo, numbers: Record<string, number>
 
 // R1: one split width W of at most 1100 px: side by side at every width from W up, the phone
 // layout below it, read every 2 px from 768 px to 1440 px, 1146x900 - a third of an ultrawide -
-// among them. At W and at 1280 px the divider keeps the list 320 px and the pane 480 px wide at
-// its default place and at both ends of a drag.
-// SLOW(>=2s): twelve items seeded, then the layout read at 337 widths and six divider places.
-test("the Inbox has two layouts: side by side from one split width of at most 1100 px, the phone layout below it, and the divider keeps the list 320 px and the pane 480 px wide", async ({
+// among them. At W - 2 px, W, 1146, 1278 and 1280 px the sidebar is a drawer below 1280 px and
+// docked at 1280 px. At W and at 1280 px the divider keeps the list 320 px and the pane 480 px
+// wide at its default place and at both ends of a drag.
+// SLOW(>=2s): twelve items seeded, then the layout read at 337 widths, five loads read for the
+// sidebar, and six divider places.
+test("the Inbox has two layouts: side by side from one split width of at most 1100 px, the phone layout below it, the sidebar a drawer below 1280 px, and the divider keeps the list 320 px and the pane 480 px wide", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(180_000);
@@ -221,15 +255,18 @@ test("the Inbox has two layouts: side by side from one split width of at most 11
       layouts.set(width, await layoutNow(page));
     }
     // The owner's own width, a third of an ultrawide, is named on its own: the list below names
-    // only the first widths that read neither layout.
+    // only the first widths that read neither layout. The layout checks are soft, so a row whose
+    // layouts fail still reads the sidebar and the divider and names what it finds there.
     expect
       .soft(layouts.get(1146), `the layout at 1146x${HEIGHT}, a third of an ultrawide`)
       .toBe("side");
     const others = [...layouts].filter(([, layout]) => layout !== "side" && layout !== "phone");
-    expect(
-      others.slice(0, 5).map(([width, layout]) => `at ${width}x${HEIGHT}: ${layout}`),
-      "every width reads one of the two layouts"
-    ).toEqual([]);
+    expect
+      .soft(
+        others.slice(0, 5).map(([width, layout]) => `at ${width}x${HEIGHT}: ${layout}`),
+        "every width reads one of the two layouts"
+      )
+      .toEqual([]);
     const split = widths.find((width) => layouts.get(width) === "side");
     if (split === undefined) throw new Error("no width from 768 px to 1440 px reads side by side");
     numbers.splitWidth = split;
@@ -237,13 +274,24 @@ test("the Inbox has two layouts: side by side from one split width of at most 11
     const misplaced = widths
       .filter((width) => (layouts.get(width) === "side") !== width >= split)
       .map((width) => `at ${width}x${HEIGHT}: ${layouts.get(width)}`);
-    expect(misplaced, `side by side from ${split} px up and the phone layout below it`).toEqual([]);
-    expect(split, "the split width").toBeLessThanOrEqual(SPLIT_AT_MOST);
-    expect(split, "the split width the other rows of this suite read at (`SPLIT_WIDTH`)").toBe(
-      SPLIT_WIDTH
-    );
+    expect
+      .soft(misplaced, `side by side from ${split} px up and the phone layout below it`)
+      .toEqual([]);
+    expect.soft(split, "the split width").toBeLessThanOrEqual(SPLIT_AT_MOST);
+    expect
+      .soft(split, "the split width the other rows of this suite read at (`SPLIT_WIDTH`)")
+      .toBe(SPLIT_WIDTH);
 
-    for (const width of [split, 1280]) {
+    const sidebarWidths = [
+      split - 2,
+      split,
+      1146,
+      COMPACT_VIEWPORT_WIDTH - 2,
+      COMPACT_VIEWPORT_WIDTH,
+    ];
+    for (const width of sidebarWidths) await expectSidebar(page, width);
+
+    for (const width of [split, COMPACT_VIEWPORT_WIDTH]) {
       await page.setViewportSize({ height: HEIGHT, width });
       expect(await layoutNow(page), `the layout at ${width}x${HEIGHT}`).toBe("side");
       const divider = page.getByTestId("inbox-pane-divider");
@@ -268,6 +316,53 @@ test("the Inbox has two layouts: side by side from one split width of at most 11
     }
   } finally {
     await recordNumbers(testInfo, numbers);
+    await alice.close();
+  }
+});
+
+// The divider's limits where the columns and the divider mount in one commit: an item opened
+// below the split width, then the window widened past it. The divider's largest value is the
+// widest list that leaves the pane its minimum, and its value is the list's drawn width, also
+// after ArrowRight asks for a wider list than the grid can draw.
+// SLOW(>=2s): one ask seeded, opened on the phone layout, and the window widened.
+test("an item opened below the split width keeps the divider's limits once the window widens past it", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Release day" });
+  const ask = await createAsk(issue.key, { question: "Ship it today?" }, asSession());
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await openInbox(page, PHONE_LAYOUT_WIDTH, 1);
+    await selectRow(page, ask.id);
+    await page.setViewportSize({ height: HEIGHT, width: COMPACT_VIEWPORT_WIDTH });
+    const at = `${COMPACT_VIEWPORT_WIDTH} px`;
+    const divider = page.getByTestId("inbox-pane-divider");
+    await expect(divider, `the divider at ${at}`).toBeVisible();
+    await divider.focus();
+    await page.keyboard.press("ArrowRight");
+    const { list } = await columnWidths(page, `the columns at ${at} after ArrowRight`);
+    const aria = await settledValue(`the divider's values at ${at}`, () =>
+      divider.evaluate((line) => ({
+        max: line.getAttribute("aria-valuemax"),
+        now: line.getAttribute("aria-valuenow"),
+      }))
+    );
+    expect
+      .soft(
+        Math.abs(Number(aria.max) - list),
+        `the divider's largest value (${aria.max}) against the list's drawn width, ${list} px`
+      )
+      .toBeLessThanOrEqual(1);
+    expect
+      .soft(
+        Math.abs(Number(aria.now) - list),
+        `the divider's value (${aria.now}) against the list's drawn width, ${list} px`
+      )
+      .toBeLessThanOrEqual(1);
+  } finally {
     await alice.close();
   }
 });

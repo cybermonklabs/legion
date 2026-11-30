@@ -70,8 +70,8 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
     const pane = inboxPane(page);
     const block = pane.locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
 
-    // The column shows from 1280 px, so both widths draw the same two columns, select the same
-    // first row, and place the same section heading at the top of the right column.
+    // The column shows from the split width, so both widths draw the same two columns, select
+    // the same first row, and place the same section heading at the top of the right column.
     for (const width of [1440, 1280]) {
       await page.setViewportSize({ height: 900, width });
       await page.goto(INBOX);
@@ -378,7 +378,7 @@ test("Enter puts the focus in the selected decision block's answer field", async
   }
 });
 
-// The row of dispatch://INFRA-299 on the Inbox: at 1100 px, beside the list, the reading column's
+// The row on the Inbox: at 1100 px, beside the list, the reading column's
 // head carries the question's priority picker, and while
 // a pick there is live - held by Playwright's route control at least `PICK_HOLD_MS`
 // (`holdIssuePatches`) - the head shows it over every answer of the Inbox's read, which a rename
@@ -606,9 +606,9 @@ test("Open page opens the document of the question, at its section, for each kin
   }
 });
 
-// Below 1280 px the Inbox lists short rows and reads the row a reader opens in place of the list
-// (INFRA-5200), in the column's own pane: what the column offers beside the list, the view offers
-// at a phone's width. This row presses the controls of the old narrow card no other phone row does.
+// Below the split width the Inbox lists short rows and reads the row a reader opens in place of
+// the list, in the column's own pane: what the column offers beside the list, the view offers at
+// a phone's width. This row presses the controls of the old narrow card no other phone row does.
 // SLOW(>=2s): six questions seeded, then a decision block answered, an approval stepped through
 // and approved, another's changes requested and a question handed on, each read back from the
 // server.

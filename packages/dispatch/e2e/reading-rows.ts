@@ -78,7 +78,8 @@ const READING_COMMENT = "The cache warms at start-up.";
  *  (`e2e/prefix-links.e2e.ts`). */
 const SHORT_ID = 8;
 
-const readingSession: FakeSession = {
+/** The reading world's own session, live and named in its text as a party. */
+export const readingSession: FakeSession = {
   capabilities: ["aside", "btw", "steer"],
   dir: "/srv/reading",
   machine_id: "box-reading",

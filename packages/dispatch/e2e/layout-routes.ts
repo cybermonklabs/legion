@@ -279,8 +279,8 @@ const allAgentsSelected: LayoutState = {
 };
 
 /** The first row of the Inbox opened, the way the pointer opens it: below the split width its
- *  reading view stands in place of the list (#6159), from it up the reading column shows it
- *  beside the list. */
+ *  reading view stands in place of the list, from it up the reading column shows it beside the
+ *  list. */
 const inboxItemOpened: LayoutState = {
   act: async (page) => {
     const row = page.locator("[data-inbox-row]").first();

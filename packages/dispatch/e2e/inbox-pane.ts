@@ -4,8 +4,8 @@ import { hasReadingPane } from "./reading-pane";
 import { expandedState, settledState } from "./settled";
 
 /**
- * The Inbox's reading column (INFRA-575) and, below the split width, its phone layout's reading
- * view (#6159), for the specs that drive the Inbox at whatever width their project gives them.
+ * The Inbox's reading column and, below the split width, its phone layout's reading view, for
+ * the specs that drive the Inbox at whatever width their project gives them.
  *
  * The Inbox page draws short rows in `inbox-list` at every width: beside the column a row keeps
  * its checkbox, its owner link, a kind badge, the question's first line and its age, and on the
