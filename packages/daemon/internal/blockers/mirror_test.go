@@ -61,12 +61,12 @@ func TestMirrorWritesTheRowOfADispatchIssueFact(t *testing.T) {
 // nothing; a claim event writes the claim and no row. Every other fact writes neither, whatever
 // issue it names: a fact the daemon makes says what the daemon intends, never what Dispatch said,
 // so Dispatch's refusal of a write the daemon queued (CloseRefused, StatusRefused) writes nothing
-// either, and a seed's read of a document or of a
-// new parent (PendingBasisRead, BasisChangesRead, ReparentRead) carries no value of the copy at a
-// Dispatch sequence. The kinds are read from package intake's own source, each type that is an
-// intake.Fact, so a kind added there fails this test until a row here says what the mirror writes
-// for it. Each row is applied in a transaction of its own, which is rolled back, so each meets an
-// empty copy.
+// either, nor does the settle of the issues a write's option moved (MovedSettled), and a seed's
+// read of a document or of a new parent (PendingBasisRead, BasisChangesRead, ReparentRead) carries
+// no value of the copy at a Dispatch sequence. The kinds are read from package intake's own
+// source, each type that is an intake.Fact, so a kind added there fails this test until a row here
+// says what the mirror writes for it. Each row is applied in a transaction of its own, which is
+// rolled back, so each meets an empty copy.
 func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 	kinds := factKinds(t)
 	pool := migratedPool(t)
@@ -98,7 +98,7 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		intake.MergeQueueReadDone{}, intake.ConflictConfirmDone{}, intake.PullRequestMissing{}, intake.Push{}, intake.BasePush{},
 		intake.HandoffComplete{}, intake.BackwardMove{}, intake.RetryOrEscalate{}, intake.RestartPhase{}, intake.SignOff{},
 		intake.GateRegistered{}, intake.PlanGiven{}, intake.TaskStopped{}, intake.CloseRoot{}, intake.CloseRefused{},
-		intake.StatusRefused{}, intake.ClaimFailed{}, intake.SessionLost{}, intake.SessionStoreFault{}, intake.ClaimWriteRefused{},
+		intake.StatusRefused{}, intake.MovedSettled{}, intake.ClaimFailed{}, intake.SessionLost{}, intake.SessionStoreFault{}, intake.ClaimWriteRefused{},
 		intake.MemoryGuardKill{}, intake.ControllerMemoryGuardKill{}, intake.VolumeNearFull{}, intake.ClaimReady{}, intake.TaskConfirmed{},
 		intake.GateRequestFound{},
 		intake.CatchUpApplied{}, intake.DaemonBooted{}, intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{}, intake.CheckReport{},

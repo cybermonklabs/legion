@@ -4454,8 +4454,11 @@ func (s *Postgres) WaitingRetentionEnds(ctx context.Context, tx pgx.Tx, issue st
 	return waiting, nil
 }
 
+// DropStatusWrites deletes issue's queued status writes but each that names issues its option
+// moves (payload key "moved", StatusWrite.Moved), which ends in the outbox so that the issues it
+// counted are settled (Store.DropStatusWrites).
 func (s *Postgres) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) error {
-	if _, err := tx.Exec(ctx, "delete from outbox where kind = $1 and issue = $2", string(OutboxKindDispatchStatus), issue); err != nil {
+	if _, err := tx.Exec(ctx, "delete from outbox where kind = $1 and issue = $2 and not payload ? 'moved'", string(OutboxKindDispatchStatus), issue); err != nil {
 		return fmt.Errorf("drop the queued status writes of %s: %w", issue, err)
 	}
 	return nil

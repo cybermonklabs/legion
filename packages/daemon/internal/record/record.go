@@ -3689,7 +3689,13 @@ type Store interface {
 	DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([]int64, error)
 	// DropStatusWrites deletes every Dispatch status write of issue the outbox still holds, a row
 	// the runner has leased included; one mid-attempt can still reach Dispatch, and its finish then
-	// finds nothing to delete.
+	// finds nothing to delete. It keeps a row that names issues its option moves
+	// (StatusWrite.Moved): the record counted their statuses when it was queued, and only the
+	// row's end settles them, taking back each one Dispatch did not move (the daemon's outbox,
+	// settleMoved), so such a row must reach its end in the outbox rather than go in silence. It
+	// writes over no move that would have dropped it: the outbox refuses a write of an earlier
+	// run or phase entry (outlived, readStands), and a status Dispatch shows that the row does not
+	// take the issue at supersedes it (statusMoved).
 	DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) error
 	// CountedStatusWriteQueued says whether the outbox still holds a Dispatch status write of issue
 	// that its record has already passed — due, running, backing off or waiting behind an older

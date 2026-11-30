@@ -1151,12 +1151,98 @@ func waitsForTheRoute(row record.OutboxRow) bool {
 // an earlier run or phase entry finishes there without acting. A late merge-forward ask acts no
 // more than any other late row, but it ends through the ask's own end, which the ready of the
 // asked role leaves the ask to (lateMergeForwardAsk). The notice, the supervise stops, the pod's
-// suspension, workspace check and release check theirs where they act, each in its executor.
+// suspension, workspace check and release check theirs where they act, each in its executor. A
+// status write that names issues its option moves (record.StatusWrite.Moved) runs the same way,
+// and then settles them once its run ends it (settleMoved).
 func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
 		return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 	}
+	if write, ok := payload.(record.StatusWrite); ok && write.Moved != nil {
+		return r.settleMoved(ctx, row, *write.Moved, r.runPayload(ctx, row, payload))
+	}
+	return r.runPayload(ctx, row, payload)
+}
+
+// settleMoved settles the issues a status write's option moves (moved, record.StatusWrite.Moved)
+// once err, the end of row's run, ends the row: a run that wrote, or finished without writing —
+// late (outlived), superseded (statusMoved, rereadWanted), outlived at its write (readStands), or
+// refused by Dispatch's parent rule (parentRuleRefused) — and a refusal no retry repairs
+// (permanentRefusal). A run whose error retries the row settles nothing, and neither does the
+// router's 404 of a Dispatch with no status-change route, which execute makes a wait
+// (waitsForTheRoute). The record counted each moved issue's status when the row was queued
+// (workflow's countCallWrite), and that count stands only where Dispatch moved the issue, so each
+// is read from Dispatch (movedToUndo), whatever the row's own answer said: the route can commit
+// some of its steps before a refusal or an ISSUE_CHANGED ends an attempt, and a landed write
+// leaves alone an issue that left the subtree since the call. Each that Dispatch shows on the
+// other side of the edge of the workflow from the counted status is undone (intake.MovedSettled,
+// workflow's movedSettled), under an id of the row's own, so a run that settles again after a lost
+// finish changes nothing more.
+//
+// A refusal under Dispatch's parent rule has settled them already, in the one fact that took back
+// the row's own issue (parentRuleRefused, whose id parentRuleFactID names): where that fact is
+// applied, nothing is read and err is answered as it is. At every other end a read that fails is
+// the run's error in place of err, so the row runs again and settles again, and that run is
+// harmless: a late or superseded row ends the same way again without a write; a landed write's
+// attempt stays open, so the row sends the same key and body and Dispatch answers from what the
+// key stored, changing nothing; and a refusal for good is refused again. An outbox with no store
+// settles nothing.
+func (r *outbox) settleMoved(ctx context.Context, row record.OutboxRow, moved []record.MovedStatus, err error) error {
+	if r.pool == nil || err != nil && (dispatch.NoRoute(err) || !permanentRefusal(row, err)) {
+		return err
+	}
+	refusal := parentRuleFactID(row)
+	applied, appliedErr := intake.Applied(ctx, r.pool, "outbox", []string{refusal})
+	if appliedErr != nil {
+		return fmt.Errorf("read whether outbox row %d of %s was refused by Dispatch's parent rule: %w", row.ID, row.Issue, appliedErr)
+	}
+	if applied[refusal] {
+		return err
+	}
+	undo, readErr := r.movedToUndo(ctx, row, moved)
+	if readErr != nil {
+		return readErr
+	}
+	if len(undo) > 0 {
+		fact := intake.MovedSettled{Issue: row.Issue, Row: row.ID, Undo: undo}
+		if _, applyErr := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("status-moved:%s:%d", row.Issue, row.ID), fact, r.handlers...); applyErr != nil {
+			return fmt.Errorf("take back the counts of the issues outbox row %d of %s moved that Dispatch did not move: %w", row.ID, row.Issue, applyErr)
+		}
+	}
+	r.log.Info("outbox status write ended; each issue its option moved that Dispatch shows unmoved takes back the status Dispatch shows",
+		"row", row.ID, "issue", row.Issue, "moved", moved, "undone", undo)
+	return err
+}
+
+// movedToUndo reads from Dispatch each issue of moved, the issues row's option moves whose
+// statuses the record counted (record.StatusWrite.Moved), and answers each that Dispatch shows on
+// the other side of the edge of the workflow from its counted status: Dispatch did not move it,
+// so its count is to be taken back (settleMoved, parentRuleRefused). A read Dispatch refuses for
+// good (dispatch.PermanentRefusal, an issue it does not know) passes that issue over; any other
+// failure of a read is answered as the error, with no issue.
+func (r *outbox) movedToUndo(ctx context.Context, row record.OutboxRow, moved []record.MovedStatus) ([]record.MovedStatus, error) {
+	if r.dispatch == nil {
+		return nil, fmt.Errorf("outbox row %d of %s: no Dispatch client to read the issues its option moved", row.ID, row.Issue)
+	}
+	var undo []record.MovedStatus
+	for _, issue := range moved {
+		shown, err := r.dispatch.GetIssue(ctx, issue.Issue)
+		if err != nil {
+			if _, gone := dispatch.PermanentRefusal(err); gone {
+				continue
+			}
+			return nil, fmt.Errorf("read Dispatch issue %s, which outbox row %d of %s moved, to settle its count: %w", issue.Issue, row.ID, row.Issue, err)
+		}
+		if record.OutOfWorkflow(shown.Status) != record.OutOfWorkflow(issue.Status) {
+			undo = append(undo, issue)
+		}
+	}
+	return undo, nil
+}
+
+// runPayload is run of payload, row's decoded effect: its fence check, then its executor.
+func (r *outbox) runPayload(ctx context.Context, row record.OutboxRow, payload record.OutboxPayload) error {
 	if fencedHere(payload) {
 		if ask, isAsk := payload.(record.MergeForwardMessage); isAsk && ask.Step == record.MergeForwardAsk {
 			if late, err := r.lateMergeForwardAsk(ctx, row, ask); err != nil || late {

@@ -433,8 +433,17 @@ func (r *outbox) statusRefusal(ctx context.Context, row record.OutboxRow, payloa
 }
 
 // parentRuleRefused is a PARENT_STATUS_CONFLICT on row's write, applied as the fact its kind
-// makes of it (statusRowRule.parentRuleFact), under an id of the row's own so a run that applies
-// it again after a lost finish changes nothing more. The row then finishes.
+// makes of it (statusRowRule.parentRuleFact), under an id of the row's own (parentRuleFactID) so a
+// run that applies it again after a lost finish changes nothing more. The row then finishes.
+//
+// A write that names issues its option moves (record.StatusWrite.Moved) reads them first
+// (movedToUndo), and the one fact takes back the named issue's count and each moved issue's that
+// Dispatch did not move, so the refusal and the settle of the row's end are one (settleMoved
+// finds the fact applied). A read that fails applies nothing and is the row's error: the row runs
+// again and Dispatch decides the write again, which stays consistent, since the record still
+// counts it. Applied before the reads, the refusal would undo the named issue, and the write it
+// refused would then be sent again; Dispatch taking it would leave the named issue at a status
+// the record had taken back, its echo held back by its own queued row.
 func (r *outbox) parentRuleRefused(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, rule statusRowRule, refusal *dispatch.Error) error {
 	if r.pool == nil {
 		return fmt.Errorf("outbox row %d: Dispatch refused the write of %s on %s with %s, and this outbox has no store to record it in", row.ID, payload.Status, row.Issue, refusal.Code)
@@ -447,13 +456,28 @@ func (r *outbox) parentRuleRefused(ctx context.Context, row record.OutboxRow, pa
 		}
 		named = append(named, fmt.Sprintf("%s (%s)", issue.Key, issue.Status))
 	}
-	fact := rule.parentRuleFact(row, payload, named)
-	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("status-refused:%s:%d", row.Issue, row.ID), fact, r.handlers...); err != nil {
+	var undo []record.MovedStatus
+	if payload.Moved != nil {
+		var err error
+		if undo, err = r.movedToUndo(ctx, row, *payload.Moved); err != nil {
+			return fmt.Errorf("outbox row %d: Dispatch refused the write of %s on %s with %s, which is applied once the issues its option moved are read: %w",
+				row.ID, payload.Status, row.Issue, refusal.Code, err)
+		}
+	}
+	fact := rule.parentRuleFact(row, payload, named, undo)
+	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", parentRuleFactID(row), fact, r.handlers...); err != nil {
 		return fmt.Errorf("apply Dispatch's refusal of the write of %s on %s: %w", payload.Status, row.Issue, err)
 	}
 	r.log.Warn("outbox status write refused by Dispatch's parent status rule; the row ends and its caller is told",
-		"row", row.ID, "issue", row.Issue, "status", payload.Status, "kind", payload.Kind, "code", refusal.Code, "issues", named)
+		"row", row.ID, "issue", row.Issue, "status", payload.Status, "kind", payload.Kind, "code", refusal.Code, "issues", named, "undone", undo)
 	return nil
+}
+
+// parentRuleFactID is the id the fact of Dispatch's PARENT_STATUS_CONFLICT on row's write is
+// applied under (parentRuleRefused), which settleMoved reads to know that fact settled the row's
+// moved issues.
+func parentRuleFactID(row record.OutboxRow) string {
+	return fmt.Sprintf("status-refused:%s:%d", row.Issue, row.ID)
 }
 
 // statusScopeRemedy is the end of the controller's status-scope notice for a refused write on
@@ -788,8 +812,9 @@ type statusRowRule interface {
 	waitsForParent(payload record.StatusWrite) bool
 	// parentRuleFact is the fact Dispatch's parent rule refusing the row's write
 	// (PARENT_STATUS_CONFLICT) applies (parentRuleRefused): named is each issue Dispatch named,
-	// with its status where Dispatch gave one.
-	parentRuleFact(row record.OutboxRow, payload record.StatusWrite, named []string) intake.Fact
+	// with its status where Dispatch gave one, and undo each issue the write's option moves that
+	// Dispatch shows unmoved (movedToUndo), whose count the fact takes back too.
+	parentRuleFact(row record.OutboxRow, payload record.StatusWrite, named []string, undo []record.MovedStatus) intake.Fact
 }
 
 // ruleFor is the one place a status row's kind is read: a value per kind and no fallback, so a
@@ -835,10 +860,11 @@ func statusMoved(rule statusRowRule, payload record.StatusWrite, issue dispatch.
 
 // statusRefusedFact is the fact a PARENT_STATUS_CONFLICT on row's write applies for every kind but
 // the close (statusRowRule.parentRuleFact): the undo of the status the record counted before its
-// echo (intake.StatusRefused, decision 12 of dispatch://INFRA-4730), naming named.
-func statusRefusedFact(row record.OutboxRow, payload record.StatusWrite, named []string) intake.Fact {
+// echo (intake.StatusRefused, decision 12 of dispatch://INFRA-4730), naming named, on the row's
+// issue and on each of undo, the issues its option moves that Dispatch shows unmoved.
+func statusRefusedFact(row record.OutboxRow, payload record.StatusWrite, named []string, undo []record.MovedStatus) intake.Fact {
 	return intake.StatusRefused{Issue: row.Issue, Generation: payload.Generation, Entry: payload.Entry,
-		Status: payload.Status, Issues: named, Controller: payload.Controller}
+		Status: payload.Status, Issues: named, Controller: payload.Controller, Undo: undo}
 }
 
 // ordinaryRule judges the workflow moving an issue along inside the workflow
@@ -864,8 +890,8 @@ func (ordinaryRule) supersededBy(string) bool { return true }
 func (ordinaryRule) waitsForParent(record.StatusWrite) bool { return false }
 
 // parentRuleFact undoes the status the record counted (statusRefusedFact).
-func (ordinaryRule) parentRuleFact(row record.OutboxRow, payload record.StatusWrite, named []string) intake.Fact {
-	return statusRefusedFact(row, payload, named)
+func (ordinaryRule) parentRuleFact(row record.OutboxRow, payload record.StatusWrite, named []string, undo []record.MovedStatus) intake.Fact {
+	return statusRefusedFact(row, payload, named, undo)
 }
 
 // personHandoverRule judges a person's handover (record.PersonHandoverStatusRow), which stands
@@ -896,8 +922,8 @@ func (personHandoverRule) supersededBy(string) bool { return true }
 func (personHandoverRule) waitsForParent(record.StatusWrite) bool { return false }
 
 // parentRuleFact undoes the status the record counted (statusRefusedFact).
-func (personHandoverRule) parentRuleFact(row record.OutboxRow, payload record.StatusWrite, named []string) intake.Fact {
-	return statusRefusedFact(row, payload, named)
+func (personHandoverRule) parentRuleFact(row record.OutboxRow, payload record.StatusWrite, named []string, undo []record.MovedStatus) intake.Fact {
+	return statusRefusedFact(row, payload, named, undo)
 }
 
 // reassertRule judges the daemon setting its own status back over one a session wrote
@@ -979,8 +1005,8 @@ func (reassertRule) waitsForParent(payload record.StatusWrite) bool {
 }
 
 // parentRuleFact undoes the status the record counted (statusRefusedFact).
-func (reassertRule) parentRuleFact(row record.OutboxRow, payload record.StatusWrite, named []string) intake.Fact {
-	return statusRefusedFact(row, payload, named)
+func (reassertRule) parentRuleFact(row record.OutboxRow, payload record.StatusWrite, named []string, undo []record.MovedStatus) intake.Fact {
+	return statusRefusedFact(row, payload, named, undo)
 }
 
 // closeRule judges the daemon's own close of an issue (record.CloseStatusRow): the done a merge
@@ -1045,8 +1071,9 @@ func (closeRule) supersededBy(shown string) bool { return record.OutOfWorkflow(s
 func (closeRule) waitsForParent(record.StatusWrite) bool { return false }
 
 // parentRuleFact is the refused close (intake.CloseRefused), which keeps the record's pending close
-// and tells the architect the children Dispatch named.
-func (closeRule) parentRuleFact(row record.OutboxRow, payload record.StatusWrite, named []string) intake.Fact {
+// and tells the architect the children Dispatch named. A close moves no other issue, so undo is
+// always empty.
+func (closeRule) parentRuleFact(row record.OutboxRow, payload record.StatusWrite, named []string, _ []record.MovedStatus) intake.Fact {
 	return intake.CloseRefused{Issue: row.Issue, Generation: payload.Generation, Entry: payload.Entry, Children: named}
 }
 

@@ -1566,7 +1566,8 @@ func (s *server) removedChildRoute(w http.ResponseWriter, r *http.Request) {
 // under a parent in work, else with the parent argument, which moves each issue above it that is
 // not in work to in_progress with it (PARENT_ARGUMENT_REQUIRED, R24 of dispatch://INFRA-3320). The
 // todo is queued as a status row on the child's lane and counted on its record before Dispatch
-// echoes it (R16): a child Dispatch shows in backlog or icebox, whoever wrote that status, opens a
+// echoes it (R16), with the in_progress its parent include writes on each issue above it the
+// daemon records: a child Dispatch shows in backlog or icebox, whoever wrote that status, opens a
 // new run (R20), whose slot starts the first step of its plan, the newest plan its owner gave or
 // the project's default steps, and any other returns to work as a person's todo would.
 func (s *server) rerunChild(w http.ResponseWriter, r *http.Request) {

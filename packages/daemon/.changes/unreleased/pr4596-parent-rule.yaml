@@ -3,7 +3,13 @@ body: |-
   The daemon's own status writes follow Dispatch's parent rule. Each is written at the Dispatch
   sequence it read, once its record has read Dispatch's events up to that sequence; a write that
   carries `include_children`, `unlink_children` or `include_parent` goes through Dispatch's
-  status-change route with a request key. A close of an issue waits until
+  status-change route with a request key. The daemon counts the status that `include_children` or
+  `include_parent` writes on each issue it moves as soon as it queues the write, as it counts the
+  named issue's own. When the write ends, whether it landed, was refused, was overtaken by a later
+  move or was never sent, the daemon reads each of those issues from Dispatch and takes each one
+  that Dispatch did not move back to the status Dispatch shows. On a refusal by Dispatch's parent
+  rule it reads them before it takes anything back, and takes them back with the named issue at
+  once; a failed read leaves the write to be sent again. A close of an issue waits until
   each child of it is `done` in Dispatch, and a merged issue with a child that is not `done` waits
   in `merging`, its architect told once by `pr-merged`. A refused close changes nothing and is
   written again once the children are done. A `403 LEGION_STATUS_SCOPE_REQUIRED` on a status

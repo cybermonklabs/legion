@@ -390,6 +390,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.closeRefused(ctx, tx, fact)
 	case intake.StatusRefused:
 		return e.statusRefused(ctx, tx, fact)
+	case intake.MovedSettled:
+		return e.movedSettled(ctx, tx, fact)
 	case intake.StatusCall:
 		return e.statusCall(ctx, tx, fact)
 	case intake.DaemonBooted:
@@ -571,15 +573,20 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// each write as it queued it (R16 of dispatch://INFRA-3320), the release's todo and then the
 	// in_progress of the first phase it started, so the earlier one's event takes only Dispatch's
 	// view and the record keeps its own status (keepStatus). Once no write the record counted is
-	// queued, an event the daemon authored is taken as any other: the children Dispatch moved under
-	// a status change's option are counted by nothing but their entries and their events. A person's
-	// handover is counted on no record when it is queued (dispatchArtifact), so its own row, still
-	// in the outbox as its echo arrives, holds nothing back: the echo is the one path its todo takes
-	// to the record, since the outbox's answer to a landed write moves only an issue the daemon does
-	// not record (record.Store.CountedStatusWriteQueued). The echo of the daemon's own close is no
-	// step the record has passed, since a close is counted on no record before Dispatch shows it
-	// (writeClose), and Dispatch publishes that event before the outbox finishes the close's own
-	// row: it lands the close (closeLanded) whatever is still queued (R24 of
+	// queued, an event the daemon authored is taken as any other. An issue a status change's option
+	// moved, the record counted at the call where the call's copy named it (countCallWrite), so its
+	// event carries the status its record holds and confirms it, as the named issue's does; the
+	// write's end in the outbox takes back each such count Dispatch did not move (movedSettled, and
+	// statusRefused for Dispatch's parent rule), and the write queued no row of the issue's own, so
+	// its event, if Dispatch did move it after all, is taken here as any other and puts that undo
+	// right. One the call's copy did not name is counted by nothing but its entry and its event. A
+	// person's handover is counted on no record when it is queued (dispatchArtifact), so its own
+	// row, still in the outbox as its echo arrives, holds nothing back: the echo is the one path its
+	// todo takes to the record, since the outbox's answer to a landed write moves only an issue the
+	// daemon does not record (record.Store.CountedStatusWriteQueued). The echo of the daemon's own
+	// close is no step the record has passed, since a close is counted on no record before Dispatch
+	// shows it (writeClose), and Dispatch publishes that event before the outbox finishes the
+	// close's own row: it lands the close (closeLanded) whatever is still queued (R24 of
 	// dispatch://INFRA-3320).
 	if fact.DaemonActor && !fact.StatusMove && !(fact.Status == "done" && issue.PendingClose != nil) {
 		queued, err := e.store.CountedStatusWriteQueued(ctx, tx, issue.Key)
@@ -613,7 +620,10 @@ func (e *Engine) applyStatus(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if record.OutOfWorkflow(fact.Status) {
 		// The move is the issue's status now, so no status write the daemon queued before it lands
 		// over it: a set-back queued over an outside backlog would otherwise find a person's later
-		// backlog on Dispatch and write over that.
+		// backlog on Dispatch and write over that. The drop keeps a write that names issues its
+		// option moves (record.StatusWrite.Moved), whose end in the outbox settles their counts
+		// (record.Store.DropStatusWrites); it lands over no move either, since the outbox refuses
+		// it at an earlier run or phase entry and a status it does not take supersedes it.
 		if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
 			return err
 		}

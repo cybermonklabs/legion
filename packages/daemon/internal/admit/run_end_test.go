@@ -354,6 +354,11 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		// and the caller is told (decision 12 of dispatch://INFRA-4730).
 		"StatusRefused": {{name: "a refused status write keeps the issue in its step", arrange: none, source: "outbox",
 			fact: intake.StatusRefused{Issue: planning, Generation: 1, Entry: 1, Status: "backlog", Issues: []string{"LEGION-777 (todo)"}}, keeps: planning}},
+		// The settle of the issues an include write moved undoes only a count that still stands
+		// where the write put it (workflow's movedSettled, undoMoved): here a running child the
+		// write counted at backlog stands in work at Dispatch's in_progress, so its step stays.
+		"MovedSettled": {{name: "a settle of an issue that stands where Dispatch shows it keeps the issue in its step", arrange: none, source: "outbox",
+			fact: intake.MovedSettled{Issue: planning, Row: 1, Undo: []record.MovedStatus{{Issue: planning, Status: "backlog"}}}, keeps: planning}},
 		// A status call counts its write on the record before Dispatch echoes it (R16 of
 		// dispatch://INFRA-3320): the controller's backlog on a running child takes it out of
 		// Legion's work where it stands, as a person's would, and ends its step's run; its todo on

@@ -1,8 +1,10 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -22,11 +24,17 @@ import (
 // on the issue's record before Dispatch echoes it (countCallWrite, R16 of dispatch://INFRA-3320):
 // a status out of work is counted before its row is queued, since the leave it makes drops every
 // status write the daemon queued for the issue before it, and a todo after, so the status of the
-// phase its return or its new run reaches is written over it. Each row is fenced by the run and
-// the phase entry the issue stands at once the fact has settled (record.Store.RefenceFactRows). A
-// child release_children writes under a parent the same call writes waits for that parent's row
-// (record.StatusWrite.After), since Dispatch takes the child's todo only once the parent is in work.
-// A write the controller asked for names it (record.StatusWrite.Controller), so Dispatch's
+// phase its return or its new run reaches is written over it. The status a write's option writes
+// on each other issue it moves (include_children, include_parent) is the daemon's own write too,
+// so each such issue the daemon records is counted the same way, just before the issue's own, in
+// the order Dispatch writes them (callWrite.moved), and the row names them
+// (record.StatusWrite.Moved), so that Dispatch's echo of each confirms it, and the row's end in
+// the outbox, whatever ends it, takes back each count Dispatch did not move (movedSettled, or
+// statusRefused for Dispatch's parent rule). Each row is fenced by the run and the phase entry the
+// issue stands at once the fact has settled (record.Store.RefenceFactRows). A child
+// release_children writes under a parent the same call writes waits for that parent's row
+// (record.StatusWrite.After), since Dispatch takes the child's todo only once the parent is in
+// work. A write the controller asked for names it (record.StatusWrite.Controller), so Dispatch's
 // refusal of it is told to the controller (decision 12).
 func (e *Engine) statusCall(ctx context.Context, tx pgx.Tx, call intake.StatusCall) (intake.Result, error) {
 	keys := make([]string, len(call.Issues))
@@ -68,8 +76,9 @@ func (e *Engine) statusCall(ctx context.Context, tx pgx.Tx, call intake.StatusCa
 // callWrite is one issue of a status call as judgeCallIssue decided it: the status the call
 // writes, "" for none; the status Dispatch shows of it as the copy holds it, which the row observes
 // until it runs; the daemon's record of it, nil for an issue it does not record; whether
-// rerun_child opens a new run of it; and the parent of the same call whose row this one follows,
-// "" for none.
+// rerun_child opens a new run of it; the parent of the same call whose row this one follows, ""
+// for none; and each other issue the daemon records that the write's option moves, in the order
+// Dispatch writes them.
 type callWrite struct {
 	issue    intake.StatusCallIssue
 	status   string
@@ -77,6 +86,14 @@ type callWrite struct {
 	record   *record.Issue
 	newRun   bool
 	follows  string
+	moved    []movedWrite
+}
+
+// movedWrite is one issue a status call's option moves (callWrite.moved): the daemon's record of
+// it as the call's read of the chains holds it, and the status the option writes on it.
+type movedWrite struct {
+	record record.Issue
+	status string
 }
 
 // judgeCallIssue decides issue of call over chains, the copy as this transaction reads it, before
@@ -103,7 +120,9 @@ type callWrite struct {
 // todo that would put the issue in work under a parent that is not takes the parent argument of
 // set_status and rerun_child (PARENT_ARGUMENT_REQUIRED, naming each ancestor not in work up to the
 // first that is); and release_children, which takes none, writes a child only under a parent in
-// work or one the same call writes before it (PARENT_NOT_RELEASED).
+// work or one the same call writes before it (PARENT_NOT_RELEASED). A write with children include
+// moves each issue in work under the issue with it (movedUnder), and one with parent include each
+// ancestor those refusals name (movedAbove).
 func (e *Engine) judgeCallIssue(ctx context.Context, tx pgx.Tx, chains *record.Chains, call intake.StatusCall, issue intake.StatusCallIssue,
 	written map[string]bool) (callWrite, *intake.Refusal, error) {
 	key := issue.Key
@@ -155,6 +174,9 @@ func (e *Engine) judgeCallIssue(ctx context.Context, tx pgx.Tx, chains *record.C
 					"%s %s would leave %s in work under an issue out of work, which Dispatch's parent rule refuses; set %s %s again with children include, which moves them with it, or unlink, which takes them out from under it",
 					issue.Status, key, strings.Join(breach, ", "), key, issue.Status)}, nil
 			}
+			if issue.Children == intake.IncludeArgument {
+				write.moved = movedUnder(chains, key, issue.Status)
+			}
 		case write.record == nil || !record.InLegionsWork(*write.record):
 			write.status = "todo"
 		}
@@ -185,10 +207,16 @@ func (e *Engine) judgeCallIssue(ctx context.Context, tx pgx.Tx, chains *record.C
 		}
 	case issue.Parent == "":
 		if ancestors := ancestorsOutOfWork(chains, links); len(ancestors) > 0 {
+			named := make([]string, len(ancestors))
+			for i, ancestor := range ancestors {
+				named[i] = fmt.Sprintf("%s (%s)", ancestor, callStatus(chains, ancestor))
+			}
 			return callWrite{}, &intake.Refusal{Status: 409, Code: "PARENT_ARGUMENT_REQUIRED", Message: fmt.Sprintf(
 				"todo on %s would put it in work under %s, not in work, which Dispatch's parent rule refuses; call %s again with parent include, which moves each of them to in_progress with it",
-				key, strings.Join(ancestors, ", "), call.Op)}, nil
+				key, strings.Join(named, ", "), call.Op)}, nil
 		}
+	default:
+		write.moved = movedAbove(chains, links)
 	}
 	return write, nil, nil
 }
@@ -224,19 +252,55 @@ func childrenInWork(chains *record.Chains, key string) []string {
 }
 
 // ancestorsOutOfWork is each issue of links, an issue's chain from its parent up, that is not in
-// work, as "KEY (status)", up to the first that is: the issues a todo of the issue would leave out
-// of work above it, which Dispatch's include_parent moves to in_progress. A parent in work leaves
+// work, nearest first, up to the first that is: the issues a todo of the issue would leave out of
+// work above it, which Dispatch's include_parent moves to in_progress. A parent in work leaves
 // none.
 func ancestorsOutOfWork(chains *record.Chains, links []string) []string {
 	var out []string
 	for _, link := range links {
-		status := callStatus(chains, link)
-		if record.InWorkStatus(status) {
+		if record.InWorkStatus(callStatus(chains, link)) {
 			break
 		}
-		out = append(out, fmt.Sprintf("%s (%s)", link, status))
+		out = append(out, link)
 	}
 	return out
+}
+
+// movedUnder is each issue the daemon records under key that Dispatch's include_children moves to
+// status, a status out of work, with key (R24 of dispatch://INFRA-3320), as the copy of Dispatch's
+// issues names them: Dispatch moves each open issue under key at any depth whose status is in work,
+// whatever the status of the issues between, so these are the issues in Legion's work whose chains
+// pass through key (record.Chains.Under), each read at its record's status, which holds the
+// daemon's own writes (R16). They are the children in work that CHILDREN_ARGUMENT_REQUIRED names
+// (childrenInWork) that the daemon records, and each such issue under them, deepest first, the
+// order Dispatch writes them in, before key.
+func movedUnder(chains *record.Chains, key, status string) []movedWrite {
+	under := chains.Under(key)
+	depth := make(map[string]int, len(under))
+	moved := make([]movedWrite, 0, len(under))
+	for _, below := range under {
+		issue, _ := chains.Record(below)
+		depth[below] = slices.Index(chains.Chain(below).Links, key)
+		moved = append(moved, movedWrite{record: issue, status: status})
+	}
+	slices.SortStableFunc(moved, func(a, b movedWrite) int { return cmp.Compare(depth[b.record.Key], depth[a.record.Key]) })
+	return moved
+}
+
+// movedAbove is each issue the daemon records above an issue whose todo carries parent include,
+// links its chain from its parent up, that Dispatch's include_parent moves to in_progress with it
+// (R24 of dispatch://INFRA-3320), as the copy of Dispatch's issues names them: each ancestor not in
+// work up to the first that is, the issues PARENT_ARGUMENT_REQUIRED names (ancestorsOutOfWork),
+// highest first, the order Dispatch writes them in, before the issue.
+func movedAbove(chains *record.Chains, links []string) []movedWrite {
+	ancestors := ancestorsOutOfWork(chains, links)
+	moved := make([]movedWrite, 0, len(ancestors))
+	for _, ancestor := range slices.Backward(ancestors) {
+		if issue, recorded := chains.Record(ancestor); recorded {
+			moved = append(moved, movedWrite{record: issue, status: "in_progress"})
+		}
+	}
+	return moved
 }
 
 // applyCallWrite queues write's status row and counts it on the record (countCallWrite), in the
@@ -264,6 +328,13 @@ func (e *Engine) applyCallWrite(ctx context.Context, tx pgx.Tx, call intake.Stat
 	payload.IncludeParent = write.issue.Parent == intake.IncludeArgument
 	payload.Controller = call.Op == intake.SetStatusCall
 	payload.After = rows[write.follows]
+	if len(write.moved) > 0 {
+		moved := make([]record.MovedStatus, len(write.moved))
+		for i, m := range write.moved {
+			moved[i] = record.MovedStatus{Issue: m.record.Key, Status: m.status}
+		}
+		payload.Moved = &moved
+	}
 	queue := func() error {
 		row, err := queuedRow(ctx, tx, e.store, key, payload, e.now())
 		if err != nil {
@@ -291,13 +362,29 @@ func (e *Engine) applyCallWrite(ctx context.Context, tx pgx.Tx, call intake.Stat
 // rerun_child opens one (NewRun). The record keeps the status Dispatch shows (DispatchStatus), so
 // Dispatch's refusal of the write undoes it by taking that status again (statusRefused).
 //
+// Each other issue the write's option moves (callWrite.moved) is counted first, the same way
+// (countOwnWrite), in the order Dispatch writes them, which is before the issue's own: a stop
+// leaves each issue in work under the issue as the issue's own stop leaves it, deepest first, and
+// a todo brings each ancestor out of work back into work as a person's in_progress would, highest
+// first. So no admission pass reads an issue the write moves at the status Dispatch shows before
+// the write lands: neither a child in work under a parent the record holds out of it, nor an issue
+// back in work under a parent Dispatch has yet to move. Such a count stands only where Dispatch
+// moves the issue: the row's end in the outbox reads each from Dispatch and takes back each one
+// Dispatch shows on the other side of the edge of the workflow (movedSettled), whether the row
+// landed, was superseded, or ended late before it was sent; a refusal under Dispatch's parent rule
+// reads them first and takes them back with the row's own issue (statusRefused).
+//
 // An issue the daemon does not record is counted only where release_children names it with its
 // view (intake.StatusCallIssue.View): it is recorded under its parent at work as a child of a todo
 // is (recordChildUnderParentAtWork). Any other, the controller's todo on an issue the daemon has
 // not recorded among them, is recorded when the write lands, from Dispatch's answer to it (the
 // daemon's outbox, through intake.ApplyOwnStatusWrite).
 func (e *Engine) countCallWrite(ctx context.Context, tx pgx.Tx, write callWrite) error {
-	key := write.issue.Key
+	for _, moved := range write.moved {
+		if err := e.countOwnWrite(ctx, tx, moved.record, moved.status, false); err != nil {
+			return err
+		}
+	}
 	if write.record == nil {
 		if write.issue.View == nil {
 			return nil
@@ -307,12 +394,20 @@ func (e *Engine) countCallWrite(ctx context.Context, tx pgx.Tx, write callWrite)
 		if _, err := e.recordChildUnderParentAtWork(ctx, tx, view); err != nil {
 			return err
 		}
-		return e.keepDispatchStatus(ctx, tx, key, write.observed)
+		return e.keepDispatchStatus(ctx, tx, write.issue.Key, write.observed)
 	}
-	issue := *write.record
-	fact := ownWrite(issue, write.status)
+	return e.countOwnWrite(ctx, tx, *write.record, write.status, write.newRun)
+}
+
+// countOwnWrite counts the daemon's own write of status on issue, its record as it stands, before
+// Dispatch echoes it (countCallWrite): applyStatus takes it as it takes the same status from
+// anyone, or NewRun opens a new run where newRun says rerun_child opens one, and the record keeps
+// the status Dispatch shows (DispatchStatus), which Dispatch's refusal of the write takes again
+// (undoRefusedStatus).
+func (e *Engine) countOwnWrite(ctx context.Context, tx pgx.Tx, issue record.Issue, status string, newRun bool) error {
+	fact := ownWrite(issue, status)
 	var err error
-	if write.newRun {
+	if newRun {
 		err = e.NewRun(ctx, tx, issue, fact)
 	} else {
 		err = e.applyStatus(ctx, tx, issue, fact)
@@ -320,7 +415,7 @@ func (e *Engine) countCallWrite(ctx context.Context, tx pgx.Tx, write callWrite)
 	if err != nil {
 		return err
 	}
-	return e.keepDispatchStatus(ctx, tx, key, issue.DispatchStatus)
+	return e.keepDispatchStatus(ctx, tx, issue.Key, issue.DispatchStatus)
 }
 
 // ownWrite is the daemon's own write of status on issue as the workflow takes a status (applyStatus,

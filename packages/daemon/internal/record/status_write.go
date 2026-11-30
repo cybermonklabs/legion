@@ -122,6 +122,29 @@ type StatusWrite struct {
 	// dispatch://INFRA-3320). The release before decodes a payload strictly, so a rollback removes
 	// the key first (the way back of migration 20261122154645).
 	DispatchStatus string `json:"dispatchStatus,omitempty"`
+	// Moved is each issue the daemon records that the write's include_children or include_parent
+	// moves beside the row's own, as the copy of Dispatch's issues named them when the row was
+	// queued, with the status the option writes on it, in the order Dispatch writes them: the
+	// issues whose written status the record counted with the row's own before Dispatch echoes it
+	// (R16 of dispatch://INFRA-3320; workflow's countCallWrite). A moved issue's count stands only
+	// where Dispatch moved it: once the row's run ends it, whatever ended it, the outbox reads each
+	// from Dispatch and takes back the count of each that Dispatch shows on the other side of the
+	// edge of the workflow (the daemon's settleMoved, workflow's movedSettled; on a refusal under
+	// Dispatch's parent rule, before the refusal's own fact, which takes them back with the row's
+	// issue: parentRuleRefused, statusRefused), so a drop of the issue's status writes keeps such a
+	// row (Store.DropStatusWrites). Nil for a write that moves no recorded issue but its own. It is
+	// a pointer so that a StatusWrite stays a comparable value, as the readers that look one up
+	// among the queued rows take it (slices.Contains). Only a write with an option names any, and
+	// the way back of migration 20261122154645 deletes such a row before a rollback.
+	Moved *[]MovedStatus `json:"moved,omitempty"`
+}
+
+// MovedStatus is one issue a status write's option moves (StatusWrite.Moved): its key, and the
+// status the option writes on it, the write's own status for include_children and in_progress for
+// include_parent.
+type MovedStatus struct {
+	Issue  string `json:"issue"`
+	Status string `json:"status"`
 }
 
 // HasOption says whether the write carries an option of the status-change route, the one route

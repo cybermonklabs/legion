@@ -139,13 +139,15 @@ func queuedOf(result intake.Result) []QueuedStatusWrite {
 // (CHILDREN_ARGUMENT_REQUIRED) and the parent argument where a todo would put it in work under a
 // parent that is not (PARENT_ARGUMENT_REQUIRED). The write is queued as a status row on the issue's
 // lane, which the controller is told of should Dispatch refuse it, and counted on the issue's
-// record before Dispatch echoes it (R16). A todo on an issue in Legion's work writes no status: on a
-// root whose architect claim failed it starts that claim again in its session, as on any issue in
-// work it is the issue's own todo (R20). An issue the daemon does not record is recorded, where its
-// todo makes it one the daemon takes, from Dispatch's answer to the write (the outbox, through
-// intake.ApplyOwnStatusWrite). An issue of another Dispatch project is refused before anything is
-// read or queued (ISSUE_OF_ANOTHER_PROJECT): only that project's daemon writes its status, as the
-// outbox and the consumer each keep to the daemon's own project (ownDispatchIssue).
+// record before Dispatch echoes it (R16), and so is the status it writes on each issue the daemon
+// records that its children or parent include moves. A todo on an issue in Legion's work writes no
+// status: on a root whose architect claim failed it starts that claim again in its session, as on
+// any issue in work it is the issue's own todo (R20). An issue the daemon does not record is
+// recorded, where its todo makes it one the daemon takes, from Dispatch's answer to the write (the
+// outbox, through intake.ApplyOwnStatusWrite). An issue of another Dispatch project is refused
+// before anything is read or queued (ISSUE_OF_ANOTHER_PROJECT): only that project's daemon writes
+// its status, as the outbox and the consumer each keep to the daemon's own project
+// (ownDispatchIssue).
 func (s *server) issueStatus(w http.ResponseWriter, r *http.Request) {
 	var req IssueStatusRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}, field{"status", req.Status}) {
