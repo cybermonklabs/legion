@@ -29,6 +29,7 @@ import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { VIEW_LOADING } from "../web/src/features/issue-page/view-loading-line";
 import { CATCH_UP_READS_MS } from "../web/src/features/steps/StepsTab";
 import {
+  answerAsk,
   createAsk,
   createComment,
   createIssue,
@@ -52,6 +53,7 @@ import {
   patchIssue,
   putIssueState,
   requestApproval,
+  resolveAsk,
   rotateLiveSockets,
   setGatedSteps,
 } from "./api";
@@ -65,6 +67,7 @@ import {
 import { nextFrames } from "./frames";
 import {
   type AdvancingIssueSeed,
+  seedReplyNesting,
   seedWholeIssue,
   seedWholeIssueAdvancing,
   type WholeIssueSeed,
@@ -93,7 +96,9 @@ import {
   focusThePage,
   nodeRow,
   PHONE,
+  parentOfRow,
   READER,
+  rowAct,
   rowWords,
   tree,
   unfoldEveryBranch,
@@ -107,6 +112,7 @@ import {
   focusedNodeId,
   focusInside,
   onScreen,
+  openEveryDeeperBranch,
   treeActiveDescendant,
 } from "./issue-page-i";
 import {
@@ -126,16 +132,34 @@ import {
   whollyInHistoryView,
 } from "./issue-page-m";
 import {
+  ACT_VIEWPORT_HEIGHT,
+  ACT_WIDTHS,
   COLOUR_STATES,
   COUNT_AFTER_FIRST_CHIP,
+  describeActiveElement,
   expectDocumentConnected,
   type FirstLabelReading,
   firstLabelReading,
   headerSize,
+  hitAtActCentre,
   holdReads,
+  lineParagraphs,
   openIssueAddress,
   openSpecDocument,
   pageOffThePalette,
+  REPLY_INSIDE_BOX,
+  ROW_ACTS,
+  ROW_COPIED_WORD,
+  readDrawnRowActs,
+  readReplyProbe,
+  readTallRowRoom,
+  recordClickAtAct,
+  replySizing,
+  settledControlBox,
+  TALL_QUESTION_OPTIONS,
+  TALL_ROW_CLEARANCE,
+  tallQuestionText,
+  UNNAMED_QUESTION_TARGET,
 } from "./issue-page-n";
 import {
   documentLink,
@@ -168,7 +192,9 @@ import {
   TWENTY_LABELS,
   viewportAt,
 } from "./issue-page-p";
+import { decisionsBody, decisionsPartRows } from "./issue-page-q";
 import { connect, isLiveSocket, type LiveSockets, watchLiveSockets } from "./live-socket-watch";
+import { commentWithBody } from "./margin-helpers";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { PULL_REQUEST_REPOSITORY, writePullRequestHead } from "./pull-request-heads";
 import {
@@ -3306,4 +3332,458 @@ test("the approval control keeps its dialog across 1024 px and draws it whole ab
     propertiesLine(page).getByRole("button", { exact: true, name: "Request changes" }),
     "the dialog did not give the focus back to the Request changes it opened from"
   ).toBeFocused();
+});
+
+// R25, Verification's c-phone-reply: at every width, Reply under a question of the outline writes
+// the reply under that question, as it does at 1440 px. The cause this row guards against is a
+// focused row taller than the room between the top band and the box at the foot: `bringOnScreen`
+// places the row's start at the band, which puts `RowActs` at its end under the foot box (or off
+// screen), so a real press at Reply's drawn centre lands in the box's own field and sends a
+// comment with `ask_id` null.
+//
+// The seed is sized at run time, width by width, to the measured case: at 390 by 844 px a focused
+// row 796 px tall against 737 px of room, with Reply's place inside the box at the foot. A
+// question of about 5,000 characters put Reply's centre off the screen instead (y 3238 at 390 px
+// and y 2855 at 1024 px, in a run at `4b916192`), where the press reached `body`, typed nothing
+// into the box and failed on a request never sent rather than on `ask_id` null. So after
+// `seedReplyNesting()` each width seeds its own resolved questions of one-line paragraphs
+// (`lineParagraphs`, words naming the width), each resolved by its asker with three options and a
+// reply under it, as the measured one is, so their rows draw the same parts. Two probes of one and
+// two paragraphs fit on the screen, so their focused rows draw Reply at its natural place: they
+// give the step one paragraph adds and Reply's distance above the row's bottom edge
+// (`readReplyProbe`, `replySizing`). Then the question takes as many paragraphs as put Reply's
+// natural centre nearest the middle of the box at the foot, with the row's start at the band plus
+// `CLEARANCE`, and the view is loaded again. Line wrap and the band differ by width, so no one size
+// fits them all. Before the press the row asserts hard that the focused row is taller than the
+// room and that Reply's natural centre, the row's own bottom edge less the probes' distance,
+// stands inside the box, a few px inside each edge: neither number moves with whether the acts
+// line stays above the box, so no width passes with the acts somewhere else.
+//
+// Then it reads `elementFromPoint` at Reply's drawn centre, presses at that centre with the
+// device's raw input (`touchscreen.tap` on `iphone`, `mouse.click` on `chromium`), and reads:
+// focus in the box and the question's target line (soft), then types and sends a reply and
+// asserts the request's `ask_id` (hard) and the reply's place under the question.
+// SLOW(>=2s): a seeded thread, then at each width three resolved questions with their replies
+// written, two loads, three rows focused and read, a reply sent from the box, polled until
+// Dispatch holds it, and every branch opened.
+test("a reply under a resolved question stands under the question at every width @phone", async ({
+  page,
+}, testInfo) => {
+  // Not measured in a browser yet: the thread's eleven writes, then at each of two widths on
+  // `chromium` nine writes, two loads, three rows focused and read, a reply and every branch
+  // opened; the bound is three times the suite's own, for a slow leg.
+  test.setTimeout(180_000);
+  const seeded = await seedReplyNesting();
+  // An unnamed agent session asking the resolved questions, matching `seedReplyNesting`'s asker
+  // so the target line names it by `CONTROL_LABELS.unnamed_author`.
+  const asker = {
+    actor: { id: "e2e-tall-resolved-asker", kind: "session" as const },
+    as: "agent" as const,
+  };
+  // One question of `words` with three options, resolved by its asker, and a reply it holds
+  // before the page is read, written as Dispatch stores a reply to a question: under the
+  // question's `ask_id`. Every question of the row is seeded alike, so its rows draw the same
+  // parts and differ only in their paragraphs.
+  const seedResolvedQuestion = async (words: string): Promise<string> => {
+    const ask = await createAsk(
+      seeded.key,
+      { options: [...TALL_QUESTION_OPTIONS], question: words },
+      asker
+    );
+    await resolveAsk(ask.id, { kind: "resolved", reason: "Settled elsewhere." }, asker);
+    await createComment(seeded.key, {
+      ask_id: ask.id,
+      body: "A reply under the resolved question, written before the page is read.",
+    });
+    return ask.id;
+  };
+  const phone = testInfo.project.name === "iphone";
+  // Load Conversation and wait for its opening: the page places its own focus once its reads have
+  // answered, so the presses that follow are the last thing to place it.
+  const openConversation = async (): Promise<void> => {
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectIssuePageDrawn(page);
+    await expectOpeningLanded(page);
+  };
+  // Press a question's row on its first line, clear of any control, as a reader of the device
+  // does: a tap on `iphone` and a click on `chromium`.
+  const focusQuestion = async (row: Locator, what: string): Promise<void> => {
+    const firstLine = row.locator("[data-node-content] > :first-child");
+    if (phone) await firstLine.tap();
+    else await firstLine.click();
+    await expect(row, `${what}: a press on its first line did not focus its row`).toBeFocused();
+  };
+  // On `iphone` read 390 by 844 px (the measured phone height); on `chromium` read 1024 px and
+  // 1440 px at the viewports `viewportAt` gives them.
+  const sizes = phone
+    ? [{ height: ACT_VIEWPORT_HEIGHT, width: IPHONE_13.width }]
+    : [viewportAt(1024), viewportAt(DESKTOP.width)];
+  for (const size of sizes) {
+    const { width } = size;
+    const at = `at ${width} px`;
+    // This width's probes: two questions of one and two paragraphs, each focused and read where
+    // its whole row fits on the screen.
+    const oneId = await seedResolvedQuestion(lineParagraphs("Probe 1", width, 1));
+    const twoId = await seedResolvedQuestion(lineParagraphs("Probe 2", width, 2));
+    await page.setViewportSize(size);
+    await openConversation();
+    const oneRow = nodeRow(page, oneId).first();
+    await focusQuestion(oneRow, `${at} the one-paragraph probe`);
+    const one = await readReplyProbe(oneRow, `${at} the one-paragraph probe`);
+    const twoRow = nodeRow(page, twoId).first();
+    await focusQuestion(twoRow, `${at} the two-paragraph probe`);
+    const two = await readReplyProbe(twoRow, `${at} the two-paragraph probe`);
+    const sizing = replySizing(one, two, at);
+    const questionId = await seedResolvedQuestion(
+      lineParagraphs("Question", width, sizing.paragraphs)
+    );
+    await openConversation();
+    const question = nodeRow(page, questionId).first();
+    await expect(question, `${at} the question is not drawn resolved`).toHaveAttribute(
+      "data-node-state",
+      "resolved"
+    );
+    await focusQuestion(question, `${at} the resolved question`);
+    // Wait until `useRowOnScreen` has finished placing the focused row: two equal readings of
+    // Reply's box a few frames apart, scrolling nothing ourselves.
+    const reply = rowAct(question, "reply");
+    const replyBox = await settledControlBox(reply, `${at} Reply under the resolved question`);
+    // Hard preconditions, so this width cannot pass without exercising the measured case: the
+    // focused row is taller than the room between the top band and the box at the foot, and
+    // Reply's natural centre (the row's own bottom edge less the probes' distance) stands inside
+    // the box, a few px inside each edge.
+    const room = await readTallRowRoom(question);
+    const naturalCentre = room.rowTop + room.rowHeight - sizing.offset;
+    const boxTop = room.innerHeight - room.foot;
+    const numbers =
+      `row ${room.rowHeight.toFixed(1)} px tall from y ${room.rowTop.toFixed(1)} ` +
+      `(${sizing.paragraphs} paragraphs of a ${sizing.step.toFixed(1)} px step), ` +
+      `room ${room.room.toFixed(1)} px (${room.innerHeight} - band ${room.band.toFixed(1)} - ` +
+      `foot ${room.foot.toFixed(1)}), Reply's natural centre predicted at y ` +
+      `${naturalCentre.toFixed(1)} (${sizing.offset.toFixed(1)} px above the row's bottom), ` +
+      `box at the foot from y ${boxTop.toFixed(1)} to ${room.innerHeight}`;
+    expect(
+      room.rowHeight,
+      `${at} precondition failed: the focused row is not taller than the room: ${numbers}`
+    ).toBeGreaterThan(room.room);
+    expect(
+      naturalCentre,
+      `${at} precondition failed: Reply's natural centre is above the box at the foot: ${numbers}`
+    ).toBeGreaterThanOrEqual(boxTop + REPLY_INSIDE_BOX);
+    expect(
+      naturalCentre,
+      `${at} precondition failed: Reply's natural centre is below the box at the foot: ${numbers}`
+    ).toBeLessThanOrEqual(room.innerHeight - REPLY_INSIDE_BOX);
+    const centreX = replyBox.x + replyBox.width / 2;
+    const centreY = replyBox.y + replyBox.height / 2;
+    // One instant is the point: what stands at Reply's drawn centre just before the press below,
+    // read after `settledControlBox` saw Reply's box hold still.
+    const hit = await hitAtActCentre(reply, centreX, centreY);
+    expect
+      .soft(
+        hit.reached,
+        hit.onScreen
+          ? `${at} the centre of Reply's drawn place is ${hit.description}, not Reply`
+          : `${at} the centre of Reply's drawn place (${Math.round(centreX)}, ${Math.round(centreY)}) is off the screen`
+      )
+      .toBe(true);
+    // Press at Reply's drawn centre with the device's raw input rather than a locator's `tap()` or
+    // `click()`: Playwright's locator actions check what receives the press and scroll the page
+    // again until Reply does, which a person's tap or click does not.
+    if (phone) await page.touchscreen.tap(centreX, centreY);
+    else await page.mouse.click(centreX, centreY);
+    await nextFrames(page);
+    // Soft reads after the press: the tap reached Reply, putting focus in the box's field and
+    // naming the question in the box's target line. Keep going either way so the send runs and
+    // fails on the `ask_id` it went out with when Reply was covered.
+    const activeNow = await describeActiveElement(page);
+    await expect
+      .soft(
+        composerField(page),
+        `${at} pressing Reply's drawn centre left focus on ${activeNow}, not the box's field`
+      )
+      .toBeFocused();
+    await expect
+      .soft(
+        composerTarget(page),
+        `${at} the press reached ${activeNow}, and the box names no question (expected "${UNNAMED_QUESTION_TARGET}")`
+      )
+      .toContainText(UNNAMED_QUESTION_TARGET);
+    const words = `A reply under the resolved question, sent at ${width} px.`;
+    await page.keyboard.type(words);
+    const sent = page.waitForRequest(
+      (request) =>
+        request.method() === "POST" &&
+        new URL(request.url()).pathname === `/api/v1/issues/${seeded.key}/comments`
+    );
+    await page.keyboard.press("Enter");
+    const body: { readonly ask_id?: string | null } = (await sent).postDataJSON();
+    const askId = body.ask_id ?? null;
+    expect(
+      askId,
+      `${at} the reply was sent with ask_id ${askId}, not the question's ${questionId}`
+    ).toBe(questionId);
+    const stored = await commentWithBody(seeded.key, undefined, words);
+    // A resolved question is no path to anything open, so its branch is folded, and a phone
+    // draws what lies a level below its row as one line counting it: both are opened, as part
+    // L's row opens them, before the reply's place is read.
+    await unfoldEveryBranch(page);
+    await openEveryDeeperBranch(page);
+    await expect
+      .poll(() => parentOfRow(page, stored.id), {
+        message: `${at} the reply does not stand under the resolved question (null is level 1)`,
+      })
+      .toBe(questionId);
+    await expect(
+      nodeRow(page, stored.id).first(),
+      `${at} the reply's row does not draw its words`
+    ).toContainText(words);
+  }
+});
+
+// R25, INV-11: every act `RowActs` draws on a tall focused row stays above the box at the foot
+// and takes a real press where it is drawn, while the row's start stays at the top band. Read
+// across every width in `ACT_WIDTHS` (320 to 1920 px at 844 px height on `chromium`, pressing with
+// `page.mouse.click`; 390 by 844 px alone on `iphone`, tapping with `page.touchscreen.tap`), under
+// Conversation and under Decisions, for every act in `ROW_ACTS`.
+//
+// The row seeds an issue with two tall questions (~5,000 characters each with three options): an
+// open question (which draws `answer`, `reply` and `copy`) and a question answered by the reader
+// (which draws `change-answer`, `reply` and `copy`). For each view, width and act it focuses the
+// row, waits for the act's box to settle without scrolling, asserts the tall-row precondition
+// hard, then soft-asserts (a) the row's start at the band plus `CLEARANCE`, (b) `elementFromPoint`
+// at the act's drawn centre, (c) a capture-phase document `click` listener recording the act on a
+// raw press at that centre, and (d) the visible effect the act draws (target line for Reply,
+// "Copied" for Copy reference).
+// SLOW(>=2s): two tall questions seeded, and on `chromium` 16 view/width loads (8 widths across
+// Conversation and Decisions) with four acts read and pressed at each.
+test("every act of a tall focused row stays above the box and takes a press where it is drawn @phone", async ({
+  page,
+}, testInfo) => {
+  // Not measured in a browser yet: on `chromium`, 8 widths x 2 views = 16 loads and 64 act
+  // readings and raw presses; sized generously for a slow leg.
+  test.setTimeout(360_000);
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await createProject({ key: "ACT", name: "Tall row acts" });
+  const issue = await createIssue({
+    force: true,
+    project: "ACT",
+    title: "Every act of a tall focused row stays reachable above the box",
+  });
+  const asker = {
+    actor: { id: "e2e-tall-acts-asker", kind: "session" as const },
+    as: "agent" as const,
+  };
+  const openQuestion = await createAsk(
+    issue.key,
+    {
+      options: [...TALL_QUESTION_OPTIONS],
+      question: tallQuestionText(
+        "Does an open tall question keep every act of RowActs above the box at every width?"
+      ),
+    },
+    asker
+  );
+  const answeredQuestion = await createAsk(
+    issue.key,
+    {
+      options: [...TALL_QUESTION_OPTIONS],
+      question: tallQuestionText(
+        "Does a tall question answered by the reader keep Change answer above the box at every width?"
+      ),
+    },
+    asker
+  );
+  await answerAsk(
+    answeredQuestion.id,
+    { expected_edited_at: null, selected: [TALL_QUESTION_OPTIONS[0].label] },
+    { login: READER }
+  );
+  const phone = testInfo.project.name === "iphone";
+  const widths: readonly number[] = phone ? [IPHONE_13.width] : ACT_WIDTHS;
+  const views = [
+    { name: "Conversation", path: presetPath(issue.key, "conversation") },
+    { name: "Decisions", path: presetPath(issue.key, "decisions") },
+  ] as const;
+
+  for (const view of views) {
+    for (const width of widths) {
+      for (const spec of ROW_ACTS) {
+        const where = `${view.name} at ${width} px, ${spec.act}`;
+        const nodeId =
+          spec.kind === "answered_own_question" ? answeredQuestion.id : openQuestion.id;
+        // Load afresh for each act so a previous press's target line or "Copied" state never
+        // leaks into the next act's reading.
+        await page.setViewportSize({ height: ACT_VIEWPORT_HEIGHT, width });
+        await gotoIssue(page, view.path);
+        await expectIssuePageDrawn(page);
+        if (view.name === "Decisions") {
+          await expect(decisionsBody(page), `${where}: Decisions body not drawn`).toBeVisible();
+          await expect
+            .poll(
+              () =>
+                decisionsPartRows(
+                  page,
+                  spec.kind === "answered_own_question" ? "yours" : "open_questions"
+                ),
+              { message: `${where}: Decisions did not draw the seeded question` }
+            )
+            .toContain(nodeId);
+        }
+        await expectOpeningLanded(page);
+        // Leave whatever row the opening focused so pressing `row` below always triggers
+        // `useRowOnScreen` to place the tall row at the top band (even when the opening already
+        // landed on `openQuestion`). On Decisions, the foot box is hidden at rest
+        // (`useComposerShown`) until Reply opens it.
+        await focusThePage(page);
+        const row = nodeRow(page, nodeId).first();
+        await expect(row, `${where}: the seeded question row is not drawn`).toBeVisible();
+        const firstLine = row.locator("[data-node-content] > :first-child");
+        if (phone) await firstLine.tap();
+        else await firstLine.click();
+        await expect(row, `${where}: pressing the row did not focus it`).toBeFocused();
+        const act = row.locator(spec.selector);
+        const actBox = await settledControlBox(act, `${where} (${spec.label})`);
+        // (0) Hard precondition: the focused row must be taller than the room between the top band
+        // and the foot box.
+        const room = await readTallRowRoom(row);
+        expect(
+          room.rowHeight,
+          `${where}: precondition failed, row is ${Math.round(room.rowHeight)} px tall, ` +
+            `not taller than the room (${Math.round(room.room)} px = ${room.innerHeight} - band ${Math.round(room.band)} - foot ${Math.round(room.foot)})`
+        ).toBeGreaterThan(room.room);
+        // (a) The row's start stays at the top band plus `CLEARANCE` (8 px), within 1 px.
+        const expectedTop = room.band + TALL_ROW_CLEARANCE;
+        expect
+          .soft(
+            Math.abs(room.rowTop - expectedTop),
+            `${where}: row top stands at ${room.rowTop.toFixed(1)} px, expected ${expectedTop.toFixed(1)} px (band ${room.band} + clearance ${TALL_ROW_CLEARANCE}) within 1 px`
+          )
+          .toBeLessThanOrEqual(1);
+        // (b) `document.elementFromPoint` at the centre of the act's box is the act itself or
+        // inside it.
+        const centreX = actBox.x + actBox.width / 2;
+        const centreY = actBox.y + actBox.height / 2;
+        // One instant is the point: what stands at the act's drawn centre just before the press
+        // below, read after `settledControlBox` saw the act's box hold still.
+        const hit = await hitAtActCentre(act, centreX, centreY);
+        expect
+          .soft(
+            hit.reached,
+            hit.onScreen
+              ? `${where}: elementFromPoint at (${Math.round(centreX)}, ${Math.round(centreY)}) hit ${hit.description}, not ${spec.label}`
+              : `${where}: centre (${Math.round(centreX)}, ${Math.round(centreY)}) is off the screen`
+          )
+          .toBe(true);
+        // (c) A raw press at that centre delivers a click whose target is the act's button
+        // itself or inside it. No locator `tap()` or `click()` here, because Playwright scrolls
+        // before pressing where a real reader's press does not.
+        const recorded = await recordClickAtAct(act, async () => {
+          if (phone) await page.touchscreen.tap(centreX, centreY);
+          else await page.mouse.click(centreX, centreY);
+        });
+        expect
+          .soft(
+            recorded.reached,
+            `${where}: raw press at (${Math.round(centreX)}, ${Math.round(centreY)}) reached ${recorded.description}, not ${spec.label}`
+          )
+          .toBe(true);
+        // (d) Where the page draws a visible effect after the press, it is drawn. Answer and
+        // Change answer draw nothing new (the writer holds their answer with no caret and no
+        // target line), so for them (c) is the reading.
+        if (spec.effect === "composer_target") {
+          await expect
+            .soft(
+              composerTarget(page),
+              `${where}: after pressing ${spec.label}, the box at the foot does not name the question ("${UNNAMED_QUESTION_TARGET}")`
+            )
+            .toContainText(UNNAMED_QUESTION_TARGET);
+        } else if (spec.effect === "copied") {
+          await expect
+            .soft(
+              row.locator("[data-row-acts]"),
+              `${where}: after pressing ${spec.label}, the acts line does not say "${ROW_COPIED_WORD}"`
+            )
+            .toContainText(ROW_COPIED_WORD);
+        }
+      }
+    }
+  }
+});
+
+// R25 guard: every button `RowActs` draws inside `[data-row-acts]` on any focused row kind (an
+// open question, the reader's own answered question, a comment, and a decision under Decisions)
+// is listed in `ROW_ACTS`, so an act added later is covered by the tall-row acts check too.
+// Runs on `chromium` alone (no `@phone` tag) at 1440 px.
+test("RowActs draws only the acts ROW_ACTS lists", async ({ page }) => {
+  await page.setViewportSize(DESKTOP);
+  const seeded = await seedWholeIssue();
+  // Seed an additional question answered by the reader (`alice`) so `change-answer` is drawn on
+  // its focused row in Conversation alongside the open question and a comment.
+  const asker = {
+    actor: { id: "e2e-acts-list-asker", kind: "session" as const },
+    as: "agent" as const,
+  };
+  const openQuestion = await createAsk(
+    seeded.key,
+    { options: [{ label: "One" }, { label: "Two" }], question: "Open question for RowActs list." },
+    asker
+  );
+  const ownAnsweredQuestion = await createAsk(
+    seeded.key,
+    {
+      options: [{ label: "Yes" }, { label: "No" }],
+      question: "Reader-answered question for RowActs list.",
+    },
+    asker
+  );
+  await answerAsk(
+    ownAnsweredQuestion.id,
+    { expected_edited_at: null, selected: ["Yes"] },
+    { login: READER }
+  );
+  const comment = await createComment(seeded.key, {
+    body: "A plain comment for the RowActs list check.",
+  });
+  const assertOnlyListedActs = async (row: Locator, kind: string) => {
+    const buttons = await readDrawnRowActs(row);
+    expect(
+      buttons.length,
+      `${kind} drew no buttons inside [data-row-acts]; cannot verify ROW_ACTS coverage`
+    ).toBeGreaterThan(0);
+    const unlisted = buttons
+      .filter((button) => !button.matched)
+      .map((button) => `"${button.text}" (${button.marks || "no data-* marks"})`);
+    expect(
+      unlisted,
+      `${kind} drew button(s) inside [data-row-acts] that ROW_ACTS does not list: ${unlisted.join(", ")}`
+    ).toEqual([]);
+  };
+
+  await gotoIssue(page, presetPath(seeded.key, "conversation"));
+  await expectIssuePageDrawn(page);
+  await expectOpeningLanded(page);
+  await unfoldEveryBranch(page);
+  for (const entry of [
+    { id: openQuestion.id, kind: "an open question in Conversation" },
+    { id: ownAnsweredQuestion.id, kind: "the reader's own answered question in Conversation" },
+    { id: comment.id, kind: "a comment in Conversation" },
+  ]) {
+    const row = await focusRow(page, entry.id);
+    await assertOnlyListedActs(row, entry.kind);
+  }
+
+  await gotoIssue(page, presetPath(seeded.key, "decisions"));
+  await expectIssuePageDrawn(page);
+  await expect(decisionsBody(page), "Decisions body did not draw").toBeVisible();
+  await expect
+    .poll(() => decisionsPartRows(page, "review"), {
+      message: "Decisions did not draw a decision waiting for review",
+    })
+    .not.toEqual([]);
+  const reviewIds = await decisionsPartRows(page, "review");
+  const decisionId = reviewIds[0] ?? "";
+  expect(decisionId, "Decisions review list had no first decision id").not.toBe("");
+  const decisionRow = await focusRow(page, decisionId);
+  await assertOnlyListedActs(decisionRow, "a decision under Decisions");
 });

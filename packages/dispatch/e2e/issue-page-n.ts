@@ -16,16 +16,25 @@ import {
   type Route,
   test,
 } from "@playwright/test";
+import {
+  CLEARANCE,
+  FOOT_HEIGHT_PROPERTY,
+  IDENTITY_HEIGHT_PROPERTY,
+} from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { KEY_REPORTS, PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import {
+  ANSWER_LINES,
+  CONTROL_LABELS,
   DASHBOARD_WORDS,
+  NODE_TYPE_NAMES,
   PRESET_NAMES,
   type Preset,
 } from "../web/src/features/issue-page/page-words";
 import { showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { getMyState } from "./api";
 import { connectedDot, documentEditor } from "./editor";
+import { nextFrames } from "./frames";
 import {
   gotoIssue,
   issuePage,
@@ -34,7 +43,7 @@ import {
   presetChooser,
   presetToolbar,
 } from "./issue-page";
-import { expectIssuePageDrawn } from "./issue-page-g";
+import { expectIssuePageDrawn, rowAct } from "./issue-page-g";
 import {
   historyEntries,
   historyPanel,
@@ -1775,3 +1784,468 @@ export const PHONE_COLUMNS: Readonly<Partial<Record<PhoneView, PhoneColumn>>> = 
   documents: { left: 14, right: 376, top: 326 },
   document: { left: 14, right: 376, top: 382 },
 });
+// ---------------------------------------------------------------------------------------------
+// R25: every act of a tall focused row stays above the box and takes a press where it is drawn.
+// ---------------------------------------------------------------------------------------------
+
+/** Which kind of seeded row draws one act of `ROW_ACTS`: an open question, or a question answered
+ *  by the reader. */
+export type RowActKind = "answered_own_question" | "open_question";
+
+/** What visible effect the page draws after a press on one act of `ROW_ACTS`: aiming the box at
+ *  the foot at the row, showing "Copied" beside the act, or none (Answer and Change answer set
+ *  the page's writer with no caret and no target line). */
+export type RowActEffect = "composer_target" | "copied" | "none";
+
+/** One act that `RowActs` (`web/src/features/issue-page/NodeRow.tsx`) draws on a focused row. */
+export interface RowActSpec {
+  readonly act: "answer" | "change-answer" | "copy" | "reply";
+  readonly effect: RowActEffect;
+  readonly kind: RowActKind;
+  readonly label: string;
+  readonly selector: string;
+}
+
+/**
+ * Every act `RowActs` (`web/src/features/issue-page/NodeRow.tsx`) draws under a focused row:
+ * `answer` on an open question, `change-answer` on an answered question whose answer is the
+ * reader's own, `reply` on any replyable row, and Copy reference (`data-row-copy`). Row 3
+ * ("RowActs draws only the acts ROW_ACTS lists") fails on any button drawn inside
+ * `[data-row-acts]` that is missing here, so an act added later is read at every width too.
+ */
+export const ROW_ACTS: readonly RowActSpec[] = [
+  {
+    act: "answer",
+    effect: "none",
+    kind: "open_question",
+    label: CONTROL_LABELS.answer,
+    selector: 'button[data-row-act="answer"]',
+  },
+  {
+    act: "change-answer",
+    effect: "none",
+    kind: "answered_own_question",
+    label: CONTROL_LABELS.change_answer,
+    selector: 'button[data-row-act="change-answer"]',
+  },
+  {
+    act: "reply",
+    effect: "composer_target",
+    kind: "open_question",
+    label: CONTROL_LABELS.reply,
+    selector: 'button[data-row-act="reply"]',
+  },
+  {
+    act: "copy",
+    effect: "copied",
+    kind: "open_question",
+    label: CONTROL_LABELS.copy_reference,
+    selector: "button[data-row-copy]",
+  },
+] as const;
+
+/**
+ * Every width at which a tall focused row's acts are read against the band at the top and the box
+ * at the foot (spec R25).
+ *
+ * - 320 and 1920: R25's two ends (320 px to 1920 px).
+ * - 390: the phone (`iphone` project runs 390 px alone, tapping with touch).
+ * - 760 and 761: either side of `HEADER_SCROLLS_QUERY` (`identity-block.ts`), where the band that
+ *   stays at the top switches between the filter row (<= 760 px) and the identity block (>= 761 px).
+ * - 1023 and 1024: either side of `CONTENTS_PANE_QUERY` (`contents-frame.tsx`), where the Contents
+ *   pane stands beside the outline (>= 1024 px) or behind its sheet (<= 1023 px).
+ * - 1440: the desktop reading width.
+ *
+ * 767/768 (`PHONE_VIEWPORT_QUERY`, the rail) and 1279/1280 (the view row) move neither the band
+ * at the top nor the box at the foot, only the column's width, so they need no pair of their own.
+ */
+export const ACT_WIDTHS = [320, 390, 760, 761, 1023, 1024, 1440, 1920] as const;
+
+/** The height every width of `ACT_WIDTHS` is read at in the tall-row acts check. */
+export const ACT_VIEWPORT_HEIGHT = 844;
+
+/** Plain words in paragraphs, with no link and no mark, sized to about 5,000 characters so a
+ *  focused question row is taller than the room between the top band and the foot box at every
+ *  width up to 1920 px (at 1440 px a 1,150-character question with three options was measured at
+ *  427 px against a 783 px room; 5,000 characters crosses the room with margin at 1440 and 1920 px,
+ *  and the content column caps at 1300 px). */
+export function tallQuestionText(opening: string): string {
+  const paragraph =
+    "Each paragraph of this question states the facts in plain words, with no links and no marks, " +
+    "so the focused row stands taller than the room between the band at the top of the screen and " +
+    "the box at its foot at every width the page draws, from a narrow phone to a wide desktop " +
+    "screen, leaving room to spare when the column reaches its full measure.";
+  return [
+    opening,
+    ...Array.from({ length: 15 }, (_, index) => `Section ${index + 1}. ${paragraph}`),
+  ].join("\n\n");
+}
+
+/** Three plain options for a tall question, matching the shape of the measured preview question. */
+export const TALL_QUESTION_OPTIONS = [
+  { label: "Keep the existing boundary" },
+  { label: "Lift the acts above the box" },
+  { label: "Split the row at the fold" },
+] as const;
+
+/** The box of one element in viewport coordinates, rounded to a tenth of a pixel so two frames
+ *  that settled on the same layout compare equal. */
+export interface SettledBox {
+  readonly height: number;
+  readonly width: number;
+  readonly x: number;
+  readonly y: number;
+}
+
+/**
+ * Waits until `control` is visible and two readings of its viewport box a few frames apart
+ * (`nextFrames`) agree, so the focused row's resize observer (`useRowOnScreen`) has finished
+ * placing the page before the caller reads `elementFromPoint` or presses where the control is
+ * drawn. Scrolls nothing itself.
+ */
+export async function settledControlBox(control: Locator, what: string): Promise<SettledBox> {
+  await expect(control, `${what} is not visible`).toBeVisible();
+  let settled: SettledBox | undefined;
+  await expect
+    .poll(
+      async () => {
+        const read = async (): Promise<SettledBox | null> => {
+          const box = await control.boundingBox();
+          if (box === null || box.width === 0 || box.height === 0) return null;
+          return {
+            height: Math.round(box.height * 10) / 10,
+            width: Math.round(box.width * 10) / 10,
+            x: Math.round(box.x * 10) / 10,
+            y: Math.round(box.y * 10) / 10,
+          };
+        };
+        const first = await read();
+        if (first === null) return false;
+        await nextFrames(control.page());
+        const second = await read();
+        if (
+          second === null ||
+          first.x !== second.x ||
+          first.y !== second.y ||
+          first.width !== second.width ||
+          first.height !== second.height
+        ) {
+          return false;
+        }
+        settled = second;
+        return true;
+      },
+      { message: `${what} never settled in one place` }
+    )
+    .toBe(true);
+  if (settled === undefined) throw new Error(`${what} never settled in one place`);
+  return settled;
+}
+
+/** The band at the top, the box at the foot, the room between them, and the focused row's own
+ *  viewport height and top edge, read from the page's published custom properties. */
+export interface TallRowRoom {
+  readonly band: number;
+  readonly foot: number;
+  readonly innerHeight: number;
+  readonly room: number;
+  readonly rowHeight: number;
+  readonly rowTop: number;
+}
+
+/** Reads the focused `row`'s height and top against the room between `--issue-identity-height`
+ *  and `--issue-composer-height` (an unset property reads as 0). */
+export function readTallRowRoom(row: Locator): Promise<TallRowRoom> {
+  return row.evaluate(
+    (element, properties) => {
+      const published = getComputedStyle(document.documentElement);
+      const read = (property: string): number => {
+        const value = Number.parseFloat(published.getPropertyValue(property));
+        return Number.isFinite(value) ? value : 0;
+      };
+      const band = read(properties.band);
+      const foot = read(properties.foot);
+      const box = element.getBoundingClientRect();
+      return {
+        band,
+        foot,
+        innerHeight: window.innerHeight,
+        room: window.innerHeight - band - foot,
+        rowHeight: box.height,
+        rowTop: box.top,
+      };
+    },
+    { band: IDENTITY_HEIGHT_PROPERTY, foot: FOOT_HEIGHT_PROPERTY }
+  );
+}
+
+/** How far inside each edge of the box at the foot the c-phone-reply row holds Reply's natural
+ *  centre, so the press it reads lands in the box and not on the box's edge. */
+export const REPLY_INSIDE_BOX = 4;
+
+/** The words of one resolved question of the c-phone-reply row: `paragraphs` paragraphs of one
+ *  short line each, the first naming `what`, and every one naming `width`, so one width's
+ *  questions never read as another's. Each line stays one line at 320 px, so each paragraph adds
+ *  one fixed step of height to the focused row at every width (`replySizing`). */
+export function lineParagraphs(what: string, width: number, paragraphs: number): string {
+  return Array.from({ length: paragraphs }, (_, index) =>
+    index === 0 ? `${what} at ${width} px.` : `Line ${index + 1} at ${width} px.`
+  ).join("\n\n");
+}
+
+/** A focused row that fits between the band at the top and the box at the foot, read for the
+ *  c-phone-reply row's sizing: its room reading (`readTallRowRoom`), and how far above the row's
+ *  bottom edge Reply's centre stands (`offset`, in px). */
+export interface ReplyProbe {
+  readonly offset: number;
+  readonly room: TallRowRoom;
+}
+
+/**
+ * Reads the focused `row` once its Reply has settled (`settledControlBox`), and fails unless the
+ * whole row stands between the band at the top and the box at the foot. There nothing of the row
+ * lies under the box, so Reply stands at its natural place under the row whether or not the acts
+ * line stays above the box, and its distance above the row's bottom edge is the one a taller row
+ * drawing the same parts has.
+ */
+export async function readReplyProbe(row: Locator, what: string): Promise<ReplyProbe> {
+  const reply = await settledControlBox(rowAct(row, "reply"), `${what}'s Reply`);
+  const room = await readTallRowRoom(row);
+  const bottom = room.rowTop + room.rowHeight;
+  const floor = room.innerHeight - room.foot;
+  const place =
+    `the row stands from y ${room.rowTop.toFixed(1)} to ${bottom.toFixed(1)}, and the room ` +
+    `from the band's ${room.band.toFixed(1)} px to the box's top at y ${floor.toFixed(1)}`;
+  expect(room.rowTop, `${what} does not fit under the band: ${place}`).toBeGreaterThanOrEqual(
+    room.band - 1
+  );
+  expect(bottom, `${what} does not fit above the box at the foot: ${place}`).toBeLessThanOrEqual(
+    floor + 1
+  );
+  return { offset: bottom - (reply.y + reply.height / 2), room };
+}
+
+/** What the c-phone-reply row sizes its resolved question by at one width. */
+export interface ReplySizing {
+  /** How far above a focused row's bottom edge Reply's natural centre stands, in px. */
+  readonly offset: number;
+  /** How many one-line paragraphs (`lineParagraphs`) put Reply's natural centre nearest the
+   *  middle of the box at the foot, with the row's start at the band plus `CLEARANCE`. */
+  readonly paragraphs: number;
+  /** How much taller the focused row draws for each paragraph more, in px. */
+  readonly step: number;
+}
+
+/**
+ * Sizes the c-phone-reply row's resolved question from two probes read at one width
+ * (`readReplyProbe`), `one` of one paragraph and `two` of two: the step is their difference in
+ * height, and the offset is Reply's distance above the row's bottom edge, which the two share. A
+ * focused row taller than the room stands with its start at the band plus `CLEARANCE`
+ * (`bringOnScreen`), so with k paragraphs Reply's natural centre stands at that start, plus
+ * `one`'s height and k - 1 steps, less the offset. The k returned puts it within half a step of
+ * the middle of the box at the foot.
+ */
+export function replySizing(one: ReplyProbe, two: ReplyProbe, where: string): ReplySizing {
+  const step = two.room.rowHeight - one.room.rowHeight;
+  expect(
+    step,
+    `${where}: a second paragraph made the focused row ${step.toFixed(1)} px taller ` +
+      `(${one.room.rowHeight.toFixed(1)} px to ${two.room.rowHeight.toFixed(1)} px)`
+  ).toBeGreaterThan(0);
+  expect(
+    Math.abs(two.offset - one.offset),
+    `${where}: Reply's centre stands ${one.offset.toFixed(1)} px above the bottom of the ` +
+      `one-paragraph probe and ${two.offset.toFixed(1)} px above the two-paragraph one's`
+  ).toBeLessThanOrEqual(1);
+  const top = one.room.band + TALL_ROW_CLEARANCE;
+  const middle = one.room.innerHeight - one.room.foot / 2;
+  const paragraphs = 1 + Math.round((middle - top - one.room.rowHeight + one.offset) / step);
+  return { offset: one.offset, paragraphs, step };
+}
+
+/** What `document.elementFromPoint(x, y)` hit at the centre of an act, and whether it is the act
+ *  itself or inside it. */
+export interface PointHit {
+  readonly description: string;
+  readonly onScreen: boolean;
+  readonly reached: boolean;
+}
+
+/** Reads `document.elementFromPoint(x, y)` against `act`, answering whether the hit is `act`
+ *  itself or inside it, and a plain description of what stands there otherwise. */
+export function hitAtActCentre(act: Locator, x: number, y: number): Promise<PointHit> {
+  return act.evaluate(
+    (element, args) => {
+      const describeElement = (target: Element | null): string => {
+        if (target === null) return "off the screen (elementFromPoint answered null)";
+        const tag = target.tagName.toLowerCase();
+        const placeholder = target.getAttribute("placeholder");
+        if (placeholder !== null && placeholder !== "") {
+          return `${tag} "${placeholder}"`;
+        }
+        const dataMarks = [...target.attributes]
+          .filter((attr) => attr.name.startsWith("data-"))
+          .map((attr) => (attr.value === "" ? attr.name : `${attr.name}="${attr.value}"`));
+        if (dataMarks.length > 0) return `${tag}[${dataMarks.join(" ")}]`;
+        const text = (target.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 40);
+        return text === "" ? tag : `${tag} "${text}"`;
+      };
+      const hit = document.elementFromPoint(args.x, args.y);
+      const reached = hit !== null && (hit === element || element.contains(hit));
+      return {
+        description: describeElement(hit),
+        onScreen: hit !== null,
+        reached,
+      };
+    },
+    { x, y }
+  );
+}
+
+/** Describes what currently holds `document.activeElement` (its tag and placeholder or `data-*`
+ *  mark), for a failure when a press missed an act and left focus elsewhere. */
+export function describeActiveElement(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const target = document.activeElement;
+    if (target === null) return "nothing";
+    const tag = target.tagName.toLowerCase();
+    const placeholder = target.getAttribute("placeholder");
+    if (placeholder !== null && placeholder !== "") {
+      return `${tag} "${placeholder}"`;
+    }
+    const dataMarks = [...target.attributes]
+      .filter((attr) => attr.name.startsWith("data-"))
+      .map((attr) => (attr.value === "" ? attr.name : `${attr.name}="${attr.value}"`));
+    if (dataMarks.length > 0) return `${tag}[${dataMarks.join(" ")}]`;
+    const text = (target.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 40);
+    return text === "" ? tag : `${tag} "${text}"`;
+  });
+}
+
+/** The expected start of the box's target line for an unnamed agent's question (`TargetNamed` in
+ *  `IssueComposer.tsx`): what the box does, the unnamed-agent author, the separator, and the
+ *  question's kind word. */
+export const UNNAMED_QUESTION_TARGET = [
+  CONTROL_LABELS.replying_to,
+  CONTROL_LABELS.unnamed_author,
+  CONTROL_LABELS.target_separator,
+  NODE_TYPE_NAMES.ask,
+].join(" ");
+
+/** The clearance `bringOnScreen` leaves between the top band and a tall focused row's top edge
+ *  (`identity-block.ts`'s `CLEARANCE`), re-exported so specs read the same number. */
+export const TALL_ROW_CLEARANCE = CLEARANCE;
+
+/** The word `RowActs` draws beside Copy reference once the clipboard write lands. */
+export const ROW_COPIED_WORD = ANSWER_LINES.copied;
+
+/** What a capture-phase document `click` listener recorded for a raw press at an act's centre. */
+export interface RecordedClick {
+  readonly description: string;
+  readonly fired: boolean;
+  readonly reached: boolean;
+}
+
+/** Installs a one-shot capture-phase `click` listener on `document` that records whether the next
+ *  click's target is `act` itself or inside it, and describes the target otherwise. Call
+ *  `press()` while the listener is installed, then read what it recorded. */
+export async function recordClickAtAct(
+  act: Locator,
+  press: () => Promise<void>
+): Promise<RecordedClick> {
+  // The caller settled `act` visible and still in place (`settledControlBox`), so it is attached.
+  const handle = await act.elementHandle();
+  if (handle === null) throw new Error("expected act element to be attached before pressing");
+  try {
+    await act.page().evaluate((element) => {
+      const store = window as Window & {
+        __dispatchR25Click?: {
+          cleanup: () => void;
+          description: string;
+          fired: boolean;
+          reached: boolean;
+        };
+      };
+      store.__dispatchR25Click?.cleanup();
+      const describeElement = (target: EventTarget | null): string => {
+        if (!(target instanceof Element)) return String(target);
+        const tag = target.tagName.toLowerCase();
+        const placeholder = target.getAttribute("placeholder");
+        if (placeholder !== null && placeholder !== "") {
+          return `${tag} "${placeholder}"`;
+        }
+        const dataMarks = [...target.attributes]
+          .filter((attr) => attr.name.startsWith("data-"))
+          .map((attr) => (attr.value === "" ? attr.name : `${attr.name}="${attr.value}"`));
+        if (dataMarks.length > 0) return `${tag}[${dataMarks.join(" ")}]`;
+        const text = (target.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 40);
+        return text === "" ? tag : `${tag} "${text}"`;
+      };
+      const record = {
+        cleanup: () => {},
+        description: "no click fired",
+        fired: false,
+        reached: false,
+      };
+      const onClick = (event: MouseEvent) => {
+        record.fired = true;
+        const target = event.target;
+        record.reached = target instanceof Node && (target === element || element.contains(target));
+        record.description = describeElement(target);
+      };
+      document.addEventListener("click", onClick, { capture: true, once: true });
+      record.cleanup = () => document.removeEventListener("click", onClick, { capture: true });
+      store.__dispatchR25Click = record;
+    }, handle);
+    await press();
+    await nextFrames(act.page());
+    return await act.page().evaluate(() => {
+      const store = window as Window & {
+        __dispatchR25Click?: {
+          cleanup: () => void;
+          description: string;
+          fired: boolean;
+          reached: boolean;
+        };
+      };
+      const record = store.__dispatchR25Click;
+      record?.cleanup();
+      delete store.__dispatchR25Click;
+      return {
+        description: record?.description ?? "no click fired",
+        fired: record?.fired ?? false,
+        reached: record?.reached ?? false,
+      };
+    });
+  } finally {
+    await handle.dispose();
+  }
+}
+
+/** Every button drawn inside `row`'s `[data-row-acts]`, with its visible text, its `data-*`
+ *  attributes, and whether it matches any selector in `ROW_ACTS`. */
+export interface DrawnRowActButton {
+  readonly matched: boolean;
+  readonly marks: string;
+  readonly text: string;
+}
+
+/** Reads every `button` drawn inside `row`'s `[data-row-acts]` and checks each against `ROW_ACTS`'
+ *  selectors. */
+export function readDrawnRowActs(row: Locator): Promise<DrawnRowActButton[]> {
+  const selectors = ROW_ACTS.map((entry) => entry.selector);
+  return row.evaluate((element, allowed) => {
+    const buttons = [...element.querySelectorAll("[data-row-acts] button")];
+    return buttons.map((button) => {
+      const marks = [...button.attributes]
+        .filter((attr) => attr.name.startsWith("data-"))
+        .map((attr) => (attr.value === "" ? attr.name : `${attr.name}="${attr.value}"`))
+        .join(" ");
+      return {
+        matched: allowed.some((selector) => button.matches(selector)),
+        marks,
+        text: (button.textContent ?? "").replace(/\s+/g, " ").trim(),
+      };
+    });
+  }, selectors);
+}
