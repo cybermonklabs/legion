@@ -782,7 +782,7 @@ func fireFirstPollAfter(t *testing.T, b *Broker, interval time.Duration) {
 func TestLoginHoldsTheKeyAndEnrollSignsLauncherProofs(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t) // records the login request object; issues on the first poll
-	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client()}
+	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Clock: clocktest.New(time.Now())}
 	t.Cleanup(b.Close)
 	code, err := b.Login(context.Background(), "example-host-devbox")
 	if err != nil || !regexp.MustCompile(`^[A-Z2-9]{4}-[A-Z2-9]{4}$`).MatchString(code) {
@@ -792,6 +792,7 @@ func TestLoginHoldsTheKeyAndEnrollSignsLauncherProofs(t *testing.T) {
 	if err != nil || ro.LoginHint != "ada@example.com" || ro.Details[0].Type != "launcher_credential" || ro.Details[0].Identifier != "example-host-devbox" {
 		t.Fatalf("request object: %+v %v", ro, err)
 	}
+	fireFirstPoll(t, b)
 	waitFor(t, func() bool { return b.LoginStatus().State == "issued" })
 	sess, _ := newSession(1234, 77, "h:1234:77", "", nil, nil)
 	if _, _, err := b.EnrollIdentity(context.Background(), sess.identity()); err != nil {
@@ -817,7 +818,7 @@ func TestNoCredentialAndExpiredCredentialBothNameTheLoginCommand(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	f := newFakeBroker(t)
-	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client()}
+	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Clock: clocktest.New(time.Now())}
 	t.Cleanup(b.Close)
 	sess, _ := newSession(1, 1, "h:1:1", "", nil, nil)
 
@@ -828,6 +829,7 @@ func TestNoCredentialAndExpiredCredentialBothNameTheLoginCommand(t *testing.T) {
 	if _, err := b.Login(context.Background(), "example-host-devbox"); err != nil {
 		t.Fatal(err)
 	}
+	fireFirstPoll(t, b)
 	waitFor(t, func() bool { return b.LoginStatus().State == "issued" })
 	if _, _, err := b.EnrollIdentity(context.Background(), sess.identity()); err != nil {
 		t.Fatalf("a fresh credential must enroll: %v", err)
@@ -880,6 +882,7 @@ func TestALateRejectionOfAnOldCredentialLeavesTheNewLoginAlone(t *testing.T) {
 	if _, err := b.Login(context.Background(), "helper-host"); err != nil {
 		t.Fatal(err)
 	}
+	fireFirstPoll(t, b)
 	waitFor(t, func() bool { return b.cred.Load() != old && b.LoginStatus().State == "issued" })
 	fresh := b.cred.Load()
 
@@ -918,6 +921,7 @@ func TestLoginStatusReadsARefusalWithTheClearThatCausedIt(t *testing.T) {
 	if _, err := b.Login(context.Background(), "helper-host"); err != nil {
 		t.Fatal(err)
 	}
+	fireFirstPoll(t, b)
 	waitFor(t, func() bool { return b.LoginStatus().State == "denied" })
 	read := make(chan loginState, 1)
 	reader := make(chan uint64, 1)
@@ -958,6 +962,7 @@ func TestALoginPendingWhenTheCredentialIsRefusedReportsItsOwnOutcome(t *testing.
 	held := b.cred.Load()
 	f.mu.Lock()
 	f.loginOutcome = "pending"
+	pollsBefore := f.devicePolls
 	f.mu.Unlock()
 	if _, err := b.Login(context.Background(), "helper-host"); err != nil {
 		t.Fatal(err)
@@ -972,12 +977,19 @@ func TestALoginPendingWhenTheCredentialIsRefusedReportsItsOwnOutcome(t *testing.
 	f.mu.Lock()
 	f.loginOutcome = "denied"
 	f.mu.Unlock()
-	// pollLogin polls again a second after the pending poll, the interval the fake names, on its
-	// own wait (loginWait), which this row asserts nothing of: the row waits for the denial that
-	// poll brings.
+	// The re-login's one token poll waits the interval the fake names on the Broker's fake
+	// (loginWait), and the row fires it only now, once it has set denied: the pending reads above
+	// came before any poll, and that one poll brings the denial the row waits for.
+	fireFirstPoll(t, b)
 	waitFor(t, func() bool { return b.login.Load().State != "pending" })
 	if got := b.LoginStatus(); got.State != "denied" || got.Refused || got.CredentialHeld {
 		t.Fatalf("that re-login once denied: %+v, want denied, not refused, no credential", got)
+	}
+	f.mu.Lock()
+	polls := f.devicePolls - pollsBefore
+	f.mu.Unlock()
+	if polls != 1 {
+		t.Fatalf("the re-login polled the token endpoint %d times; want the one poll the row fires once it has set denied", polls)
 	}
 }
 
@@ -987,7 +999,7 @@ func TestALoginPendingWhenTheCredentialIsRefusedReportsItsOwnOutcome(t *testing.
 func TestDeniedAndExpiredLoginsSurfaceTheirState(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
-	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client()}
+	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Clock: clocktest.New(time.Now())}
 	t.Cleanup(b.Close)
 
 	f.mu.Lock()
@@ -996,6 +1008,7 @@ func TestDeniedAndExpiredLoginsSurfaceTheirState(t *testing.T) {
 	if _, err := b.Login(context.Background(), "host-a"); err != nil {
 		t.Fatal(err)
 	}
+	fireFirstPoll(t, b)
 	waitFor(t, func() bool { return b.LoginStatus().State == "denied" })
 	ro1, err := record.VerifyRequestObject(f.lastLoginRequest, f.srv.URL, time.Minute, time.Now())
 	if err != nil {
@@ -1008,6 +1021,7 @@ func TestDeniedAndExpiredLoginsSurfaceTheirState(t *testing.T) {
 	if _, err := b.Login(context.Background(), "host-b"); err != nil {
 		t.Fatal(err)
 	}
+	fireFirstPoll(t, b)
 	waitFor(t, func() bool { return b.LoginStatus().State == "expired" })
 	if b.LoginStatus().Refused {
 		t.Fatal("a pending login nobody approved in time is expired, not a refused credential")

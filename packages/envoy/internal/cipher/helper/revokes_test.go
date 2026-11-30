@@ -11,8 +11,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -71,7 +73,7 @@ func TestServeWaitsForTheRevokesItFiredOff(t *testing.T) {
 	t.Cleanup(letGo)
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	r := serveBroker(t, &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"),
-		MachineFile: machineFilePath(t), HTTP: &http.Client{Transport: held}, Log: log}, "", log)
+		MachineFile: machineFilePath(t), HTTP: &http.Client{Transport: held}, Log: log, Clock: clocktest.New(time.Now())}, "", log)
 	r.fake = f
 	r.login(t)
 	child := sleeper(t)

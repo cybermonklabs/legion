@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -40,13 +41,14 @@ func TestARestrictedMembersEnrollmentIsAskedOnce(t *testing.T) {
 	srv := &Server{
 		Registry: NewRegistry(filepath.Join(t.TempDir(), "sessions.json")),
 		Broker: &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"),
-			MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Log: log},
+			MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Log: log, Clock: clocktest.New(time.Now())},
 		Hostname: "testhost", PeerOf: PeerOf, Log: log, MinRenew: time.Second,
 	}
 	t.Cleanup(srv.Broker.Close)
 	if _, err := srv.Broker.Login(context.Background(), "testhost"); err != nil {
 		t.Fatalf("login: %v", err)
 	}
+	fireFirstPoll(t, srv.Broker)
 	waitFor(t, func() bool { return srv.Broker.LoginStatus().State == "issued" })
 
 	key, err := proof.NewKey()

@@ -148,6 +148,7 @@ func TestARefusalOfAReplacedCredentialIsAnOrdinaryRetry(t *testing.T) {
 	if _, err := b.Login(context.Background(), r.srv.Hostname); err != nil {
 		t.Fatal(err)
 	}
+	fireFirstPoll(t, b)
 	waitFor(t, func() bool { return b.cred.Load() != old })
 	fresh := b.cred.Load()
 	open() // the broker refuses the old credential's enroll
