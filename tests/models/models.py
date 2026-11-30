@@ -3,20 +3,23 @@
 
 import argparse
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from decimal import Decimal, localcontext
-from functools import cache
+from functools import cache, partial
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import signal
 import subprocess
 import stat
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -28,9 +31,11 @@ TOOL_ROWS = '.github/ci-tools.yaml'
 GLOBAL_PATHS = (MANIFEST, 'tests/models/models.py', 'tests/models/models_test.py', TOOL_ROWS, FETCH_HELPER,
                 '.github/actions/install-model-tools', '.github/actions/install-elan',
                 '.github/actions/go-test-events-upload', '.github/workflows/ci.yaml')
-STAGES = {'quint': ('typecheck', 'test', 'go-tests'), 'lean': ('build', 'axioms', 'go-tests')}
+STAGES = {'quint': ('typecheck', 'test', 'simulate', 'exhaustive', 'go-tests'),
+          'lean': ('build', 'axioms', 'go-tests')}
 PIPELINE_BACKEND = 'pipeline schema 1'
 DEFAULT_QUINT_TEST_BOUNDS = {'seed': '0x51a7', 'samples': 10000}
+DEFAULT_JOBS = os.cpu_count() or 1
 CHECK_TIMEOUT = 600
 IDENT = r'[A-Za-z_][A-Za-z0-9_]*'
 LEAN_THEOREM = r'\s*(?:private\s+)?theorem\s+([^\s\[({:]+)'
@@ -42,6 +47,10 @@ SEARCH_STAGES = ('simulate', 'exhaustive')
 CI_LIMIT_NS = 5 * 60 * NS_PER_SECOND
 # Each model's deep checks must fit within one CI job of this length.
 DEEP_JOB_TIMEOUT_MINUTES = 350
+
+_CHECKER_GROUPS = set()
+_CHECKER_LOCK = threading.Lock()
+_CHECKER_INTERRUPTED = threading.Event()
 
 
 class UsageError(ValueError):
@@ -63,6 +72,12 @@ def positive(value):
 def seed_ok(value):
     # Quint's CLI reads a natural number as a BigInt.
     return matches(r'[0-9]+|0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+', value)
+
+
+def seed_value(value):
+    if value[:2].lower() in {'0x', '0b', '0o'}:
+        return int(value, 0)
+    return int(value.lstrip('0') or '0', 10)
 
 
 def duration_nanoseconds(value):
@@ -105,14 +120,17 @@ def tlc_only_fault_targets(properties):
             if prop.get('temporal') or prop['kind'] == 'witness'}
 
 
+def simulation_backs_tlc(model, depth, stages):
+    return (all(stage in stages and stage in depth for stage in SEARCH_STAGES)
+            and quint_entry(model['quint'], depth['simulate']) == quint_entry(model['quint'], depth['exhaustive']))
+
+
 def tlc_run_count(model, depth, stages):
     """Count TLC runs by kind when every hold passes and simulation finds every trace."""
     counts = dict.fromkeys(TLC_KINDS, 0)
     if 'exhaustive' not in stages or 'exhaustive' not in depth:
         return counts
-    config = model['quint']
-    backed = ('simulate' in stages and 'simulate' in depth
-              and quint_entry(config, depth['simulate']) == quint_entry(config, depth['exhaustive']))
+    backed = simulation_backs_tlc(model, depth, stages)
     fault_targets = tlc_only_fault_targets(model['properties'])
     for prop in model['properties']:
         if 'go_test' in prop:
@@ -460,6 +478,11 @@ class Validator:
                 self.require(seeds, field + '.seeds', 'expected a non-empty array')
                 for i, seed in entries:
                     self.require(seed_ok(seed), f'{field}.seeds[{i}]', 'expected a nonnegative integer string')
+                    try:
+                        fits = seed_value(seed) < 2**64
+                    except ValueError:  # Python limits the number of decimal digits it parses.
+                        fits = False
+                    self.require(fits, f'{field}.seeds[{i}]', 'must fit in an unsigned 64-bit integer')
             if 'cases' in depth:
                 self.require(positive(depth['cases']), field + '.cases', 'expected a positive integer')
             if kind == 'lean':
@@ -475,8 +498,9 @@ class Validator:
                 bounds = depth[stage]
                 key = field + '.' + stage
                 if stage == 'simulate':
-                    self.fields(bounds, key, 'seed samples steps', 'main module')
-                    self.require(seed_ok(bounds['seed']), key + '.seed', 'expected a nonnegative integer string')
+                    self.fields(bounds, key, 'seed samples steps' if name == 'ci' else 'samples steps', 'main module')
+                    if name == 'ci':
+                        self.require(seed_ok(bounds['seed']), key + '.seed', 'expected a nonnegative integer string')
                     ints = ('samples', 'steps')
                 else:
                     self.fields(bounds, key, 'workers heap', 'main module timeout timeouts')
@@ -565,9 +589,16 @@ def capture(args, cwd, env, timeout=CHECK_TIMEOUT, split_stderr=False):
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
         problem = ''
         started = time.monotonic()
+        proc = None
         try:
-            with subprocess.Popen(args, cwd=cwd, env=env, stdout=stdout, start_new_session=True,
-                                  stderr=stderr if split_stderr else subprocess.STDOUT) as proc:
+            # Hold the lock across launch and registration so cancellation cannot miss a process.
+            with _CHECKER_LOCK:
+                if _CHECKER_INTERRUPTED.is_set():
+                    return Output('', None, 'interrupted')
+                proc = subprocess.Popen(args, cwd=cwd, env=env, stdout=stdout, start_new_session=True,
+                                        stderr=stderr if split_stderr else subprocess.STDOUT)
+                _CHECKER_GROUPS.add(proc.pid)
+            with proc:
                 try:
                     proc.wait(timeout=timeout)
                 except (subprocess.TimeoutExpired, KeyboardInterrupt) as err:
@@ -580,6 +611,10 @@ def capture(args, cwd, env, timeout=CHECK_TIMEOUT, split_stderr=False):
                 elapsed = time.monotonic() - started
         except OSError as err:
             return Output('', None, str(err))
+        finally:
+            if proc is not None:
+                with _CHECKER_LOCK:
+                    _CHECKER_GROUPS.discard(proc.pid)
         stdout.seek(0)
         stderr.seek(0)
         try:
@@ -593,6 +628,8 @@ class Verdict:
     status: str
     detail: str
     trace: str = ''
+    counterexample: bool = False
+    searched: bool = False
 
 
 def noresult(output, detail):
@@ -600,11 +637,84 @@ def noresult(output, detail):
 
 
 def quint_problem(output):
-    if re.search(r'^\s*Fetching Rust evaluator\b', output.text, re.M):
-        return Verdict('NORESULT', 'Quint tried to fetch Rust evaluator')
+    fetch = re.search(r'^\s*(?:Fetching (Rust evaluator)|Downloading (Apalache))\b', output.text + output.stderr, re.M)
+    if fetch:
+        return Verdict('NORESULT', f'Quint tried to fetch {fetch[1] or fetch[2]}')
     if output.incomplete():
         return noresult(output, 'Quint did not complete')
     return None
+
+
+def tlc_completed(text):
+    return (re.search(r'^Model checking completed\. No error has been found\.', text, re.M)
+            and re.search(r'\b[1-9][0-9]* distinct states found, 0 states left on queue\b', text))
+
+
+def simulation_completed(text):
+    return re.search(r'^\[(?:ok\] No violation found\b|warning\] No violation found, but no trace reached )', text, re.M)
+
+
+def simulation_violation(text):
+    return re.search(r'^\[violation\] Found an issue\b', text, re.M)
+
+
+def tlc_invariant_violation(text, name='q_inv'):
+    return re.search(rf'^Error: Invariant (?:q_inv|{re.escape(name)}) is violated\b', text, re.M)
+
+
+def quint_verdict(output, prop, *, tlc=False, defer_absence=False):
+    """None means the search completed but did not find a deciding trace."""
+    if problem := quint_problem(output):
+        return problem
+    name, kind = prop['name'], prop['kind']
+    text, quoted = output.text, re.escape(name)
+    checked = tlc_completed(text) if tlc else simulation_completed(text)
+    if kind == 'witness':
+        if (not tlc or re.search(r'^Error: Invariant q_noObservation0 is violated\b', text, re.M)) and re.search(
+                rf'^\[observed\] Observed {quoted}(?:, which stopped the run)?(?:\s|$)', text, re.M):
+            return Verdict('PASS', f'observed {name}')
+        if (not tlc or checked) and re.search(
+                rf'^\[not observed\] (?:No trace reached|No reachable state satisfies) {quoted}(?:\s|$)', text, re.M):
+            if defer_absence:
+                return None
+            return Verdict('FAIL', f'no trace reached {name}', text, tlc)
+    else:
+        if tlc:
+            violated = (re.search(rf'^Error: Temporal (?:property (?:q_temporalProps|{quoted}) was|properties were) violated\b',
+                                  text, re.M)
+                        if prop.get('temporal') else tlc_invariant_violation(text, name))
+        else:
+            violated = simulation_violation(text) and re.search(rf'^\s*❌\s+{quoted}\s*$', text, re.M)
+        if violated:
+            return Verdict('PASS' if kind == 'violate' else 'FAIL', f'{name} was violated', text, True)
+        if checked:
+            if defer_absence:
+                return None
+            return Verdict('FAIL' if kind == 'violate' else 'PASS', f'no violation of {name} found')
+    return noresult(output, f'no checker result for {name} (exit {output.code})')
+
+
+def quint_hold_verdicts(output, props, *, tlc):
+    if problem := quint_problem(output):
+        return dict.fromkeys((p['name'] for p in props), problem)
+    if tlc and len(props) > 1 and tlc_invariant_violation(output.text):
+        # Quint gives the name of the combined invariant, not the one that failed.
+        return {}
+    verdicts = {p['name']: quint_verdict(output, p, tlc=tlc) for p in props}
+    if not tlc and simulation_violation(output.text) and any(v.counterexample for v in verdicts.values()):
+        return {name: v for name, v in verdicts.items() if v.counterexample}
+    return verdicts
+
+
+def quint_witness_verdicts(output, props):
+    if problem := quint_problem(output):
+        return dict.fromkeys((p['name'] for p in props), problem)
+    if not (simulation_completed(output.text) or re.search(r'^\[not observed\] No trace reached ', output.text, re.M)):
+        verdict = noresult(output, f'no checker result for witnesses (exit {output.code})')
+        return dict.fromkeys((p['name'] for p in props), verdict)
+    reached = set(re.findall(rf'^({IDENT}) was observed in [1-9][0-9]* trace\(s\) out of [0-9]+ explored\b',
+                             output.text, re.M))
+    return {p['name']: Verdict('PASS', f"observed {p['name']}") for p in props if p['name'] in reached}
 
 
 def typecheck_verdict(output, result_file):
@@ -651,12 +761,19 @@ def lean_build_verdict(output, proofs, directory, theorem=None):
             if name is None:
                 return noresult(output, f'build error before any theorem: {proofs}:{line}')
             names.add(name)
-        if theorem and theorem.rsplit('.', 1)[-1] in names:
-            return Verdict('FAIL', f'lake build failed in {theorem}', output.text)
+        if output.code != 0 and theorem and theorem.rsplit('.', 1)[-1] in names:
+            return Verdict('FAIL', f'lake build failed in {theorem}', output.text, True)
         return noresult(output, 'build failed in ' + ', '.join(sorted(names)))
     if output.code == 0 and re.search(r'^Build completed successfully(?: \(\d+ jobs?\))?\.$', output.text, re.M):
         return Verdict('PASS', 'lake build completed successfully')
     return noresult(output, 'lake did not report a completed build')
+
+
+def theorem_build_verdict(output, baseline, proofs, directory, theorem):
+    if baseline.status == 'PASS':
+        return baseline
+    verdict = lean_build_verdict(output, proofs, directory, theorem)
+    return baseline if verdict.status == 'PASS' else verdict
 
 
 def axioms_verdict(output, theorem):
@@ -675,7 +792,7 @@ def axioms_verdict(output, theorem):
     extra = axioms - {'propext', 'Classical.choice', 'Quot.sound'}
     if extra:
         return Verdict('FAIL', f'{theorem} depends on additional axioms: ' + ', '.join(sorted(extra)),
-                       output.text + output.stderr)
+                       output.text + output.stderr, True)
     return Verdict('PASS', f"{theorem} axioms: {', '.join(sorted(axioms)) or 'none'}")
 
 
@@ -726,9 +843,9 @@ def _go_verdict(output, events, expected, import_path, malformed):
         trace = ''.join(e.get('Output', '') for e in events) + output.stderr
         if re.search(r'model replay unavailable:|start lean model |write to model:|read from model:|model could not parse case |panic:|fatal error:', trace):
             return Verdict('NORESULT', 'the comparison did not complete cleanly', trace)
-        children = [e['Test'] for e in events if e['Action'] == 'fail' and
-                    any(e.get('Test', '').startswith(name + '/') for name in failed)]
-        return Verdict('FAIL', f'Go tests failed: {", ".join(children or failed)}', trace)
+        children = {e['Test'] for e in events if e['Action'] == 'fail' and
+                    any(e.get('Test', '').startswith(name + '/') for name in failed)}
+        return Verdict('FAIL', f'Go tests failed: {", ".join(sorted(children or failed))}', trace, True)
     if not failed and events[-1]['Action'] == 'pass':
         trace = ''.join(e.get('Output', '') for e in events if e.get('Test', '').partition('/')[0] in expected)
         return Verdict('PASS', 'Go tests passed: ' + ', '.join(sorted(expected)), trace)
@@ -875,15 +992,19 @@ class Result:
     backend: str
     bounds: str = 'none'
     seed: str = 'none'
+    fault: str = ''
     elapsed: float | None = None
 
     def line(self):
         status = self.verdict.status
         subject = f'{self.model} {self.property}' if self.property is not None else self.model
-        completed = 'yes' if status in {'PASS', 'FAIL'} else 'no'
+        if self.fault:
+            subject += f' fault {self.fault}'
+        completed = status in {'PASS', 'FAIL', 'DEFERRED'} or self.verdict.searched
         timing = f'; time={self.elapsed:.1f}s' if self.elapsed is not None else ''
+        completion = 'yes' if completed else 'no'
         return (f'{status} {subject} {self.check}: {self.verdict.detail} '
-                f'[backend={self.backend}; bounds={self.bounds}; seed={self.seed}; completed={completed}{timing}]')
+                f'[backend={self.backend}; bounds={self.bounds}; seed={self.seed}; completed={completion}{timing}]')
 
 
 def selected_properties(model, names):
@@ -895,11 +1016,12 @@ def deciding_stages(prop):
         return ('go-tests',)
     if 'theorem' in prop:
         return ('axioms',)
-    return ()
+    return ('exhaustive',) if prop.get('temporal') else SEARCH_STAGES
 
 
 def deciding_verdict(rows, prop):
-    return any(row.verdict.status == 'FAIL' or (row.check in deciding_stages(prop) and row.verdict.status == 'PASS')
+    return any(not row.fault and
+               (row.verdict.status == 'FAIL' or (row.check in deciding_stages(prop) and row.verdict.status == 'PASS'))
                for row in rows)
 
 
@@ -910,6 +1032,12 @@ def group_results(results):
     return grouped
 
 
+def row_events(base, row):
+    yield dict(base, Action='output', Output=row.line() + '\n')
+    if row.verdict.trace:
+        yield dict(base, Action='output', Output=row.verdict.trace)
+
+
 def report_events(results, selection, timings):
     grouped = group_results(results)
     for model, props in selection.items():
@@ -917,10 +1045,10 @@ def report_events(results, selection, timings):
         yield dict(package, Action='start')
         model_rows = grouped[model, None]
         for row in model_rows:
-            yield dict(package, Action='output', Output=row.line() + '\n')
-            if row.verdict.trace:
-                yield dict(package, Action='output', Output=row.verdict.trace)
+            yield from row_events(package, row)
         bad = any(row.verdict.status != 'PASS' for row in model_rows)
+        fault_rows = [row for row in results if row.model == model and row.fault]
+        endings = []
         for prop in props:
             name = prop['name']
             test = dict(package, Test=name)
@@ -928,10 +1056,10 @@ def report_events(results, selection, timings):
             yield dict(test, Action='run')
             yield dict(test, Action='output', OutputType='frame', Output=f'=== RUN   {name}\n')
             for row in rows:
-                yield dict(test, Action='output', Output=row.line() + '\n')
-                if row.verdict.trace:
-                    yield dict(test, Action='output', Output=row.verdict.trace)
-            statuses = {row.verdict.status for row in rows}
+                if row.fault:
+                    continue
+                yield from row_events(test, row)
+            statuses = {row.verdict.status for row in rows} - {'DEFERRED'}
             bad |= bool(statuses - {'PASS'})
             if 'FAIL' in statuses:
                 action = 'fail'
@@ -940,9 +1068,16 @@ def report_events(results, selection, timings):
             else:
                 continue
             seconds = f'{sum(row.elapsed for row in rows if row.elapsed is not None):.2f}'
-            yield dict(test, Action='output', OutputType='frame',
-                       Output=f'--- {action.upper()}: {name} ({seconds}s)\n')
-            yield dict(test, Action=action, Elapsed=float(seconds))
+            end = [dict(test, Action='output', OutputType='frame', Output=f'--- {action.upper()}: {name} ({seconds}s)\n'),
+                   dict(test, Action=action, Elapsed=float(seconds))]
+            if fault_rows:
+                endings.extend(end)
+            else:
+                yield from end
+        for row in fault_rows:
+            test = dict(package, Test=row.property)
+            yield from row_events(test, row)
+        yield from endings
         seconds = f'{sum(elapsed for _, elapsed in timings.get(model, ())):.3f}'
         label = 'FAIL' if bad else 'ok  '
         summary = dict(package, Action='output', Output=f"{label}\t{package['Package']}\t{seconds}s\n")
@@ -971,11 +1106,13 @@ def summary_lines(results, selection, timings=None):
             yield f'  - {check}: {seconds:.1f}s'
     subjects = {(model, prop['name']): ('witness ' if prop['kind'] == 'witness' else '') + f"`{prop['name']}`"
                 for model, props in selection.items() for prop in props}
-    failed = [r for r in results if r.verdict.status in {'FAIL', 'NORESULT'}]
+    failed = [r for r in results if r.verdict.status not in {'PASS', 'DEFERRED'}]
     for row in failed:
         subject = f'`{row.model}`'
         if row.property is not None:
             subject += ' / ' + subjects[row.model, row.property]
+        if row.fault:
+            subject += f' / fault `{row.fault}`'
         yield f'- {subject} ({row.check}): **{row.verdict.status}** — {row.verdict.detail}'
     undecided = [(model, prop['name']) for model, props in selection.items() for prop in props
                  if not deciding_verdict(grouped[model, prop['name']], prop)]
@@ -1003,7 +1140,13 @@ def expected_names(pattern):
 
 
 def record_result(results, model, prop, check, verdict, backend, bounds='none', seed='none', *, elapsed=None):
-    row = Result(model['id'], prop['name'] if prop is not None else None, check, verdict, backend, bounds, seed, elapsed)
+    row = Result(model['id'], prop['name'] if prop is not None else None, check, verdict, backend, bounds, seed,
+                 elapsed=elapsed)
+    emit_result(results, row)
+
+
+def emit_result(results, row):
+    verdict = row.verdict
     previous = results[-1] if results else None
     results.append(row)
     print(row.line(), flush=True)
@@ -1012,20 +1155,163 @@ def record_result(results, model, prop, check, verdict, backend, bounds='none', 
 
 
 def record_missing(results, model, props, stages, start):
-    ran = {(row.property, row.check) for row in results[start:]}
+    ran = {(row.property, row.check) for row in results[start:] if not row.fault}
     for prop in props:
-        for stage in deciding_stages(prop):
+        deciding = deciding_stages(prop)
+        if deciding[-1] == 'exhaustive' and any((prop['name'], stage) in ran for stage in SEARCH_STAGES):
+            continue  # Search can defer a verdict or skip a check already decided by a trace.
+        for stage in deciding:
             if stage in stages and (prop['name'], stage) not in ran:
                 record_result(results, model, prop, stage,
                               Verdict('NORESULT', 'selected check did not produce a result'), PIPELINE_BACKEND)
 
 
+def fault_verdict(verdict):
+    if verdict.counterexample:
+        return Verdict('PASS', 'caught: ' + verdict.detail, verdict.trace)
+    if verdict.status in {'PASS', 'FAIL'}:
+        return Verdict('FAIL', 'fault escaped: ' + verdict.detail, verdict.trace)
+    return verdict
+
+
+def quint_flags(prop):
+    name = prop['name']
+    if prop['kind'] == 'witness':
+        return ['--no-invariant', f'--observation={name}']
+    if prop.get('temporal'):
+        return ['--no-invariant', f'--temporal={name}']
+    return [f'--invariant={name}']
+
+
+class QuintSearch:
+    def __init__(self, runner, model, stage, bounds):
+        self.runner, self.model, self.stage, self.bounds = runner, model, stage, bounds
+        self.file, self.module = quint_entry(model['quint'], bounds)
+        self.tlc = stage == 'exhaustive'
+        self.unavailable = self.tlc and not runner.java
+        if self.tlc:
+            apalache = runner.apalache_version()
+            self.backend = f"TLC (Apalache {apalache}, quint {runner.tools['QUINT_VERSION']})"
+            self.timeouts = tlc_timeouts(bounds)
+            self.limits = f"workers={bounds['workers']} heap={bounds['heap']}"
+            if not self.unavailable:
+                config = runner.work / 'tlc-config.json'
+                config.write_text(json.dumps({'workers': bounds['workers'], 'maxHeap': '-Xmx' + bounds['heap']}))
+                self.options = ['verify', '--backend=tlc', '--apalache-version', apalache, '--tlc-config', str(config)]
+        else:
+            self.backend = runner.rust_backend()
+            self.limits = f"samples={bounds['samples']} steps={bounds['steps']} threads=1"
+            self.options = ['run', '--backend=rust', '--n-threads=1', f"--max-samples={bounds['samples']}",
+                            f"--max-steps={bounds['steps']}"]
+
+    def run(self, tree, flags, kind, *, fault=''):
+        timeout, seed, opts = CHECK_TIMEOUT, 'none', self.options
+        if self.tlc:
+            timeout = duration_nanoseconds(self.timeouts[kind]) / NS_PER_SECOND
+        else:
+            seed = self.runner.simulation_seed(self.bounds)
+            opts = [*opts, f'--seed={seed}']
+        cwd = tree / self.model['dir']
+        output = capture([self.runner.tools['QUINT'], *opts, '--verbosity=3', str(cwd / self.file),
+                          '--main', self.module, *flags], cwd, self.runner.env, timeout=timeout)
+        if not fault:
+            self.runner.time_check(self.model, self.stage, output.elapsed, f'{kind} {self.limits}')
+        return output, seed
+
+    def row(self, prop, kind, verdict, seed='none', fault='', *, elapsed=None):
+        limits = self.limits
+        if self.tlc:
+            limits += f' timeout={self.timeouts[kind]}'
+        limits += f' main={self.file} module={self.module}'
+        return Result(self.model['id'], prop['name'], self.stage, verdict, self.backend, limits, seed, fault, elapsed)
+
+    def one(self, tree, prop, kind, *, fault=''):
+        if self.unavailable:
+            return self.row(prop, kind, Verdict('NOTRUN', 'exhaustive runs TLC on a Java runtime only with MODELS_JAVA=1'),
+                            fault=fault)
+        output, seed = self.run(tree, quint_flags(prop), kind, fault=fault)
+        verdict = quint_verdict(output, prop, tlc=self.tlc, defer_absence=not self.tlc and
+                                (bool(fault) or prop['kind'] != 'hold'))
+        if verdict and fault:
+            verdict = fault_verdict(verdict)
+        return self.row(prop, kind, verdict or Verdict('NOTRUN', 'sampling found no deciding trace', searched=True),
+                        seed, fault, elapsed=output.elapsed)
+
+    def baseline(self, tree, props, *, follows=False):
+        holds = [p for p in props if p['kind'] == 'hold' and not p.get('temporal')]
+        witnesses = [p for p in props if p['kind'] == 'witness']
+        grouped = {}
+        if holds and not self.unavailable:
+            output, seed = self.run(tree, ['--invariants', *(p['name'] for p in holds)], 'hold')
+            verdicts = quint_hold_verdicts(output, holds, tlc=self.tlc)
+            for p in holds:
+                if p['name'] in verdicts:
+                    grouped[p['name']] = self.row(p, 'hold', verdicts[p['name']], seed, elapsed=output.elapsed)
+                elif follows and not self.tlc:
+                    verdict = Verdict('NOTRUN', 'simulation stopped at a violation', searched=True)
+                    grouped[p['name']] = self.row(p, 'hold', verdict, seed, elapsed=output.elapsed)
+        if witnesses and not self.tlc:
+            output, seed = self.run(tree, ['--no-invariant', '--witnesses', *(p['name'] for p in witnesses)], 'witness')
+            verdicts = quint_witness_verdicts(output, witnesses)
+            for p in witnesses:
+                verdict = verdicts.get(p['name']) or Verdict('NOTRUN', 'sampling found no deciding trace', searched=True)
+                grouped[p['name']] = self.row(p, 'witness', verdict, seed, elapsed=output.elapsed)
+        for prop in props:
+            kind = 'temporal' if prop.get('temporal') else prop['kind']
+            row = grouped.get(prop['name']) or self.one(tree, prop, kind)
+            yield defer_sample(row) if follows else row
+
+
+def defer_sample(row):
+    if row.verdict.status == 'NOTRUN':
+        row.verdict = Verdict('DEFERRED', row.verdict.detail + '; TLC decides')
+    return row
+
+
+def quint_fault(runner, model, prop, fault, searches, base, backed):
+    name = fault['name']
+    follows = len(searches) == 2
+
+    def evaluate(tree):
+        rows = []
+        for search in searches:
+            baseline = base.get(search.stage)
+            if search.unavailable or (baseline and baseline.verdict.status == 'PASS'):
+                row = search.one(tree, prop, 'fault', fault=name)
+            elif not search.tlc and follows and baseline and baseline.verdict.status == 'DEFERRED':
+                continue
+            else:
+                row = search.row(prop, 'fault', Verdict('NORESULT', 'unpatched property did not pass'), fault=name)
+            rows.append(defer_sample(row) if follows and not search.tlc else row)
+            if not search.tlc and backed and row.verdict.status == 'PASS':
+                break
+        return rows
+
+    for search in searches:
+        baseline = base.get(search.stage)
+        if not search.unavailable and baseline and baseline.verdict.status == 'PASS':
+            return runner.check_fault(model, fault, evaluate,
+                                      error=lambda v: [search.row(prop, 'fault', v, fault=name)])
+    return evaluate(None)
+
+
+def run_depth(model, args):
+    if args.depth != 'sim':
+        return model['depths'][args.depth]
+    defaults = model['depths']['ci'].get('simulate', {})
+    return {'simulate': dict(defaults, seed=args.seed, samples=args.samples, steps=args.steps or defaults.get('steps', 20))}
+
+
 class Runner:
-    def __init__(self, root, work, tools, depth):
-        self.root, self.work, self.tools, self.depth = root, work, tools, depth
+    def __init__(self, root, work, tools, args, java=False):
+        self.root, self.work, self.tools, self.args, self.java = root, work, tools, args, java
+        self.depth = args.depth
+        self._apalache_version = tools.get('APALACHE_VERSION')
         self.env = dict(os.environ, **tools, NO_COLOR='1', FORCE_COLOR='0')
         if 'QUINT' in tools:
             prepend_path(self.env, Path(tools['QUINT']).parent)
+        if java:
+            prepend_path(self.env, Path(tools['JAVA_HOME']) / 'bin')
         self.results = []
         self.go_events = []
         self.timings = defaultdict(list)
@@ -1038,14 +1324,63 @@ class Runner:
             label = f'{check} ({bounds})' if bounds else check
             self.timings[model['id']].append((label, elapsed))
 
+    def simulation_seed(self, bounds):
+        return hex(secrets.randbits(64)) if self.depth == 'deep' else bounds['seed']
+
+    def rust_backend(self):
+        return f"quint {self.tools['QUINT_VERSION']} / rust-evaluator {self.tools['QUINT_EVALUATOR_VERSION']}"
+
+    def apalache_version(self):
+        if not self._apalache_version:
+            output = capture(['bash', '-c', 'source "$1"; ci_tools_field apalache version',
+                              'ci-tools', str(self.root / FETCH_HELPER)], self.root, self.env)
+            if output.incomplete() or output.code != 0 or not output.text.strip():
+                raise RuntimeError(output.problem or f'cannot read apalache.version from {TOOL_ROWS}')
+            self._apalache_version = output.text.strip()
+        return self._apalache_version
+
+    def run_faults(self, model, tasks, *, tlc_workers=1):
+        ordered = [tasks[f['name']] for f in model['faults'] if f['name'] in tasks]
+        if not ordered:
+            return
+        jobs = max(1, getattr(self.args, 'jobs', DEFAULT_JOBS) // tlc_workers)
+        pool = ThreadPoolExecutor(max_workers=min(jobs, len(ordered)))
+        interrupted = False
+        try:
+            for rows in pool.map(lambda task: task(), ordered):
+                for row in rows:
+                    self.time_check(model, f'{row.check} fault {row.fault}', row.elapsed, row.bounds)
+                    emit_result(self.results, row)
+        except BaseException:
+            interrupted = True
+            _CHECKER_INTERRUPTED.set()
+            with _CHECKER_LOCK:
+                for pid in _CHECKER_GROUPS:
+                    with suppress(ProcessLookupError):
+                        os.killpg(pid, signal.SIGKILL)
+            raise
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
+            if interrupted:
+                _CHECKER_INTERRUPTED.clear()
+
+    def check_fault(self, model, fault, check, *, error, **tree_options):
+        try:
+            with self.tree(model, fault=fault, **tree_options) as scratch:
+                return check(scratch)
+        except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as err:
+            return error(Verdict('NORESULT', one_line(err)))
+
     def inputs(self, model, use):
         return [i['path'] for i in model['inputs']
                 if i['use'] == use and (i['depth'] == 'ci' or self.depth == 'deep')]
 
     @contextmanager
-    def tree(self, model, *, lean=False, axioms=False, test=None, quint_tests=()):
-        paths = [model['dir'], *quint_tests]
-        if lean or test is not None:
+    def tree(self, model, *, lean=False, axioms=False, test=None, quint_tests=(), fault=None, warm=None, patched=None):
+        if patched is None:
+            patched = patch_paths(self.root / fault['patch']) if fault else ()
+        paths = [model['dir'], *quint_tests, *patched]
+        if lean or test is not None or any(Path(p).is_relative_to(code) for p in patched for code in model['code']):
             paths.extend(model['code'])
         if axioms:
             paths.append(model['lean']['axioms_script'])
@@ -1062,13 +1397,20 @@ class Runner:
         with tempfile.TemporaryDirectory(prefix='tree-', dir=self.work) as scratch:
             tree = Path(scratch)
             copy_paths(self.root, tree, paths)
+            if warm is not None:
+                lake = Path(model['dir']) / '.lake'
+                if (warm / lake).is_dir():
+                    shutil.copytree(warm / lake, tree / lake, dirs_exist_ok=True, symlinks=True)
+            if fault:
+                output = capture(['git', 'apply', '-p1', str(self.root / fault['patch'])], tree, self.env)
+                if output.incomplete() or output.code != 0:
+                    raise RuntimeError(output.problem or 'patch did not apply in the copy: ' + one_line(output.text))
             yield tree
 
-    def quint(self, model, stages):
+    def quint_static(self, model, stages, depth):
         quint = self.tools['QUINT']
         version = 'quint ' + self.tools['QUINT_VERSION']
         config = model['quint']
-        depth = model['depths'][self.depth]
         if 'typecheck' in stages:
             with self.tree(model) as tree:
                 directory = tree / model['dir']
@@ -1089,65 +1431,136 @@ class Runner:
             if not files:
                 return
             bounds = depth.get('simulate', DEFAULT_QUINT_TEST_BOUNDS)
-            seed, samples = bounds['seed'], bounds['samples']
-            rust = version + ' / rust-evaluator ' + self.tools['QUINT_EVALUATOR_VERSION']
+            rust = self.rust_backend()
             with self.tree(model, quint_tests=inputs) as tree:
                 directory = tree / model['dir']
                 for file in dict.fromkeys(files):
+                    seed, samples = self.simulation_seed(bounds), bounds['samples']
                     args = [quint, 'test', str(tree / file), '--backend=rust', f'--seed={seed}',
                             f'--max-samples={samples}', '--verbosity=3']
                     if file == Path(model['dir']) / config['main']:
                         args += ['--main', config['module']]
                     output = capture(args, directory, self.env)
-                    bounds = f'file={file} samples={samples}'
-                    self.time_check(model, 'test', output.elapsed, bounds)
+                    label = f'file={file} samples={samples}'
+                    self.time_check(model, 'test', output.elapsed, label)
                     self.record(model, None, 'test', quint_test_verdict(output), rust,
-                                bounds, seed, elapsed=output.elapsed)
+                                label, seed, elapsed=output.elapsed)
 
-    def lean(self, model, props, stages, tree):
-        config = model['lean']
-        proofs = config['proofs']
-        directory = tree / model['dir']
-        exe = directory / '.lake/build/bin' / config['exe']
-        backend = 'Lean ' + (directory / 'lean-toolchain').read_text().strip()
-        theorems = [p for p in props if 'theorem' in p]
+    def quint(self, model, props, stages, depth, tree, *, tasks=None):
+        searches = [QuintSearch(self, model, stage, depth[stage])
+                    for stage in SEARCH_STAGES if stage in stages and stage in depth]
+        if not searches:
+            return 1
+        props = [p for p in props if 'go_test' not in p]
+        follows = len(searches) == 2
+        backed = simulation_backs_tlc(model, depth, stages)
+        by_stage = {}
+        for search in searches:
+            simulated = by_stage.get('simulate', {})
+            skip = {p['name'] for p in props if backed and search.tlc and p['kind'] != 'hold'
+                    and (row := simulated.get(p['name'])) and row.verdict.status == 'PASS'}
+            checks = [p for p in props if p['name'] not in skip and (search.tlc or not p.get('temporal'))]
+            rows = {row.property: row for row in search.baseline(tree, checks, follows=follows and not search.tlc)}
+            for row in rows.values():
+                emit_result(self.results, row)
+            by_stage[search.stage] = dict(rows, **{name: simulated[name] for name in skip})
+        if not any(search.tlc for search in searches):
+            for prop in props:
+                if prop.get('temporal'):
+                    self.record(model, prop, 'exhaustive', Verdict('NOTRUN', 'temporal properties require exhaustive'),
+                                PIPELINE_BACKEND)
+        by_name = {p['name']: p for p in props}
+        pending = {} if tasks is None else tasks
+        for fault in model['faults']:
+            if (prop := by_name.get(fault['violates'])) is None:
+                continue
+            eligible = [s for s in searches if s.tlc or (prop['kind'] != 'witness' and not prop.get('temporal'))]
+            if not eligible:
+                # A sampled search cannot establish that a witness is unreachable.
+                row = Result(model['id'], prop['name'], 'exhaustive', Verdict('NOTRUN', 'fault requires exhaustive'),
+                             PIPELINE_BACKEND, fault=fault['name'])
+                pending[fault['name']] = lambda row=row: [row]
+            else:
+                base = {stage: rows.get(prop['name']) for stage, rows in by_stage.items()}
+                pending[fault['name']] = partial(quint_fault, self, model, prop, fault, eligible, base, backed)
+        tlc_workers = next((s.bounds['workers'] for s in searches if s.tlc and not s.unavailable), 1)
+        if tasks is None:
+            self.run_faults(model, pending, tlc_workers=tlc_workers)
+        return tlc_workers
+
+    def lean_build(self, model, directory):
+        exe = directory / '.lake/build/bin' / model['lean']['exe']
         env = self.env.copy()
         try:
             install_lake(self.root, env)
             output = capture(['lake', 'build'], directory, env, timeout=1800)
         except (OSError, RuntimeError) as err:
             output = Output('', None, str(err))
+        baseline = lean_build_verdict(output, model['lean']['proofs'], directory)
+        if baseline.status == 'PASS' and not (exe.is_file() and os.access(exe, os.X_OK)):
+            baseline = Verdict('NORESULT', f"lake build did not make an executable {model['lean']['exe']}")
+        return output, baseline, exe, env
+
+    def lean_axioms(self, model, tree, env):
+        directory = tree / model['dir']
+        return capture(['bash', str(tree / model['lean']['axioms_script']), str(directory)],
+                       directory, env, split_stderr=True)
+
+    def lean(self, model, props, stages, tree, tasks):
+        directory = tree / model['dir']
+        backend = 'Lean ' + (directory / 'lean-toolchain').read_text().strip()
+        proofs = model['lean']['proofs']
+        theorems = [p for p in props if 'theorem' in p]
+        output, baseline, exe, env = self.lean_build(model, directory)
         self.time_check(model, 'build', output.elapsed)
-        built = lean_build_verdict(output, proofs, directory)
-        baseline = built
-        if built.status == 'PASS' and not (exe.is_file() and os.access(exe, os.X_OK)):
-            baseline = Verdict('NORESULT', f"lake build did not make an executable {config['exe']}")
         if 'build' in stages:
             if not theorems:
                 self.record(model, None, 'build', baseline, backend, elapsed=output.elapsed)
             for prop in theorems:
-                verdict = (lean_build_verdict(output, proofs, directory, prop['theorem'])
-                           if built.status != 'PASS' else baseline)
+                verdict = theorem_build_verdict(output, baseline, proofs, directory, prop['theorem'])
                 self.record(model, prop, 'build', verdict, backend, elapsed=output.elapsed)
         if 'axioms' in stages and theorems:
             if baseline.status == 'PASS':
-                axioms = capture(['bash', str(tree / config['axioms_script']), str(directory)], directory, env,
-                                 split_stderr=True)
+                axioms = self.lean_axioms(model, tree, env)
                 self.time_check(model, 'axioms', axioms.elapsed)
-                for prop in theorems:
-                    verdict = axioms_verdict(axioms, prop['theorem'])
-                    self.record(model, prop, 'axioms', verdict, backend, elapsed=axioms.elapsed)
             else:
-                for prop in theorems:
-                    self.record(model, prop, 'axioms', Verdict('NORESULT', 'Lean build did not pass'), backend)
+                axioms = None
+            for prop in theorems:
+                verdict = (axioms_verdict(axioms, prop['theorem']) if axioms is not None
+                           else Verdict('NORESULT', 'Lean build did not pass'))
+                self.record(model, prop, 'axioms', verdict, backend, elapsed=axioms.elapsed if axioms else None)
+                for fault in model['faults']:
+                    if fault['violates'] == prop['name']:
+                        tasks[fault['name']] = partial(self.lean_fault, model, prop, fault, tree, backend,
+                                                       verdict.status == 'PASS')
         return exe if baseline.status == 'PASS' else None
 
-    def go_tests(self, model, props, exe):
+    def lean_fault(self, model, prop, fault, warm, backend, passed):
+        def row(verdict, stage='axioms', *, elapsed=None):
+            return Result(model['id'], prop['name'], stage, verdict, backend, fault=fault['name'], elapsed=elapsed)
+
+        def check(scratch):
+            directory = scratch / model['dir']
+            output, baseline, _, env = self.lean_build(model, directory)
+            if baseline.status != 'PASS':
+                verdict = theorem_build_verdict(output, baseline, model['lean']['proofs'], directory, prop['theorem'])
+                return row(fault_verdict(verdict), 'build', elapsed=output.elapsed)
+            axioms = self.lean_axioms(model, scratch, env)
+            verdict = axioms_verdict(axioms, prop['theorem'])
+            return row(fault_verdict(verdict), elapsed=elapsed_seconds(output, axioms))
+
+        result = (self.check_fault(model, fault, check, error=row, lean=True, axioms=True, warm=warm)
+                  if passed else row(Verdict('NORESULT', 'unpatched property did not pass')))
+        return [result]
+
+    def go_tests(self, model, props, exe, warm, tasks):
+        seeds, cases = self.go_inputs(model)
         for test in model.get('go_tests', []):
             targeted = [p for p in props if p.get('go_test') == test['name']]
             if not targeted:
                 continue
-            bounds = f"run={test['run']}"
+            pattern = test['run']
+            bounds = f'run={pattern}' + (f' cases={cases}' if cases is not None else '')
             pinned = re.search(r'^go\s+(\S+)', (self.root / test['module'] / 'go.mod').read_text(), re.M)
             backend = 'Go ' + (pinned[1] if pinned else '(no version in go.mod)')
             try:
@@ -1157,37 +1570,86 @@ class Runner:
                 elapsed = None
             self.time_check(model, 'go-tests', elapsed, bounds)
             for prop in targeted:
-                self.record(model, prop, 'go-tests', verdict, backend, bounds, elapsed=elapsed)
+                self.record(model, prop, 'go-tests', verdict, backend, bounds, seeds or 'none', elapsed=elapsed)
+                for fault in model['faults']:
+                    if fault['violates'] == prop['name']:
+                        tasks[fault['name']] = partial(self.go_fault, model, prop, fault, test, exe, warm,
+                                                       backend, bounds, seeds or 'none', verdict.status == 'PASS')
 
     def go_test(self, model, test, exe):
         if model['kind'] == 'lean' and exe is None:
             return Verdict('NORESULT', 'Lean build did not pass'), None
-        pattern, package, tags = test['run'], go_package(test['package']), go_tags(test.get('tags'))
         with self.tree(model, test=test) as tree:
-            mod = tree / test['module']
-            env = self.go_env(dict(self.env, GOWORK='off'), model, tree)
-            if exe:
-                env[model['lean']['exe_env']] = str(exe)
-            imported = capture(['go', 'list', *tags, '-f', '{{.ImportPath}}', package], mod, env)
-            outputs = [imported]
-            import_path = imported.text.strip()
-            if imported.incomplete() or imported.code != 0 or not import_path or '\n' in import_path:
-                return noresult(imported, 'go list did not report the package import path'), imported.elapsed
-            expected = expected_names(pattern)
-            if not expected:
-                listing = capture(['go', 'test', *tags, '-list', pattern, package], mod, env)
-                outputs.append(listing)
-                if listing.incomplete() or listing.code != 0:
-                    return noresult(listing, 'Go could not list selected tests'), elapsed_seconds(*outputs)
-                expected = {line for line in listing.text.splitlines() if matches(IDENT, line)}
-            argv = ['go', 'test', *tags, '-json', '-count=1', '-run', pattern, package]
-            output = capture(argv, mod, env, split_stderr=True)
-        verdict, events = go_verdict(output, expected, import_path)
+            verdict, events, elapsed = self.check_go(model, test, exe, tree)
         self.go_events.extend(events)
-        return verdict, elapsed_seconds(*outputs, output)
+        return verdict, elapsed
+
+    def go_fault(self, model, prop, fault, test, exe, warm, backend, bounds, seeds, passed):
+        def row(verdict, *, elapsed=None):
+            return Result(model['id'], prop['name'], 'go-tests', verdict, backend, bounds, seeds, fault['name'], elapsed)
+
+        if not passed:
+            return [row(Verdict('NORESULT', 'unpatched property did not pass'))]
+        try:
+            patched = patch_paths(self.root / fault['patch'])
+        except (OSError, ValueError) as err:
+            return [row(Verdict('NORESULT', one_line(err)))]
+        rebuild = exe is not None and any(Path(p).is_relative_to(model['dir']) for p in patched)
+
+        def check(tree):
+            elapsed = None
+            fault_exe = exe
+            if rebuild:
+                output, build, fault_exe, _ = self.lean_build(model, tree / model['dir'])
+                elapsed = output.elapsed
+                if build.status != 'PASS':
+                    verdict = Verdict('NORESULT', 'faulted Lean build did not pass', build.trace)
+                    return row(verdict, elapsed=elapsed)
+            verdict, _, go_elapsed = self.check_go(model, test, fault_exe, tree)
+            times = [seconds for seconds in (elapsed, go_elapsed) if seconds is not None]
+            return row(fault_verdict(verdict), elapsed=sum(times) if times else None)
+
+        return [self.check_fault(model, fault, check, error=row, test=test, patched=patched,
+                                 warm=warm if rebuild else None)]
+
+    def check_go(self, model, test, exe, tree):
+        pattern, package, tags = test['run'], go_package(test['package']), go_tags(test.get('tags'))
+        mod = tree / test['module']
+        env = self.go_env(dict(self.env, GOWORK='off'), model, tree)
+        if exe:
+            env[model['lean']['exe_env']] = str(exe)
+        imported = capture(['go', 'list', *tags, '-f', '{{.ImportPath}}', package], mod, env)
+        outputs = [imported]
+        import_path = imported.text.strip()
+        if imported.incomplete() or imported.code != 0 or not import_path or '\n' in import_path:
+            return noresult(imported, 'go list did not report the package import path'), [], imported.elapsed
+        expected = expected_names(pattern)
+        if not expected:
+            listing = capture(['go', 'test', *tags, '-list', pattern, package], mod, env)
+            outputs.append(listing)
+            if listing.incomplete() or listing.code != 0:
+                return noresult(listing, 'Go could not list selected tests'), [], elapsed_seconds(*outputs)
+            expected = {line for line in listing.text.splitlines() if matches(IDENT, line)}
+        argv = ['go', 'test', *tags, '-json', '-count=1', '-run', pattern, package]
+        output = capture(argv, mod, env, split_stderr=True)
+        verdict, events = go_verdict(output, expected, import_path)
+        return verdict, events, elapsed_seconds(*outputs, output)
+
+    def go_inputs(self, model):
+        depth = model.get('depths', {}).get(self.depth, {})
+        seeds = ','.join(str(seed_value(seed)) for seed in depth.get('seeds', ()))
+        return seeds, depth.get('cases')
 
     def go_env(self, env, model, tree):
-        return dict(env, LEGION_MODEL_INPUTS='\n'.join(str(tree / path) for path in self.inputs(model, 'go-test-data')))
+        seeds, cases = self.go_inputs(model)
+        env['LEGION_MODEL_INPUTS'] = '\n'.join(str(tree / path) for path in self.inputs(model, 'go-test-data'))
+        env.pop('LEGION_MODEL_SEEDS', None)
+        env.pop('LEGION_MODEL_CASES', None)
+        if seeds:
+            env['LEGION_MODEL_SEEDS'] = seeds
+        if cases is not None:
+            env['LEGION_MODEL_CASES'] = str(cases)
+        return env
 
     def model(self, model, props, stages, tools_error=None):
         start = len(self.results)
@@ -1195,16 +1657,24 @@ class Runner:
         axioms = 'axioms' in stages and any('theorem' in p for p in props)
         check, backend = 'setup', PIPELINE_BACKEND
         try:
-            if tools_error is not None:
+            if tools_error is not None and model['kind'] == 'quint':
                 check, backend = 'tools', 'ci-tools manifest'
                 raise tools_error
-            if model['kind'] == 'quint' and {'typecheck', 'test'}.intersection(stages):
-                self.quint(model, stages)
+            tasks = {}
+            tlc_workers = 1
+            if model['kind'] == 'quint' and (set(SEARCH_STAGES) | {'typecheck', 'test'}).intersection(stages):
+                depth = run_depth(model, self.args)
+                if {'typecheck', 'test'}.intersection(stages):
+                    self.quint_static(model, stages, depth)
+                if set(SEARCH_STAGES).intersection(stages) and any('go_test' not in p for p in props):
+                    with self.tree(model) as tree:
+                        tlc_workers = self.quint(model, props, stages, depth, tree, tasks=tasks)
             lean = model['kind'] == 'lean' and ('build' in stages or axioms or go)
             with self.tree(model, lean=True, axioms=axioms) if lean else nullcontext(None) as tree:
-                exe = self.lean(model, props, stages, tree) if lean else None
+                exe = self.lean(model, props, stages, tree, tasks) if lean else None
                 if go:
-                    self.go_tests(model, props, exe)
+                    self.go_tests(model, props, exe, tree, tasks)
+                self.run_faults(model, tasks, tlc_workers=tlc_workers)
         except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as err:
             self.record(model, None, check, Verdict('NORESULT', one_line(err)), backend)
         if len(self.results) == start:
@@ -1226,12 +1696,15 @@ def tools_dir():
     return directory.resolve()
 
 
-def install_tools(root):
-    output = subprocess.run(['bash', str(root / INSTALLER), str(tools_dir())], cwd=root,
+def install_tools(root, java=False):
+    command = ['bash', str(root / INSTALLER), *(['--java'] if java else []), str(tools_dir())]
+    output = subprocess.run(command, cwd=root,
                             stdout=subprocess.PIPE, text=True, timeout=1800)
     if output.returncode:
         raise RuntimeError(f'model tools installer exited {output.returncode}')
     keys = {'QUINT', 'QUINT_VERSION', 'QUINT_HOME', 'QUINT_EVALUATOR_VERSION'}
+    if java:
+        keys.update({'JAVA_HOME', 'APALACHE_VERSION'})
     values = {}
     for line in output.stdout.splitlines():
         key, separator, value = line.partition('=')
@@ -1264,11 +1737,15 @@ def arguments(argv):
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('validate')
     commands.add_parser('list').add_argument('--json', action='store_true')
-    commands.add_parser('tools')
+    commands.add_parser('tools').add_argument('--java', action='store_true')
     run = commands.add_parser('run')
     run.add_argument('models', nargs='*', metavar='model')
     run.add_argument('--all', action='store_true')
-    run.add_argument('--depth', required=True, choices=('ci', 'deep'))
+    run.add_argument('--depth', required=True, choices=('ci', 'deep', 'sim'))
+    run.add_argument('--seed')
+    run.add_argument('--samples', type=int)
+    run.add_argument('--steps', type=int)
+    run.add_argument('--jobs', type=int, default=DEFAULT_JOBS, help='maximum concurrent planted faults')
     run.add_argument('--stage', action='append', choices=sorted(set().union(*STAGES.values())))
     run.add_argument('--property', action='append')
     run.add_argument('--changed-since', metavar='REV')
@@ -1283,7 +1760,17 @@ def run_selection(root, catalog, args):
     for name in args.models:
         if name not in catalog:
             raise UsageError(f'run: unknown model {name}')
-    selected = list(catalog.values()) if args.all else [catalog[n] for n in dict.fromkeys(args.models)]
+    selected = [m for m in catalog.values() if args.all or m['id'] in args.models]
+    if not positive(args.jobs):
+        raise UsageError('run: --jobs must be a positive integer')
+    if args.depth == 'sim':
+        if not seed_ok(args.seed) or not positive(args.samples) or (args.steps is not None and not positive(args.steps)):
+            raise UsageError('run: sim needs --seed, positive --samples and optional positive --steps')
+        if set(args.stage or ()) - {'simulate'} or (not args.all and any(m['kind'] != 'quint' for m in selected)):
+            raise UsageError('run: sim runs only the simulate stage of Quint models')
+        selected = [m for m in selected if m['kind'] == 'quint']
+    elif any(value is not None for value in (args.seed, args.samples, args.steps)):
+        raise UsageError('run: --seed, --samples and --steps need --depth sim')
     for option, values, allowed in (
         ('stage', args.stage, {stage for m in selected for stage in STAGES[m['kind']]}),
         ('property', args.property, {p['name'] for m in selected for p in m['properties']}),
@@ -1302,30 +1789,37 @@ def run_models(root, args, selected):
     selection = {model['id']: selected_properties(model, args.property) for model in selected}
     results, go_events, timings = [], [], {}
     if selected:
+        java = (os.environ.get('MODELS_JAVA') == '1' and args.depth != 'sim'
+                and (not args.stage or 'exhaustive' in args.stage)
+                and any(m['kind'] == 'quint' and 'exhaustive' in m['depths'][args.depth]
+                        and any('go_test' not in p for p in selection[m['id']]) for m in selected))
         with tempfile.TemporaryDirectory(prefix='legion-models-') as scratch:
             tools, tools_error = {}, None
             if any(model['kind'] == 'quint' for model in selected):
                 try:
-                    tools = install_tools(root)
+                    tools = install_tools(root, java)
                 except (RuntimeError, OSError, subprocess.TimeoutExpired) as err:
                     tools_error = err
-            runner = Runner(root, Path(scratch), tools, args.depth)
+            runner = Runner(root, Path(scratch), tools, args, java=java and tools_error is None)
             for model in selected:
                 kind = model['kind']
-                stages = args.stage or STAGES[kind]
+                stages = args.stage or (('simulate',) if args.depth == 'sim' else STAGES[kind])
                 runner.model(model, selection[model['id']], stages, tools_error if kind == 'quint' else None)
             results, go_events, timings = runner.results, runner.go_events, runner.timings
     if args.report:
         write_report(args.report, results, selection, go_events, timings)
     write_summary(args.summary, results, selection, timings)
-    return int(any(row.verdict.status in {'FAIL', 'NORESULT'} for row in results))
+    statuses = {row.verdict.status for row in results}
+    if statuses & {'FAIL', 'NORESULT'}:
+        return 1
+    return 3 if 'NOTRUN' in statuses else 0
 
 
 def main(argv=None, root=ROOT):
     args = arguments(argv)
     try:
         if args.command == 'tools':
-            for key, value in install_tools(root).items():
+            for key, value in install_tools(root, args.java).items():
                 print(f'{key}={value}')
             return 0
         data = load_manifest(root)

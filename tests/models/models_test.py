@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline contract tests for models.py."""
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from copy import deepcopy
 from fnmatch import fnmatchcase
 import io
@@ -9,9 +9,12 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+from threading import Event, Thread
+from time import monotonic
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -46,8 +49,11 @@ class ManifestTest(unittest.TestCase):
             'quint': {'main': 'fixture.qnt', 'module': 'fixture', 'tests': []},
             'properties': [{'name': 'mutex', 'kind': 'hold'}, {'name': 'bothEntered', 'kind': 'witness'}],
             'faults': [{'name': 'no-guard', 'patch': self.fixture + '/faults/guard.patch', 'violates': 'mutex'}],
-            'depths': {depth: {'limit': '1m', 'simulate': {'seed': '0', 'samples': 1, 'steps': 1},
-                               'exhaustive': {'workers': 1, 'heap': '1G'}} for depth in ('ci', 'deep')},
+            'depths': {
+                'ci': {'limit': '1m', 'simulate': {'seed': '0', 'samples': 1, 'steps': 1},
+                       'exhaustive': {'workers': 1, 'heap': '1G'}},
+                'deep': {'simulate': {'samples': 1, 'steps': 1}, 'exhaustive': {'workers': 1, 'heap': '1G'}},
+            },
             'inputs': [],
         }
         self.data = {'schema': 1, 'models': [self.model]}
@@ -121,6 +127,19 @@ class ManifestTest(unittest.TestCase):
             with self.subTest(value=value):
                 depth['seeds'] = ['0', value]
                 self.assert_refused('depths.deep.seeds[1]', 'expected a nonnegative integer string')
+
+    def test_go_seed_must_fit_uint64(self):
+        depth = self.model['depths']['ci']
+        depth['seeds'] = ['18446744073709551615', '0xffffffffffffffff']
+        self.assertEqual(self.command('validate'), (0, 'manifest: valid (1 models)\n', ''))
+        for seed in ('18446744073709551616', '0x10000000000000000'):
+            with self.subTest(seed=seed):
+                depth['seeds'][1] = seed
+                self.assert_refused('depths.ci.seeds[1]', 'must fit in an unsigned 64-bit integer')
+
+    def test_deep_simulate_refuses_fixed_seed(self):
+        self.model['depths']['deep']['simulate']['seed'] = '0x51a7'
+        self.assert_refused('depths.deep.simulate.seed', 'unknown field')
 
     def test_cases_must_be_a_positive_integer(self):
         for value in (0, -1, True, '1', 1.5):
@@ -573,6 +592,13 @@ class ToolsTest(unittest.TestCase):
 
 
 class QuintVerdictTest(unittest.TestCase):
+    ok = '[ok] No violation found (3ms).\nChecked invariants: mutex\n'
+    tlc_ok = ('Model checking completed. No error has been found.\n'
+              '9 states generated, 5 distinct states found, 0 states left on queue.\n'
+              '[ok] No violation found (43ms).\n')
+    tlc_bad = ('Error: Invariant q_inv is violated.\nError: The behavior up to this point is:\n'
+               'State 1: <Initial predicate>\n[violation] Found an issue (40ms).\n')
+
     def test_typecheck_requires_structured_result(self):
         with tempfile.TemporaryDirectory() as scratch:
             path = Path(scratch) / 'typecheck.json'
@@ -587,6 +613,327 @@ class QuintVerdictTest(unittest.TestCase):
                            ('  1 failed\n', 'FAIL'), ('Fetching Rust evaluator\n  1 passing (3ms)\n', 'NORESULT')):
             with self.subTest(text=text):
                 self.assertEqual(models.quint_test_verdict(models.Output(text)).status, want)
+
+    def test_simulation_violation_decides_only_named_hold_properties(self):
+        props = [{'name': name, 'kind': 'hold'} for name in ('first', 'second', 'third')]
+        output = models.Output('An example execution:\n[State 0] {}\n'
+                               '[violation] Found an issue (3ms).\n  ❌ second\n  ❌ third\n', 1)
+        rows = models.quint_hold_verdicts(output, props, tlc=False)
+        self.assertEqual(set(rows), {'second', 'third'})
+        for row in rows.values():
+            self.assertEqual((row.status, row.counterexample, row.trace), ('FAIL', True, output.text))
+        other = models.quint_verdict(output, props[0], defer_absence=True)
+        self.assertEqual((other.status, other.counterexample), ('NORESULT', False))
+
+    def test_simulation_witness_counts_distinguish_misses_and_reaches(self):
+        props = [{'name': name, 'kind': 'witness'} for name in ('first', 'second')]
+        text = ('[warning] No violation found, but no trace reached first (2ms).\n'
+                'Observations:\nfirst was observed in 0 trace(s) out of 30 explored (0.00%)\n'
+                'second was observed in 1 trace(s) out of 30 explored (3.33%)\n')
+        rows = models.quint_witness_verdicts(models.Output(text), props)
+        self.assertEqual({name: row.status for name, row in rows.items()}, {'second': 'PASS'})
+        for output in (models.Output(text, -9, 'timed out'), models.Output('')):
+            rows = models.quint_witness_verdicts(output, props)
+            self.assertEqual({name: row.status for name, row in rows.items()},
+                             {'first': 'NORESULT', 'second': 'NORESULT'})
+
+
+class SampledSearchTest(unittest.TestCase):
+    """A sampled search that finds no trace decides nothing that TLC checks.
+
+    Plan decision 10 (dispatch://INFRA-6551/artifact/legion-plan-md): the simulator here finds no
+    trace of the expected violation, of the witness or of the planted fault, as when the shortest
+    trace is longer than the simulated steps, and TLC finds each one.
+    """
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        work = Path(scratch.name)
+        tools = {'QUINT': '/test/quint', 'QUINT_VERSION': '0.35.0', 'QUINT_EVALUATOR_VERSION': '0.8.0',
+                 'APALACHE_VERSION': '0.62.4', 'JAVA_HOME': '/test/jre'}
+        self.runner = models.Runner(work, work, tools, SimpleNamespace(depth='ci'), java=True)
+        self.props = [{'kind': 'hold', 'name': 'first'}, {'kind': 'violate', 'name': 'expected'},
+                      {'kind': 'witness', 'name': 'reached'}]
+        self.model = {'id': 'example', 'dir': 'example', 'quint': {'main': 'model.qnt', 'module': 'example'},
+                      'faults': [{'name': 'planted', 'violates': 'first'}]}
+        self.simulate = {'seed': '0x51a7', 'samples': 100, 'steps': 12}
+        self.exhaustive = {'workers': 1, 'heap': '2G'}
+
+    def checker(self, args, cwd, env, timeout=None, split_stderr=False):
+        tlc = 'verify' in args
+        flags = args[args.index('--main') + 2:]
+        if '--no-invariant' in flags:
+            if tlc:
+                return models.Output('Error: Invariant q_noObservation0 is violated.\n'
+                                     '[observed] Observed reached (1ms).\n', 1)
+            return models.Output('[not observed] No trace reached reached (5ms).\n', 1)
+        names = {flag.partition('=')[2] for flag in flags if flag.startswith('--invariant=')}
+        if '--invariants' in flags:
+            names.update(flags[flags.index('--invariants') + 1:])
+        faulted = 'fault' in Path(cwd).parts
+        if tlc and ('expected' in names or (faulted and 'first' in names)):
+            return models.Output(QuintVerdictTest.tlc_bad, 1)
+        return models.Output(QuintVerdictTest.tlc_ok if tlc else QuintVerdictTest.ok)
+
+    def run_quint(self, stages, depth):
+        fault_tree = nullcontext(self.runner.work / 'fault')
+        with patch.object(models, 'capture', side_effect=self.checker), \
+                patch.object(self.runner, 'tree', return_value=fault_tree), redirect_stdout(io.StringIO()):
+            self.runner.quint(self.model, self.props, stages, depth, self.runner.work)
+        rows = {}
+        for result in self.runner.results:
+            rows.setdefault((result.property, result.fault), []).append(result.verdict.status)
+        return rows, [result.line() for result in self.runner.results]
+
+    def test_tlc_decides_what_the_simulator_did_not_find(self):
+        rows, lines = self.run_quint(('simulate', 'exhaustive'),
+                                     {'simulate': self.simulate, 'exhaustive': self.exhaustive})
+        failing = {status for statuses in rows.values() for status in statuses} & {'FAIL', 'NORESULT', 'NOTRUN'}
+        self.assertEqual(failing, set(), lines)
+        for key in (('first', ''), ('expected', ''), ('reached', ''), ('first', 'planted')):
+            with self.subTest(property=key[0], fault=key[1]):
+                self.assertIn('PASS', rows.get(key, []), lines)
+
+    def test_a_sampled_search_alone_passes_nothing_it_did_not_find(self):
+        rows, lines = self.run_quint(('simulate',), {'simulate': self.simulate})
+        for key in (('expected', ''), ('reached', ''), ('first', 'planted')):
+            with self.subTest(property=key[0], fault=key[1]):
+                self.assertTrue(rows.get(key), lines)
+                self.assertNotIn('PASS', rows[key], lines)
+
+
+class SearchRunTest(unittest.TestCase):
+    tools = {'QUINT': '/test/quint', 'QUINT_VERSION': '0.35.0', 'QUINT_EVALUATOR_VERSION': '0.8.0',
+             'APALACHE_VERSION': '0.62.4', 'JAVA_HOME': '/test/jre'}
+
+    def test_noop_fixture_fault_escapes_at_ci(self):
+        real_capture = models.capture
+        source = 'tests/models/fixture'
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            fixture = root / source
+            (fixture / 'faults').mkdir(parents=True)
+            (fixture / 'fixture.qnt').write_text('module fixture {\n  invariant mutex = true\n}\n')
+            prop = {'kind': 'hold', 'name': 'mutex'}
+            fault = {'name': 'acquire-without-guard', 'patch': f'{source}/faults/guard.patch', 'violates': 'mutex'}
+            model = {'id': 'fixture', 'kind': 'quint', 'dir': source, 'code': [],
+                     'quint': {'main': 'fixture.qnt', 'module': 'fixture', 'tests': []},
+                     'properties': [prop], 'faults': [fault],
+                     'depths': {'ci': {'simulate': {'seed': '0', 'samples': 1, 'steps': 1},
+                                       'exhaustive': {'workers': 1, 'heap': '1G'}}}}
+            (root / fault['patch']).write_text(f'--- a/{source}/fixture.qnt\n+++ b/{source}/fixture.qnt\n'
+                                             '@@ -1,3 +1,3 @@\n-module fixture {\n+module fixture {\n'
+                                             '   invariant mutex = true\n }\n')
+            original = (fixture / 'fixture.qnt').read_bytes()
+            runner = models.Runner(root, root, self.tools, SimpleNamespace(depth='ci', jobs=1), java=True)
+
+            def capture(args, cwd, env, **kwargs):
+                if args[0] == 'git':
+                    return real_capture(args, cwd, env, **kwargs)
+                self.assertEqual((cwd / 'fixture.qnt').read_bytes(), original)
+                return models.Output(QuintVerdictTest.tlc_ok if 'verify' in args else QuintVerdictTest.ok)
+
+            with patch.object(models, 'capture', side_effect=capture), redirect_stdout(io.StringIO()) as stdout:
+                runner.model(model, [prop], models.SEARCH_STAGES)
+            self.assertEqual(list(runner.work.glob('tree-*')), [])
+            deferred, row = [row for row in runner.results if row.fault]
+            self.assertEqual((deferred.check, deferred.verdict.status), ('simulate', 'DEFERRED'))
+            self.assertEqual((row.fault, row.check, row.verdict.status),
+                             ('acquire-without-guard', 'exhaustive', 'FAIL'))
+            self.assertIn('FAIL fixture mutex fault acquire-without-guard exhaustive: fault escaped', stdout.getvalue())
+
+    def test_grouped_hold_violation_reruns_nonviolations_without_tlc(self):
+        props = [{'kind': 'hold', 'name': name} for name in ('first', 'second', 'third')]
+        model = {'id': 'example', 'dir': 'example', 'quint': {'main': 'example.qnt', 'module': 'example'},
+                 'faults': []}
+        bounds = {'seed': '0x10', 'samples': 3, 'steps': 5}
+        with tempfile.TemporaryDirectory() as scratch:
+            work = Path(scratch)
+            runner = models.Runner(work, work, self.tools, SimpleNamespace(depth='sim'))
+
+            def capture(args, cwd, env, **kwargs):
+                flags = args[args.index('--main') + 2:]
+                if flags == ['--invariants', 'first', 'second', 'third']:
+                    return models.Output('[violation] Found an issue (2ms).\n  ❌ second\n  ❌ third\n', 1)
+                if flags == ['--invariant=first']:
+                    return models.Output(QuintVerdictTest.ok)
+                return models.Output('')
+
+            with patch.object(models, 'capture', side_effect=capture), redirect_stdout(io.StringIO()):
+                runner.quint(model, props, ['simulate'], {'simulate': bounds}, work)
+        self.assertEqual([(r.property, r.verdict.status) for r in runner.results],
+                         [('first', 'PASS'), ('second', 'FAIL'), ('third', 'FAIL')])
+
+    def test_fault_verdicts_print_in_manifest_order_even_if_second_finishes_first(self):
+        second_finished = Event()
+        model = {'id': 'example', 'faults': [{'name': 'first'}, {'name': 'second'}]}
+        with tempfile.TemporaryDirectory() as scratch:
+            work = Path(scratch)
+            runner = models.Runner(work, work, self.tools, SimpleNamespace(depth='ci', jobs=2))
+
+            def finish(name):
+                if name == 'first':
+                    self.assertTrue(second_finished.wait(timeout=5), 'second fault could not run concurrently')
+                else:
+                    second_finished.set()
+                row = models.Result('example', 'hold', 'simulate', models.Verdict('FAIL', 'escaped'),
+                                    'checker', fault=name)
+                return [row]
+
+            tasks = {name: lambda name=name: finish(name) for name in ('second', 'first')}
+            with redirect_stdout(io.StringIO()) as stdout:
+                runner.run_faults(model, tasks)
+        selection = {'example': [{'name': 'hold', 'kind': 'hold'}]}
+        lines = stdout.getvalue().splitlines()
+        self.assertEqual(lines, [row.line() for row in runner.results])
+        self.assertEqual([row.fault for row in runner.results], ['first', 'second'])
+        events = models.report_events(runner.results, selection, runner.timings)
+        self.assertEqual([e['Output'].strip() for e in events if ' fault ' in e.get('Output', '')], lines)
+        summary_faults = [line.split('fault `')[1].split('`')[0]
+                          for line in models.summary_lines(runner.results, selection) if 'fault `' in line]
+        self.assertEqual(summary_faults, ['first', 'second'])
+
+    def test_interrupt_kills_both_running_checkers(self):
+        model = {'id': 'example', 'faults': [{'name': 'first'}, {'name': 'second'}]}
+        with tempfile.TemporaryDirectory() as scratch:
+            work = Path(scratch)
+            runner = models.Runner(work, work, self.tools, SimpleNamespace(depth='ci', jobs=2))
+            started = Event()
+            pids = []
+            outputs = []
+            real_popen = models.subprocess.Popen
+
+            def popen(*args, **kwargs):
+                proc = real_popen(*args, **kwargs)
+                pids.append(proc.pid)
+                if len(pids) == 2:
+                    started.set()
+                return proc
+
+            def interrupt():
+                if started.wait(timeout=3):
+                    os.kill(os.getpid(), signal.SIGINT)
+
+            def task():
+                outputs.append(models.capture(['sleep', '30'], work, runner.env, timeout=5))
+                outputs.append(models.capture(['sleep', '0'], work, runner.env, timeout=1))
+                return []
+
+            sender = Thread(target=interrupt)
+            with patch.object(models.subprocess, 'Popen', side_effect=popen):
+                start = monotonic()
+                sender.start()
+                try:
+                    with self.assertRaises(KeyboardInterrupt):
+                        runner.run_faults(model, {'first': task, 'second': task})
+                finally:
+                    sender.join(timeout=3)
+                self.assertLess(monotonic() - start, 5)
+            self.assertEqual(len(pids), 2)
+            for pid in pids:
+                with self.assertRaises(ProcessLookupError):
+                    os.killpg(pid, 0)
+            self.assertCountEqual([(o.code, o.problem) for o in outputs],
+                                  [(-signal.SIGKILL, '')] * 2 + [(None, 'interrupted')] * 2)
+
+    def test_apalache_version_is_read_once_per_runner(self):
+        tools = {key: value for key, value in self.tools.items() if key != 'APALACHE_VERSION'}
+        with tempfile.TemporaryDirectory() as scratch:
+            work = Path(scratch)
+            runner = models.Runner(work, work, tools, SimpleNamespace(depth='ci'))
+            with patch.object(models, 'capture', return_value=models.Output('0.62.4\n')) as capture:
+                for name in ('first', 'second'):
+                    model = {'id': name, 'quint': {'main': 'model.qnt', 'module': 'model'}}
+                    search = models.QuintSearch(runner, model, 'exhaustive', {'workers': 1, 'heap': '1G'})
+                    self.assertIn('Apalache 0.62.4', search.backend)
+            capture.assert_called_once()
+
+    def test_fault_parallelism_accounts_for_running_tlc_workers(self):
+        prop = {'kind': 'hold', 'name': 'first'}
+        model = {'id': 'example', 'dir': 'example', 'quint': {'main': 'example.qnt', 'module': 'example'},
+                 'faults': [{'name': str(i), 'violates': 'first'} for i in range(8)]}
+        depth = {'exhaustive': {'workers': 3, 'heap': '1G'}, 'simulate': {'seed': '0', 'samples': 1, 'steps': 1}}
+        with tempfile.TemporaryDirectory() as scratch:
+            work = Path(scratch)
+            for java, stages, jobs, limit in ((True, models.SEARCH_STAGES, 8, 2),
+                                             (True, models.SEARCH_STAGES, 2, 1),
+                                             (False, models.SEARCH_STAGES, 8, 8),
+                                             (True, ('simulate',), 8, 8)):
+                with (self.subTest(java=java, stages=stages, jobs=jobs),
+                      patch.object(models, 'ThreadPoolExecutor') as pool,
+                      patch.object(models, 'capture', return_value=models.Output(QuintVerdictTest.tlc_ok)),
+                      redirect_stdout(io.StringIO())):
+                    runner = models.Runner(work, work, self.tools, SimpleNamespace(depth='ci', jobs=jobs), java=java)
+                    runner.quint(model, [prop], stages, depth, work)
+                    pool.assert_called_once_with(max_workers=limit)
+
+    def test_selected_simulation_absent_at_depth_is_noresult(self):
+        prop = {'kind': 'hold', 'name': 'mutex'}
+        model = {'id': 'fixture', 'kind': 'quint', 'dir': 'fixture', 'properties': [prop],
+                 'quint': {'main': 'fixture.qnt', 'module': 'fixture', 'tests': []}, 'faults': [],
+                 'depths': {'ci': {'exhaustive': {'workers': 1, 'heap': '1G'}}}}
+
+        def checker(args, cwd, env):
+            self.assertEqual(args[1], 'typecheck')
+            Path(args[-1]).write_text(json.dumps({'stage': 'typechecking', 'modules': [{}], 'types': {}}))
+            return models.Output('', elapsed=0.25)
+
+        with (tempfile.TemporaryDirectory() as scratch, redirect_stdout(io.StringIO()) as stdout,
+              patch.object(models, 'load_manifest', return_value={'models': [model]}),
+              patch.object(models, 'install_tools', return_value=self.tools),
+              patch.object(models, 'capture', side_effect=checker)):
+            status = models.main(['run', 'fixture', '--depth', 'ci', '--stage', 'typecheck', '--stage', 'simulate'],
+                                 root=Path(scratch))
+        self.assertEqual(status, 1)
+        self.assertIn('PASS fixture typecheck:', stdout.getvalue())
+        self.assertIn('NORESULT fixture mutex simulate: selected check did not produce a result', stdout.getvalue())
+
+    def test_tlc_notrun_has_no_time_and_exits_three(self):
+        prop = {'kind': 'hold', 'name': 'mutex'}
+        fault = {'name': 'planted', 'violates': 'mutex'}
+        model = {'id': 'fixture', 'kind': 'quint', 'dir': 'fixture', 'code': [], 'properties': [prop],
+                 'quint': {'main': 'fixture.qnt', 'module': 'fixture', 'tests': []}, 'faults': [fault],
+                 'depths': {'ci': {'exhaustive': {'workers': 1, 'heap': '1G'}}}}
+        with (tempfile.TemporaryDirectory() as scratch, redirect_stdout(io.StringIO()) as stdout,
+              patch.dict(os.environ, MODELS_JAVA=''),
+              patch.object(models, 'load_manifest', return_value={'models': [model]}),
+              patch.object(models, 'install_tools', return_value=self.tools),
+              patch.object(models, 'capture') as capture):
+            status = models.main(['run', 'fixture', '--depth', 'ci', '--stage', 'exhaustive'], root=Path(scratch))
+        capture.assert_not_called()
+        self.assertEqual(status, 3)
+        rows = [line for line in stdout.getvalue().splitlines() if line.startswith('NOTRUN ')]
+        self.assertEqual(len(rows), 2)
+        for line in rows:
+            self.assertIn('completed=no]', line)
+            self.assertNotIn('time=', line)
+
+    def test_completed_sample_uses_its_checker_time_in_every_output(self):
+        props = [{'kind': 'violate', 'name': 'expected'}, {'kind': 'witness', 'name': 'reached'}]
+        model = {'id': 'example', 'dir': 'example', 'quint': {'main': 'example.qnt', 'module': 'example'},
+                 'faults': []}
+        bounds = {'seed': '0x10', 'samples': 3, 'steps': 5}
+        witness = '[warning] No violation found, but no trace reached reached (2ms).\n'
+        selection = {'example': props}
+        with tempfile.TemporaryDirectory() as scratch:
+            work = Path(scratch)
+            runner = models.Runner(work, work, self.tools, SimpleNamespace(depth='sim'))
+            with (patch.object(models, 'capture', side_effect=[models.Output(witness, elapsed=0.03),
+                                                               models.Output(QuintVerdictTest.ok, elapsed=0.2)]),
+                  redirect_stdout(io.StringIO()) as stdout):
+                runner.quint(model, props, ['simulate'], {'simulate': bounds}, work)
+            lines = stdout.getvalue().splitlines()
+            self.assertEqual([r.elapsed for r in runner.results], [0.2, 0.03])
+            self.assertTrue(all(r.verdict.searched for r in runner.results))
+            self.assertIn('completed=yes; time=0.2s]', lines[0])
+            self.assertIn('completed=yes; time=0.0s]', lines[1])
+            report = list(models.report_events(runner.results, selection, runner.timings))
+            self.assertEqual([e['Output'].strip() for e in report if e.get('Output', '').startswith('NOTRUN ')], lines)
+            self.assertAlmostEqual(report[-1]['Elapsed'], 0.23)
+            summary = list(models.summary_lines(runner.results, selection, runner.timings))
+            self.assertTrue(any('simulate (violate' in line and line.endswith('0.2s') for line in summary))
+            self.assertTrue(any('simulate (witness' in line and line.endswith('0.0s') for line in summary))
 
 
 def go_events(action='pass'):
@@ -801,7 +1148,7 @@ class LeanRunTest(unittest.TestCase):
         (directory / 'lean-toolchain').write_text('leanprover/lean4:test\n')
         (directory / 'axioms.sh').touch()
         self.lean = {
-            'id': 'airlock', 'kind': 'lean', 'dir': 'lean', 'code': [], 'inputs': [],
+            'id': 'airlock', 'kind': 'lean', 'dir': 'lean', 'code': [], 'inputs': [], 'faults': [],
             'lean': {'exe': 'airlock-model', 'proofs': 'Proofs.lean', 'axioms_script': 'lean/axioms.sh'},
             'properties': [{'name': name, 'kind': 'hold', 'theorem': f'Airlock.{name}'} for name in ('T1', 'T2')],
         }
@@ -872,7 +1219,7 @@ class LeanRunTest(unittest.TestCase):
               patch.object(models, 'capture', side_effect=checker) as capture,
               redirect_stdout(io.StringIO()) as stdout):
             self.assertEqual(self.run_models(args), 1)
-        install.assert_called_once_with(self.root)
+        install.assert_called_once_with(self.root, False)
         self.assertEqual([call.args[0][0] for call in capture.call_args_list], ['lake', 'bash'])
         lines = stdout.getvalue().splitlines()
         self.assertEqual([line.split(': ', 1)[0] for line in lines
@@ -911,6 +1258,41 @@ class LeanRunTest(unittest.TestCase):
         self.assertIn('  - build: 1.4s', stdout.getvalue().splitlines())
         self.assertNotIn('PASS airlock T1 build:', stdout.getvalue())
 
+    def test_success_exit_with_proof_error_does_not_catch_lean_fault(self):
+        proofs = self.root / 'lean/Proofs.lean'
+        proofs.write_text('theorem T1 : True := by\n  trivial\n')
+        fault = {'name': 'broken-proof', 'patch': 'lean/broken.patch', 'violates': 'T1'}
+        (self.root / fault['patch']).write_text(
+            '--- a/lean/Proofs.lean\n+++ b/lean/Proofs.lean\n'
+            '@@ -1,2 +1,2 @@\n theorem T1 : True := by\n-  trivial\n+  fail\n')
+        self.lean['faults'] = [fault]
+        real_capture = models.capture
+        proof_error = models.Output('error: Proofs.lean:2:2: unsolved goals\n', 0, elapsed=2.0)
+
+        def checker(argv, directory, env, **kwargs):
+            if argv[0] == 'git':
+                return real_capture(argv, directory, env, **kwargs)
+            if argv == ['lake', 'build']:
+                if '  fail\n' in (directory / 'Proofs.lean').read_text():
+                    self.assertTrue((directory / '.lake/build/bin/airlock-model').is_file())
+                    return proof_error
+                return self.lake_output(argv, directory, env, **kwargs)
+            self.assertEqual(argv[0], 'bash')
+            return models.Output("'Airlock.T1' does not depend on any axioms\n")
+
+        args = ['run', 'airlock', '--depth', 'ci', '--stage', 'build', '--property', 'T1']
+        detail = 'build failed in T1'
+        with (patch.object(models, 'install_lake'), redirect_stdout(io.StringIO()) as baseline,
+              patch.object(models, 'capture', return_value=proof_error)):
+            self.assertEqual(self.run_models(args), 1)
+        self.assertIn(f'NORESULT airlock T1 build: {detail}', baseline.getvalue())
+        with (patch.object(models, 'install_lake'), redirect_stdout(io.StringIO()) as faulted,
+              patch.object(models, 'capture', side_effect=checker)):
+            self.assertEqual(self.run_models([*args, '--stage', 'axioms']), 1)
+        line, = [line for line in faulted.getvalue().splitlines() if ' fault broken-proof build:' in line]
+        self.assertTrue(line.startswith(f'NORESULT airlock T1 fault broken-proof build: {detail}'), line)
+        self.assertIn('time=2.0s]', line)
+
 
 class RunnerTest(unittest.TestCase):
     def setUp(self):
@@ -919,7 +1301,7 @@ class RunnerTest(unittest.TestCase):
         self.root = Path(scratch.name) / 'repo'
         work = Path(scratch.name) / 'work'
         work.mkdir()
-        self.runner = models.Runner(self.root, work, {'QUINT': '/quint'}, 'ci')
+        self.runner = models.Runner(self.root, work, {'QUINT': '/quint'}, SimpleNamespace(depth='ci'))
         self.test = {'name': 'comparison', 'module': 'mod', 'package': './checks',
                      'run': 'TestComp', 'tags': ['linux_model', 'lean']}
         self.prop = {'name': 'agrees', 'kind': 'hold', 'go_test': 'comparison'}
@@ -977,7 +1359,7 @@ class RunnerTest(unittest.TestCase):
                   models.Output('\n'.join(map(json.dumps, events)), elapsed=2.0),
               ]) as capture, redirect_stdout(io.StringIO()) as stdout):
             self.assertEqual(models.select_changed([self.model], ['mod/library/dep.go'], self.root), [self.model])
-            self.runner.go_tests(self.model, [self.prop], None)
+            self.runner.go_tests(self.model, [self.prop], None, None, {})
         tags = ['-tags', 'linux_model,lean']
         package = './checks'
         row, = self.runner.results
@@ -993,6 +1375,91 @@ class RunnerTest(unittest.TestCase):
         for call in capture.call_args_list:
             self.assertEqual(call.args[2]['LEGION_MODEL_INPUTS'], str(call.args[1].parent / 'fixed/data.json'))
         self.assertEqual([json.loads(line) for line in self.runner.go_events], events)
+
+    def test_go_tests_get_only_the_seeds_and_cases_from_the_depth(self):
+        self.model['depths'] = {'ci': {'seeds': ['0x51a7', '20'], 'cases': 37}, 'deep': {}}
+        self.test['run'] = '^TestComparison$'
+        output = '\n'.join(map(json.dumps, go_events()))
+        env_inputs = ('LEGION_MODEL_SEEDS', 'LEGION_MODEL_CASES')
+        self.runner.env.update(dict.fromkeys(env_inputs, 'not-from-the-depth'))
+        for depth, expected in (('ci', ('20903', '20')), ('deep', (None, None))):
+            seeds = ','.join(expected) if depth == 'ci' else None
+            cases = '37' if depth == 'ci' else None
+            self.runner.depth = depth
+            with (self.subTest(depth=depth),
+                  patch.object(models, 'go_test_packages', return_value={}),
+                  patch.object(models, 'capture', side_effect=[models.Output('example.com/checks\n'),
+                                                               models.Output(output)]) as capture,
+                  redirect_stdout(io.StringIO())):
+                self.runner.model(self.model, [self.prop], ['go-tests'])
+                self.assertEqual(self.runner.results[-1].verdict.status, 'PASS')
+                self.assertEqual(capture.call_count, 2)
+                for call in capture.call_args_list:
+                    self.assertEqual(tuple(call.args[2].get(key) for key in env_inputs), (seeds, cases))
+
+    def test_go_faults_rebuild_only_with_a_model_patch_and_do_not_keep_go_events(self):
+        self.test['run'] = '^TestComparison$'
+        model = dict(self.model, kind='lean', lean={'exe': 'test-model', 'exe_env': 'MODEL_EXE', 'proofs': 'Proofs.lean'})
+        exe_path = Path('model/.lake/build/bin/test-model')
+        (self.root / 'model/lean-toolchain').write_text('leanprover/lean4:test\n')
+        for name, target in (('go-only', 'source/logic.go'), ('lean-model', 'model/Proofs.lean')):
+            (self.root / target).write_text('baseline\n')
+            patch_path = f'model/{name}.patch'
+            (self.root / patch_path).write_text(
+                f'--- a/{target}\n+++ b/{target}\n@@ -1 +1 @@\n-baseline\n+{name}\n')
+            model['faults'].append({'name': name, 'patch': patch_path, 'violates': self.prop['name']})
+        baseline_exe = None
+        tested = []
+        real_capture = models.capture
+
+        def checker(argv, cwd, env, **kwargs):
+            nonlocal baseline_exe
+            if argv[0] == 'git':
+                return real_capture(argv, cwd, env, **kwargs)
+            if argv == ['lake', 'build']:
+                exe = cwd.parent / exe_path
+                if baseline_exe is None:
+                    baseline_exe = exe
+                    exe.parent.mkdir(parents=True)
+                    exe.touch(mode=0o700)
+                else:
+                    self.assertTrue(exe.is_file(), 'the warm executable must exist before rebuilding')
+                    self.assertEqual((cwd / 'Proofs.lean').read_text(), 'lean-model\n')
+                return models.Output('Build completed successfully.\n', elapsed=1.5)
+            if argv[:2] == ['go', 'list']:
+                return models.Output('example.com/checks\n', elapsed=0.25)
+            self.assertEqual(argv[:2], ['go', 'test'])
+            tree = cwd.parent
+            proof = (tree / 'model/Proofs.lean').read_text().strip()
+            code = (tree / 'source/logic.go').read_text().strip()
+            if proof == 'lean-model':
+                self.assertEqual(Path(env['MODEL_EXE']), tree / exe_path)
+            else:
+                self.assertFalse((tree / 'model/.lake').exists())
+                self.assertEqual(Path(env['MODEL_EXE']), baseline_exe)
+            self.assertTrue(Path(env['MODEL_EXE']).is_file())
+            tested.append((proof, code))
+            action = 'pass' if proof == code == 'baseline' else 'fail'
+            return models.Output('\n'.join(map(json.dumps, go_events(action))), int(action == 'fail'), elapsed=2.0)
+
+        with (patch.object(models, 'go_test_packages', return_value={}),
+              patch.object(models, 'install_lake'), patch.object(models, 'capture', side_effect=checker),
+              redirect_stdout(io.StringIO())):
+            self.runner.model(model, [self.prop], ['go-tests'])
+        self.assertCountEqual(tested, [('baseline', 'baseline'), ('baseline', 'go-only'), ('lean-model', 'baseline')])
+        self.assertEqual([(row.fault, row.verdict.status, row.elapsed) for row in self.runner.results],
+                         [('', 'PASS', 2.25), ('go-only', 'PASS', 2.25), ('lean-model', 'PASS', 3.75)])
+        self.assertTrue(all(row.verdict.detail.startswith('caught: ') for row in self.runner.results[1:]))
+        self.assertEqual([json.loads(line) for line in self.runner.go_events], go_events())
+
+    def test_go_fault_patch_read_error_does_not_make_a_tree(self):
+        fault = {'name': 'missing', 'patch': 'missing.patch'}
+        with patch.object(self.runner, 'tree') as tree:
+            row, = self.runner.go_fault(self.model, self.prop, fault, self.test, None, None,
+                                        'checker', 'none', 'none', True)
+        tree.assert_not_called()
+        self.assertEqual((row.fault, row.verdict.status, row.elapsed), ('missing', 'NORESULT', None))
+        self.assertIn('missing.patch', row.verdict.detail)
 
 
 class ChangedSinceTest(unittest.TestCase):
@@ -1066,6 +1533,15 @@ class ChangedSinceTest(unittest.TestCase):
             selected = models.select_changed([self.catalog['fixture']], ['packages/envoy/unknown.go'])
         self.assertEqual(selected, [self.catalog['fixture']])
         self.assertIn('Selecting fixture: the Go packages its tests compile are unknown: go list failed', err.getvalue())
+
+    def test_sim_all_selects_quint_models_only(self):
+        args = models.arguments(['run', '--all', '--depth', 'sim', '--seed', '0x51a7', '--samples', '100'])
+        self.assertEqual(models.run_selection(models.ROOT, self.catalog, args), [self.catalog['fixture']])
+
+    def test_sim_refuses_explicit_lean_model(self):
+        args = models.arguments(['run', 'fixture', 'airlock', '--depth', 'sim', '--seed', '0x51a7', '--samples', '100'])
+        with self.assertRaisesRegex(models.UsageError, 'sim runs only the simulate stage of Quint models'):
+            models.run_selection(models.ROOT, self.catalog, args)
 
     def test_run_refuses_invalid_selections(self):
         for options, message in (([], 'name one or more models or use --all'),

@@ -36,7 +36,7 @@
           "exhaustive": { "workers": 1, "heap": "2G" }
         },
         "deep": {
-          "simulate": { "seed": "0x51a7", "samples": 200000, "steps": 30 },
+          "simulate": { "samples": 200000, "steps": 30 },
           "exhaustive": { "workers": 2, "heap": "4G" }
         }
       },
