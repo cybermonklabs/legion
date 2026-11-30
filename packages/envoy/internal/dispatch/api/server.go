@@ -168,13 +168,6 @@ type Deps struct {
 	// is unconfigured) means the feature is off: the pending list answers null, and every other
 	// handler that needs it answers 404 FEATURE_OFF.
 	AgentSecrets *cipher.Client
-	// LegionStatusScope turns on the refusal of three writes of a Legion issue (cmd/dispatch:
-	// DISPATCH_LEGION_STATUS_SCOPE): a write of its status, the removal of its legion label, and
-	// a move that leaves it under no labelled issue. With it on, Dispatch refuses each of them to
-	// a credential that holds neither model.ScopePerson nor model.ScopeLegionStatus, but for the
-	// status write of the architect of an issue above (legion_status_scope.go). False refuses none
-	// of them, which is every deployment that has not turned it on.
-	LegionStatusScope bool
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
 	// row either way (files.BackfillRows moves them).
@@ -359,8 +352,6 @@ type DepsInput struct {
 	// projected Kubernetes ServiceAccount token, which the client presents on every broker call.
 	AgentSecretsURL       string
 	AgentSecretsTokenFile string
-	// LegionStatusScope is DISPATCH_LEGION_STATUS_SCOPE. See Deps.LegionStatusScope.
-	LegionStatusScope bool
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files            files.Store
 	TestHooksEnabled bool
@@ -491,7 +482,6 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AgentStream:            input.AgentStream,
 		AgentPublisher:         input.AgentPublisher,
 		AgentSecrets:           agentSecretsClient,
-		LegionStatusScope:      input.LegionStatusScope,
 		Files:                  input.Files,
 		TestHooksEnabled:       input.TestHooksEnabled,
 		StreamHeartbeat:        heartbeat,
@@ -1707,9 +1697,10 @@ func actorNamesWriter(supplied *model.Actor) bool {
 // reader may ask about (ActorAct.Holds; DISPATCH_SCOPES and ActorActSchema in @legion/contracts).
 // An act records the credential's whole set, so the act of a personal token that holds p0 records
 // p0, though no reader of a recorded act asks for it: they ask for approve alone.
-// legion-status, which a Legion daemon's own broker token holds and holds alone, is the
-// credential's leave to write a Legion issue's status (legion_status_scope.go), not a grant an act
-// carries, so such a credential's act records no scope. No credential holds it beside another
+// legion-status, which a Legion daemon's own broker token holds and holds alone, proves that token
+// for the records a daemon writes of an issue, its step records and its role holders
+// (isIssueDaemon). It is not a grant an act carries, so such a credential's act records no scope.
+// No credential holds it beside another
 // scope (model.Credential), so every other credential's scopes are recorded whole, with no copy.
 func actScopes(credential *model.Credential) []string {
 	if credential.Holds(model.ScopeLegionStatus) {

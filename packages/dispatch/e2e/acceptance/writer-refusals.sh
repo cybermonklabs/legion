@@ -688,8 +688,22 @@ check_event_actor() {
   fi
 }
 
+# status_event WANT_STATUS: the type of the event that a write moving an issue to WANT_STATUS
+# records. writeIssue (packages/envoy/internal/dispatch/api/issue_patch.go) names the event of a
+# write that changes the status to done issue.closed, and the event of every other write
+# issue.updated, a reopen's included. Every row that reads WANT_STATUS done closed the issue in its
+# own write.
+status_event() {
+  if [[ "$1" == "done" ]]; then
+    printf 'issue.closed'
+  else
+    printf 'issue.updated'
+  fi
+}
+
 # check_issue_status_and_actor ROW ISSUE WANT_STATUS [WANT_ACTOR]: verifies GET /api/v1/issues/ISSUE
-# shows WANT_STATUS and the latest issue.updated event records WANT_ACTOR (default $session).
+# shows WANT_STATUS and the latest event the write recorded (status_event WANT_STATUS) records
+# WANT_ACTOR (default $session).
 # Returns 0 on match, 1 after recording row_fail on mismatch.
 check_issue_status_and_actor() {
   local row="$1" issue="$2" want_status="$3" want_actor="${4:-$session}"
@@ -710,19 +724,22 @@ check_issue_status_and_actor() {
     row_fail_http "$row"
     return 1
   fi
-  local got_actor
-  got_actor="$(jq -r '[.[] | select(.type == "issue.updated")][0] | "\(.actor.kind // "")/\(.actor.id // "")"' "$work/body")"
+  local event_type got_actor
+  event_type="$(status_event "$want_status")"
+  got_actor="$(jq -r --arg t "$event_type" '[.[] | select(.type == $t)][0] | "\(.actor.kind // "")/\(.actor.id // "")"' "$work/body")"
   if [[ "$got_actor" != "session/${want_actor}" ]]; then
-    row_fail "$row" "$status" "ASSERT_ACTOR" "${issue} latest issue.updated actor=${got_actor}, want session/${want_actor}"
+    row_fail "$row" "$status" "ASSERT_ACTOR" "${issue} latest ${event_type} actor=${got_actor}, want session/${want_actor}"
     return 1
   fi
   return 0
 }
 
 # check_issue_fields ROW ISSUE WANT_PARENT WANT_LABELS_JSON WANT_STATUS [EVENT_TYPE]: verifies
-# parent (empty string means null), labels (compact sorted JSON), status, and latest event actor.
+# parent (empty string means null), labels (compact sorted JSON), status, and the actor of the
+# latest EVENT_TYPE event, by default the event the write recorded (status_event WANT_STATUS).
 check_issue_fields() {
-  local row="$1" issue="$2" want_parent="$3" want_labels="$4" want_status="$5" event_type="${6:-issue.updated}"
+  local row="$1" issue="$2" want_parent="$3" want_labels="$4" want_status="$5"
+  local event_type="${6:-$(status_event "$5")}"
   get "/api/v1/issues/${issue}"
   if [[ "$status" != "200" ]]; then
     row_fail_http "$row"

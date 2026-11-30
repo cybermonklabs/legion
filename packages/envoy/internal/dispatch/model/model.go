@@ -35,12 +35,11 @@ const (
 	ScopeP0 = "p0"
 )
 
-// ScopeLegionStatus is the OAuth scope of a Legion daemon's own broker token. Where
-// DISPATCH_LEGION_STATUS_SCOPE is on, a credential needs it or ScopePerson to write a Legion
-// issue's status, to take the legion label off an issue, or to move a Legion issue out from
-// under every labelled issue, but for the status write of the architect of an issue above
-// (api's legion_status_scope.go). The secrets broker grants it to the daemon's token alone, and
-// Dispatch reads it from the broker's answer (brokerTokenActor).
+// ScopeLegionStatus is the OAuth scope of a Legion daemon's own broker token. It proves that token
+// for the records a daemon writes of an issue, its step records and its role holders (api's
+// isIssueDaemon): a broker token that proves a daemon's session writes them only while it holds
+// this scope. The secrets broker grants it to the daemon's token alone, and Dispatch reads it from
+// the broker's answer (brokerTokenActor).
 //
 // It is not in Scopes, and it must stay out. The browser's credential and the words a personal
 // token's scopes may hold both read Scopes, and neither may hold this scope: it is the daemon's
@@ -4922,18 +4921,6 @@ var (
 	IssueStatusesInFlight = []string{"in_progress", "testing", "needs_review", "retro"}
 	IssueStatusesParked   = []string{"icebox", "backlog"}
 )
-
-// IssueStatusesOutOfWorkflow is every status of that lifecycle a Legion deployment runs nothing
-// in: an issue holding one is parked, closed, or not yet decided on, and the deployment's
-// workflow neither starts a phase for it nor refuses a READY on its behalf. Only `todo`, which
-// admits, and the four the workflow itself writes are left out.
-//
-// The daemon holds its own copy of this rule (packages/daemon/internal/record/project.go,
-// OutOfWorkflow): the two are separate values in separate Go modules that have to be changed
-// together, not one shared list, as the `legion` label already is (api/issue_parent.go). It is
-// named here because an issue's status write reads it, to say which statuses the owning
-// architect may write (api.statusChangeOptions.architectWrites).
-var IssueStatusesOutOfWorkflow = []string{IssueStatusTriage, "icebox", "backlog", "done"}
 
 var issueStatusSet = func() map[string]struct{} {
 	statuses := make(map[string]struct{}, len(IssueStatuses))

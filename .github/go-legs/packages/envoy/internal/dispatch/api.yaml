@@ -24,7 +24,6 @@
   - TestABrokerTokensReresolutionIsNotProofCheckedAgain  # 5.5 s
   - TestABrowsersDecisionBlockWrittenDuringTheCloseReadsResolved  # 1.4 s
   - TestACICheckOnACheckHoldingAResultIsRefused  # 1.6 s
-  - TestACascadeThatWritesALegionIssueIsRefusedWhole  # 1.2 s
   - TestAChangeAfterAReadsPositionRecomputesTheViewAgain  # 1.4 s
   - TestAChangeLogResetDuringAReadKeepsTheViewDirty  # 1.1 s
   - TestAChangeSetNamesNoBlockUnderAnIDNeitherStoredVersionCarries  # 0.0 s
@@ -104,10 +103,8 @@
   - TestAKeyedReplayAfterTheDeleteGivesNoPartOfTheBody  # 0.8 s
   - TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored  # 5.9 s
   - TestALabelAddedBesideAnEarlierBuildsLabelKeepsBoth  # 1.5 s
-  - TestALabelledIssueLeavesItsLabelledParentWithoutTheScope  # 0.4 s
   - TestALapsedHolderIsTakenOver  # 0.3 s
   - TestALaterSessionTakingAGroupsNameStandsApart  # 0.4 s
-  - TestALegionIssueStatusNeedsThePersonOrLegionStatusScope  # 2.0 s
   - TestALineKeepsAPublicHostWithNoSchemeAsTheParseLeavesIt  # 1.6 s
   - TestALinkInAListItemStartsAtTheItemsParagraph  # 1.1 s
   - TestALinkedPullRequestDispatchCannotReadCountsAsNoLink  # 1.3 s
@@ -246,6 +243,7 @@
   - TestATestHookStopsWaitingForAProcessWhoseLockIsGone  # 0.7 s
   - TestAThreadReadWaitsForAWritersReadPhase  # 0.7 s
   - TestATitlelessEventOfARoleSessionGivesItsIssuePhaseWork  # 0.3 s
+  - TestATokenClosesChildrenWithTheirParent  # 3.0 s
   - TestATreesRequestAndOneWithoutNeverShareAListETag  # 0.9 s
   - TestAVariantIsTheDaemonsAlone  # 0.7 s
   - TestAVersionDownloadIsNamedAfterItsArtifactOnEveryRoute  # 1.2 s
@@ -329,7 +327,6 @@
   - TestAnIssueReadAfterTheTTLAsksTheListenerAgain  # 0.9 s
   - TestAnIssueReadSaysHowManyCommentsItHolds  # 1.0 s
   - TestAnIssueTitleChangeDuringTheReadThatFirstNamesItRecomputesAgain  # 2.4 s
-  - TestAnIssueUnderALabelledIssueIsALegionIssue  # 2.6 s
   - TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenItsState  # 0.7 s
   - TestAnIssuesLegionRead  # 1.0 s
   - TestAnIssuesLegionReadCountsTheRunsRevision  # 0.3 s
@@ -679,7 +676,6 @@
   - TestOnePersonReachesNoneOfAnothersSignIns  # 0.2 s
   - TestOneRecomputeAtATime  # 1.4 s
   - TestOnlyABatchDroppingAnAskBlockReadsTheOpenAsks  # 1.1 s
-  - TestOnlyABrowserSignInClosesChildrenWithTheirParent  # 3.0 s
   - TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson  # 2.9 s
   - TestOnlyTheDaemonsSessionPublishesRoleHolders  # 0.8 s
   - TestOpenAPIDocumentMarksEveryTestHookAndNothingElse  # 2.7 s
@@ -822,14 +818,12 @@
   - TestSuggestionOfferBecomesActedOnWhenTheSourceCitesTheOfferedAsk  # 1.8 s
   - TestSuggestionOutcomeSweepMarksActedOnWhenTargetUpdatedDirectly  # 0.8 s
   - TestSuppliedRebuildThatFailsBeforeItsVersionLeavesTheDocument  # 1.3 s
-  - TestTakingTheLegionLabelOffNeedsTheScopeToo  # 2.4 s
   - TestTargetedMessagePrefixesUnavailableListenerErrors  # 1.4 s
   - TestTheAPIsMentionWaitsForARoleRouteItsSessionHoldsNow  # 2.0 s
   - TestTheAgentsLastActivityAnswersWhatMainsStatementDid  # 0.3 s
   - TestTheAnswersListHoldsADeclineForEachSessionItReached  # 1.8 s
   - TestTheApprovalReadNamesTheLatestReviewsEventSequence  # 0.6 s
   - TestTheApprovalReadNamesTheReviewThatCommittedLast  # 0.6 s
-  - TestTheArchitectsWriteTakesOnlyTheFourStatuses  # 1.1 s
   - TestTheAskReadShapesRegisterEveryAskText  # 0.0 s
   - TestTheBackgroundWaitHoldsForWorkARequestLeftRunning  # 0.2 s
   - TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument  # 1.5 s
@@ -1063,7 +1057,6 @@
   - TestAPagedListingFailsOnlyOnABadChainOfItsOwnRows  # 1.7 s
   - TestAPagedListingResolvesItsPageAlone  # 2.8 s
   - TestAPanickingHandlerReleasesItsKey  # 0.3 s
-  - TestAParentChangeThatLeavesNoLabelledAncestorNeedsTheScope  # 6.3 s
   - TestAParentInAnotherProjectPassesOnNoAssignee  # 14.5 s
   - TestAParentsResultsStandAtItsHeadThoughAChildRecordedOnTheSameCheck  # 1.3 s
   - TestAParkedLanesTimerStartsOnceNoGoroutineServesIt  # 0.4 s
@@ -1785,7 +1778,6 @@
   - TestTheFirstColdSubscriptionIsSentAnEventThatDrewItsIdBeforeIt  # 1.1 s
   - TestTheFirstColdSubscriptionSkipsAnIdThatRolledBack  # 0.6 s
   - TestTheFixClosesNothingAndChangesNoChildsStatus  # 0.4 s
-  - TestTheFixIsNotRefusedWithBothSettingsOn  # 0.5 s
   - TestTheFixRunsBeforeAnyOtherWriteAndOnlyWithItsSetting  # 0.6 s
   - TestTheFixUnlinksEachOpenIssueFromItsDoneParentOnly  # 0.4 s
   - TestTheGoingCatalogueIsMountedOnTheServedTable  # 0.2 s
@@ -1794,7 +1786,6 @@
   - TestTheLegionBoardOfAProjectWithNoDaemonIsRefused  # 0.9 s
   - TestTheLegionBoardPutsEachIssueInOneColumn  # 0.4 s
   - TestTheLegionBoardReadsADaemonOnTheNewAdmissionShape  # 0.3 s
-  - TestTheLegionStatusRefusalWaitsForItsSetting  # 2.6 s
   - TestTheLineStopsJudgingOnceItsKeptTextPassesTheCut  # 0.0 s
   - TestTheListingReadsOpenAsksThroughTheirIndex  # 3.2 s
   - TestTheLiveSocketRefusesAReadOnlyPersonalToken  # 0.5 s
@@ -1806,7 +1797,6 @@
   - TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured  # 0.5 s
   - TestTheNewerContentHookWritesAnElementThisBuildDoesNotKnow  # 2.0 s
   - TestTheOptionsRideARouteOfTheirOwn  # 0.5 s
-  - TestTheOwningArchitectsProvenSessionWritesAnIssueUnderIt  # 2.6 s
   - TestTheParallelFillAnswersTheTreeOfEveryRowInOrder  # 0.1 s
   - TestTheQuestionMapRouteAnswersEverySourceKind  # 1.2 s
   - TestTheQueuedAttemptIsSentWhenNoRetryOvertakesIt  # 0.9 s
@@ -1882,7 +1872,6 @@
   - TestABrokerTokenRefusesABodyActorNamingAnotherSession  # 0.9 s
   - TestABrokerTokensAnswerActsAsTheSessionTheBrokerProved  # 1.0 s
   - TestACIReadOfAStoredHeadRowSendsGitHubNoNameItDoesNotAllow  # 0.8 s
-  - TestACallIsJudgedByTheLabelsAndChainBeforeAndAfterIt  # 2.9 s
   - TestACarriedApprovalAnswerTakesItsTimeFromTheDatabase  # 3.7 s
   - TestACarriedApprovalPinsTheVersionItCarriesTo  # 1.4 s
   - TestACarryOnTheVerificationDocumentAnswersTheRequestWhenTheSpecStandsApproved  # 1.7 s
@@ -1967,7 +1956,6 @@
   - TestAKeyedPostBegunPastItsBoundEndsAtOnce  # 0.0 s
   - TestAKeyedTokenMintKeepsNoPlaintextAndMintsOnce  # 0.2 s
   - TestAKeyedWriteSlowerThanItsClientFinishesAndIsReplayed  # 0.3 s
-  - TestALabelTheDatabaseLowersToLegionFreesNoLegionIssue  # 0.7 s
   - TestALateReportWithNoWaitOnItsLaneNamesTheSendsOwnWait  # 0.0 s
   - TestALegionBoardsSnapshotAndDeltasLandOnItsGET  # 1.1 s
   - TestALegionIssueViewNamesItsIssueAndNothingElse  # 0.0 s
@@ -2817,7 +2805,6 @@
   - TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch  # 0.6 s
   - TestTheIssueListAnswersWhatMainsStatementDid  # 3.5 s
   - TestTheKeywordFillWritesWhileTheServerAnswers  # 12.8 s
-  - TestTheLabelsRemovalNeedsTheScopeUnderALabelledParentToo  # 1.1 s
   - TestTheLatestVersionsStoresHoldNoWordOfAPendingInsertOnceItsDeleteCommits  # 1.4 s
   - TestTheLegionBoardOfADaemonThatNeverAnsweredIsEmptyWithItsFailure  # 0.7 s
   - TestTheLegionReadMatchesACapturedDaemonState  # 0.0 s

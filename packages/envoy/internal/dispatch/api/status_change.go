@@ -542,7 +542,7 @@ func (s *server) planStatusChangeUnderLocks(
 			return !access.CredentialCovers(credential, row.project, row.private)
 		})
 	}
-	writes := issueWritePlan{steps: make([]issueWriteStep, 0, len(steps)), options: change.statusChangeOptions}
+	writes := issueWritePlan{steps: make([]issueWriteStep, 0, len(steps))}
 	planned := steps[:0]
 	for _, step := range steps {
 		if leftOut[step.key] {
@@ -848,7 +848,7 @@ func (run *statusChangeRun) call(step statusChangeStep, fence *issueWriteFence, 
 		outliving:   run.outliving,
 		adviceRoute: run.adviceRoute,
 		step: &issueWriteCallStep{
-			named: run.key, fence: fence, claim: claim, sweepsLater: step.key == run.key, options: run.change.statusChangeOptions,
+			named: run.key, fence: fence, claim: claim, sweepsLater: step.key == run.key,
 		},
 	}
 	if step.reparent {

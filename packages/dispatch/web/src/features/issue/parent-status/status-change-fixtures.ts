@@ -35,16 +35,9 @@ const FIXTURES = join(
 /** The names of the recorded answers, each the file the Go test writes without its `.json`:
  *  `changed` (ACME-2 to `in_progress` with `include_parent` and `unlink_children`), `dry-run`
  *  (ACME-4 to `done` with `include_children`, a dry run), `conflict` (ACME-4 to `done` with no
- *  option, a child in work), `browser-only` (the same with `include_children` from a token),
- *  `conflict-midway` (a call refused after its first step) and `stale` (a stale
- *  `expected_sequence`). */
-type StatusChangeFixture =
-  | "browser-only"
-  | "changed"
-  | "conflict"
-  | "conflict-midway"
-  | "dry-run"
-  | "stale";
+ *  option, a child in work), `conflict-midway` (a call refused after its first step) and `stale`
+ *  (a stale `expected_sequence`). */
+type StatusChangeFixture = "changed" | "conflict" | "conflict-midway" | "dry-run" | "stale";
 
 /** Each recorded answer's text, read from its file once. Each call parses it anew, so no test
  *  changes what another reads. */
@@ -67,9 +60,7 @@ export function fixtureAnswer(name: "changed" | "dry-run"): StatusChangeAnswer {
 }
 
 /** The refusal of `name`, as the page's client rejects with it. */
-export function fixtureRefusal(
-  name: "browser-only" | "conflict" | "conflict-midway" | "stale"
-): ApiError {
+export function fixtureRefusal(name: "conflict" | "conflict-midway" | "stale"): ApiError {
   const { body, status } = recorded(name);
   return new ApiError(status, body as ConstructorParameters<typeof ApiError>[1]);
 }

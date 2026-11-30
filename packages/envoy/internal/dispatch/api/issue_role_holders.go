@@ -30,24 +30,21 @@ import (
 // or, on a project that records proven sessions, for a credential that does not prove the session
 // (dispatch://INFRA-3994). The release before it stored the role the request named.
 //
-// With DISPATCH_LEGION_STATUS_SCOPE on, only a Legion daemon's own broker token can publish. It
-// must hold model.ScopeLegionStatus. It must prove session legion-daemon:<project> of the issue's
-// project, or prove session legion-daemon:<P> of another project's daemon and name that project
-// P (isIssueDaemon). The route refuses any other credential with 403 ROLE_HOLDER_FORBIDDEN before
-// it opens a transaction. With the setting off, the actor must still name the daemon's session, on
-// the daemon's own broker token, which holds legion-status and proves that session, or on a bearer
+// Only a Legion daemon that writes the issue's records publishes its set (isIssueDaemon). The
+// actor must name the session of the issue's project's daemon, legion-daemon:<project>, on the
+// daemon's own broker token, which holds legion-status and proves that session, or on a bearer
 // that proves no session of its own and acts for no person, such as the shared token, which names
 // that session in the body (bearerSessionActor); or the session of another project's daemon that
-// the request's broker token proves while it holds legion-status (isIssueDaemon). A credential that
-// acts for a person, a personal token among them, is refused 403 ROLE_HOLDER_FORBIDDEN whatever
-// session it names. The project's proven_sessions setting refuses the unproven actor with 403
+// the request's broker token proves while it holds legion-status and names that project. The
+// route refuses any other actor with 403 ROLE_HOLDER_FORBIDDEN before it opens a transaction. A
+// credential that acts for a person, a personal token among them, is refused so whatever session
+// it names. The project's proven_sessions setting refuses the unproven actor with 403
 // ROLE_HOLDER_NOT_PROVEN.
 //
-// Each accepted publication marks the issue's project in project_role_holder_marks, even if it
-// lists no holders. The document-writer guard reads that mark. Each stored pair also records
-// whether a daemon's own token published it (issue_role_holders.daemon_proven): the issue's own
-// daemon's, or another project's daemon's. A publication
-// sets that mark even on a pair it keeps. The status guard trusts only marked architect pairs.
+// The stored set is the whole of what a publication writes: it marks no project and records
+// nothing of its credential on a pair. The table project_role_holder_marks and the column
+// issue_role_holders.daemon_proven stay in the schema for a later release to drop; the route
+// neither writes nor reads them, so a pair it inserts takes daemon_proven's default, false.
 //
 // A claim ends when the daemon retires it, fails it or suspends it by any source but the idle
 // release. The session of an ended claim leaves the set only when the daemon's next publication
@@ -294,18 +291,14 @@ func (s *server) putIssueRoleHolders(w http.ResponseWriter, r *http.Request) {
 
 // putIssueRoleHoldersFrom publishes the session of each role of an issue, the set input names,
 // which both versions' PUT make. It reads the request's credential as optionalActor resolved it
-// (requestWriter), and refuses what requireActor refuses. The credential is a daemon's own when it
-// holds model.ScopeLegionStatus and proves the session legion-daemon:<project> of the issue's
-// project, or proves the session legion-daemon:<P> of another project's daemon and names that
-// project P (isIssueDaemon). With Deps.LegionStatusScope on, every other credential is refused 403
-// ROLE_HOLDER_FORBIDDEN. With it off, the actor must be that session (this file's comment).
+// (requestWriter), and refuses what requireActor refuses. An actor that is not a daemon that
+// writes the issue's records (isIssueDaemon) is refused 403 ROLE_HOLDER_FORBIDDEN (this file's
+// comment).
 //
 // The daemon sends the issue's whole set, so the transaction deletes each stored pair that the
 // body does not name, then inserts the pairs that are not stored yet. A pair that changed is
 // deleted before the insert, so the insert meets neither key of the table, and a pair that did not
-// change keeps its recorded_at. The delete statement writes daemon_proven, whether the credential
-// is the daemon's own, on each stored pair the body keeps, and the insert writes it on each pair it
-// adds, with the setting on or off. The answer does not carry the mark.
+// change keeps its recorded_at.
 //
 // The body is checked whole before the transaction opens: each role is a role of an issue
 // (legionrole.IsRole: one of Legion's six or a role the deployment defines), once, and each
@@ -314,16 +307,12 @@ func (s *server) putIssueRoleHolders(w http.ResponseWriter, r *http.Request) {
 // an index of the table, whose check takes the same roles. On a project whose proven_sessions is
 // on, a write whose credential does not prove its actor's session, the session of the issue's
 // project's daemon or of another project's daemon (isIssueDaemon), is 403 ROLE_HOLDER_NOT_PROVEN,
-// after those refusals; a write the route takes marks the issue's project in its transaction
-// (project_role_holder_marks).
+// after those refusals.
 //
 // unchanged, where it is given, is asked of the stored set once the body has passed every check:
 // true answers that set and writes nothing, which is the no-op PUT of /api/v2
-// (putIssueRoleHoldersV2), once the proof the write would ask for has been asked too, and only on
-// a project a publication has marked already and where every stored pair's daemon_proven is what
-// this write would write: a publication of an unmarked project is a write, which marks it, and so
-// is one that would change a pair's mark. /api/v1 gives none, and runs the write whatever the
-// stored set is.
+// (putIssueRoleHoldersV2), once the proof the write would ask for has been asked too. /api/v1
+// gives none, and runs the write whatever the stored set is.
 func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request, input issueRoleHoldersInput, unchanged func(stored issueRoleHolders) bool) {
 	writer, err := s.requestWriter(r, input.Actor)
 	if err != nil {
@@ -332,23 +321,9 @@ func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request,
 	}
 	key := r.PathValue("key")
 	daemon := legionDaemonSessionOf(key)
-	credential := writer.credential
 	// Whether the actor is a daemon that writes the issue's records: the issue's project's daemon,
 	// or another project's daemon whose broker token proves its session and names its project.
-	issueDaemon := s.isIssueDaemon(r, writer.actor, key)
-	// A daemon's own token: it holds legion-status, which the broker grants to a daemon's token
-	// alone, and proves the session of the issue's project's daemon, or that of another project's
-	// daemon whose project it names. Such a token's actor is the session it proves.
-	daemonProven := credential != nil && credential.Holds(model.ScopeLegionStatus) &&
-		(credential.Session == daemon || issueDaemon)
-	if s.deps.LegionStatusScope {
-		if !daemonProven {
-			writeError(w, r, apicode.RoleHolderForbidden, fmt.Sprintf(
-				"only a Legion daemon's own broker token publishes the roles of %s. It holds the %s scope, and it proves session %s, or it proves session legion-daemon:<P> and names project P.",
-				key, model.ScopeLegionStatus, daemon))
-			return
-		}
-	} else if !issueDaemon {
+	if !s.isIssueDaemon(r, writer.actor, key) {
 		writeError(w, r, apicode.RoleHolderForbidden, fmt.Sprintf(
 			"only a Legion daemon names the sessions that hold the roles of %s: the daemon of project %s, as session %s on a credential that acts for no person or on its own broker token, which holds %s and proves that session, or another project's daemon, as session legion-daemon:<P> with a broker token that holds %s, names P and proves that session.",
 			key, legionProjectOf(key), daemon, model.ScopeLegionStatus, model.ScopeLegionStatus))
@@ -401,13 +376,11 @@ func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request,
 		}
 		if found && unchanged(stored) {
 			var project string
-			var provenSessions, marked, pairsMarked bool
+			var provenSessions bool
 			if err := s.deps.Store.Pool.QueryRow(r.Context(), `
-				select i.project_key, p.proven_sessions,
-					exists (select 1 from project_role_holder_marks m where m.project_key = i.project_key),
-					not exists (select 1 from issue_role_holders h where h.issue_key = i.key and h.daemon_proven <> $2)
+				select i.project_key, p.proven_sessions
 				from issues i join projects p on p.key = i.project_key where i.key = $1
-			`, key, daemonProven).Scan(&project, &provenSessions, &marked, &pairsMarked); err != nil {
+			`, key).Scan(&project, &provenSessions); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
@@ -415,10 +388,8 @@ func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request,
 				writeRoleHoldersNotProven(w, r, project, key)
 				return
 			}
-			if marked && pairsMarked {
-				WriteJSON(w, http.StatusOK, stored)
-				return
-			}
+			WriteJSON(w, http.StatusOK, stored)
+			return
 		}
 	}
 
@@ -462,21 +433,12 @@ func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request,
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// Mark the project even if the body lists no holders. Update the provenance of each
-	// retained pair only when it changes. Delete the omitted pairs, which are separate rows.
-	// Keep all three operations in one statement so no statement is added to the transaction ID window.
+	// Delete the pairs the body does not name, which are separate rows.
 	if _, err := tx.Exec(r.Context(), `
-		with marked_project as (
-			insert into project_role_holder_marks (project_key) values ($5) on conflict do nothing
-		), marked_pairs as (
-			update issue_role_holders set daemon_proven = $4
-			where issue_key = $1 and daemon_proven <> $4
-			  and (role, session) in (select * from unnest($2::text[], $3::text[]))
-		)
 		delete from issue_role_holders
 		where issue_key = $1
 		  and (role, session) not in (select * from unnest($2::text[], $3::text[]))
-	`, issue, roles, sessions, daemonProven, project); err != nil {
+	`, issue, roles, sessions); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -484,11 +446,11 @@ func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request,
 	// only when there is a pair to write.
 	if len(holders) > 0 {
 		if _, err := tx.Exec(r.Context(), `
-			insert into issue_role_holders (issue_key, role, session, daemon_proven)
-			select $1::text, published.role, published.session, $4::boolean
+			insert into issue_role_holders (issue_key, role, session)
+			select $1::text, published.role, published.session
 			from unnest($2::text[], $3::text[]) as published(role, session)
 			on conflict (issue_key, role) do nothing
-		`, issue, roles, sessions, daemonProven); err != nil {
+		`, issue, roles, sessions); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
