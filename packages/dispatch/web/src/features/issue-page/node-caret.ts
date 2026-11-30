@@ -747,6 +747,9 @@ function keyAtBlock(
  * scrolled only as far as brings the box on screen, the body running on under the foot's box.
  *
  * With `at`, it holds the box as above but scrolls only the box, to put the caret's line at `at.y`.
+ * A block near the document's start or end can stand where the box's scroll range does not reach,
+ * so the box is padded at its top or its foot by the room that scroll lacks, as CodeMirror's
+ * `scrollPastEnd` gives an editor room past its last line; with no `at`, as for Enter, it has none.
  * Answers what drops that second look.
  */
 export function holdEditorAtBlock(host: HTMLElement, blockId: string | undefined, at?: CaretAt) {
@@ -757,9 +760,19 @@ export function holdEditorAtBlock(host: HTMLElement, blockId: string | undefined
   const place = () => {
     holdBoxInRow(host, box, least, at === undefined);
     const block = blockIn(box, blockId);
+    // The room a press's scroll is given, read again from none at each look.
+    box.style.paddingTop = box.style.paddingBottom = "";
     if (at !== undefined) {
       const caret = block === null ? null : caretBox(placeAt(block, at));
-      if (caret !== null) box.scrollTop += (caret.top + caret.bottom) / 2 - at.y;
+      if (caret === null) return;
+      const to = box.scrollTop + (caret.top + caret.bottom) / 2 - at.y;
+      // The box is at most `maxHeight` tall, its padding in it, so the room at its foot is what
+      // the scroll needs past the range its content gives it at that height, in whole pixels:
+      // `scrollHeight` is one, and a padding of a fraction more can leave the range a pixel short.
+      const short = to - (box.scrollHeight - Number.parseFloat(box.style.maxHeight));
+      if (to < 0) box.style.paddingTop = `${-to}px`;
+      else if (short > 0) box.style.paddingBottom = `${Math.ceil(short)}px`;
+      box.scrollTop = Math.max(0, to);
       return;
     }
     if (block !== null) scrollElementToTop(block, box);
