@@ -2096,7 +2096,9 @@ test.skipIf(skip)(
 // WAITING verdict — and nothing else — buys one steered turn. Two host behaviours carry it, and
 // only the real binary can say either: an ephemeral call is served as a Messages request over a
 // snapshot of the conversation that the transcript never keeps, and a `triggerTurn` continuation
-// of an agent-attributed custom message re-enters no `before_agent_start`, so it arms no period.
+// of an agent-attributed custom message arms no period: the pinned Oh My Pi runs no
+// `before_agent_start` for it, and a pin that carries INFRA-6536's Oh My Pi member runs it with
+// reason "wake" and an empty prompt, on which pi-envoy's handler returns at once.
 // The check the period owes is re-armed by the agent's own work, and a continuation that only
 // replies calls no tool, so it owes none: those two together are why the nudge cannot nudge
 // itself. If either changed, an ordinary session would nudge itself to the per-period cap after

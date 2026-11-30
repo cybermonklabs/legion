@@ -5624,8 +5624,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   }
 
   // A typed user turn begins one nudge period. The shared arming path also handles a
-  // person-authored Dispatch card before its agent-initiated run starts; cards do not fire
-  // `before_agent_start` on the host.
+  // person-authored Dispatch card before its agent-initiated run starts. The pinned Oh My Pi runs
+  // no `before_agent_start` for a card's run; a pin that carries INFRA-6536's Oh My Pi member
+  // runs it for every run a message starts, with reason "wake" and an empty prompt, which this
+  // handler returns from at once, so neither pin arms a period here for a card.
   pi.on("before_agent_start", async (event, context) => {
     if (event.prompt.trim() === "") return undefined;
     await armAskAwarenessForPersonInput(context);

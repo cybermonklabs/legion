@@ -759,6 +759,16 @@ export default function legionExtension(pi: PiApi): void {
       logger.error(refusal);
       exitProcess(1);
     }
+    // The `legion` tool is in the session's tools from its first request (C4 of
+    // `infra-6536-prefix-causes-omp.test.ts`). The claim's boot below can outlast Oh My Pi's
+    // 30-second budget for a `session_start` handler, since `register` has no deadline and `ready`
+    // is retried for about a minute, and the cards the session holds then start its first run: a
+    // tool turned on after the boot joined the tools and the Tool Inventory at a later request,
+    // which wrote the whole prompt cache again. Until the claim registers, the tool answers each
+    // call with its refusal (`registerLegionTool`), and a boot that fails takes it off again
+    // (`bootHoldingLegionTool`).
+    registerLegionTool();
+    await activateLegionTool();
     // Every Legion session watches its own tool calls; a subagent's instance returned above. The
     // sweep has a managed interval of its own, a quarter of the ladder's step gap and never more
     // than 5 s apart, which bounds how late a stuck call or a due step is found against a gap
@@ -770,7 +780,7 @@ export default function legionExtension(pi: PiApi): void {
     // controller operations (`OPERATIONS.controller` in `src/tools.ts`); each but `read_state`
     // mints its own controller grant.
     if (session.kind === "controller") {
-      await controllerSession.handleSessionStart(context);
+      await bootHoldingLegionTool(() => controllerSession.handleSessionStart(context));
       // The controller reports no activity — the daemon releases no pod of its — so it has no
       // managed interval of its own beside the stall watch's sweep above.
     } else {
@@ -790,7 +800,7 @@ export default function legionExtension(pi: PiApi): void {
           triggerTurn: false,
         });
       }
-      await claimSession.bootstrap(context);
+      await bootHoldingLegionTool(() => claimSession.bootstrap(context));
       // The claim is registered. A phase worker relaunched owing work gets its reminder from a
       // timer, since nothing else would wake it; the daemon's answer when the timer is due says
       // whether it is owed. The guard drops that timer when any turn started meanwhile, which is
@@ -806,8 +816,8 @@ export default function legionExtension(pi: PiApi): void {
        * already makes.
        *
        * The measurement's input is snapshotted here, since the host's accessors answer only from
-       * a handler and throw at factory time, and it is read before `registerLegionTool()` below,
-       * so the rows see the tool surface `session_start` exposes.
+       * a handler and throw at factory time. The `legion` tool was turned on at the top of this
+       * handler, so the rows see the tool surface `session_start` exposes.
        */
       const capabilityClaim = claimSession.capability(context.sessionManager.getSessionId());
       let capabilitySchedule: CapabilitySchedule | undefined;
@@ -859,8 +869,6 @@ export default function legionExtension(pi: PiApi): void {
     // relaunched into a session that fell back down the model chain comes back with the due time
     // of its return and how often each model's wait has doubled (src/model-fallback.ts).
     restoreModelFallback(context);
-    registerLegionTool();
-    await activateLegionTool();
   });
 
   // A prompt (the daemon's task as an RPC `prompt`, or a person's direct message pi-envoy
@@ -869,12 +877,16 @@ export default function legionExtension(pi: PiApi): void {
   // after it off the branch. before_agent_start runs after that recovery, so it puts the notice
   // back into the run's messages when the branch no longer holds this process's copy, a notice an
   // earlier recreation saved not counting, and the run saves it on the branch. An Envoy card,
-  // sent with triggerTurn, starts its turn with neither the recovery nor before_agent_start, so
-  // its branch keeps the saved copy.
+  // sent with triggerTurn, starts its run with no recovery, so its branch keeps the saved copy.
+  // The pinned Oh My Pi runs no before_agent_start for that run either. A pin that carries
+  // INFRA-6536's Oh My Pi member runs it for every run a message starts (a card's, an IRC wake's,
+  // a background job's result's), with reason "wake" and an empty prompt, and ignores the
+  // `message` the handler returns there; on such a run this handler finds the copy session_start
+  // sent still on the branch and returns nothing.
   //
-  // It is also one of the triggers of the model fallback's return, the one for the first request
-  // of a run a prompt starts; `ModelFallback.maybeRestore` (src/model-fallback.ts) states the
-  // rule.
+  // It is also one of the triggers of the model fallback's return: the one for the first request
+  // of a run a prompt starts, and, on a pin that carries that member, of a run a message starts;
+  // `ModelFallback.maybeRestore` (src/model-fallback.ts) states the rule.
   let resentNoticeId: string | undefined;
   pi.on("before_agent_start", async (_event, context) => {
     if (await modelFallbackSession(context)) await modelFallback.maybeRestore(context);
@@ -1079,6 +1091,33 @@ export default function legionExtension(pi: PiApi): void {
     const activeTools = pi.getActiveTools();
     if (activeTools.includes("legion")) return;
     await pi.setActiveTools([...activeTools, "legion"]);
+  };
+
+  const deactivateLegionTool = async (): Promise<void> => {
+    const activeTools = pi.getActiveTools();
+    if (!activeTools.includes("legion")) return;
+    await pi.setActiveTools(activeTools.filter((tool) => tool !== "legion"));
+  };
+
+  /**
+   * A Legion session's claim boot at `session_start`, which runs with the `legion` tool already
+   * on. A boot that fails takes the tool off again before its error ends the handler, since no
+   * session whose boot failed held the tool before the tool came first: an outage at the
+   * registration (a 5xx, a 408, a 429, or a request that never reached the daemon), which leaves
+   * the process to the daemon's registration deadline, and a boot token that cannot be read. A
+   * registration the daemon refuses, a failure after a registration, and a failed claim of the
+   * controller the daemon launched exit the process inside the boot (`exitAfterHostStop`); a
+   * test's stand-in for that exit throws, and ends here the same way. One that comes once the
+   * host's stop has begun settles the boot and leaves the tool on until that stop ends the
+   * process, as such a session held it before.
+   */
+  const bootHoldingLegionTool = async (boot: () => Promise<void>): Promise<void> => {
+    try {
+      await boot();
+    } catch (error) {
+      await deactivateLegionTool();
+      throw error;
+    }
   };
 
   // The session the tool answers for: a claim's (a root architect's, a sub-architect's or a phase

@@ -964,9 +964,11 @@ test.skipIf(skip)(
         // first turn, and the return is the second.
         await life.modelChanges(1, 2);
         servedAtReturn = life.served.length;
-        // A card is an agent-attributed wake: the host starts its run with no
-        // `before_agent_start`, and reads the run's model before the `context` hook of its first
-        // request runs. So that request goes to the model the session was left on while idle.
+        // A card is an agent-attributed wake: the pinned host starts its run with no
+        // `before_agent_start` (a pin that carries INFRA-6536's Oh My Pi member runs it, with
+        // reason "wake", before the run's first request), and reads the run's model before the
+        // `context` hook of its first request runs. So that request goes to the model the session
+        // was left on while idle.
         first = life.served.length;
         await life.card(summary);
       },
@@ -1034,8 +1036,9 @@ test.skipIf(skip)(
         // refusal, the pane's third turn; a pane that never comes back fails this wait at the
         // row's deadline, naming it.
         await life.modelChanges(3, 2);
-        // The job's result is an agent-attributed wake, as a card is: no `before_agent_start`,
-        // and the run's model read before the `context` hook of its first request runs.
+        // The job's result is an agent-attributed wake, as a card is: on the pinned host no
+        // `before_agent_start` (on a pin that carries INFRA-6536's Oh My Pi member, one with reason
+        // "wake"), and the run's model read before the `context` hook of its first request runs.
         first = life.served.length;
         const runs = life.runs();
         await writeFile(path.join(life.workspace, release), "");

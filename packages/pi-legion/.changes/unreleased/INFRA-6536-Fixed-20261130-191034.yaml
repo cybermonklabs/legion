@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A Legion session's first request carries the `legion` tool (dispatch://INFRA-6536). The tool was
+  turned on only once the claim's boot had answered, which can outlast Oh My Pi's 30-second budget
+  for a `session_start` handler; the cards the session held then started its first run without the
+  tool, and a later request added it to the tools and the Tool Inventory, so the provider wrote the
+  whole prompt to its cache again. The tool is now on from the start of `session_start` and answers
+  each call with its refusal until the claim registers; a boot that fails turns it off again.
+time: 2026-11-30T19:10:34Z
+custom:
+  Issue: INFRA-6536

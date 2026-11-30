@@ -1884,7 +1884,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     expect(Bun.inspect(refusal)).not.toContain("/nonexistent/legion-secrets/tester");
     expect(daemonRequests(pane.requests)).toEqual([]);
   });
-  test("registers the legion tool, and only it, once a sub-architect's claim boots", async () => {
+  test("registers the legion tool, and only it, at a sub-architect's session start", async () => {
     const pane = await claimPane({ role: "architect" });
     const toolsBeforeBoot = pane.tools.length;
 
@@ -1953,13 +1953,47 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       order.indexOf("fetch:/legion/v1/claims/register")
     );
   });
-  test("registers no legion tool until a session's claim boots", async () => {
+  test("registers no legion tool when the extension loads, before any session starts", async () => {
     const fixture = await createPi();
 
     legionExtension(fixture.pi);
 
     expect(fixture.tools.find((tool) => tool.name === "legion")).toBeUndefined();
   });
+  // The tool is on before the claim's boot has answered, so a session's first request holds it
+  // however long the boot takes (C4 of `infra-6536-prefix-causes-omp.test.ts`), and a boot that
+  // fails turns it off again, as no session whose boot failed held it before: a refusal, which
+  // exits, and an outage, which leaves the process to the daemon's registration deadline.
+  for (const [status, exits] of [
+    [403, [1]],
+    [503, []],
+  ] as const) {
+    test(`turns the legion tool on before claims/register answers, and a ${status} there turns it off again`, async () => {
+      const registering = Promise.withResolvers<void>();
+      const answer = Promise.withResolvers<Response>();
+      const pane = await claimPane({
+        role: "implementer",
+        sessionId: `ses_tool_before_boot_${status}`,
+        register: () => {
+          registering.resolve();
+          return answer.promise;
+        },
+      });
+
+      const started = pane.start().then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      await registering.promise;
+      expect(pane.tools.filter((tool) => tool.name === "legion")).toHaveLength(1);
+      expect(pane.activeTools).toContain("legion");
+
+      answer.resolve(Response.json({ error: "refused" }, { status }));
+      expect(await started).toBeInstanceOf(Error);
+      expect(pane.exits).toEqual([...exits]);
+      expect(pane.activeTools).not.toContain("legion");
+    });
+  }
 
   describe("a phase worker left idle with its phase open", () => {
     // What OMP hands the hooks: the daemon's assignment arrives as a user message (its RPC
