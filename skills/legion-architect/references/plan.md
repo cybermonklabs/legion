@@ -13,7 +13,7 @@ The plan is the issue's `plan.md` document (`dispatch artifact` on the issue).
 In this release it holds one `plan_task` block, the issue's one task:
 
 ```markdown
-:::plan_task{#a steps="implementer reviewer"}
+:::plan_task{#a steps="implementer reviewer" size="2h"}
 What the task must deliver. What the steps after the first need to know, since no planner step
 writes it for them. For each step, a fresh agent or the agent of an earlier step, and why.
 :::
@@ -21,6 +21,10 @@ writes it for them. For each step, a fresh agent or the agent of an earlier step
 
 - Give the block `serves` naming the spec's `requirement` blocks, as a planner's task does, so the issue's coverage counts it.
   A change of `serves` alone changes no task.
+
+- Give the block `size`, the task's estimate: its expected working time, in minutes or hours (`45m`, `2h`, `1h30m`), never in days.
+  Write `size` only where the block schema takes a write of it: `curl -fsS "$DISPATCH_URL/api/v1/schema/blocks" | jq '{version, size: (.types[] | select(.name == "plan_task") | .attributes.size)}'` prints a `size` whose `creatable_since`, 1 where it gives none, is at most `version`.
+  Elsewhere Dispatch refuses the attribute, and with it the whole upload: leave `size` out of the block, and write a `Size: 2h` line in the task's text.
 
 - This release gives each role one agent for each issue, the session that role keeps until the issue leaves the workflow.
   It cannot carry out your choice of a fresh or an earlier agent yet; write the choice all the same, because retro rates the plan's steps and the agent that worked each against it.
