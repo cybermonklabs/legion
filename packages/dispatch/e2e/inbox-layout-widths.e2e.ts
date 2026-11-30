@@ -222,6 +222,11 @@ test("the Inbox has two layouts: side by side from one split width of at most 11
       await page.setViewportSize({ height: HEIGHT, width });
       layouts.set(width, await layoutNow(page));
     }
+    // The owner's own width, a third of an ultrawide, is named on its own: the list below names
+    // only the first widths that read neither layout.
+    expect
+      .soft(layouts.get(1146), `the layout at 1146x${HEIGHT}, a third of an ultrawide`)
+      .toBe("side");
     const others = [...layouts].filter(([, layout]) => layout !== "side" && layout !== "phone");
     expect(
       others.slice(0, 5).map(([width, layout]) => `at ${width}x${HEIGHT}: ${layout}`),
@@ -453,6 +458,8 @@ test("from the split width to 2560 px the Inbox leaves no empty band wider than 
 
 /** What one phone row must hold, by the item it lists. */
 interface PhoneRowWant {
+  /** Who wrote what the row shows, as the row names them. */
+  readonly author: string;
   /** The issue's key, the project document's name, or nothing for an item with neither. */
   readonly key: string | undefined;
   readonly kind: string;
@@ -465,14 +472,14 @@ interface PhoneRowWant {
 /**
  * What a phone row draws against what it must hold: every visible text and picture of the row in
  * reading order, each named as the part it belongs to, and the first rule the row breaks, or
- * undefined. The parts are known by what they say - who wrote by the agent's name, the key by its
+ * undefined. The parts are known by what they say - who wrote by their name, the key by its
  * words, the age by its `time`, the urgency mark by its word, the approval mark by the issue page's
  * words, the text by the item's own words - so a part the row draws that is none of them is a
  * part the row must not hold.
  */
 function phoneRowBreak(page: Page, id: string, want: PhoneRowWant): Promise<string | undefined> {
   return page.locator(`[data-inbox-row="${id}"]`).evaluate(
-    (row, { approvalWords, author, want }) => {
+    (row, { approvalWords, want }) => {
       const approval = new RegExp(approvalWords);
       const fold = (words: string) => words.replace(/\s+/g, " ").trim();
       const unseen = (element: Element | null): boolean => {
@@ -487,12 +494,14 @@ function phoneRowBreak(page: Page, id: string, want: PhoneRowWant): Promise<stri
         }
         return false;
       };
-      /** The part of `box` the row's scrollers and cuts leave drawn, or null. */
-      const drawn = (element: Element, box: DOMRect) => {
+      /** The part of `box` the row's scrollers and cuts leave drawn, or null. A text's own element
+       *  cuts it too (`ownCut`): a row's text clamped to two lines draws no third. */
+      const drawn = (element: Element, box: DOMRect, ownCut = false) => {
         let [from, to, high, low] = [box.left, box.right, box.top, box.bottom];
         for (let at: Element | null = element; at !== null; at = at.parentElement) {
           const style = getComputedStyle(at);
-          if (at === element || (style.overflowX === "visible" && style.overflowY === "visible")) {
+          const visible = style.overflowX === "visible" && style.overflowY === "visible";
+          if ((at === element && !ownCut) || visible) {
             continue;
           }
           const cut = at.getBoundingClientRect();
@@ -541,11 +550,11 @@ function phoneRowBreak(page: Page, id: string, want: PhoneRowWant): Promise<stri
         if (parent === null || words === "" || unseen(parent)) continue;
         const range = document.createRange();
         range.selectNodeContents(node);
-        const lines = [...range.getClientRects()].flatMap((box) => drawn(parent, box) ?? []);
+        const lines = [...range.getClientRects()].flatMap((box) => drawn(parent, box, true) ?? []);
         if (lines.length === 0) continue;
         const owner = parent.closest("[data-agent-name]");
         let part: Part | undefined;
-        if (owner !== null && row.contains(owner)) part = "author";
+        if ((owner !== null && row.contains(owner)) || words === want.author) part = "author";
         else if (parent.closest("time") !== null) part = "age";
         else if (/^(Blocking|High|Medium|Low)$/.test(words)) part = "urgency";
         else if (approval.test(words)) part = "approval";
@@ -583,7 +592,7 @@ function phoneRowBreak(page: Page, id: string, want: PhoneRowWant): Promise<stri
         const [before, after] = [pieces[index - 1], pieces[index]];
         if (before === undefined || after === undefined) continue;
         if (order.indexOf(after.part) < order.indexOf(before.part)) {
-          return `on the ${want.kind} row the ${named(after.part)} "${after.words}" stands before the ${named(before.part)} "${before.words}"`;
+          return `on the ${want.kind} row the ${named(before.part)} "${before.words}" stands before the ${named(after.part)} "${after.words}", which comes first`;
         }
       }
       const words = (part: Part) =>
@@ -593,8 +602,8 @@ function phoneRowBreak(page: Page, id: string, want: PhoneRowWant): Promise<stri
             .map((piece) => piece.words)
             .join(" ")
         );
-      if (words("author") !== author) {
-        return `the ${want.kind} row names "${words("author")}" as who wrote, not "${author}"`;
+      if (words("author") !== want.author) {
+        return `the ${want.kind} row names "${words("author")}" as who wrote, not "${want.author}"`;
       }
       if (words("key") !== (want.key ?? "")) {
         return `the ${want.kind} row's key reads "${words("key")}", not "${want.key ?? ""}"`;
@@ -611,7 +620,7 @@ function phoneRowBreak(page: Page, id: string, want: PhoneRowWant): Promise<stri
         return `the ${want.kind} row draws its text on ${textLines.size} lines, not 2`;
       return undefined;
     },
-    { approvalWords: APPROVAL_WORDS.source, author: AUTHOR, want }
+    { approvalWords: APPROVAL_WORDS.source, want }
   );
 }
 
@@ -687,10 +696,14 @@ test("a phone row holds who wrote, the key, the age, the item's marks and two li
     .poll(async () => (await getInbox()).some((ask) => ask.block_id === "rollout-order"))
     .toBe(true);
   const fold = (words: string) => words.replace(/\s+/g, " ").trim();
+  /** Who wrote, as a row names them: the seeded session by its title, a person by their login. */
+  const writer = (actor: { id: string; kind: string }) =>
+    actor.kind === "session" ? AUTHOR : actor.id;
   const wants = new Map<string, PhoneRowWant>();
   for (const ask of await getInbox()) {
     const kind = ask.kind === "approval" ? "approval" : ask.block_id ? "decision" : "question";
     wants.set(ask.id, {
+      author: writer(ask.author),
       key: ask.issue?.key ?? ask.issue_key ?? ask.document?.name ?? undefined,
       kind: ask.document === undefined ? kind : `${kind} on a document`,
       text: fold(ask.question),
@@ -702,6 +715,7 @@ test("a phone row holds who wrote, the key, the age, the item's marks and two li
     []) {
     const agent = thread.kind === "agent";
     wants.set(agent ? agentRowId(thread.thread_id) : replyRowId(thread.thread_id), {
+      author: writer(thread.reply.author),
       key: agent ? undefined : thread.issue?.key,
       kind: agent ? "agent" : "reply",
       text: fold(thread.reply.first_line),
