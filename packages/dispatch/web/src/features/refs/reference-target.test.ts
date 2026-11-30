@@ -101,6 +101,11 @@ function spyReads() {
       edges: [],
       node: { id: "CORE-1/spec#intro", kind: "block" },
     } as never),
+    // The names read of a document the issue's summary leaves out, which asks whether a delete
+    // marked it: nothing answers to any address here, so each is gone.
+    getReferenceTargets: spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => ({
+      targets: refs.map((ref) => ({ gone: true, kind: "artifact", name: "", ref })),
+    })),
   };
   restore = () => {
     for (const spy of Object.values(spies)) {

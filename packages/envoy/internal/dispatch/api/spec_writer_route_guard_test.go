@@ -57,22 +57,29 @@ const anchoredWriteExemption = "an anchored comment, ask or suggestion writes a 
 	"proposes a change to the architect; dispatch suggest posts on the two comment routes " +
 	"(packages/envoy-client/src/dispatch-commands/conversation.ts)"
 
+// testHookWriteExemption is why specWriterExempt leaves a test hook that reaches a document write
+// unchecked: routes() mounts it only when Deps.TestHooksEnabled is set.
+const testHookWriteExemption = "a test hook, mounted only with TestHooksEnabled"
+
 // specWriterExempt names every route that reaches a document write and is left unchecked, with
 // the reason it is left, each /api/v1 route beside its /api/v2 successor, which runs the same
 // handler work. A route here is held to two things (TestTheSpecWriterExemptionsStillHold):
 // the table serves it, so a renamed row leaves no reason pointing at nothing, and its path still
 // does not call the check, so an exemption that has stopped being true is deleted rather than left
-// to describe the opposite of what the handler does. No test hook reaches a document write today:
-// a hook that does goes in with the reason "a test hook, mounted only with TestHooksEnabled".
+// to describe the opposite of what the handler does. A test hook that reaches a document write goes
+// in with testHookWriteExemption: the ask repair's hook (repairIssueAsksHook) runs the repair the
+// boot and each interval run, which writes the issue's ask blocks (docs.WriteIssueAskStates).
 var specWriterExempt = map[string]string{
-	"POST /api/v1/issues/{key}/comments":   anchoredWriteExemption,
-	"POST /api/v1/artifacts/{id}/comments": anchoredWriteExemption,
-	"POST /api/v1/issues/{key}/asks":       anchoredWriteExemption,
-	"POST /api/v1/artifacts/{id}/asks":     anchoredWriteExemption,
-	"POST /api/v2/issues/{key}/comments":   anchoredWriteExemption,
-	"POST /api/v2/artifacts/{id}/comments": anchoredWriteExemption,
-	"POST /api/v2/issues/{key}/asks":       anchoredWriteExemption,
-	"POST /api/v2/artifacts/{id}/asks":     anchoredWriteExemption,
+	"POST /api/v1/issues/{key}/comments":        anchoredWriteExemption,
+	"POST /api/v1/artifacts/{id}/comments":      anchoredWriteExemption,
+	"POST /api/v1/issues/{key}/asks":            anchoredWriteExemption,
+	"POST /api/v1/artifacts/{id}/asks":          anchoredWriteExemption,
+	"POST /api/v1/issues/{key}/_test/ask-repair": testHookWriteExemption,
+	"POST /api/v2/issues/{key}/comments":        anchoredWriteExemption,
+	"POST /api/v2/artifacts/{id}/comments":      anchoredWriteExemption,
+	"POST /api/v2/issues/{key}/asks":            anchoredWriteExemption,
+	"POST /api/v2/artifacts/{id}/asks":          anchoredWriteExemption,
+	"POST /api/v2/_test/issues/{key}/ask-repair": testHookWriteExemption,
 }
 
 // TestEveryRouteThatWritesADocumentChecksItsWriter holds R1 of INFRA-4764 - on a Legion-run

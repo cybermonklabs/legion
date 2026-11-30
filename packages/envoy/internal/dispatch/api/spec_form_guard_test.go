@@ -24,11 +24,13 @@ import (
 // approval passes one of its two call sites: an approval request opens or is handed back in
 // requestApproval, the work both versions' route hands it (requestArtifactApproval at /api/v1,
 // requestArtifactApprovalV2 at /api/v2), an approval in a person's name is judged in
-// approvalDocuments, which gives the documents that approval covers, and a reopen or the repair
-// pass opens a withdrawn request again in prepareRestoration, through docs.WriteRestoredAsks,
-// which nothing else calls. Each writer of an approval in a person's name asks approvalDocuments:
-// a person's review in queueApprovalReviews, and the carry of an approval in carryBreaksForm, the
-// gate that writeCarriedReview asks. This test holds the code to that census.
+// approvalDocuments, which gives the documents that approval covers, and a reopen, the repair pass
+// or a document's restore opens a withdrawn request again in openRestoredRequests, which judges it
+// first, through docs.WriteRestoredAsks, which nothing else calls but the two restores themselves
+// (prepareRestoration, restoreDocumentAsks), for the asks that are no approval request. Each writer
+// of an approval in a person's name asks approvalDocuments: a person's review in
+// queueApprovalReviews, and the carry of an approval in carryBreaksForm, the gate that
+// writeCarriedReview asks. This test holds the code to that census.
 
 // asksTable names asks as a statement may write it: bare, schema-qualified, quoted, or both, as
 // reviewTable names artifact_reviews.
@@ -169,15 +171,17 @@ var askOpeningWriterCensus = map[string]string{
 // one function that gives the documents an approval in a person's name covers and judges each, so a
 // person's review and the carry's gate each call it, and nothing else judges such an approval. The
 // restore writes the asks it opens again twice, the asks that are no approval request and then the
-// requests that its judgment passes (prepareRestoration).
+// requests that its judgment passes: the issue's reopen and the repair pass (prepareRestoration) and
+// a document's restore (restoreDocumentAsks) each write the first themselves, and both hand the
+// requests to openRestoredRequests, which judges them (specFormOf) before it writes the second.
 var approvalCallers = map[string][]string{
 	"openApprovalAsk":           {"requestApproval"},
 	"renewApprovalAsk":          {"requestApproval"},
 	"docs.QueueReview(person)":  {"queueApprovalReviews"},
-	"docs.WriteRestoredAsks":    {"prepareRestoration", "prepareRestoration"},
+	"docs.WriteRestoredAsks":    {"openRestoredRequests", "prepareRestoration", "restoreDocumentAsks"},
 	"approvalDocuments":         {"carryBreaksForm", "queueApprovalReviews"},
 	"refuseSpecForm":            {"approvalDocuments", "requestApproval"},
-	"specFormOf":                {"getArtifactSpecForm", "prepareRestoration", "refuseSpecForm"},
+	"specFormOf":                {"getArtifactSpecForm", "openRestoredRequests", "refuseSpecForm"},
 	"docs: QueueReview(person)": {"writeCarriedReview"},
 	"docs: gate":                {"writeCarriedReview"},
 }
@@ -374,7 +378,8 @@ func plantedSource(t *testing.T, code string) moduleSource {
 
 // Every statement of the module that opens an ask is one of the six writers of the census, and only
 // requestApproval, the work of both versions' route, opens or hands back an approval request, only
-// prepareRestoration writes a withdrawn ask open again, and only queueApprovalReviews writes a
+// the restores (prepareRestoration, restoreDocumentAsks, and openRestoredRequests for the approval
+// requests of both) write a withdrawn ask open again, and only queueApprovalReviews writes a
 // person's review, each beside its call of the form gate; a person's review and the carry judge the
 // documents of an approval by one function (approvalDocuments). A scan that read nothing names
 // fewer than six and fails; each control plants one writer the census must name, or one the

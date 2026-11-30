@@ -39,13 +39,16 @@ const LISTED: HandoffSummary = {
 // The reads a row spies on, each put back after it.
 let getHandoff: Mock<typeof api.getHandoff> | undefined;
 let summaries: Mock<typeof api.getIssueSummary> | undefined;
+let names: Mock<typeof api.getReferenceTargets> | undefined;
 beforeEach(() => {
   getHandoff = undefined;
   summaries = undefined;
+  names = undefined;
 });
 afterEach(() => {
   getHandoff?.mockRestore();
   summaries?.mockRestore();
+  names?.mockRestore();
 });
 
 /** Brings the place of every handoff the history watches within one screen of Details' view, as
@@ -362,6 +365,11 @@ describe("a handoff's values are drawn as lists and keys", () => {
       project: "ACME",
       status: "in_progress",
       title: "An issue",
+    }));
+    // They cite documents too, which those summaries leave out, so each asks the names read
+    // whether a delete marked it, which answers it gone.
+    names = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => ({
+      targets: refs.map((ref) => ({ gone: true, kind: "artifact", name: "", ref })),
     }));
     for (const captured of capturedBodies) {
       const body: Record<string, unknown> = JSON.parse(captured.body);

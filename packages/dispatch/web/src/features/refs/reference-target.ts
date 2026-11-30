@@ -505,14 +505,15 @@ export interface ReferenceData {
   /** Whether Dispatch answered that the target does not exist: the read of the record behind the
    *  reference answered 404 (a project with no architecture among them), or the read that lists
    *  it came back without it - an issue's artifacts with neither the slug nor, for a document, the
-   *  name an artifact reference writes (`artifactAtAddress`), and no mark of a delete in the names
-   *  read either (`documentDeletion`), a project's architecture without the component, Dispatch's
-   *  record of sessions without the session (one the registry lists, and one that ended, are both
-   *  known), the registry without a session that holds the role and the record's issue's
-   *  collaborators without it. False while loading and for any other failure, so a reference that
-   *  names a real target never loses its link to a slow or dropped read. The document editor
-   *  reads the same answer (`document-references.tsx`, through `useReferenceTarget`), so a comment
-   *  and the editor cannot disagree. */
+   *  name an artifact reference writes (`artifactAtAddress`), missing while the names read is out,
+   *  after it fails and when it answers the address gone, and not missing only once it answers the
+   *  document with the mark of a delete (`documentDeletion`), a project's architecture without the
+   *  component, Dispatch's record of sessions without the session (one the registry lists, and
+   *  one that ended, are both known), the registry without a session that holds the role and the
+   *  record's issue's collaborators without it. False while loading and for any other failure, so
+   *  a reference that names a real target never loses its link to a slow or dropped read. The
+   *  document editor reads the same answer (`document-references.tsx`, through
+   *  `useReferenceTarget`), so a comment and the editor cannot disagree. */
   readonly missing: boolean;
   /** The deletion of the comment or message a block reference's block belongs to: its graph
    *  node's mark, or - where the read answers that the block is gone, which leaves no node -
@@ -789,7 +790,10 @@ export function useReferenceData(
   // (`ReferenceTarget.deleted_at`, `deleted_by`). It is read only then, for that one address,
   // unpinned, since the mark is the document's whatever version a link pins, and kept fresh by
   // events as the summaries are (`EVENT_FRESH`): `artifact.removed` and `artifact.restored`
-  // refresh it.
+  // refresh it. The issue's summary that leaves the document out is the answer that it does not
+  // exist, so the link reads missing while this read is out, after it fails and when it answers
+  // the address gone; only its answer naming the document with a delete's mark makes the link a
+  // deleted document's (`missing` below).
   const absentDocument =
     route?.kind === "artifact" && issue?.data !== undefined && artifact === undefined
       ? route
@@ -935,7 +939,6 @@ export function useReferenceData(
       (route?.kind === "artifact" &&
         issue?.data !== undefined &&
         artifact === undefined &&
-        names?.isSuccess === true &&
         documentDeletion === null),
     block: blockData,
     blockDeletion,
