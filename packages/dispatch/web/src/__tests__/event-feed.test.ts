@@ -2027,15 +2027,19 @@ test("a priority.updated of a deleted priority refetches no issue read that does
 // The question-map reads a project.access_changed also refreshes (`questionMapTargets` in
 // `api/event-refresh.ts`, held by `api/question-map-refresh.test.ts`) are not among this page's
 // reads. The feed knows the type, so it is no unknown one, which would refresh every query.
-test("a project.access_changed refreshes only that project's access and token reads", () => {
+test("a project.access_changed refreshes the projects list and that project's access and tokens", () => {
   expect(refreshedReads(eventsByType["project.access_changed"])).toEqual([
     "projectAccess",
     "projectAccessTokens",
+    "projects",
   ]);
 });
 
-test("an access_group.changed refreshes only the access groups read", () => {
-  expect(refreshedReads(eventsByType["access_group.changed"])).toEqual(["accessGroups"]);
+test("an access_group.changed refreshes the access groups and projects lists", () => {
+  expect(refreshedReads(eventsByType["access_group.changed"])).toEqual([
+    "accessGroups",
+    "projects",
+  ]);
 });
 
 /** One event of every type the feed can carry, keyed by type so a new one fails to compile here
