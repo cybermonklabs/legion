@@ -281,6 +281,10 @@ const streamFullPrefix = "envoy: the message bus refused the message because its
 // again, which gets the copy once it can be read.
 const storedCopyUnreadablePrefix = "envoy: the stream already knows this message's id, and no stored copy of it was read"
 
+// lateFrameUnsettledPrefix starts a retryable 503 when the listener cannot confirm delivery
+// of a late role forward. The reason names the failed operation or the conflicting message.
+const lateFrameUnsettledPrefix = "envoy: delivery of the late role forward could not be confirmed"
+
 // earlierAttemptInProcessPrefix opens the body of the 503 a send or publish gets when its request
 // ended while the stream was still storing an earlier publish under the same message id
 // (errEarlierAttemptInProcess): an earlier attempt of the same message, this sender's or another
@@ -360,12 +364,15 @@ const grantGuardPrefix = "envoy: the role grant guard refused the claim because 
 // (bus.Reconnecting).
 //
 // A message the stream already held whose stored copy could not be read (errStoredCopyUnread) is
-// answered first of all, a 503 with Retry-After under storedCopyUnreadablePrefix, whatever the
-// read met: its error names a read's cause in its text and wraps none of it, so a read the server
-// denied is not the publish's 403, and the stored message is not lost to a refusal no retry gets
-// past. The body carries the reason once, after the prefix, without the sentinel's own words. A
-// read that met a NATS reconnect is this 503 too, and not the bus-unavailable one: its reason
-// says `bus: NATS is reconnecting`, as the read's own error does (bus.Client.NextStoredMessage).
+// answered ahead of the denial and the bus-unavailable answers, a 503 with Retry-After under
+// storedCopyUnreadablePrefix, whatever the read met: its error names a read's cause in its text
+// and wraps none of it, so a read the server denied is not the publish's 403, and the stored
+// message is not lost to a refusal no retry gets past. The body carries the reason once, after the
+// prefix, without the sentinel's own words. A read that met a NATS reconnect is this 503 too, and
+// not the bus-unavailable one: its reason says `bus: NATS is reconnecting`, as the read's own
+// error does (bus.Client.NextStoredMessage). A late role forward that cannot be confirmed
+// (errLateFrameUnsettled) gets the same response under lateFrameUnsettledPrefix and always
+// carries listenerwire.CodeMaybeStored.
 //
 // A publish that may have stored its message (mayHaveStored) is the 503 with
 // listenerwire.CodeMaybeStored, whichever answer ended it - a full stream's, or a refusal of the
@@ -375,15 +382,11 @@ const grantGuardPrefix = "envoy: the role grant guard refused the claim because 
 // earlierAttemptInProcessPrefix unless the stream also said it is full: the stream may still store
 // that earlier attempt.
 func writeBusUnavailable(w http.ResponseWriter, err error) int {
-	if errors.Is(err, errStoredCopyUnread) {
-		w.Header().Set("Retry-After", "1")
-		reason := strings.TrimPrefix(err.Error(), errStoredCopyUnread.Error()+": ")
-		answer := listenerwire.APIError{Error: fmt.Sprintf("%s: %s", storedCopyUnreadablePrefix, reason)}
-		if mayHaveStored(err) {
-			answer.Code = listenerwire.CodeMaybeStored
-		}
-		writeJSON(w, http.StatusServiceUnavailable, answer)
-		return http.StatusServiceUnavailable
+	switch {
+	case errors.Is(err, errLateFrameUnsettled):
+		return writeRetryableStoredError(w, err, errLateFrameUnsettled, lateFrameUnsettledPrefix, true)
+	case errors.Is(err, errStoredCopyUnread):
+		return writeRetryableStoredError(w, err, errStoredCopyUnread, storedCopyUnreadablePrefix, mayHaveStored(err))
 	}
 	if errors.Is(err, bus.ErrPublishDenied) {
 		writeJSONError(w, http.StatusForbidden, fmt.Sprintf("%s: %s", publishDeniedPrefix, err))
@@ -408,6 +411,17 @@ func writeBusUnavailable(w http.ResponseWriter, err error) int {
 	w.Header().Set("Retry-After", "1")
 	answer := listenerwire.APIError{Error: fmt.Sprintf("%s: %s", prefix, err)}
 	if stored || inProcess {
+		answer.Code = listenerwire.CodeMaybeStored
+	}
+	writeJSON(w, http.StatusServiceUnavailable, answer)
+	return http.StatusServiceUnavailable
+}
+
+func writeRetryableStoredError(w http.ResponseWriter, err, kind error, prefix string, maybeStored bool) int {
+	w.Header().Set("Retry-After", "1")
+	reason := strings.TrimPrefix(err.Error(), kind.Error()+": ")
+	answer := listenerwire.APIError{Error: fmt.Sprintf("%s: %s", prefix, reason)}
+	if maybeStored {
 		answer.Code = listenerwire.CodeMaybeStored
 	}
 	writeJSON(w, http.StatusServiceUnavailable, answer)
@@ -897,8 +911,10 @@ const senderStampReadTimeout = 1 * time.Second
 // the role live and answers 202 kept, and with no live holder hands it to the daemon of the role's
 // newest Legion session, finished or not, and answers 200 with that session as recipient
 // (handOffToLegion on the role token), or else keeps it for the role's next live holder and
-// answers 202 kept (handOffOrKeepRoleSend), so the role's message never lands on the subject of a
-// session that no longer holds the role, unless the send asked connected_only, which is the 409 a
+// answers 202 kept when it names a source session, and refuses it 404 with nothing kept when it
+// names none, as each of Dispatch's sends does (handOffOrKeepRoleSend), so the role's message
+// never lands on the subject of a session that no longer holds the role, unless the send asked
+// connected_only, which is the 409 a
 // stopped target gives, with nothing kept. A claim read that did not answer is the bus-unavailable
 // 503, and so is a resolution of the holder it names that did not answer.
 func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
