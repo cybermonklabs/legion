@@ -187,6 +187,10 @@ export interface AskBodyProps {
    *  first line, where an urgency so high carries one (R17). Off, it draws none: the card's
    *  notch says it. */
   urgencyWord: boolean;
+  /** What the caller draws between the question and the answer controls: the ask card's thread
+   *  (dispatch://INFRA-6758; the design's Part 2, 9.2 row 8: "the thread should maybe come before
+   *  the ability to answer"), in both thread orders. */
+  beforeForm?: ReactNode;
 }
 
 /**
@@ -217,6 +221,7 @@ export function AskBody({
   artifactSlug,
   ask,
   askerControl,
+  beforeForm,
   decline,
   documentLink,
   form,
@@ -723,6 +728,7 @@ export function AskBody({
           {ASK_FORM_WORDS.changed}
         </p>
       ) : null}
+      {beforeForm === undefined ? null : <div className="mt-4">{beforeForm}</div>}
       {/* The options, and under them the answer box, which always stands in place. */}
       <form
         className="mt-3 space-y-3"

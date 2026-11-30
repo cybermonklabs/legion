@@ -1,7 +1,18 @@
 import type { ReactNode } from "react";
-
+import {
+  ChevronDownIcon,
+  ClockIcon,
+  dsGhostControl,
+  dsGhostSelectBox,
+  dsOverlaySelect,
+} from "../../components/design-controls";
 import { QueryError } from "../../components/QueryError";
-import { badgeLow, secondaryButtonCompact, textMutedOnCanvas } from "../../theme/classes";
+import {
+  badgeLow,
+  dsLinkText,
+  secondaryButtonCompact,
+  textMutedOnCanvas,
+} from "../../theme/classes";
 import { badgeSelectBadge, badgeSelectOverlay, badgeSelectWrapper } from "../issue/badge-select";
 import { Timestamp } from "../refs/Timestamp";
 import { useLiveRegistration } from "../writes/useKeyedWrite";
@@ -28,11 +39,16 @@ import { useAskSnooze } from "./useAskSnooze";
 export function SnoozeControl({
   askId,
   label,
+  look = "badge",
   onLive,
   snoozedUntil,
 }: {
   askId: string;
   label: string;
+  /** `badge`, the Inbox row's and the pane head's; `design`, the ask card's head
+   *  (dispatch://INFRA-6758): a ghost control of the design language's one height with the
+   *  clock, whose words give way to the clock alone on a phone, the name staying its label. */
+  look?: "badge" | "design";
   /** Registers the row of the ask its write is of while that write is in flight or failed;
    *  unregistered once it settles cleanly or the control unmounts. */
   onLive: (askId: string, live: boolean) => void;
@@ -65,6 +81,72 @@ export function SnoozeControl({
     : write.pendingUntil === null
       ? "Un-snoozing…"
       : "Snoozing…";
+
+  if (snoozedUntil !== null && look === "design") {
+    const indefinite = isIndefinite(snoozedUntil);
+    return (
+      <>
+        <span
+          className={`inline-flex h-7 min-w-0 items-center gap-1 text-sm max-md:h-9 ${dsLinkText}`}
+          data-inbox-snoozed-until={snoozedUntil}
+          title={indefinite ? "Snoozed until you clear it" : undefined}
+        >
+          <ClockIcon paused={indefinite} />
+          <span className="max-md:sr-only">
+            {indefinite ? (
+              "Snoozed until you clear it"
+            ) : (
+              <>
+                Back <Timestamp at={snoozedUntil} />
+              </>
+            )}
+          </span>
+        </span>
+        <button
+          aria-label={`Un-snooze ${label}`}
+          className={dsGhostControl}
+          disabled={write.pending}
+          onClick={() => write.submit(null)}
+          type="button"
+        >
+          {pendingLabel ?? "Un-snooze"}
+        </button>
+        {failure}
+      </>
+    );
+  }
+
+  if (look === "design") {
+    return (
+      <>
+        <span className={dsGhostSelectBox} title={`Snooze ${label}`}>
+          <ClockIcon />
+          <span aria-hidden="true" className="max-md:sr-only">
+            {pendingLabel ?? "Snooze"}
+          </span>
+          <ChevronDownIcon className="max-md:hidden" />
+          <select
+            aria-label={`Snooze ${label}`}
+            className={dsOverlaySelect}
+            data-inbox-snooze=""
+            onChange={(event) => {
+              const preset = SNOOZE_PRESETS.find((option) => option.id === event.target.value);
+              if (preset !== undefined) write.submit(preset.until(new Date()));
+            }}
+            value=""
+          >
+            <option value="">Snooze…</option>
+            {SNOOZE_PRESETS.map((preset) => (
+              <option key={preset.id} value={preset.id}>
+                {preset.label}
+              </option>
+            ))}
+          </select>
+        </span>
+        {failure}
+      </>
+    );
+  }
 
   if (snoozedUntil !== null) {
     return (

@@ -34,8 +34,10 @@ import { ViewMenu, type ViewMenuProps } from "./ViewMenu";
 export type InboxPopover = InboxFilterField | "assignee" | "view";
 
 /** The chrome **Filter** and **Mark all read** share. The **View** trigger's is deliberately
- *  its own: it carries no focus ring, since its panel takes the focus. */
-const BAR_BUTTON_CLASS = `min-h-11 rounded-lg border px-3 py-2 text-sm font-semibold outline-none focus-visible:ring-2 ${focusVisibleRing} ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnCanvas}`;
+ *  its own: it carries no focus ring, since its panel takes the focus. Each is the design
+ *  language's one control height, 28 px at every width, with a finger's 44 px target around it
+ *  (`ds-control`, styles.css; dispatch://INFRA-6758 R2). */
+const BAR_BUTTON_CLASS = `ds-control inline-flex h-7 items-center rounded-md border px-3 text-sm font-semibold outline-none focus-visible:ring-2 ${focusVisibleRing} ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnCanvas}`;
 
 /** The chosen values of every field the address carries as a comma list. */
 export type InboxFilters = Partial<Record<InboxFilterField, readonly string[]>>;

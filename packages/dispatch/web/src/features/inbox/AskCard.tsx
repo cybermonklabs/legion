@@ -1,45 +1,19 @@
 import { type ReactNode, useContext, useId, useState } from "react";
 
 import type { DeclineAskInput, WriteBounds } from "../../api/client";
-import type {
-  AnswerAskInput,
-  Ask,
-  AskRead,
-  AskUrgency,
-  Comment,
-  CreateCommentInput,
-} from "../../api/types";
-import { CopyButton } from "../../components/CopyButton";
-import { ChevronIcon } from "../../components/DisclosureToggle";
-import { useTooltips } from "../../components/tooltips";
+import type { AnswerAskInput, Ask, AskRead, Comment, CreateCommentInput } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
-import {
-  askUrgencyAccent,
-  badgeBlocking,
-  badgeHigh,
-  badgeLow,
-  badgeMed,
-  card,
-  pageFailedText,
-  pageHairBorder,
-  pagePaperBg,
-  pageQuietText,
-  pageStateText,
-  surfaceBg,
-  textMutedHoverToSecondary,
-  textMutedOnSurface,
-} from "../../theme/classes";
+import { dsCardFrame } from "../../theme/classes";
 import { AskBody, askUploadOwner } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
 import { markdownText } from "../ask-body/ask-text";
 import { answerAsk, createReply, declineAsk, getAskThread } from "../ask-body/ask-writes";
-import { CopyRefButton } from "../refs/CopyRefButton";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
 import { buildDispatchReference, itemRoute } from "../refs/routes";
-import { composerFirst } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { askRepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
+import { type AskCardHead, AskFrameHead, askKind, KindMark, UrgencyWord } from "./AskFrameHead";
 import { AskRecipients } from "./AskRecipients";
 import { AskThread } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
@@ -48,6 +22,8 @@ import { askUrgency } from "./ask-urgency";
 import { ReadingViewSlotsContext, StripMark } from "./reading-view-slots";
 import { useAskAnswerForm } from "./useAskAnswerForm";
 
+export type { AskCardHead } from "./AskFrameHead";
+
 export interface AskCardProps {
   artifactSlug?: string;
   ask: OwnedAsk;
@@ -55,17 +31,20 @@ export interface AskCardProps {
    *  it), so the card can still name the ask's `dispatch://` reference. */
   owner?: { project: string; slug: string };
   thread?: "inline" | "collapsed";
-  /** `compact` (the margin, a decision block and the Conversation) takes tighter padding
-   *  (`px-3 pt-4 pb-3` against `px-4 pt-5 pb-4`). Nothing else depends on the variant: the
-   *  answer box stands in place in both. */
+  /** `compact` (the margin, a decision block and the Conversation) takes tighter padding.
+   *  Nothing else depends on the variant: the answer box stands in place in both. */
   variant?: "compact" | "full";
-  /** `card` (the default) draws the card: frame, urgency accent and notch, the question, and the
-   *  link to a block ask's document. `block` is the card hosted inside its own decision block
-   *  (`features/doc/AskBlockCard.tsx`): the block shell already draws the frame and accent, the
-   *  editor shows the question, the block names its kind, and the block is the link's target,
-   *  so the card renders only what the block lacks — who asked and when, the exchange, and the
-   *  composer or the record. */
+  /** `card` (the default) draws the card: its frame with its head, the question, and the link to
+   *  a block ask's document. `block` is the card hosted inside its own decision block
+   *  (`features/doc/AskBlockCard.tsx`): the block shell already draws the frame, the editor
+   *  shows the question, the block names its kind, and the block is the link's target, so the
+   *  card renders only what the block lacks — who asked and when, the exchange, and the composer
+   *  or the record. */
   frame?: AskFrame;
+  /** What the frame's head draws beside the kind and the urgency (`AskFrameHead`): the Inbox's
+   *  hosts draw the issue's line and its controls; every other host draws the head without them,
+   *  since the page it stands on names the issue already. */
+  head?: AskCardHead;
   answerAsk?: (id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>;
   declineAsk?: (id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<Ask>;
   /** Reply-thread fetch/write seams for tests; default to the real API. */
@@ -102,60 +81,19 @@ export interface AskCardProps {
   currentReplyId?: string;
 }
 
-/** The urgency notch's text colour, matching the urgency badge of the same level. */
-const URGENCY_NOTCH_TEXT: Record<AskUrgency, string> = {
-  blocking: badgeBlocking.text,
-  high: badgeHigh.text,
-  low: badgeLow.text,
-  med: badgeMed.text,
-};
-
 /**
- * Each colour the card's own elements draw inside `NoTooltips`, the new issue page's, by the
- * role `main`'s colour has: the card is the page's paper inside its hairline rule, the line of
- * its copy handles is the quiet grey, and the asker's control, which opens the copy handles, is
- * the quiet grey a reader acts on. What the card's children draw - the ask body, the recipients,
- * the thread - is theirs.
+ * One ask on every surface, in the design the owner reviewed (dispatch://INFRA-6758; the
+ * design's Parts 2 to 5): a frame in the card grey inside a hairline rule, whose head carries the
+ * kind, the urgency word, the issue's priority beside it and, in the Inbox, the issue as one unit
+ * and the Inbox's controls (`AskFrameHead`); under it the ask body (`ask-body/AskBody.tsx`): who
+ * asked, the question, then the thread, then the answer controls at the foot in both thread
+ * orders. The head replaces the urgency tab over the card's edge and the coloured edge, and the
+ * copy handles that stood on a line of their own are in its "⋯" menu. In a phone's reading view
+ * the view's strip carries the kind and the urgency, and the head's controls are in its More
+ * panel (`ReadingPaneHead`), so the question starts under the strip.
  *
- * They stand in this table, not beside `main`'s classes, because `theme/text-on-background.test.ts`
- * pairs each text class with the nearest enclosing ground of the same file across both branches
- * of a ternary: a page colour written beside `main`'s would pair `main`'s words with the page's
- * paper and the page's words with `main`'s card. Each pair here is one `theme/classes.ts`
- * registers for the page.
- */
-const ON_PAGE = {
-  frame: `${pageHairBorder} ${pagePaperBg}`,
-  line: pageQuietText,
-  notch: pagePaperBg,
-  quietAct: `${pageQuietText} hover:text-page-muted`,
-} as const;
-
-/** The card's urgency accent inside `NoTooltips`, in the new issue page's colours: blocking
- *  the failed red, high the waiting orange, med the questions' blue, low the hairline grey. */
-const PAGE_URGENCY_ACCENT: Record<AskUrgency, string> = {
-  blocking: "border-l-page-failed",
-  high: "border-l-page-waiting",
-  low: "border-l-page-hair",
-  med: "border-l-page-question",
-};
-
-/** The urgency notch's words inside `NoTooltips`, matching `PAGE_URGENCY_ACCENT` on the page's
- *  paper. */
-const PAGE_URGENCY_NOTCH_TEXT: Record<AskUrgency, string> = {
-  blocking: pageFailedText,
-  high: pageStateText.waiting,
-  low: pageQuietText,
-  med: "text-page-question",
-};
-
-/**
- * One ask on every surface: the ask body (`ask-body/AskBody.tsx`), which draws the ask's
- * question, options and answer parts and its settled record, inside the card's own frame. The
- * card holds what its surfaces alone draw - the urgency notch, the recipients, the copy handles,
- * the edit history, the references and the ask's thread - and draws each above the body or
- * below it, never between its parts: the thread above it where the reader's thread order puts
- * the answer box at the foot (Oldest first), else below it. It also holds the form that holds
- * the ask's state (`useAskAnswerForm`), which reads the ask's thread.
+ * It also holds the form that holds the ask's state (`useAskAnswerForm`), which reads the ask's
+ * thread.
  */
 export function AskCard({
   artifactSlug,
@@ -164,6 +102,7 @@ export function AskCard({
   thread = "inline",
   variant = "full",
   frame = "card",
+  head = { issueLine: false },
   answerAsk: answer = answerAsk,
   createReply: reply = createReply,
   declineAsk: decline = declineAsk,
@@ -188,7 +127,6 @@ export function AskCard({
     onAnswered,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
-  const [handlesOpen, setHandlesOpen] = useState(false);
   const [referencesOpen, setReferencesOpen] = useState(false);
   // One page can host the same ask twice (a decision block and the margin sheet), so the
   // panel each control names is this instance's.
@@ -198,33 +136,10 @@ export function AskCard({
   // cannot name it and this card's own row is where it is read.
   const reference = itemRoute("ask", displayedAsk, ask.document ?? owner);
   const uploadOwner = askUploadOwner(ask, displayedAsk, owner);
-  const tooltips = useTooltips();
-  // The copy handles' values: the title the session stamped, as the clipboard has always had it.
-  const sessionAuthor = displayedAsk.author.kind === "session" ? displayedAsk.author : undefined;
-  const sessionTitle = sessionAuthor?.origin?.session_title?.trim();
-  const tmuxTarget = sessionAuthor?.origin?.tmux;
   const urgency = askUrgency(displayedAsk.urgency);
-  const hasUrgencyNotch = !inBlock && (urgency === "blocking" || urgency === "high");
-  // In a phone's reading view the card starts its question 8 px under its top edge, and its
-  // urgency mark stands in the view's strip beside the title (`StripMark`), so the question
-  // starts under the strip whatever the urgency.
+  // In a phone's reading view the strip carries the kind and the urgency beside the title
+  // (`StripMark`), and the head's controls are in its More panel, so the card draws no head.
   const dense = useContext(ReadingViewSlotsContext) !== null;
-  const notchClass = `rounded px-1.5 text-[10px] leading-4 font-semibold tracking-wide uppercase ${tooltips ? `${surfaceBg} ${URGENCY_NOTCH_TEXT[urgency]}` : `${ON_PAGE.notch} ${PAGE_URGENCY_NOTCH_TEXT[urgency]}`}`;
-  const notchWords = ASK_SHARED_WORDS.urgency[urgency].toUpperCase();
-  let notch: ReactNode = null;
-  if (hasUrgencyNotch) {
-    notch = dense ? (
-      <StripMark>
-        <span aria-hidden="true" className={notchClass}>
-          {notchWords}
-        </span>
-      </StripMark>
-    ) : (
-      <span aria-hidden="true" className={`absolute -top-2 left-3 ${notchClass}`}>
-        {notchWords}
-      </span>
-    );
-  }
   // The thread's own "still open?" wording must track the post-answer ask, not the possibly
   // stale prop passed to this instance: `completed` renders before an invalidated `ask` prop
   // round-trips down from the parent.
@@ -252,11 +167,9 @@ export function AskCard({
   });
   const markNewest = threadRead.ref;
   const unreadReplies = unread ?? threadRead.unread;
-  // The one order every thread reads in, the reader's own (`threads/thread-order.ts`): it places
-  // the replies, this card's options and answer box, and the thread's reply composer. Where the
-  // box goes is the layout's own rule, which this card reads rather than works out again.
-  const [threadOrder] = useThreadOrder();
-  const answerFirst = composerFirst(threadOrder);
+  // The one order every thread reads in, the reader's own (`threads/thread-order.ts`). The
+  // thread's head changes it through this same instance, so the card redraws at once.
+  const [threadOrder, setThreadOrder] = useThreadOrder();
   const referencedByNode =
     reference === undefined || referencedByCount === 0 ? null : (
       <div className="mt-3">
@@ -295,58 +208,19 @@ export function AskCard({
         currentReplyId={currentReplyId}
         embedded={completed === null}
         markNewest={answerIsNewest ? undefined : markNewest}
+        onOrderChange={setThreadOrder}
         order={threadOrder}
         thread={threadQuery}
         unread={unreadReplies}
         uploadOwner={uploadOwner}
       />
     );
-  // The ask's own reference, and the session's handles - its ID, its title, its tmux target -
-  // folded behind the asker's control, which opens them onto their own row: one line under the
-  // body.
-  const handlesNode =
-    reference === undefined && !handlesOpen ? null : (
-      <div
-        className={`mt-1.5 flex flex-wrap items-center gap-x-1.5 text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.line}`}
-      >
-        {reference === undefined ? null : <CopyRefButton route={reference} />}
-        {!handlesOpen ? null : (
-          <span className="flex basis-full flex-wrap items-center gap-x-1.5">
-            {sessionAuthor === undefined ? null : (
-              <CopyButton value={sessionAuthor.id} what={ASK_CARD_WORDS.copy_id_what}>
-                {ASK_CARD_WORDS.copy_id}
-              </CopyButton>
-            )}
-            {sessionTitle === undefined || sessionTitle === "" ? null : (
-              <CopyButton value={sessionTitle} what={ASK_CARD_WORDS.copy_title_what}>
-                {ASK_CARD_WORDS.copy_title}
-              </CopyButton>
-            )}
-            {tmuxTarget === undefined ? null : (
-              <CopyButton value={tmuxTarget} what={ASK_CARD_WORDS.copy_tmux_what}>
-                {tmuxTarget}
-              </CopyButton>
-            )}
-          </span>
-        )}
-      </div>
-    );
   const body = (
     <AskBody
       agentNames="live"
       artifactSlug={artifactSlug}
       ask={ask}
-      askerControl={(name) => (
-        <button
-          aria-expanded={handlesOpen}
-          className={`flex min-w-0 items-center gap-1 ${tooltips ? textMutedHoverToSecondary : ON_PAGE.quietAct}`}
-          onClick={() => setHandlesOpen((open) => !open)}
-          type="button"
-        >
-          {name}
-          <ChevronIcon expanded={handlesOpen} />
-        </button>
-      )}
+      beforeForm={completed === null ? threadNode : undefined}
       decline={decline}
       documentLink={documentLink}
       form={form}
@@ -371,30 +245,12 @@ export function AskCard({
     );
   }
 
-  return (
-    <article
-      aria-label={`${ASK_CARD_WORDS.urgency} ${ASK_SHARED_WORDS.urgency[urgency]}`}
-      className={
-        inBlock
-          ? "relative mt-3"
-          : `relative rounded-xl border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-4 pb-3" : dense ? "px-3 pt-2 pb-3" : "px-4 pt-5 pb-4"} ${hasUrgencyNotch && !dense ? "mt-3" : ""} ${tooltips ? `${card} ${askUrgencyAccent[urgency]}` : `${ON_PAGE.frame} ${PAGE_URGENCY_ACCENT[urgency]}`}`
-      }
-      // The one handle on a card as a whole, carrying the question the card draws: a page-level
-      // key that must not fire while the reader is answering an ask (the issue page's priority
-      // digits, beside this card's own options) matches the bare attribute, and the Inbox's
-      // answer keys find the selected question's own card by its value (`answerHand` in
-      // `Inbox.tsx`). Neither asks for a test id.
-      data-ask-card={displayedAsk.id}
-      data-testid={`ask-${displayedAsk.id}`}
-    >
+  const content = (
+    <>
       {questionReads}
-      {notch}
-      {answerFirst ? null : threadNode}
       {body}
-      {handlesNode}
       <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
       {referencedByNode}
-      {answerFirst ? threadNode : null}
       <AskRecipients
         askId={displayedAsk.id}
         claimant={threadQuery.data?.claimant ?? null}
@@ -404,6 +260,47 @@ export function AskCard({
         routeHolder={threadQuery.data?.route_holder ?? null}
         routeStatus={threadQuery.data?.route_status ?? null}
       />
+    </>
+  );
+
+  if (inBlock) {
+    return (
+      <article
+        aria-label={`${ASK_CARD_WORDS.urgency} ${ASK_SHARED_WORDS.urgency[urgency]}`}
+        className="relative mt-3"
+        data-ask-card={displayedAsk.id}
+        data-testid={`ask-${displayedAsk.id}`}
+      >
+        {content}
+      </article>
+    );
+  }
+
+  return (
+    <article
+      aria-label={`${ASK_CARD_WORDS.urgency} ${ASK_SHARED_WORDS.urgency[urgency]}`}
+      className={`relative rounded-lg border ${dsCardFrame}`}
+      // The one handle on a card as a whole, carrying the question the card draws: a page-level
+      // key that must not fire while the reader is answering an ask (the issue page's priority
+      // digits, beside this card's own options) matches the bare attribute, and the Inbox's
+      // answer keys find the selected question's own card by its value (`answerHand` in
+      // `Inbox.tsx`). Neither asks for a test id.
+      data-ask-card={displayedAsk.id}
+      data-testid={`ask-${displayedAsk.id}`}
+    >
+      {dense ? (
+        <StripMark>
+          <span className="inline-flex items-center gap-2">
+            <KindMark kind={askKind(displayedAsk)} />
+            <UrgencyWord urgency={urgency} />
+          </span>
+        </StripMark>
+      ) : (
+        <AskFrameHead ask={ask} head={head} reference={reference} />
+      )}
+      <div className={variant === "compact" || dense ? "px-3 pt-3 pb-3" : "px-4 pt-3 pb-4"}>
+        {content}
+      </div>
     </article>
   );
 }

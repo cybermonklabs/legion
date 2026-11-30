@@ -5,6 +5,7 @@ import { type FormEvent, type ReactNode, useState } from "react";
 
 import { type ArtifactOwner, api, type WriteBounds } from "../../api/client";
 import type { Ask, AskRead, Comment, CommentWithTrees, CreateCommentInput } from "../../api/types";
+import { dsGhostControl, OrderIcon } from "../../components/design-controls";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
@@ -33,7 +34,7 @@ import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { EarlierReplies } from "../threads/EarlierReplies";
 import { threadLayout } from "../threads/thread-layout";
-import type { ThreadOrder } from "../threads/thread-order";
+import { THREAD_ORDER_LABELS, type ThreadOrder } from "../threads/thread-order";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import type { AskPress } from "./outstanding-answers";
 import { askArtifactId } from "./owner-reads";
@@ -310,6 +311,10 @@ export interface AskThreadProps {
   /** The order the thread reads in: the reader's own choice, which the card holds
    *  (`threads/thread-order.ts`). */
   order: ThreadOrder;
+  /** Changes the reader's thread order. Given, the thread draws its head: "N replies", then the
+   *  order control, which sets the one preference every thread reads (dispatch://INFRA-6758; the
+   *  design's Part 2, 9.2 row 8). */
+  onOrderChange?: (next: ThreadOrder) => void;
   /** The ids of the replies the reader has not read (`unreadWrites` in
    *  `threads/thread-layout.ts`): an unread reply is never folded away. */
   unread?: ReadonlySet<string>;
@@ -335,6 +340,7 @@ export function AskThread({
   markNewest,
   currentReplyId,
   order,
+  onOrderChange,
   unread,
 }: AskThreadProps): ReactNode {
   const replies = thread.data?.replies ?? [];
@@ -393,6 +399,23 @@ export function AskThread({
       className={embedded ? "space-y-3" : `mt-4 space-y-3 border-t pt-4 ${borderDefault}`}
       data-testid={`thread-${ask.id}`}
     >
+      {onOrderChange === undefined || replies.length === 0 ? null : (
+        <div className="flex items-center gap-2" data-thread-head="">
+          <span className={`text-xs font-semibold ${pageQuietText}`}>
+            {replies.length === 1 ? "1 reply" : `${replies.length} replies`}
+          </span>
+          <button
+            aria-label={`Thread order: ${THREAD_ORDER_LABELS[order]}`}
+            className={`ml-auto ${dsGhostControl} ${pageQuietText}`}
+            data-thread-order={order}
+            onClick={() => onOrderChange(order === "oldest" ? "newest" : "oldest")}
+            type="button"
+          >
+            <OrderIcon />
+            {THREAD_ORDER_LABELS[order]}
+          </button>
+        </div>
+      )}
       {/* Three slots, so a change of order moves the ends and leaves the replies where they
           are: the box the reader writes in sits next to the newest message, the fold over the
           earlier replies furthest from it. */}

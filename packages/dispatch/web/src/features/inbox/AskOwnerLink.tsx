@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import type { InboxRow, MyReplyRow, OpenAskOwner } from "../../api/types";
 import { TruncatedText } from "../../components/TruncatedText";
 import { linkHoverText, linkText, textMutedOnCanvas } from "../../theme/classes";
+import { StatusIcon } from "../issue/StatusIcon";
 import { referenceTriggerProps } from "../refs/RefPreview";
 import { buildIssuePath, buildProjectPath } from "../refs/routes";
 import { askIssueKey } from "./ask-name";
@@ -85,7 +86,18 @@ export function InboxOwnerLink({ ask, rowOwner }: { ask: InboxRow; rowOwner: boo
   if (owner === null) {
     return <p className={`truncate text-sm ${textMutedOnCanvas}`}>Document ask</p>;
   }
-  return <AskOwnerLink askId={ask.id} className="grow" inboxOwner={rowOwner} owner={owner} />;
+  const link = <AskOwnerLink askId={ask.id} className="grow" inboxOwner={rowOwner} owner={owner} />;
+  // The issue's status as its one compact icon before the key (dispatch://INFRA-6758 R2), where
+  // the row's read carries it.
+  const status = ask.issue?.status;
+  return status === undefined ? (
+    link
+  ) : (
+    <span className="flex min-w-0 grow items-center gap-2">
+      <StatusIcon status={status} />
+      {link}
+    </span>
+  );
 }
 
 /** A thread row's owner, wherever one is drawn: the short row beside the reading pane, the

@@ -525,6 +525,57 @@ html:has([data-issue-page]) {
   }
 }
 
+/* The design language's controls (dispatch://INFRA-6758 R2): the issue header's, the ask card's
+   and the Inbox bar's, each marked `ds-control`. Each draws at its own classes' height at every
+   width - 28 px on a desktop, 36 px on a phone - so the 44 px floor above gives way to it, and a
+   text box keeps its 14 px words under a mouse. With a finger the press lands on a box of at
+   least 44 by 44 px centred on the control, which its `::after` draws and which takes no room in
+   the layout (WCAG 2.2's 2.5.5); a text box takes it from the `label` around it, which carries
+   the class. The selector names the element's kind beside the class, so that it outranks the
+   floor's own selector for a link. */
+@media (max-width: 1279px) and (any-pointer: coarse) {
+  .ds-control:is(a, button, input, select, textarea, label, [role]) {
+    min-width: revert-layer;
+    min-height: revert-layer;
+  }
+}
+
+@media (max-width: 1279px) and (any-pointer: fine) {
+  input.ds-control {
+    font-size: revert-layer;
+  }
+}
+
+@media (any-pointer: coarse) {
+  .ds-control:is(a, button, label, [role]) {
+    position: relative;
+  }
+
+  .ds-control:is(a, button, label, [role])::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
+  }
+}
+
+/* A native select laid invisibly over the design language's control box (`dsOverlaySelect`) is
+   the box's size under a mouse, and under a finger 44 by 44 px or more, centred on the box: the
+   select is the target, and a replaced element draws no `::after`. */
+@media (any-pointer: coarse) {
+  select.ds-control.ds-overlay {
+    inset: auto;
+    top: 50%;
+    left: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
+  }
+}
+
 /* Below 1280 px, where the floor above holds, a row of the new issue page takes none of it on its
    fold control and its inline controls (part G, R1; the floor itself stays as
    it is on every other page and control). A node's bullet is its fold control, the prototype's

@@ -1,0 +1,426 @@
+/**
+ * The header and the ask card in the reviewed design (dispatch://INFRA-6758, c-fixes and
+ * c-quality): one row for each clause of R2 (rows 1 to 6; rows 7 to 9, the owner's choices of R3,
+ * come once he has chosen), the four audits of the design's Part 5, and the two rows that the
+ * header's refusals are the page's word list's. Each row seeds its own (`header-ask-card-seed.ts`)
+ * and reads with a mouse at 1440, 1024 and 390 px unless it names fewer; a row that reads with a
+ * finger opens a context with touch.
+ */
+import { STATE_LINES } from "../web/src/features/issue-page/page-words";
+import { statusLabel } from "../web/src/features/project/board-model";
+import {
+  forgetSeedProject,
+  type R1Seeds,
+  seedApprovalWithReplies,
+  seedEachStatus,
+  seedOpenAsk,
+  seedR1Shapes,
+  seedRootIssue,
+} from "./header-ask-card-seed";
+import { expect, type Page, test } from "./test";
+import { assertPageFits } from "./unclipped";
+import { signIn } from "./users";
+
+test.beforeEach(() => forgetSeedProject());
+
+/** Row 1's constants, measured on `main` at 7844ebbb1cfd3d6bcd8f26db6156b32658851f98 with a mouse
+ *  (INFRA-6757 was not on main then): the space from the top of the Inbox item's surface to the
+ *  top of the ask body, and the height of Filter, View and the search box, or at 390 px of the
+ *  phone bar's controls. */
+const MAIN = {
+  controls: { 390: 44, 1024: 44, 1440: 44 },
+  head: { 390: 52, 1024: 140, 1440: 76 },
+  threadsHead1440: 0,
+} as const;
+
+/** The design language's control height for a width (Part 3, 15.1). */
+function controlHeight(width: number): number {
+  return width < 768 ? 36 : 28;
+}
+
+const WIDTHS = [1440, 1024, 390] as const;
+
+async function at(page: Page, width: number): Promise<void> {
+  await page.setViewportSize({ height: 900, width });
+}
+
+/** Opens the Inbox on `askId`: selected beside the list from 1280 px, opened in place below. */
+async function openInboxItem(page: Page, askId: string, width: number): Promise<void> {
+  await page.goto(width >= 1280 ? `/?item=${askId}&assignee=everyone` : "/?assignee=everyone");
+  await expect(page.locator(`[data-inbox-row="${askId}"]`).first()).toBeVisible();
+  if (width < 1280) await page.locator(`[data-inbox-row="${askId}"] time`).first().click();
+  await expect(page.locator(`[data-ask-card="${askId}"] [data-ask-body]`).first()).toBeVisible();
+}
+
+/** The space above the ask body: from the item's surface (the reading view below 1280 px, the
+ *  pane above it, or a Threads record) to the top of the body. */
+async function headSpace(page: Page, askId: string): Promise<number> {
+  return page.evaluate((id) => {
+    const top = (selector: string) => document.querySelector(selector)?.getBoundingClientRect().top;
+    const surface =
+      top('[data-testid="inbox-reading-view"]') ??
+      top("[data-thread-record]") ??
+      top('[data-testid="inbox-pane"]') ??
+      top(`[data-ask-card="${id}"]`) ??
+      0;
+    const body = top(`[data-ask-card="${id}"] [data-ask-body]`) ?? 0;
+    return body - surface;
+  }, askId);
+}
+
+async function heightOf(page: Page, selector: string): Promise<number | null> {
+  const element = page.locator(selector).first();
+  if ((await element.count()) === 0 || !(await element.isVisible())) return null;
+  return (await element.boundingBox())?.height ?? null;
+}
+
+test("row 1: the card head and the Inbox controls are lower than on main @pr", async ({ page }) => {
+  const seed = await seedOpenAsk({ replies: 2 });
+  for (const width of WIDTHS) {
+    await at(page, width);
+    await page.goto(
+      width >= 1280 ? `/?item=${seed.askId}&assignee=everyone` : "/?assignee=everyone"
+    );
+    await expect(page.locator(`[data-inbox-row="${seed.askId}"]`).first()).toBeVisible();
+    const controls =
+      width < 768
+        ? [
+            "[data-inbox-phone-bar] button[aria-label='Inbox search']",
+            "[data-inbox-phone-bar] button[aria-label='Inbox options']",
+          ]
+        : ["[data-inbox-filter]", "[data-inbox-view]", "input[aria-label='Search asks']"];
+    for (const selector of controls) {
+      const height = await heightOf(page, selector);
+      expect(height, `${selector} at ${width}`).not.toBeNull();
+      expect(height ?? 0, `${selector} at ${width}`).toBeLessThan(MAIN.controls[width]);
+      expect(height ?? 0, `${selector} at ${width}`).toBeGreaterThanOrEqual(controlHeight(width));
+    }
+    await openInboxItem(page, seed.askId, width);
+    const head = await headSpace(page, seed.askId);
+    if (width === 390) expect(head, "the head at 390 px").toBeLessThanOrEqual(MAIN.head[390]);
+    else expect(head, `the head at ${width} px`).toBeLessThan(MAIN.head[width]);
+  }
+  // The thread view, which the owner named the worst.
+  await at(page, 1440);
+  await page.goto(`/issues/${seed.issueKey}/threads/${seed.askId}?issue_page=new`);
+  await expect(
+    page.locator(`[data-ask-card="${seed.askId}"] [data-ask-body]`).first()
+  ).toBeVisible();
+  if (MAIN.threadsHead1440 > 0) {
+    expect(await headSpace(page, seed.askId)).toBeLessThan(MAIN.threadsHead1440);
+  }
+});
+
+test("row 2: the header title is drawn at the page title size @pr", async ({ page }) => {
+  const key = await seedRootIssue();
+  for (const address of [`/issues/${key}`, `/issues/${key}?issue_page=new`]) {
+    for (const width of WIDTHS) {
+      await at(page, width);
+      await page.goto(address);
+      const title = page.getByRole("heading", { level: 1 }).first();
+      await expect(title).toBeVisible();
+      const type = await title.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return { lineHeight: style.lineHeight, size: style.fontSize, weight: style.fontWeight };
+      });
+      expect(type, `${address} at ${width}`).toEqual({
+        lineHeight: "28px",
+        size: "20px",
+        weight: "600",
+      });
+    }
+  }
+});
+
+test("row 3: priority and urgency stand side by side in the card @pr", async ({ page }) => {
+  const seed = await seedOpenAsk({ priority: 1, urgency: "high" });
+  for (const width of [1440, 1024]) {
+    await at(page, width);
+    await openInboxItem(page, seed.askId, width);
+    const card = page.locator(`[data-ask-card="${seed.askId}"]`);
+    const urgency = await card.locator("[data-ask-urgency]").boundingBox();
+    const priority = await card.locator("[data-ask-priority]").boundingBox();
+    expect(urgency).not.toBeNull();
+    expect(priority).not.toBeNull();
+    if (urgency === null || priority === null) return;
+    const middle = (box: { y: number; height: number }) => box.y + box.height / 2;
+    expect(
+      Math.abs(middle(urgency) - middle(priority)),
+      `one line at ${width}`
+    ).toBeLessThanOrEqual(2);
+    const gap = priority.x - (urgency.x + urgency.width);
+    expect(gap, `adjacent at ${width}`).toBeGreaterThanOrEqual(0);
+    expect(gap, `one spacing step at ${width}`).toBeLessThanOrEqual(8);
+  }
+});
+
+test("row 4: each issue status draws one compact icon with no word @pr", async ({ page }) => {
+  const seeded = await seedEachStatus();
+  for (const set of ["rings", "glyphs", "track"]) {
+    await page.addInitScript((chosen) => {
+      window.localStorage.setItem("dispatch.prototype.statusIcons", chosen);
+    }, set);
+    await at(page, 1440);
+    await page.goto("/?assignee=everyone");
+    const shapes = new Map<string, string>();
+    for (const { issueKey, status } of seeded) {
+      const icon =
+        status === "done"
+          ? await (async () => {
+              await page.goto(`/issues/${issueKey}`);
+              return page.locator("[data-header-status] [data-status-icon]").first();
+            })()
+          : page.locator(`[data-inbox-row] [data-status-icon="${status}"]`).first();
+      await expect(icon, `${set}: ${status}`).toBeVisible();
+      await expect(icon).toHaveAttribute("data-status-icon-set", set);
+      await expect(icon).toHaveAttribute("aria-label", statusLabel(status as never));
+      shapes.set(
+        status,
+        await icon.evaluate((svg) => svg.innerHTML.replace(/<title>.*?<\/title>/, ""))
+      );
+      // No word beside it: the icon's own box holds the only copy of the word, as its name.
+      const beside = await icon.evaluate((svg) => svg.parentElement?.textContent ?? "");
+      expect(beside, `${set}: ${status} draws no word`).not.toContain(statusLabel(status as never));
+      if (status === "done") await page.goto("/?assignee=everyone");
+    }
+    expect(new Set(shapes.values()).size, `${set}: no two statuses share an icon`).toBe(9);
+  }
+});
+
+test("row 5: an approval in the Inbox shows its thread under the request @pr", async ({ page }) => {
+  const seed = await seedApprovalWithReplies(3);
+  for (const width of WIDTHS) {
+    await at(page, width);
+    await openInboxItem(page, seed.askId, width).catch(async () => {
+      await expect(page.locator(`[data-inbox-row="${seed.askId}"]`).first()).toBeVisible();
+    });
+    const pane = page.getByTestId("inbox-pane");
+    const thread = pane.getByTestId(`thread-${seed.askId}`);
+    await expect(thread, `the thread at ${width}`).toBeVisible();
+    await expect(thread.locator("[data-reply]")).toHaveCount(2);
+    await expect(thread.locator("[data-thread-order]")).toBeVisible();
+    await expect(thread.getByRole("button", { name: /Show 1 earlier reply/ })).toBeVisible();
+    const request = await pane.getByTestId("pane-approval-question").boundingBox();
+    const replies = await thread.boundingBox();
+    expect((replies?.y ?? 0) > (request?.y ?? 0), `under the request at ${width}`).toBe(true);
+  }
+});
+
+/** Every design control inside the header, the card's head and the Inbox bar that is visible. */
+async function designControls(page: Page) {
+  return page.evaluate(() =>
+    [...document.querySelectorAll<HTMLElement>(".ds-control")]
+      .filter((element) => element.tagName !== "LABEL" && element.getClientRects().length > 0)
+      .map((element) => {
+        const overlay = element.classList.contains("ds-overlay");
+        const box = (
+          overlay ? (element.parentElement ?? element) : element
+        ).getBoundingClientRect();
+        const target = element.getBoundingClientRect();
+        return {
+          height: Math.round(box.height),
+          name: element.getAttribute("aria-label") ?? element.textContent?.trim().slice(0, 30),
+          target: { height: target.height, width: target.width, x: target.x, y: target.y },
+        };
+      })
+  );
+}
+
+/** Whether a press 22 px each way from a control's centre lands on it: its hit target is at
+ *  least 44 by 44 px. */
+async function hitTargetsOf(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const misses: string[] = [];
+    for (const element of document.querySelectorAll<HTMLElement>(".ds-control")) {
+      if (element.tagName === "LABEL" || element.getClientRects().length === 0) continue;
+      const box = element.getBoundingClientRect();
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      for (const [dx, dy] of [
+        [-21, 0],
+        [21, 0],
+        [0, -21],
+        [0, 21],
+      ]) {
+        const hit = document.elementFromPoint(x + dx, y + dy);
+        const owner = element.closest("label.ds-control") ?? element;
+        if (hit === null || !(owner.contains(hit) || hit.contains(owner))) {
+          misses.push(
+            `${element.getAttribute("aria-label") ?? element.textContent?.trim()} ${dx},${dy}`
+          );
+        }
+      }
+    }
+    return misses;
+  });
+}
+
+test("row 6: at 1024 px the header and the card fit @pr", async ({ browser }) => {
+  const seeds = await seedR1Shapes();
+  for (const touch of [false, true]) {
+    const context = await browser.newContext({
+      hasTouch: touch,
+      viewport: { height: 900, width: 1024 },
+    });
+    await signIn(context, "alice");
+    const page = await context.newPage();
+    try {
+      for (const address of [`/issues/${seeds.root}`, `/issues/${seeds.root}?issue_page=new`]) {
+        await page.goto(address);
+        await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+        await assertPageFits(page);
+      }
+      await openInboxItem(page, seeds.question.askId, 1024);
+      await assertPageFits(page);
+      for (const control of await designControls(page)) {
+        expect(control.height, `${control.name} with touch ${touch}`).toBe(28);
+      }
+      if (touch) expect(await hitTargetsOf(page)).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+const SCALE = new Set([0, 2, 4, 8, 12, 16, 24, 32]);
+const SIZES = new Set(["12px", "14px", "20px"]);
+
+/** The surfaces of R1 each audit reads, as the seed made them. */
+async function surfaces(page: Page, seeds: R1Seeds, width: number) {
+  return [
+    async () => openInboxItem(page, seeds.question.askId, width),
+    async () => page.goto(`/issues/${seeds.root}`),
+    async () => page.goto(`/issues/${seeds.root}?issue_page=new`),
+    async () =>
+      page.goto(
+        `/issues/${seeds.question.issueKey}/threads/${seeds.question.askId}?issue_page=new`
+      ),
+  ];
+}
+
+/** The parts of a page the audits hold to the design language: the header's status, the card's
+ *  head, its thread's head, the Inbox bar and every design control. */
+const AUDITED =
+  "[data-ask-card-head], [data-thread-head], [data-inbox-bar], [data-header-status], .ds-control";
+
+for (const width of WIDTHS) {
+  test(`audit: every control's height is the design language's control height for its width at ${width} @pr`, async ({
+    page,
+  }) => {
+    const seeds = await seedR1Shapes();
+    await at(page, width);
+    for (const open of await surfaces(page, seeds, width)) {
+      await open();
+      await page.waitForLoadState("networkidle");
+      for (const control of await designControls(page)) {
+        expect(control.height, `${page.url()} ${control.name}`).toBe(controlHeight(width));
+      }
+    }
+  });
+
+  test(`audit: every gap and padding is on the spacing scale at ${width} @pr`, async ({ page }) => {
+    const seeds = await seedR1Shapes();
+    await at(page, width);
+    for (const open of await surfaces(page, seeds, width)) {
+      await open();
+      await page.waitForLoadState("networkidle");
+      const off = await page.evaluate((selector) => {
+        const found: string[] = [];
+        for (const root of document.querySelectorAll<HTMLElement>(selector)) {
+          for (const element of [root, ...root.querySelectorAll<HTMLElement>("*")]) {
+            if (element.getClientRects().length === 0) continue;
+            const style = getComputedStyle(element);
+            for (const property of [
+              "paddingTop",
+              "paddingRight",
+              "paddingBottom",
+              "paddingLeft",
+              "marginTop",
+              "marginRight",
+              "marginBottom",
+              "marginLeft",
+              "columnGap",
+              "rowGap",
+            ] as const) {
+              const value = style[property];
+              if (value === "normal" || value === "auto") continue;
+              found.push(`${element.tagName}.${property}=${value}`);
+            }
+          }
+        }
+        return found;
+      }, AUDITED);
+      const bad = off.filter(
+        (entry) => !SCALE.has(Math.abs(Math.round(Number.parseFloat(entry.split("=")[1] ?? "0"))))
+      );
+      expect(bad, page.url()).toEqual([]);
+    }
+  });
+
+  test(`audit: every text size is one of the design language's at ${width} @pr`, async ({
+    page,
+  }) => {
+    const seeds = await seedR1Shapes();
+    await at(page, width);
+    for (const open of await surfaces(page, seeds, width)) {
+      await open();
+      await page.waitForLoadState("networkidle");
+      const sizes = await page.evaluate((selector) => {
+        const found: string[] = [];
+        for (const root of document.querySelectorAll<HTMLElement>(selector)) {
+          for (const element of [root, ...root.querySelectorAll<HTMLElement>("*")]) {
+            const text = [...element.childNodes].some(
+              (node) => node.nodeType === Node.TEXT_NODE && (node.textContent ?? "").trim() !== ""
+            );
+            if (text && element.getClientRects().length > 0)
+              found.push(getComputedStyle(element).fontSize);
+          }
+        }
+        return found;
+      }, AUDITED);
+      expect(
+        sizes.filter((size) => !SIZES.has(size)),
+        page.url()
+      ).toEqual([]);
+    }
+  });
+
+  test(`audit: no surface scrolls sideways at ${width} @pr`, async ({ page }) => {
+    const seeds = await seedR1Shapes();
+    await at(page, width);
+    for (const open of await surfaces(page, seeds, width)) {
+      await open();
+      await assertPageFits(page);
+    }
+  });
+}
+
+test("the header failure to pin draws the word list sentence @pr", async ({ page }) => {
+  const key = await seedRootIssue();
+  await at(page, 1440);
+  await page.route(`**/api/v1/me/issues/${key}/state`, (route) =>
+    route.request().method() === "PUT"
+      ? route.fulfill({ status: 500, body: "{}" })
+      : route.continue()
+  );
+  await page.goto(`/issues/${key}?issue_page=new`);
+  await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+  await page.keyboard.press("Shift+P");
+  await expect(page.getByText(STATE_LINES.header_pin_failed, { exact: true })).toBeVisible();
+});
+
+test("the header failure to update the issue draws the word list sentence @pr", async ({
+  page,
+}) => {
+  const key = await seedRootIssue();
+  await at(page, 1440);
+  await page.route(`**/api/v1/issues/${key}`, (route) =>
+    route.request().method() === "PATCH"
+      ? route.fulfill({ status: 500, body: "{}" })
+      : route.continue()
+  );
+  await page.goto(`/issues/${key}?issue_page=new`);
+  await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+  await page.locator("[data-header-status] select").first().selectOption("todo");
+  await expect(page.getByText(STATE_LINES.header_update_failed, { exact: true })).toBeVisible();
+});

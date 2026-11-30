@@ -145,7 +145,7 @@ export function ViewMenu({
       <button
         aria-expanded={open}
         aria-haspopup="menu"
-        className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-semibold ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnCanvas}`}
+        className={`ds-control inline-flex h-7 items-center rounded-md border px-3 text-sm font-semibold ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnCanvas}`}
         data-inbox-view=""
         onClick={() => onOpenChange(!open)}
         ref={triggerRef}

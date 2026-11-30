@@ -1,5 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
@@ -13,7 +21,7 @@ import { scrollElementToTop } from "../doc/scroll-block";
 import { VersionView } from "../doc/VersionView";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { textSourceOf } from "../refs/text-references";
-import { AskCard } from "./AskCard";
+import { AskCard, type AskCardHead } from "./AskCard";
 import { isDecisionAsk } from "./ask-decision";
 import type { InboxListRow } from "./list-row";
 import {
@@ -23,7 +31,8 @@ import {
   useSettledOnDocument,
 } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
-import { ReadingPaneHead } from "./ReadingPaneHead";
+import { openPagePath, ReadingPaneHead } from "./ReadingPaneHead";
+import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { ThreadPane } from "./ThreadPane";
 
 /** What the selected question is, which is what the column shows. */
@@ -73,10 +82,15 @@ interface PaneFlowProps {
  *  whose document it could not open. One card per question: the card holds the answer the
  *  reader gave in it, so the next question selected is a card of its own rather than this one
  *  showing that answer. */
-function QuestionCard({ ask, onAnswered }: Pick<PaneFlowProps, "ask" | "onAnswered">): ReactNode {
+function QuestionCard({
+  ask,
+  head,
+  onAnswered,
+}: Pick<PaneFlowProps, "ask" | "onAnswered"> & { head?: AskCardHead }): ReactNode {
   return (
     <AskCard
       ask={ask}
+      head={head ?? { issueLine: true }}
       initialThread={{ ask, ...ask.thread }}
       key={ask.id}
       onAnswered={onAnswered}
@@ -85,8 +99,10 @@ function QuestionCard({ ask, onAnswered }: Pick<PaneFlowProps, "ask" | "onAnswer
   );
 }
 
-/** An anchored question, and a question in no document: the card the Inbox has always drawn,
- *  under the head's own controls. */
+/** An anchored question, and a question in no document: the card, whose frame's head carries
+ *  the issue and the Inbox's controls (dispatch://INFRA-6758), so the column draws no head line
+ *  of its own above it. In a phone's reading view the head's controls go into the view's More
+ *  panel (`ReadingPaneHead`), and the strip carries the kind and the urgency. */
 function CardBody({
   ask,
   onAnswered,
@@ -94,24 +110,37 @@ function CardBody({
   onSnoozeLive,
   viewer,
 }: PaneFlowProps): ReactNode {
+  const phone = useContext(ReadingViewSlotsContext) !== null;
   return (
     <PaneFrame
       head={
-        <ReadingPaneHead
-          artifact={undefined}
-          ask={ask}
-          key={ask.id}
-          onAnswered={onAnswered}
-          onAssignWrite={onAssignWrite}
-          onNextChange={undefined}
-          onSkipToAnswer={undefined}
-          onSnoozeLive={onSnoozeLive}
-          sectionBlockId={undefined}
-          viewer={viewer}
-        />
+        phone ? (
+          <ReadingPaneHead
+            artifact={undefined}
+            ask={ask}
+            key={ask.id}
+            onAnswered={onAnswered}
+            onAssignWrite={onAssignWrite}
+            onNextChange={undefined}
+            onSkipToAnswer={undefined}
+            onSnoozeLive={onSnoozeLive}
+            sectionBlockId={undefined}
+            viewer={viewer}
+          />
+        ) : null
       }
     >
-      <QuestionCard ask={ask} onAnswered={onAnswered} />
+      <QuestionCard
+        ask={ask}
+        head={{
+          issueLine: true,
+          onAssignWrite,
+          onSnoozeLive,
+          openPage: openPagePath(ask, undefined),
+          viewer,
+        }}
+        onAnswered={onAnswered}
+      />
     </PaneFrame>
   );
 }

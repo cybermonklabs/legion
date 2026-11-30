@@ -22,6 +22,11 @@ import type {
   UserState,
 } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
+import {
+  ChevronDownIcon,
+  dsGhostSelectBox,
+  dsOverlaySelect,
+} from "../../components/design-controls";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -53,7 +58,12 @@ import {
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
-import { issueStatuses, openIssueStatuses, statusLabel } from "../project/board-model";
+import {
+  type IssueStatus,
+  issueStatuses,
+  openIssueStatuses,
+  statusLabel,
+} from "../project/board-model";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { ReferencedBy } from "../refs/ReferencedBy";
@@ -81,6 +91,7 @@ import {
   UnreachableRouteMarker,
   UnresponsiveRouteMarker,
 } from "./RouteReach";
+import { StatusIcon } from "./StatusIcon";
 import { SubscribedAgents } from "./SubscribedAgents";
 import { type IssueUpdateInput, useIssueDrafts } from "./useIssueDrafts";
 import type { IssuePriorityWrite } from "./useIssuePriority";
@@ -584,7 +595,7 @@ export function IssueHeader({
               <input
                 aria-describedby={drafts.titleError === null ? undefined : "issue-title-help"}
                 aria-label="Issue title"
-                className={`min-w-0 flex-1 rounded-lg border px-2 py-1 text-[22px] leading-7 font-semibold tracking-tight outline-none md:py-0 ${borderTransparent} ${bgTransparent} ${textPrimaryOnSurface} ${borderStrongHover} ${focusBorder}`}
+                className={`min-w-0 flex-1 rounded-lg border px-2 py-1 text-xl leading-7 font-semibold tracking-tight outline-none md:py-0 ${borderTransparent} ${bgTransparent} ${textPrimaryOnSurface} ${borderStrongHover} ${focusBorder}`}
                 disabled={isClosed}
                 maxLength={ISSUE_TITLE_MAX}
                 onBlur={() => {
@@ -610,7 +621,7 @@ export function IssueHeader({
               />
             ) : (
               <h1
-                className={`min-w-0 flex-1 break-words rounded-lg border px-2 py-1 text-[22px] leading-7 font-semibold tracking-tight md:py-0 ${borderTransparent} ${textPrimaryOnSurface} ${
+                className={`min-w-0 flex-1 break-words rounded-lg border px-2 py-1 text-xl leading-7 font-semibold tracking-tight md:py-0 ${borderTransparent} ${textPrimaryOnSurface} ${
                   isClosed ? "" : `cursor-text ${borderStrongHover}`
                 }`}
                 onClick={() => {
@@ -647,16 +658,19 @@ export function IssueHeader({
           data-testid="issue-state-actions"
         >
           <div className={headerGroup} data-testid="issue-state">
-            <label
-              className={`flex min-h-11 shrink-0 items-center gap-2 rounded-full border px-2 text-sm font-semibold uppercase tracking-wide sm:px-3 md:min-h-8 xl:px-2 ${borderDefault} ${statusPill.bg} ${statusPill.text}`}
+            {/* The status as one compact icon with no word beside it (dispatch://INFRA-6758
+                R2): the status is the select's value, which a screen reader reads with its
+                name, and its menu lists each status by its word. */}
+            <span
+              className={`${dsGhostSelectBox} border ${borderDefault}`}
+              data-header-status={pendingStatus ?? issue.status}
+              title={statusLabel((pendingStatus ?? issue.status) as IssueStatus)}
             >
-              <span
-                aria-hidden="true"
-                className={`hidden h-2 w-2 rounded-full sm:block ${statusPillDot}`}
-              />
+              <StatusIcon status={pendingStatus ?? issue.status} />
+              <ChevronDownIcon />
               <select
                 aria-label="Status"
-                className={`min-w-0 appearance-none font-inherit outline-none disabled:cursor-not-allowed disabled:opacity-50 ${bgTransparent} ${statusPill.text}`}
+                className={dsOverlaySelect}
                 disabled={isClosed || statusBusy}
                 onChange={(event) => requestStatus(event.target.value)}
                 value={pendingStatus ?? issue.status}
@@ -667,7 +681,7 @@ export function IssueHeader({
                   </option>
                 ))}
               </select>
-            </label>
+            </span>
             <PriorityEditor
               disabled={isClosed || updateIssue.isPending}
               issueKey={issue.key}

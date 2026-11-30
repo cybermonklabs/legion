@@ -36,7 +36,7 @@ export function EarlierReplies({
       <button
         aria-controls={foldId}
         aria-expanded={open}
-        className={`min-h-11 text-sm font-medium ${linkText} ${linkHoverText}`}
+        className={`ds-control inline-flex h-7 items-center text-sm font-medium max-md:h-9 ${linkText} ${linkHoverText}`}
         onClick={onToggle}
         type="button"
       >
