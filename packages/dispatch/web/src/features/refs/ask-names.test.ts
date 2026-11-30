@@ -157,3 +157,25 @@ test("a card reads the ask whole, and no names read", async () => {
     card.unmount();
   }
 });
+
+test("a label that unmounts before the names read is sent asks nothing of it", async () => {
+  const { asks, names } = spyReads();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const gone = renderHook(
+    () => useReferenceTarget(route("ask-short"), { ask: "name", text: false }).title,
+    { wrapper: wrapperOf(client) }
+  );
+  const kept = renderHook(
+    () => useReferenceTarget(route("ask-long"), { ask: "name", text: false }).title,
+    { wrapper: wrapperOf(client) }
+  );
+  gone.unmount();
+  try {
+    await waitFor(() => expect(kept.result.current).toBeDefined());
+    // One read, of the label still drawn alone.
+    expect(names.mock.calls).toEqual([[[address("ask-long")], { askLeadingBlocks: true }]]);
+    expect(asks).not.toHaveBeenCalled();
+  } finally {
+    kept.unmount();
+  }
+});

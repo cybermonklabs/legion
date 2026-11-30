@@ -298,22 +298,42 @@ function readGatheredNames(): void {
  *  with the option written after the addresses, so the event refresh rules that keep every names
  *  read fresh keep it fresh too (`api/event-refresh.ts`'s `referenceNameTargets`, which read the
  *  addresses alone), a refresh of many of them at once is gathered into one request again, and
- *  no read of the same address without the option shares its answer. */
+ *  no read of the same address without the option shares its answer. A label that unmounts
+ *  before the read is sent asks nothing of it: TanStack aborts a read whose last observer left,
+ *  and its wait leaves the gathering, which is called off once no wait is left. */
 export const referenceNameQuery = (reference: string) =>
   queryOptions({
     queryKey: ["reference-targets", [reference], "ask-leading-blocks"],
-    queryFn: (): Promise<ReferenceTargetsAnswer> => {
+    queryFn: ({ signal }): Promise<ReferenceTargetsAnswer> => {
       if (gatheringNames === undefined) {
         gatheringNames = new Map();
         gatheringTimer = setTimeout(readGatheredNames, NAME_GATHER_MS);
       }
+      const gathering = gatheringNames;
       const { promise, reject, resolve } = Promise.withResolvers<ReferenceTargetsAnswer>();
-      const waits = gatheringNames.get(reference);
+      const wait: NameWait = { reject, resolve };
+      const waits = gathering.get(reference);
       if (waits === undefined) {
-        gatheringNames.set(reference, [{ reject, resolve }]);
+        gathering.set(reference, [wait]);
       } else {
-        waits.push({ reject, resolve });
+        waits.push(wait);
       }
+      signal.addEventListener(
+        "abort",
+        () => {
+          // Once the read is sent, its answer is the query's to ignore.
+          if (gatheringNames !== gathering) return;
+          const left = (gathering.get(reference) ?? []).filter((other) => other !== wait);
+          if (left.length > 0) {
+            gathering.set(reference, left);
+          } else {
+            gathering.delete(reference);
+          }
+          if (gathering.size === 0) resetNameGathering();
+          reject(signal.reason);
+        },
+        { once: true }
+      );
       return promise;
     },
   });
