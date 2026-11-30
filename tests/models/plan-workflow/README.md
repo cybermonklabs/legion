@@ -38,9 +38,8 @@ The exhaustive stage runs TLC, which needs Java: it runs in the `formal-models` 
 `depths.ci.simulate` runs Quint's simulator on the same module as `depths.ci.exhaustive`, `plan_workflow`: the runner
 checks each planted fault there and looks for each witness and each `violate` property. Decision 10 of the plan of
 dispatch://INFRA-6551 has its runner let a trace that the simulator finds stand for TLC only where both stages of a depth
-run one module (dispatch://INFRA-6542/comment/2c45ab2b-29bf-404c-b44b-bfacb2d6ea8b). Measured on the model files of head 64e78f642312
-in build Jobs, with the runner at c159825d0, the whole `ci` run took 1,552 s with both stages on `plan_workflow` and
-2,192 s with the simulator on a module of its own that ran every example plan with every bound 1.
+run one module (dispatch://INFRA-6542/comment/2c45ab2b-29bf-404c-b44b-bfacb2d6ea8b). "Depths" below gives the time of
+each stage.
 
 ## Files
 
@@ -360,35 +359,38 @@ step and its run, below ten runs. Every action is bounded by them, so every run 
 
 ### Depths
 
-Each number is from a build Job of 4 CPUs and 16 GiB, TLC with 4 workers and a 12 GiB heap, Quint 0.35.0 and
-Apalache 0.62.4; REPORT.md names each Job and its head. A number for `terminates` is from before `measureDecreases`
-replaced it (see "Properties"), when it was a TLC run of its own.
+REPORT.md gives each number of this section with the head and the Job that measured it.
 
-- **`ci`.** `models.py run plan-workflow --depth ci` took 1,410 s for this model at the head that REPORT.md names:
-  tools 6 s, typecheck 14 s, `quint test` 50 s, the simulate stage 661 s (82 Quint calls, of which the simulation itself
-  is about 10 s: each call parses and typechecks the model again), and the exhaustive stage 679 s (31 TLC runs, each
-  about 18 s before TLC explores; the hold run explores 112,361 distinct states in 37.5 s, `terminates` the same states
-  in 68 s). The CI job's limit is 25 minutes for every model the change selects.
+- **`ci`.** On GitHub's runner, at `be044c86`, the `formal-models` job reached its 25-minute limit inside this model's
+  exhaustive stage: setup 46 s, the fixture model 23 s, this model's `typecheck` and `test` 1 min 33 s, its `simulate`
+  stage 18 min 39 s (84 Quint calls, one for each property, each witness and each planted fault; each call parses and
+  typechecks the model again, about 13 s), and its `exhaustive` stage more than 3 min 56 s. In a build Job at
+  `7ef94cc0` the whole `models.py run plan-workflow --depth ci` took 928 s with 0 FAIL (the same run at `be044c86`, in
+  another Job, took 1,890 s: build Jobs vary by twice). With one Quint call for the `hold` properties and one for the
+  witnesses (dispatch://INFRA-6551, asked by the issue's architect), the `simulate` stage makes 44 calls in place of 84.
 - **R4's CI bound.** The plans of INFRA-1232 normal's shape (three tasks, five steps, one level) whose steps run
   together only in groups that a test or review step opens and that hold no implementation step, whose needs form no
   cycle, whose keys follow the patterns of `gen/families.ts` and whose attesting steps attest what their task needs are
   the family `ci_shape_1232` of `gen/families.ts`: 16,377 plans up to the renaming of tasks. TLC checked every 16th of
-  them (1,024 plans) with one failed report for each step:
-  the hold invariants took 5 min 43 s for the approved text (1,771,739 distinct states) and 27 min 24 s for the variant
-  (6,808,651), and `terminates` 16 min 35 s for the approved text. So TLC's list of every state does not fit the CI job
-  for the whole family; the issue's architect has this measured, with the methods that may (dispatch://INFRA-6542/comment/a3fcd4a5-f852-4b9e-9bb1-ffee65f3bde0).
+  them (1,024 plans) with one failed report for each step, before R1 and R2: the hold invariants took 5 min 43 s for the
+  approved text (1,771,739 distinct states) and 27 min 24 s for the variant (6,808,651). So TLC's list of every state
+  does not fit the CI job for the whole family; the issue's architect has this measured, with the methods that may
+  (dispatch://INFRA-6542/comment/a3fcd4a5-f852-4b9e-9bb1-ffee65f3bde0).
 - **`deep`.** dispatch://INFRA-6551's runner refuses a manifest whose `deep` TLC bounds add up to more than 350 minutes:
   each Quint model counts its `timeout` once for each of its TLC runs. At `deep` this model's two stages run different
   modules (the simulator needs the large plans that TLC cannot hold), so the runner counts 71 TLC runs, and beside the
-  other models of the manifest this model's `timeout` at `deep` is 240 s. Measured with the scope `all`, before `deep.qnt`
-  read `chains+uncoded`, on INFRA-1232 normal with the setups, hold run and `terminates`: with one refused merge and one
-  defect, 68 s and 123 s (153,773 distinct states), the bound of `deep.qnt`; with one refused merge alone, 40 s and
-  73 s; with one cleanup, 132 s and 260 s; with one cleanup and one refused merge, 107 s and 261 s; with one cleanup, one
-  refused merge and one defect, 202 s and 543 s; with one failed CI result, more than 20 minutes for the hold run;
-  INFRA-1232 normal and INFRA-4681 normal together, 314 s and 748 s. A stop and a later version on INFRA-1232 normal
-  take 145 s (approved, 640,764 states) and 407 s (variant, 1,826,745 states) for the hold run alone.
-- **The corpus.** INFRA-1232 normal is at `ci`; every other plan is in the deeper run's simulator (`sim_deep.qnt`). Each
-  plan's own exhaustive check, its time and the plans it does not fit are in REPORT.md.
+  other models of the manifest this model's `timeout` at `deep` is 240 s. With the scope `chains+uncoded`, at
+  `997cc243`, the hold run of `deep.qnt` takes 41 s for the approved text (56,201 distinct states) and 70 s for the
+  variant (104,930), and each `violate` run 22 s to 87 s, each within its 240 s. The whole `models.py run plan-workflow --depth deep` took 7,526 s at `4553860080a4`,
+  before the deeper run read `chains+uncoded` (1,051 PASS, 0 FAIL).
+- **The corpus.** INFRA-1232 normal is at `ci`; every other plan is in the deeper run's simulator (`sim_deep.qnt`).
+  With one failed report for each step, TLC's hold run ends, for the approved text and the variant, in 27 s and 35 s on
+  INFRA-1232 normal, 95 s and 143 s on INFRA-4681 normal (two tasks, eight steps), 464 s and 1,237 s on INFRA-3193
+  normal, and 839 s on INFRA-3585 normal's approved text; on every other text and plan it does not end within 1,800 s,
+  and the simulator checks it. Adding INFRA-4681 normal to the `ci` module would add its 313,464 states to the 102,754
+  of each TLC run there, four times the states of the `exhaustive` stage, which does not fit the CI job; so INFRA-1232
+  normal is the largest normal plan the `ci` depth holds. REPORT.md gives each plan's results, and the corpus README
+  each plan's depth and the time of its last measured run.
 
 ## Findings
 
