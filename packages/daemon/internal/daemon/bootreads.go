@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -46,8 +47,9 @@ type variantInstructions struct {
 	contents   []byte
 }
 
-// readBoot is every refusal boot makes from the configuration, the daemon's environment (lookup,
-// and getenv for the OMP invocation) and the files they name, writing nothing: the project key's
+// readBoot is every refusal boot makes from the configuration, the daemon's environment (environ,
+// the `os.Environ()` form this process was started with, and getenv for the OMP invocation) and
+// the files they name, writing nothing: the project key's
 // shape (config.CheckProjectKey), the project token, the operator bearer's file, operator
 // configuration colliding with Legion's own (checkOperatorConfig), the daemon's service token set
 // beside a setting of its own NATS nkey seed (natsauth.RefuseServiceTokenBesideDaemonSeed, on
@@ -68,9 +70,10 @@ type variantInstructions struct {
 // (dispatch://INFRA-4425 R1). What boot does after it is not a check's to do: create the state
 // directory, write the instructions copies and the Dispatch token file, read provider keys from
 // secretsd, and run the plugin gate or the image probe.
-func readBoot(cfg config.Config, lookup func(string) (string, bool), getenv func(string) string, hostOMP bool, log *slog.Logger) (bootReads, error) {
+func readBoot(cfg config.Config, environ []string, getenv func(string) string, hostOMP bool, log *slog.Logger) (bootReads, error) {
 	var r bootReads
 	var err error
+	lookup := environLookup(environ)
 	if err := config.CheckProjectKey(cfg.Project); err != nil {
 		return bootReads{}, err
 	}
@@ -172,7 +175,7 @@ func readBoot(cfg config.Config, lookup func(string) (string, bool), getenv func
 	}
 	switch cfg.Runtime.Name {
 	case "tmux":
-		r.tmux, err = readTmux(cfg, lookup, getenv, hostOMP)
+		r.tmux, err = readTmux(cfg, environ, getenv, hostOMP)
 	case "kubernetes":
 		r.sandbox, err = readSandbox(cfg, r.project, credential, r.paneNatsUser, lookup, log)
 	default:
@@ -236,29 +239,48 @@ type tmuxReads struct {
 
 // readTmux is tmux's share of readBoot: the daemon's own PATH and the PATH of
 // `runtime.tmux.pane_env` where the operator sets one, each led by the daemon's launcher
-// directory (tmux.CheckLauncherFirst), each backend's launch (resolveLaunchers), Oh My Pi's only
+// directory (tmux.CheckLauncherFirst), the names the operator gave the panes
+// (tmux.CheckOperatorNames), each backend's launch (resolveLaunchers), Oh My Pi's only
 // when boot runs the host's Oh My Pi (hostOMP), every overlay role_config_files names, which must
 // be a file a pane can read (checkRoleConfigFiles), and, for a configuration with a repository, the
-// host's git and jj Legion runs itself.
+// host's git and jj Legion runs itself. environ is the daemon's own environment, the
+// `os.Environ()` form this process was started with (overrides.environment), which every pane
+// inherits less the names Legion owns (tmux.PaneEnvironment).
 //
 // The two PATHs are read first, before any tool is resolved: what the wrappers under the launcher
 // directory answer for — a pane's gh, git and jj — is decided by them, and a daemon whose PATH
 // does not lead with that directory is told so rather than told which tool it is missing. The
 // check runs whatever the configuration's projects are, since every pane of this runtime reads
 // one of those two PATHs.
-func readTmux(cfg config.Config, lookup func(string) (string, bool), getenv func(string) string, hostOMP bool) (tmuxReads, error) {
+//
+// The names come next, still before any tool: they are the operator's own file read against that
+// environment, which `legion config check` answers with nothing started. The runtime runs the
+// same rule again when it is built, over the keys it reads from the provider-env directory the
+// daemon wrote; here they are the names `provider_keys` holds, so a check that opens no secret
+// store refuses what boot will.
+func readTmux(cfg config.Config, environ []string, getenv func(string) string, hostOMP bool) (tmuxReads, error) {
 	var r tmuxReads
 	var err error
+	lookup := environLookup(environ)
 	path, _ := lookup("PATH")
 	if err := tmux.CheckLauncherFirst(path, cfg.StateDir); err != nil {
 		return tmuxReads{}, fmt.Errorf("the daemon's own PATH %w", err)
 	}
+	var paneEnv map[string]string
 	if block := cfg.Runtime.Tmux; block != nil {
+		paneEnv = block.PaneEnv
 		if paneEnvPath, ok := block.PaneEnv["PATH"]; ok {
 			if err := tmux.CheckLauncherFirst(paneEnvPath, cfg.StateDir); err != nil {
 				return tmuxReads{}, fmt.Errorf("runtime.tmux.pane_env's PATH %w", err)
 			}
 		}
+	}
+	providerKeys := make([]string, 0, len(cfg.ProviderKeys))
+	for _, key := range cfg.ProviderKeys {
+		providerKeys = append(providerKeys, key.Env)
+	}
+	if err := tmux.CheckOperatorNames(environ, cfg.StateDir, paneuser.Account{}, paneEnv, providerKeys, cfg.DispatchURL != ""); err != nil {
+		return tmuxReads{}, err
 	}
 	if r.launches, err = resolveLaunchers(cfg, lookup, getenv, hostOMP); err != nil {
 		return tmuxReads{}, err
@@ -318,20 +340,21 @@ type CheckedNATS struct {
 }
 
 // CheckStart is `legion config check`'s reading of what boot reads before it writes
-// anything (readBoot), over the daemon's environment (lookup, and the process's for the OMP
+// anything (readBoot), over the daemon's environment (environ, the `os.Environ()` form of the
+// process the check runs in, which is the daemon's own; and the process's for the OMP
 // invocation), then of postgres_dsn as the store reads it before it opens a connection
 // (store.PoolConfig, which parses the DSN and opens nothing): nil when boot would get past every
 // such refusal, and whom the daemon's NATS credentials authenticate as (CheckedNATS), never a
 // credential. The store refuses a postgres_dsn pgx cannot parse, such as a malformed URL, a bad
 // pool_* key or an sslrootcert, sslcert or sslkey file it cannot read, and one whose
 // default_query_exec_mode the store's text rule cannot run in. pgx fills what the DSN leaves unset
-// from the process's own PG* environment variables, whatever lookup holds, as it does at boot.
+// from the process's own PG* environment variables, whatever environ holds, as it does at boot.
 // Each such refusal is pgdsn.ConnectError, as store.Open wraps it: a DSN pgx cannot parse is named
 // by its setting alone, with none of pgx's text, since that text quotes the DSN (a keyword DSN's
 // password among it, which pgx masks only when written `password=<value>`); any other refusal
 // names the DSN's address and the driver's detail, never the DSN's password.
-func CheckStart(cfg config.Config, lookup func(string) (string, bool)) (CheckedNATS, error) {
-	r, err := readBoot(cfg, lookup, os.Getenv, true, slog.New(slog.DiscardHandler))
+func CheckStart(cfg config.Config, environ []string) (CheckedNATS, error) {
+	r, err := readBoot(cfg, environ, os.Getenv, true, slog.New(slog.DiscardHandler))
 	if err != nil {
 		return CheckedNATS{}, err
 	}

@@ -1629,7 +1629,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	}
 	// A test that replaced the runtime runs no host Oh My Pi, so boot resolves no OMP invocation.
 	hostOMP := o.runtime == nil
-	reads, err := readBoot(cfg, environLookup(o.environment()), getenv, hostOMP, log)
+	reads, err := readBoot(cfg, o.environment(), getenv, hostOMP, log)
 	if err != nil {
 		return plan{}, err
 	}

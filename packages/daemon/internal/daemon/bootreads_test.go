@@ -59,7 +59,7 @@ func TestTheDaemonRefusesAPathWithoutItsLauncherDirectoryFirst(t *testing.T) {
 					cfg.Runtime.Tmux.PaneEnv = map[string]string{"PATH": tc.path}
 				}
 
-				_, err := readTmux(cfg, environLookup(environ), func(string) string { return "" }, false)
+				_, err := readTmux(cfg, environ, func(string) string { return "" }, false)
 
 				if len(tc.says) == 0 {
 					if err != nil {

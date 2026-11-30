@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -26,7 +27,7 @@ var tmuxServerVariables = []string{"TMUX", "TMUX_PANE"}
 
 // gitIdentityNames are the six variables that make a process commit as a role
 // (runtime.GitIdentity.Env). Each launch sets its own, so an operator may set none of them
-// (checkPaneEnv) and a pane inherits none of the daemon's (PaneEnvironment).
+// (CheckOperatorNames) and a pane inherits none of the daemon's (PaneEnvironment).
 var gitIdentityNames = runtime.GitIdentity{}.Env()
 
 // resolveLeakCheck is the shared public leak check of the machine this daemon runs on, found the
@@ -53,70 +54,105 @@ func resolveLeakCheck(environ []string) (string, error) {
 	return leakguard.New(leakguard.Options{Env: environ}).Resolve()
 }
 
-// readProviderKeyNames is the key names in the provider-env directory, which the runtime reads once
-// at construction — boot, before any pane. Every entry must be a file named for an environment
-// variable that no pane already carries: the shim refuses to start over a name its environment
-// holds, and skips without a word a name whose NAME_FILE pointer it holds
-// (internal/shim/config.go:59-98), so either would open panes whose OMP lacks the key. The names a
-// pane carries are paneEnv, the environment it inherits from the daemon (PaneEnvironment), and the
-// names the runtime sets on it: a composed name (composed) is carried by every pane as surely as a
-// runtime-owned one — panePairs sets it whatever the operator wrote — so a provider key of that
-// name is refused here as well, at boot, rather than at each pane's shim.
-// It also refuses, with runtime.PaneVariableRefusal's reason, every name that function refuses
-// with no value, since the shim exports a provider key into the agent's environment, where it acts
-// as the pane variable of that name; the shim of a pane told such a name itself would also refuse
-// to start over the key.
-func readProviderKeyNames(dir string, paneEnv map[string]string, dispatchConfigured bool) ([]string, error) {
+// readProviderKeyNames is the key names in the provider-env directory, which the runtime reads
+// once at construction — boot, before any pane. Every entry must be a regular file named for an
+// environment variable; which of those names a pane may be given is CheckOperatorNames's, the one
+// rule the runtime and the daemon's boot both run.
+func readProviderKeyNames(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, fmt.Errorf("tmux runtime: read the provider-env directory: %w", err)
 	}
-	carried := func(name string) bool {
-		_, ok := paneEnv[name]
-		return ok
-	}
-	owned := func(name string) bool {
-		if composed[name] {
-			return true
-		}
-		return runtimeOwned[name] && (dispatchConfigured || (name != "DISPATCH_URL" && name != "DISPATCH_TOKEN_FILE"))
-	}
 	var names []string
 	for _, entry := range entries {
 		name := entry.Name()
-		why := runtime.PaneVariableRefusal(name, "")
-		switch {
-		case !entry.Type().IsRegular() || !runtime.IsEnvName(name):
+		if !entry.Type().IsRegular() || !runtime.IsEnvName(name) {
 			return nil, fmt.Errorf("tmux runtime: provider-env entry %q is not named for an environment variable", name)
-		case carried(name) || owned(name):
-			return nil, fmt.Errorf("tmux runtime: provider key %s is a variable every pane already carries", name)
-		case why != "":
-			return nil, fmt.Errorf("tmux runtime: provider key %s: %s", name, why)
-		case carried(name+"_FILE") || owned(name+"_FILE"):
-			return nil, fmt.Errorf("tmux runtime: provider key %s would not reach OMP: every pane carries %s_FILE", name, name)
 		}
 		names = append(names, name)
 	}
 	return names, nil
 }
 
-// checkPaneEnv refuses an operator's pane variable (Options.PaneEnv, `runtime.tmux.pane_env`) that
-// would change what a pane is told by anything but the operator: a name the runtime sets on a tree
-// or controller pane itself, the git identity each launch sets for
-// its role (runtime.GitIdentity.Env), a credential-shaped name, since a secret reaches a pane as a
+// everyPaneCarries is every name a pane of this daemon holds whatever the operator writes: the
+// daemon's own environment a pane inherits (PaneEnvironment of environ and stateDir) and the
+// names the runtime gives a pane a value of its own (VariablesTheRuntimeSets, and the gh names it
+// sets to the empty value, VariablesTheRuntimeEmpties — the lists the deployment guide's
+// `runtime.tmux` table is written from, read here rather than written out a second time).
+// Under a pane user (a non-zero account) the pane's HOME, USER and LOGNAME are that account's,
+// which the runtime sets, rather than the daemon's own, which it inherits.
+//
+// DISPATCH_URL and DISPATCH_TOKEN_FILE are the runtime's only where the deployment configured
+// Dispatch (dispatchConfigured): a daemon with no dispatch_url tells a pane neither, so neither
+// is a name every pane carries.
+func everyPaneCarries(environ []string, stateDir string, account paneuser.Account, dispatchConfigured bool) map[string]bool {
+	carries := map[string]bool{}
+	for name := range PaneEnvironment(environ, stateDir) {
+		carries[name] = true
+	}
+	for _, name := range slices.Concat(VariablesTheRuntimeSets, VariablesTheRuntimeEmpties) {
+		carries[name] = true
+	}
+	if !dispatchConfigured {
+		delete(carries, "DISPATCH_URL")
+		delete(carries, "DISPATCH_TOKEN_FILE")
+	}
+	if account != (paneuser.Account{}) {
+		for _, name := range []string{"HOME", "USER", "LOGNAME"} {
+			carries[name] = true
+		}
+	}
+	return carries
+}
+
+// CheckOperatorNames is the one rule the daemon's boot and `legion config check` run over the
+// names an operator gave a tmux deployment: the provider keys (`provider_keys`, which the daemon
+// materializes into the provider-env directory the runtime reads) and the pane variables
+// (`runtime.tmux.pane_env`, Options.PaneEnv). The daemon runs it from its own boot reads, so a
+// check refuses what boot refuses, in the same words, before an operator starts a daemon that
+// will not start; the runtime runs it again at construction, over the names it read from the
+// directory itself. environ is the daemon's own environment, stateDir its state directory and
+// account the Unix user the panes run as, the zero Account being no pane user.
+//
+// A provider key must name a variable no pane already carries (everyPaneCarries), and whose
+// `<NAME>_FILE` pointer no pane carries either: the shim refuses to start over a key its own
+// environment names, an empty value included, and skips without a word a key whose pointer it
+// holds (internal/shim/config.go:59-98), so either would open panes whose Oh My Pi lacks the key.
+// A name runtime.PaneVariableRefusal refuses is refused with that function's reason first, since
+// the shim exports a provider key into the agent's environment, where it acts as the pane
+// variable of that name, and that reason says what the name does rather than who sets it. A
+// credential-shaped name in the daemon's own environment reaches no pane (PaneEnvironment drops
+// it), so a provider key of that name is no collision and is refused nowhere.
+//
+// A pane variable may not change what a pane is told by anything but the operator: a name the
+// runtime sets on a tree or controller pane itself, the git identity each launch sets for its
+// role (runtime.GitIdentity.Env), a credential-shaped name, since a secret reaches a pane as a
 // file and never as a value on tmux's command line, every variable runtime.PaneVariableRefusal
 // refuses, and a provider key or its pointer, which the shim would then refuse to start over or
-// skip (internal/shim/config.go). It reads runtimeOwned and controllerOwned and not the composed
-// names (composed), which the operator may set because the runtime writes this launch's share into
-// the value the operator wrote rather than over it. PATH is the operator's to set here: a pane's
-// own command exports it (shimShellCommand), and boot holds it to the launcher directory first
-// (daemon's readTmux, CheckLauncherFirst). The loader refuses what it can see without the
-// runtime (config.readPaneEnv); this refuses that again and the rest, at boot, before any pane
-// opens. A refusal names the variable and why, never its value.
-func checkPaneEnv(env map[string]string, providerKeys []string) error {
-	for _, name := range slices.Sorted(maps.Keys(env)) {
+// skip. It reads runtimeOwned and controllerOwned and not the composed names (composed), which
+// the operator may set because the runtime writes this launch's share into the value the operator
+// wrote rather than over it. PATH is the operator's to set here: a pane's own command exports it
+// (shimShellCommand), and boot holds it to the launcher directory first (daemon's readTmux,
+// CheckLauncherFirst).
+//
+// The loader refuses what it can see without a runtime, in its own words (config's readPaneEnv
+// and checkTmuxProviderKeyNames); this refuses that again and the rest. A refusal names the
+// variable and why, never its value.
+func CheckOperatorNames(environ []string, stateDir string, account paneuser.Account, paneEnv map[string]string, providerKeys []string, dispatchConfigured bool) error {
+	carries := everyPaneCarries(environ, stateDir, account, dispatchConfigured)
+	for _, name := range providerKeys {
+		switch why := runtime.PaneVariableRefusal(name, ""); {
+		case why != "":
+			return fmt.Errorf("tmux runtime: provider key %s: %s", name, why)
+		case carries[name]:
+			return fmt.Errorf("tmux runtime: provider key %s is a variable every pane already carries", name)
+		case carries[name+"_FILE"]:
+			return fmt.Errorf("tmux runtime: provider key %s would not reach OMP: every pane carries %s_FILE", name, name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(paneEnv)) {
 		_, isIdentity := gitIdentityNames[name]
-		why := runtime.PaneVariableRefusal(name, env[name])
+		why := runtime.PaneVariableRefusal(name, paneEnv[name])
 		switch {
 		case !runtime.IsEnvName(name):
 			return fmt.Errorf("tmux runtime: pane variable %q is not an environment variable name", name)

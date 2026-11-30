@@ -116,14 +116,14 @@ func tmuxBootEnviron(stateDir string, extra ...string) []string {
 	return append([]string{path}, extra...)
 }
 
-// tmuxBootLookup is tmuxBootEnviron as a lookup, with values named after it: the environment
-// `legion config check` reads (CheckStart, which takes the lookup rather than the list).
-func tmuxBootLookup(stateDir string, values map[string]string) func(string) (string, bool) {
+// tmuxCheckEnviron is tmuxBootEnviron with values after it, each NAME=value: the environment
+// `legion config check` reads (CheckStart, which takes the daemon's own environment as boot does).
+func tmuxCheckEnviron(stateDir string, values map[string]string) []string {
 	environ := tmuxBootEnviron(stateDir)
 	for name, value := range values {
 		environ = append(environ, name+"="+value)
 	}
-	return environLookup(environ)
+	return environ
 }
 
 // bootEnviron gives o the environment a boot of a tmux daemon on cfg needs where the test set

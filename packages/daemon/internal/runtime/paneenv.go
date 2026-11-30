@@ -84,7 +84,7 @@ const SessionExclusiveVariable = "OMP_SESSION_EXCLUSIVE"
 // runtime sets.
 const SessionExclusiveValue = "1"
 
-// launchSecrets are every secret the daemon hands a launch in its spec (daemon.launchSecrets: the
+// LaunchSecrets are every secret the daemon hands a launch in its spec (daemon.launchSecrets: the
 // Envoy bearer, the deployment's private-name rule file and the pane NATS nkey seed, each when the
 // daemon has one), which a runtime gives the agent as a file of the launch's own behind a
 // `<NAME>_FILE` pointer it sets per launch. Each is refused here whether or not this daemon has
@@ -93,7 +93,12 @@ const SessionExclusiveValue = "1"
 // leakguard.RulesSecret, written out so that this package does not import the leak guard and the
 // rule engine behind it for one name; internal/daemon's
 // TestEveryLaunchSecretsPointerIsRefusedAsAPaneVariable holds the two spellings together.
-var launchSecrets = []string{"ENVOY_TOKEN", "LEGION_PRIVATE_NAME_RULES", "NATS_NKEY_SEED"}
+//
+// It is exported because `legion config check`'s inventory of the names the boot refuses makes
+// one row per name of each list that refuses one (cmd/legion's
+// TestConfigCheckRefusesWhatTheBootRefuses), so that a secret added here gains its two rows
+// rather than going unchecked.
+var LaunchSecrets = []string{"ENVOY_TOKEN", "LEGION_PRIVATE_NAME_RULES", "NATS_NKEY_SEED"}
 
 // urlPassword is a URL whose userinfo carries a password, `scheme://user:password@`, anywhere in
 // a value: a database URL, a NATS URL with credentials, one of a comma-separated list of either.
@@ -127,7 +132,7 @@ func PaneVariableRefusal(name, value string) string {
 	case name == RoleIdentitiesVariable:
 		return "every launch sets it (the identities of the issue's roles, which the push step reads)"
 	}
-	for _, secret := range launchSecrets {
+	for _, secret := range LaunchSecrets {
 		if name == secret+"_FILE" {
 			return "it points at the launch secret " + secret + ", which the runtime hands every launch as a file of the launch's own"
 		}

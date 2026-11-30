@@ -106,8 +106,10 @@ var controllerOwned = map[string]bool{"LEGION_CONTROLLER": true, "LEGION_SLACK_C
 // composed are the pane variables neither side sets alone: the operator's own pane variables
 // (Options.PaneEnv, `runtime.tmux.pane_env`) may set one, the runtime writes this launch's share
 // into the value the operator wrote (panePairs), and a launch spec may not set one (ownedNames).
-// That is why checkPaneEnv reads runtimeOwned and controllerOwned alone and lets a composed name
-// through: it is the operator's to set, since composing is what the runtime does with it.
+// That is why CheckOperatorNames holds a pane variable to runtimeOwned and controllerOwned alone
+// and lets a composed name through: it is the operator's to set, since composing is what the
+// runtime does with it. A provider key of that name is refused all the same, since every pane
+// carries it.
 //
 // A pane is told one pair of such a name and never two: a second pair of one name in a process's
 // environment leaves the value the child reads to the C library's lookup, which answers with the

@@ -1216,17 +1216,22 @@ const providerKeyFilePrefix = "file:"
 // providerKeysShape is the refusal for anything but the mapping.
 const providerKeysShape = "provider_keys must be a mapping of the variable OMP reads to the key that holds it (a secretsd key, or file:/abs/path under runtime tmux; under runtime kubernetes, a key of the providers Secret), e.g. {GEMINI_API_KEY: GEMINI_API_KEY_TESTS}"
 
-// paneGitHubEnv are the gh variables the daemon sets on every pane and pod (tmux's panePairs, the
+// PaneGitHubNames are the gh variables the daemon sets on every pane and pod (tmux's panePairs, the
 // sandbox runtime's ghAgentEnv): LEGION_GH_OWNERS_DIR, the role's gh bundle (one directory of gh
 // files per owner of the project), GH_CONFIG_DIR, its issue's owner's directory, LEGION_GH_PATH,
 // the real gh the `legion gh` wrapper runs, and GH_TOKEN, GITHUB_TOKEN and GH_HOST set to the
 // empty string so nothing outranks the files. Each runtime's runtimeOwned holds the six and refuses
-// a provider key named for one — tmux at its construction, after boot has read every provider key
-// from secretsd, kubernetes in CheckPod — so the loader refuses it first, where `legion config
-// check` sees it: the shim refuses to start over a provider key its own environment
+// a provider key named for one — tmux in the one rule boot and `legion config check` run
+// (tmux.CheckOperatorNames), kubernetes in CheckPod — so the loader refuses it first, where
+// `legion config check` sees it: the shim refuses to start over a provider key its own environment
 // already names, an empty value included (shim.ReadProviderEnv, LEGION-186), so such a key would
 // stop every pane.
-var paneGitHubEnv = []string{"GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "LEGION_GH_OWNERS_DIR", "LEGION_GH_PATH"}
+//
+// The list is exported because `legion config check`'s inventory of the names the boot refuses
+// makes one row per name of each list that refuses one (cmd/legion's
+// TestConfigCheckRefusesWhatTheBootRefuses), and these six are the names the loader refuses in
+// its own words rather than the tmux runtime's.
+var PaneGitHubNames = []string{"GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "LEGION_GH_OWNERS_DIR", "LEGION_GH_PATH"}
 
 // readProviderKeys is `provider_keys`: a mapping of the variable OMP reads to the key that holds
 // it, both sides environment variable names, or to `file:` and the absolute path of the file that
@@ -1255,7 +1260,7 @@ func readProviderKeys(value *yaml.Node, key string) ([]ProviderKey, error) {
 		if strings.HasPrefix(env, "AGENT_SECRETS_") {
 			return nil, fmt.Errorf("%s names %s: an AGENT_SECRETS_* variable is the runtime's (AGENT_SECRETS_URL, AGENT_SECRETS_KEY_DIR) or the daemon's own agent-secrets machine login, and is never exported into an agent's environment", key, named)
 		}
-		if slices.Contains(paneGitHubEnv, env) {
+		if slices.Contains(PaneGitHubNames, env) {
 			return nil, fmt.Errorf("%s names %s, which the daemon sets on every pane and pod (the role's GitHub App tokens are the gh files under LEGION_GH_OWNERS_DIR, GH_CONFIG_DIR its issue's owner's and LEGION_GH_PATH the real gh `legion gh` runs; GH_TOKEN, GITHUB_TOKEN and GH_HOST are emptied so nothing outranks them), so a provider key may not use that name", key, env)
 		}
 		if earlier, twice := seen[env]; twice {
@@ -1752,11 +1757,11 @@ func checkProviderKeyFiles(file fileConfig) error {
 // checkTmuxProviderKeyNames refuses, under runtime tmux, a `provider_keys` entry with a name
 // runtime.PaneVariableRefusal refuses with no value, naming the variable and that function's
 // reason. The shim exports a provider key into the agent's environment, where it acts as the pane
-// variable of that name, so the tmux runtime refuses the same name at its construction, at boot
-// (tmux's readProviderKeyNames, which also refuses names only the tmux runtime knows, such as one
-// every pane carries); refusing it here lets `legion config check` see it. Under runtime
-// kubernetes it refuses nothing: there sandbox.CheckPod holds each provider key to the variables a
-// pod sets (podVariables).
+// variable of that name, so the one rule the tmux boot and `legion config check` both run refuses
+// the same name again (tmux.CheckOperatorNames, which also refuses names only the tmux runtime
+// knows, such as one every pane already carries); refusing it here names it in the loader's own
+// words, before a runtime is built. Under runtime kubernetes it refuses nothing: there
+// sandbox.CheckPod holds each provider key to the variables a pod sets (podVariables).
 func checkTmuxProviderKeyNames(file fileConfig) error {
 	if file.Kubernetes != nil {
 		return nil

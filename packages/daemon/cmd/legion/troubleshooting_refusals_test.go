@@ -117,6 +117,23 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 	"role_config_files.<role> …": func(t *testing.T) string {
 		return refusalFile{top: "role_config_files: {implementer: []}\n"}.refuse(t)
 	},
+	// The one rule `legion config check` and the tmux boot both run over the names an operator
+	// gave (tmux.CheckOperatorNames): a provider key named for a variable every pane carries, and
+	// a pane variable the runtime sets itself.
+	"tmux runtime: provider key <NAME> is a variable every pane already carries": func(t *testing.T) string {
+		// The file the key reads is a real one, so the refusal is the name's and not a path's.
+		key := filepath.Join(t.TempDir(), "provider-key")
+		if err := os.WriteFile(key, []byte("ledger-key\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return refusalFile{top: "provider_keys:\n  LEGION_STATE_DIR: file:" + key + "\n"}.refuse(t)
+	},
+	"tmux runtime: pane variable <NAME> is one the runtime sets on every pane itself": func(t *testing.T) string {
+		return refusalFile{top: "runtime:\n  tmux:\n    pane_env:\n      LEGION_ISSUE: DEMO-1\n"}.refuse(t)
+	},
+	"runtime.kubernetes.pod.env sets <NAME>, which …": func(t *testing.T) string {
+		return refusalFile{kubernetes: true, pod: "    pod:\n      env:\n        PI_CODING_AGENT_DIR: /srv/agent\n"}.refuse(t)
+	},
 	"worker_stall_backstop_hours.<role> (<bound>) is below the whole stall ladder the <role>'s own plugin runs (<longest call> + <grace> + 2 × <step> = <ladder>, where the first number is …): …": func(t *testing.T) string {
 		return refusalFile{top: "worker_stall_backstop_hours: {implementer: 4}\n"}.refuse(t)
 	},

@@ -29,20 +29,20 @@ type imageProber interface {
 // stage that reads nothing of the worker pod — the store and its claims fence and migration and the
 // GitHub App mint, which a booting daemon runs before the probe, and the NATS connection and the
 // Dispatch listing it runs after — and writes nothing but its probe Sandbox, which it deletes.
-func ProbeBoot(ctx context.Context, cfg config.Config, lookup func(string) (string, bool), log *slog.Logger) (bootprobe.ImageReport, error) {
-	return probeBoot(ctx, cfg, lookup, log, func(ctx context.Context, rc *rest.Config, opts sandbox.Options) (imageProber, error) {
+func ProbeBoot(ctx context.Context, cfg config.Config, environ []string, log *slog.Logger) (bootprobe.ImageReport, error) {
+	return probeBoot(ctx, cfg, environ, log, func(ctx context.Context, rc *rest.Config, opts sandbox.Options) (imageProber, error) {
 		return sandbox.NewProber(ctx, rc, opts)
 	})
 }
 
 // probeBoot is ProbeBoot over newProber, which builds the probe's runtime.
-func probeBoot(ctx context.Context, cfg config.Config, lookup func(string) (string, bool), log *slog.Logger,
+func probeBoot(ctx context.Context, cfg config.Config, environ []string, log *slog.Logger,
 	newProber func(context.Context, *rest.Config, sandbox.Options) (imageProber, error),
 ) (bootprobe.ImageReport, error) {
 	if cfg.Runtime.Name != "kubernetes" {
 		return bootprobe.ImageReport{}, fmt.Errorf("probe-boot runs the Kubernetes runtime's boot probe, and runtime %q has none", cfg.Runtime.Name)
 	}
-	reads, err := readBoot(cfg, lookup, os.Getenv, true, log)
+	reads, err := readBoot(cfg, environ, os.Getenv, true, log)
 	if err != nil {
 		return bootprobe.ImageReport{}, err
 	}

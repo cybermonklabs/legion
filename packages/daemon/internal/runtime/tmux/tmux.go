@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
@@ -327,11 +328,14 @@ func New(opts Options) (*Runtime, error) {
 	paneEnv := PaneEnvironment(environ, opts.StateDir)
 	var providerKeys []string
 	if opts.ProviderEnvDir != "" {
-		if providerKeys, err = readProviderKeyNames(opts.ProviderEnvDir, paneEnv, opts.DispatchTokenFile != ""); err != nil {
+		if providerKeys, err = readProviderKeyNames(opts.ProviderEnvDir); err != nil {
 			return nil, err
 		}
 	}
-	if err := checkPaneEnv(opts.PaneEnv, providerKeys); err != nil {
+	// The names the operator gave, under the one rule the daemon's boot ran before it built this
+	// runtime (daemon's readTmux): a runtime built by anything else — a test, the skill-scenario
+	// rig — is held to it here, over the keys this directory actually holds.
+	if err := CheckOperatorNames(environ, opts.StateDir, paneuser.Account{}, opts.PaneEnv, providerKeys, opts.DispatchTokenFile != ""); err != nil {
 		return nil, err
 	}
 	overlays := slices.Clone(opts.PiConfigFiles)

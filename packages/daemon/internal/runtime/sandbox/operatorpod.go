@@ -87,6 +87,13 @@ func exchangeOf(agentSecrets *AgentSecrets, broker bool) PodExchange {
 	return ExchangeOf(agentSecrets.ExchangeAudience, broker)
 }
 
+// agentDirVariable names the agent directory Oh My Pi keeps a file session, its path key and its
+// profile under, resolved against the working directory when it is relative (ompdirs' xdgRoot).
+// It is one of runtime.SessionPlacingNames, which the tmux runtime refuses in a pane for the same
+// reason this runtime refuses it in a pod: a session a resume cannot find is a turn's work lost.
+// Nothing of Legion's sets it in a pod, so it is named here rather than read from a setter's list.
+const agentDirVariable = "PI_CODING_AGENT_DIR"
+
 // podVariables maps every variable a worker's Oh My Pi finds set before the shim exports a
 // provider key (shim.ReadProviderEnv) to who sets it: the runtime (runtimeOwned, the session
 // store's two variables named apart, since they are Legion's under either store, the controller's
@@ -109,10 +116,11 @@ func exchangeOf(agentSecrets *AgentSecrets, broker bool) PodExchange {
 // operator's pod env may, as it could before the key existed. DISPATCH_TOKEN_BROKER (brokerOwned)
 // is the runtime's in the same way, only under ExchangeAndBroker, where the deployment sets
 // dispatch_token_broker: a deployment that does not keeps the name the operator's, as it was
-// before the setting existed. OMP_CONFIG_ROOT (ompdirs.ConfigRootVariable) is named beside the
-// session store's variables though nothing of Legion's sets it: from the pinned Oh My Pi on it
-// replaces the config root the agent directory and a session's path key sit under, so it is
-// refused like them. The first setter of a name is the one named.
+// before the setting existed. OMP_CONFIG_ROOT (ompdirs.ConfigRootVariable) and PI_CODING_AGENT_DIR
+// (agentDirVariable) are named beside the session store's variables though nothing of Legion's
+// sets either: from the pinned Oh My Pi on the first replaces the config root the agent directory
+// and a session's path key sit under, and the second moves that agent directory itself, so both
+// are refused like them. The first setter of a name is the one named.
 func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[string]setter {
 	set := map[string]setter{}
 	add := func(name, who string, operatorMay bool) {
@@ -125,6 +133,7 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	}
 	add(ompsessions.DSNFileName, "is the name the providers volume mounts the session database's URL under (runtime.kubernetes.session_store)", false)
 	add(ompdirs.ConfigRootVariable, "replaces the config root Oh My Pi keeps the agent directory and a session's path key under (Legion's runtime sets none)", false)
+	add(agentDirVariable, "moves the agent directory Oh My Pi keeps a file session under (Legion's runtime sets none, and keeps every pod's sessions in the database runtime.kubernetes.session_store names)", false)
 	add(slackChannelsVariable, "Legion's runtime sets for the controller it launches, from the project's slack_channels alone", false)
 	add(launcher.TestPGVariable, "Legion's runtime sets in every role of an issue pod whose deployment serves the pod's own test database (runtime.kubernetes.test_postgres), and refuses here whether or not it does, since a pod env naming another server would point every test at it", false)
 	const claude = "Legion's runtime sets for a role it launches on Claude Code (worker_backends)"

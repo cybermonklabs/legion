@@ -321,7 +321,7 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	}
 	var checked daemon.CheckedNATS
 	if err == nil {
-		checked, err = daemon.CheckStart(cfg, os.LookupEnv)
+		checked, err = daemon.CheckStart(cfg, os.Environ())
 	}
 	if err != nil {
 		printRefusal(stderr, "legion config check", err)
