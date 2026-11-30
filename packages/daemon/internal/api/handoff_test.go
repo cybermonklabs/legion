@@ -63,8 +63,9 @@ func (handoffTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string
 // handoffGitHub is GitHub's REST API for one repository, acme/widgets unless a test names another
 // (repo), as a completion reads it: pull request #42 on main, and the implementer's completion's
 // list of the open pull requests on its branch, which lists #42 while it is open, whatever head
-// the list asks for. A test changes what it serves between calls; every call's bearer and every
-// path it is asked for (served) are recorded.
+// the list asks for, after a fork's pull request #43 on the same branch when fork is set. A test
+// changes what it serves between calls; every call's bearer and every path it is asked for
+// (served) are recorded.
 type handoffGitHub struct {
 	url  string
 	mu   sync.Mutex
@@ -81,7 +82,10 @@ type handoffGitHub struct {
 	merged         bool
 	pullUpdatedAt  time.Time
 	pullFiles      string
-	bearers        []string
+	// fork is whether the list also holds #43, whose head is legion/LEGION-208 of a fork the
+	// repository's owner made of it (<owner>/widgets-fork), listed first.
+	fork    bool
+	bearers []string
 	// served is each path the stand-in was asked for, relative to the repository.
 	served []string
 }
@@ -115,12 +119,19 @@ func newHandoffGitHub(t *testing.T) *handoffGitHub {
 			_, _ = fmt.Fprintf(w, `{"head":{"sha":%q},"base":{"ref":"main"},"mergeable_state":%q,"state":%q,"merged":%t,"updated_at":%q}`,
 				g.pullHead, g.mergeableState, g.pullState, g.merged, g.pullUpdatedAt.Format(time.RFC3339))
 		case path == "pulls":
-			if g.pullState != "open" {
-				_, _ = io.WriteString(w, "[]")
-				return
+			owner, _, _ := strings.Cut(g.repo, "/")
+			var listed []string
+			if g.fork {
+				listed = append(listed, fmt.Sprintf(`{"number":43,"state":"open","html_url":"https://github.com/%s/pull/43","body":"Dispatch: LEGION-208",`+
+					`"head":{"ref":"legion/LEGION-208","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":%q}`,
+					g.repo, forkHeadSHA, owner+"/widgets-fork", g.repo, g.pullUpdatedAt.Format(time.RFC3339)))
 			}
-			_, _ = fmt.Fprintf(w, `[{"number":42,"state":"open","html_url":"https://github.com/%s/pull/42","body":"Dispatch: LEGION-208","head":{"ref":"legion/LEGION-208","sha":%q},"base":{"ref":"main"},"updated_at":%q}]`,
-				g.repo, g.pullHead, g.pullUpdatedAt.Format(time.RFC3339))
+			if g.pullState == "open" {
+				listed = append(listed, fmt.Sprintf(`{"number":42,"state":"open","html_url":"https://github.com/%s/pull/42","body":"Dispatch: LEGION-208",`+
+					`"head":{"ref":"legion/LEGION-208","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":%q}`,
+					g.repo, g.pullHead, g.repo, g.repo, g.pullUpdatedAt.Format(time.RFC3339)))
+			}
+			_, _ = fmt.Fprintf(w, "[%s]", strings.Join(listed, ","))
 		case path == "pulls/42/files":
 			_, _ = io.WriteString(w, g.pullFiles)
 		default:
