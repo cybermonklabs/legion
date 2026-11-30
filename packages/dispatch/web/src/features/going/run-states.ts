@@ -12,9 +12,10 @@ import {
 
 /** Where a run stands: none started yet (idle), working, waiting for the person's approval of its
  *  plan, done, stopped at a pause the server offers Continue on (`stopped_bound`: at a bound of
- *  its level, or where the model's provider refused part of what it found once it had withheld
- *  some), stopped otherwise (`stopped_person`: by its person, whose own Stop offers Continue, by
- *  its grant, or by the provider's refusal of its words alone, which offer nothing), or failed. */
+ *  its level, where the model's provider refused part of what it found once it had withheld some,
+ *  or where the model sent an empty reply twice), stopped otherwise (`stopped_person`: by its
+ *  person, whose own Stop offers Continue, by its grant, or by the provider's refusal of its words
+ *  alone, which offer nothing), or failed. */
 export type RunState =
   | "idle"
   | "working"
@@ -202,6 +203,15 @@ export function providerRefusedWords(reason: string): string {
     : "The model's provider refused to read part of what this run found";
 }
 
+/** The code of a stop the model sent an empty reply for: no text, no tool call and no token, to a
+ *  model call of the run and again to that call made again (`emptied`, `going/agent/run.go`). */
+const EMPTY_REPLY = "MODEL_EMPTY_REPLY";
+
+/** What such a stop says, wherever it is named: Continue, or a new question, asks the model
+ *  again. */
+const EMPTY_REPLY_WORDS =
+  "The model sent an empty reply. Continue or a new question asks it again.";
+
 /** What a failure says, by its reason's code (`going/agent/run.go`, `api/going_agent.go`), and its
  *  action where it is not Try again. */
 const FAILURE_WORDS: Readonly<
@@ -260,12 +270,14 @@ export function withdrawalOf(reason: string): Withdrawal | undefined {
  * (`didSoFar`, "read 14 items") and Continue, with Continue in Deep below Deep. A stop the model's
  * provider refused says what it refused to read, as its reason says (`providerRefusedWords`), and
  * what the person can do: Continue, or ask in other words, where its end offered Continue, else
- * ask in other words. A Stop is the person's own pause, so it says what the run did before it,
- * "Stopped · read 1 item", and offers Continue; one its grant ended says why, and offers nothing
- * a lapsed grant would refuse again. A failure is one sentence and Try again, or the sentence of
- * state 13 for a Dispatch with no answering model. A withdrawn run, stopped or failed, says its
- * withdrawal's sentence (`WITHDRAWN_WORDS`) and offers nothing. Undefined for a run that has not
- * stopped or failed.
+ * ask in other words. A stop the model sent an empty reply for says so, and that Continue or a new
+ * question asks it again (`EMPTY_REPLY_WORDS`), with Continue and no Continue in Deep, whether it
+ * reads as a bound from its end frame or, from its record alone, as a stop. A Stop is the person's
+ * own pause, so it says what the run did before it, "Stopped · read 1 item", and offers Continue;
+ * one its grant ended says why, and offers nothing a lapsed grant would refuse again. A failure is
+ * one sentence and Try again, or the sentence of state 13 for a Dispatch with no answering model.
+ * A withdrawn run, stopped or failed, says its withdrawal's sentence (`WITHDRAWN_WORDS`) and
+ * offers nothing. Undefined for a run that has not stopped or failed.
  */
 export function endWords(
   state: RunState,
@@ -283,6 +295,9 @@ export function endWords(
       noModel: false,
       text: WITHDRAWN_WORDS[withdrawal],
     };
+  }
+  if (code === EMPTY_REPLY && (state === "stopped_bound" || state === "stopped_person")) {
+    return { action: "continue", continueInDeep: false, noModel: false, text: EMPTY_REPLY_WORDS };
   }
   switch (state) {
     case "stopped_bound": {

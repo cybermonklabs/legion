@@ -45,7 +45,9 @@ type Call struct {
 // which it counts Reasoning as reasoning tokens, for a prompt it counts at Prompt tokens, 10
 // where Prompt is 0.
 // Hold, where set, is waited on before anything is sent, until it closes or the client leaves;
-// Endless streams text with no end until the client leaves.
+// Endless streams text with no end until the client leaves. Empty answers an empty reply,
+// whatever Text, Calls, Output and Reasoning hold: no text and no call, finished as Finish says,
+// with a usage whose every count is 0, as a real model sent a preview's runs 4 of 232 times.
 type Reply struct {
 	Status     int
 	Error      string
@@ -59,6 +61,7 @@ type Reply struct {
 	Reasoning  int
 	Hold       <-chan struct{}
 	Endless    bool
+	Empty      bool
 }
 
 // FilterRefusal is the 400 an Azure deployment answers a prompt its content filter blocked with,
@@ -357,6 +360,9 @@ func (m *Model) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if reply.Empty {
+		reply.Text, reply.Calls, reply.Reasoning = "", nil, 0
+	}
 	if reply.Text != "" && !send(chunk(map[string]any{"content": reply.Text}, nil)) {
 		left()
 		return
@@ -385,6 +391,9 @@ func (m *Model) serve(w http.ResponseWriter, r *http.Request) {
 	output, prompt := max(reply.Output, 1), reply.Prompt
 	if prompt == 0 {
 		prompt = 10
+	}
+	if reply.Empty {
+		output, prompt = 0, 0
 	}
 	usage := map[string]any{"prompt_tokens": prompt, "completion_tokens": output, "total_tokens": prompt + output}
 	if reply.Reasoning > 0 {

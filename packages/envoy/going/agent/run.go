@@ -43,6 +43,9 @@ const (
 	// codeContentFilter is a model call the chat model's content filter refused with every
 	// tool result of the run withheld from it (withhold), which stops the run.
 	codeContentFilter = "MODEL_CONTENT_FILTER"
+	// codeModelEmpty is a model call whose reply was empty (emptyReply) when it was made again,
+	// which stops the run (emptied).
+	codeModelEmpty = "MODEL_EMPTY_REPLY"
 	// codeAgentFailed is a run the agent's own code failed on: a step it could not save, a
 	// history it could not read, a callback of its loop that panicked.
 	codeAgentFailed = "AGENT_FAILED"
@@ -187,6 +190,10 @@ var errStepTaken = errors.New("the step's model call finished and was saved")
 // chat model's content filter stopped, which is not saved: the step is made again (withhold).
 var errReplyFiltered = errors.New("the chat model's content filter stopped the step's reply")
 
+// errReplyEmpty ends agentloop.Run once its one model call of a step finished with an empty reply
+// (emptyReply), which is not saved: the step is made again once (emptied).
+var errReplyEmpty = errors.New("the chat model sent an empty reply to the step's model call")
+
 // finishContentFilter is agentloop.Step.Finish of a reply the content filter stopped, and
 // finishLength that of a reply cut at its output tokens.
 const (
@@ -249,10 +256,12 @@ type worker struct {
 	// withheld is the tool steps of the run whose results the model is no longer given, by their
 	// numbers, each with its tool: the content filter refused a model call that held them
 	// (withhold); filterRefused is set once the filter refused a call that is made again as it
-	// was, until a step saves its model call. Only the run's goroutine writes them, between its
-	// model calls.
+	// was, and emptyReplied once a call answered an empty reply and is made again (emptied), each
+	// until a step saves its model call. Only the run's goroutine writes them, between its model
+	// calls.
 	withheld      map[int]string
 	filterRefused bool
+	emptyReplied  bool
 }
 
 // newWorker is the worker of run, its context ctx's, its slot freed by release.
@@ -468,7 +477,8 @@ type stepOutcome struct {
 // (endProse): it ends the turn, or it is held back and the turn goes on. The watchdog gives up the
 // run when the step runs past its model call's time and watchdogGrace. A call the chat model's
 // content filter refused, or whose reply it stopped, saves nothing, and the step is made again
-// (withhold). The run's last model call, which is offered no tool, is told so at the end of its
+// (withhold); so does a call whose reply is empty (emptyReply), which is made again once
+// (emptied). The run's last model call, which is offered no tool, is told so at the end of its
 // system message (lastCallNote).
 func (w *worker) step() stepOutcome {
 	messages, err := conversation(w.run, lastWhole(w.history), w.withheld, w.now)
@@ -492,8 +502,11 @@ func (w *worker) step() stepOutcome {
 		if w.agent.config.Hooks {
 			hookOnStep(step)
 		}
-		if step.Finish == finishContentFilter {
+		switch {
+		case step.Finish == finishContentFilter:
 			return errReplyFiltered
+		case emptyReply(step):
+			return errReplyEmpty
 		}
 		finish = step.Finish
 		ends, prose = w.saveReply(base, step, w.inFlight.Load())
@@ -508,7 +521,7 @@ func (w *worker) step() stepOutcome {
 	case !kept || w.lost.Load() || w.grantEnded.Load() != nil || w.ctx.Err() != nil:
 		return stepOutcome{}
 	case errors.Is(err, errStepTaken):
-		w.filterRefused = false
+		w.filterRefused, w.emptyReplied = false, false
 		switch {
 		case finish == finishLength:
 			return stepOutcome{state: agentwire.StateStopped, reason: w.level.cut(w.name), offers: []string{agentwire.OfferContinue}}
@@ -522,6 +535,8 @@ func (w *worker) step() stepOutcome {
 		return stepOutcome{}
 	case errors.Is(err, errReplyFiltered):
 		return w.withhold("the provider's content filter stopped the reply")
+	case errors.Is(err, errReplyEmpty):
+		return w.emptied()
 	case err != nil:
 		return stepOutcome{state: agentwire.StateFailed, reason: fmt.Sprintf("%s: %v", codeAgentFailed, err)}
 	case result.Fault == agentloop.FaultContentFilter:
@@ -589,6 +604,37 @@ func (w *worker) filterStopped(detail string) stepOutcome {
 		codeContentFilter, len(w.withheld), note(detail))}
 }
 
+// emptyReply reports whether step, a model call's reply, is empty: it holds no text and no tool
+// call, and its usage counts no token of any kind. Such a reply is no answer. A preview's real
+// model sent 4 of 232 model calls such a reply, each with a usage of zero, and the agent saved
+// each as its turn's answer: the run ended done, saying nothing.
+func emptyReply(step agentloop.Step) bool {
+	for _, block := range step.Blocks {
+		if block.Kind == agentloop.ToolCallBlock || (block.Kind == agentloop.TextBlock && block.Text != "") {
+			return false
+		}
+	}
+	usage := step.Usage
+	return usage.Input == 0 && usage.Output == 0 && usage.CacheWrite == 0 && usage.CacheRead == 0 && usage.Reasoning == 0
+}
+
+// emptied is how a step goes on whose model call sent an empty reply (emptyReply), which saves
+// nothing. A first empty reply makes the same call again, after the wait a 429 gets (work); the
+// empty call counts against the run's calls and time as every model call does (runModel). An
+// empty reply to the call made again stops the run with codeModelEmpty and offers Continue:
+// Continue, or a new question, asks the model again. A step that saves its model call makes the
+// next empty reply a first one again.
+func (w *worker) emptied() stepOutcome {
+	if !w.emptyReplied {
+		w.emptyReplied = true
+		slog.Warn("agent: the chat model sent an empty reply, with no text, no tool call and no token; the call is made again", "run", w.run.ID)
+		return stepOutcome{retry: true}
+	}
+	slog.Warn("agent: the chat model sent an empty reply to the call made again; the run stops", "run", w.run.ID)
+	return stepOutcome{state: agentwire.StateStopped, offers: []string{agentwire.OfferContinue}, reason: codeModelEmpty +
+		": the chat model sent an empty reply, with no text, no tool call and no token, to a model call of this run twice in a row; Continue or a new question asks it again"}
+}
+
 // lastCallNote is what the run's last model call is told, which agentloop offers no tool: a model
 // that is not told so writes that it will read more, and ends the turn without an answer, or
 // repeats that until its output tokens are spent. A change the words ask for can no longer be
@@ -604,12 +650,13 @@ const lastCallNote = "This is the last model call this run's level allows, and i
 // the content filter refused, or whose reply it stopped, spends the run's time and tokens and no
 // call of its level, since it answered nothing: it is made again as withhold says, which ends the
 // run once a call is refused with every result withheld, and a refusal of a run's last call would
-// otherwise end the run with no answer. The call is the run's model call in flight (inFlight)
-// until it returns, and adds its time from its request to its last token to the run's model
-// time: the time agentloop.Run took, where no token marked its end (modelCall); and the time the
-// pacer held its HTTP attempts to the run's pace time. The tokens the call spent past those the
-// pacer drew for it are charged to the pacer as it returns (going.Pacer.Owe), the run given up
-// or not.
+// otherwise end the run with no answer. A call whose reply was empty (emptyReply) spends a call of
+// its level and its time, as a 429's does: it is made again once (emptied), within the run's
+// bounds. The call is the run's model call in flight (inFlight) until it returns, and adds its
+// time from its request to its last token to the run's model time: the time agentloop.Run took,
+// where no token marked its end (modelCall); and the time the pacer held its HTTP attempts to the
+// run's pace time. The tokens the call spent past those the pacer drew for it are charged to the
+// pacer as it returns (going.Pacer.Owe), the run given up or not.
 func (w *worker) runModel(request agentloop.Request) (agentloop.Result, bool, error) {
 	stepCtx, cancel := context.WithCancel(w.ctx)
 	defer cancel()

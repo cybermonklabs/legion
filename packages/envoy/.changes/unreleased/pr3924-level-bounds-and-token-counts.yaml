@@ -15,4 +15,8 @@ body: |-
   the call's output, its cost and the run's tokens; a usage that counts them among the completion
   tokens, as OpenAI's does, reads as before, so `output_tokens` holds the reasoning either way. A
   run stopped `TIME_BUDGET` whose pacer held its model calls for more than half its working time
-  says how long the model was busy, and the bar shows it.
+  says how long the model was busy, and the bar shows it. A model call whose reply holds no text,
+  no tool call and no token is no answer: the agent makes that call once more, after the wait a
+  429 gets, and the call counts against the run's calls and time as any call does; an empty reply
+  to it again stops the run `MODEL_EMPTY_REPLY` and offers Continue, and the bar says that the
+  model sent an empty reply and that Continue or a new question asks it again.

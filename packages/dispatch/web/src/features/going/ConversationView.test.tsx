@@ -458,6 +458,48 @@ test("a refused stop that offers no Continue says what was refused and Ask in ot
   }
 });
 
+// A run whose model sent an empty reply to a call and to that call made again stops (`emptied`,
+// `going/agent/run.go`): its card, in the bar and in the panel alike, says that the model sent an
+// empty reply and that Continue or a new question asks it again, never a level's limit or the
+// reason's code, with Continue and no Continue in Deep, which Deep would not help. A run read from
+// its record alone, before its end frame came, says the same and offers Continue.
+test("a stop for the model's empty reply says so in its card with Continue, as one read from its record alone does", async () => {
+  const user = userEvent.setup();
+  const continued: (readonly [string, GoingRun["level"] | undefined])[] = [];
+  const reason =
+    "MODEL_EMPTY_REPLY: the chat model sent an empty reply, with no text, no tool call and no token, to a model call of this run twice in a row; Continue or a new question asks it again";
+  const words = "The model sent an empty reply. Continue or a new question asks it again.";
+  const restore = await showRun(
+    "stopped",
+    [["end", { offers: ["continue"], reason, state: "stopped" }]],
+    {
+      onContinue: (run, level) => continued.push([run, level]),
+      run: { stop_reason: reason },
+    }
+  );
+  try {
+    const card = await screen.findByTestId("going-run-bound");
+    expect(within(card).getByTestId("going-run-state").textContent).toBe(words);
+    expect(screen.getByTestId("going-run").textContent ?? "").not.toMatch(/limit|MODEL_/u);
+    expect(within(card).queryByTestId("going-run-continue-deep")).toBeNull();
+    await user.click(within(card).getByTestId("going-run-continue"));
+    expect(continued).toEqual([["r-1", undefined]]);
+  } finally {
+    restore();
+    cleanup();
+    resetGoingStore();
+  }
+  const unread = await showRun("stopped", [], { run: { stop_reason: reason } });
+  try {
+    const card = await screen.findByTestId("going-run-end");
+    expect(within(card).getByTestId("going-run-state").textContent).toBe(words);
+    expect(within(card).getByTestId("going-run-continue")).toBeInTheDocument();
+    expect(within(card).queryByTestId("going-run-continue-deep")).toBeNull();
+  } finally {
+    unread();
+  }
+});
+
 // Design v2, state 5: a block is a card with a caption that says what it counts and when, and a
 // table past 8 rows opens whole, over the whole bar that draws the conversation, with a way back.
 test("a table's caption says what it counts and when, and Show all opens it over the whole bar until Esc or Back", async () => {
