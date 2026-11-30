@@ -126,7 +126,7 @@ func serveRealHelper(t *testing.T, brokerURL, operator string) (*helper.Server, 
 
 func helperSessions(t *testing.T, sock string) []helper.SessionInfo {
 	t.Helper()
-	resp, err := helper.Call(sock, helper.Request{Op: "sessions"}, testwait.UntilGiveUp(t))
+	resp, err := helper.CallContext(testwait.Context(t), sock, helper.Request{Op: "sessions"})
 	if err != nil || !resp.OK {
 		t.Fatalf("sessions: %+v %v", resp, err)
 	}
@@ -242,17 +242,16 @@ func TestRegisterSessionIDInsideAnUnregisteredOmpAttachesTheOmpTree(t *testing.T
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	waited := make(chan struct{})
+	// Registered before the launcher's own cleanup, so it runs after it, once the launcher has been
+	// joined and its stderr has no writer.
 	t.Cleanup(func() {
-		_ = stdin.Close()
-		select {
-		case <-waited:
-		case <-time.After(10 * time.Second):
-			_ = cmd.Process.Kill()
+		if t.Failed() {
+			t.Logf("the launcher's stderr: %q", stderr.String())
 		}
-		<-waited
 	})
+	waited := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(waited) }()
+	stopOnInputClose(t, "the launcher to exit once its input closed", cmd, stdin, waited)
 
 	reports := make(chan launcherReport, 1)
 	go func() {
@@ -265,10 +264,7 @@ func TestRegisterSessionIDInsideAnUnregisteredOmpAttachesTheOmpTree(t *testing.T
 			}
 		}
 	}()
-	report, ok := testwait.Received(t, reports)
-	if !ok {
-		t.Fatalf("the launcher never reported, %s before the test binary's deadline; stderr %q", waitMargin, stderr.String())
-	}
+	report := testwait.Receive(t, "the launcher's report", reports)
 
 	if report.RegisterCode != 0 || !strings.HasSuffix(strings.TrimSpace(report.RegisterOut), "enrolled") {
 		t.Fatalf("register --session-id inside the launcher: exit %d, stdout %q, stderr %q; want 0 and an enrolled line",
@@ -366,7 +362,16 @@ mv "$d/code.tmp" "$d/code"
 	outer := exec.Command("sh", "-c", `sh "$0" "$@" &`, script, dir, strconv.Itoa(os.Getpid()), binary)
 	outer.Args = append(outer.Args, args...)
 	outer.Env = append(os.Environ(), env...)
-	if err := outer.Run(); err != nil {
+	// The outer shell's stdout and stderr stay unset, the null device. The orphan keeps every
+	// descriptor the outer shell had until this test writes its go file, after the outer shell's
+	// exit, so a pipe or a buffer there, startCall's among them, would hold Wait until the orphan
+	// closed it, and the row would deadlock.
+	if err := outer.Start(); err != nil {
+		t.Fatalf("starting the orphaned shell: %v", err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- outer.Wait() }()
+	if err := testwait.Receive(t, "the outer shell to put the orphan in the background and exit", exited); err != nil {
 		t.Fatalf("starting the orphaned shell: %v", err)
 	}
 	shellPID := atoiFile(t, filepath.Join(dir, "shell.pid"))
@@ -381,24 +386,23 @@ mv "$d/code.tmp" "$d/code"
 	return code, readFile(t, filepath.Join(dir, "out")), readFile(t, filepath.Join(dir, "err"))
 }
 
-// atoiFile is the number in path once it is there, waiting for it until the waits of these tests
-// give up (waitsGaveUp).
+// atoiFile is the number in path once it is there, waiting for it through testwait.Until, whose
+// failure prints the last read's error.
 func atoiFile(t *testing.T, path string) int {
 	t.Helper()
-	for {
-		data, err := os.ReadFile(path)
-		if err == nil {
-			n, err := strconv.Atoi(strings.TrimSpace(string(data)))
-			if err != nil {
-				t.Fatalf("%s holds %q, want a number", path, data)
-			}
-			return n
+	var data []byte
+	testwait.Until(t, path+" to be written (the last read's error)", func() (string, bool) {
+		var err error
+		if data, err = os.ReadFile(path); err != nil {
+			return err.Error(), false
 		}
-		if waitsGaveUp(t) {
-			t.Fatalf("%s was never written (%v), %s before the test binary's deadline", path, err, waitMargin)
-		}
-		time.Sleep(20 * time.Millisecond)
+		return "", true
+	})
+	n, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		t.Fatalf("%s holds %q, want a number", path, data)
 	}
+	return n
 }
 
 func readFile(t *testing.T, path string) string {

@@ -252,13 +252,26 @@ func serveLoginHelper(t *testing.T, brokerURL, operator string, interval time.Du
 	srv, sock := serveRealHelperWith(t, brokerURL, operator, client, tune...)
 	return &loginHelper{srv: srv, sock: sock, poll: func(t *testing.T) {
 		t.Helper()
-		want := polls.Now().Add(interval)
-		armed := polls.AwaitArmedAt(t, "the helper's poll of the decided machine login to arm its wait", want)
-		if !armed[0].Equal(want) {
-			t.Fatalf("the helper's poll of the decided machine login waits on its clock until %v; want %s first (%s after %s), the helper's login state %+v", armed, want, interval, want.Add(-interval), srv.Broker.LoginStatus())
-		}
-		polls.Advance(interval)
+		pollDecidedLogin(t, polls, interval, srv.Broker)
 	}}
+}
+
+// pollDecidedLogin is the one device poll of a machine login the broker has decided, where polls
+// is b's Clock. It requires that b's poll of that login waits exactly interval from the
+// fake's moment, with no earlier timer armed (no poll ran before the decision, so no slow_down
+// lengthened the wait), then moves the fake that far: one poll, which the decided code answers.
+// It waits for that one deadline rather than for a count of timers, since after b's first login
+// its refresh loop and its expiry watch are armed on the same clock, a day or more out. A failure
+// prints the deadlines armed and b's login state. serveLoginHelper's poll and loggedInElsewhere
+// each move their login's poll through it.
+func pollDecidedLogin(t *testing.T, polls *clocktest.Fake, interval time.Duration, b *helper.Broker) {
+	t.Helper()
+	want := polls.Now().Add(interval)
+	armed := polls.AwaitArmedAt(t, "the helper's poll of the decided machine login to arm its wait", want)
+	if !armed[0].Equal(want) {
+		t.Fatalf("the helper's poll of the decided machine login waits on its clock until %v; want %s first (%s after %s), the helper's login state %+v", armed, want, interval, want.Add(-interval), b.LoginStatus())
+	}
+	polls.Advance(interval)
 }
 
 // statusHold is a proxy in front of a helper's socket (holdLoginStatus). sock is the proxy's
