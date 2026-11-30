@@ -916,6 +916,7 @@ export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | 
   "comment.resolved": "none",
   "decision.kept": "none",
   "deploy.recorded": "none",
+  "going_plan.updated": "none",
   "handoff.recorded": "none",
   "issue.claimed": "none",
   "issue.closed": "none",
