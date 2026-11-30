@@ -15,7 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -39,9 +41,13 @@ type closeAsksFixture struct {
 	handler   http.Handler
 	database  *store.Store
 	documents *docs.Service
-	issue     string
-	spec      string
-	copy      string
+	// documentClock is the fake the document service settles on, set only for a fixture built on a
+	// fake (nil for one on the real clock); a test hands it to the waits that take clocks only when
+	// it is set.
+	documentClock *clocktest.Fake
+	issue         string
+	spec          string
+	copy          string
 	// open are the open asks: the person's, the agent's, the decision block's, the approval's.
 	personAsk, agentAsk, blockAsk, approvalAsk string
 	answeredAsk, retractedAsk                  string
@@ -51,26 +57,46 @@ func (f closeAsksFixture) open() []string {
 	return []string{f.personAsk, f.agentAsk, f.blockAsk, f.approvalAsk}
 }
 
-// newCloseAsksFixture is newCloseAsksFixtureSettlingAfter with a settle delay of 20 ms: the
-// settlement a write arms runs while the test does.
+// newCloseAsksFixture is newCloseAsksFixtureSettlingAfter with a settle delay of 20 ms on the real
+// clock: the settlement a write arms runs while the test does.
 func newCloseAsksFixture(t *testing.T) closeAsksFixture {
 	t.Helper()
 	return newCloseAsksFixtureSettlingAfter(t, 20*time.Millisecond)
 }
 
 // newCloseAsksFixtureSettlingAfter is closeAsksFixture over a document service whose settle delay
-// is settle. Wherever the fixture needs a settlement it runs it itself (SettleIssueDocuments), so
-// it is built the same whatever the delay, and it leaves no document owing one.
-func newCloseAsksFixtureSettlingAfter(t *testing.T, settle time.Duration) closeAsksFixture {
+// is settle, on the real clock. Given clocks' one fake, the service runs on it (docs.Deps.Clock)
+// and production's settle (docs.DefaultSettle), which a wait moves the fake through, so settle must
+// be zero; more than one clock fails the test, since the service runs on one. The server is
+// registered with that fake (registerQuietServerUntil), so awaitSettled moves it, and the fixture's
+// own waits for the spec's block and the copy's text move it too. Wherever the fixture needs a
+// settlement it runs it itself (SettleIssueDocuments), so it is built the same whatever the delay
+// or the clock, and it leaves no document owing one.
+func newCloseAsksFixtureSettlingAfter(t *testing.T, settle time.Duration, clocks ...*clocktest.Fake) closeAsksFixture {
 	t.Helper()
+	if len(clocks) > 1 {
+		t.Fatalf("newCloseAsksFixtureSettlingAfter: given %d clocks, want at most one, the document service's", len(clocks))
+	}
+	var documentClock *clocktest.Fake
+	if len(clocks) == 1 {
+		documentClock = clocks[0]
+		if settle != 0 {
+			t.Fatalf("newCloseAsksFixtureSettlingAfter sets settle %s beside a fake document clock: a fixture on a fake settle clock runs production's settle, so leave settle zero", settle)
+		}
+	}
 	var documents *docs.Service
-	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documents = docs.New(docs.Deps{Store: database, Settle: settle})
-		t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
+		deps := docs.Deps{Store: database, Settle: settle}
+		if documentClock != nil {
+			deps.Clock = documentClock
+		}
+		documents = docs.New(deps)
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documents) })
 		return documents
 	})
+	registerQuietServerUntil(t.Cleanup, database, served, documents, documentClock)
 	issue := createInteractionIssue(t, handler, "TEST", "Closing with asks", closeDecision)
-	f := closeAsksFixture{handler: handler, database: database, documents: documents, issue: issue.Key, spec: issue.PrimaryArtifactID}
+	f := closeAsksFixture{handler: handler, database: database, documents: documents, documentClock: documentClock, issue: issue.Key, spec: issue.PrimaryArtifactID}
 	settleDocuments := func(what string) {
 		t.Helper()
 		if err := documents.SettleIssueDocuments(context.Background(), f.issue); err != nil {
@@ -78,7 +104,7 @@ func newCloseAsksFixtureSettlingAfter(t *testing.T, settle time.Duration) closeA
 		}
 	}
 	settleDocuments("the spec")
-	awaitIndexedAskBlock(t, handler, f.spec, "close-decision", "Ship it?")
+	awaitIndexedAskBlock(t, handler, f.spec, "close-decision", "Ship it?", clocks...)
 	f.blockAsk = requireBlockAsk(t, handler, f.issue, f.spec, "close-decision")
 	uploaded := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+f.issue+"/artifacts", map[string]any{
 		"actor": sessionActor(), "name": "spec-record.md", "content": closeDecision,
@@ -92,7 +118,7 @@ func newCloseAsksFixtureSettlingAfter(t *testing.T, settle time.Duration) closeA
 	settleDocuments("the copy")
 	awaitDocumentText(t, handler, f.copy, "the copy of the open decision", contains(
 		`#close-decision urgency="med" multiple="false" state="open" copied_from="`+f.blockAsk+`"`,
-	), nil)
+	), nil, clocks...)
 	awaitSettled(t, database, f.spec, f.copy)
 	f.approvalAsk = requestApproval(t, handler, f.spec).ID
 
@@ -165,16 +191,20 @@ func sessionCloser(name, id string) closer {
 // version of each document showing the blocks resolved, which notifies nobody, and changes no ask
 // row, no answer or review, and appends no ask event. Reopening restores exactly the withdrawn
 // asks and writes their blocks open again, and the settlement that leaves owed saves one more
-// version of each document, equal to its live text. The settle delay is an hour, so the test runs
-// each settlement itself (SettleIssueDocuments, as the timer, the room's next load or the
-// resumption would), and each read in between meets the issue as the write before it left it. The
-// settlement's versions move the issue's sequence past the close's, so the reopen is sent against
-// a read taken after that settlement, as a client that reads the issue before it writes sends it.
+// version of each document, equal to its live text. The document service's settle timer runs on a
+// fake clock that, once the fixture is built, only awaitSettled moves, through the fixture's
+// registration, and the test calls awaitSettled only right after a settlement it ran itself
+// (SettleIssueDocuments, as the timer, the room's next load or the resumption would), so the test
+// runs each settlement itself, and each read in between meets the issue as the write before it
+// left it. The settlement's versions move the issue's sequence past the close's, so the reopen is
+// sent against a read taken after that settlement, as a client that reads the issue before it
+// writes sends it.
 func TestClosingAnIssueWithdrawsItsOpenAsksAndReopeningRestoresThem(t *testing.T) {
 	t.Parallel()
 	for _, closer := range closers {
 		t.Run(closer.name, func(t *testing.T) {
-			f := newCloseAsksFixtureSettlingAfter(t, time.Hour)
+			t.Parallel()
+			f := newCloseAsksFixtureSettlingAfter(t, 0, clocktest.New(time.Now()))
 			ctx := context.Background()
 			documents := []string{f.spec, f.copy}
 			resolved := map[string]string{
@@ -354,11 +384,11 @@ func (failingSettlement) SettleIssueDocuments(context.Context, string) error {
 	return errors.New("settlement failed")
 }
 
-// A decision block written a moment before the close, which its settlement (an hour away) has not
-// indexed, is still withdrawn by the close: the close settles the issue's documents first, so the
-// block is an ask, credited to whoever wrote it. When that settlement fails, the block is no ask
-// to withdraw, but the close still leaves it reading resolved, and the reopen's settlement opens
-// it as its author's ask.
+// A decision block written a moment before the close, which its settlement (its timer on a fake
+// clock nothing moves) has not indexed, is still withdrawn by the close: the close settles the
+// issue's documents first, so the block is an ask, credited to whoever wrote it. When that
+// settlement fails, the block is no ask to withdraw, but the close still leaves it reading
+// resolved, and the reopen's settlement opens it as its author's ask.
 func TestClosingAnIssueWithdrawsADecisionBlockNotYetSettled(t *testing.T) {
 	t.Parallel()
 	for _, settlementFails := range []bool{false, true} {
@@ -367,10 +397,14 @@ func TestClosingAnIssueWithdrawsADecisionBlockNotYetSettled(t *testing.T) {
 			name = "settlement fails"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			var documentService *docs.Service
 			handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-				documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-				t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+				// The service's clock is a fake that nothing moves and that is registered for no
+				// wait (registerQuietServerUntil), so the settlement the block's write arms never
+				// fires: the only settlements are the close's and the one this test runs.
+				documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
+				t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 				if settlementFails {
 					return failingSettlement{API: documentService}
 				}
@@ -448,10 +482,15 @@ func TestClosingAnIssueWithdrawsADecisionBlockPastedUnderARepeatedID(t *testing.
 			name = "settlement fails"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			var documentService *docs.Service
 			handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-				documentService = docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: time.Hour})
-				t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+				// The service's clock is a fake that nothing moves and that is registered for no
+				// wait (registerQuietServerUntil), so no timer's settlement stamps the pasted block
+				// before the close: the only settlements are the ones this test and the close run,
+				// and awaitSettled below only reads that the spec owes none after the first.
+				documentService = docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Clock: clocktest.New(time.Now())})
+				t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 				if settlementFails {
 					return failingSettlement{API: documentService}
 				}
@@ -560,14 +599,15 @@ func pastedBlockAsk(t *testing.T, handler http.Handler, issue, document string) 
 }
 
 // otherProcessHandler mounts the API stack of a second envoy-dispatch process on database, as
-// secondProcessHandler does, with a document service whose settle delay is an hour: nothing the
-// second process writes is settled there while a test runs.
+// secondProcessHandler does, with a document service whose clock is a fake that nothing moves and
+// that is registered for no wait (registerQuietServerUntil): nothing the second process writes is
+// settled there while a test runs.
 func otherProcessHandler(t *testing.T, database *store.Store) http.Handler {
 	t.Helper()
 	second := storetest.SecondProcess(t, database)
 	broker := events.NewBroker()
-	documentService := docs.New(docs.Deps{Store: second, Events: broker, Origins: testOrigins, Settle: time.Hour})
-	t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+	documentService := docs.New(docs.Deps{Store: second, Events: broker, Origins: testOrigins, Clock: clocktest.New(time.Now())})
+	t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 	deps, err := NewDeps(DepsInput{
 		Store:       second,
 		Identity:    headerIdentity(second),
@@ -580,7 +620,8 @@ func otherProcessHandler(t *testing.T, database *store.Store) http.Handler {
 		t.Fatalf("new API dependencies for the other process: %v", err)
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), deps).Wait)
+	served := register(mux, t.Context(), deps)
+	t.Cleanup(func() { waitBackgroundOf(t, served) })
 	return mux
 }
 
@@ -595,8 +636,11 @@ func otherProcessHandler(t *testing.T, database *store.Store) http.Handler {
 func TestClosingAnIssueWithdrawsADecisionBlockWhoseRoomAnotherProcessLeftBehind(t *testing.T) {
 	t.Parallel()
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService := docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		// The service's clock is a fake that nothing moves and that is registered for no wait
+		// (registerQuietServerUntil), so the settlement the block's write arms never fires: the
+		// only settlement is the close's.
+		documentService := docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
 	other := otherProcessHandler(t, database)
@@ -662,16 +706,18 @@ func (d *peerInsertDocs) WriteIssueAskStates(ctx context.Context, issueKey strin
 // then runs on the closed issue saves it so, still with no ask (reconcileAskBlocks).
 func TestABrowsersDecisionBlockWrittenDuringTheCloseReadsResolved(t *testing.T) {
 	t.Parallel()
+	fake := clocktest.New(time.Now())
 	var documentService *docs.Service
 	wrapper := &peerInsertDocs{}
-	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: 20 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+	handler, database, _, served := newInteractionServer(t, func(database *store.Store) docs.API {
+		documentService = docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Clock: fake})
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		wrapper.API = documentService
 		return wrapper
 	})
+	registerQuietServerUntil(t.Cleanup, database, served, documentService, fake)
 	issue := createInteractionIssue(t, handler, "TEST", "A browser writes during the close", closeDecision)
-	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "close-decision", "Ship it?")
+	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "close-decision", "Ship it?", fake)
 	awaitSettled(t, database, issue.PrimaryArtifactID)
 	peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
 	wrapper.insert = func() {
@@ -701,13 +747,10 @@ func TestABrowsersDecisionBlockWrittenDuringTheCloseReadsResolved(t *testing.T) 
 // Every close withdraws the asks open at that close, and every reopen restores them, once each.
 func TestEachCloseAndReopenWithdrawsAndRestoresOnce(t *testing.T) {
 	t.Parallel()
-	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		service := docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
-		t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
-		return service
-	})
+	fake := clocktest.New(time.Now())
+	handler, database := blockAskHandler(t, fake)
 	issue := createInteractionIssue(t, handler, "TEST", "Closed and reopened twice", closeDecision)
-	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "close-decision", "Ship it?")
+	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "close-decision", "Ship it?", fake)
 	asks := []string{requireBlockAsk(t, handler, issue.Key, issue.PrimaryArtifactID, "close-decision"), createSessionAsk(t, handler, issue.Key, "Which region?")}
 	opened := map[string]int{}
 	for _, ask := range asks {
@@ -855,12 +898,21 @@ func requireLiveText(t *testing.T, handler http.Handler, document string, parts 
 	}
 }
 
-// awaitSettled waits until none of documents owes a settlement. Its one bound is the test binary's
-// deadline (testwait.UntilPolling): a settlement a loaded machine starts late still ends the wait,
-// and one that never runs fails it by name, with the count still owed.
+// awaitSettled waits until none of documents owes a settlement. It moves the fake document clocks
+// of the servers registered on database when the wait begins (quietServersOn). Unlike the quiet
+// wait, it refuses no database: on one with no registered server, or whose servers run on the real
+// clock, it moves nothing and reads while settlements run on the real timer. Its one bound is the
+// test binary's deadline (testwait.Until): a settlement a loaded machine starts late still ends the
+// wait, and one that never runs fails it by name, with the count still owed.
 func awaitSettled(t *testing.T, database *store.Store, documents ...string) {
 	t.Helper()
-	testwait.UntilPolling(t, 20*time.Millisecond, fmt.Sprintf("documents %v to owe no settlement (the count of their pending settlements)", documents), func() (int, bool) {
+	var clocks []*clocktest.Fake
+	for _, quiet := range quietServersOn(database.Pool.Config().ConnConfig.Database) {
+		if quiet.documentClock != nil {
+			clocks = append(clocks, quiet.documentClock)
+		}
+	}
+	awaitSettledOn(t, fmt.Sprintf("documents %v to owe no settlement (the count of their pending settlements)", documents), func() (int, bool) {
 		var pending int
 		if err := database.Pool.QueryRow(context.Background(), `
 			select count(*) from doc_settlements_pending where artifact_id = any($1::uuid[])
@@ -868,7 +920,7 @@ func awaitSettled(t *testing.T, database *store.Store, documents ...string) {
 			t.Fatalf("read pending settlements: %v", err)
 		}
 		return pending, pending == 0
-	})
+	}, clocks...)
 }
 
 // askRowTexts is each ask's whole row as the database stores it.
@@ -1006,7 +1058,11 @@ func (c *countedAskStateWrites) WriteIssueAskStates(ctx context.Context, issueKe
 // closed issue's ask states into the documents of an issue that is open again.
 func TestACloseSweepThatWaitedOutAReopenWritesNothing(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
+	// The document service runs on a fake clock that no wait of this test moves: the server
+	// registers it (newRegisteredTestServer), and the test calls none of the waits that move a
+	// registered clock (awaitSettled, awaitQuietDatabase), so the settlement the issue's creation
+	// arms never runs, and the sweep is the only writer this test sees wait on the owner lock.
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 	issue := createInteractionIssue(t, handler, "TEST", "Swept after a reopen", "Context\n")
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `update issues set status = 'done', closed_at = now() where key = $1`, issue.Key); err != nil {

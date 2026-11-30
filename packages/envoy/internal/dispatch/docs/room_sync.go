@@ -524,7 +524,7 @@ const announceDocumentRemovedStatement = `select pg_notify('` + documentRemovedC
 // document whose row tx has just deleted. The removal's transaction is package api's
 // (removeArtifact), so this is the seam it sends through: a package function taking that
 // transaction, as the other document work a removal or an upload runs inside its own transaction
-// is (MoveApprovalAsk, WriteAskResolution, RecordTaskProgress). It needs no room and no state of
+// is (MoveApprovalAsk, WriteAskResolutionAt, RecordTaskProgress). It needs no room and no state of
 // this process, which is what the API interface's methods are for.
 //
 // Inside that transaction, for the first of the two reasons announceDocumentChange gives:

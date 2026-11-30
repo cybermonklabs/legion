@@ -20,7 +20,8 @@ import (
 // payload and the published event give one closed_at, each written as the response writes it.
 // That stamp is later than the start of the close's transaction, so a payload that held the first
 // stamp fails here. Then the issue is reopened at once, and a read at a cut between the close and
-// the reopen answers the stamp that the close left on the row.
+// the reopen answers the stamp that the close left on the row. The test proves the cut stands
+// between them: the reopen's own stamp, on its issue.updated, is later than the cut's moment.
 func TestAClosesEventCarriesTheRowsFinalClosedAt(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
@@ -93,8 +94,16 @@ func TestAClosesEventCarriesTheRowsFinalClosedAt(t *testing.T) {
 	settle()
 
 	cut := databaseCut(t, database)
-	time.Sleep(5 * time.Millisecond)
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"status": "todo"}, "alice")
+	// The reopen's transaction begins after the cut's statement returned, on the same database
+	// clock, and its issue.updated carries that start (created_at, the transaction's now()). A
+	// stamp at or before the cut would put the reopen inside the read at the cut, which would then
+	// prove nothing about the close's stamp.
+	reopenedAt := latestIssueEventAt(t, database, issue.Key, "issue.updated")
+	if !reopenedAt.After(cut.Time()) {
+		t.Fatalf("the reopen of %s is stamped %s, not later than the cut %s, so the cut is not between the close and the reopen",
+			issue.Key, reopenedAt.UTC().Format(time.RFC3339Nano), cut)
+	}
 	settle()
 	if present, _ := readAsAlice[model.Issue](t, handler, "/api/v1/issues/"+issue.Key); present.ClosedAt != nil {
 		t.Fatalf("the reopened %s reads closed_at %s now, want none, so the read at the cut proves nothing", issue.Key, present.ClosedAt)

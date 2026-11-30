@@ -200,8 +200,9 @@ func TestADeclinedAskReadsDeclinedAndWritesNoAnswer(t *testing.T) {
 	note := "The team decides this one, not me."
 
 	withNote := openAskAs(t, handler, issue.Key, "session-asking", "Which transport, declined with a note?")
-	// WriteAskResolution stamps the resolution with the writing process's own clock, which is
-	// this test's clock too.
+	// The decline route stamps the resolution with the server's clock (s.clock(), which is
+	// Deps.Clock). This test leaves it the real clock, so the wall-clock reads before and after
+	// bracket the stamp.
 	before := time.Now().UTC()
 	if declined := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+withNote+"/decline",
 		declineBody(&note), "alice"); declined.Code != http.StatusOK {

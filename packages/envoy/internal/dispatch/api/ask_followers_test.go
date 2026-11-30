@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -245,8 +246,11 @@ func TestApprovalHandBackFollowsItsActorWithoutChangingTheRequester(t *testing.T
 	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+		// The service's clock is a fake that nothing moves and that is registered for no wait
+		// (registerQuietServerUntil), so no settlement the revision below arms ever runs: the
+		// document's versions are the ones the routes this test calls write.
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Approval hand-back followers", "A spec")
@@ -307,12 +311,8 @@ func TestApprovalHandBackFollowsItsActorWithoutChangingTheRequester(t *testing.T
 
 func TestAskBlockWrittenBySessionFollowsThatSession(t *testing.T) {
 	t.Parallel()
-	var documentService *docs.Service
-	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
-		return documentService
-	})
+	fake := clocktest.New(time.Now())
+	handler, _ := blockAskHandler(t, fake)
 	issue := createInteractionIssue(t, handler, "TEST", "Ask block followers", "Context\n")
 	edited := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s-writer"},
@@ -325,18 +325,25 @@ func TestAskBlockWrittenBySessionFollowsThatSession(t *testing.T) {
 	if edited.Code != http.StatusOK {
 		t.Fatalf("write ask block: status=%d body=%s", edited.Code, edited.Body.String())
 	}
-	askID := testwait.UntilPolling(t, 10*time.Millisecond, "the typed ask block to settle into the inbox", func() (string, bool) {
+	var askID string
+	awaitSettledOn(t, "the typed ask block to settle into the inbox (the block ids its asks name)", func() ([]string, bool) {
 		inbox := dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
 		if inbox.Code != http.StatusOK {
 			t.Fatalf("read inbox: status=%d body=%s", inbox.Code, inbox.Body.String())
 		}
+		var listed []string
 		for _, ask := range decodeBody[[]model.Ask](t, inbox) {
-			if ask.BlockID != nil && *ask.BlockID == "block-ask" {
-				return ask.ID, true
+			if ask.BlockID == nil {
+				continue
+			}
+			listed = append(listed, *ask.BlockID)
+			if *ask.BlockID == "block-ask" {
+				askID = ask.ID
+				return listed, true
 			}
 		}
-		return "", false
-	})
+		return listed, false
+	}, fake)
 	if got := readAskFollowers(t, handler, askID); strings.Join(got, ",") != "s-writer" {
 		t.Fatalf("ask block followers = %v, want [s-writer]", got)
 	}

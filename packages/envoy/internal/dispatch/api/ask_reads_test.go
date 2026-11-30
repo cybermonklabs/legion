@@ -8,9 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type askIdentity struct {
@@ -186,11 +185,13 @@ func listOpenAsks(t *testing.T, handler http.Handler, sessionID string, since st
 
 func TestListOpenAsksForSession(t *testing.T) {
 	t.Parallel()
-	handler, _ := newTestHandlerWithStore(t)
+	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Open-ask owner", "A spec")
 	document := createProjectDocument(t, handler, "TEST", "Runbook", "# Runbook\n")
 	const ownerSession = "session-open-asks"
-	baseline := time.Now().UTC().Format(time.RFC3339Nano)
+	// The route compares since with each ask's created_at, the database's now() at its create,
+	// so the baseline is read off that clock, not this process's.
+	baseline := databaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano)
 
 	createAsk := func(target, question, sessionID string) model.Ask {
 		t.Helper()
@@ -232,6 +233,8 @@ func TestListOpenAsksForSession(t *testing.T) {
 	}); response.Code != http.StatusOK {
 		t.Fatalf("retract ask: status=%d body=%s", response.Code, response.Body.String())
 	}
+	// Every ask of the session was created before this moment, so a since at it must answer no new ask.
+	afterLast := databaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano)
 
 	humanReply := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "Could you clarify?", "ask_id": issueAsk.ID,
@@ -288,6 +291,10 @@ func TestListOpenAsksForSession(t *testing.T) {
 	if !gotIssue || !gotDocument || !gotPriority {
 		t.Fatalf("open ask ownership/replies = %#v", first.Asks)
 	}
+	if quiet := listOpenAsks(t, handler, ownerSession, afterLast); quiet.OpenedSince {
+		t.Fatalf("opened_since at since=%s = %v, want false: the session created all its asks after baseline %s and before %s",
+			afterLast, quiet.OpenedSince, baseline, afterLast)
+	}
 
 	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{
 		"status": "done",
@@ -322,6 +329,12 @@ func TestListOpenAsksForSession(t *testing.T) {
 	}
 	if reopened.Count != 3 || !restored {
 		t.Fatalf("reopened issue open asks = %#v, want all active asks", reopened)
+	}
+	// An ask the session opens after that moment is one a since at it answers.
+	late := createAsk("/api/v1/issues/"+issue.Key+"/asks", "Late question", ownerSession)
+	if seen := listOpenAsks(t, handler, ownerSession, afterLast); !seen.OpenedSince {
+		t.Fatalf("opened_since at since=%s after ask %s = %v, want true: the session opened that ask after %s",
+			afterLast, late.ID, seen.OpenedSince, afterLast)
 	}
 }
 
@@ -529,21 +542,17 @@ func TestResolveAskRejectsNumberedIDWithClientGuidance(t *testing.T) {
 // asks the issue detail lists at once.
 func TestIssueDetailAttachesTheBlockArtifactToEveryBlockAsk(t *testing.T) {
 	t.Parallel()
-	var documentService *docs.Service
-	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
-		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
-		return documentService
-	})
+	fake := clocktest.New(time.Now())
+	handler, _ := blockAskHandler(t, fake)
 	issue := createInteractionIssue(t, handler, "TEST", "Three decisions", strings.Join([]string{
 		"Context\n",
 		":::ask{#ask-one urgency=\"med\" multiple=\"false\"}\nShip one?\n:::\n",
 		":::ask{#ask-two urgency=\"med\" multiple=\"false\"}\nShip two?\n:::\n",
 		":::ask{#ask-three urgency=\"med\" multiple=\"false\"}\nShip three?\n:::\n",
 	}, "\n"))
-	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "ask-one", "Ship one?")
-	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "ask-two", "Ship two?")
-	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "ask-three", "Ship three?")
+	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "ask-one", "Ship one?", fake)
+	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "ask-two", "Ship two?", fake)
+	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "ask-three", "Ship three?", fake)
 
 	detail := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice")
 	if detail.Code != http.StatusOK {

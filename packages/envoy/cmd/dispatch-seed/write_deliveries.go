@@ -543,7 +543,7 @@ func messagePayload(ctx context.Context, tx pgx.Tx, id string) (model.MessageEve
 // indexed again at the answer's time (refs.AskPartsAt), as the route indexes them, since the
 // answer is a part of the ask. A decline records model.AskResolutionDeclined with the planned
 // words as the person's note, the words Dispatch writes for the asking agent
-// (model.DeclineDispatchWords), the person and the planned time, as docs.WriteAskResolution
+// (model.DeclineDispatchWords), the person and the planned time, as docs.WriteAskResolutionAt
 // records one; the row takes it and the state a resolution leaves. A decline writes no part and
 // moves none of the columns an ask's index is owed on (asks_item_blocks_owed), so its parts stay
 // as they were indexed. The payload is the ask as the transition left it, with the logins with a

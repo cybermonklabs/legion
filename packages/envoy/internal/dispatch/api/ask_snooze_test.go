@@ -47,7 +47,7 @@ func createSnoozeAsk(t *testing.T, handler http.Handler, target, question string
 // ask - the whole reason the snooze is keyed on the ask rather than on its issue.
 func TestAskSnoozeSurfacesOnTheSnoozersInboxOnly(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
@@ -69,7 +69,9 @@ func TestAskSnoozeSurfacesOnTheSnoozersInboxOnly(t *testing.T) {
 		t.Fatalf("issue ask before any snooze: listed=%t snoozed_until=%v, want listed and null", listed, got)
 	}
 
-	until := time.Now().UTC().Add(3 * time.Hour).Truncate(time.Millisecond)
+	// The route judges a snooze's moment against the database's now() (putAskSnooze), so the
+	// moment is read off that clock, not this process's.
+	until := databaseNow(t, database.Pool).UTC().Add(3 * time.Hour).Truncate(time.Millisecond)
 	for _, askID := range []string{issueAsk, documentAsk} {
 		saved := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/asks/"+askID+"/snooze", map[string]any{
 			"snoozed_until": until.Format(time.RFC3339Nano),
@@ -132,10 +134,11 @@ func TestAskSnoozeSurfacesOnTheSnoozersInboxOnly(t *testing.T) {
 // under either.
 func TestAskSnoozeHoldsOnePersonUnderAnyCasing(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Casing", "spec")
 	askID := createSnoozeAsk(t, handler, "/api/v1/issues/"+issue.Key+"/asks", "Which approach?")
-	until := time.Now().UTC().Add(4 * time.Hour).Truncate(time.Millisecond)
+	// The route judges the moment against the database's now() (putAskSnooze).
+	until := databaseNow(t, database.Pool).UTC().Add(4 * time.Hour).Truncate(time.Millisecond)
 
 	// Written under a mixed-case header.
 	if saved := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/asks/"+askID+"/snooze", map[string]any{
@@ -176,7 +179,9 @@ func TestAskSnoozeAnnouncesItselfToItsWriterAlone(t *testing.T) {
 	issueAsk := createSnoozeAsk(t, handler, "/api/v1/issues/"+issue.Key+"/asks", "Issue question")
 	document := createProjectDocument(t, handler, "CORE", "Runbook", "# Runbook\n")
 	documentAsk := createSnoozeAsk(t, handler, "/api/v1/artifacts/"+document.ID+"/asks", "Document question")
-	until := time.Now().UTC().Add(3 * time.Hour).Truncate(time.Millisecond)
+	// The route judges each moment against the database's now() (putAskSnooze); Bob's, an hour
+	// past this one, is read off the same clock.
+	until := databaseNow(t, database.Pool).UTC().Add(3 * time.Hour).Truncate(time.Millisecond)
 	snooze := func(askID, login string, at time.Time) {
 		t.Helper()
 		if response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/asks/"+askID+"/snooze", map[string]any{
@@ -249,7 +254,7 @@ func TestAskSnoozeAnnouncesItselfToItsWriterAlone(t *testing.T) {
 // away. Only the moment passing or an explicit un-snooze brings it back.
 func TestAgentReplyLeavesASnoozeIntact(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Snoozed", "spec")
 	askID := createSnoozeAsk(t, handler, "/api/v1/issues/"+issue.Key+"/asks", "Which approach?")
 	// The reader defers it while the agent still owes the next move.
@@ -258,7 +263,8 @@ func TestAgentReplyLeavesASnoozeIntact(t *testing.T) {
 	}); noted.Code != http.StatusCreated {
 		t.Fatalf("progress note: status=%d body=%s", noted.Code, noted.Body.String())
 	}
-	until := time.Now().UTC().Add(6 * time.Hour).Truncate(time.Millisecond)
+	// The route judges the moment against the database's now() (putAskSnooze).
+	until := databaseNow(t, database.Pool).UTC().Add(6 * time.Hour).Truncate(time.Millisecond)
 	if saved := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/asks/"+askID+"/snooze", map[string]any{
 		"snoozed_until": until.Format(time.RFC3339Nano),
 	}, "alice"); saved.Code != http.StatusOK {
@@ -331,7 +337,7 @@ func TestInboxSurfacesASnoozeWhoseMomentHasPassed(t *testing.T) {
 
 func TestAskSnoozeRefusesBadInputAndACredentialWithoutThePersonScope(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
@@ -345,7 +351,11 @@ func TestAskSnoozeRefusesBadInputAndACredentialWithoutThePersonScope(t *testing.
 	}
 	issue := decodeBody[model.Issue](t, issueResponse)
 	askID := createSnoozeAsk(t, handler, "/api/v1/issues/"+issue.Key+"/asks", "Issue question")
-	future := time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano)
+	// The route judges a moment against the database's now() (putAskSnooze), so the future and
+	// the past moments below are read off that clock: on a host clock a minute or more ahead of
+	// it, the past probe's moment would be one the database has not reached yet.
+	now := databaseNow(t, database.Pool).UTC()
+	future := now.Add(time.Hour).Format(time.RFC3339Nano)
 
 	for _, probe := range []struct {
 		name   string
@@ -360,7 +370,7 @@ func TestAskSnoozeRefusesBadInputAndACredentialWithoutThePersonScope(t *testing.
 		{"a blank snoozed_until", askID, map[string]any{"snoozed_until": ""}, http.StatusBadRequest, "SNOOZE_INPUT"},
 		{"a malformed snoozed_until", askID, map[string]any{"snoozed_until": "tomorrow"}, http.StatusBadRequest, "SNOOZE_INPUT"},
 		{"a snoozed_until in the past", askID, map[string]any{
-			"snoozed_until": time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano),
+			"snoozed_until": now.Add(-time.Minute).Format(time.RFC3339Nano),
 		}, http.StatusBadRequest, "SNOOZE_INPUT"},
 	} {
 		response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/asks/"+probe.askID+"/snooze", probe.body, "alice")

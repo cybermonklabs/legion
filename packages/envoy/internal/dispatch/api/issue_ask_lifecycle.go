@@ -120,7 +120,7 @@ func (s *server) recordWithdrawnAsksTx(ctx context.Context, tx pgx.Tx, ledger *d
 	withdrawn := make([]model.Ask, 0, len(open))
 	appended := make([]*model.Event, 0, len(open))
 	for _, ask := range open {
-		ask, err := docs.WriteAskResolution(ctx, tx, ask, model.AskResolutionWithdrawn, reason, actor)
+		ask, err := docs.WriteAskResolutionAt(ctx, tx, ask, model.AskResolutionWithdrawn, reason, actor, s.clock().Now())
 		if err != nil {
 			return nil, nil, err
 		}
@@ -221,7 +221,7 @@ func (s *server) prepareRestoration(ctx context.Context, tx pgx.Tx, issueKey str
 			return restoration{}, err
 		}
 		if refusal := form.refusal(specform.ActRestore); refusal != nil {
-			resolved, err := docs.WriteAskResolution(ctx, tx, ask, specFormRestoreResolution, refusal.Error(), actor)
+			resolved, err := docs.WriteAskResolutionAt(ctx, tx, ask, specFormRestoreResolution, refusal.Error(), actor, s.clock().Now())
 			if err != nil {
 				return restoration{}, err
 			}
