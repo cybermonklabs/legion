@@ -140,7 +140,7 @@ function approvalScope(approval: ArtifactApproval): string {
 /** The versions an Approve of `artifact` judges: each document of its open request at the version
  *  the request names, or the document's latest version when the request names it alone
  *  (`requestVersions`), as each card of the request writes them. */
-function approvalVersionsOf(artifact: Artifact): string | undefined {
+export function approvalVersionsOf(artifact: Artifact): string | undefined {
   return requestVersions(artifact.approval?.documents, {
     artifact_id: artifact.id,
     version: artifact.approval?.latest_version,

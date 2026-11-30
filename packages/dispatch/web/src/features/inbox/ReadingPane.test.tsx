@@ -38,6 +38,7 @@ import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
+import { SendStoppedError } from "../writes/keyed-write";
 import { AskHandOnLiveContext } from "./hand-on-live";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 import { ReadingPane } from "./ReadingPane";
@@ -830,38 +831,33 @@ test("the strip of an approved approval of one document shows its chip", () => {
   }
 });
 
-// S3 holds the second read; E1 also checks what the same pane draws after it finishes.
-for (const completesRead of [false, true]) {
-  test("the strip shows nothing of an approval of two documents while a document is read", async () => {
-    const read = Promise.withResolvers<Artifact>();
-    const verification = verificationDocument({
-      approval: { latest_version: 2, state: "awaiting" },
-      versions: [version(2)],
-    });
-    getArtifact.mockReturnValue(read.promise);
-    const { mark, menu, view } = renderPhonePane({
-      ask: twoDocumentApproval(EARLIER_APPROVAL),
-      seed: (client) => seedStripSpec(client, "approved"),
-    });
-    try {
-      await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-v"));
-      expectUnknownSecondDocument(menu);
-      expect(mark).toBeEmptyDOMElement();
-      expect(mark).not.toHaveTextContent("Approved");
-      expectMore(menu, { approve: false, earlier: false });
-      if (completesRead) {
-        await act(async () => read.resolve(verification));
-        await within(mark).findByTitle("Verification v2 awaits you");
-        expectWaitingMark(mark, "Verification v2", "Verification v2 awaits you");
-        expectMore(menu, { approve: true, earlier: false });
-        expectApprovedSpecChip(menu);
-      }
-    } finally {
-      view.unmount();
-      read.resolve(verification);
-    }
+test("the strip shows nothing of an approval of two documents while a document is read", async () => {
+  const read = Promise.withResolvers<Artifact>();
+  const verification = verificationDocument({
+    approval: { latest_version: 2, state: "awaiting" },
+    versions: [version(2)],
   });
-}
+  getArtifact.mockReturnValue(read.promise);
+  const { mark, menu, view } = renderPhonePane({
+    ask: twoDocumentApproval(EARLIER_APPROVAL),
+    seed: (client) => seedStripSpec(client, "approved"),
+  });
+  try {
+    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-v"));
+    expectUnknownSecondDocument(menu);
+    expect(mark).toBeEmptyDOMElement();
+    expectMore(menu, { approve: false, earlier: false });
+
+    await act(async () => read.resolve(verification));
+    await within(mark).findByTitle("Verification v2 awaits you");
+    expectWaitingMark(mark, "Verification v2", "Verification v2 awaits you");
+    expectMore(menu, { approve: true, earlier: false });
+    expectApprovedSpecChip(menu);
+  } finally {
+    view.unmount();
+    read.resolve(verification);
+  }
+});
 
 test("the strip names the lead document of an approval that waits while the other is read", async () => {
   const read = Promise.withResolvers<Artifact>();
@@ -1040,6 +1036,89 @@ test("an approval of two documents answers the ask at the revision shown", async
   } finally {
     answerAsk.mockRestore();
     view.unmount();
+  }
+});
+
+test("a form refusal is shown once when the lead document has an older copy of the request", async () => {
+  const words = "Verification is missing a check for the approval rule.";
+  const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(
+    new ApiError(409, { code: "SPEC_FORM", error: words })
+  );
+  const ask = twoDocumentApproval();
+  const { view } = renderPane({
+    ask,
+    seed: (client) => {
+      seedTwoDocuments(client);
+      seedDocument(
+        client,
+        document({
+          approval: {
+            ask_id: ask.id,
+            documents: [
+              { artifact_id: "artifact-1", name: "spec.md", requested_version: 4, version: 4 },
+              {
+                artifact_id: "artifact-v",
+                name: "verification.md",
+                requested_version: 1,
+                version: 1,
+              },
+            ],
+            latest_version: 4,
+            state: "awaiting",
+          },
+          versions: [version(4)],
+        }),
+        { 4: "# Spec\n\nThe spec.\n" }
+      );
+    },
+  });
+
+  try {
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(words);
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+  } finally {
+    view.unmount();
+    answerAsk.mockRestore();
+  }
+});
+
+test("a stopped approval says it may have been recorded", async () => {
+  const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(new SendStoppedError());
+  const { view } = renderPane({ ask: twoDocumentApproval(), seed: seedTwoDocuments });
+
+  try {
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "Dispatch has not confirmed your approval: it may have been recorded. Pressing Approve again sends a new approval."
+    );
+    expect(screen.queryByText("Could not send your approval.")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    answerAsk.mockRestore();
+  }
+});
+
+test("a same-tick double click on Approve sends only one answer", async () => {
+  const answer = Promise.withResolvers<Ask>();
+  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
+  const ask = twoDocumentApproval();
+  const { answered, view } = renderPane({ ask, seed: seedTwoDocuments });
+
+  try {
+    const approve = await screen.findByRole("button", { name: "Approve" });
+    await act(async () => {
+      approve.click();
+      approve.click();
+    });
+    await act(async () => answer.resolve({} as Ask));
+    await waitFor(() => expect(answered).toContain(ask.id));
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    answer.resolve({} as Ask);
+    answerAsk.mockRestore();
   }
 });
 
