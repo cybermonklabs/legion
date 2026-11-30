@@ -74,13 +74,15 @@ const (
 	// carrying anything else is not spendable at this broker.
 	podAudience      = "https://broker.example"
 	workflowAudience = "https://broker.example/ci"
-	// resultsWorkflow is the workflow the result entry lists on every branch one segment below
-	// refs/heads/, resultsSession the session its runs write under, resultsBranch the branch
-	// these rows run on, and commitSHA the commit a run was started for.
-	resultsWorkflow = ".github/workflows/ci-results.yaml"
-	resultsSession  = "ci-results:" + repository + "/" + resultsWorkflow
-	resultsBranch   = "refs/heads/topic"
-	commitSHA       = "0123456789abcdef0123456789abcdef01234567"
+	// resultsWorkflow is taken at the repository's default branch. resultsCaller on the tested
+	// branch calls that copy, whose commit is workflowSHA, not the run's commitSHA.
+	resultsWorkflow    = ".github/workflows/ci-results.yaml"
+	resultsWorkflowRef = "refs/heads/main"
+	resultsCaller      = ".github/workflows/ci.yaml"
+	resultsSession     = "ci-results:" + repository + "/" + resultsWorkflow
+	resultsBranch      = "refs/heads/topic"
+	commitSHA          = "0123456789abcdef0123456789abcdef01234567"
+	workflowSHA        = "89abcdef0123456789abcdef0123456789abcdef"
 	// signInDomain is the Google Workspace domain a person signing in on a machine must belong
 	// to, BROKER_SIGNIN_DOMAIN's value in these tests, and deviceAudience the audience the
 	// device-flow client's own ID tokens carry.
@@ -211,7 +213,7 @@ func newExchangeFixture(t *testing.T, adjust func(*oauth.Config), changes ...fun
 			{Repository: repository, Workflow: workflow, Ref: ref, Project: project, Person: person},
 			{Repository: repository, Workflow: deployWorkflow, Ref: ref, Project: project, Person: person, Session: deploySession},
 		},
-		results: []github.ResultEntry{{Repository: repository, Workflow: resultsWorkflow, RefPattern: "refs/heads/*", Project: project, Person: person}},
+		results: []github.ResultEntry{{Repository: repository, Workflow: resultsWorkflow, WorkflowRef: resultsWorkflowRef, RefPattern: "refs/heads/*", Project: project, Person: person}},
 	}
 	for _, change := range changes {
 		change(&id)
@@ -291,15 +293,16 @@ func (f *exchangeFixture) workflowToken(t *testing.T, run string, change func(ma
 	return f.githubIssuer.Mint(t, f.githubKey, claims)
 }
 
-// resultRunToken is the GitHub token of a run of resultsWorkflow on resultsBranch: a workflow
-// token, with the run's commit, its event, its attempt, its runner and the check run of its job,
-// which a result entry's token carries on as its run. Each call mints a fresh jti, as a run does.
+// resultRunToken is a run on resultsBranch whose job is written in resultsWorkflow at the
+// default branch, called from resultsCaller. It carries the run and job identities and mints a
+// fresh jti on each call.
 func (f *exchangeFixture) resultRunToken(t *testing.T, run string) string {
 	t.Helper()
 	return f.workflowToken(t, run, func(claims map[string]any) {
 		claims["sub"] = "repo:" + repository + ":ref:" + resultsBranch
-		claims["workflow_ref"] = repository + "/" + resultsWorkflow + "@" + resultsBranch
-		claims["job_workflow_ref"] = claims["workflow_ref"]
+		claims["workflow_ref"] = repository + "/" + resultsCaller + "@" + resultsBranch
+		claims["job_workflow_ref"] = repository + "/" + resultsWorkflow + "@" + resultsWorkflowRef
+		claims["job_workflow_sha"] = workflowSHA
 		claims["ref"] = resultsBranch
 		claims["sha"] = commitSHA
 		claims["event_name"] = "push"

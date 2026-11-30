@@ -325,16 +325,16 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 		{
 			variable: "BROKER_EXCHANGE_RESULT_WORKFLOWS",
 			good: withGitHubIssuer(map[string]string{
-				"BROKER_EXCHANGE_RESULT_WORKFLOWS": varRepository + "=" + varWorkflow + "=refs/heads/*=" + varProject + "=" + varPerson,
+				"BROKER_EXCHANGE_RESULT_WORKFLOWS": varRepository + "=" + varWorkflow + "=refs/heads/main=refs/heads/*=" + varProject + "=" + varPerson,
 				"BROKER_PROFILES_FILE":             "/etc/broker/profiles.json",
 			}),
 			read: func(t *testing.T, cfg config.Config) {
 				runs, _ := boot.ConfigOf[github.Config](cfg.Identity, github.Kind)
-				if len(runs.Results) != 1 || runs.Results[0].RefPattern != "refs/heads/*" {
+				if len(runs.Results) != 1 || runs.Results[0].WorkflowRef != "refs/heads/main" || runs.Results[0].RefPattern != "refs/heads/*" {
 					t.Errorf("the github provider's result entries = %+v, want the one entry of %s", runs.Results, varRepository)
 				}
 			},
-			bad:     map[string]string{"BROKER_EXCHANGE_RESULT_WORKFLOWS": varRepository + "=" + varWorkflow + "=refs/heads/*=" + varProject + "=" + varPerson},
+			bad:     map[string]string{"BROKER_EXCHANGE_RESULT_WORKFLOWS": varRepository + "=" + varWorkflow + "=refs/heads/main=refs/heads/*=" + varProject + "=" + varPerson},
 			refusal: "BROKER_EXCHANGE_RESULT_WORKFLOWS needs BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present",
 		},
 		{
@@ -484,7 +484,7 @@ func TestTheExchangeBootLineCountsEveryKindOfWorkflow(t *testing.T) {
 		"BROKER_EXCHANGE_GITHUB_AUDIENCE":  varGitHubAud,
 		"BROKER_EXCHANGE_WORKFLOWS":        varRepository + "=" + varWorkflow + "=" + varRef + "=" + varProject + "=" + varPerson,
 		"BROKER_EXCHANGE_JOB_WORKFLOWS":    varRepository + "=.github/workflows/job.yaml=" + varRef + "=" + varProject,
-		"BROKER_EXCHANGE_RESULT_WORKFLOWS": varRepository + "=.github/workflows/ci-results.yaml=refs/heads/*=" + varProject + "=" + varPerson,
+		"BROKER_EXCHANGE_RESULT_WORKFLOWS": varRepository + "=.github/workflows/ci-results.yaml=refs/heads/main=refs/heads/*=" + varProject + "=" + varPerson,
 	})
 	if _, err := boot.Open(context.Background(), settings, func(context.Context, string) (*oidc.Keys, error) {
 		return oidc.NewKeysAt(varGitHubIssuer), nil
@@ -659,7 +659,7 @@ func TestEveryRefusalPathOfAnAccountSettingReadsAsConfigDid(t *testing.T) {
 			path: "BROKER_EXCHANGE_RESULT_WORKFLOWS/no-profiles-file",
 			site: "config.go:3693",
 			env: withGitHubIssuer(map[string]string{
-				"BROKER_EXCHANGE_RESULT_WORKFLOWS": varRepository + "=" + varWorkflow + "=refs/heads/*=" + varProject + "=" + varPerson,
+				"BROKER_EXCHANGE_RESULT_WORKFLOWS": varRepository + "=" + varWorkflow + "=refs/heads/main=refs/heads/*=" + varProject + "=" + varPerson,
 			}),
 			nats:    false,
 			refusal: "BROKER_EXCHANGE_RESULT_WORKFLOWS needs BROKER_PROFILES_FILE: a result entry's run is granted a proxy placeholder, which the proxy block of the profile DISPATCH_RESULTS_TOKEN, of kind dpop, makes a write to Dispatch",

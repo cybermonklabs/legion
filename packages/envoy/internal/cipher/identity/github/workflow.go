@@ -26,8 +26,9 @@ func (k workflowKey) principal() string { return Principal(k.repository, k.workf
 // without the kind, and the service a job workflow's token names.
 func (k workflowKey) address() string { return k.repository + "/" + k.workflow + "@" + k.ref }
 
-// resultKey is the pair a result entry is listed under: the repository and the workflow's path.
-// The ref is matched against each of the pair's patterns, so it is no part of the key.
+// resultKey is a workflow the result entries list, by its repository and its path: the session
+// and the principal every run of it writes under (ResultSession, resultKey.principal), whatever the
+// ref of the run and the pattern that takes it.
 type resultKey struct{ repository, workflow string }
 
 // principal is the result workflow's principal, workflow-results: and its repository and path:
@@ -52,17 +53,23 @@ func Principal(repository, workflow, ref string) string {
 // The identity is the repository, the workflow file's path and the ref. The path is the
 // workflow_ref without the repository and without "@" and the ref (oauthwire.WorkflowPath), since
 // a workflow file's name and a branch's name can each hold an "@"; a workflow_ref that is not of
-// that form is refused, naming it and the ref. A run whose job comes from a reusable workflow
-// other than the one the run started in is refused: `job_workflow_ref` names the workflow file
-// the job is written in and `workflow_ref` the one the run entered through, and where they differ
-// the code that is running is not the code the entry names. An entry that lists the workflow on
-// that exact ref answers a token that writes its project; a workflow no such entry lists is
-// looked for among the result entries (resultRun).
+// that form is refused, naming it and the ref. An entry that lists the workflow on that exact ref
+// answers a token that writes its project, and refuses a run whose job comes from a reusable
+// workflow other than the one the run started in: `job_workflow_ref` names the workflow file the
+// job is written in and `workflow_ref` the one the run entered through, and where they differ the
+// code that is running is not the code the entry names.
+//
+// A run no such entry lists is looked for among the result entries by the workflow its job is
+// written in, `job_workflow_ref`, and not by `workflow_ref` (resultRun). A result entry takes its
+// workflow at the repository's default branch, so the workflow on the run's branch, which the
+// run entered through and whoever pushes the branch may edit, is the entry's only as the caller
+// of that copy, and a job written in the branch's own copy of the file is no entry's run.
 //
 // GitHub's token of a job that is written directly in its workflow holds `job_workflow_ref` equal
 // to `workflow_ref` (measured on real runs on 2026-11-16, and Sigstore's Fulcio requires the claim
 // of every GitHub Actions token, https://github.com/sigstore/fulcio/blob/main/docs/oidc.md#github),
-// so a token with no such claim is refused (exchange.ErrClaimMissing).
+// and the token of a job a reusable workflow holds names that workflow at the ref its caller's
+// `uses:` names, so a token with no such claim is refused (exchange.ErrClaimMissing).
 //
 // The principal is that listed workflow, not the run: every run of it is one holder, so the next
 // run of a release workflow keeps writing under the name the run before it held, however soon
@@ -88,9 +95,6 @@ func (p *Provider) workflow(token map[string]any, session string, projects []str
 	if err != nil {
 		return exchange.Claims{}, err
 	}
-	if jobRef != workflowRef {
-		return exchange.Claims{}, fmt.Errorf("%w: %s ran %s, whose job is written in %s; an entry lists the workflow a job runs in", exchange.ErrNoEntry, repository, workflowRef, jobRef)
-	}
 	workflow, ok := oauthwire.WorkflowPath(workflowRef, repository, ref)
 	if !ok {
 		return exchange.Claims{}, fmt.Errorf("%w: the subject token's workflow_ref %s is not %s/<path>@%s: its repository, the path of its workflow file and its ref", exchange.ErrClaimMissing, workflowRef, repository, ref)
@@ -98,7 +102,10 @@ func (p *Provider) workflow(token map[string]any, session string, projects []str
 	key := workflowKey{repository, workflow, ref}
 	entry, listed := p.workflows[key]
 	if !listed {
-		return p.resultRun(token, resultKey{repository, workflow}, workflowRef, ref, session, projects)
+		return p.resultRun(token, repository, workflow, workflowRef, jobRef, ref, session, projects)
+	}
+	if jobRef != workflowRef {
+		return exchange.Claims{}, fmt.Errorf("%w: %s ran %s, whose job is written in %s; an entry lists the workflow a job runs in", exchange.ErrNoEntry, repository, workflowRef, jobRef)
 	}
 	name, err := exchange.ResolveSession(entry.Session, session, repository+"/"+workflow)
 	if err != nil {
@@ -111,16 +118,23 @@ func (p *Provider) workflow(token map[string]any, session string, projects []str
 	return claims, nil
 }
 
-// resultRun answers the claims for a run of a workflow the result entries list under key, on ref:
-// the entry whose pattern matches ref gives the project and the person, the session is the
-// workflow's own (ResultSession), which a request may name or leave out, the principal is
-// the workflow whatever its ref, and the token carries the run (readCIRun). A ref no pattern
-// matches is no entry's run, and one two patterns match is refused naming both, since the run
-// would have two answers. The request may name the entry's project or nothing, as for every
-// entry that fixes its project (exchange.EntryProjects).
-func (p *Provider) resultRun(token map[string]any, key resultKey, workflowRef, ref, session string, projects []string) (exchange.Claims, error) {
+// resultRun answers a run on ref of repository whose job is written in jobRef, its
+// job_workflow_ref, and which entered through workflowRef, whose path is workflow. The entries
+// that take exactly jobRef must belong to the run's repository. Of them, the one whose pattern
+// matches ref gives the person and project. The session and principal name the entry's workflow,
+// and the run carries jobRef and its commit, never the branch's own copy of the file.
+func (p *Provider) resultRun(token map[string]any, repository, workflow, workflowRef, jobRef, ref, session string, projects []string) (exchange.Claims, error) {
+	entries, listed := p.results[jobRef]
+	if !listed {
+		return exchange.Claims{}, p.noResultEntry(repository, workflow, workflowRef, jobRef, ref)
+	}
+	// Every entry under one job names one repository and one path, which resultJob spells first.
+	key := resultKey{entries[0].Repository, entries[0].Workflow}
+	if key.repository != repository {
+		return exchange.Claims{}, fmt.Errorf("%w: a run of %s on %s ran a job written in %s, the workflow of a result entry of %s, and a result entry takes the runs of its own repository alone", exchange.ErrNoEntry, repository, ref, jobRef, key.repository)
+	}
 	var matched []ResultEntry
-	for _, entry := range p.results[key] {
+	for _, entry := range entries {
 		// New refused every pattern path.Match cannot read, so the error is never set.
 		if ok, _ := path.Match(entry.RefPattern, ref); ok {
 			matched = append(matched, entry)
@@ -137,7 +151,7 @@ func (p *Provider) resultRun(token map[string]any, key resultKey, workflowRef, r
 		}
 		return exchange.Claims{}, fmt.Errorf("%w: the result entries of the workflow %s of %s under the ref patterns %s all match %s; list the workflow under patterns no ref matches two of", exchange.ErrTwoEntries, key.workflow, key.repository, strings.Join(patterns, ", "), ref)
 	}
-	run, err := readCIRun(token, key.repository, workflowRef, ref)
+	run, err := readCIRun(token, key.repository, jobRef, ref)
 	if err != nil {
 		return exchange.Claims{}, err
 	}
@@ -156,20 +170,35 @@ func (p *Provider) resultRun(token map[string]any, key resultKey, workflowRef, r
 	}, nil
 }
 
-// readCIRun reads the run a result entry's token carries out of the run's GitHub token: the
-// repository, workflow and ref workflow has already read, and the `sha`, `event_name`, `run_id`,
-// `run_attempt`, `runner_environment` and `check_run_id` claims, every one of them required, the
-// whole run held to the rule every reader of it holds it to (oauthwire.ParseCIRun), so the broker
-// mints no run a resource server would refuse. The check run is the job's identity, which a
-// resource server reads the job's name from, so a token without it is refused rather than minted
-// a token naming no job.
-func readCIRun(token map[string]any, repository, workflowRef, ref string) (oauthwire.CIRun, error) {
-	run := oauthwire.CIRun{Repository: repository, WorkflowRef: workflowRef, Ref: ref}
+// noResultEntry refuses an unlisted job, naming the trusted ref when its path belongs to a
+// result entry. A path may hold an "@", so the longest matching workflow path wins.
+func (p *Provider) noResultEntry(repository, workflow, workflowRef, jobRef, ref string) error {
+	at, longest := "", 0
+	for key, taken := range p.resultRefs {
+		prefix := key.repository + "/" + key.workflow + "@"
+		if len(prefix) > longest && strings.HasPrefix(jobRef, prefix) {
+			at, longest = taken, len(prefix)
+		}
+	}
+	switch {
+	case longest > 0:
+		return fmt.Errorf("%w: a run of %s on %s ran a job written in %s, and the result entry of that workflow takes it at %s: a copy at any other ref, the branch's own among them, is not the entry's workflow, since a push to that ref can change it", exchange.ErrNoEntry, repository, ref, jobRef, at)
+	case jobRef != workflowRef:
+		return fmt.Errorf("%w: %s ran %s, whose job is written in %s; an entry lists the workflow a job runs in", exchange.ErrNoEntry, repository, workflowRef, jobRef)
+	}
+	return fmt.Errorf("%w: no entry lists the workflow %s of %s on %s", exchange.ErrNoEntry, workflow, repository, ref)
+}
+
+// readCIRun reads the run's repository and ref, the matched job_workflow_ref, and its
+// job_workflow_sha, sha, event_name, run_id, run_attempt, runner_environment and check_run_id
+// claims. ParseCIRun holds every field to the same form every resource server requires.
+func readCIRun(token map[string]any, repository, jobRef, ref string) (oauthwire.CIRun, error) {
+	run := oauthwire.CIRun{Repository: repository, WorkflowRef: jobRef, Ref: ref}
 	for _, claim := range []struct {
 		name string
 		into *string
 	}{
-		{"sha", &run.SHA}, {"event_name", &run.EventName}, {"run_id", &run.RunID},
+		{"job_workflow_sha", &run.JobWorkflowSHA}, {"sha", &run.SHA}, {"event_name", &run.EventName}, {"run_id", &run.RunID},
 		{"run_attempt", &run.RunAttempt}, {"runner_environment", &run.RunnerEnvironment},
 		{"check_run_id", &run.CheckRunID},
 	} {

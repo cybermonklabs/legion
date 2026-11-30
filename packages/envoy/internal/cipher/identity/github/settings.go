@@ -161,33 +161,44 @@ func parseJobWorkflows(setting, value string) ([]WorkflowEntry, error) {
 	return entries, nil
 }
 
-// parseResultWorkflows reads setting's whitespace-separated
-// <repository>=<workflow path>=<ref pattern>=<project>=<person> entries, the result entries
-// BROKER_EXCHANGE_RESULT_WORKFLOWS lists, in order. Every field is required and none may carry
-// "=", since a result entry fixes no session of its own. It refuses, naming the setting and the
-// entry: one not of that form or with a blank field, a ref pattern CheckRefPattern refuses, and a
-// repository, workflow and ref pattern listed twice, since one workflow run writes as one
-// identity. A workflow BROKER_EXCHANGE_WORKFLOWS lists too is New's to refuse, naming both
-// entries, and the repository's own form is its to refuse as well.
+// resultWorkflowsForm is the form of each entry BROKER_EXCHANGE_RESULT_WORKFLOWS lists.
+const resultWorkflowsForm = "<repository>=<workflow path>=<workflow ref>=<ref pattern>=<project>=<person>"
+
+// parseResultWorkflows reads setting's whitespace-separated resultWorkflowsForm entries,
+// the result entries BROKER_EXCHANGE_RESULT_WORKFLOWS lists, in order. Every field is required and
+// none may carry "=", since a result entry fixes no session of its own. It refuses, naming the
+// setting and the entry: one of the old form with no workflow ref, naming the new form, since that
+// form took the branch's own copy of the workflow; one not of the form or with a blank field; a
+// workflow ref CheckWorkflowRef refuses; a ref pattern CheckRefPattern refuses;
+// and a repository, workflow and ref pattern listed twice, since one workflow run writes as one
+// identity. A workflow BROKER_EXCHANGE_WORKFLOWS lists too, and one workflow taken at two refs,
+// are New's to refuse, naming both entries, and the repository's own form is its to
+// refuse as well.
 func parseResultWorkflows(setting, value string) ([]ResultEntry, error) {
 	var entries []ResultEntry
 	seen := map[string]bool{}
 	for _, text := range strings.Fields(value) {
 		fields := strings.Split(text, "=")
-		if len(fields) != 5 || slices.Contains(fields, "") {
-			return nil, fmt.Errorf("%s must be <repository>=<workflow path>=<ref pattern>=<project>=<person> entries, every field required, got %q", setting, text)
+		if len(fields) == 5 {
+			return nil, fmt.Errorf("%s entries are %s, got %q, of the old form <repository>=<workflow path>=<ref pattern>=<project>=<person>: an entry now names the ref it takes its workflow at, the repository's default branch, since the old form took each branch's own copy of the workflow, which a push to the branch changes", setting, resultWorkflowsForm, text)
 		}
-		if err := CheckRefPattern(fields[2]); err != nil {
+		if len(fields) != 6 || slices.Contains(fields, "") {
+			return nil, fmt.Errorf("%s must be %s entries, every field required, got %q", setting, resultWorkflowsForm, text)
+		}
+		if err := CheckWorkflowRef(fields[2]); err != nil {
 			return nil, fmt.Errorf("%s: %w, got %q", setting, err, text)
 		}
-		key := strings.Join(fields[:3], "=")
+		if err := CheckRefPattern(fields[3]); err != nil {
+			return nil, fmt.Errorf("%s: %w, got %q", setting, err, text)
+		}
+		key := fields[0] + "=" + fields[1] + "=" + fields[3]
 		if seen[key] {
 			return nil, fmt.Errorf("%s names the workflow and ref pattern %s twice, got %q again; one workflow run writes as one identity, so name it once", setting, key, text)
 		}
 		seen[key] = true
 		entries = append(entries, ResultEntry{
-			Repository: fields[0], Workflow: fields[1], RefPattern: fields[2],
-			Project: fields[3], Person: fields[4],
+			Repository: fields[0], Workflow: fields[1], WorkflowRef: fields[2], RefPattern: fields[3],
+			Project: fields[4], Person: fields[5],
 		})
 	}
 	return entries, nil
@@ -207,6 +218,29 @@ func CheckRefPattern(pattern string) error {
 	}
 	if _, err := path.Match(pattern, ""); err != nil {
 		return fmt.Errorf("the ref pattern %q is not a pattern: %w", pattern, err)
+	}
+	return nil
+}
+
+// CheckWorkflowRef refuses, naming it, a ref a result entry cannot take its workflow at: anything
+// but a branch's ref spelled out whole, refs/heads/ and the branch's name, with no segment empty,
+// no space or control character, none of path.Match's special characters (*, ?, [ and \), and no
+// oauthwire.JobBranchMark. An entry takes its workflow at one branch, the repository's default,
+// and a pattern would reach every branch it matches, the ones anyone who may push can change among
+// them. A run's job_workflow_ref names the workflow's path and then the branch after that mark,
+// and a reader of the run takes the last one as the branch's start (oauthwire.JobWorkflowPath), so
+// a branch's name that holds one would make the path unreadable.
+func CheckWorkflowRef(ref string) error {
+	name, ok := strings.CutPrefix(ref, "refs/heads/")
+	switch {
+	case !ok || name == "" || slices.Contains(strings.Split(name, "/"), ""):
+		return fmt.Errorf("the workflow ref %q is not a branch's ref, refs/heads/<name>, with no segment empty", ref)
+	case strings.ContainsFunc(name, func(r rune) bool { return r <= ' ' || r == 0x7f }):
+		return fmt.Errorf("the workflow ref %q holds a space or a control character, which no branch's name holds", ref)
+	case strings.ContainsAny(name, `*?[\`):
+		return fmt.Errorf("the workflow ref %q is a pattern, and an entry takes its workflow at one branch, the repository's default", ref)
+	case strings.Contains(name, oauthwire.JobBranchMark):
+		return fmt.Errorf("the workflow ref %q holds %s in its branch's name, so a run's job_workflow_ref would not say where the workflow's path ends", ref, oauthwire.JobBranchMark)
 	}
 	return nil
 }

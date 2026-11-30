@@ -25,10 +25,11 @@ const (
 	// resultsHost is the host the proxy block of the profile DISPATCH_RESULTS_TOKEN binds:
 	// Dispatch's public host, the one a grant's writes go to through the proxy.
 	resultsHost = "dispatch.test"
-	// airlockProxyURL and airlockCA are what the broker hands a run to reach its proxy by: its
-	// URL, and the roots the authority answers at the trade (AirlockSettings.ProxyRoots).
+	// airlockProxyURL and airlockRoots are what the broker hands a run to reach its proxy by: its
+	// URL, and the roots its certificates chain to, which the settings answer at each trade
+	// (AirlockSettings.ProxyRoots).
 	airlockProxyURL = "https://airlock.test:13381"
-	airlockCA       = "-----BEGIN CERTIFICATE-----\nnot-a-real-certificate\n-----END CERTIFICATE-----\n"
+	airlockRoots    = "-----BEGIN CERTIFICATE-----\nnot-a-real-certificate\n-----END CERTIFICATE-----\n"
 	// resultsEntryDigest stands for the broker's results entry (AirlockSettings.EntryDigest): 64
 	// hex digits, as cmd/cipherd computes one and as result_grants holds every one.
 	resultsEntryDigest = "1111111111111111111111111111111111111111111111111111111111111111"
@@ -39,7 +40,12 @@ const (
 func newResultsFixture(t *testing.T, adjust func(*oauth.Config)) *exchangeFixture {
 	t.Helper()
 	return newExchangeFixture(t, func(c *oauth.Config) {
-		c.Airlock = &oauth.AirlockSettings{ProxyURL: airlockProxyURL, ProxyRoots: func() string { return airlockCA }, ResultHosts: []string{resultsHost}, EntryDigest: resultsEntryDigest}
+		c.Airlock = &oauth.AirlockSettings{
+			ProxyURL:    airlockProxyURL,
+			ProxyRoots:  func() string { return airlockRoots },
+			ResultHosts: []string{resultsHost},
+			EntryDigest: resultsEntryDigest,
+		}
 		adjust(c)
 	})
 }
@@ -132,7 +138,7 @@ func TestAResultEntrysRunIsGrantedAPlaceholderAndNoToken(t *testing.T) {
 	names, _ := airlock["names"].(map[string]any)
 	entry, _ := names[oauthwire.AirlockResultsName].(map[string]any)
 	slots, _ := entry["slots"].(map[string]any)
-	if airlock["proxy_url"] != airlockProxyURL || airlock["ca_certificate"] != airlockCA || airlock["proxy_password"] != held ||
+	if airlock["proxy_url"] != airlockProxyURL || airlock["ca_certificate"] != airlockRoots || airlock["proxy_password"] != held ||
 		entry["value"] != held || slots["value"] != held || !reflect.DeepEqual(entry["hosts"], []any{resultsHost}) || len(names) != 1 {
 		t.Errorf("airlock = %v, want the proxy, its CA, the placeholder as the password and as %s's value and slot, bound to [%s]", airlock, oauthwire.AirlockResultsName, resultsHost)
 	}
@@ -326,13 +332,13 @@ func TestAMintedResultsTokenIsNoSubjectTokenForAnotherExchange(t *testing.T) {
 // TestAResultGrantHoldsItsRun: a run of the result entry's workflow that asks for the airlock
 // placeholder is granted a row that holds the scope results and the project scope results, the
 // session and the person the entry gives and its one project, and the run its GitHub token names:
-// its repository, workflow, ref and commit, its event, its run and attempt, its runner and the
-// check run of its job. A results token the broker mints for the grant carries these claims.
+// its repository, the workflow its job ran and that file's commit, its ref and commit, its event,
+// run and attempt, runner and check run. The minted results token carries these claims.
 func TestAResultGrantHoldsItsRun(t *testing.T) {
 	f := newResultsFixture(t, func(*oauth.Config) {})
 	grant := f.grantOf(t, f.exchanged(t, askingForThePlaceholder(f.resultRunForm(t, "7")), newKey(t)))
 	want := oauthwire.CIRun{
-		Repository: repository, WorkflowRef: repository + "/" + resultsWorkflow + "@" + resultsBranch, Ref: resultsBranch,
+		Repository: repository, WorkflowRef: repository + "/" + resultsWorkflow + "@" + resultsWorkflowRef, JobWorkflowSHA: workflowSHA, Ref: resultsBranch,
 		SHA: commitSHA, EventName: "push", RunID: "7", RunAttempt: "1", RunnerEnvironment: "github-hosted", CheckRunID: "97",
 	}
 	raw, err := json.Marshal(grant.Extra[oauthwire.ClaimCI])

@@ -279,10 +279,11 @@ type Claims struct {
 	// library builds from the actor token's own subject; this is the account an operator reads.
 	Actor string
 	// CI is the run a result entry's token was minted for, as the run's own GitHub token named it
-	// and held to oauthwire.ParseCIRun (the github identity provider's readCIRun). It is set
-	// exactly when Scope is ProjectScopeResults, and nil for every other decision. The provider
-	// writes it onto the stored session and an introspection answers it (oauthwire.ClaimCI), as it
-	// does Actor, so a resource server holds the token's writes to that run's commit and job.
+	// and held to oauthwire.ParseCIRun (the github identity provider's readCIRun): its workflow is
+	// the one its job is written in and the commit of that file the job ran. It is set exactly
+	// when Scope is ProjectScopeResults, and nil for every other decision. The provider writes it
+	// onto the stored session and an introspection answers it (oauthwire.ClaimCI), as it does Actor,
+	// so a resource server holds the token's writes to that run's commit and job.
 	CI *oauthwire.CIRun
 	// Lifetime is the longest the minted token may live, and is zero for every decision but a
 	// restricted member's machine login's, whose token lives at most RestrictedLifetime; zero

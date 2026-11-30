@@ -702,10 +702,11 @@ jobs:
       # and receipts, refuse other sessions' subjects, and close the socket at a token's expiry,
       # a revoke, a Reset, a person's removal, a changed answer and an unreachable broker. Each
       # package runs only the tests its tag adds: `-tags natslive ./pkg` would re-run
-      # the package's untagged tests, which already run elsewhere - internal/testnats and natsgrant
-      # in a unit leg, internal/bus and cmd/listener in envoy-go-race, and
-      # internal/cipher/natscallout in both - so the -run comes from .github/scripts/go-tagged-tests.sh,
-      # which reads the names off the source at run time, and no test name is spelled here. Each
+      # the package's untagged tests, which already run elsewhere - natsgrant in a unit leg,
+      # internal/bus and cmd/listener in envoy-go-race, and internal/cipher/natscallout and
+      # internal/testnats in both (ci_job_reads.py's ENVOY_RACE_AND_PLAIN names the second) -
+      # so the -run comes from .github/scripts/go-tagged-tests.sh, which reads the names off the
+      # source at run time, and no test name is spelled here. Each
       # assignment is a line of its own: under bash -e it carries the script's exit status, so an
       # empty or refused list fails the step instead of running -run "", which matches every test.
       - name: Test the container-backed NATS matrix (natslive)

@@ -1543,8 +1543,9 @@ every check at the commit. `dispatch issue --parent ""` made the issue under no 
 refused at once `dispatch open-asks --project ""`, an empty `--commit` of `dispatch results`, and
 an empty `--check` or `--commit` of `dispatch result`. To search every project, leave `--project`
 out.
-`dispatch issue-update --parent ""` clears the parent, as its help says, so it is not refused. No
-URL path of this client holds a value that names nothing either: empty, only Go's white space, or
+`dispatch issue-update --clear-parent` sends `parent: null` to clear the parent.
+The executor also maps `dispatch issue-update --parent ""` to `parent: null` for compatibility.
+No URL path of this client holds a value that names nothing either: empty, only Go's white space, or
 only dots and slashes (`pathNamesNothingPattern`). `DispatchClient` refuses one before any request,
 for every caller (`DispatchEmptyPathError`), which a model's tool call can reach. No argument of
 the command reaches it, since the command refuses each such value of a path flag first: a program
