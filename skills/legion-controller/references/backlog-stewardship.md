@@ -34,7 +34,7 @@ Read every delivery on your role topic against live Dispatch and daemon state. Y
 
 ## The owner audit
 
-The pass's step 1 reads the open roots: the rows of `dispatch issues --project <KEY> --all` that name no parent (no ` · child of <KEY>` outside quotes), or a parent of another project (a ` · child of` key whose project, the text before its first `-`, is not the `--project` key), and are not `done`. In that read:
+The pass's step 1 reads the open roots: the rows of `dispatch issues --project <KEY> --all` with no ` · child of <KEY>` outside quotes, or one of another project, and not `done`. In that read:
 
 - An unclaimed row in `triage`, `icebox`, `backlog` or `todo` is a decision: someone builds it, or it closes.
 - A close that says a defect cannot happen cites the code that prevents it, or the issue is unread.

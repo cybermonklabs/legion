@@ -61,7 +61,9 @@ window or work much larger than the agent's own, the agent asks you in a Dispatc
 file one, rather than filing it. Answer with `File it for Legion` and the controller files it
 labelled `legion`.
 
-Do not label child issues: a child runs under its tree once the root is admitted. The children do
+Do not label a child issue under a parent of its own project: it runs under its tree once the root
+is admitted. An issue under a parent of another project is the top of a tree of its own, and runs
+only with its own `legion` label, in its own project. The children do
 the work first: an issue starts no phase of its own while Dispatch shows an open child under it,
 so a parent's own pull request is built and merged after its children's. A child filed under an
 issue already at work stops that issue's phase. The issue waits, shown `in_progress`, and goes on
