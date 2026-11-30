@@ -16,8 +16,10 @@ import (
 )
 
 // leave is an issue leaving the workflow for status (done, backlog, icebox, or triage). A root
-// takes its tree with it into linger, and a root closed as done on a merged pull request then
-// opens its production check (openCheckIfMerged), behind the linger's rows: the root's own
+// takes its tree with it into linger.
+// Under R10 of dispatch://INFRA-5581/spec, a close on a stacked merge uses the merge that carried
+// it to the default branch and waits if that merge has not happened.
+// The root's production check (openCheckIfMerged) opens behind the linger's rows: the root's own
 // IssueSuspend finishes without acting on the check's start (store.IssueSuspension's restarted
 // fence), and the start resumes the checking role in the still-live pod. A child ends only itself:
 // it leaves the table, its phase parked in done, so no transition or status write follows the
@@ -159,7 +161,11 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		if err := e.openRetroAfterClose(ctx, tx, issue, plan, pr); err != nil {
 			return err
 		}
-		return e.openCheckIfMerged(ctx, tx, issue, false)
+		mergedPR, err := e.store.PullRequestRow(ctx, tx, issue.Key)
+		if err != nil {
+			return err
+		}
+		return e.openCheckIfMerged(ctx, tx, issue, mergedPR, false)
 	}
 	// The child's retro is decided as it stands, before the leave writes it done.
 	plan, err := e.retroAtClose(ctx, tx, issue, status)
@@ -265,7 +271,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	if err != nil {
 		return err
 	}
-	return e.openCheck(ctx, tx, issue, *pr, lingers)
+	return e.openCheckIfMerged(ctx, tx, issue, pr, lingers)
 }
 
 // leaveState is the state the task of w is in once its issue leaves the workflow at status: done
@@ -377,16 +383,26 @@ func (e *Engine) LeaveUnslotted(ctx context.Context, tx pgx.Tx, root record.Issu
 	return e.leave(ctx, tx, root, root.Status)
 }
 
-// openCheckIfMerged opens issue's production check when its pull request has merged: a done issue
-// with no merged pull request — a root closed before its first phase (close_root), a human's done
-// on an issue short of its merge — has nothing to check in production and opens none, and neither
-// does a merged one of a project that checks nothing in production, whose openCheck opens no
-// record, queues no bound row and starts no look (Engine.checkRole), and closes only a check of an
-// earlier merge that is still open.
-func (e *Engine) openCheckIfMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, wake bool) error {
-	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
-	if err != nil || pr == nil || pr.State != record.PullRequestMerged {
-		return err
+// openCheckIfMerged opens a done issue's production check if it has a merged pull request.
+// Under R10 of dispatch://INFRA-5581/spec, a stacked merge waits for its carrier into the default
+// branch (stackedMergeCarrier), and the check reads that merge, never the issue's own stacked
+// merge. With no carrier yet, the carrier's merge will open the check (openStackedChecks).
+// A project that checks nothing opens none (openCheck).
+func (e *Engine) openCheckIfMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, wake bool) error {
+	if pr == nil || pr.State != record.PullRequestMerged {
+		return nil
+	}
+	if mergedIntoNonDefaultBase(issue, pr) {
+		carrier, err := e.stackedMergeCarrier(ctx, tx, issue, pr)
+		if err != nil {
+			return err
+		}
+		if carrier == nil {
+			e.logOnCommit(ctx, "workflow: production check waits for the pull request's base to merge into the default branch",
+				"issue", issue.Key, "pullRequest", pr.Number, "base", pr.Base, "defaultBranch", issue.DefaultBranch)
+			return nil
+		}
+		pr = carrier
 	}
 	return e.openCheck(ctx, tx, issue, *pr, wake)
 }
@@ -433,7 +449,7 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 		return nil
 	}
 	pr, err := e.store.PullRequestRow(ctx, tx, merged.Key)
-	if err != nil || pr == nil || pr.State != record.PullRequestMerged {
+	if err != nil || pr == nil || pr.State != record.PullRequestMerged || mergedIntoNonDefaultBase(merged, pr) {
 		return err
 	}
 	waiting, err := e.closeMerged(ctx, tx, merged, pr)

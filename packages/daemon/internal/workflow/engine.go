@@ -3109,7 +3109,8 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// for the issues beneath it still in the workflow (for a root, the rest of its tree), and an
 	// issue that arrives there and waits must be told why: the notice its architect got at the
 	// merge could not say it, since the issue was elsewhere then. The move reads that fact by the
-	// one statement of merging's rule (record.MergedInMerging), at the phase it enters.
+	// one statement of merging's rule (record.MergedInMerging), at the phase it enters. A merge into
+	// a known base that is not the default branch closes nothing (closeMerged, mergedIntoNonDefaultBase).
 	mergedAlready := record.MergedInMerging(pr, row.To)
 	// A merge GitHub has already made is one of two moves that start a step no phase worker's
 	// start begins: no merger runs it, so it starts here under the agent its step names

@@ -1258,13 +1258,15 @@ type PullRequestReviewRequests struct {
 
 func (PullRequestReviewRequests) namedIssue() (string, bool) { return "", false }
 
-// PullRequestMerged records GitHub's terminal merged observation: the merge commit, and HeadSHA,
-// the head the pull request merged at, "" when the observation names none.
+// PullRequestMerged records GitHub's terminal merged observation: the merge commit, HeadSHA
+// (the head that merged), and Base (the branch it merged into). HeadSHA and Base are empty
+// when the observation does not name them.
 type PullRequestMerged struct {
 	Repo     string
 	Number   int
 	MergeSHA string
 	HeadSHA  string
+	Base     string
 }
 
 func (PullRequestMerged) namedIssue() (string, bool) { return "", false }
