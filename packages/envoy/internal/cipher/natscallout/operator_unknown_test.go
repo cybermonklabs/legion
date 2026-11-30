@@ -30,6 +30,7 @@ import (
 // Run by hand, the control is the rule that refused the operator with hold_unknown too: the
 // operator's connect fails, and the test fails naming it.
 func TestTheOperatorIsAdmittedWhenTheHoldCannotBeRead(t *testing.T) {
+	t.Parallel()
 	r := newOperatorRig(t, nil)
 	r.hold.set(holdAnswer{err: fmt.Errorf("natshold: read the hold row: %w", context.DeadlineExceeded)})
 	operator := r.connectOperator(t, hourLong(operatorAccount))
@@ -51,6 +52,7 @@ func TestTheOperatorIsAdmittedWhenTheHoldCannotBeRead(t *testing.T) {
 // Run by hand, the control decides every service entry as the operator: the listener's delete is
 // answered, and the test fails naming its account.
 func TestNoOneButTheOperatorGetsTheOperatorGrant(t *testing.T) {
+	t.Parallel()
 	a := newSession(t, "ses_a", 15*time.Minute)
 	r := newOperatorRig(t, nil, a)
 	r.setPhase(t, natsgrant.OperatorPhaseHeld)
@@ -75,6 +77,7 @@ func TestNoOneButTheOperatorGetsTheOperatorGrant(t *testing.T) {
 // Run by hand, the control is a view that keeps its last reading for a minute: the listener is
 // admitted, and the test fails naming it.
 func TestAFailedReadRefusesOrdinaryClientsAtOnce(t *testing.T) {
+	t.Parallel()
 	r := newOperatorRig(t, nil)
 	r.setPhase(t, natsgrant.OperatorPhasePrepare)
 	listener := connectService(t, r.cluster.URL(), hourLong(listenerAccount), "")
@@ -157,6 +160,7 @@ func requireAsBefore(t *testing.T, deps Deps, services []config.NATSService, row
 // Run by hand, the control is the rule active without its setting, a broker that reads no row as
 // unknown: a listener is refused hold_unknown, and the test fails naming it.
 func TestTheHoldRuleIsInertWithoutItsSetting(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	a := newSession(t, "ses_a", 15*time.Minute)
 	deps := tE3Deps(now, a)
@@ -177,6 +181,7 @@ func TestTheHoldRuleIsInertWithoutItsSetting(t *testing.T) {
 // Run by hand, the control is a decision path that decides a listed daemon entry as the operator:
 // the daemon row fails, naming it.
 func TestWithNoOperatorEntryNothingChanges(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	a := newSession(t, "ses_a", 15*time.Minute)
 	rows := tE3Rows(t, now, a)
@@ -203,6 +208,7 @@ type outcomes struct {
 // Run by hand, the control is a view that answers the last phase on an error: a listener is
 // admitted during the outage, and the test fails naming it.
 func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
+	t.Parallel()
 	pool, direct, proxy, schema := proxiedHoldPool(t)
 	table := holdTable{pool: direct, signer: newHoldSigner(t)}
 	a := newSession(t, "ses_a", time.Hour)
@@ -330,6 +336,7 @@ func connectSessionOnce(url string, s *session) (*nats.Conn, error) {
 // Run by hand, the control reads a missing row as released: the listener is admitted after the
 // delete, and the test fails naming it.
 func TestAMissingHoldRowFailsClosed(t *testing.T) {
+	t.Parallel()
 	pool, schema := holdPool(t)
 	table := holdTable{pool: pool, signer: newHoldSigner(t)}
 	read := func(ctx context.Context) (natshold.Reading, bool, error) { return natshold.Read(ctx, pool, schema) }

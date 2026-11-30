@@ -51,6 +51,7 @@ func issuedBy(issuer string) string {
 // token's verified email. A Google token whose email is not verified, a token of an issuer this
 // broker verifies no NATS tokens for, and a token whose verifier refuses it are each refused.
 func TestPlatformTokensVerifyWithTheIssuersVerifier(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	k8s := &stubK8s{claims: enroll.AccountClaims{Subject: daemonAccount, IssuedAt: now, Expiry: now.Add(time.Hour)}}
 	google := &stubGoogle{token: api.GoogleToken{Identity: exchange.GoogleIdentity{Account: measureAccount, EmailVerified: true}, IssuedAt: now, Expiry: now.Add(time.Hour)}}
@@ -91,6 +92,7 @@ func TestPlatformTokensVerifyWithTheIssuersVerifier(t *testing.T) {
 // A listed service whose kind of token has no audience could never connect, so the broker's start
 // refuses it, naming the entry and the audience it needs.
 func TestRequireAudiences(t *testing.T) {
+	t.Parallel()
 	services, err := config.ParseNATSServices("daemon/-/*=" + daemonAccount + " measure/-/*=google:" + measureAccount)
 	require.NoError(t, err)
 	require.NoError(t, RequireAudiences(services, "envoy-nats", "envoy-nats-google"))
@@ -107,6 +109,7 @@ func TestRequireAudiences(t *testing.T) {
 // answers its connection with the edge's grant, so a start that could not verify its token is
 // refused, naming the entry, and with both audiences set none is refused.
 func TestRequireAudiencesHoldsAnEdgeListenerToItsAudience(t *testing.T) {
+	t.Parallel()
 	services, err := config.ParseNATSServices("edge-listener/edge-a/PRIV=" + edgeAccount +
 		" edge-listener/edge-g/OTHER=google:example-edge@example-project.iam.gserviceaccount.com")
 	require.NoError(t, err)

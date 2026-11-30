@@ -208,6 +208,7 @@ func restoreStream(ctx context.Context, nc *nats.Conn, b streamBackup, paced fun
 // it, and a grant without the restore's chunk subject refuses the first chunk and fails it naming
 // the deliver subject.
 func TestTheHeldOperatorGetsTheFullList(t *testing.T) {
+	t.Parallel()
 	r := newOperatorRig(t, nil)
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
 	adminNC, js := r.admin(t)
@@ -511,6 +512,7 @@ func deleteAnswered(t *testing.T, o *operatorConn, subject string, ask streamReq
 // Run by hand, the control is the restore without its retry (one attempt): the stream is missing
 // after the cut, and the test fails naming the bucket.
 func TestARestoreSurvivesOneReconnect(t *testing.T) {
+	t.Parallel()
 	r := newOperatorRig(t, nil)
 	r.setPhase(t, natsgrant.OperatorPhaseHeld)
 	adminNC, js := r.admin(t)
@@ -614,6 +616,7 @@ func heldUntilClose(t *testing.T, r *operatorRig) func(context.Context) {
 // Run by hand, the control is deleteCutRestoreWith sending the delete once: it fails "got no
 // answer", as envoy-go-race job 139874670585 did.
 func TestACutRestoresDeleteIsSentAgainWhenItsAnswerIsLost(t *testing.T) {
+	t.Parallel()
 	r := newOperatorRig(t, nil)
 	r.setPhase(t, natsgrant.OperatorPhaseHeld)
 	r.makeStreams(t, 40, 16*1024, 0)
@@ -671,6 +674,7 @@ func awaitStream(t *testing.T, js nats.JetStreamContext, stream string) *nats.St
 // It fails when held's grant loses the barrier stream's create or delete, or when it admits a
 // create of a stream name it does not name (the control row, in the test).
 func TestTheBarrierIsAStream(t *testing.T) {
+	t.Parallel()
 	r := newOperatorRig(t, nil)
 	r.setPhase(t, natsgrant.OperatorPhaseHeld)
 	adminNC, js := r.admin(t)
@@ -701,6 +705,7 @@ func TestTheBarrierIsAStream(t *testing.T) {
 // cluster answers that identical create with the stream the first one made, so the barrier stands
 // with no read of it, which the held operator's grant does not name.
 func TestTheBarrierCreateRetriesALostReply(t *testing.T) {
+	t.Parallel()
 	r := newOperatorRig(t, nil)
 	r.setPhase(t, natsgrant.OperatorPhaseHeld)
 	r.makeStreams(t, 1, 16, 2)

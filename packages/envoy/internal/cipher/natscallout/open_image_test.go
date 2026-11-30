@@ -11,6 +11,7 @@ import (
 // TestAnEmptyAllowListIsRefused on testnats.HubImage, the nats-server image the hub deploys: the
 // server there lets an empty-publish user publish anywhere too, and the service refuses the grant.
 func TestAnEmptyAllowListIsRefusedOnTheHubImage(t *testing.T) {
+	t.Parallel()
 	requireAnEmptyPublishListRefused(t, func(keys testnats.CalloutKeys, static ...testnats.StaticUser) string {
 		return testnats.StartImageWithCallout(t, keys, static...)
 	})

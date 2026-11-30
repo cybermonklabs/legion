@@ -35,6 +35,7 @@ import (
 // STREAM.SNAPSHOT and STREAM.CREATE.ENVOY_MEASURE, both requests are answered, and the test fails
 // naming each. And it fails when released loses a read the records copy needs.
 func TestTheReleasedOperatorReadsAndBacksUp(t *testing.T) {
+	t.Parallel()
 	r := newOperatorRig(t, nil)
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
 	adminNC, js := r.admin(t)
@@ -138,6 +139,7 @@ func TestTheReleasedOperatorReadsAndBacksUp(t *testing.T) {
 // envoy-measure.>: the create is answered, the publish is acknowledged and republished onto the
 // key, and the test fails naming both and the key.
 func TestTheMeasureUserMakesNoStream(t *testing.T) {
+	t.Parallel()
 	adminSeed, adminKey := testnats.User(t)
 	measureSeed, measureKey := testnats.User(t)
 	config := "jetstream {}\nauthorization {\n  users = [\n    " +

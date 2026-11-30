@@ -26,6 +26,7 @@ import (
 // Each row logs one line, counts more within the minute, closes the replica, and requires a second
 // line naming them.
 func TestAClosingReplicaLogsWhatItCountedSinceItsLastLine(t *testing.T) {
+	// Not parallel: withLiveness writes livenessBound, livenessTick; withRefusingBound writes maxRefusing; withWaitingBound writes maxWaiting, package variables a replica reads (batch B, INFRA-6803, makes them replica settings)
 	for name, row := range map[string]struct {
 		waitingBound, refusingBound int
 		line, count                 string

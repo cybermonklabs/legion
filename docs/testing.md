@@ -751,9 +751,9 @@ another tag included, since it runs in some lane), calls `t.Parallel()` as its f
 says on its first line, in a `// Not parallel:` comment, why it cannot:
 
 - in `packages/envoy`: `internal/dispatch/api`, `internal/dispatch/docs`, `cmd/listener`, the
-  broker's `internal/cipher/requests`, `internal/cipher/api` and `cmd/cipherd`, and the 20 smaller
-  packages of "A test in Dispatch's smaller packages runs beside the others" below, with
-  `internal/dispatch/refs`;
+  broker's `internal/cipher/requests`, `internal/cipher/api`, `cmd/cipherd` and
+  `internal/cipher/natscallout`, and the 20 smaller packages of "A test in Dispatch's smaller
+  packages runs beside the others" below, with `internal/dispatch/refs`;
 - in `packages/daemon`: `internal/intake`, and `internal/daemon`, `internal/workflow`,
   `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion` and
   `internal/ghroute` (#5660; "A test in a daemon package that states the rule" below).
@@ -875,6 +875,10 @@ process shares: the default logger (`logtest.SetDefault`, `logtest.Swap`, `slog.
 stays serial too when it holds code to a bound on a measured time that the parallel tests' load
 could push past, or to a product latency carried by a context's deadline, as the judge's
 `JudgeRowReserve` and the half of what is left that `LogJudged`'s read of a landed approval spends.
+
+`internal/cipher/natscallout` holds to the same rule with no `TestMain`, so go test runs 4 of its
+tests at once on CI's runner (its default `-parallel`, `GOMAXPROCS`); its tests that write a
+package variable, or hold a wall-clock bound, stay serial and say which.
 
 ## A test in `packages/daemon/internal/workspace` keeps its runner's state local
 

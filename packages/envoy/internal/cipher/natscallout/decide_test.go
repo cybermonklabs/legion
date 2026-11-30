@@ -156,6 +156,7 @@ var exampleServices = []config.NATSService{
 // that session's own: its delivery channel and agent stream's control subject to subscribe, its
 // reply inboxes and its frames to publish, named session/<id>, expiring with the token.
 func TestASessionTokenGetsItsOwnChannel(t *testing.T) {
+	t.Parallel()
 	a := newSession(t, "ses_a", 15*time.Minute)
 	decision, err := Decide(t.Context(), Deps{Introspect: introspector(a)}, nil, a.request(t, "nonce-of-this-connection"))
 	require.NoError(t, err)
@@ -172,6 +173,7 @@ func TestASessionTokenGetsItsOwnChannel(t *testing.T) {
 // beside a proof over this connection's nonce, is answered as a person's session's token is: with
 // natsgrant.Session's grant of its own session, named session/<id>, expiring with the token.
 func TestAJobsSessionTokenGetsItsOwnChannel(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name     string
 		scope    string
@@ -196,6 +198,7 @@ func TestAJobsSessionTokenGetsItsOwnChannel(t *testing.T) {
 // A service's platform token, from an account the deployment lists, is answered with its kind's
 // grant from natsgrant, named <kind>/<machine id or account>, expiring with the token.
 func TestAServiceTokenGetsItsKindsGrant(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	tokens := map[string]platformToken{
 		"dispatch-token":         {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},
@@ -225,6 +228,7 @@ func TestAServiceTokenGetsItsKindsGrant(t *testing.T) {
 // entry for each account its Legion pods run under, so beside exampleServices' own, two more, a
 // Kubernetes account and a Google one, are each answered the same grant under their own name.
 func TestAJSReadTokenGetsTheJSReadGrant(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	const (
 		second = "system:serviceaccount:example-other-ns:example-jsread"
@@ -260,6 +264,7 @@ func TestAJSReadTokenGetsTheJSReadGrant(t *testing.T) {
 // listener's grant denies both lanes, as a listener's does
 // (TestTheAuthServiceAnswersTheEdgeItsGrant).
 func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
 		"dispatch-token":         {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},
@@ -286,6 +291,7 @@ func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 // the queue group the listener creates, each with its dots escaped into one subject token
 // (bus.ListenerDurable, bus.ListenerQueue). cmd/listener's test of this name runs that listener.
 func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
+	t.Parallel()
 	const machineID = "host.example.internal"
 	for _, kind := range []config.NATSServiceKind{config.NATSListener, config.NATSWebhookListener, config.NATSDispatch} {
 		t.Run(string(kind), func(t *testing.T) {
@@ -314,6 +320,7 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 // publishes every notification topic. It denies Dispatch's lane and GitHub's lane, as the
 // listener's grant does (check l5 of dispatch://INFRA-3589).
 func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
 		"edge-token": {account: edgeAccount, issued: now, expiry: now.Add(time.Hour)},
@@ -353,6 +360,7 @@ func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
 // token. cmd/listener's TestADottedEdgeMachineIDStartsUnderItsSpelledPrefix checks that the edge
 // start names its inboxes under the same prefix.
 func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
+	t.Parallel()
 	const machineID = "host.example.internal"
 	text := "edge-listener/" + machineID + "/PRIV=" + edgeAccount
 	services, err := config.ParseNATSServices(text)
@@ -377,6 +385,7 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 // have read, a wildcard among them - is answered with no grant, which the guard refuses as an open
 // direction, and never with a grant built of that list.
 func TestAnEdgeEntryWhoseProjectsEdgeRefusesGetsNoGrant(t *testing.T) {
+	t.Parallel()
 	grant := serviceGrant(config.NATSService{Kind: config.NATSEdgeListener, MachineID: "edge-a", Account: edgeAccount, Projects: []string{"*"}})
 	require.Equal(t, natsgrant.Permissions{}, grant)
 	refused := guard(grant)
@@ -388,6 +397,7 @@ func TestAnEdgeEntryWhoseProjectsEdgeRefusesGetsNoGrant(t *testing.T) {
 // its own fixed label, the decision counter's reason. A row whose ctx is set decides under that
 // context instead of the test's: a spent one is a decision past its budget.
 func TestRefusals(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	a := newSession(t, "ses_a", 15*time.Minute)
 	expired := newSession(t, "ses_expired", 15*time.Minute)
@@ -522,6 +532,7 @@ func TestRefusals(t *testing.T) {
 // token. The decider's clock is the broker's: Dispatch's unavailable answer, whose deadline is its
 // own as_of, never reaches it as a not-held answer (hold.Gate.Decide answers it uncheckable).
 func TestANotHeldSessionIsAdmittedNoLongerThanItsDeadline(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	for name, row := range map[string]struct {
 		notHeldUntil int64
@@ -548,6 +559,7 @@ func TestANotHeldSessionIsAdmittedNoLongerThanItsDeadline(t *testing.T) {
 // under its own label, and its text is the log line's cause, never the answer's reason: such an
 // error can name the broker's own addresses. A *Refusal is answered as it is.
 func TestAFailureOfTheServiceIsRefusedNamingNothingOfIt(t *testing.T) {
+	t.Parallel()
 	cause := errors.New("dial tcp 10.0.0.9:5432: connect: connection refused")
 	refused := asRefusal(cause)
 	require.Equal(t, labelServiceFailed, refused.Label)
@@ -562,6 +574,7 @@ func TestAFailureOfTheServiceIsRefusedNamingNothingOfIt(t *testing.T) {
 // from the encoded answer the server decodes: a session's token's expiry and a service's
 // platform token's.
 func TestTheUserExpiresWithItsCredential(t *testing.T) {
+	t.Parallel()
 	issuer, err := nkeys.CreateAccount()
 	require.NoError(t, err)
 	user, err := nkeys.CreateUser()
@@ -608,6 +621,7 @@ func TestTheUserExpiresWithItsCredential(t *testing.T) {
 // connection's CONNECT and presented on another, which the server sends another nonce, is
 // refused: the replay store the HTTP check keeps is not needed here.
 func TestAProofCapturedFromOneConnectionIsRefusedOnAnother(t *testing.T) {
+	t.Parallel()
 	a := newSession(t, "ses_a", 15*time.Minute)
 	deps := Deps{Introspect: introspector(a)}
 	first := a.request(t, "nonce-of-the-first-connection")
@@ -628,6 +642,7 @@ func TestAProofCapturedFromOneConnectionIsRefusedOnAnother(t *testing.T) {
 // authorization requests. The control row is the same grant without the system subject, admitted,
 // so the refusal is the subject's.
 func TestAGrantNamingASystemSubjectIsRefused(t *testing.T) {
+	t.Parallel()
 	issuer, err := nkeys.CreateAccount()
 	require.NoError(t, err)
 	user, err := nkeys.CreateUser()
@@ -694,6 +709,7 @@ var (
 // client other than the operator is admitted while the row is unknown, or when the operator's user
 // outlives 10 minutes.
 func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	signer := newHoldSigner(t)
 	a := newSession(t, "ses_a", 15*time.Minute)

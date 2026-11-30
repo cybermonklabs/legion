@@ -19,6 +19,7 @@ import (
 // is refused even with a publish deny entry beside it, since the user it would encode may publish
 // to every subject the deny does not name.
 func TestADenyEntryDoesNotCloseAnEmptyAllowList(t *testing.T) {
+	t.Parallel()
 	issuer, err := nkeys.CreateAccount()
 	require.NoError(t, err)
 	user, err := nkeys.CreateUser()
@@ -40,6 +41,7 @@ func TestADenyEntryDoesNotCloseAnEmptyAllowList(t *testing.T) {
 // in nats-server's own words, and still publishes elsewhere. The control is the same grant without
 // the deny, whose publish on Dispatch's lane is served, so the refusal is the deny's.
 func TestADenyEntryIsEncodedAndEnforced(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name   string
 		deny   []string
