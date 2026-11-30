@@ -51,6 +51,7 @@ func TestTheProcPolicyReadsEachStatALiveDyingAndDeadProcessGives(t *testing.T) {
 	for _, row := range []struct {
 		name, stat, next string
 		missingDir       bool
+		skipStat         bool
 		readErr          error
 		class            fault.Class
 		code             string
@@ -58,11 +59,14 @@ func TestTheProcPolicyReadsEachStatALiveDyingAndDeadProcessGives(t *testing.T) {
 		wait             time.Duration
 	}{
 		{name: "live process whose read was refused", stat: live.stat, readErr: syscall.EACCES, class: fault.Permanent, code: "EACCES", refusal: []string{`"fault-live"`, "state=S", "threads=1"}},
-		{name: "live process with a missing entry", stat: live.stat, readErr: syscall.ENOENT, class: fault.Permanent, code: "ENOENT", refusal: []string{`"fault-live"`, "state=S", "threads=1"}},
+		{name: "ENOENT during an exit skips stat", stat: exiting.stat, skipStat: true, readErr: syscall.ENOENT, class: fault.Gone, code: "ENOENT"},
+		{name: "ESRCH during an exit skips stat", stat: exiting.stat, skipStat: true, readErr: syscall.ESRCH, class: fault.Gone, code: "ESRCH"},
+		{name: "ENOENT wins before ESRCH", stat: exiting.stat, skipStat: true, readErr: errors.Join(syscall.ESRCH, fs.ErrNotExist), class: fault.Gone, code: "ENOENT"},
 		{name: "single thread zombie", stat: zombie.stat, readErr: zombie.linkError(), class: fault.Gone, code: "exited"},
-		{name: "single thread dead X", stat: strings.Replace(zombie.stat, ") Z ", ") X ", 1), readErr: syscall.ESRCH, class: fault.Gone, code: "exited"},
+		{name: "single thread dead X", stat: strings.Replace(zombie.stat, ") Z ", ") X ", 1), readErr: syscall.EACCES, class: fault.Gone, code: "exited"},
 		{name: "zombie leader with live sibling", stat: leader.stat, readErr: leader.linkError(), class: fault.Permanent, code: "EACCES", refusal: []string{`"fault-leader"`, "state=Z", "threads=2"}},
 		{name: "reaped process", missingDir: true, readErr: reaped.linkError(), class: fault.Gone, code: "ENOENT"},
+		{name: "reaped after a refusal", missingDir: true, readErr: syscall.EACCES, class: fault.Gone, code: "ENOENT"},
 		{name: "missing stat in an existing directory", readErr: syscall.EACCES, class: fault.Permanent, code: "EACCES", refusal: []string{`"unknown"`, "state=unknown", "threads=unknown"}},
 		{name: "malformed stat cannot prove death", stat: "5 (short) Z 0 0", readErr: syscall.EACCES, class: fault.Permanent, code: "EACCES", refusal: []string{`"short"`, "threads=unknown"}},
 		{name: "exit completes during the wait", stat: exiting.stat, next: zombie.stat, readErr: exiting.linkError(), class: fault.Gone, code: "exited", wait: 5 * time.Millisecond},
@@ -70,6 +74,7 @@ func TestTheProcPolicyReadsEachStatALiveDyingAndDeadProcessGives(t *testing.T) {
 		{name: "process name with closing parenthesis", stat: replaceName("n) Z fake"), readErr: syscall.EACCES, class: fault.Permanent, code: "EACCES", refusal: []string{`"n) Z fake"`, "state=S", "threads=1"}},
 		{name: "process name forges a status line", stat: replaceName("n\nState:\tZ"), readErr: syscall.EACCES, class: fault.Permanent, code: "EACCES", refusal: []string{`"n\nState:\tZ"`, "state=S", "threads=1"}},
 		{name: "fd entry is not a directory", stat: live.stat, readErr: syscall.ENOTDIR, class: fault.Permanent, code: "read_refused", refusal: []string{`"fault-live"`, "state=S", "threads=1"}},
+		{name: "fd directory denies access", stat: live.stat, readErr: syscall.EACCES, class: fault.Permanent, code: "EACCES", refusal: []string{`"fault-live"`, "state=S", "threads=1"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "9366")
@@ -90,7 +95,12 @@ func TestTheProcPolicyReadsEachStatALiveDyingAndDeadProcessGives(t *testing.T) {
 			start := time.Unix(1, 0)
 			now := start
 			clock := fault.ProcReadClock{
-				Now: func() time.Time { return now },
+				Now: func() time.Time {
+					if row.skipStat {
+						t.Fatal("an absent entry must return before entering the stat check")
+					}
+					return now
+				},
 				Sleep: func(wait time.Duration) {
 					now = now.Add(wait)
 					if now.Sub(start) > 100*time.Millisecond || wait <= 0 {
@@ -105,7 +115,7 @@ func TestTheProcPolicyReadsEachStatALiveDyingAndDeadProcessGives(t *testing.T) {
 				t.Fatal("the fixture did not give the refused read this case needs")
 			}
 			readErr := &fs.PathError{Op: "readlink", Path: filepath.Join(dir, "exe"), Err: row.readErr}
-			if row.readErr == syscall.ENOTDIR {
+			if row.name == "fd entry is not a directory" || row.name == "fd directory denies access" {
 				readErr.Op, readErr.Path = "readdir", filepath.Join(dir, "fd")
 			}
 			got := fault.ProcReadError(dir, readErr, clock)
@@ -181,15 +191,16 @@ func testProcErrnos(t *testing.T) {
 		{fault.ProcAlive, fs.ErrNotExist, fault.Gone, "ENOENT"},
 		{fault.ProcAlive, unix.ENOENT, fault.Gone, "ENOENT"},
 		{fault.ProcAlive, syscall.ESRCH, fault.Gone, "ESRCH"},
-		{fault.ProcAlive, syscall.ECHILD, fault.Gone, "ECHILD"},
-		{fault.ProcAlive, syscall.EINTR, fault.Transient, "EINTR"},
+		{fault.ProcAlive, errors.Join(syscall.ESRCH, fs.ErrNotExist), fault.Gone, "ENOENT"},
+		{fault.ProcAlive, syscall.ECHILD, fault.Transient, "unknown"},
 		{fault.ProcAlive, syscall.EPERM, fault.Permanent, "EPERM"},
 		{fault.ProcAlive, syscall.EACCES, fault.Permanent, "EACCES"},
 		{fault.ProcSignal, syscall.ESRCH, fault.Gone, "ESRCH"},
-		{fault.ProcSignal, os.ErrProcessDone, fault.Gone, "process_done"},
+		{fault.ProcSignal, os.ErrProcessDone, fault.Transient, "unknown"},
 		{fault.ProcSignal, syscall.EPERM, fault.Permanent, "EPERM"},
 		{fault.ProcSignal, syscall.EACCES, fault.Permanent, "EACCES"},
 		{fault.ProcSignal, errors.ErrUnsupported, fault.Permanent, "unsupported"},
+		{fault.ProcSignal, errors.Join(syscall.ESRCH, errors.ErrUnsupported), fault.Permanent, "unsupported"},
 		{fault.ProcSignal, syscall.EINVAL, fault.Transient, "unknown"},
 	} {
 		err := fmt.Errorf("process: %w", row.err)
@@ -198,7 +209,39 @@ func testProcErrnos(t *testing.T) {
 	if fault.ProcProbeExists(syscall.ESRCH) || fault.ProcProbeExists(syscall.EACCES) || !fault.ProcProbeExists(syscall.EPERM) || !fault.ProcProbeExists(nil) {
 		t.Fatal("signal zero must preserve EPERM as proof of existence, but no other error")
 	}
-	if fault.ProcSignalEachError(syscall.EPERM) != nil || fault.ProcSignalEachError(syscall.EACCES) == nil {
-		t.Fatal("broadcast must skip EPERM only")
+	for _, row := range []struct {
+		name  string
+		sort  func(error) *fault.Error
+		op    fault.Op
+		err   error
+		class fault.Class
+		code  string
+	}{
+		{"a wait ignores an interruption", fault.ProcWaitError, fault.ProcAlive, syscall.EINTR, 0, ""},
+		{"a wait passes over another parent's child", fault.ProcWaitError, fault.ProcAlive, syscall.ECHILD, fault.Gone, "ECHILD"},
+		{"a wait passes over a process that exited", fault.ProcWaitError, fault.ProcAlive, syscall.ESRCH, fault.Gone, "ESRCH"},
+		{"a wait reads ECHILD before ESRCH and EINTR", fault.ProcWaitError, fault.ProcAlive, errors.Join(syscall.EINTR, syscall.ESRCH, syscall.ECHILD), fault.Gone, "ECHILD"},
+		{"a wait reports ENOENT", fault.ProcWaitError, fault.ProcAlive, fs.ErrNotExist, fault.Transient, "unknown"},
+		{"a raw kill passes over ESRCH", fault.ProcKillError, fault.ProcSignal, syscall.ESRCH, fault.Gone, "ESRCH"},
+		{"a raw kill does not pass over a handle error", fault.ProcKillError, fault.ProcSignal, os.ErrProcessDone, fault.Transient, "unknown"},
+		{"a raw kill does not pass over EPERM", fault.ProcKillError, fault.ProcSignal, syscall.EPERM, fault.Permanent, "EPERM"},
+		{"a handle reports a reaped process before ESRCH", fault.ProcHandleSignalError, fault.ProcSignal, errors.Join(syscall.ESRCH, os.ErrProcessDone), fault.Gone, "process_done"},
+		{"a handle passes over ESRCH even with unsupported", fault.ProcHandleSignalError, fault.ProcSignal, errors.Join(errors.ErrUnsupported, syscall.ESRCH), fault.Gone, "ESRCH"},
+		{"a broadcast skips EPERM", fault.ProcSignalEachError, fault.ProcSignal, syscall.EPERM, 0, ""},
+		{"a broadcast passes over ESRCH before EPERM", fault.ProcSignalEachError, fault.ProcSignal, errors.Join(syscall.EPERM, syscall.ESRCH), fault.Gone, "ESRCH"},
+		{"a broadcast does not skip EACCES", fault.ProcSignalEachError, fault.ProcSignal, syscall.EACCES, fault.Permanent, "EACCES"},
+		{"a broadcast does not skip a handle error", fault.ProcSignalEachError, fault.ProcSignal, os.ErrProcessDone, fault.Transient, "unknown"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			err := fmt.Errorf("process: %w", row.err)
+			got := row.sort(err)
+			if row.class == 0 {
+				if got != nil {
+					t.Fatalf("classification of %v = %v, want the error ignored", err, got)
+				}
+				return
+			}
+			checkFault(t, got, fault.ProcBoundary, row.op, row.class, row.code, err)
+		})
 	}
 }

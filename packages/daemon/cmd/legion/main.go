@@ -29,6 +29,7 @@ import (
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -1829,8 +1830,8 @@ func runRestart(ctx context.Context, team string, stderr io.Writer) int {
 // stopProcess asks a daemon to stop and waits until it is gone, so what follows a stop — a
 // status, a start of the same team — sees the box as the stop left it.
 func stopProcess(pid int) error {
-	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
-		return fmt.Errorf("signal pid %d: %w", pid, err)
+	if f := fault.ProcKillError(syscall.Kill(pid, syscall.SIGTERM)); f != nil && f.Class != fault.Gone {
+		return fmt.Errorf("signal pid %d: %w", pid, f.Err)
 	}
 	deadline := time.Now().Add(stopTimeout)
 	for registry.Alive(pid) {

@@ -64,9 +64,12 @@ func plantedClaimWrite(e *pg.PgError, err error, r claim.TurnOutcomeRequest) boo
     e.Code = "write only"
     r.HTTPStatus = 503
     _ = unix.ENOENT // no decision
+    carriedStatus := r.HTTPStatus // transport, not a decision
+    _ = carriedStatus
     if e.Code == "28P01" || errors.As(err, &connected) || pg.SafeToRetry(err) { return true }
     switch e.Code { case "57P01": return true }
     switch err { case unix.ECHILD: return true }
+    switch int((r.HTTPStatus)) { case 500: return true }
     return errors.Is(err, sys.ESRCH) || err == unix.EPERM || r.HTTPStatus == 429
 }
 `, parser.SkipObjectResolution)
@@ -80,7 +83,8 @@ func plantedClaimWrite(e *pg.PgError, err error, r claim.TurnOutcomeRequest) boo
 		}
 		rows := readBoundaryCodes(fset, ".", pkg)
 		want := []string{"PostgreSQL: pgconn.PgError.Code", "PostgreSQL: pgconn.ConnectError", "PostgreSQL: pgconn.SafeToRetry",
-			"PostgreSQL: pgconn.PgError.Code", "/proc: unix.ECHILD", "/proc: syscall.ESRCH", "/proc: unix.EPERM", "provider: claim.TurnOutcomeRequest.HTTPStatus"}
+			"PostgreSQL: pgconn.PgError.Code", "/proc: unix.ECHILD", "provider: claim.TurnOutcomeRequest.HTTPStatus",
+			"/proc: syscall.ESRCH", "/proc: unix.EPERM", "provider: claim.TurnOutcomeRequest.HTTPStatus"}
 		if len(rows) != len(want) {
 			t.Fatalf("planted package: got %d reads, want %d:\n%s", len(rows), len(want), strings.Join(rows, "\n"))
 		}
@@ -142,6 +146,35 @@ func exemptBoundaryPackage(path string) bool {
 	return false
 }
 
+// ENOENT, EACCES and EPERM also describe file operations. The type checker
+// cannot tell which path an error came from without following its data flow.
+// Exempt only these audited functions, and only for those three errnos.
+// ESRCH and ECHILD are process-only even in an exempt function.
+var fileErrnoFunctions = map[string]string{
+	daemonModule + "/cmd/legion.openSessionFileBeneath":               "open a session file on the tree volume",
+	daemonModule + "/cmd/legion.wrapperStartFailure":                  "report a missing executable or interpreter from exec",
+	daemonModule + "/internal/launcher.prepareRoleNamespace":          "open the optional test database log",
+	daemonModule + "/internal/launcher.mountPointBeneath":             "make a missing file or directory for a mount point",
+	"(*" + daemonModule + "/internal/launcher.treeRemoval).remove":    "unlink or reopen a volume entry that may already be gone",
+	"(*" + daemonModule + "/internal/launcher.treeRemoval).removeDir": "unlink a directory that may already be gone",
+	daemonModule + "/internal/rolefile.removeAt":                      "unlink an entry or try removing it as a directory",
+	daemonModule + "/internal/workspace.removeCheckoutMarker":         "unlink an optional checkout marker",
+}
+
+func exemptFileErrno(info *types.Info, stack []ast.Node, read boundaryRead) bool {
+	_, code, _ := strings.Cut(read.name, ".")
+	switch code {
+	case "ENOENT", "EACCES", "EPERM":
+		for _, parent := range stack {
+			if decl, ok := parent.(*ast.FuncDecl); ok {
+				fn, _ := info.Defs[decl.Name].(*types.Func)
+				return fn != nil && fileErrnoFunctions[fn.FullName()] != ""
+			}
+		}
+	}
+	return false
+}
+
 // readBoundaryCodes reports each read in source order. Assignment targets and
 // literal field keys are writes, not reads. A compound assignment is both.
 func readBoundaryCodes(fset *token.FileSet, root string, pkg *testtypes.Package) []string {
@@ -179,12 +212,15 @@ func readBoundaryCodes(fset *token.FileSet, root string, pkg *testtypes.Package)
 			boundaryRead
 		}
 		var sites []site
-		ast.Inspect(f, func(n ast.Node) bool {
+		ast.PreorderStack(f, nil, func(n ast.Node, stack []ast.Node) bool {
 			if x, ok := n.(ast.Expr); ok && writes[x] {
 				return true // still visit the expression's operands
 			}
 			for _, check := range boundaryChecks {
 				for _, r := range check.read(pkg.Info, n) {
+					if check.name == "/proc" && exemptFileErrno(pkg.Info, stack, r) {
+						continue
+					}
 					sites = append(sites, site{check.name, r})
 				}
 			}
@@ -239,34 +275,47 @@ func postgresReads(info *types.Info, n ast.Node) []boundaryRead {
 	return nil
 }
 
-// procErrnoReads checks comparisons and switch cases, and errno sent to
-// errors.Is. Assigning or constructing an errno does not itself judge it.
-func procErrnoReads(info *types.Info, n ast.Node) []boundaryRead {
-	var exprs []ast.Expr
+// comparedOperands returns the explicit inputs of comparisons and expression
+// switches. A condition in a tagless switch is visited as its own expression.
+func comparedOperands(n ast.Node) []ast.Expr {
 	switch n := n.(type) {
 	case *ast.BinaryExpr:
 		switch n.Op {
 		case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
-			exprs = []ast.Expr{n.X, n.Y}
+			return []ast.Expr{n.X, n.Y}
 		}
 	case *ast.SwitchStmt:
 		if n.Tag != nil {
-			exprs = append(exprs, n.Tag)
+			return []ast.Expr{n.Tag}
 		}
 	case *ast.CaseClause:
-		exprs = n.List
-	case *ast.CallExpr:
+		return n.List
+	}
+	return nil
+}
+
+// boundaryOperand leaves the field or constant under parentheses and explicit
+// type conversions. A function call is not a direct comparison of its input.
+func boundaryOperand(info *types.Info, expr ast.Expr) ast.Expr {
+	x := ast.Unparen(expr)
+	for call, ok := x.(*ast.CallExpr); ok && len(call.Args) == 1 && info.Types[call.Fun].IsType(); call, ok = x.(*ast.CallExpr) {
+		x = ast.Unparen(call.Args[0])
+	}
+	return x
+}
+
+// procErrnoReads also checks errno sent to errors.Is. Assigning or
+// constructing an errno does not itself judge it.
+func procErrnoReads(info *types.Info, n ast.Node) []boundaryRead {
+	exprs := comparedOperands(n)
+	if n, ok := n.(*ast.CallExpr); ok {
 		if isFunc(objectOf(info, n.Fun), "errors", "Is") {
 			exprs = n.Args
 		}
 	}
 	var found []boundaryRead
 	for _, x := range exprs {
-		x = ast.Unparen(x)
-		// Permit an explicit type conversion around the constant.
-		for call, ok := x.(*ast.CallExpr); ok && len(call.Args) == 1 && info.Types[call.Fun].IsType(); call, ok = x.(*ast.CallExpr) {
-			x = ast.Unparen(call.Args[0])
-		}
+		x = boundaryOperand(info, x)
 		obj, ok := objectOf(info, x).(*types.Const)
 		if !ok || !(inPackage(obj, "syscall") || inPackage(obj, unixPath)) {
 			continue
@@ -283,21 +332,31 @@ func procErrnoReads(info *types.Info, n ast.Node) []boundaryRead {
 	return found
 }
 
-// providerReads checks the outcome types used for provider decisions. The shim
-// and stream frame types carry the wire value but do not judge it.
+// providerReads flags comparisons and switches on an outcome field. Passing
+// the raw status onward to the policy or a log does not judge it.
 func providerReads(info *types.Info, n ast.Node) []boundaryRead {
-	s, ok := n.(*ast.SelectorExpr)
+	var found []boundaryRead
+	for _, expr := range comparedOperands(n) {
+		if read, ok := providerStatusField(info, boundaryOperand(info, expr)); ok {
+			found = append(found, read)
+		}
+	}
+	return found
+}
+
+func providerStatusField(info *types.Info, expr ast.Expr) (boundaryRead, bool) {
+	s, ok := expr.(*ast.SelectorExpr)
 	if !ok || s.Sel.Name != "HTTPStatus" || selectedField(info, s) == nil {
-		return nil
+		return boundaryRead{}, false
 	}
 	for _, row := range []struct{ pkg, name string }{
 		{"claim", "TurnOutcomeRequest"}, {"supervise", "RequestTurnOutcome"}, {"supervise", "StreamPromptResult"},
 	} {
 		if fieldOf(info, s, daemonModule+"/internal/"+row.pkg, row.name) {
-			return []boundaryRead{{s.Sel.Pos(), row.pkg + "." + row.name + ".HTTPStatus"}}
+			return boundaryRead{s.Sel.Pos(), row.pkg + "." + row.name + ".HTTPStatus"}, true
 		}
 	}
-	return nil
+	return boundaryRead{}, false
 }
 
 // fieldOf also recognizes a promoted field of the original struct type.

@@ -35,6 +35,7 @@ func TestTheProviderPolicySortsEachTurnStatus(t *testing.T) {
 		{503, fault.CyberPolicy, fault.Permanent, "cyber_policy", "OpenAI's cyber_policy refusal of this session's content (HTTP 503)"},
 		{0, fault.CostCap, fault.Transient, "cost_cap", "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)"},
 		{400, fault.CostCap, fault.Permanent, "cost_cap", "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)"},
+		{429, fault.CostCap, fault.Transient, "cost_cap", "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)"},
 		{0, "unrecognized", fault.Transient, "unknown", "a provider error"},
 	} {
 		cause := errors.New("untrusted provider prose")
@@ -45,6 +46,26 @@ func TestTheProviderPolicySortsEachTurnStatus(t *testing.T) {
 		}
 		if !strings.HasPrefix(got.Unwrap().Error(), row.cause+": ") {
 			t.Errorf("ProviderTurn(%d, %q) did not retain the cause and original error: %v", row.status, row.input, got)
+		}
+	}
+}
+
+func TestAnOutOfRangeProviderReportStatusIsTakenAsAbsent(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		input, want int
+		valid       bool
+	}{
+		{-1, 0, false},
+		{0, 0, true},
+		{99, 0, false},
+		{100, 100, true},
+		{400, 400, true},
+		{599, 599, true},
+		{600, 0, false},
+	} {
+		if got, valid := fault.ProviderReportStatus(row.input); got != row.want || valid != row.valid {
+			t.Errorf("ProviderReportStatus(%d) = %d, %t, want %d, %t", row.input, got, valid, row.want, row.valid)
 		}
 	}
 }

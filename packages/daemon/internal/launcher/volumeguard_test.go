@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sys/unix"
 )
@@ -250,13 +251,11 @@ func TestTheUsedPathSetLeavesTheReadersOwnProcessOut(t *testing.T) {
 }
 
 // A /proc read the kernel refuses names the process it could not read and is carried back, since
-// the sweep decides on it: nothing is deleted when the first read of a sweep was refused. A
-// process that exited under the pass is no refusal — every read of it answers ENOENT and its
-// paths went with it — and a refused process still contributes what was read before the refusal.
+// the sweep decides on it: nothing is deleted when the first read is refused. A refused process
+// still contributes the paths the reader found. The policy's errno rows are in proc_test.go.
 //
-// Both stagings are the same branch of the reader. The mode-000 directory is the one a pod
-// stages, and it refuses only a reader that is not root; the file where the fd directory belongs
-// refuses every reader, and is what this case runs when the test process is root.
+// The mode-000 directory refuses only a reader that is not root. A regular file where the fd
+// directory belongs refuses every reader.
 func TestTheUsedPathSetNamesEveryProcessWhoseProcWasRefused(t *testing.T) {
 	t.Parallel()
 	const (
@@ -279,8 +278,7 @@ func TestTheUsedPathSetNamesEveryProcessWhoseProcWasRefused(t *testing.T) {
 	}
 	for _, staging := range stagings {
 		t.Run(staging.name, func(t *testing.T) {
-			// The third process has no entry at all, which is what the kernel shows of a process
-			// that exited while the pass read it.
+			// The third process has no readable entries and adds neither paths nor refusals.
 			proc, pids := writeProcFixture(t, staging.process, fixtureProcess{pid: 400, fds: []string{gone}}, fixtureProcess{pid: 500})
 			used := readUsedPaths(proc, reclaimableRootPaths(), os.Getpid())
 			if len(used.Refused) != 1 {
@@ -296,6 +294,123 @@ func TestTheUsedPathSetNamesEveryProcessWhoseProcWasRefused(t *testing.T) {
 				t.Errorf("Covers(%s) = false, want the readable process's own handle", gone)
 			}
 		})
+	}
+}
+
+// A regular file where cwd belongs makes readlink fail even for root. Move
+// the fixture's clock on each sleep so the exit and timeout do not race a goroutine.
+func TestADeadProcessIsNoRefusal(t *testing.T) {
+	t.Parallel()
+	const held = "/legion/scratch/tmp/go-build2026/open"
+	for _, tc := range []struct {
+		name           string
+		state          byte
+		flags, threads int
+		next           byte
+		forged, holds  bool
+		wantRefused    int
+	}{
+		{name: "Z with one thread", state: 'Z', threads: 1},
+		{name: "Z with two threads", state: 'Z', threads: 2, holds: true, wantRefused: 1},
+		{name: "S", state: 'S', threads: 1, wantRefused: 1},
+		{name: "missing stat", wantRefused: 1},
+		{name: "exiting then Z", state: 'R', flags: 4, threads: 1, next: 'Z'},
+		{name: "still exiting", state: 'R', flags: 4, threads: 1, wantRefused: 1},
+		{name: "forged State line", state: 'S', threads: 1, forged: true, wantRefused: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			process := fixtureProcess{pid: 325}
+			if tc.holds {
+				process.fds = []string{held}
+			}
+			root, pids := writeProcFixture(t, process)
+			dir := filepath.Join(root, strconv.Itoa(pids[0]))
+			write := func(entry, text string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(dir, entry), []byte(text), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("cwd", "")
+			// A second refused link must not add a second refusal for this process.
+			write("exe", "")
+			name := "volume-guard ) child"
+			if tc.forged {
+				name = "child\nState:\tZ"
+				write("status", "Name:\t"+name+"\nState:\tS\nThreads:\t1\n")
+			}
+			writeStat := func(state byte, flags int) {
+				t.Helper()
+				write("stat", fmt.Sprintf("%d (%s) %c 0 0 0 0 0 %d 0 0 0 0 0 0 0 0 0 0 %d\n",
+					pids[0], name, state, flags, tc.threads))
+			}
+			if tc.state != 0 {
+				writeStat(tc.state, tc.flags)
+			}
+			now := time.Unix(0, 0)
+			clock := fault.ProcReadClock{
+				Now: func() time.Time { return now },
+				Sleep: func(d time.Duration) {
+					now = now.Add(d)
+					if tc.next != 0 {
+						writeStat(tc.next, 0)
+					}
+				},
+			}
+			used := readUsedPathsWithClock(root, reclaimableRootPaths(), clock, os.Getpid())
+			if n := len(used.Refused); n != tc.wantRefused {
+				t.Fatalf("Refused = %q (%d), want %d", used.Refused, n, tc.wantRefused)
+			}
+			if tc.holds && !used.Covers(held) {
+				t.Errorf("Covers(%q) = false for the fd of a leader with a live thread", held)
+			}
+			if tc.wantRefused != 0 && tc.state != 0 {
+				for _, fragment := range []string{strconv.Quote(name), fmt.Sprintf("state=%c", tc.state), fmt.Sprintf("threads=%d", tc.threads)} {
+					if !strings.Contains(used.Refused[0], fragment) {
+						t.Errorf("refusal %q does not contain %q", used.Refused[0], fragment)
+					}
+				}
+			}
+		})
+	}
+}
+
+// Read only the process the test starts. Do not reap it until the guard has
+// read it: under gVisor a zombie's cwd link can return EACCES rather than ENOENT.
+func TestAZombieOfThePodIsNoRefusal(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	cmd := exec.Command("/bin/true")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	zombie := false
+	t.Cleanup(func() {
+		if !zombie {
+			_ = cmd.Process.Kill()
+		}
+		if err := cmd.Wait(); zombie && err != nil {
+			t.Errorf("reap the child: %v", err)
+		}
+	})
+	pid := strconv.Itoa(cmd.Process.Pid)
+	proc := filepath.Join("/proc", pid)
+	testwait.Until(t, "the child's /proc stat to show Z", func() (string, bool) {
+		raw, err := os.ReadFile(filepath.Join(proc, "stat"))
+		if err != nil {
+			return err.Error(), false
+		}
+		stat, err := fault.ParseProcStat(raw)
+		return string(raw), err == nil && stat.State == 'Z'
+	})
+	zombie = true
+	if err := os.Symlink(proc, filepath.Join(root, pid)); err != nil {
+		t.Fatal(err)
+	}
+	_, linkErr := os.Readlink(filepath.Join(proc, "cwd"))
+	t.Logf("unreaped child %s: %v", pid, linkErr)
+	if used := readUsedPaths(root, reclaimableRootPaths(), os.Getpid()); len(used.Refused) != 0 {
+		t.Errorf("unreaped child %s was refused: %q", pid, used.Refused)
 	}
 }
 
@@ -317,7 +432,7 @@ func TestAProcessHoldsEachRootOnceHoweverManyDescriptorsItHasOnIt(t *testing.T) 
 	process.fds = append(process.fds, build, build, build+"/ab/abcdef-a")
 	proc, pids := writeProcFixture(t, process)
 
-	read := procProcess{dir: filepath.Join(proc, strconv.Itoa(pids[0])), pid: pids[0], under: roots,
+	read := procProcess{dir: filepath.Join(proc, strconv.Itoa(pids[0])), under: roots,
 		lines: bufio.NewReaderSize(nil, procMapsReadBytes)}
 	read.read()
 	if read.refusal != "" {

@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -297,16 +298,10 @@ func (s *server) turnOutcome(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	status := req.HTTPStatus
-	if status != 0 && (status < 100 || status > 599) {
-		// A number outside the HTTP range is no status a provider answered, and the status decides
-		// whether the claim fails (supervise's classifyProviderError), so the report is taken as
-		// one whose status cannot be read, which fails nothing. The rollout is warn-first: the
-		// report is not refused (the refusal would be `400 httpStatus <n> is no HTTP status`), so
-		// a producer that sends such a number still has its turn counted, and the warning names it.
+	status, valid := fault.ProviderReportStatus(req.HTTPStatus)
+	if !valid {
 		s.log.Warn("api: a turn outcome named an HTTP status outside 100 to 599; it is taken as no status",
-			"claim", token, "generation", req.Generation, "sequence", req.Sequence, "httpStatus", status)
-		status = 0
+			"claim", token, "generation", req.Generation, "sequence", req.Sequence, "httpStatus", req.HTTPStatus)
 	}
 	code := req.Code
 	if code != "" && code != claim.TurnCodeCyberPolicy {

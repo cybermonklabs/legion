@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -845,7 +845,7 @@ func (g *Guest) sessionEnded(role string) bool {
 func (g *Guest) gone(w *watched) bool {
 	start, err := ReadStartTime(g.proc, w.key.pid)
 	if err != nil {
-		return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH)
+		return fault.ProcError(fault.ProcAlive, err).Class == fault.Gone
 	}
 	return start != w.key.start
 }

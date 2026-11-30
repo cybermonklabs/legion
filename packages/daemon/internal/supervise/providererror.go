@@ -3,12 +3,10 @@ package supervise
 import (
 	"context"
 	"fmt"
-	"net/http"
-	"strconv"
 	"time"
 
-	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -62,7 +60,7 @@ const (
 	// request (cost-gate.ts there). It can clear, and a send that is refused costs nothing, so it
 	// goes on the ladder; it is named as the cause (classifyProviderError), so the controller's
 	// notice says what a person has to raise.
-	codeCostCap = "cost_cap"
+	codeCostCap = fault.CostCap
 )
 
 // promptRetryDelay is the wait before the attempt-th send of a task a provider error took back,
@@ -285,74 +283,24 @@ type providerErrorClass struct {
 	fails FailureCause
 }
 
-// classifyProviderError decides one provider error, once, from its HTTP status and Oh My Pi's
-// class alone: the words that name it and whether it fails the claim. A new class of error is
-// added here and nowhere else.
+// classifyProviderError maps the turn policy's class to a claim failure and
+// keeps its cause text for the claim, prompt and notice. Every transient turn
+// counts toward the run whose sixth turn tells the controller.
 //
-// The words are a cyber-policy refusal or the session's cost cap by name, with the status when
-// the refusal carried one, else the HTTP status the provider answered, else nothing more than that
-// a provider failed. A refusal's own explanation is itself refused when it is sent back
-// (dispatch://INFRA-956/artifact/cause-evidence-md), so the provider's text reaches neither the
-// prompt they are written into nor the controller's notice. A content filter's refusal carries no
-// status, so it is the last of these.
-//
-// The error fails the claim for a cyber-policy refusal (codeCyberPolicy), whatever its status,
-// under CauseCyberPolicy, and for a client error, 400 to 499, that is neither a credential (401
-// or 403) nor an outage (httpoutage.Is), under the cause derived from
-// runtime.OutcomeProviderError (failureCause: CauseProviderError). A malformed request is the
-// case the second exists for. Every other error sends the task again:
-//
-//   - an outage (httpoutage.Is), is the provider saying "not now", which the ladder waits out;
-//   - 401 and 403 are a credential, which is the fleet's and not this claim's work
-//     (dispatch://INFRA-956/comment/838bf35d-69dd-4fb2-a1b3-4b474b4525b3). Failing every claim
-//     whose turn hits one is worse than sending the task again: the notice at
-//     providerErrorRunTold (tellOfProviderErrors) tells a person at six such turns in a row;
-//   - no status at all is a turn that ends with nothing but a message, three kinds among them.
-//     A content-filter refusal clears because the plugin has already moved the session down its
-//     model chain, so the next prompt goes to another model. A turn whose provider key could not
-//     be read (a `!command` apiKey that printed nothing, such as `!cat` of a token file not yet
-//     mounted, or, from Oh My Pi 18.18.6-sami.20261119-162325 on, stored credentials that cannot
-//     serve for a while) ends with the error of its last auto-retry, `retryable` and with no
-//     status; the plugin reads it as a provider error and moves nothing, and the key, like a
-//     401 or a 403, is the fleet's to restore, so the task goes again on the same model. A
-//     session past its cost cap (codeCostCap) clears when a person raises the cap. A Claude Code
-//     worker's bridge names a status only for a result Claude Code marked api_error
-//     (internal/claudebridge's result), so its statusless turns go again here too.
-//
-// A cyber-policy refusal is the one class that decides alone. Sending it again on the ladder is
-// what Oh My Pi's hold exists to stop, and the ladder cannot stop it itself: each send is a prompt
-// from outside the session, which ends that hold, and the session's content goes to OpenAI again.
-// So the claim fails under a word of its own (CauseCyberPolicy), the one cause taken from Oh My
-// Pi's class rather than derived from an outcome (failureCause): the turn's outcome is
-// runtime.OutcomeProviderError all the same, which the policy charges nothing
-// (providerErrorTurnEnded). No retry of the daemon's own launches its agent again
-// (Claim.HeldForCyberPolicy): the architect gets the issue, and the retry it or a person decides
-// starts the agent in a new session (freshSession), which holds none of the refused content. What
-// this decides is the turn whose record arrived: the one send a report of a turn with no prompt
-// can race past is codeCyberPolicy's to state.
+// CauseCyberPolicy keeps this claim from retrying the same session. The
+// architect gets the issue, and a retry the architect or operator chooses
+// starts a new session (freshSession). The outcome remains
+// runtime.OutcomeProviderError and charges nothing (providerErrorTurnEnded).
+// A report for an unprompted turn can still race one send (codeCyberPolicy).
 func classifyProviderError(status int, code string) providerErrorClass {
-	withStatus := func(what string) string {
-		if status == 0 {
-			return what
+	f := fault.ProviderTurn(status, code, nil)
+	class := providerErrorClass{cause: f.Err.Error()}
+	if f.Class == fault.Permanent {
+		if f.Code == fault.CyberPolicy {
+			class.fails = CauseCyberPolicy
+		} else {
+			class.fails = failureCause(runtime.OutcomeProviderError)
 		}
-		return what + " (HTTP " + strconv.Itoa(status) + ")"
-	}
-	if code == codeCyberPolicy {
-		return providerErrorClass{cause: withStatus("OpenAI's cyber_policy refusal of this session's content"), fails: CauseCyberPolicy}
-	}
-	class := providerErrorClass{cause: withStatus("a provider error")}
-	if code == codeCostCap {
-		class.cause = "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)"
-	}
-	if httpoutage.Is(status) {
-		return class
-	}
-	switch status {
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return class
-	}
-	if status >= 400 && status <= 499 {
-		class.fails = failureCause(runtime.OutcomeProviderError)
 	}
 	return class
 }

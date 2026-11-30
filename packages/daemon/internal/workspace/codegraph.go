@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/clock"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
@@ -720,11 +721,7 @@ func codegraphLockHeldByLiveProcess(dir string) bool {
 	if err != nil || pid <= 0 {
 		return false
 	}
-	// Signal 0 sends nothing; a nil error means the process exists and is signalable, and EPERM
-	// means it exists but belongs to another user — both are live. Any other error (typically
-	// ESRCH) means it is gone.
-	sigErr := syscall.Kill(pid, 0)
-	if sigErr != nil && !errors.Is(sigErr, syscall.EPERM) {
+	if !fault.ProcProbeExists(syscall.Kill(pid, 0)) {
 		return false
 	}
 	cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
@@ -871,7 +868,7 @@ func runCodegraph(ctx context.Context, c clock.Clock, start procgroup.Starter, p
 // build that exited 0, and KilledByContext reads os.ErrProcessDone as no kill.
 func stopCodegraphGroup(pid int) error {
 	err := syscall.Kill(-pid, syscall.SIGTERM)
-	if errors.Is(err, syscall.ESRCH) {
+	if f := fault.ProcKillError(err); f != nil && f.Class == fault.Gone {
 		return os.ErrProcessDone
 	}
 	return err

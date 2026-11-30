@@ -2,7 +2,6 @@ package launcher
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
@@ -24,8 +24,8 @@ func signalGeneration(pid int, sig syscall.Signal) error {
 	if os.Getpid() == 1 {
 		target = -1
 	}
-	if err := syscall.Kill(target, sig); err != nil && !errors.Is(err, syscall.ESRCH) {
-		return fmt.Errorf("signal role processes: %w", err)
+	if f := fault.ProcKillError(syscall.Kill(target, sig)); f != nil && f.Class != fault.Gone {
+		return fmt.Errorf("signal role processes: %w", f.Err)
 	}
 	return nil
 }
@@ -243,13 +243,11 @@ func (g *pidGuard) signalNamespace(sig syscall.Signal) error {
 	return signalEach(listed.others, sig, syscall.Kill)
 }
 
-// signalEach sends sig to each of pids with kill, as kill(-1) would: a process that is gone
-// (ESRCH) or that this process may not signal (EPERM) is passed over, since kill(-1) also signals
-// every process it may and leaves the rest, and any other error ends the signals with it.
+// signalEach sends sig to each of pids with kill, using the broadcast policy of kill(-1).
 func signalEach(pids []int, sig syscall.Signal, kill func(int, syscall.Signal) error) error {
 	for _, pid := range pids {
-		if err := kill(pid, sig); err != nil && !errors.Is(err, syscall.ESRCH) && !errors.Is(err, syscall.EPERM) {
-			return fmt.Errorf("signal role process %d: %w", pid, err)
+		if f := fault.ProcSignalEachError(kill(pid, sig)); f != nil && f.Class != fault.Gone {
+			return fmt.Errorf("signal role process %d: %w", pid, f.Err)
 		}
 	}
 	return nil
@@ -279,8 +277,8 @@ func reapListed(pids, skip []int, uncounted map[int]bool) (bool, error) {
 		// Go's os package makes to probe for pidfd support (CLONE_VFORK|CLONE_PIDFD, no exit
 		// signal, waited with WCLONE), is never one this reaps.
 		reaped, err := syscall.Wait4(pid, nil, syscall.WNOHANG, nil)
-		if err != nil && !errors.Is(err, syscall.ECHILD) && !errors.Is(err, syscall.ESRCH) && !errors.Is(err, syscall.EINTR) {
-			return false, fmt.Errorf("reap role process %d: %w", pid, err)
+		if f := fault.ProcWaitError(err); f != nil && f.Class != fault.Gone {
+			return false, fmt.Errorf("reap role process %d: %w", pid, f.Err)
 		}
 		remaining = remaining || (reaped != pid && !uncounted[pid])
 	}
@@ -383,8 +381,8 @@ func (m *manager) signalChild(active *child, sig syscall.Signal) error {
 	if !m.namespaced {
 		return signalGeneration(active.pid, sig)
 	}
-	if err := active.process.Signal(sig); err != nil && !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.ESRCH) {
-		return fmt.Errorf("signal role %s: %w", m.role, err)
+	if f := fault.ProcHandleSignalError(active.process.Signal(sig)); f != nil && f.Class != fault.Gone {
+		return fmt.Errorf("signal role %s: %w", m.role, f.Err)
 	}
 	return nil
 }
