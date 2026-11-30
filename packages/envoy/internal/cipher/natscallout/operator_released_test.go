@@ -46,9 +46,13 @@ func TestTheReleasedOperatorReadsAndBacksUp(t *testing.T) {
 	// the copy must keep.
 	recordsBucket, err := js.KeyValue(sessionConsumers)
 	require.NoError(t, err)
-	_, err = recordsBucket.Put("s-ses_retired", []byte(`{"name":"session-retired"}`))
-	require.NoError(t, err)
-	require.NoError(t, recordsBucket.Delete("s-ses_retired"))
+	writeWhenRouted(t, "the admin's put of s-ses_retired in "+sessionConsumers, func() error {
+		_, err := recordsBucket.Put("s-ses_retired", []byte(`{"name":"session-retired"}`))
+		return err
+	})
+	writeWhenRouted(t, "the admin's delete of s-ses_retired in "+sessionConsumers, func() error {
+		return recordsBucket.Delete("s-ses_retired")
+	})
 
 	operator := r.connectOperator(t, hourLong(operatorAccount))
 	requireOperatorDecision(t, r.decisions.after(t, operatorName, 0), natsgrant.OperatorPhaseReleased)

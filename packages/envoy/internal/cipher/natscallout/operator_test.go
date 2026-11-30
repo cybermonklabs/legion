@@ -253,20 +253,53 @@ func (r *operatorRig) makeStreams(t *testing.T, entries, entryBytes, maxConsumer
 		}
 		kv := testnats.CreateKeyValueOn(t, admin, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: replicas})
 		if bucket == sessionConsumers {
-			_, err := kv.Put("listener.example-hub", []byte(`{"name":"session-a"}`))
-			require.NoError(t, err)
+			writeWhenRouted(t, "the admin's put of listener.example-hub in "+bucket, func() error {
+				_, err := kv.Put("listener.example-hub", []byte(`{"name":"session-a"}`))
+				return err
+			})
 		}
 		if bucket == bus.SessionBucket {
 			for index := range entries {
 				value := make([]byte, entryBytes)
 				_, _ = rand.Read(value)
-				_, err := kv.Put(fmt.Sprintf("ses_%03d", index), value)
-				require.NoError(t, err)
+				key := fmt.Sprintf("ses_%03d", index)
+				writeWhenRouted(t, "the admin's put of "+key+" in "+bucket, func() error {
+					_, err := kv.Put(key, value)
+					return err
+				})
 			}
 		}
 	}
 	testnats.CreateStreamOn(t, admin, nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.FileStorage, MaxConsumers: maxConsumers})
 	return js
+}
+
+// writeWhenRouted sends write, one write to a bucket that what names, until it draws anything but
+// nats.ErrNoStreamResponse, and requires that last answer to be nil, so any other error fails the
+// test at once, naming what. Each send again is logged with the error that caused it.
+//
+// A bucket's stream holds the interest a write to the bucket is routed by, and that interest
+// reaches the writer's member over the cluster's routes after the create is answered, as
+// testnats.Cluster.AwaitBucket says. A write through a member that does not hold it yet is
+// answered "no responders", which nats.go v1.55.0 sends again twice, 250 ms apart, and then
+// returns as nats.ErrNoStreamResponse. AwaitBucket waits for that interest, but it reads each
+// member over a connection that carries no credential, which this callout cluster sends to the
+// auth service and the auth service refuses, so the write itself is sent again here instead.
+//
+// Sending the write again is safe: the server answers no-responders only for a publish that no
+// stream's subscription matched, so a write that drew it reached no stream and stored nothing,
+// and the write lands once.
+func writeWhenRouted(t *testing.T, what string, write func() error) {
+	t.Helper()
+	err := testwait.Until(t, what+" to reach the bucket's stream", func() (error, bool) {
+		err := write()
+		if errors.Is(err, nats.ErrNoStreamResponse) {
+			t.Logf("%s reached no stream, so it is sent again: %v", what, err)
+			return err, false
+		}
+		return err, true
+	})
+	require.NoError(t, err, what)
 }
 
 // serverErrors keeps every asynchronous error the server sends a connection.
@@ -565,8 +598,12 @@ func putProtectedKey(t *testing.T, js nats.JetStreamContext, key string) protect
 	t.Helper()
 	kv, err := js.KeyValue(bus.SessionBucket)
 	require.NoError(t, err)
-	sequence, err := kv.Put(key, []byte("put by the admin"))
-	require.NoError(t, err)
+	var sequence uint64
+	writeWhenRouted(t, "the admin's put of "+key+" in "+bus.SessionBucket, func() error {
+		var err error
+		sequence, err = kv.Put(key, []byte("put by the admin"))
+		return err
+	})
 	return protectedKey{subject: "$KV." + bus.SessionBucket + "." + key, sequence: sequence, value: "put by the admin"}
 }
 
