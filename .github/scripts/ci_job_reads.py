@@ -1519,7 +1519,7 @@ if SUPERVISE_TABLE_PACKAGE not in DAEMON_PLAIN_PACKAGES:
 # Both daemon lanes skip them by name, including when the package moves between those lanes.
 MODEL_REPLAY_TESTS = []
 MODEL_REPLAY_NAME = r"Test[A-Z][A-Za-z0-9]*ModelAgreesWithTheCode"
-MODEL_MANIFEST = "tests/models/manifest.json"
+MODELS_MANIFEST = "tests/models/manifest.json"
 
 
 def daemon_test_scripts(replays):
@@ -1590,7 +1590,7 @@ def hold_model_replay_tests(names):
     if len(patterns) != len(names) or any(not re.fullmatch(MODEL_REPLAY_NAME, name) for name in names):
         raise ValueError("MODEL_REPLAY_TESTS must contain unique Test<Model>ModelAgreesWithTheCode names")
     packages = {}
-    for model in targets(MODEL_MANIFEST, "models"):
+    for model in targets(MODELS_MANIFEST, "models"):
         for test in model.get("go_tests", []):
             if test["module"] != DAEMON:
                 continue
@@ -1599,16 +1599,16 @@ def hold_model_replay_tests(names):
                 continue
             name = patterns.get(pattern)
             if name is None:
-                raise ValueError(f"{MODEL_MANIFEST} selects {pattern}, which daemon-go does not skip: "
+                raise ValueError(f"{MODELS_MANIFEST} selects {pattern}, which daemon-go does not skip: "
                                  "add the name to MODEL_REPLAY_TESTS")
             if name in packages:
-                raise ValueError(f"{MODEL_MANIFEST} selects {name} more than once")
+                raise ValueError(f"{MODELS_MANIFEST} selects {name} more than once")
             if not any(prop.get("go_test") == test["name"] for prop in model["properties"]):
-                raise ValueError(f"{MODEL_MANIFEST} selects {name} without a property referring to {test['name']}")
+                raise ValueError(f"{MODELS_MANIFEST} selects {name} without a property referring to {test['name']}")
             packages[name] = (Path(DAEMON) / test["package"]).as_posix()
     for name in names:
         if name not in packages:
-            raise ValueError(f"MODEL_REPLAY_TESTS names {name}, which {MODEL_MANIFEST} does not select: "
+            raise ValueError(f"MODEL_REPLAY_TESTS names {name}, which {MODELS_MANIFEST} does not select: "
                              f"add a daemon Go check with run: ^{name}$")
     for package in sorted(set(packages.values())):
         expected = {name for name, directory in packages.items() if directory == package}

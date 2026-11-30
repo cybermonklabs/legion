@@ -715,18 +715,26 @@ def go_module_replacements(root, module):
     return paths
 
 
+def go_replacement_paths(root, model, *, cache=None):
+    if cache is None:
+        cache = {}
+    for module in sorted({t['module'] for t in model.get('go_tests', [])}):
+        if module not in cache:
+            cache[module] = go_module_replacements(root, module)
+        yield from cache[module]
+
+
 def paths_of(model, root=ROOT):
     return [model['dir'], *model['code'], *(f['patch'] for f in model['faults']),
             *(i['path'] for i in model['inputs']),
             *([model['lean']['axioms_script']] if model['kind'] == 'lean' else []),
             *(str(Path(t['module']) / pin) for t in model.get('go_tests', []) for pin in ('go.mod', 'go.sum')),
             *(str(Path(t['module']) / t['package']) for t in model.get('go_tests', [])),
-            *(path for module in {t['module'] for t in model.get('go_tests', [])}
-              for path in go_module_replacements(root, module))]
+            *go_replacement_paths(root, model)]
 
 
 def go_test_dirs(root, test):
-    """Repository-local package directories the Go test compiles with GOWORK=off."""
+    """Package directories inside the Go test's module that it compiles with GOWORK=off."""
     module = (root / test['module']).resolve()
     repo = root.resolve()
     listed = subprocess.run(['go', 'list', '-deps', '-test', '-f', '{{if not .Standard}}{{.Dir}}{{end}}',
@@ -738,7 +746,7 @@ def go_test_dirs(root, test):
     dirs = set()
     for line in listed.stdout.splitlines():
         directory = Path(line).resolve() if line else None
-        if directory and (directory == repo or repo in directory.parents):
+        if directory and (directory == module or module in directory.parents):
             dirs.add(directory.relative_to(repo).as_posix())
     if not dirs:
         raise RuntimeError(f"go list named no package of {test['module']} for {test['package']}")
@@ -862,9 +870,8 @@ def write_summary(path, results):
             subject = f'witness `{r.property}`' if r.property_kind == 'witness' else f'`{r.property}`'
             check = r.check
             if r.fault:
-                check = f'{check}, fault `{r.fault}`'
-                if r.verdict.status in {'PASS', 'FAIL'}:
-                    check += ' caught' if r.verdict.status == 'PASS' else ' not caught'
+                outcome = {'PASS': ' caught', 'FAIL': ' not caught'}.get(r.verdict.status, '')
+                check = f'{check}, fault `{r.fault}`{outcome}'
             detail = ' '.join(r.verdict.detail.split())
             print(f'- `{r.model}` / {subject} ({check}): **{r.verdict.status}** — {detail}', file=file)
         if not results:
@@ -914,6 +921,7 @@ class Runner:
         prepend_path(self.env, Path(tools['QUINT']).parent)
         self.results = []
         self.go_events = []
+        self.go_replacements = {}
 
     def record(self, model, props, check, verdict, backend, bounds='none', seed='none', fault=None):
         record_result(self.results, model, props, check, verdict, backend, bounds, seed, fault)
@@ -931,8 +939,7 @@ class Runner:
             if go:
                 modules = sorted({t['module'] for t in model.get('go_tests', [])})
                 paths.extend(modules)
-                for module in modules:
-                    paths.extend(go_module_replacements(self.root, module))
+                paths.extend(go_replacement_paths(self.root, model, cache=self.go_replacements))
                 if model['kind'] == 'quint':
                     paths.append(TOOL_ROWS)  # The replay harness finds the scratch root and pins here.
             if fault:

@@ -57,16 +57,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check the Postgres service settings
+      - name: Read the service's settings back
+        timeout-minutes: 2
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          # Both modules pin Go 1.27.3. Use the daemon pin, which also selects the cache family.
+          # Both modules pin the same Go; use the daemon pin, which also selects the go-daemon cache family.
           go-version-file: packages/daemon/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # go-daemon, shared with typecheck, daemon-go, plugin-pack, step-models-chain and pi-legion.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       # why: .github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg
       - name: Restore the Go build and module cache
@@ -77,6 +79,14 @@ jobs:
             ~/.cache/go-build
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
+      # why: .github/ci-notes/ci.md#what-formal-models-runs
+      - name: Start the pinned NATS server
+        run: |
+          module=github.com/nats-io/nats-server/v2
+          module_json=$(go mod edit -json packages/daemon/go.mod)
+          version=$(jq -er --arg module "$module" '.Require[] | select(.Path == $module) | .Version' <<< "$module_json")
+          nohup go run "$module@$version" -a 127.0.0.1 -js -p 14222 -m 18222 -sd "$RUNNER_TEMP/nats" </dev/null > "$RUNNER_TEMP/nats.log" 2>&1 &
+          printf '%s\n' "$!" > "$RUNNER_TEMP/nats.pid"
       # The toolchain is architecture-specific. ci-caches.yaml fills this exact key on main.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: elan-cache
@@ -102,13 +112,9 @@ jobs:
           key: formal-models-fuzz-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: formal-models-fuzz-${{ runner.os }}-${{ runner.arch }}-
       # why: .github/ci-notes/ci.md#what-formal-models-runs
-      - name: Start the pinned NATS server
+      - name: Wait for the pinned NATS server
         run: |
-          module=github.com/nats-io/nats-server/v2
-          module_json=$(go mod edit -json packages/daemon/go.mod)
-          version=$(jq -er --arg module "$module" '.Require[] | select(.Path == $module) | .Version' <<< "$module_json")
-          go run "$module@$version" -a 127.0.0.1 -js -p 14222 -m 18222 -sd "$RUNNER_TEMP/nats" > "$RUNNER_TEMP/nats.log" 2>&1 &
-          pid=$!
+          pid=$(<"$RUNNER_TEMP/nats.pid")
           for ((attempt = 0; attempt < 120; attempt++)); do
             if curl --fail --silent --max-time 1 http://127.0.0.1:18222/healthz >/dev/null; then
               exit 0

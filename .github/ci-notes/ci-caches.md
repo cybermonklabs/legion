@@ -109,8 +109,7 @@ ubuntu-24.04 both, since each has a reader on each (typecheck, formal-models and
 first; daemon-go, plugin-pack, step-models-chain, pi-legion, envoy-go-build, envoy-go-checks,
 envoy-go-claim-model, the browser lane, the two-build jobs and the release builds on the second);
 and go-envoy-smoke, go-envoy-darwin-vet and go-browser-binaries on ubuntu-24.04 alone, where
-envoy-smoke, envoy-go-build and the binaries job run. The arm64 go-daemon fill runs typecheck's vet.
-Formal-models restores its modules and any objects its own Go builds can reuse.
+envoy-smoke, envoy-go-build and the binaries job run.
 
 go-notices carries the architecture before the OS (go-notices-<arch>-<os>-go<version>) and the
 other eight after it: the go-notices entry holds go-licenses, a program lint's notices step runs,
@@ -166,13 +165,13 @@ says) and builds from nothing.
 go-daemon keys on packages/daemon/go.mod's Go: ci.yaml's typecheck, daemon-go, plugin-pack,
 step-models-chain, pi-legion and formal-models set Go up from it. The key carries the runner's architecture.
 Typecheck and formal-models read the arm64 entry. The other four jobs read the x86_64 entry.
-Both legs run typecheck's vet. Only the x86_64 leg warms daemon-go's plain and race test builds.
+Both legs run typecheck's vet with the `e2e` tag (.github/workflows/ci-job-typecheck.yaml).
+Only the x86_64 leg warms daemon-go's plain and race test builds.
+go-daemon's arm64 leg does not prebuild the NATS executable or the formal-models test binaries;
+formal-models can still reuse modules and build objects.
 Each push fills it again from its newest
 entry (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family).
 
-The daemon leg's arm64 build is typecheck's vet with the e2e tag (.github/workflows/ci-job-typecheck.yaml).
-It does not prebuild the NATS executable or the formal-models test binaries.
-Formal-models can still reuse modules and build objects.
 Typecheck's darwin vet is the
 one build left out: its darwin objects, about 1.65 GB of build cache on a devbox, would ride in an
 entry every job that restores go-daemon downloads, and the step builds them in about two minutes

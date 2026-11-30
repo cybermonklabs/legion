@@ -122,7 +122,6 @@ class ManifestTest(unittest.TestCase):
         args = ['run', 'fixture', '--depth', 'ci', '--stage', 'go-tests', '--property', 'replay']
         with patch.dict(os.environ, GOMAXPROCS='1', GOFLAGS='-p=1', GOPROXY='off'):
             self.assertIn(envoy, models.paths_of(self.model, self.root))
-            self.assertIn(envoy, models.go_test_dirs(self.root, test))
             with patch.object(models, 'go_test_dirs', return_value=set()):
                 self.assertEqual(models.select_changed([self.model], [f'{envoy}/new-file'], self.root), [self.model])
             with patch.object(models, 'install_tools', return_value=tools), redirect_stdout(io.StringIO()) as stdout:
@@ -719,20 +718,6 @@ class ReportTest(unittest.TestCase):
                 self.assertEqual([e['Output'] for e in own if e.get('OutputType') == 'frame'], frames)
                 self.assertEqual(own[2]['Output'], row.line() + '\n')
 
-    def test_summary_names_missed_fault_and_unreached_witness(self):
-        rows = [
-            models.Result('fixture', 'mutex', 'simulate', models.Verdict('FAIL', 'no violation found'),
-                          'quint 0.35.0', fault='unguarded'),
-            models.Result('fixture', 'bothEntered', 'simulate', models.Verdict('FAIL', 'no trace reached'),
-                          'quint 0.35.0', property_kind='witness'),
-        ]
-        with tempfile.TemporaryDirectory() as scratch:
-            path = Path(scratch) / 'summary.md'
-            models.write_summary(path, rows)
-            lines = path.read_text().splitlines()
-        self.assertIn('`fixture` / `mutex` (simulate, fault `unguarded` not caught)', lines[2])
-        self.assertIn('`fixture` / witness `bothEntered` (simulate)', lines[3])
-
     def test_the_summary_names_each_verdict(self):
         rows = [
             models.Result('fixture', 'mutex', 'simulate', models.Verdict('PASS', 'invariant holds'), 'quint'),
@@ -741,6 +726,8 @@ class ReportTest(unittest.TestCase):
             models.Result('fixture', 'mutex', 'exhaustive', models.Verdict('NOTRUN', 'Java is disabled'), 'tlc'),
             models.Result('airlock', 'lockAgrees', 'go-tests', models.Verdict('NORESULT', 'build failed'), 'Go'),
             models.Result('fixture', 'mutex', 'simulate', models.Verdict('PASS', 'counterexample found\nseed 1'),
+                          'quint', fault='unguarded'),
+            models.Result('fixture', 'mutex', 'simulate', models.Verdict('FAIL', 'no violation found'),
                           'quint', fault='unguarded'),
             models.Result('fixture', 'mutex', 'exhaustive', models.Verdict('NOTRUN', 'Java is disabled'),
                           'tlc', fault='unguarded'),
@@ -755,6 +742,7 @@ class ReportTest(unittest.TestCase):
                 '- `fixture` / `mutex` (exhaustive): **NOTRUN** — Java is disabled',
                 '- `airlock` / `lockAgrees` (go-tests): **NORESULT** — build failed',
                 '- `fixture` / `mutex` (simulate, fault `unguarded` caught): **PASS** — counterexample found seed 1',
+                '- `fixture` / `mutex` (simulate, fault `unguarded` not caught): **FAIL** — no violation found',
                 '- `fixture` / `mutex` (exhaustive, fault `unguarded`): **NOTRUN** — Java is disabled',
             ])
 

@@ -164,11 +164,13 @@ def formal_model_paths(with_code):
     from dataclasses import replace
     from types import SimpleNamespace
 
-    # Go test closure also reads airlock.go in the real filter. Leave it out of both arms
-    # here so the control exercises the manifest code paths rather than the Go listing.
+    # Go test closures also read airlock.go in the real filter. Leave those out of both arms
+    # and remove replacement reads in the control to isolate the modelled code from the manifest.
     gate = next(g for g in reads.GATES if g.filter == "formal_models")
     if with_code == "without-code":
-        gate = replace(gate, reads=tuple(r for r in gate.reads if "modelled code from the manifest" not in r.why))
+        gate = replace(gate, reads=tuple(r for r in gate.reads
+                                         if "modelled code from the manifest" not in r.why
+                                         and "local Go replacement" not in r.why))
     engine = ci_filter_coverage
     files = sorted(engine.repo_files())
     expander = engine.Expander(files)
@@ -6012,6 +6014,7 @@ for path, expected in (
     ("packages/daemon/go.mod", True),
     ("packages/envoy/modelreplay/fixturelock/lock.go", True),
     ("packages/envoy/internal/cipher/proxyrules/airlock.go", True),
+    ("scripts/nats-census/main.go", False),
     ("packages/dispatch/README.md", False),
 ):
     actual = rule.covers(path)
@@ -6024,7 +6027,7 @@ echo "case: formal_models selects the manifest, model directory and modelled cod
 status=0
 out=$(formal_model_cases < "$real_filters") || status=$?
 printf '%s\n' "$out"
-check "the computed formal_models filter passes all six cases" "$(is "$status" 0)"
+check "the computed formal_models filter passes all seven cases" "$(is "$status" 0)"
 for variant in with-code without-code; do
   model_filter=$(ask formal_model_paths "$variant")
   status=0

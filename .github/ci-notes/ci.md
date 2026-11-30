@@ -884,7 +884,7 @@ The gate reads the manifest for each model's directory, modelled code, patches, 
 Go's computed test closures add imported code and test fixtures.
 The gate also covers local Go module replacements that the runner copies into its scratch tree.
 It covers the daemon's Go and NATS pins and the script that checks the Postgres service.
-The NATS step builds an external module, so its exact script pin declares no local Go closure.
+The NATS start step builds an external module, so neither its script pin nor the wait step's declares a local Go closure.
 The gate covers the runner, its unit tests, the pinned installers, the Lean toolchain pin and test event upload.
 This job has no `full-ci` term: every pull request push that selects it runs the CI bounds.
 
@@ -1315,7 +1315,7 @@ setup-go caches nothing here (`cache: false` on every step, the two check action
 included). The jobs that cache Go restore, in steps of their own, one of the families below with
 actions/cache/restore: go-daemon (typecheck, daemon-go, plugin-pack — which compiles internal/daemon's
 test binary with no race detector — step-models-chain, which compiles that
-package's test binary under the `e2e` tag, and pi-legion; the test job restored
+package's test binary under the `e2e` tag, pi-legion and formal-models; the test job restored
 it while it ran the daemon's Go suite and does not now), go-docs (docs, and the build job
 of docs-pages.yaml, which saves it), go-envoy (envoy-e2e-local, envoy-session-stall and
 envoy-refill, which build the same listener and natsd, listener-server-change and
@@ -3627,7 +3627,8 @@ The job also checks witnesses, planted faults one at a time, and each model's Go
 The event artifact and the step summary retain every verdict, including passes and checks that did not run.
 
 Daemon Go replay tests use the same PostgreSQL 16 service as daemon-go.
-The job starts a loopback NATS server with JetStream at the version in the daemon's module file and waits for its monitoring endpoint.
+After restoring the Go cache, the job starts a loopback NATS server with JetStream at the version in the daemon's module file.
+It waits for the server's monitoring endpoint just before running the selected models.
 It passes the three fixture URLs to the replay tests.
 The job restores the arm64 `go-daemon` build and module cache filled on main and does not save it.
 
