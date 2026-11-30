@@ -192,3 +192,55 @@ func TestConflictNoticeRequeuesAfterTheSameHeadConflictsAgain(t *testing.T) {
 		t.Fatalf("messages after conflict returned = %+v, want one", rows)
 	}
 }
+
+// A conflict notice main's release queued is a role message with its body and its conflict
+// delivery and no kind. The runner publishes it once as its body, at the urgency the list gives the
+// conflict notice for the tester, under the kind's summary, and the workflow tells the conflict
+// once: the queued row stands for the notice until it is delivered, and a later read of the same
+// conflict queues no other.
+func TestAConflictNoticeAnEarlierReleaseQueuedIsPublishedOnceAsItsBody(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	const body = "Pull request https://github.com/acme/widgets/pull/86 at sha-1 conflicts with main. No merge forward request is open."
+	publisher := &holderPublisher{}
+	runner, sup, pool, _ := mergeForwardRunner(t, publisher, nil)
+	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
+	topic := notify.RoleTopicPrefix + string(mustClaimToken(t, key, claim.RoleTester))
+	publisher.setAbsent(topic)
+	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
+		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
+		Rules: &record.BaseRules{Required: []string{"ci"}}, ReadAt: time.Now().Add(-2 * time.Minute)}
+	applyFact(t, pool, "github", "conflict-first", read, engine)
+	read.ReadAt = read.ReadAt.Add(time.Minute)
+	applyFact(t, pool, "github", "conflict-second", read, engine)
+	rows := roleMessageRows(t, pool, key)
+	if len(rows) != 1 {
+		t.Fatalf("role messages after the confirmed conflict = %+v, want the one conflict notice", rows)
+	}
+	if _, err := pool.Exec(context.Background(), `update outbox
+		set payload = jsonb_build_object('role', payload->'role', 'body', $2::text, 'conflict', payload->'conflict')
+		where id = $1`, rows[0].ID, body); err != nil {
+		t.Fatalf("write the row as main's release queued it: %v", err)
+	}
+
+	token := launchedClaim(t, sup, key, key, claim.RoleTester)
+	machine, ok := sup.Machine(token)
+	if !ok {
+		t.Fatal("the tester has no claim")
+	}
+	publisher.setAbsent()
+	publisher.holdBy(func() string { return machine.Claim().Session })
+	drainAt(t, runner, 4*time.Minute, "the tester's launch holds the role")
+	read.ReadAt = read.ReadAt.Add(time.Minute)
+	applyFact(t, pool, "github", "conflict-repeat", read, engine)
+	drainAt(t, runner, 8*time.Minute, "another read of the same conflict")
+	_, delivered := publisher.snapshot()
+	want := outboxPublish{topic: topic, message: noticeSummary(texts.ConflictNotice, key), key: record.OutboxKey(rows[0].ID), payload: body,
+		urgency: texts.UrgencyOf(texts.ConflictNotice, claim.RoleTester, texts.Variant{}), holder: machine.Claim().Session}
+	if len(delivered) != 1 || !reflect.DeepEqual(delivered[0], want) {
+		t.Fatalf("delivered %+v, want one publish %+v of the row's body", delivered, want)
+	}
+	if rows := roleMessageRows(t, pool, key); len(rows) != 0 {
+		t.Fatalf("role messages after the delivery and a later read of the conflict = %+v, want none", rows)
+	}
+}

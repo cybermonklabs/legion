@@ -204,6 +204,9 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		RetroBound{Generation: 3},
 		// A role message an older daemon queued, with its body alone.
 		RoleMessage{Role: "legion.sjawhar-legion.LEGION-208.implementer", Body: "Pull request #42: CI settled at c0de: unit failed."},
+		// A conflict notice an older daemon queued: its body alone, and the delivery its row is fenced by.
+		RoleMessage{Role: "legion-legion-legion-208-tester", Body: "Pull request https://github.com/sjawhar/legion/pull/42 at c0de conflicts with main. No merge forward request is open.",
+			Conflict: &ConflictDelivery{Generation: 1, Phase: phase.Testing, Repo: "sjawhar/legion", Number: 42, Head: "c0de"}},
 		mustRoleMessage(t, "legion.sjawhar-legion.LEGION-208.implementer", texts.CISettledRecord{
 			RoleHead: texts.RoleHead{Kind: texts.CISettled, Issue: "LEGION-208"}, PullRequest: "sjawhar/legion#42", Head: "c0de", Phase: phase.Testing,
 			NotPassed: []texts.CheckConclusion{{Check: "unit", Conclusion: "failure"}}, Passed: 59, ListPassed: texts.ListPassed("sjawhar/legion", 42)}, texts.Low),
@@ -708,6 +711,13 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a role message without a body", payload: RoleMessage{Role: "legion.sjawhar-legion.LEGION-208.architect"}, reason: "role message requires body"},
 		{name: "a role message of no kind with an urgency", payload: RoleMessage{Role: "legion.sjawhar-legion.LEGION-208.architect", Body: "CI settled.", Urgency: texts.Low}, reason: "carries its body alone"},
 		{name: "a role message of no kind with fields", payload: RoleMessage{Role: "legion.sjawhar-legion.LEGION-208.architect", Body: "CI settled.", Fields: ci.Fields}, reason: "carries its body alone"},
+		{name: "a role message of no kind with a conflict delivery naming no head", payload: RoleMessage{Role: "legion-legion-legion-208-tester", Body: "A conflict.",
+			Conflict: &ConflictDelivery{Generation: 1, Phase: phase.Testing, Repo: "sjawhar/legion", Number: 42}}, reason: "conflict notice requires a role token, generation, phase, repository, pull request and head"},
+		{name: "a role message of no kind with a conflict delivery and an urgency", payload: RoleMessage{Role: "legion-legion-legion-208-tester", Body: "A conflict.", Urgency: texts.Med,
+			Conflict: &ConflictDelivery{Generation: 1, Phase: phase.Testing, Repo: "sjawhar/legion", Number: 42, Head: "c0de"}}, reason: "carries its body alone"},
+		{name: "a role message of a kind but the conflict notice's with a conflict delivery", payload: roleMessage(func(m *RoleMessage) {
+			m.Conflict = &ConflictDelivery{Generation: 1, Phase: phase.Testing, Repo: "sjawhar/legion", Number: 42, Head: "c0de"}
+		}), reason: "carries no conflict delivery"},
 		{name: "a role message of a kind with a body", payload: roleMessage(func(m *RoleMessage) { m.Body = "CI settled." }), reason: "carries its record's fields and no body"},
 		{name: "a role message of a kind with no urgency", payload: roleMessage(func(m *RoleMessage) { m.Urgency = "" }), reason: "carries the urgency its builder decided"},
 		{name: "a role message of a kind with an urgency off the list", payload: roleMessage(func(m *RoleMessage) { m.Urgency = "high" }), reason: "carries the urgency its builder decided"},

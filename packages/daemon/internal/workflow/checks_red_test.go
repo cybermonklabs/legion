@@ -466,6 +466,63 @@ func TestAConflictOnAPullRequestWithNoRecordedBaseIsToldWithoutABase(t *testing.
 	}
 }
 
+// A pull request recorded before the daemon kept its base conflicts as any other does in a phase
+// that needs the merge: in merging, a confirmed conflict asks the merger for it, and the issue
+// stays in its phase. The merger's ask and the architect's checks-red notice name the head and the
+// pull request, and no base: the record holds none, and no read named one, so each leaves
+// conflicts_with out rather than naming an empty base. The merge being asked, the conflict notice
+// of the test above is not sent.
+func TestAConflictOnAPullRequestWithNoRecordedBaseAsksTheMergeForwardInMerging(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	standsIn(t, pool, phase.Merging, "retro")
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
+		Number: 42, Branch: "legion/LEGION-208", HeadSHA: conflictHead, Failing: []string{}})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Entry: 1})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleMerger, Claim: "merger-claim", Entry: 1})
+	read := conflictingRead(nil)
+	read.Base = ""
+	applyRefusingNothing(t, pool, readsAfter(0), read)
+	applyRefusingNothing(t, pool, readsAfter(conflictConfirmWait), read)
+	if base := recordedPR(t, pool, "LEGION-208").Base; base != "" {
+		t.Fatalf("the pull request records the base %q; this test is of one that records none", base)
+	}
+	if got := issuePhase(t, pool); got != phase.Merging {
+		t.Fatalf("after the confirmed conflict the issue is in %s, want merging", got)
+	}
+
+	messages := mergeForwardMessages(t, pool)
+	if len(messages) != 1 || messages[0].Role != claim.RoleMerger || messages[0].Step != record.MergeForwardAsk {
+		t.Fatalf("merge-forward messages %+v, want the merger's ask alone", messages)
+	}
+	ask, err := json.Marshal(messages[0].Record("LEGION-208", "sjawhar/legion"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if messages[0].Base != "" || strings.Contains(string(ask), `"conflicts_with":`) || !strings.Contains(string(ask), `"head":"`+conflictHead+`"`) ||
+		!strings.Contains(string(ask), `"pull_request":"sjawhar/legion#42"`) {
+		t.Fatalf("the merger's ask is %s, want head %s of sjawhar/legion#42 and no base", ask, conflictHead)
+	}
+
+	red := checksRedNotice(t, pool)
+	if red.Phase != phase.Merging || red.ConflictsWith != "" || red.Head != conflictHead || red.PullRequest != "sjawhar/legion#42" ||
+		red.Why != string(record.ConflictMergeNext) || red.Asked != claim.RoleMerger {
+		t.Fatalf("the checks-red notice is %+v, want head %s of sjawhar/legion#42 in merging for %s, the merger asked, and no base", red, conflictHead, record.ConflictMergeNext)
+	}
+	notice, err := json.Marshal(red)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(notice), "conflicts_with") {
+		t.Fatalf("the checks-red notice is %s, want no base", notice)
+	}
+	for _, message := range roleMessageRows(t, pool, "LEGION-208") {
+		if message.Kind == texts.ConflictNotice {
+			t.Fatalf("role message %+v is a conflict notice, want none: the merge was asked", message)
+		}
+	}
+}
+
 // settledAt is a CI settlement of head reporting the two check runs build and unit, generation
 // numbering it and its fence, with the checks named failing.
 func settledAt(head string, generation int64, failing ...string) intake.Fact {

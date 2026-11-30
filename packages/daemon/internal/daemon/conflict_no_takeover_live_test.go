@@ -244,11 +244,10 @@ func (r *conflictNoTakeoverLive) secondReadTellsTheTesterOnce() {
 	r.note("read back: the daemon logged %q for %s: head %v, phase %v, required %v, green %v",
 		confirmed.Message, r.key, confirmed.Attrs["head"], confirmed.Attrs["phase"], confirmed.Attrs["required"], confirmed.Attrs["green"])
 
-	notice := record.PullRequest{Repo: liveRepo, Number: r.number, HeadSHA: conflictTestedHead, Base: conflictBase}
-	if told := r.awaitHeard(claim.RoleTester, 1, bound); !r.toldConflictNotice(told[0], notice) {
-		t.Fatalf("the tester was told %q with %s, want the conflict notice %s", told[0].Message, told[0].Payload, r.conflictNoticeOf(notice))
-	}
-	r.note("read back: one message on the tester's role topic — %s: %s", noticeSummary(texts.ConflictNotice, r.key), r.conflictNoticeOf(notice))
+	told := r.awaitHeard(claim.RoleTester, 1, bound)
+	r.requireToldAs(told[0], "tester", texts.ConflictNotice,
+		record.ConflictNotice(r.key, &record.PullRequest{Repo: liveRepo, Number: r.number, HeadSHA: conflictTestedHead, Base: conflictBase}))
+	r.note("read back: one message on the tester's role topic — %s: %s", told[0].Message, told[0].Payload)
 
 	r.test.silent(liveSettle)
 	r.note("read back over %s: the daemon sent the tester's connection nothing at all — no abort (the frame is gone), no shutdown, no prompt", liveSettle)

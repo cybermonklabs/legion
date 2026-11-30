@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -37,9 +38,16 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 		r.log.Info("outbox conflict notice finished undelivered: the workflow no longer owes it", attributes...)
 		return nil
 	}
+	// A row an earlier release queued has no kind and is published as its body, at the urgency
+	// the list gives the kind for the role.
+	var message any = record.ConflictNotice(row.Issue, pr)
+	urgency := payload.Urgency
+	if payload.Kind == "" {
+		message, urgency = payload.Body, texts.UrgencyOf(texts.ConflictNotice, role, texts.Variant{})
+	}
 	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, token: token, role: role,
-		what: "the conflict notice for " + row.Issue, summary: noticeSummary(payload.Kind, row.Issue),
-		payload: record.ConflictNotice(row.Issue, pr), urgency: payload.Urgency, attributes: attributes,
+		what: "the conflict notice for " + row.Issue, summary: noticeSummary(texts.ConflictNotice, row.Issue),
+		payload: message, urgency: urgency, attributes: attributes,
 		claimEnded: "outbox conflict notice finished undelivered: the role's claim has failed or retired",
 		delivered:  "outbox conflict notice delivered",
 		end: func(ctx context.Context, delivered bool, told uint64) error {

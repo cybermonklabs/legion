@@ -210,41 +210,18 @@ func (r *conflictLive) published(issue string) {
 	})
 }
 
-// recordOf is the record of message as the runner publishes it for the issue, where pr is the pull
-// request as the record holds it at delivery (record.MergeForwardMessage.Record), encoded as JSON.
-func (r *conflictLive) recordOf(message record.MergeForwardMessage, pr record.PullRequest) string {
+// requireToldAs fails the test unless told, what the listener took for the role who names, is the
+// message of kind for rec, the record of that kind, as the runner publishes it: under the summary
+// `<kind> on <KEY>`, with rec encoded as JSON for its payload.
+func (r *conflictLive) requireToldAs(told listenerPublish, who string, kind texts.Kind, rec any) {
 	r.t.Helper()
-	encoded, err := json.Marshal(message.Record(r.key, pr.Repo))
+	encoded, err := json.Marshal(rec)
 	if err != nil {
-		r.t.Fatalf("encode the record of the merge forward's %s: %v", message.Step, err)
+		r.t.Fatalf("encode the record of the %s for the %s: %v", kind, who, err)
 	}
-	return string(encoded)
-}
-
-// toldRecord says whether told is message as the runner publishes it: under the summary
-// `<kind> on <KEY>`, with its kind's record as its payload (recordOf).
-func (r *conflictLive) toldRecord(told listenerPublish, message record.MergeForwardMessage, pr record.PullRequest) bool {
-	r.t.Helper()
-	return told.Message == noticeSummary(message.Kind(), r.key) && told.Payload == r.recordOf(message, pr)
-}
-
-// conflictNoticeOf is the record of the conflict notice for the issue as the runner publishes it,
-// where pr is the pull request as the record holds it at delivery (record.ConflictNotice),
-// encoded as JSON.
-func (r *conflictLive) conflictNoticeOf(pr record.PullRequest) string {
-	r.t.Helper()
-	encoded, err := json.Marshal(record.ConflictNotice(r.key, &pr))
-	if err != nil {
-		r.t.Fatalf("encode the record of the conflict notice: %v", err)
+	if want := noticeSummary(kind, r.key); told.Message != want || told.Payload != string(encoded) {
+		r.t.Fatalf("the %s was told %q with %s, want %q with %s", who, told.Message, told.Payload, want, encoded)
 	}
-	return string(encoded)
-}
-
-// toldConflictNotice says whether told is the conflict notice for pr as the runner publishes it:
-// under the summary `conflict-notice on <KEY>`, with its record as its payload (conflictNoticeOf).
-func (r *conflictLive) toldConflictNotice(told listenerPublish, pr record.PullRequest) bool {
-	r.t.Helper()
-	return told.Message == noticeSummary(texts.ConflictNotice, r.key) && told.Payload == r.conflictNoticeOf(pr)
 }
 
 // mergeForwardsLogged is every line the daemon logged for a merge-forward message of issue, oldest

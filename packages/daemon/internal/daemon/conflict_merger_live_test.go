@@ -12,17 +12,17 @@
 // checks-red notice naming merging and the merger. The merger's push of its merge lands, as a
 // synchronize to a new head made by the implement App, which the merger merges as: the merger is
 // told the merge landed, in the landed's record, which names the new head as the one the merge
-// left and whose reader's prompt has it merge that head once the checks the repository requires
-// pass, and the reviewer is asked for no new review. A required check that settles red on the new
-// head is told to the merger and the architect, and not to the implementer. GitHub's merge of the
-// pull request closes the issue. Throughout, the issue never enters implementing: every move the
-// daemon logs for it goes from accepting to retro to merging to done, no read of GET
-// /legion/v1/state shows implementing, and the daemon writes no in_progress status to Dispatch.
-// Last, the merger's launch names the role prompt parts the daemon composed for a merger, not the
-// driver's own prompt, and the headings of each part are printed beside what the daemon sent the
-// merger, for a reader to hold the one against the other. scripts/e2e/conflict-merger.sh builds
-// this driver with `-tags e2e`, owns the nats-server it runs against, and takes the PostgreSQL from
-// LEGION_TEST_PG_DSN, which it starts none of.
+// left and whose reader's prompt has it follow the repository's required checks and reviews on
+// that head, and the reviewer is asked for no new review. A required check that settles red on
+// the new head is told to the merger and the architect, and not to the implementer. GitHub's
+// merge of the pull request closes the issue. Throughout, the issue never enters implementing:
+// every move the daemon logs for it goes from accepting to retro to merging to done, no read of
+// GET /legion/v1/state shows implementing, and the daemon writes no in_progress status to
+// Dispatch. Last, the merger's launch names the role prompt parts the daemon composed for a
+// merger, not the driver's own prompt, and the headings of each part are printed beside what the
+// daemon sent the merger, for a reader to hold the one against the other.
+// scripts/e2e/conflict-merger.sh builds this driver with `-tags e2e`, owns the nats-server it
+// runs against, and takes the PostgreSQL from LEGION_TEST_PG_DSN, which it starts none of.
 //
 // The daemon is the whole daemon: run, the function `legion start` calls, booted as this package's
 // other whole-daemon proofs boot it (startDaemonLogging, through conflictLive's bootLogged), so the
@@ -226,10 +226,11 @@ func (r *conflictMergerLive) acceptingRecordsTheConflict() {
 		t.Fatalf("the daemon logged %q for %s in accepting with %v, want no merge forward asked before merging", asked[0].Message, r.key, asked[0].Attrs)
 	}
 	told := r.awaitHeard(claim.RoleArchitect, 1, bound)
-	notice := record.PullRequest{Repo: liveRepo, Number: r.number, HeadSHA: mergerAcceptedHead, Base: conflictBase}
-	if len(told) != 1 || !r.toldConflictNotice(told[0], notice) {
-		t.Fatalf("the architect received %+v, want only the conflict notice %s", told, r.conflictNoticeOf(notice))
+	if len(told) != 1 {
+		t.Fatalf("the architect received %+v, want only the conflict notice", told)
 	}
+	r.requireToldAs(told[0], "architect", texts.ConflictNotice,
+		record.ConflictNotice(r.key, &record.PullRequest{Repo: liveRepo, Number: r.number, HeadSHA: mergerAcceptedHead, Base: conflictBase}))
 
 	r.arch.silent(liveSettle)
 	r.note("read back over %s: the daemon sent the architect's connection nothing at all", liveSettle)
@@ -334,9 +335,7 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 	ask := record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk, Head: mergerAcceptedHead,
 		Base: conflictBase, Phase: phase.Merging, PullRequest: r.number, Why: record.ConflictMergeNext}
 	told := r.awaitHeard(claim.RoleMerger, 1, bound)
-	if !r.toldRecord(told[0], ask, record.PullRequest{Repo: liveRepo}) {
-		t.Fatalf("the merger was told %q with %s, want the merge forward's ask to the merger %s", told[0].Message, told[0].Payload, r.recordOf(ask, record.PullRequest{Repo: liveRepo}))
-	}
+	r.requireToldAs(told[0], "merger", ask.Kind(), ask.Record(r.key, liveRepo))
 	r.note("read back: one message on the merger's role topic — %s: %s", told[0].Message, told[0].Payload)
 	checksRed := func() ([]record.Notice, []record.Notice) {
 		var red, other []record.Notice
@@ -401,9 +400,9 @@ func (r *conflictMergerLive) mergerMergeLands() {
 	landed := record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardLanded, Head: mergerAcceptedHead,
 		Landed: mergerMergeHead, Base: conflictBase, Phase: phase.Merging, PullRequest: r.number, Why: record.ConflictMergeNext}
 	told := r.awaitHeard(claim.RoleMerger, 2, bound)
-	landedPR := record.PullRequest{Repo: liveRepo}
-	if !r.toldRecord(told[1], landed, landedPR) || !strings.Contains(told[1].Payload, `"landed":"`+mergerMergeHead+`"`) {
-		t.Fatalf("the merger was told %q with %s, want the landing %s", told[1].Message, told[1].Payload, r.recordOf(landed, landedPR))
+	r.requireToldAs(told[1], "merger", landed.Kind(), landed.Record(r.key, liveRepo))
+	if !strings.Contains(told[1].Payload, `"landed":"`+mergerMergeHead+`"`) {
+		t.Fatalf("the merger was told %q with %s, want the landing to name %s", told[1].Message, told[1].Payload, mergerMergeHead)
 	}
 	r.note("read back: the merger's role topic took the landing — %s: %s", told[1].Message, told[1].Payload)
 	logged := r.awaitLogged("workflow: the merge forward landed", r.key, bound)

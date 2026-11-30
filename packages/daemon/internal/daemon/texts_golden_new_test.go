@@ -16,11 +16,10 @@ import (
 
 // newKinds adds the samples of the kinds main's texts joined the list as: the children-merged and
 // resting-roots parts of a task, the notices of a parent's wait on its children, of a step's wait
-// on an ancestor's approval, of the merge holds, of an undelivered hook prompt, of a pod kept or
-// taken and of a claim write the store refused, and the role messages of a merge holds change, a
-// pod kept, a phase ended and a merge forward dropped or withdrawn. Each record is built by the
-// daemon's own builder where it is exported to this package, and from its fields where the builder
-// is another package's own.
+// on an ancestor's approval, of an undelivered hook prompt, of a pod kept or taken and of a claim
+// write the store refused, and the role messages of a pod kept, a phase ended and a merge forward
+// dropped or withdrawn. Each record is built by the daemon's own builder where it is exported to
+// this package, and from its fields where the builder is another package's own.
 func (b *goldenBuild) newKinds(r goldenRendering) {
 	b.newTasks(r)
 	b.newNotices(r)

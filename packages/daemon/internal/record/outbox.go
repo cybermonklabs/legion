@@ -2197,7 +2197,9 @@ func (WorkspaceRemove) OutboxKind() OutboxKind { return OutboxKindWorkspaceRemov
 // runner publishes, Record), and Urgency the urgency its builder decided for its reader from the
 // list (texts.UrgencyOf), since the builder knows the reader and the issue's phase. NewRoleMessage
 // builds one. A row an older daemon queued has no kind: its Body is the whole of what the holder
-// is told, and it is published as that text, at med, for one release.
+// is told, and it is published as that text for one release, at med, but for a conflict notice's
+// (Conflict set), which is published at the urgency the list gives that kind for the holder's
+// role.
 //
 // A low message to a role whose claim is released is told nothing either, and is not woken for:
 // the row finishes without a publish. The message's three senders in the workflow - tellChecks
@@ -2283,6 +2285,17 @@ type ConflictDelivery struct {
 	Number     int         `json:"number"`
 	Head       string      `json:"head"`
 	SentLaunch uint64      `json:"sentLaunch,omitempty"`
+}
+
+// validConflictDelivery is the check validateOutboxPayload makes of the delivery a conflict
+// notice's row carries, of a kind or of an earlier release's: it names a role token, the issue
+// generation, the phase, the pull request by repository and number, and the head.
+func validConflictDelivery(role string, c ConflictDelivery) error {
+	if _, valid := claim.Token(role).Role(); !valid || c.Generation == 0 ||
+		c.Phase == "" || c.Repo == "" || c.Number <= 0 || c.Head == "" {
+		return fmt.Errorf("conflict notice requires a role token, generation, phase, repository, pull request and head")
+	}
+	return nil
 }
 
 // GatedStepsPublish is the design-gate steps the deployment gates, written onto the Dispatch
@@ -3816,12 +3829,16 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("role message requires role")
 		}
 		if value.Kind == "" {
-			// A row a daemon before the list queued: its body is the whole of what it tells.
+			// A row a daemon before the list queued: its body is the whole of what it tells, and
+			// a conflict notice's also carries the delivery its row is fenced by.
 			if value.Body == "" {
 				return fmt.Errorf("role message requires body")
 			}
-			if value.Urgency != "" || len(value.Fields) > 0 || value.Conflict != nil {
-				return fmt.Errorf("a role message of no kind carries its body alone, with no urgency, no fields and no conflict")
+			if value.Urgency != "" || len(value.Fields) > 0 {
+				return fmt.Errorf("a role message of no kind carries its body alone, with no urgency and no fields; a conflict notice's also carries its conflict delivery")
+			}
+			if value.Conflict != nil {
+				return validConflictDelivery(value.Role, *value.Conflict)
 			}
 			break
 		}
@@ -3841,10 +3858,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			if value.Kind != texts.ConflictNotice {
 				return fmt.Errorf("a %s role message carries no conflict delivery, which is the conflict notice's alone", value.Kind)
 			}
-			if _, valid := claim.Token(value.Role).Role(); !valid || c.Generation == 0 ||
-				c.Phase == "" || c.Repo == "" || c.Number <= 0 || c.Head == "" {
-				return fmt.Errorf("conflict notice requires a role token, generation, phase, repository, pull request and head")
-			}
+			return validConflictDelivery(value.Role, *c)
 		}
 	case GatedStepsPublish:
 		if value.Project == "" {

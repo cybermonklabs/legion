@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"reflect"
@@ -207,9 +208,10 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		}
 	})
 
-	// The merger's landed in merging names the head the merge left (landed), which it merges once
-	// the checks the repository requires pass: the record carries no approval to wait for, since a
-	// forward merge after the reviewer's approval needs no new review.
+	// The merger's landed in merging names the head the merge left (landed), on which the merger
+	// follows the repository's required checks and reviews: the record carries no approval to wait
+	// for (no approval_owed key), since a forward merge after the reviewer's approval needs no new
+	// review.
 	t.Run("a landed to the merger in merging waits for no approval", func(t *testing.T) {
 		publisher := &holderPublisher{}
 		asked := *landed
@@ -228,9 +230,16 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != noticeSummary(texts.MergeForwardLanded, "LEGION-208") {
 			t.Fatalf("delivered %+v, want the landed once to %s", delivered, merger)
 		}
-		got, isLanded := delivered[0].payload.(texts.MergeForwardLandedRecord)
-		if !isLanded || got.Landed != "sha-2" || !reflect.DeepEqual(got, told.Record("LEGION-208", "acme/widgets")) {
-			t.Fatalf("the merger was told %+v, want the landed record naming sha-2 as the head the merge left", delivered[0].payload)
+		encoded, err := json.Marshal(delivered[0].payload)
+		if err != nil {
+			t.Fatalf("encode what the merger was told: %v", err)
+		}
+		var keys map[string]any
+		if err := json.Unmarshal(encoded, &keys); err != nil {
+			t.Fatalf("decode what the merger was told, %s: %v", encoded, err)
+		}
+		if _, owed := keys["approval_owed"]; owed || keys["landed"] != "sha-2" {
+			t.Fatalf("the merger was told %s, want the landed record naming sha-2 as the head the merge left, with no approval_owed", encoded)
 		}
 	})
 
