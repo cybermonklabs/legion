@@ -40,7 +40,9 @@ import { tellFeedEvent } from "../../../api/feed-listeners";
 import { liveFeedUp, liveSocketFor } from "../../../api/live-socket";
 import { issueAskThreadsQuery } from "../../../api/queries";
 import type { Artifact, Ask, DispatchEvent, IssueDetails } from "../../../api/types";
+import type { ConnectDocument } from "../../doc/connection";
 import { bindRemoteMarks, createEditor, type EditorHandle } from "../../doc/editor";
+import { DocumentRuntime, type DocumentRuntimeValue } from "../../doc/runtime";
 import { compiledBlockSchema } from "../../doc/schema";
 import { MarginProvider } from "../../margin/margin-context";
 import { NOTHING_PUBLISHED } from "../../refs/reference-names";
@@ -94,7 +96,7 @@ import {
 } from "./graph-edit-fixtures";
 import { useMoveKeyBridge } from "./move-keys";
 import { useNewRowEditing } from "./new-row-editing";
-import { newRowsOf, useNewRows } from "./new-rows";
+import { drawNewRow, newRowsOf, useNewRows } from "./new-rows";
 import { heldRead, readOutlinesAgain, serverRead, useTakenTree, withNodeAt } from "./node-writes";
 import { ROW_MENU_ATTRIBUTE } from "./RowMenu";
 import { GRAPH_EDIT_META } from "./room-writes";
@@ -332,16 +334,23 @@ function liveFeedOn(client: QueryClient): void {
 }
 
 /** The page at `path` (Graph's where none is given) for `issue`, under `client`; its tree reads
- *  are answered as the case's `answerTreeReads` set them. */
+ *  are answered as the case's `answerTreeReads` set them, and its documents are opened by
+ *  `runtime` where a case gives one. */
 function draw(
   path = `/issues/${KEY}/graph`,
   issue: IssueDetails = issueDetails(),
-  client: QueryClient = signedIn()
+  client: QueryClient = signedIn(),
+  runtime?: DocumentRuntimeValue
 ): RenderResult {
+  const stage = <Stage issue={issue} />;
   return render(
     <MemoryRouter initialEntries={[path]}>
       <AppProviders client={client}>
-        <Stage issue={issue} />
+        {runtime === undefined ? (
+          stage
+        ) : (
+          <DocumentRuntime.Provider value={runtime}>{stage}</DocumentRuntime.Provider>
+        )}
       </AppProviders>
     </MemoryRouter>
   );
@@ -2028,8 +2037,10 @@ const LIVE_DOCUMENTS: Readonly<Record<string, readonly LiveBlock[]>> = {
 /** What a case does to the making of the row's editor (`drawLive`): `opens` holds it until that
  *  promise settles, so a pick made while the room is still opening draws its own field (R3); and
  *  `hands` false makes the editor and hands it to no row, as a room that refuses the socket
- *  leaves it (R2). */
+ *  leaves it (R2). Where `document` names one, that is done to the editor of that document alone,
+ *  and every other document's editor is made at once. */
 interface RoomOpening {
+  readonly document?: string;
   readonly opens?: Promise<unknown>;
   readonly hands?: boolean;
 }
@@ -2179,7 +2190,11 @@ function HeldOutline({
             <LiveEditor
               blocks={LIVE_DOCUMENTS[drawnDocument.artifactId] ?? []}
               onEditor={drawnDocument.onEditor ?? handsNothing}
-              opening={opening}
+              opening={
+                opening?.document === undefined || opening.document === drawnDocument.artifactId
+                  ? opening
+                  : undefined
+              }
               room={room}
             />
           </EditorBox>
@@ -4041,7 +4056,7 @@ test("Enter in the middle of a block's text keeps today's behaviour", async () =
 /** The field the row a pick drew takes the reader's typing in (R3), with its row: the field that
  *  holds the caret now, which the pick's own commit put it in - no waiting, since the pick draws
  *  the row and its caret. */
-function fieldInNewRow(live: LiveOutline): {
+function fieldInNewRow(live: Pick<LiveOutline, "view">): {
   readonly field: HTMLTextAreaElement;
   readonly row: HTMLElement;
 } {
@@ -4403,6 +4418,35 @@ test("a key pressed as the room's editor is made goes to the editor", async () =
   ]);
 });
 
+// R3: Enter at the end of a statement of the spec makes the new row in the issue's own fragment
+// while the spec's editor still stands in the outline. That editor is no editor of the row's
+// document, whose room is still opening: the row draws a field of its own and takes the reader's
+// typing there, as a row made where no editor is open does, and the editor made of the room then
+// takes the field's words.
+test("a new row made while another document's editor is open takes typing in its field while its room opens", async () => {
+  const user = userEvent.setup();
+  holdTreeReads();
+  answerNodeRoutes({ deletes: [deleted.dry_run] });
+  const opening = Promise.withResolvers<void>();
+  const live = drawLive(undefined, undefined, converted, undefined, {
+    document: TREE_ID,
+    opens: opening.promise,
+  });
+  const tree = live.rooms.get(TREE_ID);
+  const { editable } = await editRow(live, user, STATEMENT_3, SPEC_DOCUMENT.id);
+  await caretAt(textIn(editable, "s3"), wordsOfNode(STATEMENT_3).length);
+  expect(pressIn(editable, "Enter"), "Enter at the end was left to the editor").toBe(false);
+  const { field, row } = await waitFor(() => fieldInNewRow(live));
+  const fragment = fragmentOf(tree);
+  const id = row.dataset.nodeId ?? "";
+  await user.type(field, "Quick");
+  expect(field.value, "the field took no typing").toBe("Quick");
+
+  opening.resolve();
+  await roomEditor(live);
+  await waitFor(() => expect(fragmentOf(tree)).toEqual([...fragment, `paragraph ${id}: Quick`]));
+});
+
 // R3 and R2: a room whose editor the page hands to no row - its socket refused - leaves the pick
 // a refusal: the row goes, the row it was made from draws the line, and a press on that line
 // makes the row again with the words the reader typed. Nothing is written in the room.
@@ -4487,6 +4531,93 @@ test("a refused room read draws the new row's line, and a press on it makes the 
   const again = fieldInNewRow(live);
   expect(again.field.value, "the row made again lost the reader's words").toBe("Quick");
   expect(sent.patches, "the refusal sent a request").toEqual([]);
+});
+
+/** The tree document the issue's own fragment is edited in, as the artifact read answers it. */
+const TREE_DOCUMENT: Artifact = { ...SPEC_DOCUMENT, id: TREE_ID, name: "tree", primary: false };
+
+/** Types `words` in the field of the row New row below makes from the heading on the page `view`,
+ *  and then has `refuse` say the room of the tree document cannot open: the row goes, the heading
+ *  draws the line that it was not written, and a press on that line makes the row again, whose
+ *  field holds `words`. No request goes for either row. */
+async function refusedWithWords(
+  view: RenderResult,
+  user: UserEvent,
+  sent: { readonly patches: Sent[] },
+  refuse: () => void
+): Promise<void> {
+  const words = "Quick";
+  await openMenu(view, user, HEADING);
+  await user.click(entry(view, CONTROL_LABELS.edit_new_below));
+  const { field, row } = fieldInNewRow({ view });
+  const id = row.dataset.nodeId ?? "";
+  await user.type(field, words);
+  act(refuse);
+  await waitFor(() => expect(rowIds(view), "the refused row stayed").not.toContain(id));
+  const line = await waitFor(() => {
+    const said = rowOf(view, HEADING)?.querySelector<HTMLElement>("[data-row-edit-line] button");
+    if (said === null || said === undefined) throw new Error("the row drew no line");
+    return said;
+  });
+  expect(line.textContent).toBe(ANSWER_LINES.room_not_opened);
+  act(() => line.click());
+  const again = fieldInNewRow({ view });
+  expect(again.field.value, "the row made again lost the reader's words").toBe(words);
+  expect(sent.patches, "the refusal sent a request").toEqual([]);
+  // The reads the row made again starts land before the case ends.
+  await waitInAct(50);
+}
+
+// R3 and R2, through the page's own panels (`IssuePresetPanels.tsx`' `useOutlineEditing`): the
+// first read of the tree document - the artifact read the body draws its editor from
+// (`model-rows/room-target.ts`' `useEditedTree`) - is refused, so no editor of it is ever drawn,
+// and the page says the room cannot open: the new row goes, the heading draws the line, and a
+// press on it makes the row again with the words the reader typed. The row made again reads the
+// document again, which is held.
+test("a refused first read of the tree document draws the new row's line, and a press on it makes the row again with its words", async () => {
+  const user = userEvent.setup();
+  answerTreeReads(converted, NEVER);
+  const sent = answerNodeRoutes({ deletes: [deleted.dry_run, deleted.dry_run] });
+  const read = Promise.withResolvers<Artifact>();
+  stubs.push(
+    spyOn(api, "getArtifact")
+      .mockReturnValue(Promise.withResolvers<Artifact>().promise)
+      .mockReturnValueOnce(read.promise)
+  );
+  const view = draw();
+  await refusedWithWords(view, user, sent, () =>
+    read.reject(new Error("the server refused the artifact read"))
+  );
+});
+
+// The same through the tree document's own editor (`doc/ProofDocument.tsx`), drawn by the page's
+// panels once the artifact read answers: its load fails - the transport its room connects by does
+// not load - and the page says the room cannot open, as of a refused first read. The row made
+// again draws the document again, whose load is held.
+test("a failed load of the tree document's editor draws the new row's line, and a press on it makes the row again with its words", async () => {
+  const user = userEvent.setup();
+  answerTreeReads(converted, NEVER);
+  const sent = answerNodeRoutes({ deletes: [deleted.dry_run, deleted.dry_run] });
+  stubs.push(
+    spyOn(api, "getArtifact").mockResolvedValue(TREE_DOCUMENT),
+    spyOn(api, "getArtifactText").mockResolvedValue({
+      markdown: "",
+      token: "sha256:tree-text",
+      version: null,
+    }),
+    spyOn(api, "getArtifactBlocks").mockResolvedValue([])
+  );
+  const load = Promise.withResolvers<ConnectDocument>();
+  const loads: Promise<ConnectDocument>[] = [load.promise];
+  const runtime: DocumentRuntimeValue = {
+    createEditor,
+    loadTransport: () => loads.shift() ?? Promise.withResolvers<ConnectDocument>().promise,
+  };
+  const view = draw(undefined, undefined, undefined, runtime);
+  await refusedWithWords(view, user, sent, () => {
+    expect(loads, "the tree document's editor was not drawn").toEqual([]);
+    load.reject(new Error("the document's transport did not load"));
+  });
 });
 
 // R3: an input method's composition open as the room's editor is made ends in the field first:
@@ -4657,6 +4788,92 @@ test("Enter in the middle of the field's words makes a new row below with the wo
   const top = childKeys(live.view, KEY);
   expect(top.indexOf(below), "the new row stands elsewhere").toBe(top.indexOf(id) + 1);
   expect(sent.patches, "Enter in a field sent a request").toEqual([]);
+});
+
+// R3: Enter in a field asks the move keys' bridge for the row below (`bridge.take`), which may
+// make none: it refuses where the issue closed while the field was open, and handles a grey entry
+// with no row made. The field then keeps its words and its caret as the reader left them, and so
+// does the row's stored draft: the words after the caret leave them only with the row made from
+// those words (the case above).
+test("Enter in a new row's field where the bridge makes no row leaves the field's words and caret as they were", () => {
+  const root = buildIssueTree({ issue: issueDetails(), tree: converted });
+  const rows = treeRows(root);
+  const blockId = "<field-row>";
+  for (const taken of [false, true]) {
+    const client = signedIn();
+    client.setQueryData(outlineQuery(KEY, "graph").queryKey, converted);
+    act(() =>
+      drawNewRow(client, KEY, {
+        blockId,
+        entry: "new_below",
+        field: true,
+        from: HEADING.id,
+        parent: KEY,
+        place: { after: HEADING.id, body: { after: HEADING.id, parent: `issue/${KEY}` } },
+        under: root.id,
+      })
+    );
+    const asked: [string, string, string | undefined][] = [];
+    const view = renderHook(
+      () => {
+        const bridge = useMoveKeyBridge();
+        // The move keys' bridge, which makes no row: it refuses, or takes the key as a grey entry.
+        bridge.take = (row, move, words) => {
+          asked.push([row, move, words]);
+          return taken;
+        };
+        return useNewRowEditing({
+          body: { current: null },
+          bridge,
+          closed: NOTHING_FOLDED,
+          drawTo: DOES_NOTHING,
+          edit: DOES_NOTHING,
+          editing: undefined,
+          holdFocus: DOES_NOTHING,
+          issue: KEY,
+          newRows: useNewRows(KEY),
+          reader: READER_ACTOR.id,
+          reveal: undefined,
+          root,
+          rows,
+          stopEditing: DOES_NOTHING,
+          unfoldPath: DOES_NOTHING,
+        });
+      },
+      {
+        wrapper: ({ children }: { readonly children: ReactNode }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      }
+    );
+    const acts = view.result.current?.field;
+    if (acts === undefined) throw new Error("the outline gives the new row no field");
+    const field = document.createElement("textarea");
+    document.body.append(field);
+    field.value = "Quick brown";
+    field.setSelectionRange(6, 6);
+    act(() => {
+      acts.hold(blockId, field);
+      acts.typed(blockId, field.value, 6);
+    });
+    const enter = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter" });
+    act(() => acts.key(blockId, enter));
+    expect(enter.defaultPrevented, "Enter was left to the field").toBe(true);
+    expect(asked, "Enter asked the bridge for no row below").toEqual([
+      [blockId, "new_below", "brown"],
+    ]);
+    expect(
+      [field.value, field.selectionStart, field.selectionEnd],
+      `the field once the bridge answered ${taken}`
+    ).toEqual(["Quick brown", 6, 6]);
+    const row = newRowsOf(client, KEY).find((each) => each.blockId === blockId);
+    expect([row?.words, row?.caret], `the row's draft once the bridge answered ${taken}`).toEqual([
+      "Quick brown",
+      6,
+    ]);
+    field.remove();
+    view.unmount();
+  }
 });
 
 // R3: Escape in a field with words lets the caret go and keeps the row, with the focus on it; the

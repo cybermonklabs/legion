@@ -1042,10 +1042,13 @@ export function withNewRows(root: TreeNode, rows: readonly NewRow[]): TreeNode {
 
 /**
  * `root`, the tree built from Graph's held read, with each change of `changes` pressed and not
- * answered yet drawn over it, in press order (this issue's R1): a move's node stands where
- * `drawn`, the read the page draws (`node-writes.ts`' `drawnRead`), stands it, the tree built
- * under it moved whole; a delete's node is out of the tree, each node Dispatch keeps under it
- * left where that read stands it (`cutForDelete`). Only the nodes on the path above a place a
+ * answered yet drawn over it (this issue's R1): a move's node stands where `drawn`, the read the
+ * page draws (`node-writes.ts`' `drawnRead`), stands it, the tree built under it moved whole; a
+ * delete's node is out of the tree, each node Dispatch keeps under it left where that read stands
+ * it (`cutForDelete`). The nodes the changes place are put in the order that read holds them,
+ * whatever order they were pressed in, so the parent and the nodes before each of them there
+ * already stand where that read stands them, and the siblings stand in its order: a later press
+ * may move a node an earlier one's place stood after. Only the nodes on the path above a place a
  * change left or goes to are made anew - their children and their counts change - so every other
  * node of the tree, the moved subtree's among them, is the object the build made, and a press
  * costs the depth of its place and builds no tree.
@@ -1064,13 +1067,24 @@ export function withPendingChanges(
   drawn: TreeAnswer | undefined
 ): TreeNode {
   if (changes.length === 0 || drawn === undefined) return root;
-  let tree = root;
+  const placed = new Set<string>();
+  const cut: TreeNode[] = [];
   for (const change of changes) {
-    tree =
-      change.kind === "cut"
-        ? withNodeCut(tree, drawn, change.node)
-        : withNodeDrawn(tree, drawn, change.node);
+    if (change.kind !== "cut") {
+      placed.add(change.node);
+      continue;
+    }
+    const own = ownPathWhere(root, (each) => each.readId === change.node)?.at(-1);
+    if (own === undefined) continue;
+    cut.push(own);
+    for (const kept of keptUnder(own, drawn)) placed.add(kept);
   }
+  let tree = root;
+  for (const { id } of drawn.nodes ?? []) {
+    if (placed.size === 0) break;
+    if (placed.delete(id)) tree = withNodeDrawn(tree, drawn, id);
+  }
+  for (const own of cut) tree = withoutChild(tree, own.id) ?? tree;
   return tree;
 }
 
@@ -1096,19 +1110,6 @@ function withNodeDrawn(root: TreeNode, drawn: TreeAnswer, node: string): TreeNod
     under.children.some((child) => !child.transcluded && (child.readId ?? child.id) === id)
   );
   return withChild(rest, under.id, after === undefined ? null : [after], own) ?? root;
-}
-
-/** `root` with the node of read id `node` out of it, as its delete takes it (`node-writes.ts`'
- *  `cutForDelete`): each node Dispatch keeps under it that `drawn`, the read the page draws,
- *  holds still stands where that read stands it - under the node's parent, at the node's place -
- *  and the node's own row goes with all that is left under it. `root` itself where the tree draws
- *  no such node. */
-function withNodeCut(root: TreeNode, drawn: TreeAnswer, node: string): TreeNode {
-  const own = ownPathWhere(root, (each) => each.readId === node)?.at(-1);
-  if (own === undefined) return root;
-  let tree = root;
-  for (const kept of keptUnder(own, drawn)) tree = withNodeDrawn(tree, drawn, kept);
-  return withoutChild(tree, own.id) ?? tree;
 }
 
 /** Where `drawn`, the read the page draws, stands the node of read id `node`: the read id of the

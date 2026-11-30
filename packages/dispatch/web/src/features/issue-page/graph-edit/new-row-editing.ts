@@ -279,10 +279,12 @@ export function useNewRowEditing({
    * The outline's keys in the field of the new row `blockId` (R3), which act at once and reach
    * neither the field nor the page's keys: Tab, Shift+Tab, Alt+Shift+Up and Alt+Shift+Down are
    * drawn where they put the row and go after its placing, in press order (`bridge.take`); Enter
-   * makes a new row below with the words after the caret, which leave this field; and Backspace
-   * in a field with no words takes the row out and puts the focus on the row before it, whose
-   * caret goes to the end of its text once the room's editor is made (`bridge.caretIn`). Escape
-   * is the editing's to hand here (`bridge.fieldKey`), and every other key is the field's own.
+   * makes a new row below with the words after the caret, which leave this field once that row is
+   * made (`newRow`) - the bridge may make none, and the field keeps its words and its caret then;
+   * and Backspace in a field with no words takes the row out and puts the focus on the row before
+   * it, whose caret goes to the end of its text once the room's editor is made (`bridge.caretIn`).
+   * Escape is the editing's to hand here (`bridge.fieldKey`), and every other key is the field's
+   * own.
    */
   const fieldKey = useCallback(
     (blockId: string, event: KeyboardEvent) => {
@@ -307,9 +309,6 @@ export function useNewRowEditing({
       const plain = !(event.altKey || event.ctrlKey || event.metaKey || inputMethodKey(event));
       if (event.key === "Enter" && !event.shiftKey && plain) {
         event.preventDefault();
-        const kept = words.slice(0, caret);
-        held.element.value = kept;
-        typeInNewRowField(client, issue, blockId, kept, caret);
         bridge.take?.(row, "new_below", words.slice(caret));
         return;
       }
@@ -573,6 +572,15 @@ export function useNewRowEditing({
       const path = ownPathWhere(latest.current.root, (each) => (each.readId ?? each.id) === node);
       const under = (entry === "new_under" ? path : path?.slice(0, -1))?.at(-1);
       if (parent === undefined || under === undefined) return;
+      // Made by Enter in the field of the new row `node` with the words after its caret: they leave
+      // that field, and its stored words, now that this row is made with them, where the field
+      // still ends with them.
+      const source = newRowField(client, issue, node)?.element;
+      if (words !== undefined && source?.value.endsWith(words) === true) {
+        const kept = source.value.slice(0, source.value.length - words.length);
+        source.value = kept;
+        typeInNewRowField(client, issue, node, kept, kept.length);
+      }
       const blockId = crypto.randomUUID();
       const from = document.activeElement?.closest<HTMLElement>("[data-node-row]") ?? null;
       const origin = body.current?.contains(from) === true ? from?.dataset.rowKey : undefined;
@@ -591,10 +599,16 @@ export function useNewRowEditing({
       );
       const author: Actor | undefined =
         reader === undefined ? undefined : { id: reader, kind: "user" };
-      // A row made where no editor of the room is drawn draws a field of its own and takes the
-      // reader's typing there at once (R3); one made with an editor open - Enter at the end of a
-      // block, a pick on a row being edited - takes the caret in that editor, as it does today.
-      const field = body.current !== null && editableIn(body.current) === null;
+      // A row made where no editor of the issue's own fragment is drawn draws a field of its own
+      // and takes the reader's typing there at once (R3): where none is drawn at all, and where the
+      // one drawn is another document's - Enter at the end of a statement of the spec - which the
+      // row's editing lets go of for a room that may still be opening. One made with that
+      // fragment's editor open - Enter at the end of its block, a pick on a row being edited in it -
+      // takes the caret in that editor, as it does today.
+      const field =
+        body.current !== null &&
+        (editableIn(body.current) === null ||
+          latest.current.editing?.artifactId !== heldRead(client, issue)?.tree);
       drawNewRow(client, issue, {
         ...(author === undefined ? {} : { author }),
         blockId,

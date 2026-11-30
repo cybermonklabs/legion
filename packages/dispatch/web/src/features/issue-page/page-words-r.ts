@@ -75,6 +75,8 @@ export default {
       grey_no_rank: "This row has no place in the order yet.",
       grey_no_sibling_above: "No row above it to go under.",
       grey_directly_under_issue: "It is already directly under the issue.",
+      grey_head_on_older_page:
+        "Its comment is on an older page of comments; read the older comments first.",
       grey_zoom_root: "It is already directly under the row this view is zoomed to.",
       grey_first: "It is already the first.",
       grey_last: "It is already the last.",

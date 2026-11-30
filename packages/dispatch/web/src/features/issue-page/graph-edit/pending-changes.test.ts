@@ -469,6 +469,53 @@ test("two moves pressed with no pause are each drawn from the place the one befo
   expect(drawnRead(client, KEY)).toBe(heldRead(client, KEY));
 });
 
+// R1: three ranked siblings - the criterion's three statements, A B C - and three moves pressed
+// with every answer held: Move down A, Move down A again, Move down B. The read the page plans its
+// writes on (`drawnRead`) stands them B A C, then B C A, then C B A; at each press the rows Graph
+// draws stand them in that read's order, though the third press moves B, which the first two
+// presses' places stood A after. Each node's acts wait in its own chain, so A's first move and B's
+// go out at once, and A's second once A's first is answered.
+test("moves of two siblings pressed while their answers are held draw the siblings in the drawn read's order at each press", async () => {
+  const [A, B, C] = ["<statement-1>", STATEMENT_2, STATEMENT];
+  const siblings = new Set([A, B, C]);
+  const out = Promise.withResolvers<void>();
+  const criterion = (after: string, seq: string): Exchange => ({
+    body: { after, parent: CRITERION, placement_seq: seq },
+    gate: out.promise,
+    status: 200,
+  });
+  answerPatches(
+    criterion(B, "<seq:statement-1@2>"),
+    criterion(C, "<seq:statement-2@2>"),
+    criterion(C, "<seq:statement-1@3>")
+  );
+  const { client, writes } = mount();
+  const rows = () =>
+    graphRows(client).flatMap((row) => {
+      const id = row.slice(row.indexOf(" ") + 1);
+      return siblings.has(id) ? [id] : [];
+    });
+  expect(rows(), "the siblings are not drawn A B C").toEqual([A, B, C]);
+  const taken: Promise<MoveOutcome>[] = [];
+  for (const [node, order] of [
+    [A, [B, A, C]],
+    [A, [B, C, A]],
+    [B, [C, B, A]],
+  ] as const) {
+    act(() => {
+      taken.push(writes().move(node, "move_down"));
+    });
+    const read = childIdsIn(drawnRead(client, KEY), CRITERION).filter((id) => siblings.has(id));
+    expect(read, `the read after Move down ${node}`).toEqual([...order]);
+    expect(rows(), `the rows drawn after Move down ${node}`).toEqual([...order]);
+  }
+  await act(async () => {
+    out.resolve();
+    await Promise.all(taken);
+  });
+  expect(drawnRead(client, KEY), "a move is pending still").toBe(heldRead(client, KEY));
+});
+
 // R1, R3: Outdent of a paragraph that stands under the question at the end of the first page puts
 // it under the issue, last in the issue's own blocks, which go on past that page. It is drawn at
 // its press after the last row the page draws, at its new level, and the next page is read from
@@ -757,12 +804,13 @@ test("a taken answer whose place is past the loaded pages leaves the issue's mem
 // the head alone, and the server puts the row under it, after its replies. The tree read stands a
 // node whose parent no page holds where the read stands it, at the top level (`tree-nodes.ts`'
 // `walkOf`), and the read stands the row right after the subtree of the reply it left: the press
-// draws it there, at the reply's level, where the menu greys a second Outdent as it greys one of
-// any row directly under the issue; neither the answer nor the next page draws it elsewhere, and
-// no older comment page is read for it. The reader's read of the older comment page then brings
-// the head comment, which the page orders after the question and before the post, by when each
-// was made: the reply and the row stand under it from then on, a level deeper, the row right
-// after the reply, as the server's read stands a comment's replies before its ranked blocks.
+// draws it there, at the reply's level, where the menu greys a second Outdent and says the row's
+// comment is on an older page of comments; neither the answer nor the next page draws it
+// elsewhere, and no older comment page is read for it. The reader's read of the older comment
+// page then brings the head comment, which the page orders after the question and before the
+// post, by when each was made: the reply and the row stand under it from then on, a level deeper,
+// the row right after the reply, as the server's read stands a comment's replies before its
+// ranked blocks.
 test("an outdent from under a reply whose head comment stands on an older comment page is drawn right after the reply, and its answer and the pages move it nowhere", async () => {
   const OLDER = "<older-post>";
   const long = longIssue();
@@ -828,10 +876,14 @@ test("an outdent from under a reply whose head comment stands on an older commen
   ]);
   const planning = drawnPlanningOf(client, KEY, ROW);
   if (planning === undefined) throw new Error("the page draws no read of the issue");
-  expect(
-    placementOf({ ...planning, closed: false, node: ROW, unplaced: false }).outdent,
-    "the row drawn directly under the issue is not greyed for a second Outdent"
-  ).toEqual({ kind: "grey", reason: "grey_directly_under_issue" });
+  const second = placementOf({ ...planning, closed: false, node: ROW, unplaced: false }).outdent;
+  expect(second, "a second Outdent is not greyed for the head comment's older page").toEqual({
+    kind: "grey",
+    reason: "grey_head_on_older_page",
+  });
+  expect(second.kind === "grey" ? ANSWER_LINES[second.reason] : undefined, "the menu's line").toBe(
+    "Its comment is on an older page of comments; read the older comments first."
+  );
   await waitFor(() => expect(patches.calls).toHaveLength(1));
   expect(patches.calls[0]?.body).toEqual({ parent: `comment/${OLDER}` });
   let outcome: MoveOutcome | undefined;

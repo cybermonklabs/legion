@@ -468,6 +468,15 @@ export function ProofDocument({
     }
     onUnavailableRef.current?.(admission.message);
   }, [admission, page, reportsUnavailable]);
+  // A load that fails - the artifact read that names the fragment, the transport, the editor, a
+  // room that keeps refusing the socket - opens no editor either, so a host that asks is told of
+  // it too; a pane and the document's own page are not, and stand as they are.
+  useEffect(() => {
+    if (!reportsUnavailable || loadError === undefined) {
+      return;
+    }
+    onUnavailableRef.current?.(loadError);
+  }, [loadError, reportsUnavailable]);
   const repairError = page && admission?.kind === "repair" ? admission : undefined;
   const rebuildError = page && admission?.kind === "rebuild" ? admission : undefined;
   // Content this build cannot read yet. The page says so and reads again; a reading column says

@@ -1,4 +1,4 @@
-import { type ReactNode, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { useOpenInRoom } from "../../api/own-writes";
@@ -101,10 +101,17 @@ function OutlineEditing({
   // A node written into the issue is edited in the tree artifact, which no document of the issue
   // is, so its editor is drawn from the artifact read.
   const tree = useEditedTree(issue.key, editing?.artifactId);
+  // A first read of it that failed for good draws no editor, which would say the document cannot
+  // be opened: the room did not open, so the row waiting for its editor is told here
+  // (`useNodeEditing.ts`' `roomCannotOpen`), at each read that fails.
+  const unread = tree.failed ? editing?.artifactId : undefined;
+  useEffect(() => {
+    if (unread !== undefined) roomCannotOpen(unread);
+  }, [unread]);
   const edited =
     editing === undefined
       ? undefined
-      : (issue.artifacts?.find((artifact) => artifact.id === editing.artifactId) ?? tree);
+      : (issue.artifacts?.find((artifact) => artifact.id === editing.artifactId) ?? tree.artifact);
   return (
     <IssuePresetPanels
       editedDocument={edited}
