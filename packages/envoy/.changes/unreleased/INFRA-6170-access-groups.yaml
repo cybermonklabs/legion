@@ -2,6 +2,8 @@ kind: Added
 body: |-
   Full members can list access groups in the Dispatch API. A group owner can replace its members,
   transfer ownership to a signed-in full member, or delete the group from every project that lists it.
+  A change of a group's members appends a `project.access_changed` event with the change
+  `group_members` to each project that lists the group, so the open pages of its members refresh.
 time: 2026-11-28T21:40:01Z
 custom:
     Issue: INFRA-6170

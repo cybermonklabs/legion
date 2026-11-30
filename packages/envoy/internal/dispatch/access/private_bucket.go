@@ -38,9 +38,11 @@ import (
 const bucketLockSQL = `select pg_advisory_xact_lock(hashtext('dispatch-envoy-private-bucket'), 0)`
 
 // ErrBucketUnavailable is an access write that needed the bucket and did not write it: the hub
-// refused the call, did not answer it within privatebucket.WriteTimeout, or Dispatch has no bus
-// connected to make it on. The API answers it 503 PRIVATE_BUCKET_UNAVAILABLE. A value too large
-// for the bucket is privatebucket.ErrValueTooLarge instead, which no retry gets past.
+// refused the call, this client connects by an nkey seed (so the hub holds no private project and
+// Dispatch asks it for no bucket), the hub did not answer within privatebucket.WriteTimeout, or
+// Dispatch has no bus connected to make the call on. The API answers it 503
+// PRIVATE_BUCKET_UNAVAILABLE. A value too large for the bucket is privatebucket.ErrValueTooLarge
+// instead, which no retry gets past.
 var ErrBucketUnavailable = errors.New("the bucket " + privatebucket.Bucket + " did not take the write")
 
 // settleFirstWait and settleLongestWait are the backoff of the bucket's retrier (settlePending)
@@ -52,11 +54,14 @@ const (
 
 // BusClient is the bus connection a Bucket's calls go through: the server's own client
 // (*bus.Client), whose JetStream context and connection a handle on the bucket is opened on, and
-// again once the client has replaced them.
+// again once the client has replaced them. ConnectsBySeed reports a client that connects by an
+// nkey seed (bus.Client.ConnectsBySeed): a hub that stores a client's seed holds no private
+// project (dispatch://INFRA-3862/spec#b-r-envoy-isolation), so the bucket asks it for nothing.
 type BusClient interface {
 	JS() nats.JetStreamContext
 	Connection() *nats.Conn
 	Connected() bool
+	ConnectsBySeed() bool
 }
 
 // Beginner opens a transaction: the system pool (*store.Pool) the settles' and the reconcile's
@@ -122,13 +127,19 @@ func (b *Bucket) writes() bool {
 // there with privatebucket.KeyValueConfig (bus.EnsureKeyValue), as before a key write; without it,
 // nothing is created (bus.OpenKeyValue) and a missing bucket is an error matching
 // nats.ErrBucketNotFound, and an open the hub refused is answered again, without a request, on the
-// same connection (refused). An open that finds or creates the bucket records that this process
+// same connection (refused). A client that connects by an nkey seed (BusClient.ConnectsBySeed)
+// asks the hub for nothing and answers ErrBucketUnavailable wrapping bus.ErrPublishDenied, as if
+// the hub refused the bucket. An open that finds or creates the bucket records that this process
 // has seen it (createsEmpty). A client that is not connected, and an open the hub refuses or does
 // not answer within privatebucket.WriteTimeout, are ErrBucketUnavailable.
 func (b *Bucket) handle(ctx context.Context, create bool) (kv bus.KeyValue, cached bool, err error) {
 	client, err := b.connect(ctx)
 	if err != nil {
 		return bus.KeyValue{}, false, fmt.Errorf("%w: %w", ErrBucketUnavailable, err)
+	}
+	if client.ConnectsBySeed() {
+		return bus.KeyValue{}, false, fmt.Errorf("%w: this NATS client connects by an nkey seed, so the hub holds no private project: %w",
+			ErrBucketUnavailable, bus.ErrPublishDenied)
 	}
 	if !client.Connected() {
 		return bus.KeyValue{}, false, fmt.Errorf("%w: NATS is not connected", ErrBucketUnavailable)
@@ -691,10 +702,11 @@ func WriteWithBucket(ctx context.Context, begin func(context.Context) (pgx.Tx, e
 // project and no limited member, it reads the bucket's keys and deletes each one, limited-members
 // among them, so a key a stopped process left after a switch to public goes; it creates a bucket
 // that does not exist, empty, only once this process has seen the bucket (createsEmpty), and
-// otherwise reads a bucket that does not exist, or that the hub refuses, as holding no key (D15)
-// and writes nothing and answers nil. An error is a read of the tables that failed, a bucket the
-// reconcile could not read, or a write the bucket did not take, naming each project and limited
-// member the reconcile did not write.
+// otherwise reads a bucket that does not exist, or that the hub refuses — or a client that connects
+// by an nkey seed, which asks the hub for nothing — as holding no key (D15) and writes nothing and
+// answers nil. An error is a read of the tables that failed, a bucket the reconcile could not read,
+// or a write the bucket did not take, naming each project and limited member the reconcile did not
+// write.
 func ReconcilePrivateBucket(ctx context.Context, bucket *Bucket) error {
 	if !bucket.writes() {
 		return nil

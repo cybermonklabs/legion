@@ -5,7 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -45,41 +48,78 @@ var errRolledBack = errors.New("the test rolls the write back")
 // its own: NoBucket's, which writes nothing.
 func noBucket() *BucketWrite { return NoBucket().newWrite() }
 
-// bucketHub is one nats-server with JetStream for a test of the bucket's writes: a client of the
-// user Dispatch writes the bucket as (every subject), a client of a user holding the grant main
+// bucketHub is one nats-server with JetStream for a test of the bucket's writes: writer, a client
+// that does not connect by an nkey seed (as a service-token Dispatch does) whose user holds every
+// subject; refused, a client that does not connect by an nkey seed whose user holds the grant main
 // gives Dispatch (natsgrant.Dispatch), which names no subject of the bucket, so the hub refuses
-// that client every call on it, and an observer, a client of the first user on a connection of its
-// own, through which a test reads the bucket while a write's transaction is open. server is the
-// hub, which a row freezes to stop the bucket answering (testnats.Server.Freeze).
+// that client every call on it; bySeed, a client that connects by an nkey seed (bus.Client.ConnectsBySeed)
+// whose user holds every subject, so any request it sent would succeed on the hub; and an observer
+// on a connection of its own, through which a test reads the bucket while a write's transaction is
+// open. server is the hub, which a row freezes to stop the bucket answering (testnats.Server.Freeze).
 type bucketHub struct {
-	server                    *testnats.Server
-	writer, refused, observer *bus.Client
+	server                            *testnats.Server
+	writer, refused, bySeed, observer *bus.Client
+}
+
+func bucketHubConfig(seedKey string, grant natsgrant.Permissions) string {
+	quoted := func(subjects []string) string {
+		out := make([]string, len(subjects))
+		for i, subject := range subjects {
+			out[i] = strconv.Quote(subject)
+		}
+		return strings.Join(out, ", ")
+	}
+	return fmt.Sprintf(`max_payload: %d
+jetstream {}
+authorization {
+  users = [
+    { user: writer, password: writer, permissions: { publish: { allow: [">"] }, subscribe: { allow: [">"] } } }
+    { user: refused, password: refused, permissions: { publish: { allow: [%s] }, subscribe: { allow: [%s] } } }
+    { nkey: %q, permissions: { publish: { allow: [">"] }, subscribe: { allow: [">"] } } }
+  ]
+}
+`, bucketHubMaxPayload, quoted(grant.Publish), quoted(grant.Subscribe), seedKey)
+}
+
+func bucketHubUserURL(t *testing.T, uri, user string) string {
+	t.Helper()
+	parsed, err := url.Parse(uri)
+	if err != nil {
+		t.Fatalf("parse the hub URL %q: %v", uri, err)
+	}
+	parsed.User = url.UserPassword(user, user)
+	return parsed.String()
 }
 
 func startBucketHub(t *testing.T) *bucketHub {
 	t.Helper()
-	writerSeed, writerKey := testnats.User(t)
-	refusedSeed, refusedKey := testnats.User(t)
+	seed, seedKey := testnats.User(t)
 	grant := natsgrant.Dispatch("example-dispatch")
-	config := fmt.Sprintf("max_payload: %d\n", bucketHubMaxPayload) + testnats.GrantedUsersConfig(
-		testnats.StaticUser{NKey: writerKey, Publish: []string{">"}, Subscribe: []string{">"}},
-		testnats.StaticUser{NKey: refusedKey, Publish: grant.Publish, Subscribe: grant.Subscribe},
-	)
-	server, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
-	connect := func(name, seed string) *bus.Client {
+	server, uri := testnats.StartConfig(t, bucketHubConfig(seedKey, grant), []string{"-js"}, false)
+	connect := func(name, target, nkeySeed string) *bus.Client {
 		t.Helper()
-		client, err := bus.Connect([]string{uri}, bus.WithName(name), bus.WithEnvironment(testnats.SeedOnly(seed)))
+		client, err := bus.Connect([]string{target}, bus.WithName(name), bus.WithEnvironment(testnats.SeedOnly(nkeySeed)))
 		if err != nil {
 			t.Fatalf("connect %s: %v", name, err)
 		}
 		t.Cleanup(client.Close)
 		return client
 	}
+	writer := connect("dispatch-bucket-writer", bucketHubUserURL(t, uri, "writer"), "")
+	refused := connect("dispatch-bucket-refused", bucketHubUserURL(t, uri, "refused"), "")
+	bySeed := connect("dispatch-bucket-seed", uri, seed)
+	if writer.ConnectsBySeed() || refused.ConnectsBySeed() {
+		t.Fatalf("writer (%t) or refused (%t) reads as connecting by a seed", writer.ConnectsBySeed(), refused.ConnectsBySeed())
+	}
+	if !bySeed.ConnectsBySeed() {
+		t.Fatal("bySeed does not read as connecting by a seed")
+	}
 	return &bucketHub{
 		server:   server,
-		writer:   connect("dispatch-bucket-writer", writerSeed),
-		refused:  connect("dispatch-bucket-refused", refusedSeed),
-		observer: connect("dispatch-bucket-observer", writerSeed),
+		writer:   writer,
+		refused:  refused,
+		bySeed:   bySeed,
+		observer: connect("dispatch-bucket-observer", bucketHubUserURL(t, uri, "writer"), ""),
 	}
 }
 

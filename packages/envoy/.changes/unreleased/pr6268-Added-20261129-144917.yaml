@@ -21,10 +21,11 @@ body: |-
   unacknowledged until then. A listener whose copy held a key of the bucket when the hub lost the
   bucket fails closed the same way, logged at WARN, until it has read the bucket Dispatch creates
   again. Dispatch creates it empty and then puts each key, so for 15 seconds after the listener
-  finds the new bucket it keeps each key the lost bucket held, and a project whose key either
-  bucket holds stays private, one the tables no longer hold among them until those 15 seconds end.
-  A listener whose copy held no key reads a missing bucket as no project being closing or
-  private. A start answers `/v1` and the webhooks `503 service starting` until the bucket's first
+  finds the new bucket — or after its watch reads a bucket lost and created again before a probe
+  finds it gone — it keeps each key it held, and a project whose key either bucket holds stays
+  private, one the tables no longer hold among them until those 15 seconds end. A listener whose
+  copy held no key reads a missing or recreated bucket as it is. A start answers `/v1` and the
+  webhooks `503 service starting` until the bucket's first
   answer. A listener whose NATS grant refuses the bucket, an edge listener's among them, logs the
   refusal at WARN and reads it as no project being closing or private.
 time: 2026-11-29T14:49:17Z

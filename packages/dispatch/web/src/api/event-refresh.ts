@@ -1402,16 +1402,15 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return priorityWriteTargets(event);
   }
   if (event.type === "project.access_changed") {
-    // The project's access list and the tokens that list it. What the reader may see of each
-    // question map is read again by `questionMapTargets`.
+    // What the reader may see of each question map is read again by `questionMapTargets`.
     return [
       { exact: true, queryKey: projectAccessQuery(event.payload.project).queryKey },
       { exact: true, queryKey: projectAccessTokensQuery(event.payload.project).queryKey },
     ];
   }
   if (event.type === "access_group.changed") {
-    // The access groups read. A change of a group's members changes who may see each project
-    // that lists the group, so every question map is read again by `questionMapTargets`.
+    // A change of a group's members changes who may see each project that lists the group,
+    // so every question map is read again by `questionMapTargets`.
     return [{ exact: true, queryKey: accessGroupsQuery().queryKey }];
   }
   if (event.type === "subscription.remove_requested") {

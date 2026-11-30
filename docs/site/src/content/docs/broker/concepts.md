@@ -63,14 +63,18 @@ The broker refuses a developer-box trade with `invalid_target` if its project li
 and that the token's person can see; a person who cannot see the project is refused
 `invalid_request`, as before. The refusal names the project. Dispatch reports a project as closed
 to developer boxes while it is closing or private. Renewal is another trade and follows the same
-rule, including for limited members. Trades that list only other projects are unchanged. Work on a
-private project takes place in a session of that project's own namespace. The broker stores a
-developer-box token only on membership answers younger than 30 seconds at its commit. When the
-oldest answer reaches that age first, the broker rolls the trade back, asks Dispatch again for its
-projects, and decides once more on the new answer; a failed read, or a second commit that is again
-late, is refused `temporarily_unavailable` as any trade Dispatch could not answer is, and the client
-can retry. While no project is closed, every trade is answered as before, also against a Dispatch of
-an earlier release, whose answer carries no `closed_to_developer_boxes`. Dispatch completes a
+rule, including for limited members. Trades that list only other projects are unchanged by the
+closure rule. Work on a private project takes place in a session of that project's own namespace.
+The broker stores a developer-box token only on membership answers younger than 30 seconds at its
+commit. When the oldest answer reaches that age first, the broker rolls the trade back, asks
+Dispatch again for its projects, and applies the same project refusals to the new answers.
+While no project is closed, the broker answers trades as before except in the two cases below.
+This also holds against a Dispatch of an earlier release, whose answer carries no
+`closed_to_developer_boxes`. If the second read fails after the rollback, the broker refuses the
+trade as it would after a failed first read: `server_error` if Dispatch refuses the broker's
+account or the broker cannot read its token file, and `temporarily_unavailable` for other read
+failures. A second late commit also returns `temporarily_unavailable`. Neither refusal stores
+anything. Dispatch completes a
 switch to private only once the broker counts no live developer-box token that lists the project
 (`GET /v1/admin/machine-tokens`). This release does not expose a route to switch to private.
 

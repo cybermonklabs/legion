@@ -2024,10 +2024,9 @@ test("a priority.updated of a deleted priority refetches no issue read that does
   ]);
 });
 
-// A change of who may see a project refreshes that project's access list and its token list. The
-// question-map reads it also refreshes (`questionMapTargets` in `api/event-refresh.ts`, held by
-// `api/question-map-refresh.test.ts`) are not among this page's reads. The feed knows the type, so
-// it is no unknown one, which would refresh every query.
+// The question-map reads a project.access_changed also refreshes (`questionMapTargets` in
+// `api/event-refresh.ts`, held by `api/question-map-refresh.test.ts`) are not among this page's
+// reads. The feed knows the type, so it is no unknown one, which would refresh every query.
 test("a project.access_changed refreshes only that project's access and token reads", () => {
   expect(refreshedReads(eventsByType["project.access_changed"])).toEqual([
     "projectAccess",

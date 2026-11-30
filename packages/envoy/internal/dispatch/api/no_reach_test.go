@@ -983,7 +983,7 @@ func seedTwoProjects(t *testing.T, handler http.Handler, database *store.Store) 
 	minted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens",
 		map[string]any{"name": "A token of this project", "projects": []string{"TEST"}}, "alice")
 	if minted.Code != http.StatusCreated {
-		t.Fatalf("seed a project token: status=%d", minted.Code)
+		t.Fatalf("seed a project token: status=%d body=%s", minted.Code, minted.Body.String())
 	}
 	owned.projectToken = decodeBody[model.AgentToken](t, minted).ID
 	if owned.projectToken == "" {

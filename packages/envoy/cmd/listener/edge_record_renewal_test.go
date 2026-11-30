@@ -232,9 +232,10 @@ func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 		MachineID:      "shared-listener",
 		SelfSubscribed: true,
 		Projects:       []string{"PRIV"},
+		Person:         "outside@example.com",
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("the refresh over a forged record wrote %+v, want %+v: every field but the machine, self-subscription and the claim token's projects - the gap mark and the display fields Host, TmuxPlace, ConsumerStart, Plugin and PluginVersion among them - must be cleared",
+		t.Errorf("the refresh over a forged record wrote %+v, want %+v: every field but the machine, self-subscription and the claim token's projects and person - the gap mark and the display fields Host, TmuxPlace, ConsumerStart, Plugin and PluginVersion among them - must be cleared",
 			got, want)
 	}
 }

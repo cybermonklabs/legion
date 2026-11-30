@@ -157,10 +157,11 @@ type privateProjects struct {
 	values  kvwatch.Copy[privatebucket.Value]
 	applied uint64
 	// carried is each key, with its last value, that the view held when it lost its bucket
-	// (privateProjectsLost), and carryUntil the end of the carry: one privatebucket.ReconcileEvery
-	// after the watch of the bucket found again began. A carried key is a key of the view while the
-	// view is lost and until carryUntil (carriedLocked), and the copy's value of a key wins over a
-	// carried one; the loop drops the carried keys once the carry has ended (endCarry).
+	// (privateProjectsLost) or began a read its watch marks recreated (BeginRead), and carryUntil
+	// the end of the carry: one privatebucket.ReconcileEvery after the watch of the bucket found
+	// again began, or after that read began. A carried key is a key of the view while the view is
+	// lost and until carryUntil (carriedLocked), and the copy's value of a key wins over a carried
+	// one; the loop drops the carried keys once the carry has ended (endCarry).
 	carried    map[string]privatebucket.Value
 	carryUntil time.Time
 	watcher    *kvwatch.Watcher
@@ -190,9 +191,10 @@ func (v *privateProjects) emptyCopy() kvwatch.Copy[privatebucket.Value] {
 	return kvwatch.NewCopy(kvwatch.Rows[privatebucket.Value]{Decode: v.decode, Removed: v.removed})
 }
 
-// carriedLocked is the keys the view carries from a lost bucket while the carry lasts, under mu:
-// while the view is lost, and until carryUntil once it has found the bucket again. It is nil once
-// the carry has ended, though the loop has not dropped the keys yet (endCarry).
+// carriedLocked is the keys the view carries from a lost or recreated bucket while the carry
+// lasts, under mu: while the view is lost, and until carryUntil once it has found the bucket again
+// or begun the recreated read. It is nil once the carry has ended, though the loop has not dropped
+// the keys yet (endCarry).
 func (v *privateProjects) carriedLocked() map[string]privatebucket.Value {
 	if len(v.carried) == 0 || v.state != privateProjectsLost && !v.now().Before(v.carryUntil) {
 		return nil
@@ -201,7 +203,7 @@ func (v *privateProjects) carriedLocked() map[string]privatebucket.Value {
 }
 
 // getLocked is key's value as the view reads it, under mu: the copy's, else the one the view
-// carries from a lost bucket (carriedLocked).
+// carries from a lost or recreated bucket (carriedLocked).
 func (v *privateProjects) getLocked(key string) (privatebucket.Value, bool) {
 	if value, held := v.values.Get(key); held {
 		return value, true
@@ -226,9 +228,15 @@ func (v *privateProjects) allLocked() iter.Seq2[string, privatebucket.Value] {
 	}
 }
 
-// carryLocked records, as the view loses its bucket, each key the view holds as carried, under
-// mu: each key of its copy, with the copy's value, and each key a carry that lasts from an earlier
-// loss holds, so a second loss during the carry keeps both.
+// holdsKeyLocked reports whether the view holds a key, a project's or limited-members, of its copy
+// or carried (carriedLocked), under mu.
+func (v *privateProjects) holdsKeyLocked() bool {
+	return v.values.Len() > 0 || len(v.carriedLocked()) > 0
+}
+
+// carryLocked records, as the view loses its bucket or begins a recreated read, each key the view
+// holds as carried, under mu: each key of its copy, with the copy's value, and each key a carry
+// that lasts from an earlier loss holds, so a second loss during the carry keeps both.
 func (v *privateProjects) carryLocked() {
 	carried := make(map[string]privatebucket.Value, v.values.Len())
 	maps.Copy(carried, v.carriedLocked())
@@ -646,7 +654,7 @@ func (v *privateProjects) watch(kv bus.KeyValue) {
 // bucket at WARN, and a missing bucket at INFO.
 func (v *privateProjects) settle(state privateProjectsState, cause error) {
 	v.mu.Lock()
-	if state == privateProjectsMissing && (v.values.Len() > 0 || len(v.carriedLocked()) > 0) {
+	if state == privateProjectsMissing && v.holdsKeyLocked() {
 		state = privateProjectsLost
 	}
 	watcher := v.watcher
@@ -839,9 +847,9 @@ func (v *privateProjects) decode(entry kvwatch.Entry) (privatebucket.Value, bool
 var projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 // removed records a key the copy removed (kvwatch.Rows.Removed), under mu. A key the view still
-// carries from a lost bucket with the value removed reads the same after the removal, so it tells
-// the listeners nothing: endCarry tells them once the carry ends. A removal whose carried value
-// differs is told.
+// carries from a lost or recreated bucket with the value removed reads the same after the removal,
+// so it tells the listeners nothing: endCarry tells them once the carry ends. A removal whose
+// carried value differs is told.
 func (v *privateProjects) removed(key string, value privatebucket.Value) {
 	if carried, held := v.carriedLocked()[key]; held && reflect.DeepEqual(carried, value) {
 		return
@@ -856,12 +864,22 @@ type privateProjectsCopy struct{ v *privateProjects }
 // lost its bucket (privateProjectsLost) reads a bucket created again, whose revisions number from 1
 // again, so it begins as a recreated bucket's read does: the fence the lost bucket's revisions set
 // goes, and so does the newest revision applied, while every value stays until the read completes.
+// A read the watch marks recreated by itself (kvwatch.Read.Recreated), while the view holds a key,
+// reads a bucket the hub lost and Dispatch created again before the view's own probe found it
+// gone: the view carries each key it holds at the read's start (carryLocked) as a lost view does,
+// for one privatebucket.ReconcileEvery from the read's start on its own clock (carryUntil), since
+// Dispatch may not have put every key in the new bucket yet. A view that holds no key carries
+// nothing and reads the new bucket as it is.
 func (c privateProjectsCopy) BeginRead(read kvwatch.Read) {
 	v := c.v
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.state == privateProjectsLost {
+	switch {
+	case v.state == privateProjectsLost:
 		read.Recreated = true
+	case read.Recreated && v.holdsKeyLocked():
+		v.carryLocked()
+		v.carryUntil = v.now().Add(privatebucket.ReconcileEvery)
 	}
 	v.values.BeginRead(read)
 	if read.Recreated {
@@ -891,8 +909,9 @@ func (c privateProjectsCopy) Apply(entry kvwatch.Entry, read kvwatch.Read) {
 // CompleteRead completes the copy's read: it sweeps what the read did not find, counts the read's
 // last sequence as applied, confirms the view, and is the view's first answer when it had none. The
 // first read a lost view completes returns it to watched, which it logs at INFO; a key the lost
-// bucket held that this read did not find is still read as carried until the carry ends
-// (carriedLocked), so the sweep's removal of it changes nothing a reader reads until then.
+// bucket held, or the copy held as a recreated read began, that this read did not find is still
+// read as carried until the carry ends (carriedLocked), so the sweep's removal of it changes
+// nothing a reader reads until then.
 func (c privateProjectsCopy) CompleteRead(read kvwatch.Read) {
 	v := c.v
 	v.mu.Lock()

@@ -36,8 +36,8 @@ func inTx(t *testing.T, database *store.Store, write func(tx pgx.Tx) error) erro
 // appends one project.access_changed on that project, carrying the project and the change alone,
 // with the server's own record of the event (project_access_changes) naming the person or group the
 // change named - for an owner change, the person the project was taken from - and the owner and
-// visibility as the write left them; each write of a group appends one access_group.changed, and a
-// group's delete also takes it off every list that named it, with that list's own event.
+// visibility as the write left them. Each group write appends one access_group.changed, and a
+// membership change or delete also appends a project event on every list that named the group.
 func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -95,8 +95,8 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 			return []model.Event{event}, err
 		}, projectChange("PUB", model.AccessPersonRemoved, alice, func(a model.ProjectAccess) bool { return len(a.People) == 0 && a.People != nil })},
 		{"the group reviewers is made", func(tx pgx.Tx) ([]model.Event, error) {
-			_, event, err := PutGroup(ctx, tx, noBucket(), broker, "reviewers", alice, []string{carol, dave, carol}, model.Actor{Kind: "user", ID: alice})
-			return []model.Event{event}, err
+			_, appended, err := PutGroup(ctx, tx, noBucket(), broker, "reviewers", alice, []string{carol, dave, carol}, model.Actor{Kind: "user", ID: alice})
+			return appended, err
 		}, func(t *testing.T, appended []model.Event) {
 			groupChange(t, appended, "reviewers", model.AccessGroupCreated)
 			group, err := ReadGroup(ctx, database.Pool, "reviewers")
@@ -105,8 +105,8 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 			}
 		}},
 		{"the group reviewers is written again", func(tx pgx.Tx) ([]model.Event, error) {
-			_, event, err := PutGroup(ctx, tx, noBucket(), broker, "reviewers", alice, []string{dave}, model.Actor{Kind: "user", ID: alice})
-			return []model.Event{event}, err
+			_, appended, err := PutGroup(ctx, tx, noBucket(), broker, "reviewers", alice, []string{dave}, model.Actor{Kind: "user", ID: alice})
+			return appended, err
 		}, func(t *testing.T, appended []model.Event) {
 			groupChange(t, appended, "reviewers", model.AccessGroupUpdated)
 			group, err := ReadGroup(ctx, database.Pool, "reviewers")
@@ -114,8 +114,31 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 				t.Fatalf("reviewers = %+v, %v, want the one member dave", group, err)
 			}
 		}},
+		{"a member is removed from crew, which PUB and OTHER list", func(tx pgx.Tx) ([]model.Event, error) {
+			_, appended, err := PutGroup(ctx, tx, noBucket(), broker, "crew", olga, []string{dave}, olgaActor)
+			return appended, err
+		}, func(t *testing.T, appended []model.Event) {
+			if len(appended) != 3 {
+				t.Fatalf("%d events appended, want one per list that names crew and the group's own", len(appended))
+			}
+			if appended[0].ID >= appended[1].ID || appended[1].ID >= appended[2].ID {
+				t.Fatalf("events %d, %d, %d were not appended in project key order followed by the group", appended[0].ID, appended[1].ID, appended[2].ID)
+			}
+			for index, project := range []string{"OTHER", "PUB"} {
+				projectChange(project, model.AccessGroupMembersChanged, "crew", func(a model.ProjectAccess) bool {
+					return slices.Equal(a.Groups, []string{"crew"})
+				})(t, appended[index:index+1])
+			}
+			groupChange(t, appended[2:], "crew", model.AccessGroupUpdated)
+		}},
+		{"only the owner of crew changes", func(tx pgx.Tx) ([]model.Event, error) {
+			_, appended, err := PutGroup(ctx, tx, noBucket(), broker, "crew", alice, []string{dave}, olgaActor)
+			return appended, err
+		}, func(t *testing.T, appended []model.Event) {
+			groupChange(t, appended, "crew", model.AccessGroupUpdated)
+		}},
 		{"the group crew, which PUB and OTHER list, is deleted", func(tx pgx.Tx) ([]model.Event, error) {
-			return DeleteGroup(ctx, tx, noBucket(), broker, "crew", olgaActor)
+			return DeleteGroup(ctx, tx, noBucket(), broker, "crew", model.Actor{Kind: "user", ID: alice})
 		}, func(t *testing.T, appended []model.Event) {
 			if len(appended) != 3 {
 				t.Fatalf("%d events appended, want one per list that named crew and the group's own", len(appended))

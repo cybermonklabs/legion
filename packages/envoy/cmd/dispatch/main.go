@@ -536,11 +536,17 @@ func main() {
 	// The bucket envoy_private_projects, which every access write writes before it commits and
 	// every listener reads (access.WriteWithBucket): through the publisher's own client, created at
 	// the stream's replica count, and settled and reconciled on the system pool. With NATS disabled
-	// no listener reads a bus of this process, so no access write writes it (access.NoBucket).
+	// no listener reads a bus of this process, so no access write writes it (access.NoBucket). A
+	// client that connects by an nkey seed (bus.Client.ConnectsBySeed) asks the hub for no bucket,
+	// since a hub that stores a client's seed holds no private project, and refuses every write
+	// that must put or delete a key (access.Bucket).
 	privateBucket := access.NoBucket()
 	if natsClient == nil {
 		slog.Info("dispatch: NATS disabled, so no access write writes the bucket " + privatebucket.Bucket)
 	} else {
+		if natsClient.ConnectsBySeed() {
+			slog.Info("dispatch: NATS connects by an nkey seed, so the hub holds no private project and Dispatch asks for no bucket " + privatebucket.Bucket)
+		}
 		privateBucket = access.NewBucket(func(context.Context) (access.BusClient, error) { return natsClient, nil }, boot.NATSReplicas, database.Pool)
 	}
 
@@ -1803,9 +1809,10 @@ func reconcilePrivateBucket(ctx context.Context, client *bus.Client, bucket *acc
 // commandBucket is the bucket envoy_private_projects as command, an envoy-dispatch command that
 // makes an access write (project-owner, member-kind), writes it through pool's transactions. With
 // DISPATCH_NATS_DISABLED=1 it is access.NoBucket, as the server's is. Otherwise it writes through a
-// client of the server's own bus settings (NATS_URLS or envoy.natsUrls, the nkey seed, the reach
-// settings and ENVOY_NATS_REPLICAS), which it dials only once a write needs the bucket; with no
-// NATS server configured, such a write is refused naming the bus. closeBus closes the client it
+// client of the server's own bus settings (NATS_URLS or envoy.natsUrls, the NATS credential, the
+// reach settings and ENVOY_NATS_REPLICAS), which it dials only once a write needs the bucket; a
+// client that connects by an nkey seed asks the hub for no bucket and refuses the write, and with
+// no NATS server configured, such a write is refused naming the bus. closeBus closes the client it
 // dialled, once the command is done with it.
 func commandBucket(command string, env settingValues, pool access.Beginner) (bucket *access.Bucket, closeBus func(), err error) {
 	if env.get("DISPATCH_NATS_DISABLED") == "1" {
@@ -1826,7 +1833,7 @@ func commandBucket(command string, env settingValues, pool access.Beginner) (buc
 		}
 		if len(envoyConfig.Envoy.NatsURLs) == 0 {
 			return nil, errors.New("this write changes the bucket " + privatebucket.Bucket + " on NATS, and no NATS server is configured: " +
-				"set NATS_URLS (or envoy.natsUrls) and the nkey seed as the server has them, or DISPATCH_NATS_DISABLED=1 where the server runs without NATS")
+				"set NATS_URLS (or envoy.natsUrls) and the NATS credential as the server has them, or DISPATCH_NATS_DISABLED=1 where the server runs without NATS")
 		}
 		dialled, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), bus.WithName("dispatch-"+command))
 		if err != nil {
