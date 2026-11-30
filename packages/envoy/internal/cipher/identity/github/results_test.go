@@ -487,7 +487,6 @@ func TestAResultEntrysWorkflowAtAnyOtherRefIsRefused(t *testing.T) {
 }
 
 // A result entry's project is stored in grants and must remain a whole project key.
-// Keep the result-entry row of main's entry-project-key refusal table in its provider.
 func TestNewRefusesAResultEntryWhoseProjectIsNoProjectKey(t *testing.T) {
 	for _, bad := range []string{"priv", "Acme", "A", "TOOLONGPROJ", "AC-ME", "ACME PRIV"} {
 		t.Run(bad, func(t *testing.T) {
