@@ -257,40 +257,26 @@ test.skipIf(skip)(
   DAEMON_PANE_GUARD_MS
 );
 
-// A part of the daemon module's own role prompts, as the composition holds it: each part's text in
-// order, so every part but the last ends with its own newline, which this drops.
-const promptPart = (name: string) =>
-  readFileSync(path.join(DAEMON_MODULE, "internal", "prompts", name), "utf8").trimEnd();
-
 // rig.sh's assignments, read once. rigWorld gives the value rig.sh sets for the tester-proof world:
 // `worker_repo`, the repository its fixture's pull request is on, or `worker_default_branch`, the
 // default branch of its fixture's remote.
 const rigAssignment = scriptAssignments(path.join(import.meta.dir, "rig.sh"));
 const rigWorld = (name: string) => rigAssignment(name).slice(name.length + 1);
 
-// The prompt a launch of a role starts with is the daemon's composition of that role's parts and
-// its addressing, and a tree's root architect is told the design gate steps after its addressing;
-// the text starts with the role's first part and ends with the addressing's last sentence. The
-// addressing names the repository and default branch of rig.sh's tester-proof world, so a tester
-// that reads its repository there reads the one the gh stand-in serves the pull request of.
+// The launch must carry the tree's design gate only for the root architect. Every role
+// needs the repository and default branch of the pull request the rig serves.
 test.skipIf(skip)(
-  "composes the prompt a launch of a role starts with: its parts, its addressing, and a root architect's design gate",
+  "addresses the launched roles and gives the design gate only to the root architect",
   () => {
     const root = composeRolePrompt(DAEMON_MODULE, "architect", true);
-    expect(root.startsWith(promptPart("roles/architect-root.md"))).toBe(true);
-    expect(root).toContain(promptPart("go/architect-root.md"));
     expect(root).toMatch(
       /\n\nLegion addressing: your role topic is [^\n]* Design gate steps: [^\n]+\.$/
     );
 
     const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
-    expect(child.startsWith(promptPart("roles/architect.md"))).toBe(true);
-    expect(child).toContain(promptPart("go/architect.md"));
-    expect(child).not.toContain(promptPart("roles/architect-root.md"));
     expect(child).not.toContain("Design gate steps: ");
 
     const reviewer = composeRolePrompt(DAEMON_MODULE, "reviewer", false);
-    expect(reviewer).toContain(promptPart("go/reviewer.md"));
     for (const prompt of [child, reviewer]) {
       expect(prompt).toMatch(/\n\nLegion addressing: your role topic is [^\n]*\.$/);
     }

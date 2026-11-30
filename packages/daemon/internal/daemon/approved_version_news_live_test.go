@@ -318,10 +318,13 @@ func (r *versionNewsLive) boot(gates string, steps []record.DesignStep, repo str
 	fixture()
 	r.seed()
 	o := fakeRuntime(r.rt, r.built)
+	// The activity report can arrive after a peer arms its adoption retry.
+	// Unlike stillClock, the wall clock lets that retry fire.
+	o.clock = nil
 	o.workflowTokens = &workflowTokenRecorder{}
 	r.d = startDaemonLogging(t, cfg, o, r.log())
 	r.note("daemon booted under gates.design: %s, project %s with default repository %s, set through %s, dispatch_url %s", gates, cfg.Project, repo, route, r.dispatch.base)
-	// The boot's run of each seeded start is its claim's first launch, so none before it counts.
+	// Connect the fixture's roles before waiting for their startup tasks.
 	for _, tree := range r.trees {
 		for _, member := range tree.members {
 			for _, role := range member.roles {
@@ -560,7 +563,7 @@ func (r *versionNewsLive) connect(member *versionNewsIssue, role claim.Role, bef
 		r.fail("decode the registration of %s: %v", token, err)
 	}
 	c.secret = registered.Secret
-	go c.serve()
+	go c.serve(r.d)
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: token, SessionID: session, Secret: registered.Secret, Generation: launch.Generation,
 	}, false); status != http.StatusNoContent {
@@ -603,7 +606,7 @@ type versionNewsPrompt struct {
 // serve reads every frame the daemon sends the shim until the connection closes: it answers the
 // protocol negotiation and the state probe (streaming while the agent's own turn runs), and keeps
 // each prompt, answering it and, between turns, working it as one turn.
-func (c *versionNewsClaimant) serve() {
+func (c *versionNewsClaimant) serve(d *daemon) {
 	reader := c.sh.lines
 	_ = c.sh.conn.SetReadDeadline(time.Time{})
 	for {
@@ -640,6 +643,7 @@ func (c *versionNewsClaimant) serve() {
 				c.send(shimwire.AgentStart{DeliveryID: f.DeliveryID})
 				c.send(shimwire.AgentEnd{})
 				c.send(shimwire.PromptResult{ID: f.ID, AgentInvoked: true})
+				c.reportIdle(d)
 			}
 		}
 	}
@@ -685,6 +689,18 @@ func (c *versionNewsClaimant) endTurn() {
 		state := c.r.d.claim(c.token).State
 		return state != string(supervise.StateWorking), "state " + state
 	})
+	c.reportIdle(c.r.d)
+}
+
+// reportIdle sends the activity report the real plugin sends at the end of a turn.
+func (c *versionNewsClaimant) reportIdle(d *daemon) {
+	status, _ := d.request(http.MethodPost, "/legion/v1/claims/activity", claim.ActivityRequest{
+		ClaimToken: c.token, SessionID: c.session, Secret: c.secret,
+		Activity: claim.SessionActivity{At: time.Now()},
+	}, false)
+	if status != http.StatusNoContent {
+		d.t.Errorf("%s reported idle: status %d, want 204", c.name(), status)
+	}
 }
 
 // since is every prompt that arrived after mark, oldest first.

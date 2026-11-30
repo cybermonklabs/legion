@@ -20,9 +20,8 @@ name: CI job plugin-pack
 # packages/pi-envoy and packages/pi-legion with `bun pm pack`. Each pack runs that package's
 # prepack, which reads bun.lock and builds the bundle from the installed workspace. That test
 # installs the two tarballs on the real Oh My Pi and reads back what the daemon's boot gate reads.
-# TestTheAgentModelCheckOnTheRealOhMyPi probes the prompts this checkout ships, laid out as the
-# release lays them out. That layout is packages/pi-legion/agents copied and each plugin's
-# partition of skills/ staged with scripts/pi-plugin-prepack.sh itself.
+# TestTheAgentModelCheckOnTheRealOhMyPi probes the daemon's role prompts against both packed
+# plugins. It refuses a copy of the release missing a community skill the prompts name.
 # TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName probes a plugin it writes
 # itself. They were tests of .github/workflows/ci-job-daemon-go.yaml's race step, which skips them
 # by name now: their reads are the whole reason that job's filter named the lockfile and skills/,

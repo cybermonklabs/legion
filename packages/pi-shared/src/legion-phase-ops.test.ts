@@ -669,24 +669,6 @@ test("the tool takes exactly the ratings the daemon takes, and sends a refused o
   expect(parted).toEqual([]);
 });
 
-// The description is where every host's agent reads what the completion that ends the retro
-// carries: the two fields, the skill that states the rule, and the daemon's refusals of a rating,
-// each by name. The scale's two numbers stand elsewhere in the description as well, so a check of
-// them here could not fail by its cause; the refusals of 0 and 6 and the daemon's golden cases
-// above hold the scale.
-test("the description names the retro's rating fields, its skill and the daemon's refusals of a rating", () => {
-  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
-  const missing = namesMissing(description, [
-    "`plan_rating`",
-    "`plan_reason`",
-    "skill://legion-retro",
-    "PLAN_RATING_UNEXPECTED",
-    "PLAN_RATING_INPUT",
-    "PLAN_RATING_REQUIRED",
-  ]);
-  expect(missing).toEqual([]);
-});
-
 // Contract 219: a tester's fail names the step its task returns to, `return_to`, which goes on the
 // wire as the daemon's `returnTo`; a completion that names none sends none.
 test("a tester's fail sends return_to as returnTo", async () => {

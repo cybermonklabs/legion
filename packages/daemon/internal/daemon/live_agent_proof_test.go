@@ -37,6 +37,7 @@ package daemon
 // job runs one.
 //ci:builds packages/daemon ./cmd/legion buildProofLegion runs go build ./cmd/legion in packages/daemon
 //ci:reads scripts/e2e/lib/pack-plugin.sh installProofPlugins runs it in bash, once per plugin
+//ci:reads scripts/daemon-contract.sh `scripts/e2e/lib/pack-plugin.sh#$root/scripts/daemon-contract.sh` supplies the packed pi-legion manifest's daemon API contract
 //ci:reads packages/pi-envoy/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
 //ci:reads packages/pi-legion/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
 //ci:reads packages/pi-shared/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack

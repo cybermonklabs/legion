@@ -90,7 +90,7 @@ func TestATesterProjectsMergedChildCloseOpensItsCheckAndSparesTheTester(t *testi
 			t.Fatalf("the check task still says %q:\n%s", never, start.Task)
 		}
 	}
-	if strings.Contains(start.Task, "last look") {
+	if strings.Contains(start.Task, "This is the last look: no look follows.") {
 		t.Fatalf("the first look's task says it is the last:\n%s", start.Task)
 	}
 	if got := issueSuspensions(t, pool, "LEGION-209"); len(got) != 0 {

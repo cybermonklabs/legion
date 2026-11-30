@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -744,14 +745,33 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 		t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 	}
 
-	// The controller's role part, then the daemon's part for a controller the operator started.
-	var controllerPrompt []byte
-	for _, part := range []string{filepath.Join("shared", "controller-root.md"), filepath.Join("go", "controller-interactive.md")} {
-		body, err := os.ReadFile(filepath.Join(c.defaultDir, "prompts", part))
-		if err != nil {
-			t.Fatalf("read the controller prompt snapshot: %v", err)
-		}
-		controllerPrompt = append(controllerPrompt, body...)
+	// The parts of the prompt the start composed, read out of the snapshot that start wrote. The
+	// parts are named by the composer the command composes with
+	// (prompts.Composer.ControllerPromptPaths), never by a list of file names kept here: a list
+	// goes stale the day a part is renamed, and a test that reads a renamed part's absence as a
+	// failed launch says nothing about the launch (it read controller-root.md, renamed in
+	// INFRA-6331, as a start that wrote no prompt). The snapshot is read before the composer is
+	// made, so every part the composer names is one this run wrote (snapshotParts) and nothing
+	// prompts.New wrote for this test could stand in for it.
+	wrote := snapshotParts(t, filepath.Join(c.defaultDir, "prompts", "roles"))
+	composer, err := prompts.New(c.defaultDir)
+	if err != nil {
+		t.Fatalf("read the controller prompt snapshot: %v", err)
+	}
+	interactive, err := composer.ControllerPromptPaths(false)
+	if err != nil {
+		t.Fatalf("the controller's prompt parts: %v", err)
+	}
+	controllerPrompt := joinedParts(t, interactive, wrote)
+	// The control: the part for the launch the operator makes says something the part for the
+	// launch the daemon makes does not, so a start that handed Oh My Pi the headless composition
+	// fails the comparison below rather than passing on text that is the same either way.
+	headless, err := composer.ControllerPromptPaths(true)
+	if err != nil {
+		t.Fatalf("the headless controller's prompt parts: %v", err)
+	}
+	if joinedParts(t, headless, wrote) == controllerPrompt {
+		t.Fatal("the controller's two compositions hold the same text, so this test cannot tell the launch the operator makes from the one the daemon makes")
 	}
 	instructions, err := os.ReadFile(filepath.Join(c.defaultDir, "deployment-instructions.md"))
 	if err != nil {
@@ -770,7 +790,7 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 		t.Fatalf("the prompt file is %s, want legion-demo-controller-<run>-system-prompt.md under %s", promptFile, filepath.Join(c.defaultDir, "secrets"))
 	}
 	// Each file's trailing newlines are dropped where the parts join.
-	wantPrompt := strings.TrimRight(string(controllerPrompt), "\n") + "\n\nDesign gate steps: `spec`. A root that registers its Verification document as `criteria` " +
+	wantPrompt := strings.TrimRight(controllerPrompt, "\n") + "\n\nDesign gate steps: `spec`. A root that registers its Verification document as `criteria` " +
 		"is held on that step too. Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository.\n\n" +
 		strings.TrimRight(string(instructions), "\n")
 	if got := c.systemPrompt(); got != wantPrompt {
@@ -860,6 +880,50 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 	if errb != wantProbe+wantNoApp+wantLog {
 		t.Errorf("stderr = %q, want %q", errb, wantProbe+wantNoApp+wantLog)
 	}
+}
+
+// snapshotParts are the role prompt parts a start wrote under dir, by file name. A directory that
+// is not there, or holds no part, fails the test rather than answering an empty set: a start
+// snapshots its parts before it composes, so a snapshot with nothing in it is a start that wrote
+// none, and a composition checked against it would pass on no text at all.
+func snapshotParts(t *testing.T, dir string) map[string]bool {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read the controller prompt snapshot directory: %v", err)
+	}
+	wrote := map[string]bool{}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			wrote[entry.Name()] = true
+		}
+	}
+	if len(wrote) == 0 {
+		t.Fatalf("%s holds no role prompt part: a start writes its snapshot before it composes", dir)
+	}
+	return wrote
+}
+
+// joinedParts is the text of parts as a launch joins them: concatenated, in order, with nothing
+// between them (runtime.ComposePrompt). Each part must be one the start itself wrote (wrote), and
+// a composition that names none fails: both would make the comparison that follows vacuous.
+func joinedParts(t *testing.T, parts []string, wrote map[string]bool) string {
+	t.Helper()
+	if len(parts) == 0 {
+		t.Fatal("the controller's composition names no prompt part")
+	}
+	var text []byte
+	for _, part := range parts {
+		if !wrote[filepath.Base(part)] {
+			t.Fatalf("the composition names %s, which the start wrote to no snapshot of its own", part)
+		}
+		body, err := os.ReadFile(part)
+		if err != nil {
+			t.Fatalf("read the controller prompt snapshot: %v", err)
+		}
+		text = append(text, body...)
+	}
+	return string(text)
 }
 
 // Under `omp_invocation: mise x <tool> -- omp`, the Oh My Pi mise starts, the load probe's and the

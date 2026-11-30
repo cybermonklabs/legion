@@ -154,9 +154,7 @@ const mintedToken = new RegExp(`^${tokenHeader}\\.[A-Za-z0-9_-]+\\.fixtureSignat
 // The value the script assigns to NAME, to the end of its line.
 const scriptValue = (name: string) => assignment(name).slice(`${name}=`.length);
 const repoRoot = join(dirname(script), "..", "..");
-// Part two's driver, which the script reads the news marks from, and the prompts it finds the base
-// by, each at the path the script reads it at.
-const sessionsFile = scriptValue("sessions_file");
+// The prompts part two's base arm takes from the base, at the path the script reads them at.
 const promptsDir = scriptValue("prompts_dir");
 // Part one's driver files, which the control copies from the checkout into the base tree.
 const partOneDriverFiles = ["driver_file", "steps_file", "seed_file"].map(scriptValue);
@@ -167,23 +165,18 @@ const controlSeamFiles = [
   "approved-version-news-control-task.go.txt",
   "approved-version-news-control-contract.go.txt",
 ].map((name) => join("scripts", "e2e", "lib", name));
-// This checkout's sessions_file, line by line.
-const sessionsLines = readFileSync(join(repoRoot, sessionsFile), "utf8").split("\n");
-// The news marks: the text of every sessions…Mark constant of this checkout's part two driver,
-// which the scratch checkout holds as it is here, so a scratch prompt written with them is one the
-// script's own read of that file finds.
-const newsMarks = sessionsLines.flatMap((line) => {
-  const mark = /^\s*sessions\w*Mark\s*=\s*"(.*)"\s*$/.exec(line);
-  return mark === null ? [] : [mark[1]];
-});
-// The two prompt files part two's base arm takes in the scratch checkout, a prompt with no news
-// mark, and the same prompt with every news mark after it.
+// The script under the checkout, and the change it names (news_change), #3995's commit, which no
+// scratch history holds.
+const scriptPath = relative(repoRoot, script);
+const realChange = scriptValue("news_change");
+// The two prompt files part two's base arm takes in the scratch checkout: each holds basePrompt at
+// the base, and a change writes changedPrompt into the second.
 const reviewerPrompt = join(promptsDir, "roles", "reviewer.md");
-const workerPrompt = join(promptsDir, "go", "worker-common.md");
-const unmarked = "a base prompt\n";
-const marked = `${unmarked}${newsMarks.map((mark) => `${mark}\n`).join("")}`;
-// What the script's refusal of a history with no base says to do.
-const remedy =
+const commonPrompt = join(promptsDir, "roles", "common.md");
+const basePrompt = "the base's prompt\n";
+const changedPrompt = `${basePrompt}the change's own sentence\n`;
+// What the script's refusal of a clone that lacks the base's history says to do.
+const fetchRemedy =
   "a shallow clone lacks that history: fetch it (git fetch --unshallow), or, for part one's control alone, name its base with --base-commit <rev>";
 
 // The caller's variables a scratch run drops: a pick of part two's runs or an audience would
@@ -235,82 +228,67 @@ type Scratch = {
  * starts, and answers each commit a test names, by name. */
 type History = (scratch: Scratch, base: string) => Record<string, string>;
 
-/** The base, then the commit that adds the news marks to a prompt file, which is HEAD. */
-const markAdded: History = ({ commit }, base) => ({
+/** Commits the scratch copy of the script with its news_change naming CHANGE in place of
+ * realChange, which no scratch history holds, and answers the commit. */
+function nameChange({ checkout, commit }: Scratch, change: string): string {
+  const text = readFileSync(join(checkout, scriptPath), "utf8");
+  const named = text.replace(`\n${assignment("news_change")}\n`, `\nnews_change=${change}\n`);
+  if (named === text) throw new Error(`the scratch copy of ${scriptPath} assigns no news_change`);
+  return commit(`the script names ${change} as the change`, { [scriptPath]: named });
+}
+
+/** The base, the change, which writes changedPrompt, and HEAD, whose script names the change. */
+const changed: History = (scratch, base) => {
+  const change = scratch.commit("the change", { [commonPrompt]: changedPrompt });
+  return { base, change, head: nameChange(scratch, change) };
+};
+
+/** The base and the change, with the script as this checkout holds it: it names realChange,
+ * which this clone does not hold, as a shallow clone of the repository does not. */
+const realChangeAbsent: History = ({ commit }, base) => ({
   base,
-  mark: commit("the change", { [workerPrompt]: marked }),
+  change: commit("the change", { [commonPrompt]: changedPrompt }),
 });
 
-/** The base alone: no commit adds a news mark. */
-const noMark: History = (_, base) => ({ base });
-
-/** markAdded's history, cut where a shallow clone of depth 1 cuts it: git takes each commit
- * .git/shallow names as one whose parents the clone lacks, so HEAD, the commit that adds the
- * marks, has no parent here. */
-const shallowAtMark: History = (scratch, base) => {
-  const commits = markAdded(scratch, base);
-  writeFileSync(join(scratch.checkout, ".git", "shallow"), `${commits.mark}\n`);
+/** changed's history, cut where a shallow clone cuts it at the change: git takes each commit
+ * .git/shallow names as one whose parents the clone lacks, so the change has no parent here. */
+const shallowAtChange: History = (scratch, base) => {
+  const commits = changed(scratch, base);
+  writeFileSync(join(scratch.checkout, ".git", "shallow"), `${commits.change}\n`);
   return commits;
 };
 
-/** A history whose first commit that adds a news mark adds the second mark sessions_file names
- * alone (c1), and whose next commit adds the rest (c2), which is HEAD. The real history adds them
- * the other way round (b537812fb5 the architect's, then 843864d305 the worker's), so this one shows
- * that the base follows the first adder of any mark, not the first mark's adder, whose parent here
- * is c1. */
-const secondMarkFirst: History = ({ commit }, c0) => {
-  const c1 = commit("the change adds the second news mark", {
-    [workerPrompt]: `${unmarked}${newsMarks[1]}\n`,
-  });
-  const c2 = commit("the change adds the other news marks", { [workerPrompt]: marked });
-  return { c0, c1, c2 };
+/** A change the clone holds on a side branch: HEAD forks at the base, off the change, and its
+ * script names the change. */
+const changeOffHead: History = (scratch, base) => {
+  scratch.git("checkout", "-q", "-b", "side");
+  const change = scratch.commit("the change, on a side branch", { [commonPrompt]: changedPrompt });
+  scratch.git("checkout", "-q", "-");
+  return { base, change, head: nameChange(scratch, change) };
 };
 
-/** The first line of sessionsLines that assigns a news mark in the form the script reads
- * (unreadLine), numbered from 1, with the name of the constant it assigns. */
-const firstMarkIndex = sessionsLines.findIndex((line) =>
-  /^\s*sessions\w*Mark\s*=\s*".*"$/.test(line)
-);
-const unreadLine = {
-  number: firstMarkIndex + 1,
-  name: sessionsLines[firstMarkIndex]?.match(/sessions\w*Mark/)?.[0] ?? "",
-};
-
-/** markAdded's history, whose HEAD also writes sessions_file with a comment after the news mark of
- * unreadLine, a form the script's read of that file does not take. A read that skipped the line
- * would still find the base, by the other marks, and pass. */
-const unreadMark: History = (scratch, base) => {
-  const commits = markAdded(scratch, base);
-  const driver = sessionsLines
-    .map((line, index) => (index === firstMarkIndex ? `${line} // a comment` : line))
-    .join("\n");
-  return {
-    ...commits,
-    driver: scratch.commit("a comment after a news mark", { [sessionsFile]: driver }),
-  };
-};
-
-/** A branch merged forward: main adds the news marks after c0 (c1) and moves on (c2), which
- * origin/main names; the branch forks at c0, makes a commit of its own, and merges c2 forward,
- * and HEAD is that merge. */
-const mergedForward: History = ({ git, commit }, c0) => {
-  const c1 = commit("main adds the news marks", { [workerPrompt]: marked });
+/** A branch merged forward: main brings the change after c0 (c1) and moves on (c2), which
+ * origin/main names; the branch forks at c0, names c1 in its script, and merges c2 forward, and
+ * HEAD is that merge. */
+const mergedForward: History = (scratch, c0) => {
+  const { git, commit } = scratch;
+  const c1 = commit("main brings the change", { [commonPrompt]: changedPrompt });
   const c2 = commit("main moves on", {
-    [reviewerPrompt]: `${unmarked}a later sentence of main's\n`,
+    [reviewerPrompt]: `${basePrompt}a later sentence of main's\n`,
   });
   git("update-ref", "refs/remotes/origin/main", c2);
   git("checkout", "-q", "-b", "branch", c0);
-  commit("the branch's own change", { "branch-change": "the branch's own change\n" });
+  nameChange(scratch, c1);
   git("merge", "-q", "--no-ff", "--no-edit", "--no-gpg-sign", c2);
   return { c0, c1, c2 };
 };
 
 /**
  * Lays out a scratch checkout in DIR/checkout and builds its history. Its first commit holds the
- * script and the libraries it sources, this checkout's part two driver (sessions_file), part one's
- * three driver files and the Go of the control's two seams, each at the path it has here, a
- * placeholder of packages/envoy, which the control's base must hold, and the two prompt files part
- * two's base arm takes, with no news mark. HISTORY builds the rest on that commit.
+ * script and the libraries it sources, part one's three driver files and the Go of the control's
+ * seams, each at the path it has here, a placeholder of packages/envoy, which the control's base
+ * must hold, and the two prompt files part two's base arm takes, each holding basePrompt. HISTORY
+ * builds the rest on that commit, each commit of it a change of the tree.
  */
 function scratchCheckout(dir: string, history: History) {
   const checkout = join(dir, "checkout");
@@ -325,13 +303,13 @@ function scratchCheckout(dir: string, history: History) {
   for (const path of sourcedLibraries(script)) {
     copyFileSync(path, place(join("scripts", "e2e", relative(dirname(script), path))));
   }
-  for (const path of [sessionsFile, ...partOneDriverFiles, ...controlSeamFiles]) {
+  for (const path of [...partOneDriverFiles, ...controlSeamFiles]) {
     copyFileSync(join(repoRoot, path), place(path));
   }
   write({
     [join("packages", "envoy", "go.mod")]: "module fixture/envoy\n",
-    [reviewerPrompt]: unmarked,
-    [workerPrompt]: unmarked,
+    [reviewerPrompt]: basePrompt,
+    [commonPrompt]: basePrompt,
   });
   const scratch: Scratch = {
     checkout,
@@ -369,7 +347,7 @@ type KeyRun = {
 /**
  * Runs the script, both parts, with the variables PICK sets, over lib/live-daemon-proof-fixture.ts's
  * stand-ins, from a scratch checkout of its own whose history HISTORY builds (scratchCheckout): by
- * default markAdded's, whose first commit is the base. The stand-in driver prints part one's
+ * default changed's, whose first commit is the base. The stand-in driver prints part one's
  * output for part one's test; under -part-two-plan it prints PLANS.full when the run picks nothing
  * and PLANS.pick when it picks; and for part two's test it prints PART_TWO's run lines, the count
  * of model calls and the test's ENDED, a FAIL for a driver that stopped at a head run, with that
@@ -390,7 +368,7 @@ function bothPartsRun(
   partTwo: string[],
   ended: "PASS" | "FAIL" = "PASS",
   key: KeyRun = {},
-  history: History = markAdded
+  history: History = changed
 ) {
   const dir = scratch();
   const env = liveDaemonStandIns(dir, { driverOutput: partOneDriver });
@@ -868,15 +846,13 @@ function controlRun(history: History) {
 }
 
 // The base part two's base arm and part one's negative control run against where no
-// --base-commit names one: the first parent of the first commit in HEAD's history that adds a news
-// mark. In a branch merged forward past main's commit that adds the marks, the base is that
-// commit's parent, which carries none, while the merge base of HEAD and origin/main, the base
-// before this rule, carries them: the first test shows both, so it fails on the old rule. Where
-// the first commit that adds a mark adds the second mark sessions_file names, and a later one the
-// first, the base is the first one's parent, and not the parent of the first mark's adder. A
-// history in which no commit adds a mark, and one cut where a shallow clone cuts it, are refused
-// with exit 2, naming the remedies. A driver line that assigns a news mark in a form the script
-// does not read fails the run with exit 1, naming the line, where a read that skipped it passed.
+// --base-commit names one: the first parent of the change the script names (news_change), which
+// HEAD's history must hold. In a branch merged forward past main's commit that brings the change,
+// the base is that commit's parent, while the merge base of HEAD and origin/main, the base before
+// this rule, holds the change: the first test shows both, so it fails on the old rule. A clone
+// that holds no commit the script names, a HEAD whose history does not hold the change, and a
+// clone cut at the change, as a shallow clone cuts it, are each refused with exit 2, naming the
+// remedies.
 gitHost.describe("the base", () => {
   /** Each prompt file part two's stand-in driver was given as the base's, by its path in the copy
    * it kept, with its text. */
@@ -889,79 +865,68 @@ gitHost.describe("the base", () => {
     );
   };
 
-  test("is the parent of the first commit that adds a news mark, in a branch merged forward past it", () => {
+  test("is the parent of the change the script names, in a branch merged forward past it", () => {
     const run = bothPartsRun({}, { full: fullPlan }, fullRun, "PASS", {}, mergedForward);
     const { c0, c1, c2 } = run.commits;
+    // The history is the one the test means: the change's parent is c0, and HEAD merges c2 into
+    // the branch's own commit on c0.
+    expect(git(run.checkout, "rev-parse", `${c1}^1`)).toBe(c0);
+    expect(git(run.checkout, "rev-parse", "HEAD^1^1", "HEAD^2")).toBe(`${c0}\n${c2}`);
     // The test's own control: the old rule's base, the merge base of HEAD and origin/main, is c2,
-    // whose prompts carry the news marks, so a run on that rule fails every check below.
+    // which holds the change, so a run on that rule fails every check below.
     expect(git(run.checkout, "merge-base", "HEAD", "origin/main")).toBe(c2);
-    const mainPrompt = git(run.checkout, "show", `${c2}:${workerPrompt}`);
-    expect(newsMarks.length).toBeGreaterThan(0);
-    for (const mark of newsMarks) expect(mainPrompt).toContain(mark);
+    expect(git(run.checkout, "show", `${c2}:${commonPrompt}`)).toBe(changedPrompt.trimEnd());
     expect(run.code).toBe(0);
     expect(run.out).toContain(
-      `\n   the base: ${c0}, the parent of ${c1}, the first commit that adds a news mark\n`
+      `\n   the base: ${c0}, the parent of ${c1}, the change this proof measures\n`
     );
     expect(seen(run.dir, "base-commit")).toBe(`${c0}\n`);
-    const prompts = basePrompts(run.dir);
-    expect(Object.keys(prompts).sort()).toEqual([reviewerPrompt, workerPrompt].sort());
-    for (const text of Object.values(prompts)) {
-      for (const mark of newsMarks) expect(text).not.toContain(mark);
-    }
+    expect(basePrompts(run.dir)).toEqual({
+      [reviewerPrompt]: basePrompt,
+      [commonPrompt]: basePrompt,
+    });
     expect(run.last).toMatch(/^approved version news e2e: PASS in \d+s \(/);
   }, 60_000);
 
-  test("is the parent of the first commit that adds any news mark, where that commit adds the second mark", () => {
-    expect(newsMarks.length).toBeGreaterThanOrEqual(2);
-    const run = bothPartsRun({}, { full: fullPlan }, fullRun, "PASS", {}, secondMarkFirst);
-    const { c0, c1, c2 } = run.commits;
-    // The test's own control: the first mark's own adder is c2, whose parent, c1, carries the
-    // second mark, so a base read from the first mark alone fails every check below.
-    expect(
-      git(run.checkout, "log", "--format=%H", `-S${newsMarks[0]}`, "HEAD", "--", promptsDir)
-    ).toBe(c2);
-    expect(git(run.checkout, "show", `${c1}:${workerPrompt}`)).toContain(newsMarks[1]);
-    expect(run.code).toBe(0);
+  test("is refused with exit 2 where the clone holds no commit the script names as the change, naming the remedies", () => {
+    const run = bothPartsRun({}, { full: fullPlan }, fullRun, "PASS", {}, realChangeAbsent);
+    // The script names the change by a full commit hash, which names one tree for good; the clone
+    // holds a commit that brings a change of the prompts under another hash.
+    expect(realChange).toMatch(/^[0-9a-f]{40}$/);
+    expect(git(run.checkout, "cat-file", "-t", run.commits.change)).toBe("commit");
+    expect(run.code).toBe(2);
     expect(run.out).toContain(
-      `\n   the base: ${c0}, the parent of ${c1}, the first commit that adds a news mark\n`
-    );
-    expect(seen(run.dir, "base-commit")).toBe(`${c0}\n`);
-    for (const text of Object.values(basePrompts(run.dir))) {
-      for (const mark of newsMarks) expect(text).not.toContain(mark);
-    }
-    expect(run.last).toMatch(/^approved version news e2e: PASS in \d+s \(/);
-  }, 60_000);
-
-  test("fails the run with exit 1, naming the line, where the driver assigns a news mark in a form the script does not read", () => {
-    expect(unreadLine.name).not.toBe("");
-    const run = bothPartsRun({}, { full: fullPlan }, fullRun, "PASS", {}, unreadMark);
-    const line = `${sessionsLines[firstMarkIndex]?.trimStart()} // a comment`;
-    expect(run.code).toBe(1);
-    expect(run.out).toContain(
-      `FAIL arguments: ${sessionsFile} line ${unreadLine.number} assigns the news mark ${unreadLine.name} in a form this script does not read, so the run would find the base without that mark: write it as ${unreadLine.name} = "<text>", alone on its line; the line reads: ${line}\n`
+      `FAIL arguments: this clone holds no commit ${realChange}, the change this proof measures, so this run finds no base for part one's control or part two's base arm: ${fetchRemedy}\n`
     );
     expect(run.out).not.toContain("the base: ");
     expect(run.out).not.toContain("== plan");
     expect(run.last).toMatch(/^approved version news e2e: FAIL at arguments after \d+s \(/);
   }, 60_000);
 
-  test("is refused with exit 2 where no commit in HEAD's history adds a news mark, naming the remedies", () => {
-    const run = bothPartsRun({}, { full: fullPlan }, fullRun, "PASS", {}, noMark);
+  test("is refused with exit 2 where HEAD's history does not hold the change the script names", () => {
+    const run = bothPartsRun({}, { full: fullPlan }, fullRun, "PASS", {}, changeOffHead);
+    const { base, change } = run.commits;
+    // The test's own control: the clone holds the change, whose parent is the base, so a rule
+    // that took the parent without reading HEAD's history would run against it.
+    expect(git(run.checkout, "rev-parse", `${change}^1`)).toBe(base);
     expect(run.code).toBe(2);
     expect(run.out).toContain(
-      `FAIL arguments: no commit in HEAD's history adds a news mark to ${promptsDir}, so this run finds no base for part one's control or part two's base arm: ${remedy}\n`
+      `FAIL arguments: HEAD's history does not hold ${change}, the change this proof measures, so its parent is no base of this checkout: run from a checkout whose HEAD descends from it, or, for part one's control alone, name its base with --base-commit <rev>\n`
     );
+    expect(run.out).not.toContain("the base: ");
     expect(run.out).not.toContain("== plan");
     expect(run.last).toMatch(/^approved version news e2e: FAIL at arguments after \d+s \(/);
   }, 60_000);
 
-  test("is refused with exit 2 where the clone lacks the parent of the first commit that adds a news mark", () => {
-    const run = bothPartsRun({}, { full: fullPlan }, fullRun, "PASS", {}, shallowAtMark);
+  test("is refused with exit 2 where the clone lacks the parent of the change", () => {
+    const run = bothPartsRun({}, { full: fullPlan }, fullRun, "PASS", {}, shallowAtChange);
     expect(git(run.checkout, "rev-parse", "--is-shallow-repository")).toBe("true");
+    expect(git(run.checkout, "rev-parse", "HEAD^1")).toBe(run.commits.change);
     expect(run.code).toBe(2);
     expect(run.out).toContain(
-      `FAIL arguments: ${run.commits.mark}, the first commit in HEAD's history that adds a news mark to ${promptsDir}, has no parent in this clone, so this run finds no base for part one's control or part two's base arm: ${remedy}\n`
+      `FAIL arguments: ${run.commits.change}, the change this proof measures, has no parent in this clone, so this run finds no base for part one's control or part two's base arm: ${fetchRemedy}\n`
     );
+    expect(run.out).not.toContain("the base: ");
     expect(run.out).not.toContain("== plan");
     expect(run.last).toMatch(/^approved version news e2e: FAIL at arguments after \d+s \(/);
   }, 60_000);
@@ -970,7 +935,7 @@ gitHost.describe("the base", () => {
     const run = controlRun(mergedForward);
     const { c0, c1 } = run.commits;
     expect(run.out).toContain(
-      `\n   the base: ${c0}, the parent of ${c1}, the first commit that adds a news mark\n`
+      `\n   the base: ${c0}, the parent of ${c1}, the change this proof measures\n`
     );
     expect(run.out).toContain(`\n   part one's negative control against ${c0}\n`);
     expect(run.code).toBe(0);

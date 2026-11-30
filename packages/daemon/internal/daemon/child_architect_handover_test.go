@@ -92,7 +92,7 @@ func TestAHandedOverChildKeepsItsArchitectsSession(t *testing.T) {
 	if len(launches) != 1 || launches[0].Method != "Resume" || launches[0].Spec.ResumeSessionFile != before.SessionFile {
 		t.Fatalf("the hand-over launched the child's architect %+v, want one resume of the session file %s", launches, before.SessionFile)
 	}
-	if parts := promptParts(launches[0].Spec); !slices.Contains(parts, "architect-root.md") || slices.Contains(parts, "architect.md") {
+	if parts := promptParts(launches[0].Spec); !slices.Contains(parts, "architect-root.md") || slices.Contains(parts, "architect-child.md") {
 		t.Fatalf("the resumed launch composes %v, want a tree root's architect prompt (architect-root.md) and no child's", parts)
 	}
 }

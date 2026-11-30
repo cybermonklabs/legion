@@ -242,10 +242,9 @@ wrong_login="$pg_user:hunter2"
 # the Envoy entry's file to a manifest of that name) — says why anything else should never have
 # run. The gate's contract probe reads the pi-legion manifest where Oh My Pi finds it under the
 # pane's HOME and default profile: the daemon runs with HOME=$work/home and neither profile
-# variable, and the manifest there is the checkout's name and version with the `legion` block a
-# pack writes (lib/pack-plugin.sh), since the checkout's own manifest declares no contract: its
-# daemonApiVersion is the one scripts/daemon-contract.sh prints for the working tree, so it
-# declares the contract this checkout's daemon requires. The gate also asks the load probe for
+# variable. The stub manifest uses the checkout's name, version and computed contract. It has
+# no skill files: the probe below stands in for skill discovery, not an installed plugin.
+# The gate also asks the load probe for
 # the task agents and skills the role prompts name (LEGION_PROMPT_AGENTS, LEGION_PROMPT_SKILLS)
 # and whether each of those agents' models resolves (LEGION_AGENT_MODELS), and the stub answers
 # that they all resolve.
@@ -271,7 +270,7 @@ export LEGION_OMP_PATH="$work/omp"
 plugins="$work/home/.omp/plugins/node_modules/@sjawhar"
 mkdir -p "$plugins/pi-legion" "$plugins/pi-envoy"
 contract=$(bash "$root/scripts/daemon-contract.sh")
-jq --argjson contract "$contract" '.legion.daemonApiVersion = $contract | {name, version, legion}' \
+jq --argjson contract "$contract" '{name, version, legion: {daemonApiVersion: $contract}}' \
   "$root/packages/pi-legion/package.json" >"$plugins/pi-legion/package.json"
 jq '{name, version}' "$root/packages/pi-envoy/package.json" >"$plugins/pi-envoy/package.json"
 # PATH is handed over by value, as the other e2e scripts hand theirs to the services they start

@@ -142,7 +142,8 @@ bun run docs:dev
 You need Bun at the version `.bun-version` pins and Go at the minimum version `go.work`
 names. The default `GOTOOLCHAIN=auto` downloads that toolchain when the installed Go is older;
 `GOTOOLCHAIN=local` refuses instead. `go.work` binds the two Go modules, `packages/daemon` and
-`packages/envoy`; the TypeScript packages and the documentation site are Bun workspaces of the
+`packages/envoy`; `tools/` is a module of its own workspace (`tools/go.work`), whose quality report
+publishes no release; the TypeScript packages and the documentation site are Bun workspaces of the
 root `package.json`.
 
 ```sh
@@ -159,6 +160,7 @@ go -C packages/daemon test ./internal/api -run '^TestName$'  # one test
 go -C packages/daemon vet -tags e2e ./...                    # the live proofs' drivers, which build only with this tag
 gofmt -l packages/daemon packages/envoy
 (cd packages/daemon && go build ./cmd/legion)                # then ./legion <command> --help
+go -C tools run ./quality/cmd/quality report --base "$(git merge-base origin/main HEAD)" --head HEAD  # each linter's new and fixed findings on a change, as the lint job's quality report prints them (needs Docker and Bun)
 bun run dispatch:local                                       # Dispatch, seeded and signed in
 ```
 

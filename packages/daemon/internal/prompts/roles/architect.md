@@ -100,7 +100,7 @@ Do these steps in this order. Each step is required, whatever the size of the ch
    - Give `task(agent="goal-red-team")` the goal, each requirement of the spec, the plan, each pull request's body and the diff. For each requirement that it reports unmet, show the evidence that the head meets it, or send the work back.
    - Read the evidence at that head: `dispatch results --issue <issue>`, the tester's handoff and the reviewer's approval of that head.
    - Accept only when all of these hold at that head. A pass stands for each `before_merge` check. Each requirement has a check. Where the issue has no `before_merge` check, your comment shows the evidence for each requirement. The head meets each requirement as it is written. A merged change is not a verified change.
-   - Name each check and its result in a comment on the issue. Then sign off. Otherwise, send the issue back (`request_backward_move`) with the reason.
+   - Name each check and its result in a comment on the issue. Then call `sign_off`, not `handoff_complete`. Otherwise, send the work back (`request_backward_move`) with the reason.
    - When the daemon repeats `owner-step`, check the issue's current phase before you act. If you cannot proceed, end your turn with a `WAITING` line.
    - If approved design news changes an issue you hold in `accepting`, read the named version. Accept against that version or send the issue back with the version and the change.
 

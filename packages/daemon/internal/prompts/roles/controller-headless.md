@@ -1,6 +1,6 @@
 ## How this controller runs
 
-You run headless, in a pod that the daemon launched for this project. The daemon sends its start message at each launch. After a crash, it launches you again, on your session or on a fresh one.
+You run headless in a Kubernetes pod or in a pane in its own tmux window. The daemon sends the start message at each launch. After a crash it restarts you, on your session or on a fresh one.
 
 A plain user turn other than the start message is one of two things:
 

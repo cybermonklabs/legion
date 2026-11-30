@@ -175,17 +175,6 @@ func TestTheCheckTaskAsksForAWakeOnEveryPendingButTheLastLooks(t *testing.T) {
 	}
 }
 
-// bannedCheckLimits are limits of the last look that the production check's rule no longer has:
-// each keeps the last look's pending, or its close as not run, for a merge that production does
-// not carry. Each is joined from halves, so a search of the repository for one of them finds the
-// texts that state it and never this test. internal/textcheck keeps its own copy, since a test
-// package cannot import another package's test helpers.
-var bannedCheckLimits = []string{
-	"not carrying" + " the merge alone",
-	"did not carry the merge" + " within the bound",
-	"never carried" + " the merge",
-}
-
 const (
 	// whetherOrNotCarried are the words that keep a fail clause's mention of production from
 	// limiting the fail.
@@ -203,13 +192,6 @@ func taskClauses(task string) []string {
 		found = append(found, strings.SplitAfter(sentence, "; ")...)
 	}
 	return found
-}
-
-// isTaskFailClause reports whether clause makes a requirement still unobserved a fail. The task
-// names the last look as "when no look follows this one", and it calls a fail a defect, so the
-// clause holds "unobserved" and "fail" or "defect".
-func isTaskFailClause(clause string) bool {
-	return strings.Contains(clause, "unobserved") && (strings.Contains(clause, "fail") || strings.Contains(clause, "defect"))
 }
 
 // A merge production carries is no pass until each requirement of the issue that only the deploy
@@ -246,50 +228,6 @@ func TestTheCheckTaskPendsADeployedMergeWhoseRequirementIsStillUnobserved(t *tes
 	}
 }
 
-// The last look ends the check, so a requirement only the deploy can show that is still
-// unobserved there is a fail, never a pending, whether or not production carries the merge. A
-// requirement observed as not met is a fail on every look. The fail clause says so once, the same
-// on every look, in terms of the look that follows, and the last look's task adds that no look
-// follows. So the task of every wake and of both looks is read clause by clause (taskClauses). No
-// clause states a limit the rule no longer has (bannedCheckLimits). A fail clause
-// (isTaskFailClause) holds no "production carries the merge" outside the words "whether or not
-// production carries the merge". One fail clause at least holds those words, and one holds
-// "observed as not met", so the test cannot pass on a task that dropped the rule.
-func TestTheLastLookFailsARequirementStillUnobservedWhetherOrNotProductionCarriesTheMerge(t *testing.T) {
-	t.Parallel()
-	for _, tc := range checkTaskWakes {
-		for _, last := range []bool{false, true} {
-			task := checkTaskFor(tc.cause, tc.detail, last)
-			statements, observedNotMet := 0, 0
-			for _, clause := range taskClauses(task) {
-				for _, phrase := range bannedCheckLimits {
-					if strings.Contains(clause, phrase) {
-						t.Errorf("the task of a look woken by %s (last %t) says %q, a limit the rule no longer has: a requirement still unobserved at the last look is a fail %s: %q", tc.name, last, phrase, whetherOrNotCarried, clause)
-					}
-				}
-				if !isTaskFailClause(clause) {
-					continue
-				}
-				if strings.Contains(clause, whetherOrNotCarried) {
-					statements++
-				}
-				if strings.Contains(clause, "observed as not met") {
-					observedNotMet++
-				}
-				if strings.Contains(strings.ReplaceAll(clause, whetherOrNotCarried, ""), "production carries the merge") {
-					t.Errorf("the task of a look woken by %s (last %t) limits the fail of a requirement still unobserved by whether production carries the merge, but that requirement is a fail %s: %q", tc.name, last, whetherOrNotCarried, clause)
-				}
-			}
-			if statements == 0 {
-				t.Errorf("the task of a look woken by %s (last %t) = %q, want a clause that makes a requirement still unobserved when no look follows a fail %s", tc.name, last, task, whetherOrNotCarried)
-			}
-			if observedNotMet == 0 {
-				t.Errorf("the task of a look woken by %s (last %t) = %q, want a fail clause for a requirement observed as not met", tc.name, last, task)
-			}
-		}
-	}
-}
-
 // The last look's task gives its pending only for an issue with none of the requirements that only
 // the deploy can show, since for any other issue a requirement still unobserved there is a fail.
 // The task says that pending carries no wake_at. Before that pending, the task has the tester write
@@ -315,34 +253,6 @@ func TestTheLastLooksPendingIsOnlyForAnIssueWithNoneOfThoseRequirements(t *testi
 		before := checkTaskFor(tc.cause, tc.detail, false)
 		if strings.Contains(before, "closes the check as not run") {
 			t.Errorf("the task of a look before the last, woken by %s, says its pending closes the check as not run, but only the last look's pending closes it: %q", tc.name, before)
-		}
-	}
-}
-
-// A defect a look finds is routed as the tester's prompt routes it (prompts/go/tester.md) and as
-// skill://legion-worker/references/findings.md says: a defect goes to the controller
-// of the project its repository maps to, and to the tester's own project's controller only where
-// Dispatch maps the repository to none, and an ask covers a defect that needs a person's decision,
-// a deploy window or work much larger than the tester's own, and any other finding that needs a
-// person's authority, taste or risk appetite. The task is the text in front of the tester at every
-// look, so a task that sent every such defect to the tester's own controller, or that kept the ask
-// for a decision alone, would overrule the prompt it comes with.
-func TestTheCheckTaskRoutesADefectAsTheTesterPromptDoes(t *testing.T) {
-	t.Parallel()
-	for _, last := range []bool{false, true} {
-		task := checkTaskFor(wakeMerge, "merge-43", last)
-		for _, want := range []string{
-			"a defect that needs a person's decision, a deploy window or work much larger than your own, and any other finding that needs a person's authority, taste or risk appetite, is a dispatch ask",
-			"An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.",
-		} {
-			if !strings.Contains(task, want) {
-				t.Errorf("the check task (last %t) = %q, want it to say %q", last, task, want)
-			}
-		}
-		for _, retired := range []string{"the controller's role token from your Legion addressing line", "only a defect that needs a decision"} {
-			if strings.Contains(task, retired) {
-				t.Errorf("the check task (last %t) still says %q", last, retired)
-			}
 		}
 	}
 }

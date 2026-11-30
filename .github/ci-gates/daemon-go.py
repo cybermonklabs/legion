@@ -99,8 +99,9 @@ GATE = gate("daemon_go_tests", "daemon-go", runs=[
     ("scripts/e2e/lib/held-port.py", "scripts/e2e/lib/rig.sh's keep_port and _held_exec (start_held, start_kept) run it to hold a port for the daemon"),
     ("scripts/e2e/lib/process-tree.sh", "scripts/e2e/lib/rig.sh sources it (its `. \"$root/scripts/e2e/lib/process-tree.sh\"` line, the last)"),
     ("scripts/e2e/lib/built-from.sh", "`scripts/e2e/stage1-skeleton.sh#$root/scripts/e2e/lib/built-from.sh` runs it over the checkout"),
-    ("packages/pi-legion/package.json", "`scripts/e2e/stage1-skeleton.sh#{name, version, legion}` copies its name, version "
-                                        "and legion block, with this tree's contract written in it, into the pi-legion plugin the proof's home holds"),
+    ("scripts/daemon-contract.sh", "`scripts/e2e/stage1-skeleton.sh#$root/scripts/daemon-contract.sh` supplies the stub plugin's daemon API contract"),
+    ("packages/pi-legion/package.json", "`scripts/e2e/stage1-skeleton.sh#{name, version, legion: {daemonApiVersion: $contract}}` copies its name and version "
+                                        "and writes this tree's contract into the stub plugin"),
     ("packages/pi-envoy/package.json", "`scripts/e2e/stage1-skeleton.sh#jq '{name, version}'` copies its name and version "
                                        "into the pi-envoy plugin the proof's home holds"),
     (".github/actions/install-uv/**", at(DAEMON_PLAIN_LEGS_JOB, "./.github/actions/install-uv", DAEMON_FILE)),

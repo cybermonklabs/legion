@@ -115,9 +115,9 @@ func syncPrompt(path string, body []byte) error {
 	return nil
 }
 
-// ControllerPromptPaths are the controller's prompt files, in order: the controller's own part,
-// every role's part, then the part for how it was launched — headless in a pod the daemon
-// supervises (`controller: daemon`), or in the operator's terminal by `legion controller start`.
+// ControllerPromptPaths returns the controller's own part, the common part, and its launch mode.
+// The daemon supervises a headless pod or tmux pane. An operator starts an interactive
+// controller in their terminal with `legion controller start`.
 func (c *Composer) ControllerPromptPaths(headless bool) ([]string, error) {
 	if c == nil {
 		return nil, fmt.Errorf("controller role prompt: nil composer")

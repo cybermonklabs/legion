@@ -66,15 +66,15 @@
 // and the failure names the claim or the row, the field and both values.
 //
 // Two arms. The head arm launches each pane on the prompts the daemon snapshots below its state
-// directory at boot (prompts.New). The base arm writes the base commit's role prompt parts,
-// APPROVED_VERSION_NEWS_BASE_PROMPTS, over that snapshot before the first pane starts: a pane
-// reads its role prompt from those files at launch (specs.rolePromptPaths,
-// runtime.ComposePrompt), so the arm needs no second daemon. The addressing the daemon appends
-// after the files is this checkout's in both arms. Each run reads the prompt back from the file
-// its pane's own command line names and holds it to the bytes of the arm it meant to run
+// directory at boot (prompts.New). The base arm launches each pane on the base commit's role
+// prompt parts, APPROVED_VERSION_NEWS_BASE_PROMPTS, in the order the base commit composed them
+// (sessionsPromptPaths): its launches name those files in place of the snapshot's
+// (sessionsRuntime.useBasePrompt), so the arm needs no second daemon. The addressing the daemon
+// appends after the files is this checkout's in both arms. Each run reads the prompt back from the
+// file its pane's own command line names and holds it to the bytes of the arm it meant to run
 // (checkArm): the prompt opens with the files of that arm's own checkout for the role's
-// composition, joined as a launch joins them, and a pane launched with any other text ends the
-// proof.
+// composition, joined as a launch joins them, the two arms' texts differ so that neither opens the
+// other, and a pane launched with any other text ends the proof.
 //
 // Three steps, each run three times in each arm it runs in, each run on trees of its own; a4 and
 // answers run in the head arm alone, and off in both:
@@ -625,8 +625,8 @@ func (r *sessionsRun) token(member *sessionsMember, role claim.Role) claim.Token
 }
 
 // sessionsOwnParts holds the composition of a role part two reads a pane's prompt for that the
-// package's own lists do not (composedParts, in live_proof_test.go): the reviewer's, which no
-// other live proof launches.
+// package's own lists do not (composedParts, in live_proof_test.go): the reviewer's and the
+// implementer's, which no other live proof launches.
 var sessionsOwnParts = map[composedRole][]string{
 	{claim.RoleReviewer, false}:    {"roles/reviewer.md", "roles/pod.md", "roles/common.md"},
 	{claim.RoleImplementer, false}: {"roles/implementer.md", "roles/pod.md", "roles/common.md"},
@@ -635,10 +635,13 @@ var sessionsOwnParts = map[composedRole][]string{
 // checkArm fails the run's harness unless the pane of role on member was launched with the role
 // text of the arm the run is in: the prompt the file its own command line names holds
 // (launchedPrompt) opens with the bytes that arm's own checkout holds for the role's composition
-// (roleText), which the addressing and the deployment instructions follow. A pane launched with
-// the other arm's bytes, or with a file that holds no prompt at all, empty or whitespace alone,
-// is neither arm's, so it fails the harness in either arm rather than pass as the base commit's
-// prompt, which would make the control bite for a reason the prompts under test do not give.
+// (roleText), which the addressing and the deployment instructions follow. It fails it too where
+// one arm's role text opens the other's, equal texts among them: a pane launched with the other
+// arm's bytes could then pass, and the base arm could run the head's prompt, so its runs would be
+// no control and one that failed by chance would read as the control biting. A file that holds no
+// prompt at all, empty or whitespace alone, is neither arm's, so it fails the harness in either arm
+// rather than pass as the base commit's prompt, which would make the control bite for a reason the
+// prompts under test do not give.
 func (r *sessionsRun) checkArm(member *sessionsMember, role claim.Role) {
 	t := r.t
 	t.Helper()
@@ -649,7 +652,16 @@ func (r *sessionsRun) checkArm(member *sessionsMember, role claim.Role) {
 	}
 	// An architect's composition is the one a root's issue changes; every other role has one
 	// composition (composedRole).
-	want, from := r.roleText(role, member.parent == "" && role == claim.RoleArchitect)
+	root := member.parent == "" && role == claim.RoleArchitect
+	want, from := r.roleText(r.arm, role, root)
+	otherArm := sessionsBase
+	if r.arm == sessionsBase {
+		otherArm = sessionsHead
+	}
+	if other, otherFrom := r.roleText(otherArm, role, root); strings.HasPrefix(want, other) || strings.HasPrefix(other, want) {
+		t.Fatalf("the %s role prompt parts of %s (%d bytes) and of %s (%d bytes) cannot be told apart, since one opens with the other, so the base arm is no control",
+			role, from, len(want), otherFrom, len(other))
+	}
 	if !strings.HasPrefix(prompt, want) {
 		t.Fatalf("the %s arm's %s was launched with a prompt of %d bytes that does not open with the %d bytes of the %s role prompt parts of %s",
 			r.arm, token, len(prompt), len(want), role, from)
@@ -658,13 +670,16 @@ func (r *sessionsRun) checkArm(member *sessionsMember, role claim.Role) {
 		token, r.arm, len(want), role, from)
 }
 
+// sessionsPromptPaths is the role prompt parts of the checkout at checkout that a launch of key
+// composes, in that checkout's order. A checkout that holds prompts/go, as the base commit does,
+// predates the flat layout and composes in its own order (prompts.go at the base); any other is
+// this package's list (composedParts), or the one sessionsOwnParts adds.
 func sessionsPromptPaths(checkout string, key composedRole) ([]string, error) {
 	dir := filepath.Join(checkout, "packages", "daemon", "internal", "prompts")
 	parts := composedParts[key]
 	if parts == nil {
 		parts = sessionsOwnParts[key]
 	}
-	// The pinned control predates the flat layout. Use its original part order.
 	if _, err := os.Stat(filepath.Join(dir, "go")); err == nil {
 		switch key.role {
 		case claim.RoleArchitect:
@@ -693,10 +708,13 @@ func sessionsPromptPaths(checkout string, key composedRole) ([]string, error) {
 	return paths, nil
 }
 
-func (r *sessionsRun) roleText(role claim.Role, root bool) (text, from string) {
+// roleText is the role text arm's checkout holds for role, root's composition for an architect of
+// a root: its role prompt parts (sessionsPromptPaths) joined as a launch joins them. from is that
+// checkout, this one for the head arm and the base commit's extracted prompts for the base arm.
+func (r *sessionsRun) roleText(arm string, role claim.Role, root bool) (text, from string) {
 	r.t.Helper()
 	from = r.s.checkout
-	if r.arm == sessionsBase {
+	if arm == sessionsBase {
 		from = r.s.base
 	}
 	paths, err := sessionsPromptPaths(from, composedRole{role, root})
@@ -705,7 +723,7 @@ func (r *sessionsRun) roleText(role claim.Role, root bool) (text, from string) {
 	}
 	text, err = runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: paths})
 	if err != nil || strings.TrimSpace(text) == "" {
-		r.t.Fatalf("read the %s role prompt for the %s arm: %v", role, r.arm, err)
+		r.t.Fatalf("read the %s role prompt for the %s arm: %v", role, arm, err)
 	}
 	return text, from
 }

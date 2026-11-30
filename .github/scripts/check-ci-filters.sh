@@ -32,8 +32,10 @@
 # Those globs are expanded over the repository's files (tracked, and untracked ones git does not
 # ignore, so an uncommitted new file counts and a build output does not), and the filter is
 # written from the files (ci_filter_coverage.compute_filters): `<dir>/**`, `<dir>/*` or the path,
-# and `!` patterns keeping it off the Go test files those select and the job does not compile,
-# read under dorny/paths-filter v4.0.3's `some-with-excludes` (workflow_paths.PathsFilter). Each
+# and `!` patterns keeping it off the Go test files those select and the job does not compile, and
+# off each file of a module with a workspace of its own that a hand glob as written selects and no
+# read names (ci_filter_coverage.verbatim_globs), read under dorny/paths-filter v4.0.3's
+# `some-with-excludes` (workflow_paths.PathsFilter). Each
 # filter is checked against its read set before it is written: it must select exactly those
 # files. For a Bun gate the TypeScript half of its reads is listed by the tools that compile it:
 # where a filter names a tree file by file (.github/scripts/ci_ts_programs.py, LISTED), the
@@ -461,6 +463,17 @@
 #      everything, and its restore step shows the miss as "Cache not found" - and no rule holds the
 #      runner of any other fill family either; and GOPROXY, which decides where a module comes from
 #      and enters no key.
+#  26. a job of any workflow of .github/workflows with a step whose uses: is
+#      ./.github/actions/dispatch-results (ci_report_rule.py's RESULTS_ACTION, the path of the step
+#      this rule looks for), and that runs go test other than as a line of
+#      ci_report_rule.py's REPORT_FORMS, whole and word for word: each line of its run: steps that
+#      holds the word go and after it the word test, but a comment, and is no line of that list,
+#      naming the file, the job, the step, the line and the list; or such a job none of whose lines
+#      is on the list. No line of the list passes a -v or -test.v: go test -json runs the test
+#      binary with -test.v=test2json, whose frame lines carry a mark, and any other value replaces
+#      it, so a test could print a line that reads as its own pass. The rule reads lines as text,
+#      not as bash, and does not look for a go test that a script hides. A job with no such step
+#      is not read.
 #
 # A branch made before the gates and the //ci: lines moved out of ci_job_reads.py keeps its old
 # RULES and GATES there, and .github/ci-filters.yaml, when it merges main: the table refuses to
@@ -534,9 +547,19 @@
 # a cd, another line in its step - counts as reading every Go file of the repository, every file
 # under a Go module's directory (each directory holding a go.mod: testdata, embedded files and
 # all) and every go.mod, go.sum, go.work and go.work.sum, and fails naming the command unless its
-# filter selects all of them. So a cd, a `go -C` naming another directory than the Run's or a step
-# in one can only widen what it reads. It fails wide, never narrow: a new evasion is answered by
-# falling to everything, not by more parsing.
+# filter selects all of them. The one exception is a module with a workspace of its own (a
+# directory other than the root that holds a go.mod and a go.work and lies under no other module's
+# directory, as tools does): go reads it only from inside it or from a workspace whose go.work uses
+# it, so such a command reads nothing under it unless its Run runs in it, or its last path element
+# stands in the command, its step's directory, script or env, the env or defaults of its job or
+# its workflow file, the job's earlier steps (for a script's command, the script and every step of
+# each job that may run it) or another go.work (ci_filter_coverage.modules_left_out). So a cd, a
+# `go -C` naming another directory than the Run's or a step in one widens what it reads, with one
+# narrowing: a move into such a module that does not name it (a glob such as `cd ../t*`, or a path
+# the command builds as it runs) reads files the check counts as unread. That is the price of not
+# counting every go command of the repository as reading the module, which only its own Runs read.
+# Every other evasion fails wide, never narrow: it is answered by falling to everything, not by
+# more parsing.
 #
 # What it reads, and what it does not: ci.yaml's own steps and those of the jobs of a local
 # workflow one of its jobs calls (their run: text, shell, working directory and env: blocks),
@@ -665,9 +688,10 @@ export CI_FILTERS_MODE="${1:-check}"
 
 # The engine (ci_filter_coverage.py), its data (ci_job_reads.py, which reads the files of
 # .github/ci-gates and the //ci: lines of the Go files through ci_filter_sources.py), the rules
-# that read no filter and no go command (ci_workflow_rules.py: rules 10 to 14 above, the workspace
-# one given that data's WORKSPACES by main() rather than importing the data itself, the merge-group
-# one reading .github/workflows itself) and the path
+# that read no filter and no go command's closure (ci_workflow_rules.py: rules 10 to 14, 16 and 25
+# above, the workspace one given that data's WORKSPACES by main() rather than importing the data
+# itself, the merge-group one reading .github/workflows itself; ci_report_rule.py: rule 26, given
+# the workflows of .github/workflows by main() as ci_workflow_rules read them) and the path
 # model (workflow_paths.py) sit beside this script in the repository it checks. The engine is
 # imported, not run as a script, so the data's `from ci_filter_coverage import ...` binds the
 # same classes. A gate file or a //ci: line the import cannot read ends the run with one
@@ -791,6 +815,7 @@ with contextlib.ExitStack() as stop:
         loaded = time.monotonic() - started
         progress = ci_filter_coverage.early_progress()
         import ci_workflow_rules
+        import ci_report_rule
     print(f"::{token}::", flush=True)
     print(f"the table, its gate files and the //ci: lines loaded in {loaded:.1f} s", flush=True)
     if progress is not None:

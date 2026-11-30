@@ -1299,10 +1299,8 @@ def names_pattern(names):
 #   * `packages/daemon/internal/daemon/promptreferences_omp_test.go#TestTheRealPluginsOnTheRealOhMyPi` and `packages/daemon/internal/daemon/promptreferences_omp_test.go#packedPlugin` packs
 #     packages/pi-envoy and packages/pi-legion with `bun pm pack`, and each pack runs that
 #     package's prepack, which reads bun.lock and builds the bundle from the installed workspace;
-#   * `packages/daemon/internal/daemon/agentmodels_omp_test.go#TestTheAgentModelCheckOnTheRealOhMyPi` and `packages/daemon/internal/daemon/agentmodels_omp_test.go#shippedPromptPlugin`
-#     probes the prompts this checkout ships, laid out as the release lays them out:
-#     packages/pi-legion/agents copied and each plugin's partition of skills/ staged with
-#     scripts/pi-plugin-prepack.sh itself;
+#   * `packages/daemon/internal/daemon/agentmodels_omp_test.go#TestTheAgentModelCheckOnTheRealOhMyPi`
+#     probes the daemon's role prompts against those packed plugins, including the bundled skills;
 #   * `packages/daemon/internal/daemon/agentmodels_omp_test.go#TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName` probes a
 #     plugin it writes itself and reads no file of the repository. It is here because it is the
 #     other test of agentmodels_omp_test.go, and RULES is keyed on the source file rather than on
@@ -2617,6 +2615,11 @@ TEXT_CHECK_TEXT = f"go test -count=1 {TEXT_CHECK_PKG}"
 # name carries the module path, so the path is written once and the name is built from it.
 TEXT_CHECK_MODULES = (ENVOY, INFRA, DAEMON)
 TEXT_CHECK_STEPS = {module: f"Check the text {module} pins" for module in TEXT_CHECK_MODULES}
+# The tools module (tools/, its own workspace tools/go.work, outside the root go.work): this job
+# runs its unit tests in one step (.github/ci-gates/text-checks.py), and the lint job builds the
+# quality report's command from it in another (.github/ci-gates/lint.go_notices.py).
+TOOLS_TEST_STEP = "Test the tools module"
+QUALITY_BUILD_STEP = "Build the quality report"
 GUARD_PACKAGE = "./internal/dispatch/api"
 GUARD_STEP = "Test the Dispatch API's source guards (no database)"
 GUARD_SCRIPT = (f"{gotestsum_prefix('dispatch-api-source-guards')} -count=1 -run "

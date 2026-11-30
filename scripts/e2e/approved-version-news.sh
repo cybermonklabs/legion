@@ -163,24 +163,22 @@
 # output (panes/) and each run's session transcripts (transcripts/). Nothing reaches github.com or
 # a deployed Dispatch.
 #
-# The base is the newest commit that carries none of the head's news marks: the first parent of
-# the first commit, in HEAD's history, that adds a news mark to packages/daemon/internal/prompts
-# (news_base). The news marks are the sentences part two's driver reads a pane's prompt for to
-# tell the arms apart, every sessions…Mark constant of its file, and this script reads them from
-# there and keeps no copy of them. The base was `git merge-base HEAD origin/main` until #3995
-# merged: that change brought the news marks to main, so the merge base of a branch merged forward
-# past it carries #3995's own sentences, part two's driver refuses a base arm whose prompts carry
-# the head's mark, and part one's control passes there, so the merge base is no control. The base
-# no longer moves with main, so it differs from the head by main's later changes as well. The
-# driver compiles there, and its registeredStep refuses nothing A2 needs, since A2 registers its
-# spec alone. The base's Dispatch serves no PUT /api/v1/projects/{key}/default-repository, which
-# #4457 added after #3995, so the driver sets the project's default repository through the route
-# that Dispatch serves where it answers 404 (setDefaultRepository in its file). The plan's own
-# control runs used 2a6ff6c03269dc9377bf60f8f06e6682df55419e, the base before the forward merges.
-# Part two launches the base arm with role prompt files archived from that commit.
-# Part two and the control need the checkout's history down to the base,
-# which a shallow clone lacks: the arguments check refuses with exit 2 a history in which no commit
-# adds a news mark, or whose first such commit has no parent in the clone.
+# The base is e3152081a4c3, the commit before the change this proof measures: the first parent of
+# news_change, #3995's squash commit on main, which brought the approved-version news (news_base).
+# A commit hash names one tree for good, so no later edit of the prompts or of either driver moves
+# the base. The base was `git merge-base HEAD origin/main` until #3995 merged: the merge base of a
+# branch merged forward past it holds #3995's own change, and part one's control passes there, so
+# the merge base is no control. The base does not move with main, so it differs from the head by
+# main's later changes as well. The driver compiles there, and its registeredStep refuses nothing
+# A2 needs, since A2 registers its spec alone. The base's Dispatch serves no
+# PUT /api/v1/projects/{key}/default-repository, which #4457 added after #3995, so the driver sets
+# the project's default repository through the route that Dispatch serves where it answers 404
+# (setDefaultRepository in its file). The plan's own control runs used
+# 2a6ff6c03269dc9377bf60f8f06e6682df55419e, the base before the forward merges. Part two launches
+# the base arm with the role prompt files archived from the base. Part two and the control need the
+# checkout's history down to the base, which a shallow clone lacks: the arguments check refuses
+# with exit 2 a clone that holds no news_change, a HEAD whose history does not hold it, and a
+# news_change whose parent the clone lacks.
 #
 # --control runs part one's negative control against the base, and --base-commit <rev> against
 # <rev> in its place, with no search for the base (news_base): `git archive <rev> | tar -x` into a
@@ -212,9 +210,9 @@ driver_file=packages/daemon/internal/daemon/approved_version_news_live_test.go
 # the test runs the steps and both call the seed's file.
 steps_file=packages/daemon/internal/daemon/approved_version_news_part_one_steps_live_test.go
 seed_file=packages/daemon/internal/daemon/approved_version_news_seed_live_test.go
-# Part two's driver, whose sessions…Mark constants are the news marks news_base finds the base by,
-# and the prompts those marks are written in.
-sessions_file=packages/daemon/internal/daemon/approved_version_news_sessions_live_test.go
+# The change this proof measures, #3995's squash commit on main: its first parent is the base
+# (news_base). The prompts part two's base arm takes from the base are prompts_dir.
+news_change=b537812fb53d1e42b5cfe629404aeeb38a708218
 prompts_dir=packages/daemon/internal/prompts
 driver_test=TestAnApprovedVersionReachesItsHolderLive
 sessions_test=TestRealSessionsTellAndAnswerANewVersionLive
@@ -400,50 +398,25 @@ check_jj() {
     fail "$jj is jj ${BASH_REMATCH[1]}.${BASH_REMATCH[2]}, below 0.38, the oldest jj the daemon's boot starts with"
 }
 
-# news_base sets base_sha to the base where no --base-commit names one: the first parent of the
-# first commit, in HEAD's history, that adds a news mark to prompts_dir, which is the newest commit
-# that carries none. The news marks are the text between the quotes of every sessions…Mark
-# constant of sessions_file, part two's driver; a driver that names none, writes one with a
-# backslash or a quote in its text, or assigns one in another form than its name, = and its text
-# in double quotes alone on the line, such as with a comment after it, fails the run, the last
-# naming the line, since a mark left unread would move the base later. `git log -S<mark>` names
-# each commit that adds or removes a mark and skips merge commits, so a forward merge that brings
-# a mark in from main is never the commit found. Of those commits, the first in
-# `git rev-list --topo-order --reverse HEAD`, where each commit comes after its parents, has none
-# of the others before it in its history. A history in which no commit adds a mark, and a first
-# such commit whose parent the clone lacks, as at the edge of a shallow clone, are refused with
-# exit 2, naming the remedies.
+# news_base sets base_sha to the base where no --base-commit names one: the first parent of
+# news_change, the change this proof measures, which HEAD's history must hold. A clone that holds
+# no commit news_change, as a shallow clone does not, a HEAD whose history does not hold it, and a
+# news_change whose parent the clone lacks, as at the edge of a shallow clone, are each refused
+# with exit 2, naming the remedies.
 news_base() {
-  local line number=0 marks=() mark found sha adders=() order first remedy
-  remedy="a shallow clone lacks that history: fetch it (git fetch --unshallow), or, for part one's control alone, name its base with --base-commit <rev>"
-  [ -r "$root/$sessions_file" ] || fail "this checkout holds no $sessions_file to read the news marks from"
-  while IFS= read -r line; do
-    number=$((number + 1))
-    if [[ "$line" =~ ^[[:space:]]*(sessions[A-Za-z0-9_]*Mark)[[:space:]]*=[[:space:]]*\"(.*)\"[[:space:]]*$ ]]; then
-      [[ "${BASH_REMATCH[2]}" != *[\\\"]* ]] ||
-        fail "$sessions_file writes the news mark ${BASH_REMATCH[1]} with a backslash or a quote in its text, which this script does not read"
-      marks+=("${BASH_REMATCH[2]}")
-    elif [[ "$line" =~ (^|[^A-Za-z0-9_])(sessions[A-Za-z0-9_]*Mark)([[:space:]]+[A-Za-z_][A-Za-z0-9_.]*)?[[:space:]]*=([^=]|$) ]]; then
-      fail "$sessions_file line $number assigns the news mark ${BASH_REMATCH[2]} in a form this script does not read, so the run would find the base without that mark: write it as ${BASH_REMATCH[2]} = \"<text>\", alone on its line; the line reads: ${line#"${line%%[![:space:]]*}"}"
-    fi
-  done <"$root/$sessions_file"
-  [ "${#marks[@]}" -gt 0 ] ||
-    fail "$sessions_file names no news mark (no sessions…Mark constant), so this run cannot find the base, the parent of the first commit that adds one"
-  for mark in "${marks[@]}"; do
-    found=$(git -C "$root" log --format=%H -S"$mark" HEAD -- "$prompts_dir") ||
-      fail "git log could not read the history of $root for the commits that add a news mark"
-    while IFS= read -r sha; do
-      [ -z "$sha" ] || adders+=("$sha")
-    done <<<"$found"
-  done
-  [ "${#adders[@]}" -gt 0 ] ||
-    refuse "no commit in HEAD's history adds a news mark to $prompts_dir, so this run finds no base for part one's control or part two's base arm: $remedy"
-  order=$(git -C "$root" rev-list --topo-order --reverse HEAD) || fail "git rev-list could not read the history of $root"
-  first=$(grep -m1 -Fx -f <(printf '%s\n' "${adders[@]}") <<<"$order") ||
-    fail "git rev-list HEAD lists none of the commits git log names as adding a news mark: ${adders[*]}"
-  base_sha=$(git -C "$root" rev-parse --verify --quiet "$first^1^{commit}") ||
-    refuse "$first, the first commit in HEAD's history that adds a news mark to $prompts_dir, has no parent in this clone, so this run finds no base for part one's control or part two's base arm: $remedy"
-  note "the base: $base_sha, the parent of $first, the first commit that adds a news mark"
+  local fetch status=0
+  fetch="a shallow clone lacks that history: fetch it (git fetch --unshallow), or, for part one's control alone, name its base with --base-commit <rev>"
+  git -C "$root" cat-file -e "$news_change^{commit}" 2>/dev/null ||
+    refuse "this clone holds no commit $news_change, the change this proof measures, so this run finds no base for part one's control or part two's base arm: $fetch"
+  git -C "$root" merge-base --is-ancestor "$news_change" HEAD || status=$?
+  case $status in
+    0) ;;
+    1) refuse "HEAD's history does not hold $news_change, the change this proof measures, so its parent is no base of this checkout: run from a checkout whose HEAD descends from it, or, for part one's control alone, name its base with --base-commit <rev>" ;;
+    *) fail "git merge-base could not read whether HEAD's history holds $news_change (status $status)" ;;
+  esac
+  base_sha=$(git -C "$root" rev-parse --verify --quiet "$news_change^1^{commit}") ||
+    refuse "$news_change, the change this proof measures, has no parent in this clone, so this run finds no base for part one's control or part two's base arm: $fetch"
+  note "the base: $base_sha, the parent of $news_change, the change this proof measures"
 }
 
 # control_compat TREE writes into TREE, the scratch copy of the base that part one's control

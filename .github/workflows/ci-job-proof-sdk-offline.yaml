@@ -13,24 +13,17 @@ name: CI job proof-sdk-offline
 # no host for them. This job runs that install behind a proxy that answers HTTP 504 for the hosts
 # of the old `github:sjawhar/proof-sdk` route, pinned to a commit - api.github.com, where Bun asks for a
 # `github:` dependency's tarball, and codeload.github.com and objects.githubusercontent.com,
-# which that request redirects to, and every subdomain of the three - and fails when the proxy's
-# log holds a single refusal, on a cold install and on a warm one. It refuses the behaviour
-# rather than the text: a gate on the string `github:sjawhar/proof-sdk` would pass the same
-# dependency spelled another way, and this one asks what the install actually reaches. It is
+# which that request redirects to, and every subdomain of the three. Warm only the two community
+# skill packages in a separate cache seed, then run the whole workspace install twice. The proof
+# SDK is cold on the first install. A single refusal fails the job.
+# The fault proxy checks the connection, not the dependency's spelling. The check is
 # permanent because a reintroduced remote dependency necessarily moves bun.lock, which the
 # proof_sdk_offline filter selects on, and the install then asks the proxy for one of those
 # hosts: the refusal count goes above zero and the verdict step fails, printing every refused
 # line.
 #
-# github.com itself is not faulted, and that is measured rather than assumed. A cold runner
-# install makes one request to github.com and one to release-assets.githubusercontent.com, and
-# none to any of the three hosts above (job 128647167946's own tally). That pair is a release
-# asset, which is how a dependency's install script fetches a prebuilt binary; it is not this
-# route, and faulting github.com turned the job red on it (job 128643900648). The host this
-# route has to use is api.github.com, which the merge-base drive showed, failing on
-# https://api.github.com/repos/sjawhar/proof-sdk/tarball/dc6a852 with six refusals on that host
-# and none on the others. These three are the hosts this issue's check names. The last step's
-# tally of what the proxy passed through is where every other host the installs reach shows.
+# github.com itself is not faulted. A package installer can fetch a prebuilt binary there
+# without fetching the proof SDK. The verdict prints the other hosts that the installs reach.
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -60,6 +53,19 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
+
+      # These two packages also use GitHub tarballs. Seed only their dependency graph, not
+      # the workspace's: a Proof SDK download must still reach the fault proxy and fail.
+      - name: Fetch the two community skill packages before faulting GitHub
+        run: |
+          cache=$(mktemp -d "$RUNNER_TEMP/proof-sdk-cache.XXXXXXXX")
+          seed=$(mktemp -d "$RUNNER_TEMP/role-skill-seed.XXXXXXXX")
+          jq -e '{name:"role-skill-cache", private:true, dependencies:(.dependencies|{superpowers,"compound-engineering"})}
+            | select((.dependencies.superpowers | startswith("github:obra/superpowers#"))
+            and (.dependencies["compound-engineering"] | startswith("github:EveryInc/compound-engineering-plugin#")))' \
+            packages/pi-legion/package.json > "$seed/package.json"
+          BUN_INSTALL_CACHE_DIR="$cache" bun install --cwd "$seed" --ignore-scripts
+          printf 'BUN_INSTALL_CACHE_DIR=%s\n' "$cache" >> "$GITHUB_ENV"
 
       # .github/scripts/ci-fault-proxy.py is Python 3 from the runner image and installs nothing.
       # `--port 0` takes a free port from the kernel and `--port-file` is written, whole and by
@@ -127,9 +133,8 @@ jobs:
           grep -F 'ci-fault-proxy: pass CONNECT registry.npmjs.org:443' "$log"
           : > "$log"
 
-      # A runner is cold by nature: it has no Bun install cache and no node_modules, and
-      # setup-bun restores the Bun binary alone (and off main not even that), so this install is
-      # the cold one without any cache being deleted to make it so.
+      # This uses the role package cache, with no proof SDK or workspace node_modules in it.
+      # The first install still exercises the proof editor's frozen dependency on a cold cache.
       - name: Frozen install behind the proxy, cold
         id: cold_install
         env:
