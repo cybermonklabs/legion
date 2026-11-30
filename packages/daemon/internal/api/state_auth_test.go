@@ -86,10 +86,8 @@ func operatorRead(target string) *http.Request {
 // daemon's own operator bearer and its read-only bearer are the controls: with the authorization
 // taken out every row reads 200, and with a check that refused everyone the controls would fail.
 func TestStateReadsRefuseACallerWithoutACredentialOfThisDaemon(t *testing.T) {
-	t.Parallel()
 	for _, path := range stateReadPaths {
 		t.Run(path, func(t *testing.T) {
-			t.Parallel()
 			handler, reads := stateReadServer(testStateToken, Options{})
 			for _, tc := range []struct {
 				name   string
@@ -130,7 +128,6 @@ func TestStateReadsRefuseACallerWithoutACredentialOfThisDaemon(t *testing.T) {
 // A daemon that names no read-only bearer admits no service reader, an empty one included, and the
 // read-only bearer opens no operator route.
 func TestTheReadOnlyBearerOpensNothingElse(t *testing.T) {
-	t.Parallel()
 	unset, reads := stateReadServer("", Options{})
 	for _, path := range stateReadPaths {
 		for _, header := range []http.Header{{"Authorization": {"Bearer "}}, readerHeader(testStateToken, "")} {
