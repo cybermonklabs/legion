@@ -153,8 +153,8 @@ func throughStore(databaseURL string, write func(ctx context.Context, database *
 // statement's connection, failed though it had given every connection back
 // (TestAFillFailsItsTemplateForTheConnectionsItStillHoldsNotThoseItsPoolsAreStillClosing). A
 // connection store.Pool.Listener or Dedicated takes out of its pool (pgxpool's Hijack) is acquired
-// and never released: the count leaves it out once fill has closed it, and the record takes its
-// backend, since no pool closes it.
+// and never released: it stays in the count, which split reads as closed once fill has closed it,
+// and the record takes its backend, since no pool closes it.
 //
 // Where a connection the count holds is still open as fill returns, fillThroughStore does not wait:
 // it answers an error that names key, how many are held and what holds one, joined with fill's own
@@ -1088,12 +1088,14 @@ func dropDatabase(name string) {
 // among them, or any non-superuser's backend where it has pg_signal_backend, and only a superuser
 // ends a superuser's; a backend it may not end makes the force fail with `permission denied to
 // terminate process`. Every connection storetest makes (the admin pool's, each clone's, each Fill's)
-// is the one login's (databaseURL(shared.server, ...)), so the force can end each of them. The drop
-// is tried plainly first and tried again while Postgres answers SQLSTATE 55006 (object_in_use), the
-// code it gives whatever words it puts on the message, up to dropWindow, because a test's own pool
-// is closed before its database is dropped (Open's cleanups are LIFO) and Postgres tears a backend
-// down a moment after the client closes its socket. `with (force)` is the last attempt, whose
-// failure Run prints, for whatever is still connected past dropWindow.
+// is the one login's (databaseURL(shared.server, ...)), so the force can end each of them. An
+// autovacuum worker on the database is not the login's: a login without pg_signal_backend fails the
+// force on it, where a plain drop makes the server end that worker itself. So the drop is tried
+// plainly first, and tried again while Postgres answers SQLSTATE 55006 (object_in_use), the code it
+// gives whatever words it puts on the message, up to dropWindow: a test's own pool is closed before
+// its database is dropped (Open's cleanups are LIFO), and Postgres tears a backend down a moment
+// after the client closes its socket. `with (force)` is the last attempt, whose failure Run prints,
+// for whatever is still connected past dropWindow.
 //
 // A template whose Fill left a session connected to it, or still held a connection of its store,
 // can still have that session when Run drops it, and a plain drop alone left such a template on

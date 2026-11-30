@@ -22,12 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// TestMain makes the template the intake's pools are cloned from before the tests run
-// (storetest.RunEager), and removes the NATS server the package's tests share (testnats.Main),
-// which the intake's tests connect to, and the cloned databases and template afterwards. It runs
-// storetest.DefaultParallel parallel tests at once (SetDefaultParallel), before RunEager, the
-// number that package says why: the read rule's seeds are the package's parallel tests, each on a
-// rig of its own, and each holds a database and a NATS account while it runs.
+// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
+// storetest.RunEager, which makes Open's template before them, around the NATS server they share
+// (testnats.Main). DefaultParallel's doc says why that number, and it holds here: the read rule's
+// seeds are the package's parallel tests, each on a rig of its own, and each holds a database and a
+// NATS account while it runs.
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
 	os.Exit(storetest.RunEager(func() int { return testnats.Main(m) }))
