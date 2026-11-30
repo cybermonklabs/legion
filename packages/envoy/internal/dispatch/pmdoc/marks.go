@@ -364,19 +364,35 @@ func newSpan(mark Mark, runs []*Node, r Range) Span {
 	return Span{Mark: mark, Text: TextContent(&Node{Type: "paragraph", Children: runs}), Range: r}
 }
 
-// CutLinkWrittenAsItsText is the first link of the textblock written as its own text
-// (writtenAsItsText) that r covers part of and not all of, and false where r cuts none. Text
-// written over such a part leaves a link that shows one address and goes to another, inside the
-// link or beside its rest, which keeps the address: an accepted suggestion's is refused for it, as
-// a document edit's find is (CutsLinkWrittenAsItsText).
-func (at TextblockAt) CutLinkWrittenAsItsText(r Range) (cut Span, found bool) {
+// CutLinksWrittenAsItsText is each link of the textblock written as its own text
+// (writtenAsItsText) that r reaches and that an edit removing removed, which holds r, does not
+// remove whole, in document order, and nil where the edit cuts none. Such an edit leaves a link
+// that shows one address and goes to another, inside the link or beside its rest, which keeps the
+// address (CutsLinkWrittenAsItsText). The edit removes whole every link r covers whole, so these
+// are at most two: the link r starts in and the one it ends in. CrossedSpan answers only the first
+// span a quote crosses, which may be another, such as a bold span before the link or an italic
+// span over it; a find that keeps the text the quote named holds each of these links whole.
+func (at TextblockAt) CutLinksWrittenAsItsText(r, removed Range) []Span {
+	var cut []Span
 	at.eachLink(r, func(link Mark, runs []*Node, span Range) bool {
-		if found = (span.From < r.From || r.To < span.To) && writtenAsItsText(link, runs); found {
-			cut = newSpan(link, runs, span)
+		if (span.From < removed.From || removed.To < span.To) && writtenAsItsText(link, runs) {
+			cut = append(cut, newSpan(link, runs, span))
 		}
-		return !found
+		return true
 	})
-	return cut, found
+	return cut
+}
+
+// CutLinkWrittenAsItsText is the first link of the textblock written as its own text that r
+// covers part of and not all of (CutLinksWrittenAsItsText), and false where r cuts none. Text
+// written over such a part leaves a link that shows one address and goes to another: an accepted
+// suggestion's is refused for it, as a document edit's find is (CutsLinkWrittenAsItsText).
+func (at TextblockAt) CutLinkWrittenAsItsText(r Range) (cut Span, found bool) {
+	links := at.CutLinksWrittenAsItsText(r, r)
+	if len(links) == 0 {
+		return Span{}, false
+	}
+	return links[0], true
 }
 
 // WithoutWholeLinkWrittenAsItsText is spans, each a span covering the whole of r in doc

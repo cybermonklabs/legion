@@ -576,6 +576,11 @@ func TestARefusalNamingNoFindGivesTheAdviceOfTheSpanThatStopsIt(t *testing.T) {
 // that selected its item; each refused row reads the refusal's whole text, then sends the find it
 // names - a replace's with the whole new address - and reads the document that leaves. A delete
 // whose list marker selects the item holding such a link removes the link whole, and is taken.
+// Then the find crosses another span besides the link, which is the first span it crosses: an
+// italic span over the bare URL, a bold span before it, and a second bare URL, the find cutting
+// both. The refusal is for the links all the same, and names the find over the whole of each, a
+// replace's spelling the markup of the span its text would cross, which then replaces that markup
+// too; the row sends it with `X`.
 func TestAFindOverPartOfALinkWrittenAsItsOwnTextIsRefused(t *testing.T) {
 	t.Parallel()
 	const (
@@ -583,6 +588,9 @@ func TestAFindOverPartOfALinkWrittenAsItsOwnTextIsRefused(t *testing.T) {
 		autolink = "See <https://a.example/docs/1> for it.\n"
 		www      = "See www.example.com/docs for it.\n"
 		email    = "Mail ada@example.com now.\n"
+		italic   = "See *https://a.example/docs/1* now.\n"
+		bold     = "See **bold** https://a.example/docs/1 now.\n"
+		two      = "See https://a.example/1 and https://a.example/2 now.\n"
 	)
 	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	for _, test := range []struct {
@@ -591,6 +599,9 @@ func TestAFindOverPartOfALinkWrittenAsItsOwnTextIsRefused(t *testing.T) {
 		// named the find its refusal names, which the row sends, a replace's with whole, leaving
 		// the document leaves. takes is the document a find that is taken leaves.
 		with, link, named, whole, leaves, takes string
+		// refusal is the refusal's whole text where the find named spells another span's markup
+		// or the find cuts two links, and "" where it is the one of a find that cuts one link.
+		refusal string
 	}{
 		{
 			name: "inside a bare URL", markdown: bare, op: "replace", find: "docs/1", with: "docs/2", link: "https://a.example/docs/1",
@@ -651,6 +662,45 @@ func TestAFindOverPartOfALinkWrittenAsItsOwnTextIsRefused(t *testing.T) {
 			name: "in a list item its marker selects", markdown: "- See https://a.example/docs/1 now\n- second\n",
 			op: "delete", find: "- See https://a.example", takes: "- second\n",
 		},
+		{
+			// The italic span is the first span the find crosses; the find written as the text it
+			// names would cross it too, so the replace's find named spells it.
+			name: "inside a bare URL under an italic span, and past both their ends", markdown: italic, op: "replace", find: "docs/1 now", with: "X",
+			link: "https://a.example/docs/1", named: "*https://a.example/docs/1* now", whole: "X", leaves: "See X.\n",
+			refusal: `find "docs/1 now" covers part of the link "https://a.example/docs/1", which is written as its own text, so the replace would leave a link ` +
+				`that shows one address and goes to another; write the whole link in find ("*https://a.example/docs/1* now")` +
+				`, which then replaces the markup too, so with decides that formatting, and the whole new address in with`,
+		},
+		{
+			name: "inside a bare URL under an italic span, and past both their ends", markdown: italic, op: "delete", find: "docs/1 now",
+			link: "https://a.example/docs/1", named: "https://a.example/docs/1 now", leaves: "See .\n",
+		},
+		{
+			// The bold span before the link is the first span the find crosses.
+			name: "from a bold span before a bare URL into it", markdown: bold, op: "replace", find: "bold https://a.example/docs", with: "X",
+			link: "https://a.example/docs/1", named: "**bold** https://a.example/docs/1", whole: "X", leaves: "See X now.\n",
+			refusal: `find "bold https://a.example/docs" covers part of the link "https://a.example/docs/1", which is written as its own text, so the replace would leave a link ` +
+				`that shows one address and goes to another; write the whole link in find ("**bold** https://a.example/docs/1")` +
+				`, which then replaces the markup too, so with decides that formatting, and the whole new address in with`,
+		},
+		{
+			name: "from a bold span before a bare URL into it", markdown: bold, op: "delete", find: "bold https://a.example/docs",
+			link: "https://a.example/docs/1", named: "bold https://a.example/docs/1", leaves: "See  now.\n",
+		},
+		{
+			name: "from inside one bare URL into another", markdown: two, op: "replace", find: "1 and https://a.example", with: "X",
+			link: "https://a.example/1", named: "https://a.example/1 and https://a.example/2", whole: "X", leaves: "See X now.\n",
+			refusal: `find "1 and https://a.example" covers part of the links "https://a.example/1" and "https://a.example/2", which are written as their own text, ` +
+				`so the replace would leave links that show one address and go to another; ` +
+				`write the whole links in find ("https://a.example/1 and https://a.example/2"), and the whole new addresses in with`,
+		},
+		{
+			name: "from inside one bare URL into another", markdown: two, op: "delete", find: "1 and https://a.example",
+			link: "https://a.example/1", named: "https://a.example/1 and https://a.example/2", leaves: "See  now.\n",
+			refusal: `find "1 and https://a.example" covers part of the links "https://a.example/1" and "https://a.example/2", which are written as their own text, ` +
+				`so the delete would leave links that show one address and go to another; ` +
+				`write the whole links in find ("https://a.example/1 and https://a.example/2")`,
+		},
 	} {
 		t.Run(test.op+" "+test.name, func(t *testing.T) {
 			edit := func(find, with string) []model.EditOp {
@@ -681,10 +731,13 @@ func TestAFindOverPartOfALinkWrittenAsItsOwnTextIsRefused(t *testing.T) {
 				t.Fatalf("%s %q in %q = %v, want it refused for cutting the link %q", test.op, test.find, test.markdown, err, test.link)
 			}
 			requireUnchanged(t, service, artifactID, before, read, fmt.Sprintf("the refused %s %q", test.op, test.find))
-			want := fmt.Sprintf("find %q covers part of the link %q, which is written as its own text, so the %s would leave a link "+
-				"that shows one address and goes to another; write the whole link in find (%q)", test.find, test.link, test.op, test.named)
-			if test.op == "replace" {
-				want += ", and the whole new address in with"
+			want := test.refusal
+			if want == "" {
+				want = fmt.Sprintf("find %q covers part of the link %q, which is written as its own text, so the %s would leave a link "+
+					"that shows one address and goes to another; write the whole link in find (%q)", test.find, test.link, test.op, test.named)
+				if test.op == "replace" {
+					want += ", and the whole new address in with"
+				}
 			}
 			if refusal := strings.TrimPrefix(err.Error(), "operation 0: "); refusal != want || crossed.Own.Quote != test.named || crossed.Own.Occurrence != nil {
 				t.Fatalf("%s %q in %q: refusal\n%s\nnaming %+v, want\n%s", test.op, test.find, test.markdown, refusal, crossed.Own, want)
