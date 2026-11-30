@@ -705,11 +705,15 @@ func logTo(logger *slog.Logger) *slog.Logger {
 	return logger
 }
 
+// artifactOwner is what a write to a document reads of it: its issue (nil for a project's own
+// document), its project, and, where lockArtifactOwner loaded it, its slug, name and whether it is
+// its issue's spec (Primary); another reader may set the owner fields alone.
 type artifactOwner struct {
 	IssueKey *string
 	Project  string
 	Slug     string
 	Name     string
+	Primary  bool
 }
 
 // lockArtifactOwner loads an artifact's owner, then takes that owner's lock (store.LockOwner): the
@@ -722,9 +726,9 @@ type artifactOwner struct {
 func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artifactOwner, bool, error) {
 	var owner artifactOwner
 	if err := tx.QueryRow(ctx, `
-		select issue_key, coalesce(project_key, ''), slug, name
+		select issue_key, coalesce(project_key, ''), slug, name, is_primary
 		from artifacts where id = $1
-	`, artifactID).Scan(&owner.IssueKey, &owner.Project, &owner.Slug, &owner.Name); err != nil {
+	`, artifactID).Scan(&owner.IssueKey, &owner.Project, &owner.Slug, &owner.Name, &owner.Primary); err != nil {
 		return artifactOwner{}, false, fmt.Errorf("load document owner: %w", err)
 	}
 	if owner.IssueKey == nil {

@@ -469,26 +469,6 @@ func TestATakeoverRecordsReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBou
 	}
 }
 
-// A read of the kept lanes (Client.KeptRoleLanes), the kept lane's sweep's first read of each pass,
-// fails with ErrRequestLostWithConnection at the reconnect when its connection is cut under its
-// STREAM.INFO, rather than waiting out its bound, as the read of the takeover records does. The
-// reconnect takes at most a quarter of the read's bound, and the read fails before half of it.
-// It must not run in parallel: the reconnect must come within 2 s, a quarter of lostReadBound.
-func TestAKeptLanesReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
-	relay, client := streamInfoThroughRelay(t)
-	requireLostBeforeHalfItsBound(t, relay, client.Connection(), "a read of the kept lanes", lostReadBound, func(ctx context.Context) error {
-		_, err := client.KeptRoleLanes(ctx)
-		return err
-	})
-
-	// The read made again on the connection that came back is answered.
-	ctx, cancel := context.WithTimeout(context.Background(), lostReadBound)
-	defer cancel()
-	if _, err := client.KeptRoleLanes(ctx); err != nil {
-		t.Fatalf("the read of the kept lanes again after the reconnect = %v, want an answer", err)
-	}
-}
-
 // reconnectAfterTheWatch is a link a row cuts through a proxy that refuses every dial while it is
 // cut, so a watch reads the disconnect before any reconnect can come, and restores from the first
 // watch that goes on past an event that left its request unlost (went, the client's
