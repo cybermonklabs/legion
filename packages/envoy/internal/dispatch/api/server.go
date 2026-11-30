@@ -1892,7 +1892,7 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // (model.Credential.ResultsOnly) to the routes that state ResultsScope, and an approve-only one
 // (model.Credential.ApproveOnly) to the routes the approve list names. register wraps every route
 // of the table in it, both versions' alike, with the mounted route, which carries all three: its
-// read class (apiRoute.Read: a route file's routeDecl.Read, a row's own routeRow.Read), whether
+// read class (routeRow.Read: a row's own, or a route file's routeDecl.Read, which v1Route copies), whether
 // a results token may call it (apiRoute.ResultsScope: a route file's routeDecl.ResultsScope,
 // which no /api/v2 row states) and whether an approve-only token may (apiRoute.ApproveOnly, which
 // applyApprovePolicy stamps); and GET /ws/live with the zero route, which the gate names GET
@@ -2061,7 +2061,7 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 
 // asOfGate is the one place a request's as_of query parameter is read: register wraps every row
 // of the table in it, with the mounted route, whose "<method> <pattern>" names it and whose read
-// class (apiRoute.Read) holds its as_of kind, the zero kind on every row that is not a GET row.
+// class (routeRow.Read) holds its as_of kind, the zero kind on every row that is not a GET row.
 // It runs just inside the limited-token gate (refuseLimitedToken), which has resolved the caller
 // (resolvedCallerKey) and refused a read-only token on every row outside the read class, and
 // outside the row's scopes, the prefix layer, the stored-text check and the keyed layer.

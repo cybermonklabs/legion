@@ -15,7 +15,9 @@ import (
 // The answer carries its total, so the description names no count.
 func TestTheCatalogueDescriptionsNameNoCountOfToolSpecs(t *testing.T) {
 	t.Parallel()
-	counts := []int{len(contracts.DispatchTools), len(goingToolRoutes), len(goingToolRoutesV2)}
+	// goingToolRoutes and goingToolRoutesV2 hold one action each per tool spec that writes, so two
+	// of the three counts are one number: each is looked for once.
+	counts := slices.Compact(slices.Sorted(slices.Values([]int{len(contracts.DispatchTools), len(goingToolRoutes), len(goingToolRoutesV2)})))
 	for _, name := range []string{"GET " + goingCataloguePath, "GET /api/v2/going-actions"} {
 		var description string
 		for _, route := range (&server{}).routes() {

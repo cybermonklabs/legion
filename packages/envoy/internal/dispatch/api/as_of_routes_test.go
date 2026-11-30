@@ -99,7 +99,7 @@ func declared(name string) routeDecl {
 }
 
 // rowAnswersAsOf reports whether the row named name answers as_of. It reads the declarations
-// (declaredClass) and not the mounted row (apiRoute.Read), as readOnlyAnswer does, so a table
+// (declaredClass) and not the mounted route's Read (routeRow.Read), as readOnlyAnswer does, so a table
 // routes() built wrong fails the walk rather than agreeing with the gate. A row that is not a GET
 // row answers no as_of.
 func rowAnswersAsOf(route apiRoute) bool {

@@ -240,8 +240,8 @@ const asOfThreadPageAtACut = "At a cut, from as_of or from a token, order is 400
 // read_classes.go holds what a read class is: the two classes, what each means, and the note a
 // class carries, and the as_of kinds, with what each says in a GET route's description
 // (asOfDescription). Which class and which kind a route has is the route's own declaration: a
-// route file's routeDecl.Read, or a GET routeRow's Read, in its own row file, which mountRow
-// carries onto each of its mounts as apiRoute.Read and the read-only gate and the as_of gate read (refuseLimitedToken,
+// route file's routeDecl.Read, which v1Route copies into the routeRow it builds, or a GET routeRow's
+// Read, in its own row file: the one field the read-only gate and the as_of gate read (refuseLimitedToken,
 // asOfGate). The routes of the plan's table "Routes and their kinds" (INFRA-4620) answer as_of
 // (asOfAnswers), GET /api/v1/whoami and its /api/v2 successor GET /api/v2/me describe the caller
 // now (asOfCaller), and every other GET route holds no history (asOfNoHistory); each route of kind

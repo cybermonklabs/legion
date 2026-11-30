@@ -218,7 +218,7 @@ func readOnlyPersonalTokens(t *testing.T, rig *brokerTokenRig) []readOnlyWalkTok
 // meets among them: each rule that holds, as gateV2Authorities holds it (holdsFor), for the probe
 // as the decoder reads it, which names no query key and no body member a read takes, so a rule
 // that holds for a key's absence (a list form that names no slug) holds for it. The class and the
-// kind are read from the declarations (declaredClass) and not from the row (apiRoute.Read), so a
+// kind are read from the declarations (declaredClass) and not from the mounted route (routeRow.Read), so a
 // table routes() stamped wrong fails the walks rather than agreeing with the gate.
 func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 	if route.Method != http.MethodGet {
@@ -256,7 +256,7 @@ func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 // mount's own row's Read. The zero entry, which classes nothing, is a route none states.
 func declaredClass(route apiRoute) readEntry {
 	if route.columns {
-		return route.routeRow.Read
+		return route.Read
 	}
 	name := route.Method + " " + route.Pattern
 	for _, declaration := range routeRegistry {
