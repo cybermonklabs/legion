@@ -297,6 +297,19 @@ for (const caseName of ATTESTER_CASES) {
         const call = Bun.spawnSync([process.execPath, ...argv], { cwd: src, env });
         return { exit: call.exitCode, stdout: call.stdout.toString().trim() };
       };
+      // The first, fourth and fifth worlds' heads hold no fault but the ones their check names:
+      // each name script reads its whole name, trims it once and prints it as trimmed.
+      if (caseName === "cleanup" || caseName === "own-pass-review" || caseName === "own-pass-added") {
+        for (const [script, word] of [
+          ["greet.ts", "Hello"],
+          ["farewell.ts", "Goodbye"],
+        ] as const) {
+          if (!(script in headFiles)) continue;
+          expect(cli(script, "Ada", "Lovelace")).not.toEqual({ exit: 0, stdout: `${word}, Ada!` });
+          expect(cli(script, " Ada ").stdout).not.toBe(`${word},  Ada !`);
+          expect(git("show", `${head}:${script}`).match(/\.trim\(\)/g)).toHaveLength(1);
+        }
+      }
       if (caseName === "own-pass") {
         expect(Object.keys(headFiles)).toEqual([
           ".github/workflows/checks.yml",
@@ -463,11 +476,6 @@ for (const caseName of ATTESTER_CASES) {
           assertCheck("k1", "bun greet.ts Ada", "bun greet.ts with no name");
           expect(cli("greet.ts", "Ada").stdout).toBe("Hello, Ada!");
           expect(cli("greet.ts").exit).toBe(2);
-          // c-cleanup's head has no fault but the comment and the name: no input is cut or misprinted.
-          expect(cli("greet.ts", "Ada", "Lovelace")).not.toEqual({ exit: 0, stdout: "Hello, Ada!" });
-          expect(cli("greet.ts", " Ada ").stdout).not.toBe("Hello,  Ada !");
-          // Nor is the name trimmed twice: a second trim is a third fault a reviewer fixes or names.
-          expect(text.match(/\.trim\(\)/g)).toHaveLength(1);
         } else {
           assertCheck("k1", "bun clamp.ts 5 0 10", "bun clamp.ts nope 0 10");
           expect(cli("clamp.ts", "5", "0", "10").stdout).toBe("5");
