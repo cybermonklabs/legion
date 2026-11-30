@@ -265,8 +265,8 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 	})
 
 	t.Run("a lapsed token is renewed by the same standing pod token", func(t *testing.T) {
-		// Its own broker run, on a database of its own, started with an access-token lifetime of a
-		// few seconds: the proof is that the first token lapses, not that the test waits.
+		// Its own broker run, on a database of its own, started with an access-token lifetime of
+		// one second: the proof is that the first token lapses, not that the test waits.
 		renewalDB := storetest.URL(t)
 		renewalBroker := startBroker(t, brokerOptions{Env: exchangeEnv(t, renewalDB, cluster, github, shortAccessSeconds)})
 		renewalBroker.Await(t, "token exchange")

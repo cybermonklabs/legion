@@ -1441,7 +1441,7 @@ type rolloutBroker struct {
 // database the one before it left: a stranger asks for the name before its entry ever has, two
 // processes of the old generation then serve that entry by turns, the rollout comes next, and
 // last what the two generations do to each other until the last old-configuration process stops.
-// The processes use startBroker's zero-drain default, since nothing is in flight when one stops.
+// Every process is started with no drain, since nothing is in flight when one is stopped.
 func TestAFixedSessionNameAcrossARollout(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)

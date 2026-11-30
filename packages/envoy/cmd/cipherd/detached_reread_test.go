@@ -17,9 +17,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// thePeersTold is the reread's notice to the other pods, as TestStopWaitsForARereadRunAfterItsAnswer
-// records it beside the stop's own steps.
-const thePeersTold = "the other pods were told to reread"
+// thePeersTold is the reread's notice to the other pods, and theDetachedWaitBegan the stop's call
+// of WaitDetached, as TestStopWaitsForARereadRunAfterItsAnswer records them beside the stop's own
+// steps.
+const (
+	thePeersTold         = "the other pods were told to reread"
+	theDetachedWaitBegan = "the stop began waiting for the work run after its answer"
+)
 
 // TestStopWaitsForARereadRunAfterItsAnswer: a reread the API answered 202 for runs after its
 // answer, which srv.Shutdown does not wait for. With the store holding that reread, the stop
@@ -58,7 +62,6 @@ func TestStopWaitsForARereadRunAfterItsAnswer(t *testing.T) {
 	testwait.Receive(t, "the reread run after the 202 to reach the store", entered)
 
 	shutdownReturned, stopped := make(chan struct{}), make(chan struct{})
-	waitEntered := make(chan struct{})
 	go func() {
 		defer close(stopped)
 		stop(t.Context(), brokerStop{
@@ -71,7 +74,7 @@ func TestStopWaitsForARereadRunAfterItsAnswer(t *testing.T) {
 				return err
 			},
 			WaitDetached: func(ctx context.Context) error {
-				close(waitEntered)
+				ran.record(theDetachedWaitBegan)
 				return detached.Wait(ctx)
 			},
 			EndServing: func() { ran.record(theServingEnded) },
@@ -90,16 +93,11 @@ func TestStopWaitsForARereadRunAfterItsAnswer(t *testing.T) {
 			t.Fatalf("the stop ran %s and returned with the reread still held in the store; want it to wait for that reread and its notice to the other pods", &ran)
 		default:
 		}
-		select {
-		case <-waitEntered:
-			return "WaitDetached called", true
-		default:
-			return "WaitDetached not called", false
-		}
+		return ran.String(), ran.has(theDetachedWaitBegan)
 	})
 	close(release)
 	testwait.Receive(t, "the stop to return once the store answered the held reread", stopped)
-	want := []string{theShutdownReturned, thePeersTold, theServingEnded, theStoreClosed}
+	want := []string{theShutdownReturned, theDetachedWaitBegan, thePeersTold, theServingEnded, theStoreClosed}
 	if !ran.is(want...) {
 		t.Fatalf("the stop ran %s; want %s: the reread run after its answer finishes, and tells the other pods, before the serving context ends and the store closes", &ran, strings.Join(want, " -> "))
 	}

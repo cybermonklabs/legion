@@ -101,12 +101,7 @@ const intermediateRetryOffset = time.Hour
 // the service answers: the retry then asks at once rather than at the end of its real wait.
 func TestABrokerOnAPoolIsNotReadyUntilItHoldsAnIntermediate(t *testing.T) {
 	t.Parallel()
-	clockFile := filepath.Join(t.TempDir(), "clock-offset")
-	writeWhole(t, clockFile, "0s\n")
-	clock, err := proxy.NewOffsetFileClock(clockFile)
-	if err != nil {
-		t.Fatal(err)
-	}
+	clockFile, clock, setOffset := offsetClock(t)
 	stand, service := caStandService(t, proxyrulestest.CAOptions{Now: clock.Now})
 	stand.Fail(true)
 	broker := startBroker(t, brokerOptions{Env: append(localProxyEnv(t, storetest.URL(t)),
@@ -119,7 +114,7 @@ func TestABrokerOnAPoolIsNotReadyUntilItHoldsAnIntermediate(t *testing.T) {
 		t.Fatalf("GET /healthz while the pool fails = %d %s; want 503 NO_INTERMEDIATE", status, body)
 	}
 	stand.Fail(false)
-	writeWhole(t, clockFile, intermediateRetryOffset.String()+"\n")
+	setOffset(intermediateRetryOffset)
 	line := broker.AwaitRecord(t, "proxy intermediate", map[string]any{"names": "api.deel.com"})
 	issued := stand.Issued()
 	if len(issued) != 1 || line["serial"] != issued[0].SerialNumber.Text(16) {
@@ -270,14 +265,13 @@ type renewalRig struct {
 	due       time.Time
 }
 
-// startRenewalRig starts a renewalRig's broker, with env after its own settings, and waits for its
-// first intermediate and the broker's line of it.
-// TestABrokerRenewsAThreeDayIntermediateWithTwoDaysLeft and its control both start from it, so
-// the control's broker differs from the test's by env alone.
-func startRenewalRig(t *testing.T, env ...string) renewalRig {
+// offsetClock is a clock file a broker reads its clock from (BROKER_PROXY_TEST_CLOCK_OFFSET_FILE),
+// holding no offset yet, the clock a stand reads from the same file, and setOffset, which moves
+// both by writing the file whole.
+func offsetClock(t *testing.T) (clockFile string, clock *proxy.OffsetFileClock, setOffset func(time.Duration)) {
 	t.Helper()
-	clockFile := filepath.Join(t.TempDir(), "clock-offset")
-	setOffset := func(offset time.Duration) {
+	clockFile = filepath.Join(t.TempDir(), "clock-offset")
+	setOffset = func(offset time.Duration) {
 		t.Helper()
 		writeWhole(t, clockFile, offset.String()+"\n")
 	}
@@ -286,6 +280,16 @@ func startRenewalRig(t *testing.T, env ...string) renewalRig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return clockFile, clock, setOffset
+}
+
+// startRenewalRig starts a renewalRig's broker, with env after its own settings, and waits for its
+// first intermediate and the broker's line of it.
+// TestABrokerRenewsAThreeDayIntermediateWithTwoDaysLeft and its control both start from it, so
+// the control's broker differs from the test's by env alone.
+func startRenewalRig(t *testing.T, env ...string) renewalRig {
+	t.Helper()
+	clockFile, clock, setOffset := offsetClock(t)
 	stand, service := caStandService(t, proxyrulestest.CAOptions{Now: clock.Now, MaxLifetime: 3 * 24 * time.Hour})
 	broker := startBroker(t, brokerOptions{Env: append(append(localProxyEnv(t, storetest.URL(t)),
 		"BROKER_PROXY_CA_POOL="+testProxyPool,

@@ -44,10 +44,11 @@ func TestNewRigConnectsAndServesHealthz(t *testing.T) {
 // approved is refused authorization_pending at once, where a helper that polled would not answer
 // until the binary's deadline; an approved code is a token pair with a refresh token and the
 // credential the approval minted as its credential_id; the same code redeemed again is refused
-// invalid_grant. It is the one test that drives these answer shapes outside the multiprocess tag.
+// invalid_grant. It is the one test that reads these answers through RedeemDeviceCode outside the
+// multiprocess tag.
 //
 // The refusal of a pending code is asked of a code of its own. The broker answers slow_down to a
-// second poll of one code within its five-second interval, so a pending poll followed at once by
+// pending code asked again within its five-second interval, so a pending poll followed at once by
 // the approved code's own would read that, not the approval.
 func TestADeviceCodeIsRedeemedInOneRequestAndItsRefusalIsTheBrokersWords(t *testing.T) {
 	rig := NewRig(t)

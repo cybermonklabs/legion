@@ -8,17 +8,14 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
-	"strings"
 	"testing"
 	"time"
 
 	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/clientcredentials"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -180,8 +177,8 @@ func (c *Client) deviceClient(t *testing.T, key *ecdsa.PrivateKey) (*oauth2.Conf
 // deadline less testwait's margin. x/oauth2's device authorization builds its request without the
 // context it is handed and only reads the client out of that context (retrieveDeviceAuth, in
 // deviceauth.go of x/oauth2 v0.38.0), so without this a broker that never answers a login would
-// hold the test past its binary's deadline. RedeemDeviceCode builds the token request with its
-// context and keeps that deadline.
+// hold the test past its binary's deadline. The token exchange (RedeemDeviceCode, Refresh) already
+// sends on its context, and keeps it.
 type onDeadline struct {
 	ctx  context.Context
 	next http.RoundTripper
@@ -238,86 +235,35 @@ func (c *Client) DeviceToken(t *testing.T, key *ecdsa.PrivateKey, da *oauth2.Dev
 
 // RedeemDeviceCode sends one device-code token request, the form x/oauth2's DeviceAccessToken
 // sends, on the *http.Client ctx carries under oauth2.HTTPClient, and answers what the broker
-// said. It is the one body a test sends a device code's token request with (the helpers of
-// dispatch://INFRA-6807 take it too). Every caller approves the code first unless the test checks
-// a refusal: authorization_pending and slow_down come back at once as *oauth2.RetrieveError, where
-// x/oauth2 would poll on, and a second request for one code within the broker's five-second
+// said. DeviceToken sends with it, and a test that holds an oauth2.Config and a context but no
+// Client may call it. Every caller approves the code first unless the test checks a refusal: a
+// code not yet approved is answered authorization_pending at once, as an *oauth2.RetrieveError,
+// where x/oauth2 would poll on, and that code asked again within the broker's five-second
 // polling interval is answered slow_down.
 //
-// It reads the answer as x/oauth2's token exchange reads a JSON body, since the broker's token
-// endpoint answers in JSON alone: a refusal is the *oauth2.RetrieveError its callers read, with the
-// status, the body and the error fields, and a token keeps the whole answer as its Extra, where
-// credential_id is.
+// x/oauth2 has no one-request device-code exchange, so the request is clientcredentials' Token,
+// whose grant_type x/oauth2 lets EndpointParams name ("Allow grant_type to be overridden"):
+// one request, with client_id in the form as AuthStyleInParams sends it and no secret, read by
+// the code DeviceAccessToken reads its answer with. A refusal is the *oauth2.RetrieveError the
+// callers read, with the status, the body and the error fields, and a token keeps the whole
+// answer as its Extra, where credential_id is. clientcredentials leaves ExpiresIn unset, so it is
+// taken from the answer, as DeviceAccessToken's token carries it.
 func RedeemDeviceCode(ctx context.Context, config *oauth2.Config, da *oauth2.DeviceAuthResponse) (*oauth2.Token, error) {
-	form := url.Values{
-		"client_id":   {config.ClientID},
-		"grant_type":  {"urn:ietf:params:oauth:grant-type:device_code"},
-		"device_code": {da.DeviceCode},
-	}
-	if len(config.Scopes) > 0 {
-		form.Set("scope", strings.Join(config.Scopes, " "))
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, config.Endpoint.TokenURL, strings.NewReader(form.Encode()))
+	token, err := (&clientcredentials.Config{
+		ClientID: config.ClientID, TokenURL: config.Endpoint.TokenURL, Scopes: config.Scopes,
+		AuthStyle: oauth2.AuthStyleInParams,
+		EndpointParams: url.Values{
+			"grant_type":  {"urn:ietf:params:oauth:grant-type:device_code"},
+			"device_code": {da.DeviceCode},
+		},
+	}).Token(ctx)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	client, ok := ctx.Value(oauth2.HTTPClient).(*http.Client)
-	if !ok {
-		client = http.DefaultClient
+	if expiresIn, ok := token.Extra("expires_in").(float64); ok {
+		token.ExpiresIn = int64(expiresIn)
 	}
-	response, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
-	response.Body.Close()
-	if err != nil {
-		return nil, fmt.Errorf("oauth2: cannot fetch token: %w", err)
-	}
-
-	failed := response.StatusCode < 200 || response.StatusCode > 299
-	var answer struct {
-		AccessToken      string      `json:"access_token"`
-		TokenType        string      `json:"token_type"`
-		RefreshToken     string      `json:"refresh_token"`
-		ExpiresIn        json.Number `json:"expires_in"`
-		ErrorCode        string      `json:"error"`
-		ErrorDescription string      `json:"error_description"`
-		ErrorURI         string      `json:"error_uri"`
-	}
-	if err := json.Unmarshal(body, &answer); err != nil {
-		if failed {
-			return nil, &oauth2.RetrieveError{Response: response, Body: body}
-		}
-		return nil, fmt.Errorf("oauth2: cannot parse token JSON: %w", err)
-	}
-	if failed || answer.ErrorCode != "" {
-		return nil, &oauth2.RetrieveError{
-			Response: response, Body: body, ErrorCode: answer.ErrorCode,
-			ErrorDescription: answer.ErrorDescription, ErrorURI: answer.ErrorURI,
-		}
-	}
-	if answer.AccessToken == "" {
-		return nil, errors.New("oauth2: server response missing access_token")
-	}
-	token := &oauth2.Token{
-		AccessToken: answer.AccessToken, TokenType: answer.TokenType, RefreshToken: answer.RefreshToken,
-	}
-	if answer.ExpiresIn != "" {
-		token.ExpiresIn, err = answer.ExpiresIn.Int64()
-		if err != nil {
-			return nil, fmt.Errorf("oauth2: cannot parse expires_in: %w", err)
-		}
-		if token.ExpiresIn > 0 {
-			token.Expiry = time.Now().Add(time.Duration(token.ExpiresIn) * time.Second)
-		}
-	}
-	var extra map[string]any
-	if err := json.Unmarshal(body, &extra); err != nil {
-		return nil, fmt.Errorf("oauth2: cannot parse token JSON: %w", err)
-	}
-	return token.WithExtra(extra), nil
+	return token, nil
 }
 
 // Refresh redeems token's refresh token for a fresh pair, over the same DPoP transport, as the
