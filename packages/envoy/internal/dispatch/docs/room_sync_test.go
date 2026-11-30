@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -67,12 +68,21 @@ func startRoomSync(t *testing.T, hub *pglisten.Hub, rs *roomSync) (listening <-c
 	return connected, stop
 }
 
-// runRoomSync runs rs on a listener hub of its service's (newListenerHub, startRoomSync) and
-// returns once its first LISTEN stands: a notification sent before that reaches nobody. stop
-// returns once the hub and rs have returned.
+// runRoomSync is runRoomSyncOnClock on the real clock.
 func runRoomSync(t *testing.T, rs *roomSync) (stop func()) {
 	t.Helper()
-	listening, stop := startRoomSync(t, newListenerHub(rs.service), rs)
+	return runRoomSyncOnClock(t, rs, nil)
+}
+
+// runRoomSyncOnClock runs rs on a listener hub of its service's (newListenerHub, startRoomSync)
+// whose waits run on hubClock (pglisten.Hub.Clock; nil is the real clock) and returns once its
+// first LISTEN stands: a notification sent before that reaches nobody. stop returns once the hub
+// and rs have returned.
+func runRoomSyncOnClock(t *testing.T, rs *roomSync, hubClock clock.Clock) (stop func()) {
+	t.Helper()
+	hub := newListenerHub(rs.service)
+	hub.Clock = hubClock
+	listening, stop := startRoomSync(t, hub, rs)
 	testwait.Receive(t, "the room sync's listener hub to listen", listening)
 	return stop
 }

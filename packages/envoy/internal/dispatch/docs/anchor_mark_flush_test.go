@@ -90,14 +90,17 @@ const skippedFlush = "the flush is skipped"
 // its first paragraph, written while no other room held the document, both processes' room sync
 // running, and task B's room resident and holding that mark. Task A holds no room. Both processes
 // write their lines to logger and run on pairClock, nil for the real clock
-// (newSeededProcessPairOnClock).
+// (newSeededProcessPairOnClock). Each process's listener hub runs on a held clock that nothing
+// moves (runRoomSyncOnClock, clocktest.Held), so its idle wait, its ping bound, its LISTEN bound
+// and its backoff never fire: a correct run needs none of them, and a LISTEN that Postgres never
+// answers fails by name at the shared give-up.
 func markedPair(t *testing.T, markID string, logger *slog.Logger, pairClock clock.Clock) processPair {
 	t.Helper()
 	pair := newSeededProcessPairOnClock(t, lostEditDocument, logger, pairClock)
 	if _, err := commentAnchor(pair.taskA, pair.artifactID, markID, "Alpha", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("the mark the later comment anchors to: %v", err)
 	}
-	pair.runRoomSync(t)
+	pair.runRoomSyncOnClock(t, clocktest.Held())
 	if err := pair.taskB.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
 		t.Fatalf("load task B's room: %v", err)
 	}

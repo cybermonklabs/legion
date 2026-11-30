@@ -40,16 +40,19 @@ import (
 // a reader (heldEditOnB, addConnection) crosses, all run on the service's clock (Deps.Clock).
 // Nothing moves the fake but the test that holds a query to its wait, which takes no reader and
 // moves it to the wait's end itself, so none of them runs out, and a test waits for the answer
-// itself, through the shared wait.
+// itself, through the shared wait. Each process's listener hub runs on a held clock of its own that
+// nothing moves (runRoomSyncOnClock, clocktest.Held), so the hub's idle wait, ping bound, LISTEN
+// bound and backoff never fire, and a move of the pair's fake moves none of them.
 
 // newQueryProcessesOn is the two-process pair (processPair, process_pair_test.go) the room
-// queries are asked over: the lost-edit document, both processes' room sync running, and task B's
-// room resident, while task A holds none. Both processes run on pairClock and write their lines to
-// logger (newSeededProcessPairOnClock).
+// queries are asked over: the lost-edit document, both processes' room sync running on listener
+// hubs on a held clock (runRoomSyncOnClock, clocktest.Held), and task B's room resident, while
+// task A holds none. Both processes run on pairClock and write their lines to logger
+// (newSeededProcessPairOnClock).
 func newQueryProcessesOn(t *testing.T, logger *slog.Logger, pairClock *clocktest.Fake) processPair {
 	t.Helper()
 	pair := newSeededProcessPairOnClock(t, lostEditDocument, logger, pairClock)
-	pair.runRoomSync(t)
+	pair.runRoomSyncOnClock(t, clocktest.Held())
 	if err := pair.taskB.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
 		t.Fatalf("load task B's room: %v", err)
 	}
