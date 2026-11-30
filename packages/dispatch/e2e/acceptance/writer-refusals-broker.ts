@@ -24,7 +24,7 @@ const exchangeClientID = "dispatch-token-exchange";
 
 /** The scope the broker grants a Legion daemon's own token alone (oauthwire's
  *  ScopeLegionStatus). */
-const legionStatusScope = "legion-status";
+const daemonTokenScope = "legion-status";
 
 /** What starts the session a Legion daemon writes its project's issues under (oauthwire's
  *  LegionDaemonSessionPrefix). */
@@ -52,7 +52,7 @@ async function mint(keyFile: string, project: string, person: string) {
       person,
       project_scope: "named",
       projects: [project],
-      scope: legionStatusScope,
+      scope: daemonTokenScope,
       session: `${legionDaemonSessionPrefix}${project}`,
     })
   );

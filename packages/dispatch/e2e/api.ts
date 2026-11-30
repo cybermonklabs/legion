@@ -1283,12 +1283,12 @@ export function putStep(
 
 /** `PUT /api/v1/issues/{key}/role-holders`: the session that holds each Legion role of `key`, the
  *  issue's whole set, published as the Legion daemon of its project publishes it - over the agent
- *  bearer, naming the session `legion-daemon:<PROJECT>`. The harness runs the server without
- *  `DISPATCH_LEGION_STATUS_SCOPE`, so the shared bearer may name that session in the body, and a
- *  project of the harness has `proven_sessions` off, so the session it names is taken at its word
- *  (the route's comment in `issue_role_holders.go`). The server reads the set where a role decides
- *  a write, such as the architect of a P0 issue filing a child under it with no p0, and for the role
- *  a recorded result stores: the role its recording session holds on the issue. */
+ *  bearer, naming the session `legion-daemon:<PROJECT>`. The shared bearer may name that session
+ *  in the body, and a project of the harness has `proven_sessions` off, so the session it names is
+ *  taken at its word (the route's comment in `issue_role_holders.go`). The server reads the set
+ *  where a role decides a write, such as the architect of a P0 issue filing a child under it with
+ *  no p0, and for the role a recorded result stores: the role its recording session holds on the
+ *  issue. */
 export function putIssueRoleHolders(
   key: string,
   holders: NonNullable<Body<"/api/v1/issues/{key}/role-holders", "put">["holders"]>

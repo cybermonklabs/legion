@@ -2239,11 +2239,10 @@ issue's own priority, as before.
 With `--include-children`, `--unlink-children` or `--include-parent`, `dispatch issue-update`
 sends `POST /api/v1/issues/{key}/status-change` (`DispatchClient.changeIssueStatus`) in place of
 the PATCH. The three flags go with `--status` alone, and with `--reason` beside `done`, which is
-posted first as for every close. The schema refuses them beside any other field,
-`--include-children` beside `--unlink-children`, and `--include-children` with `--status done`,
-before anything is sent (exit 2). Only a person who is signed in at a browser can close the open
-issues under an issue together with it, and the command presents a token: that person does it on
-the issue's page in Dispatch (Close issue, then Move them with it). The answer names each issue
+posted first as for every close. The schema refuses them beside any other field, and
+`--include-children` beside `--unlink-children`, before anything is sent (exit 2).
+`--include-children` with `--status done` closes the open issues under the issue together with
+it, from any credential that may write the project. The answer names each issue
 the call changed with its status after the call, so the command reads before it writes: the
 issue's own read names its children, with `--include-children` it reads the project's issues too,
 and with `--include-parent` alone it reads each issue above the issue, one parent at a time. It

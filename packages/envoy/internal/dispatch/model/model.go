@@ -511,10 +511,11 @@ type Project struct {
 	// carries no member, so a client that does not know the member reads the same project.
 	DefaultRepo *string `json:"default_repo,omitempty"`
 	// ProvenSessions is the project's setting that a session's credential must prove the
-	// session: when it is on, an architect's write of an issue's spec or Verification document
-	// passes only on a credential that proves the architect's session, and a role-holder
-	// publication only on one that proves legion-daemon:<project>, or legion-daemon:<P> of
-	// another project's daemon on a broker token that names P
+	// session: when it is on, a role-holder publication passes only on a credential that proves
+	// legion-daemon:<project>, or legion-daemon:<P> of another project's daemon on a broker token
+	// that names P, a recorded result stores its session's role only on a credential that proves
+	// that session, and a parent's architect files a child with no priority under a P0 issue
+	// without the p0 scope only on a credential that proves its session
 	// (PUT and DELETE /api/v1/projects/{key}/proven-sessions). Off by default, and always
 	// present, so a reader never has to tell an absent setting from one that is off.
 	ProvenSessions bool      `json:"proven_sessions"`

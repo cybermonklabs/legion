@@ -43,7 +43,7 @@
 # Dispatch stores, as a result's role, the role its recording session holds on the issue, so
 # before its first result the run gives its own session the tester role of k1's issue, as the
 # Legion daemon of PROJECT publishes it (`hold_roles`, lib.sh), which the shared bearer may write
-# only on a server with DISPATCH_LEGION_STATUS_SCOPE off and a PROJECT with proven sessions off.
+# only on a PROJECT with proven sessions off.
 #
 # It writes nine issues in PROJECT and closes every one of them, also when a check fails; on exit
 # it deletes the pull_request_heads rows it staged and empties the fake GitHub. Nothing it writes

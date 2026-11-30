@@ -189,9 +189,9 @@ run() {
 # agent bearer), naming the session legion-daemon:<PROJECT>, <PROJECT> the key up to its first `-`.
 # Dispatch stores, as a result's role, the role its recording session holds on the issue it is
 # recorded on, so a driver that reads a role back gives its session that role before its first
-# result there. A server with DISPATCH_LEGION_STATUS_SCOPE on takes the write from a daemon's own
-# broker token alone, and a project with proven_sessions on from a credential that proves that
-# session, so the shared bearer publishes only where both are off, as on the local harness.
+# result there. A project with proven_sessions on takes the write only from a credential that
+# proves that session, so the shared bearer publishes only where it is off, as on the local
+# harness.
 # shellcheck disable=SC2016 # the jq filter names jq variables, not shell ones
 hold_roles() {
   local section="$1" issue="$2"

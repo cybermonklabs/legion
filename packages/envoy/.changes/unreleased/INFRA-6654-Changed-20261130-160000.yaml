@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Dispatch no longer refuses an agent's write for the role its session holds in a Legion tree. On an issue Legion runs, every credential that may write the project writes the issue's spec and its Verification document (an upload, an edit, a named version, and the reword, retraction and resolution of a block ask in them), files an issue under it, moves an issue into, within and out of its tree, takes its `legion` label off, writes its status, and closes and reopens it, whatever role the writer holds. A close with `include_children` is taken from a token as from a browser, and the parent-status rule judges it.
+
+  The rename of a document (`PATCH /api/v1/artifacts/{id}`, `PATCH /api/v2/artifacts/{id}`), the accept and the reject of a suggestion and the reopen of a resolved thread (`POST /api/v1/comments/{id}/accept`, `/reject` and `/reopen`, `PUT /api/v2/comments/{id}/state`) need no person scope: each records the session a broker token proves, or the session the body's `actor` names on a credential that proves none, and a person's own credential records the person. The people list (`GET /api/v1/users`, `GET /api/v2/users`) and the known sessions (`GET /api/v1/agents/known`, `GET /api/v2/known-sessions`) answer every authenticated caller, and the subscriber lists of an issue and of a project document answer every caller that sees its project. A session removes its own subscription with no scope, and removing another session's still needs the person scope. A refused edit or delete of another writer's comment or issue message (`403 NOT_AUTHOR`) names the author Dispatch records and the writer it compared.
+
+  A role-holder publication marks no project and records nothing of its credential on a pair: `project_role_holder_marks` and `issue_role_holders.daemon_proven` stay in the schema for a later release to drop. While a release rolls, a process of the earlier build still refuses the writes above.
+time: 2026-11-30T16:00:00Z
+custom:
+    Issue: INFRA-6654

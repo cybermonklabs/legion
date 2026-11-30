@@ -239,11 +239,6 @@ var (
 	// RoleHolderSessionUnproven is a role-holder set written, on a project whose proven-sessions
 	// setting is on, by a credential that does not prove the daemon's session.
 	RoleHolderSessionUnproven = Condition{"role holders on a credential that does not prove the daemon's session"}
-	// LegionStatusWriteWithoutScope is a write of a Legion issue's status, a removal of its legion
-	// label, or a move that takes it out from under every labelled issue (R26, #4601), by a
-	// credential that holds neither the person scope nor legion-status, other than the owning
-	// architect's status write.
-	LegionStatusWriteWithoutScope = Condition{"Legion issue status written without the person or legion-status scope"}
 	// AgentArtifactListWithoutPersonScope is the list of an agent conversation's files and images,
 	// the form that names no slug, read by a credential that does not hold the person scope.
 	AgentArtifactListWithoutPersonScope = Condition{"agent conversation's file list without the person scope"}
@@ -258,12 +253,6 @@ var (
 	DeployCommitAbsent = Condition{"deploy commit absent from its repository"}
 	// DeployOlderThanCurrent is a deploy older than the program's current deploy.
 	DeployOlderThanCurrent = Condition{"deploy older than its program's current one"}
-	// SpecWriterNotArchitect is a write of the spec or the Verification document of an issue
-	// Legion runs - a version of the document, a create or a move under a parent, a close, a
-	// reopen, or a write that takes the issue out of Legion - by a session that is no person and
-	// no architect of the issue or of an issue above it, or by such an architect's session on a
-	// credential that does not prove it while the project's proven-sessions setting is on.
-	SpecWriterNotArchitect = Condition{"spec or Verification document of a Legion-run issue written by no person and no architect of it"}
 	// DirectThreadWithoutSession is a direct conversation read by a credential without the person
 	// scope that names no session.
 	DirectThreadWithoutSession = Condition{"direct conversation read with no session named"}
@@ -423,7 +412,6 @@ var (
 	ParentLockContended        = Condition{"parent lock contended"}
 	ParentStatusRuleBroken     = Condition{"parent status would be out of line with child status"}
 	StatusChangeOptionsInvalid = Condition{"status change options or fields invalid"}
-	StatusCascadeNeedsBrowser  = Condition{"closing descendants requires a signed-in browser"}
 	// RankInvalid is a rank a write refuses: an issue's rank, or a priority's, naming no neighbour
 	// or one it cannot land beside.
 	RankInvalid           = Condition{"rank invalid"}

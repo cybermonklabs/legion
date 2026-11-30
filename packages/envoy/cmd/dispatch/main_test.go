@@ -389,6 +389,13 @@ func TestResolveBootConfigRefusesRemovedSettings(t *testing.T) {
 			}
 		}
 	}
+	// The status-scope switch is refused at either value it took, so neither on nor off boots.
+	for _, value := range []string{"on", "off"} {
+		_, err := resolveBootConfig(envGetter(signInEnvironment(map[string]string{"DISPATCH_LEGION_STATUS_SCOPE": value})))
+		if err == nil || !strings.Contains(err.Error(), "DISPATCH_LEGION_STATUS_SCOPE is no longer read and must be unset") {
+			t.Errorf("DISPATCH_LEGION_STATUS_SCOPE=%s: err = %v, want a refusal naming it as removed", value, err)
+		}
+	}
 }
 
 func TestResolveBootConfigFencesHeaderIdentityToTrustedLocalHarnesses(t *testing.T) {

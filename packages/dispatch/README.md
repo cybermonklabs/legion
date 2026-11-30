@@ -663,9 +663,9 @@ Every other check runs either way, the `result` section's two refusals among the
 Dispatch stores, as a result's role, the role its recording session holds on the issue, so the
 script gives its own session the tester role of each issue it records a result on, through
 `PUT /api/v1/issues/{key}/role-holders` as the Legion daemon of `PROJECT` (`hold_roles` in
-`e2e/acceptance/lib.sh`). The shared bearer may write that only on a server with
-`DISPATCH_LEGION_STATUS_SCOPE` off and a `PROJECT` with proven sessions off, as on the local
-harness; elsewhere the write is refused `403` and the run fails there.
+`e2e/acceptance/lib.sh`). The shared bearer may write that only on a `PROJECT` with proven
+sessions off, as on the local harness; elsewhere the write is refused `403` and the run fails
+there.
 
 It writes four issues in `PROJECT` — a root with a spec, a Verification document and a plan, a
 child of it, a sibling in another tree and one more whose spec and Verification document are

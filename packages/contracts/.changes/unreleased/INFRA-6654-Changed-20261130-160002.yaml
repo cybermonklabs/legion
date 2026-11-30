@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The Dispatch OpenAPI documents (`schemas/dispatch-openapi.json`, `schemas/dispatch-openapi-v2.json`) and the API types made from them follow the server: a document's rename, a suggestion's accept and reject, a thread's reopen, the people list, the known sessions and the subscriber lists declare no OAuth scope; the rename, the comment-state write, the reopen and the removal of a subscription take an optional `actor`; and no route description says that Dispatch refuses a write of an issue Legion runs for the writer's role or for its credential's scope.
+time: 2026-11-30T16:00:02Z
+custom:
+    Issue: INFRA-6654

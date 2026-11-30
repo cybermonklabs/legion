@@ -47,8 +47,8 @@
 #                 v2-{spec,verification}-accept-suggestion     PUT /api/v2/comments/{id}/state (accepted)
 #                 v2-{spec,verification}-reject-suggestion     PUT /api/v2/comments/{id}/state (rejected)
 #                 spec-inventory                               verifies every route at 51af16d8 naming
-#                                                              DOCUMENT_WRITER_NOT_ARCHITECT or
-#                                                              specWriterNotArchitectRefusal (plus suggestion
+#                                                              the spec-writer refusal's code or its
+#                                                              refusal row (plus suggestion
 #                                                              accept/reject/state) is driven or excluded, and
 #                                                              every spec-driven route passed in this run
 #   tree        c-tree: six rows on a fresh labelled tree as `ses-other`:
@@ -390,7 +390,7 @@ row_fail_http() {
 row_fail_cli() {
   local row="$1" rc="$2" text code
   text="$(sanitize_line <"$work/out")"
-  # Extract an uppercase Dispatch error code if the CLI printed one (e.g. DOCUMENT_WRITER_NOT_ARCHITECT).
+  # Extract an uppercase Dispatch error code if the CLI printed one (e.g. NOT_AUTHOR).
   if [[ "$text" =~ ([A-Z][A-Z0-9_]{3,}) ]]; then
     code="${BASH_REMATCH[1]}"
   else
