@@ -554,7 +554,7 @@ note "GET /v1/roles/$c1 → holder $(jq -r .holder <<<"$role")"
 pass
 
 begin ready-in-state
-legion state --json --port "$port" >"$work/state-ready.json"
+legion state --json --port "$port" --operator-token-file "$work/operator-token" >"$work/state-ready.json"
 jq -e --arg s "$session1" '.issues["S2-1"].architect | .state == "ready" and .session == $s and .locator.runtime == "tmux"' \
   "$work/state-ready.json" >/dev/null || fail "legion state does not show S2-1's architect ready: $(jq -c '.issues["S2-1"].architect' "$work/state-ready.json")"
 note "legion state: .issues[\"S2-1\"].architect = $(jq -c '.issues["S2-1"].architect | {session, state, locator: .locator.tmux}' "$work/state-ready.json")"
@@ -773,12 +773,12 @@ begin restart-readopts-the-live-panes
 before1=$(claim_json "$c1")
 before2=$(claim_json "$c2")
 panes_before=$(panes)
-boots_before=$(legion state --json --port "$port" | jq -r .daemon.boots)
+boots_before=$(legion state --json --port "$port" --operator-token-file "$work/operator-token" | jq -r .daemon.boots)
 kill -TERM "$daemon_pid"
 stop_daemon "$daemon_pid" SIGTERM
 [ "$(panes)" = "$panes_before" ] || fail "the panes changed while the daemon was down"
 start_daemon
-boots=$(legion state --json --port "$port" | jq -r .daemon.boots)
+boots=$(legion state --json --port "$port" --operator-token-file "$work/operator-token" | jq -r .daemon.boots)
 [ "$boots" = $((boots_before + 1)) ] || fail "the restart recorded boots $boots, want $((boots_before + 1))"
 for pair in "$c1:$before1" "$c2:$before2"; do
   token=${pair%%:*}

@@ -821,7 +821,7 @@ set_status "$held_issue" todo
 set_status "$nochange_issue" todo
 set_status "$restart_issue" todo
 until_true 180 "two roots admitted and two waiting in Dispatch rank order" sh -c \
-  "'$work/legion' state --json --port '$port_daemon' | jq -e --arg a '$root_issue' --arg b '$held_issue' --arg c '$nochange_issue' --arg d '$restart_issue' '.admission.cap == 2 and .admission.active == [\$a,\$b] and .admission.waiting == [\$c,\$d]'"
+  "'$work/legion' state --json --port '$port_daemon' --operator-token-file '$work/operator-token' | jq -e --arg a '$root_issue' --arg b '$held_issue' --arg c '$nochange_issue' --arg d '$restart_issue' '.admission.cap == 2 and .admission.active == [\$a,\$b] and .admission.waiting == [\$c,\$d]'"
 child_issue=$(new_issue "Dependent admission leaf" "$root_issue")
 set_status "$child_issue" todo
 timeout_hook=admission_diagnostics
@@ -1285,7 +1285,7 @@ restart_scenarios() {
   set_status "$restart_issue" needs_review
   start_daemon keep
   until_true 180 "the Dispatch status written during downtime to be consumed" sh -c \
-    "'$work/legion' state --json --port '$port_daemon' | jq -e --arg issue '$restart_issue' '.issues[\$issue].status == \"needs_review\"'"
+    "'$work/legion' state --json --port '$port_daemon' --operator-token-file '$work/operator-token' | jq -e --arg issue '$restart_issue' '.issues[\$issue].status == \"needs_review\"'"
   after_restart=$(daemon_state | jq -c --arg issue "$restart_issue" '.issues[$issue].workers.implementer.claim | {session, incarnation: (.locator.incarnation // "")}')
   [ "$before_restart" = "$after_restart" ] || fail "restart relaunched the active implementer: $before_restart → $after_restart"
   issue_worker_live "$restart_issue" implementer >/dev/null || fail "the implementer claim is not live after the restart"
@@ -1393,7 +1393,7 @@ restart_scenarios() {
     "gh -R '$repo' pr list --head 'legion/$restart_issue' --state open --json number | jq -e 'length == 1' >/dev/null"
   stop_dispatch
   until_true 600 "the stopped Dispatch server to leave testing status pending" sh -c \
-    "'$work/legion' state --json --port '$port_daemon' | jq -e --arg issue '$restart_issue' '.issues[\$issue].phase == \"testing\" and any(.pendingStatusWrites[]; .issue == \$issue)'"
+    "'$work/legion' state --json --port '$port_daemon' --operator-token-file '$work/operator-token' | jq -e --arg issue '$restart_issue' '.issues[\$issue].phase == \"testing\" and any(.pendingStatusWrites[]; .issue == \$issue)'"
   state_file pending-status-write
   start_dispatch keep
   until_true 180 "the restarted scratch Dispatch board to catch up" dispatch_status_is "$restart_issue" testing

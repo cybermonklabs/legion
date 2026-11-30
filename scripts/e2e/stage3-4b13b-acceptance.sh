@@ -495,7 +495,7 @@ gate_send() {
 gate_finish() {
   local issue=$1 artifact=${gate_artifacts[$1]}
   until_true 600 "$issue architect to register primary artifact $artifact" sh -c \
-    "'$work/legion' state --json --port '$port_daemon' | jq -e --arg issue '$issue' --arg artifact '$artifact' '.issues[\$issue].designGate.artifactId == \$artifact and .issues[\$issue].designGate.currentVersion > 0'"
+    "'$work/legion' state --json --port '$port_daemon' --operator-token-file '$work/operator-token' | jq -e --arg issue '$issue' --arg artifact '$artifact' '.issues[\$issue].designGate.artifactId == \$artifact and .issues[\$issue].designGate.currentVersion > 0'"
   await_gate_wait "$issue" "$issue"
   dispatch_human POST "artifacts/$artifact/reviews" '{"state":"approved"}' >/dev/null
   await_answered_resume "$issue" "$issue"
@@ -820,11 +820,11 @@ set_status "$root1" todo
 set_status "$root2" todo
 set_status "$root3" todo
 until_true 240 "three roots admitted" sh -c \
-  "'$work/legion' state --json --port '$port_daemon' | jq -e --arg a '$root1' --arg b '$root2' --arg c '$root3' '(.admission.active | sort) == ([\$a,\$b,\$c] | sort)'"
+  "'$work/legion' state --json --port '$port_daemon' --operator-token-file '$work/operator-token' | jq -e --arg a '$root1' --arg b '$root2' --arg c '$root3' '(.admission.active | sort) == ([\$a,\$b,\$c] | sort)'"
 child=$(new_issue "Parked child leaf" "$root1")
 set_status "$child" todo
 until_true 180 "$child recorded under $root1" sh -c \
-  "'$work/legion' state --json --port '$port_daemon' | jq -e --arg c '$child' '.issues[\$c].phase == \"admitted\"'"
+  "'$work/legion' state --json --port '$port_daemon' --operator-token-file '$work/operator-token' | jq -e --arg c '$child' '.issues[\$c].phase == \"admitted\"'"
 note "roots $root1 $root2 $root3; child $child admitted under $root1"
 for issue in "$root1" "$root2" "$root3"; do wait_for_architect "$issue"; done
 printf '%s\n' "$root1" "$root2" "$root3" "$child" >"$work/instructor-issues"
@@ -1211,7 +1211,7 @@ spec_note=$'\n\n## Proof note\n\nThe human added this section while the merger s
 dispatch_human POST "issues/$root3/artifacts" \
   "$(jq -cn --arg name spec.md --arg content "$spec_now$spec_note" --arg base "$spec_base" '{name:$name,content:$content,summary:"4b.13b gate re-close",precondition:{document:$base}}')" >/dev/null
 until_true 180 "the new primary spec version to close $root3's gate" sh -c \
-  "'$work/legion' state --json --port '$port_daemon' | jq -e --arg issue '$root3' '.issues[\$issue].designGate.currentVersion > .issues[\$issue].designGate.approvedVersion'"
+  "'$work/legion' state --json --port '$port_daemon' --operator-token-file '$work/operator-token' | jq -e --arg issue '$root3' '.issues[\$issue].designGate.currentVersion > .issues[\$issue].designGate.approvedVersion'"
 reclosed=$(daemon_state | jq -er --arg issue "$root3" '.issues[$issue].designGate.currentVersion')
 note "$root3's gate closed on spec version $reclosed while it stood in merging, and $repo#${pr_of[$root3]} is on its own base $gate_base"
 # The closed role message comes first: an instruction that reached the merger before it would be
@@ -1243,7 +1243,7 @@ held=$(gh -R "$repo" pr view "${pr_of[$root3]}" --json state,autoMergeRequest,is
 note "$root3's merger ended its turn on a WAITING line, and $repo#${pr_of[$root3]} stayed open with nothing armed or queued a minute later"
 dispatch_human POST "artifacts/$gate_artifact/reviews" '{"state":"approved"}' >/dev/null
 until_true 180 "the person's approval of version $reclosed to open $root3's gate" sh -c \
-  "'$work/legion' state --json --port '$port_daemon' | jq -e --arg issue '$root3' --argjson v '$reclosed' '.issues[\$issue].designGate.approvedVersion == \$v'"
+  "'$work/legion' state --json --port '$port_daemon' --operator-token-file '$work/operator-token' | jq -e --arg issue '$root3' --argjson v '$reclosed' '.issues[\$issue].designGate.approvedVersion == \$v'"
 opening="The design gate of $root3 opened: a person approved version $reclosed"
 until_true 600 "the opening of version $reclosed to reach $root3's merger" session_contains "$root3" merger "$opening"
 how="a task"

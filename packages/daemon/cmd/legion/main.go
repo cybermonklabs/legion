@@ -1671,11 +1671,12 @@ func terminalText(text string) string {
 }
 
 // stateAddress is where a daemon answers: the configured bind and port, with --port overriding
-// the port. --port on its own reads a daemon on this box without a configuration to load, which
-// is how a proof script reads a legion whose file it did not write. A wildcard bind is dialled
-// the same way `legion status` dials it — one rule for both commands that read a configured
-// bind. The file is read by the validating loader: finding an address is no reason to run both
-// GitHub Apps' private_key_command, which config.Load does on every read.
+// the port. --port on its own finds a daemon on this box without a configuration to load; it
+// reads no operator_token_file, so a proof script that did not write the daemon's file passes
+// --operator-token-file with it for the bearer the state read needs (stateBearer). A wildcard
+// bind is dialled the same way `legion status` dials it — one rule for both commands that read a
+// configured bind. The file is read by the validating loader: finding an address is no reason to
+// run both GitHub Apps' private_key_command, which config.Load does on every read.
 func stateAddress(configPath string, port int) (string, error) {
 	if configPath == "" && port != 0 {
 		return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), nil

@@ -3962,7 +3962,7 @@ Two such sentences are quoted below, each with the symbols of the source that wr
 export LEGION_E2E_REPO_T=<owner>/<toolchain repo> LEGION_E2E_REPO_C=<owner>/<consumer repo>
 export LEGION_E2E_PIN_FILE=<path inside C that pins T's commit>
 export LEGION_E2E_REPO_X=<owner>/<negative control repo> LEGION_E2E_REPO_O=<second owner>/<repo>
-export LEGION_E2E_DAEMON_URL=http://127.0.0.1:<port> DISPATCH_URL=<dispatch API root> DISPATCH_TOKEN_FILE=<0600 file>
+export LEGION_E2E_DAEMON_URL=http://127.0.0.1:<port> LEGION_E2E_DAEMON_TOKEN_FILE=<file holding the daemon's operator_token_file or state_token_file bearer> DISPATCH_URL=<dispatch API root> DISPATCH_TOKEN_FILE=<0600 file>
 export MULTIREPO_EVIDENCE_DIR=<dir kept for the PR body>
 bash scripts/e2e/multi-repo-acceptance.sh record-head "$LEGION_E2E_REPO_T"
 bash scripts/e2e/multi-repo-acceptance.sh children <parent KEY>
@@ -3985,9 +3985,9 @@ then it refuses naming the first required variable that is unset, refuses a valu
 `second-owner` also needs `python3` on the pod's own `PATH`, never the operator's:
 the worker image the `roles` container runs is checked for it at boot (`internal/capabilities/image.go`), so it is never an operator dependency to install.
 There is no `dispatch` CLI dependency at all: Dispatch reads go straight to its own JSON API with the bearer `DISPATCH_TOKEN_FILE` holds.
-That bearer never appears in any process's argv (`/proc/<pid>/cmdline` is world-readable):
-it reaches `curl` through a `-K` config file (`mktemp`, `chmod 600`, one `header = "Authorization: Bearer <token>"` line).
-An `INT` or `TERM` on the whole process group (a terminal's Ctrl-C) or on the script's own pid alone removes that file and a raw-fetch temp file mid-write and stops the script with the shell's conventional 130/143:
+That bearer, and the daemon's bearer `LEGION_E2E_DAEMON_TOKEN_FILE` holds, never appear in any process's argv (`/proc/<pid>/cmdline` is world-readable):
+each reaches `curl` through a `-K` config file of its own (`mktemp`, `chmod 600`, one `header = "Authorization: Bearer <token>"` line).
+An `INT` or `TERM` on the whole process group (a terminal's Ctrl-C) or on the script's own pid alone removes those config files and a raw-fetch temp file mid-write and stops the script with the shell's conventional 130/143:
 `raw_fetch` arms its own local traps around each fetch, since most calls run inside a `$(…)` subshell, where a variable a signal handler reads in the parent is never set, and restores the script's standing handlers before returning.
 The script never touches a shared session-state root.
 
@@ -6733,7 +6733,7 @@ The driver starts Dispatch from this checkout (`startScratchDispatchOn`), on a d
 It boots the whole daemon through `run`, the function `legion start` calls, with `dispatch_url` at that server and an admission cap of three, its project declaring the experiment `planning` at mode `on` and unit `issue`, with the arm `a` (`plan: owner`) and the arm `b` (`plan: default`); the daemon consumes Dispatch's events from the broker, so it records and draws each issue when the person hands it over.
 Each issue is created by a session with the `legion` label and handed to Legion as the person's `todo` through Dispatch's API, and its gate is registered by its architect and approved by the person.
 Its owner writes `plan.md` with the real `dispatch` CLI (`bun packages/envoy-client/bin/dispatch.ts artifact --issue <KEY> --name plan.md --content …`), run as a session with the server's agent token, and gives it with `POST /legion/v1/plans/register`, as the architect's plugin does.
-The operator reads the groups with the `legion` this checkout builds (`legion state`, with `LEGION_DAEMON_URL` at the daemon).
+The operator reads the groups with the `legion` this checkout builds (`legion state --operator-token-file <the daemon's operator_token_file>`, with `LEGION_DAEMON_URL` at the daemon), since the daemon serves its state only to a caller that presents its credential.
 
 | step | driven by | read back as |
 | :--- | :--- | :--- |
