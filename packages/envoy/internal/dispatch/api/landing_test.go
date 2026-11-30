@@ -536,6 +536,8 @@ const (
 // (routeRosterTimeout) passes, and a landing that starts after that reads the stored silence as
 // the failure it is rather than waiting out landingServiceBound.
 func TestLandingDoesNotWaitOnASilentListenerOrBroker(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault) and holds each landing to a
+	// wall-clock bound, landingServiceBound plus landingServiceTestMargin.
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	listenerURL, _ := silentService(t)
@@ -657,6 +659,7 @@ func TestLandingDoesNotWaitOnASilentListenerOrBroker(t *testing.T) {
 // failed. A part that did fail is still named, which the last case proves with a listener that
 // refuses its interests list.
 func TestLandingWarnsOfNoPartANotFoundAnswerLeftOut(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	listenerURL, listener := newFakeListener(t, nil, nil)
@@ -721,6 +724,7 @@ func TestLandingWarnsOfNoPartANotFoundAnswerLeftOut(t *testing.T) {
 // routes the parts stand in for. The listener here holds every read, and the request is cancelled
 // the moment a read reaches it, so every part read after that meets the request's end.
 func TestLandingWarnsOfNoPartACancelledRequestLeftOut(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	listenerURL, reached := silentService(t)
