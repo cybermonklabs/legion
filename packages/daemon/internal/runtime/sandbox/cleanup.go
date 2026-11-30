@@ -5,10 +5,11 @@ import (
 	"fmt"
 	"time"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 // CleanupTree deletes every issue Sandbox of tree, and with each the role Secrets it owns and the
@@ -37,7 +38,7 @@ func (r *Runtime) CleanupTree(ctx context.Context, tree string) error {
 		}
 		for _, object := range sandboxes {
 			err := r.deleteSandbox(ctx, object)
-			if apierrors.IsConflict(err) {
+			if fault.Kubernetes(fault.KubeSandboxDelete, err).RecognizedTransient() {
 				select {
 				case <-ctx.Done():
 					return ctx.Err()
@@ -94,8 +95,9 @@ func (r *Runtime) deleteSandbox(ctx context.Context, object *unstructured.Unstru
 		Preconditions:     &metav1.Preconditions{UID: &uid, ResourceVersion: &version},
 	}
 	err = r.sandboxClient().Delete(ctx, name, options)
-	if err != nil && !apierrors.IsNotFound(err) {
-		if apierrors.IsConflict(err) {
+	class := fault.Kubernetes(fault.KubeSandboxDelete, err)
+	if err != nil && class.Class != fault.Gone {
+		if class.RecognizedTransient() {
 			return err
 		}
 		return fmt.Errorf("delete Sandbox %s: %w", name, err)
@@ -193,13 +195,13 @@ func recordsRelease(u *unstructured.Unstructured, uid types.UID) bool {
 func (r *Runtime) deleteStoredSandbox(ctx context.Context, name string) error {
 	for {
 		object, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
+		if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
 			return nil
 		}
 		if err != nil {
 			return fmt.Errorf("read sandbox %s: %w", name, err)
 		}
-		if err := r.deleteSandbox(ctx, object); !apierrors.IsConflict(err) {
+		if err := r.deleteSandbox(ctx, object); !fault.Kubernetes(fault.KubeSandboxDelete, err).RecognizedTransient() {
 			return err
 		}
 		select {
@@ -216,7 +218,7 @@ func (r *Runtime) awaitSandboxDeleted(ctx context.Context, name string) error {
 	defer deadline.Stop()
 	for {
 		_, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
+		if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
 			return nil
 		}
 		if err != nil {

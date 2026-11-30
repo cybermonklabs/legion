@@ -17,11 +17,15 @@ import (
 )
 
 const (
-	daemonModule  = "github.com/sjawhar/legion/daemon"
-	faultPath     = daemonModule + "/internal/fault"
-	pgconnPath    = "github.com/jackc/pgx/v5/pgconn"
-	pgerrcodePath = "github.com/jackc/pgerrcode"
-	unixPath      = "golang.org/x/sys/unix"
+	daemonModule     = "github.com/sjawhar/legion/daemon"
+	faultPath        = daemonModule + "/internal/fault"
+	pgconnPath       = "github.com/jackc/pgx/v5/pgconn"
+	pgerrcodePath    = "github.com/jackc/pgerrcode"
+	unixPath         = "golang.org/x/sys/unix"
+	kubeErrorsPath   = "k8s.io/apimachinery/pkg/api/errors"
+	metaV1Path       = "k8s.io/apimachinery/pkg/apis/meta/v1"
+	natsPath         = "github.com/nats-io/nats.go"
+	listenerWirePath = "github.com/sjawhar/envoy/listenerwire"
 )
 
 // boundaryRead is one decision input, at the identifier that reads it.
@@ -41,6 +45,9 @@ var boundaryChecks = []struct {
 	{name: "PostgreSQL", read: postgresReads},
 	{name: "/proc", read: procReads, exempt: exemptProcRead},
 	{name: "provider", read: providerReads},
+	{name: "Kubernetes", read: kubernetesReads},
+	{name: "NATS", read: natsReads},
+	{name: "Envoy", read: envoyReads, exempt: exemptEnvoyRead},
 }
 
 // TestNoCodeOutsideABoundaryPolicyReadsItsCodes checks every daemon package in
@@ -130,6 +137,29 @@ func plantedSQLStateText(err error) string {
 }
 `, []string{"PostgreSQL: fault.SQLState", "PostgreSQL: fault.SQLState"})
 	})
+	t.Run("planted Kubernetes, NATS and Envoy decisions", func(t *testing.T) {
+		checkPlantedBoundaryReads(t, fset, imports, "internal/notify/planted_listener.go", `package notify
+import (
+    "errors"
+    web "net/http"
+    bus "github.com/nats-io/nats.go"
+    js "github.com/nats-io/nats.go/jetstream"
+    kube "k8s.io/apimachinery/pkg/api/errors"
+    meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+func planted(err error, status meta.Status, reply *web.Response) bool {
+    status.Reason = ""
+    _ = reply.StatusCode
+    _ = bus.ErrNoServers
+    if kube.IsNotFound(err) || kube.ReasonForError(err) == status.Reason { return true }
+    if errors.Is(err, bus.ErrNoServers) || err == js.ErrConsumerNotFound { return true }
+    if int(reply.StatusCode) == 404 { return true }
+    switch reply.StatusCode { case 200: return true }
+    return false
+}
+`, []string{"Kubernetes: errors.IsNotFound", "Kubernetes: errors.ReasonForError", "Kubernetes: v1.Status.Reason",
+			"NATS: nats.ErrNoServers", "NATS: jetstream.ErrConsumerNotFound", "Envoy: http.Response.StatusCode", "Envoy: http.Response.StatusCode"})
+	})
 
 	cmd := exec.Command("go", "list", "-f", "{{.ImportPath}}\t{{.Dir}}", "../../...")
 	out, err := cmd.Output()
@@ -171,6 +201,9 @@ func checkPlantedBoundaryReads(t *testing.T, fset *token.FileSet, imports types.
 		t.Fatal(err)
 	}
 	path := daemonModule + "/internal/supervise"
+	if strings.HasPrefix(file, "internal/notify/") {
+		path = daemonModule + "/internal/notify"
+	}
 	pkg, err := testtypes.CheckFiles(fset, imports, path, []*ast.File{f})
 	if err != nil {
 		t.Fatal(err)
@@ -505,6 +538,73 @@ func providerStatusField(info *types.Info, expr ast.Expr) (boundaryRead, bool) {
 		}
 	}
 	return boundaryRead{}, false
+}
+
+func kubernetesReads(info *types.Info, n ast.Node) []boundaryRead {
+	switch n := n.(type) {
+	case *ast.Ident:
+		if fn, ok := info.Uses[n].(*types.Func); ok && inPackage(fn, kubeErrorsPath) &&
+			(strings.HasPrefix(fn.Name(), "Is") || fn.Name() == "ReasonForError") {
+			return []boundaryRead{{n.Pos(), "errors." + fn.Name()}}
+		}
+	case *ast.SelectorExpr:
+		if n.Sel.Name == "Reason" && fieldOf(info, n, metaV1Path, "Status") {
+			return []boundaryRead{{n.Sel.Pos(), "v1.Status.Reason"}}
+		}
+	}
+	return nil
+}
+
+func natsReads(info *types.Info, n ast.Node) []boundaryRead {
+	exprs := comparedOperands(n)
+	if call, ok := n.(*ast.CallExpr); ok && isFunc(objectOf(info, call.Fun), "errors", "Is") {
+		exprs = call.Args
+	}
+	var found []boundaryRead
+	for _, expr := range exprs {
+		x := boundaryOperand(info, expr)
+		if v, ok := objectOf(info, x).(*types.Var); ok && strings.HasPrefix(v.Name(), "Err") &&
+			(inPackage(v, natsPath) || inPackage(v, natsPath+"/jetstream")) {
+			found = append(found, boundaryRead{identifierPos(x), v.Pkg().Name() + "." + v.Name()})
+		}
+	}
+	return found
+}
+
+// Only notify and the controller liveness probe use HTTP for this boundary.
+// Other HTTP clients have their own policy rows. Copying a status to a log,
+// error or classifier does not decide from it.
+func envoyReads(info *types.Info, n ast.Node) []boundaryRead {
+	if call, ok := n.(*ast.CallExpr); ok && isFunc(objectOf(info, call.Fun), listenerWirePath, "Outage") {
+		return []boundaryRead{{identifierPos(call.Fun), "listenerwire.Outage"}}
+	}
+	var fields, constants []boundaryRead
+	for _, expr := range comparedOperands(n) {
+		x := boundaryOperand(info, expr)
+		if s, ok := x.(*ast.SelectorExpr); ok && s.Sel.Name == "StatusCode" && fieldOf(info, s, "net/http", "Response") {
+			fields = append(fields, boundaryRead{s.Sel.Pos(), "http.Response.StatusCode"})
+		}
+		if c, ok := objectOf(info, x).(*types.Const); ok && inPackage(c, "net/http") && strings.HasPrefix(c.Name(), "Status") {
+			constants = append(constants, boundaryRead{identifierPos(x), "http." + c.Name()})
+		}
+	}
+	if len(fields) != 0 {
+		return fields
+	}
+	return constants
+}
+
+func exemptEnvoyRead(info *types.Info, stack []ast.Node, read boundaryRead) bool {
+	if read.name == "listenerwire.Outage" {
+		return false
+	}
+	for _, parent := range stack {
+		if decl, ok := parent.(*ast.FuncDecl); ok {
+			fn, _ := info.Defs[decl.Name].(*types.Func)
+			return !(inPackage(fn, daemonModule+"/internal/notify") || inPackage(fn, daemonModule+"/internal/controller") && fn.Name() == "Probe")
+		}
+	}
+	return true
 }
 
 // fieldOf also recognizes a promoted field of the original struct type.

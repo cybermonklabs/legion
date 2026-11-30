@@ -14,12 +14,12 @@ import (
 
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -902,7 +902,7 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, st
 	backstop := launcherBackstop(start, r.bootTimeout, r.ProvisionBound())
 	err := r.await(ctx, backstop, what, func(context.Context) (bool, error) {
 		view, err := r.view(loc.Sandbox.Name)
-		if serverBusy(err) && r.clock.Now().Before(deadline) {
+		if fault.Kubernetes(fault.KubeResend, err).RecognizedTransient() && r.clock.Now().Before(deadline) {
 			// A store whose list or watch the API server answers overloaded is waited out within the
 			// wait's deadline, as the launch's own requests are (resend): the informer lists and
 			// watches again by itself.
@@ -1027,9 +1027,9 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 	tree := r.labels(l)[labelTree]
 	for {
 		u, err := r.sandboxClient().Get(ctx, l.name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
+		if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
 			created, err := r.createSandbox(ctx, l)
-			if apierrors.IsAlreadyExists(err) && r.clock.Now().Before(deadline) {
+			if fault.Kubernetes(fault.KubeSandboxCreate, err).RecognizedTransient() && r.clock.Now().Before(deadline) {
 				continue
 			}
 			if err != nil {
@@ -1075,7 +1075,7 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 			r.log.Info("sandbox runtime: relabelling a sandbox for its issue's new tree, keeping the Sandbox",
 				"sandbox", l.name, "uid", s.UID, "tree", s.Labels[labelTree], "for", tree, "operatingMode", s.mode())
 			relabelled, err := r.patch(ctx, s, ops...)
-			if apierrors.IsInvalid(err) && r.clock.Now().Before(deadline) {
+			if fault.Kubernetes(fault.KubeSandboxPatch, err).RecognizedTransient() && r.clock.Now().Before(deadline) {
 				// The fence's test failed: the Sandbox changed since the read, or this patch, sent
 				// again after an overloaded answer (resend), was already applied. Read it again and
 				// decide from what it holds now; one still at the tested resourceVersion refused the
@@ -1091,7 +1091,7 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 		r.log.Info("sandbox runtime: waiting out a sandbox being deleted", "sandbox", l.name, "uid", s.UID)
 		gone := func(ctx context.Context) (bool, error) {
 			current, err := r.sandboxClient().Get(ctx, l.name, metav1.GetOptions{})
-			if apierrors.IsNotFound(err) {
+			if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
 				return true, nil
 			}
 			return err == nil && current.GetUID() != s.UID, err
@@ -1306,7 +1306,7 @@ func (r *Runtime) createSandbox(ctx context.Context, l launch) (*sandbox, error)
 		return nil, err
 	}
 	created, err := r.sandboxClient().Create(ctx, object, metav1.CreateOptions{})
-	if held != "" && (err == nil || apierrors.IsAlreadyExists(err)) {
+	if held != "" && (err == nil || fault.Kubernetes(fault.KubeSandboxCreate, err).RecognizedTransient()) {
 		r.unstrand(l.name)
 	}
 	if err != nil {
@@ -1353,7 +1353,7 @@ func (r *Runtime) awaitPodGone(ctx context.Context, s *sandbox) (map[types.UID]b
 			return false, nil
 		}
 		pod, err := r.kube.CoreV1().Pods(r.namespace).Get(ctx, s.Name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
+		if fault.Kubernetes(fault.KubePodGet, err).Class == fault.Gone {
 			return true, nil
 		}
 		if err != nil {
@@ -1399,7 +1399,7 @@ func (r *Runtime) awaitNewPod(ctx context.Context, s *sandbox, old map[types.UID
 			return false, nil
 		}
 		held, err := r.kube.CoreV1().Pods(r.namespace).Get(ctx, s.Name, metav1.GetOptions{})
-		if err != nil && !apierrors.IsNotFound(err) {
+		if err != nil && fault.Kubernetes(fault.KubePodGet, err).Class != fault.Gone {
 			return false, err
 		}
 		if err != nil || held.UID != pod.UID || held.DeletionTimestamp != nil {
@@ -1631,7 +1631,7 @@ func (r *Runtime) secretMeta(s *sandbox, l launch, name string) metav1.ObjectMet
 // before the launch goes on from it, as bindLauncherSecrets reads again after a conflict.
 func (r *Runtime) upsertSecret(ctx context.Context, want corev1.Secret) error {
 	err := r.writeSecret(ctx, want)
-	if apierrors.IsAlreadyExists(err) || apierrors.IsConflict(err) {
+	if fault.Kubernetes(fault.KubeSecretUpsert, err).RecognizedTransient() {
 		err = r.writeSecret(ctx, want)
 	}
 	return err
@@ -1641,7 +1641,7 @@ func (r *Runtime) writeSecret(ctx context.Context, want corev1.Secret) error {
 	secrets := r.kube.CoreV1().Secrets(r.namespace)
 	existing, err := secrets.Get(ctx, want.Name, metav1.GetOptions{})
 	switch {
-	case apierrors.IsNotFound(err):
+	case fault.Kubernetes(fault.KubeSecretGet, err).Class == fault.Gone:
 		_, err = secrets.Create(ctx, &want, metav1.CreateOptions{})
 		return err
 	case err != nil:
@@ -1659,7 +1659,7 @@ func (r *Runtime) writeSecret(ctx context.Context, want corev1.Secret) error {
 	default:
 		uid := existing.UID
 		if err := secrets.Delete(ctx, want.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}}); err != nil &&
-			!apierrors.IsNotFound(err) {
+			fault.Kubernetes(fault.KubeSecretDelete, err).Class != fault.Gone {
 			return err
 		}
 		_, err = secrets.Create(ctx, &want, metav1.CreateOptions{})

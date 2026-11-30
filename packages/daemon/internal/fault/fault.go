@@ -64,6 +64,10 @@ func (e *Error) Error() string {
 // Unwrap returns the original error.
 func (e *Error) Unwrap() error { return e.Err }
 
+// RecognizedTransient distinguishes a named retry condition from the unknown
+// default, for callers that retry only a specific answer in place.
+func (e Error) RecognizedTransient() bool { return e.Class == Transient && e.Code != UnknownCode }
+
 // UnknownCode is the recorded code for a failure no policy knows.
 const UnknownCode = "unknown"
 
@@ -113,5 +117,9 @@ type Operation struct {
 
 // Operations lists the operations of every boundary. The returned slices belong to the caller.
 func Operations() []Operation {
-	return append(append(postgresOperations(), procOperations()...), providerOperations()...)
+	ops := append(postgresOperations(), procOperations()...)
+	ops = append(ops, providerOperations()...)
+	ops = append(ops, kubernetesOperations()...)
+	ops = append(ops, natsOperations()...)
+	return append(ops, envoyOperations()...)
 }

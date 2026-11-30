@@ -5,10 +5,10 @@ import (
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -105,7 +105,7 @@ func (r *Runtime) endIssuePod(ctx context.Context, issue, tree string, authorize
 	// this call refuses commits nothing. The turn keeps every launch of the issue out, so the steps
 	// below act on this read.
 	object, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
+	if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
 		// A Sandbox already gone is done, and authorize is still asked: the caller acts on its
 		// answer as on the answer for a pod that this call takes. A close then ends the pause's
 		// hold on the pod; a release ends it too, and records itself where its rule says so.
@@ -183,7 +183,7 @@ func (r *Runtime) endIssuePod(ctx context.Context, issue, tree string, authorize
 func (r *Runtime) deleteIssueSecrets(ctx context.Context, name string) error {
 	secrets := r.kube.CoreV1().Secrets(r.namespace)
 	remove := func(secret string) error {
-		if err := secrets.Delete(ctx, secret, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+		if err := secrets.Delete(ctx, secret, metav1.DeleteOptions{}); err != nil && fault.Kubernetes(fault.KubeSecretDelete, err).Class != fault.Gone {
 			return fmt.Errorf("delete Secret %s: %w", secret, err)
 		}
 		return nil

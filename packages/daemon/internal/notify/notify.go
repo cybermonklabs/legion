@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -65,7 +66,7 @@ var ErrHolderUnresponsive = errors.New("the role's holder is unresponsive")
 const (
 	ReasonHolderLapsed = roleholder.HolderLapsed
 	StateLive          = "live"
-	StateUnresponsive  = "unresponsive"
+	StateUnresponsive  = fault.EnvoyUnresponsive
 )
 
 // The reasons of a role publish the listener answers 504 (ErrNotDelivered). ReasonReceiptTimeout
@@ -74,8 +75,8 @@ const (
 // says the listener found no live holder to forward to, could not read the role or session in
 // time, or could not show that a forward reached the server, which a hub that is down gives.
 const (
-	ReasonReceiptTimeout = "receipt_timeout"
-	ReasonDeliveryFailed = "delivery_failed"
+	ReasonReceiptTimeout = fault.EnvoyReceiptTimeout
+	ReasonDeliveryFailed = fault.EnvoyDeliveryFailed
 )
 
 // ErrNotDelivered is a role publish the listener answered 504: it forwarded the message to the
@@ -119,19 +120,7 @@ func (e ErrRefusedByHolder) Error() string {
 // refusalBodyLimit as the refusal is. Sending it again changes nothing until an operator changes the
 // listener's grant. Any other 403 (one whose error does not open with the prefix, or whose body is
 // not JSON, as a proxy in front of the listener could write) stays a plain refusal, retried.
-type ErrPublishDenied struct {
-	Message string
-}
-
-// publishDeniedPrefix mirrors the listener's publishDeniedPrefix (packages/envoy/cmd/listener/api.go),
-// the opening of every answer it gives a publish its own NATS grant denies. Every listener since
-// sjawhar/legion#2167, which added the prefix, writes it, so a daemon that takes this release before
-// its listeners reads their denials too.
-const publishDeniedPrefix = "envoy: the message bus denied the publish under this listener's own permissions"
-
-func (e ErrPublishDenied) Error() string {
-	return fmt.Sprintf("the listener's NATS grant denied the forward (%s)", e.Message)
-}
+type ErrPublishDenied = fault.EnvoyPublishDenied
 
 // ErrMessageRefused is a publish the listener answered 400 or 413 with an error of its own
 // ({"error": ...}, writeJSONError and writeNATSError, packages/envoy/cmd/listener/api.go): it
@@ -140,14 +129,7 @@ func (e ErrPublishDenied) Error() string {
 // however often it is sent. Status is the answer's status and Message its error, bounded by
 // refusalBodyLimit as the refusal is. A 400 or 413 whose body is not such an error, as a proxy in
 // front of the listener could write, stays a plain refusal, retried.
-type ErrMessageRefused struct {
-	Status  int
-	Message string
-}
-
-func (e ErrMessageRefused) Error() string {
-	return fmt.Sprintf("the listener refused the message itself (%d: %s)", e.Status, e.Message)
-}
+type ErrMessageRefused = fault.EnvoyMessageRefused
 
 // RoleTopicPrefix is the Envoy subject a role token is reached on (ROLE_TOPIC_PREFIX,
 // packages/contracts/src/subject.ts): a notice goes to its architect's, a review-stuck notice names
@@ -281,10 +263,15 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 		return published{}, fmt.Errorf("publish notice to %s: %w", topic, redact.RequestError(listenerServer, route, err))
 	}
 	defer response.Body.Close()
-	if response.StatusCode == http.StatusOK {
-		return published{holder: storedFor(response.Body)}, nil
+	op := fault.EnvoyPublish
+	if keep {
+		op = fault.EnvoyPublishKept
 	}
-	if keep && response.StatusCode == http.StatusAccepted {
+	answer, _ := fault.EnvoyStatus(op, response.StatusCode)
+	switch answer {
+	case fault.EnvoyWithBody:
+		return published{holder: storedFor(response.Body)}, nil
+	case fault.EnvoyKept:
 		return published{kept: true}, nil
 	}
 	answered, cut, readErr := redact.ReadBounded(response.Body, refusalBodyLimit)
@@ -294,7 +281,7 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 		return published{}, unreadAnswer("publish notice to "+topic, response.Status, readErr)
 	}
 	refusal := fmt.Errorf("publish notice to %s: listener returned %s: %s", topic, response.Status, excerpt(answered, cut))
-	return published{}, publishRefusal(response.StatusCode, answered, refusal)
+	return published{}, publishRefusal(op, response.StatusCode, answered, refusal)
 }
 
 // storedFor is the session a publish's 200 names as the holder the listener stored the message
@@ -315,48 +302,25 @@ func storedFor(body io.Reader) string {
 	return answer.Holder
 }
 
-// publishRefusal is the error a refused publish reads as: refusal, wrapping the error its body
-// names where the body is the listener's own refusal for its status (listenerwire). A 404 is
-// listenerwire.RoleRefusal (writeRoleHolderError, packages/envoy/cmd/listener): ErrNoHolder, or
-// ErrHolderUnresponsive for a lapsed holder that is only unresponsive. A 504 is
-// listenerwire.RoleSendFailure: ErrNotDelivered for either of its reasons. A 403 is
-// listenerwire.CapabilityRefusal, ErrRefusedByHolder for reason capability, or else the
-// listenerwire.APIError of a forward the listener's own NATS grant denied, ErrPublishDenied. A 400
-// or a 413 is the listenerwire.APIError of a message the listener refused for itself,
-// ErrMessageRefused, which no retry of the same message cures. A listener of an earlier release
-// leaves some members out, which decodes as their zero values; a body that is not that JSON, as a
-// proxy in front of the listener could write, and every other status, is the plain refusal.
-func publishRefusal(status int, body []byte, refusal error) error {
-	switch status {
-	case http.StatusNotFound:
-		var answer listenerwire.RoleRefusal
-		if json.Unmarshal(body, &answer) != nil {
-			return refusal
+// publishRefusal keeps the publisher's typed errors and the original message.
+func publishRefusal(op fault.Op, status int, body []byte, refusal error) error {
+	failure := fault.EnvoyPublishFailure(op, status, body, refusal)
+	switch failure.Class {
+	case fault.Gone:
+		return fmt.Errorf("%w: %w", refusal, ErrNoHolder)
+	case fault.CallerFault:
+		return fmt.Errorf("%w: %w", refusal, ErrRefusedByHolder{Holder: failure.Holder})
+	case fault.Permanent:
+		if failure.Code == fault.EnvoyPublishDeniedCode {
+			return fmt.Errorf("%w: %w", refusal, ErrPublishDenied{Message: failure.Message})
 		}
-		switch {
-		case answer.Reason == ReasonHolderLapsed && answer.HolderState == StateUnresponsive:
+		return fmt.Errorf("%w: %w", refusal, ErrMessageRefused{Status: status, Message: failure.Message})
+	case fault.Transient:
+		switch failure.Code {
+		case fault.EnvoyHolderUnresponsive:
 			return fmt.Errorf("%w: %w", refusal, ErrHolderUnresponsive)
-		case roleholder.IsNoHolderReason(string(answer.Reason)):
-			return fmt.Errorf("%w: %w", refusal, ErrNoHolder)
-		}
-	case http.StatusGatewayTimeout:
-		var answer listenerwire.RoleSendFailure
-		if json.Unmarshal(body, &answer) == nil && (answer.Reason == ReasonReceiptTimeout || answer.Reason == ReasonDeliveryFailed) {
-			return fmt.Errorf("%w: %w", refusal, ErrNotDelivered{Reason: answer.Reason, Holder: answer.Holder, EventID: answer.EventID})
-		}
-	case http.StatusForbidden:
-		var capability listenerwire.CapabilityRefusal
-		if json.Unmarshal(body, &capability) == nil && capability.Reason == "capability" {
-			return fmt.Errorf("%w: %w", refusal, ErrRefusedByHolder{Holder: capability.Holder})
-		}
-		var denied listenerwire.APIError
-		if json.Unmarshal(body, &denied) == nil && strings.HasPrefix(denied.Error, publishDeniedPrefix) {
-			return fmt.Errorf("%w: %w", refusal, ErrPublishDenied{Message: denied.Error})
-		}
-	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
-		var refused listenerwire.APIError
-		if json.Unmarshal(body, &refused) == nil && refused.Error != "" {
-			return fmt.Errorf("%w: %w", refusal, ErrMessageRefused{Status: status, Message: refused.Error})
+		case ReasonReceiptTimeout, ReasonDeliveryFailed:
+			return fmt.Errorf("%w: %w", refusal, ErrNotDelivered{Reason: failure.Code, Holder: failure.Holder, EventID: failure.EventID})
 		}
 	}
 	return refusal
@@ -436,8 +400,8 @@ func (p *HTTPPublisher) ReadSessionRegistration(ctx context.Context, session str
 		return SessionRegistration{}, fmt.Errorf("read the registration of session %s: %w", session, redact.RequestError(listenerServer, target, err))
 	}
 	defer response.Body.Close()
-	switch response.StatusCode {
-	case http.StatusOK:
+	answer, failure := fault.EnvoyStatus(fault.EnvoyRegistrationGet, response.StatusCode)
+	if answer == fault.EnvoyWithBody {
 		// Read whole within answerBodyLimit and then unmarshalled, rather than decoded off the
 		// stream: the read drains the body, so this connection is reused for the delete that
 		// follows.
@@ -450,7 +414,8 @@ func (p *HTTPPublisher) ReadSessionRegistration(ctx context.Context, session str
 			return SessionRegistration{}, fmt.Errorf("read the registration of session %s: %w", session, err)
 		}
 		return SessionRegistration{Registered: true, ClientInstanceID: entry.ClientInstanceID, LastSeen: entry.LastSeen}, nil
-	case http.StatusNotFound:
+	}
+	if failure.Class == fault.Gone {
 		return SessionRegistration{}, nil
 	}
 	body, cut, _ := redact.ReadBounded(response.Body, refusalBodyLimit)
@@ -495,7 +460,8 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder, st
 	refused := func(reason string) error {
 		return fmt.Errorf("look up the holder of role %s: %w", role, &RoleLookupRefused{Status: response.StatusCode, Reason: reason})
 	}
-	if response.StatusCode == http.StatusOK {
+	answerKind, failure := fault.EnvoyStatus(fault.EnvoyRoleLookup, response.StatusCode)
+	if answerKind == fault.EnvoyWithBody {
 		body, cut, readErr := redact.ReadBounded(response.Body, answerBodyLimit)
 		if readErr != nil {
 			return "", "", unreadAnswer("look up the holder of role "+role, response.Status, readErr)
@@ -507,7 +473,7 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder, st
 		return answer.Holder, cmp.Or(string(answer.HolderState), StateLive), nil
 	}
 	body, cut, readErr := redact.ReadBounded(response.Body, refusalBodyLimit)
-	if response.StatusCode == http.StatusNotFound {
+	if answerKind == fault.EnvoyRoleRefusal {
 		if readErr != nil {
 			return "", "", unreadAnswer("look up the holder of role "+role, response.Status, readErr)
 		}
@@ -523,7 +489,7 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder, st
 		}
 		return "", "", refused(fmt.Sprintf("the listener's 404 names no holder and gives reason %q, not %q: %s", refusal.Reason, roleholder.Unclaimed, excerpt(body, cut)))
 	}
-	if listenerwire.Outage(response.StatusCode) {
+	if failure.Class == fault.Transient {
 		return "", "", fmt.Errorf("look up the holder of role %s: listener returned %s: %s", role, response.Status, excerpt(body, cut))
 	}
 	return "", "", refused(fmt.Sprintf("listener returned %s: %s", response.Status, excerpt(body, cut)))
@@ -638,8 +604,8 @@ func (p *HTTPPublisher) DeleteSession(ctx context.Context, session string, condi
 		return SessionDeleted{}, fmt.Errorf("delete session %s: %w", session, redact.RequestError(listenerServer, target, err))
 	}
 	defer response.Body.Close()
-	switch response.StatusCode {
-	case http.StatusOK:
+	answer, failure := fault.EnvoyStatus(fault.EnvoyRegistrationDelete, response.StatusCode)
+	if answer == fault.EnvoyWithBody {
 		// Only an answer that says whether it deleted is read as one: a 200 with no body at
 		// all is the unconditional delete of a listener that judges no condition, which
 		// removed the registration, and so is any other body this route never writes. A body
@@ -654,7 +620,8 @@ func (p *HTTPPublisher) DeleteSession(ctx context.Context, session string, condi
 			return SessionDeleted{Deleted: *kept.Deleted, Reason: kept.Reason}, nil
 		}
 		return SessionDeleted{Deleted: true}, nil
-	case http.StatusNoContent, http.StatusNotFound:
+	}
+	if answer == fault.EnvoyNoContent || failure.Class == fault.Gone {
 		return SessionDeleted{Deleted: true}, nil
 	}
 	body, cut, _ := redact.ReadBounded(response.Body, refusalBodyLimit)

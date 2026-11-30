@@ -4,10 +4,8 @@
 package natsauth
 
 import (
-	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"regexp"
 	"slices"
 	"strings"
@@ -306,7 +304,7 @@ func LogEvents(log *slog.Logger) nats.Option {
 		// Connect has set the servers by the time an option runs (nats.Connect).
 		servers := slices.Clone(o.Servers)
 		o.AsyncErrorCB = func(_ *nats.Conn, sub *nats.Subscription, err error) {
-			if !errors.Is(err, nats.ErrPermissionViolation) {
+			if fault.NATS(fault.NATSAsync, err).Class != fault.Permanent {
 				subject := ""
 				if sub != nil {
 					subject = sub.Subject
@@ -361,38 +359,11 @@ func WithLastError(err error, conn *nats.Conn) error {
 	return err
 }
 
-// Unreachable reports whether err means NATS is not reachable yet, as against a misconfiguration
-// — a permission or an authorization violation the server itself refuses, a TLS alert, on the
-// handshake or on a later record (fault.TLSAlert: a server that demands a client certificate, say, or
-// speaks no TLS version this client does), or a malformed seed (userKey, before any dial is
-// attempted) — that no wait fixes. The alert is read before the dial's shape because crypto/tls
-// returns it as a *net.OpError too, which would otherwise read as a NATS not up yet and be waited
-// out forever.
-// Matched by concrete, named shapes only, never the net.Error interface: two unrelated
-// standard library types satisfy that interface without being network failures at all —
-// context.DeadlineExceeded and *url.Error — so a caller must never classify by the interface
-// alone. A permission violation reports its cause asynchronously and never closes the
-// connection, so the blocked call's own synchronous error is a bare context.DeadlineExceeded with
-// no sign of it, until a caller folds the connection's own LastError in first
-// (natsauth.WithLastError) — the errors.Is check above is what then recognizes it by name. A
-// bare context.DeadlineExceeded with nothing joined is refused by the same default a genuinely
-// unanswered call takes (a clustered JetStream that is itself unavailable, say): this package has
-// no way to tell that shape from an unjoined permission violation, so both are refused rather
-// than waited on.
-// It knows nothing of the credential, so an authorization violation is a misconfiguration here
-// whatever was presented, as it is for a seed and for no credential; the start's wait with the
-// daemon's service token waits one out (Credential.WaitsOut, Refused), since the NATS auth service
-// refuses a token while it cannot read the key set of the token's issuer, and the server answers
-// that refusal as it answers every other.
+// Unreachable reports whether the NATS connection policy recognizes a fault
+// that can clear by waiting. Join the connection's last error first when
+// available (WithLastError).
 func Unreachable(err error) bool {
-	if errors.Is(err, nats.ErrPermissionViolation) || errors.Is(err, nats.ErrAuthorization) || fault.TLSAlert(err) {
-		return false
-	}
-	if errors.Is(err, nats.ErrNoServers) {
-		return true
-	}
-	var opErr *net.OpError
-	return errors.As(err, &opErr)
+	return fault.NATS(fault.NATSConnect, err).RecognizedTransient()
 }
 
 // PublicKey is the public key of the nkey user seed is the seed of, a seed Seed answered: what a
