@@ -96,6 +96,7 @@ CODEOWNERS     quality-class=config
 packages/pi-legion/scripts/**/*.go                 quality-class=go-script
 .github/changelog-packages                         quality-class=config
 .github/scripts/ci-reads-convert                   quality-class=python
+.github/scripts/ci-router-carry                    quality-class=python
 docs/site/media/broker/agent/bashrc                quality-class=shell
 packages/envoy/scripts/airlock/credential-helper   quality-class=shell
 packages/envoy/scripts/with-envoy-secrets          quality-class=shell
