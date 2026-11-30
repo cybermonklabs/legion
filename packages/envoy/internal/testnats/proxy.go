@@ -120,20 +120,21 @@ func StartProxy(t testing.TB, target string, options ...ProxyOption) *Proxy {
 // and port the proxy listens on.
 func (p *Proxy) URL() string { return p.url }
 
-// SetLatency sets the round trip the proxy adds, as ProxyLatency does, for every chunk it reads from
-// now on; a chunk read before keeps the delay it was read with, and chunks are written on in the
-// order they were read. A test whose subject is what a client does over a slow link connects the
-// client first and then slows the link: nats-server closes a connection whose CONNECT has not come
-// by its auth timeout, 2 s by default (AUTH_TIMEOUT, server/const.go in v2.15.1), counted from
-// when it accepted the connection, and a connect through the latency spends one round trip of it
-// before its CONNECT arrives.
+// SetLatency sets the round trip the proxy adds, as ProxyLatency does. Each chunk takes the delay in
+// force when the proxy queues it, just after its read, so a chunk queued before the call keeps its
+// delay, and chunks are still written on in the order they were read. A test whose subject is what
+// a client does over a slow link connects the client first and then slows the link: nats-server
+// closes a connection that must authenticate when its CONNECT has not come by the auth timeout, 2 s
+// by default (AUTH_TIMEOUT, server/const.go in v2.15.1), armed once the server has sent the
+// connection its INFO, and a connect through the latency spends one round trip of that before its
+// CONNECT arrives.
 func (p *Proxy) SetLatency(rtt time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.delay = rtt / 2
 }
 
-// holding is the delay a chunk read now is held for (SetLatency).
+// holding is the delay a chunk queued now is held for (SetLatency).
 func (p *Proxy) holding() time.Duration {
 	p.mu.Lock()
 	defer p.mu.Unlock()
