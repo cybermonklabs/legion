@@ -581,6 +581,49 @@ func TestTheShortAnswerIsCheckedAgainstTheReadThatFillsItsBlock(t *testing.T) {
 	}
 }
 
+// TestTheShortAnswerBesideAChartItsReadCannotFillGivesTheCounts: the server drops a chart whose
+// spec names a table that the read it names does not hold (Block.Fill), so the reader is shown the
+// words alone. Where the run made that read and it holds the counts the question asks for, words
+// that give none of them are asked for once more, as they are beside a chart that read fills, and
+// the reader is shown the reply with the counts.
+func TestTheShortAnswerBesideAChartItsReadCannotFillGivesTheCounts(t *testing.T) {
+	const (
+		words   = "Show a chart of the DEMO project's issues by status."
+		noCount = "DEMO issues by status are counted in progress."
+		counts  = "DEMO has 3 issues in progress and 2 done."
+	)
+	// The read holds the table "statuses"; the first reply's chart names "by_status".
+	unfilled := goingtest.Block{Kind: going.BlockChart, Title: "DEMO by status",
+		Spec: `{"source":"read_progress","params":{"project":"DEMO"},"table":"by_status","x":"status","y":"count"}`}
+	chart := goingtest.Block{Kind: going.BlockChart, Title: "DEMO by status",
+		Spec: `{"source":"read_progress","params":{"project":"DEMO"},"table":"statuses","x":"status","y":"count"}`}
+	read := goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_read", Name: going.ReadProgress, Arguments: `{"project":"DEMO"}`}}}
+	model := goingtest.NewModel(t, read,
+		goingtest.Reply{Final: &goingtest.Final{Answer: noCount, Block: unfilled}, Chunk: 5},
+		goingtest.Reply{Final: &goingtest.Final{Answer: counts, Block: chart}, Chunk: 5})
+	answerer := testAnswerer(t, model, going.AnswererConfig{})
+	stream := &answerStream{}
+	request := testReads().request(words, stream)
+	request.Reads = map[string]going.ReadFunc{going.ReadProgress: func(context.Context, json.RawMessage) (going.Read, error) {
+		return going.Read{Tables: map[string][]map[string]any{"statuses": {
+			{"status": "in_progress", "count": 3},
+			{"status": "done", "count": 2},
+		}}}, nil
+	}}
+	if err := answerer.Run(t.Context(), request, stream.emit); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	stream.ended(t)
+	if got := model.Calls(); got != 3 {
+		t.Fatalf("model served %d calls, want 3: words that give none of the counts the read holds are asked for again, also beside a chart that names a table the read does not hold", got)
+	}
+	// The text frames escape every punctuation byte, the full stop among them.
+	if got, want := stream.text(), strings.ReplaceAll(counts, ".", `\.`); got != want {
+		t.Errorf("the reader was shown %q, want the reply with the counts alone, %q", got, want)
+	}
+}
+
 // TestTheShortAnswerOfNoAnswerBesideNoBlockIsAccepted: an answer that says Dispatch holds no answer
 // and draws no block is what the rules ask for where the items and reads hold none, so the run
 // accepts it at once, with one model call, and the reader is shown it whole once its reply ends.
