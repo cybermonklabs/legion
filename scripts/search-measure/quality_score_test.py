@@ -330,3 +330,26 @@ class ScoreCommandTest(unittest.TestCase):
         # The failed queries are misses: one of the three queries has a relevant item in its first 3.
         whole = next(line for line in measures if line.startswith("Part (a) whole:"))
         self.assertIn("success@3 0.333", whole)
+
+    def test_a_run_with_no_answer_for_a_query_of_the_set_does_not_score_it_as_a_silent_miss(self):
+        # SC2 of INFRA-6680's spec v12: the program runs every query of a set version, and a query
+        # that got no answer is named (in the tuning half) and counted. A saved run that holds no line
+        # for A003 (tuning half) scored it as an empty answer with "failed 0" on every line and named
+        # nothing. The program either refuses the run naming A003 or names and counts A003 as failed.
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        set_path, run_path = directory / "set.gz", directory / "run.gz"
+        set_path.write_bytes(data(*(agent(qid, pool={"issue:ACME-1": 2}, opened=[], unreadable=[])
+                                    for qid in ("A001", "A002", "A003"))))
+        write_saved_run(run_path, {"mode": "full", "set_version": 1}, [
+            answer("A001", "issue:ACME-1"), answer("A002", "issue:ACME-1"),
+        ])
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (patch("score_set.ReadOnlyDispatch", return_value=FixtureReads({})),
+              patch("score_set.reference_tree", return_value=set()),
+              redirect_stdout(stdout), redirect_stderr(stderr)):
+            status = main(["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
+                           "--run", f"trial={run_path}", "--cache", str(directory), "--no-judge", "--no-save"])
+        out = stdout.getvalue() + stderr.getvalue()
+        self.assertRegex(out, r"\bA003\b", "the query with no answer is neither refused nor named")
+        if status == 0:
+            self.assertIn("trial: degraded 0, failed 1", out)
