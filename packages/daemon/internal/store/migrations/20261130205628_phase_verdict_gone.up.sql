@@ -37,14 +37,21 @@
 -- below, run with this release's daemon stopped and before the release before starts, through
 -- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. It empties phases.verdict, which this release never
 -- writes, so a tester's row this release completed no longer carries the verdict of an earlier
--- completion the release before took: each tester's row reads as a completion with no verdict
--- there, which moves no issue, and a tester whose completion stands while its issue is still in
--- testing completes again under the release before. It drops states_serial, so that the
--- roll-forward adds it again at 0 on every row and no row the release before completed carries a
--- serial of this release's, and it deletes this migration's row, so the roll-forward's Migrate runs
--- this file again. It deletes the keys head, waits_for, waiting and failing from each queued
--- notice: this release's tester's phase-finished notice of the testing move carries under them what
--- its reason names, the tested head, what a wait waits for and the checks it names
+-- completion the release before took. It then reopens each tester's row whose completion stands
+-- (a handoff commit or a handoff record, record.PhaseRow.Completed in the release before) while
+-- its issue is still in testing: this release kept such an issue there for its check states, and
+-- the release before moves a tested issue only at the tester's completion and owes a completed row
+-- nothing (record.PhaseOwed), so with the completion kept nothing would move the issue or prompt
+-- the tester under that release. The statement empties the handoff that completion recorded (its
+-- commit, its record and that record's version, its summary, its review decision and its
+-- completion time), the columns the release before's own clear at a phase's start empties
+-- (workflow's clearHandoff there), so that release owes the tester its phase again and the tester
+-- tests and completes again under it. Every other row keeps its handoff. It drops states_serial,
+-- so that the roll-forward adds it again at 0 on every row and no row the release before completed
+-- carries a serial of this release's, and it deletes this migration's row, so the roll-forward's
+-- Migrate runs this file again. It deletes the keys head, waits_for, waiting and failing from each
+-- queued notice: this release's tester's phase-finished notice of the testing move carries under
+-- them what its reason names, the tested head, what a wait waits for and the checks it names
 -- (record.Notice's Head, WaitsFor, Waiting and Failing), and the release before decodes a notice
 -- strictly and has no field for any of them, so a queued notice that kept one would retry for ever
 -- under that release. No notice of the release before carries any of the four keys, and the notice
@@ -53,6 +60,10 @@
 --
 -- begin;
 -- update phases set verdict = '' where verdict <> '';
+-- update phases set handoff_commit = '', handoff_record = '', handoff_version = 0, summary = '', decision = null,
+--   completed_at = '0001-01-01 00:00:00+00'
+--   where role = 'tester' and (handoff_commit <> '' or handoff_record <> '')
+--   and issue in (select key from issues where phase = 'testing');
 -- alter table phases drop column if exists states_serial;
 -- update outbox set payload = payload - 'head' - 'waits_for' - 'waiting' - 'failing' where kind = 'notice';
 -- delete from schema_version where version = 20261130205628;

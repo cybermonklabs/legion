@@ -87,6 +87,13 @@ func TestJudgeStates(t *testing.T) {
 			testingJudgement{}, &testingJudgement{Waiting: []string{"k3"}}},
 		{"no for no_result where the read had not started", held([]string{"k1", "k3"}, state("k1", "yes", "", "", "tester"), state("k3", "no", "no_result", "not_started")),
 			testingJudgement{}, &testingJudgement{Waiting: []string{"k3"}}},
+		// A case this daemon does not know, which a Dispatch released after it can publish, is no
+		// job known to have ended: with no result it waits as a run that goes on does, and a fail
+		// is a fail.
+		{"no for no_result with a case this daemon does not know", held([]string{"k1", "k3"}, state("k1", "yes", "", "", "tester"), state("k3", "no", "no_result", "a_case_no_dispatch_writes")),
+			testingJudgement{}, &testingJudgement{Waiting: []string{"k3"}}},
+		{"no for fail with a case this daemon does not know", held([]string{"k1", "k3"}, state("k1", "yes", "", "", "tester"), state("k3", "no", "fail", "a_case_no_dispatch_writes")),
+			testingJudgement{}, &testingJudgement{Failing: []record.FailingCheck{failingOf("k3", "no", "fail")}}},
 		{"unknown for pass_and_fail with a CI run going on", held([]string{"k1", "k3"}, state("k1", "yes", "", "", "tester"), state("k3", "unknown", "pass_and_fail", "not_completed", "ci")),
 			testingJudgement{}, &testingJudgement{Failing: []record.FailingCheck{failingOf("k3", "unknown", "pass_and_fail")}}},
 		{"no for fail with a CI run going on", held([]string{"k1", "k3"}, state("k1", "yes", "", "", "tester"), state("k3", "no", "fail", "not_completed")),

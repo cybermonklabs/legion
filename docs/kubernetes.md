@@ -3739,6 +3739,10 @@ At the head that record names, a check with no state, or with no result while it
 **Deploy a Dispatch that publishes check states first, then the daemon.**
 A daemon of this release that no `check.state_changed` event reaches holds no state of any check, so each tester's completion waits in `testing`, telling the architect once that the move waits for Dispatch's states at the tested head; the setting `TestingLeavesCI` changes nothing in that.
 A `test` record that carries no `check_states_serial` passes the serial's wait at once.
+The migration `20261130205627_check_state_serials` sets every issue's cursor of the boot's catch-up of check states (`issues.check_states_seq`) back to 0, so the first boot of this release reads each issue's event log from the start and holds the serial of every state event an earlier boot already read: a `test` record whose states all came before the upgrade passes the serial's wait at that boot, with no new state event.
+A Dispatch whose contract adds a CI case before this daemon knows it can deploy first: the daemon holds the state with that `ci_case`, a `yes` passes and a fail fails as with any case, and a state that names no result under it waits, as one whose CI job has not ended does, until a later state of that check arrives.
+A Dispatch whose contract adds a state word does stop moves: the daemon refuses such an event, holds its serial nowhere, and every testing move of that issue whose `check_states_serial` is at or above it waits; the boot's catch-up reads it again at every boot, and the first boot of a release that reads the word holds it and the move decides.
+So deploy a daemon release that reads a new state word before the Dispatch that publishes it.
 
 **The way back is three transactions, run with this release's daemon stopped, before the earlier image is pinned.**
 Run them newest first.
@@ -3758,13 +3762,18 @@ SQL
 What the drop costs is the step a tester's completion named while it still waits for its states: after the roll-forward, a fail of those states returns the task to the first implementation step before the tester.
 Then run the way back of `20261130205628_phase_verdict_gone`.
 That migration keeps `phases.verdict`, which every earlier release reads and writes by name, and gives it the default `''`.
-This release writes nothing to the column, so a daemon of the earlier release, during the roll or after a rollback, reads each phase row this release wrote as one with no verdict and writes its own; a later release drops the column, once no running build reads it.
-Its header's way back is owed to the roll-forward and to that earlier daemon's reads: it empties `phases.verdict`, drops `phases.states_serial`, deletes the keys `head`, `waits_for`, `waiting` and `failing` from each queued notice, and deletes the migration's own row, so the roll-forward's `Migrate` runs the file again and adds the serial back at 0 on every row:
+This release writes nothing to the column, so a daemon of the earlier release, during the roll or after a rollback, reads each phase row this release inserts as one with no verdict and writes its own; a row this release updates keeps the verdict an earlier completion under the earlier release wrote, which the way back empties.
+A later release drops the column, once no running build reads it.
+Its header's way back is owed to the roll-forward and to that earlier daemon's reads: it empties `phases.verdict`, reopens each tester whose completion stands while its issue is still in `testing`, drops `phases.states_serial`, deletes the keys `head`, `waits_for`, `waiting` and `failing` from each queued notice, and deletes the migration's own row, so the roll-forward's `Migrate` runs the file again and adds the serial back at 0 on every row:
 
 ```sh
 psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 <<'SQL'
 begin;
 update phases set verdict = '' where verdict <> '';
+update phases set handoff_commit = '', handoff_record = '', handoff_version = 0, summary = '', decision = null,
+  completed_at = '0001-01-01 00:00:00+00'
+  where role = 'tester' and (handoff_commit <> '' or handoff_record <> '')
+  and issue in (select key from issues where phase = 'testing');
 alter table phases drop column if exists states_serial;
 update outbox set payload = payload - 'head' - 'waits_for' - 'waiting' - 'failing' where kind = 'notice';
 delete from schema_version where version = 20261130205628;
@@ -3772,7 +3781,11 @@ commit;
 SQL
 ```
 
-Each tester's row then reads as a completion with no verdict, which moves no issue in the earlier release, and none carries the verdict of an earlier completion that release took: a tester whose issue is still in `testing` completes again under that release.
+No row then carries the verdict of an earlier completion the earlier release took.
+This release keeps a tested issue in `testing` until its states decide, with the tester's completion standing on its row, and the earlier release moves a tested issue only at that completion and owes a completed row nothing, so with the completion kept nothing would move such an issue or prompt its tester there.
+The second statement empties the handoff of each tester's row whose completion stands, a handoff commit or a handoff record, while its issue is in `testing`: its commit, its record and that record's version, its summary, its review decision and its completion time, the columns the earlier release's own clear at a phase's start empties.
+The earlier release then owes each of those testers its phase again, and the tester tests and completes again under it.
+Every other row keeps its handoff: a tester's row whose issue moved on, and every row of another role.
 The tester's `phase-finished` notice of the testing move in this release carries what its `reason` names as fields: `head`, the tested head; `waits_for` and `waiting` for a wait; `failing` for a move back.
 The earlier release decodes a notice strictly and has none of these fields, so a queued notice that kept one would retry for ever there; no notice of the earlier release carries any of them, and the notice keeps its `reason`, which names the same head and checks.
 The `verdict` key needs nothing: the earlier release decodes a notice with no `verdict`, since its field is omitted when empty.
@@ -3787,7 +3800,7 @@ commit;
 SQL
 ```
 
-The earlier release names no such table, so this third transaction is owed to the roll-forward alone: the serials the roll-forward holds again make a new lowest, and a `test` record whose serial is below it passes the serial's wait.
+The earlier release names no such table, so this third transaction is owed to the roll-forward alone: the roll-forward's `Migrate` runs the file again, which creates the table empty and sets every issue's catch-up cursor back to 0, a cursor the earlier release's boots raised among them, so the roll-forward's first boot reads each issue's event log from the start and holds every serial again.
 
 #### Rolling back the release that runs a closed issue's retro after its close
 
@@ -4802,8 +4815,8 @@ It removes the queued notices the earlier daemon cannot decode, drops the column
 20261130161825_check_states_seq adds `issues.check_states_seq`, the cursor of the boot's catch-up of check states, 0 on every row it finds, and touches none of the six, so the block holds over it and leaves the column standing, which the earlier release names in no statement; a rollback to a release before it needs no step for it.
 The way back in the migration's own header, run with this release's daemon stopped before the earlier release starts, drops the column and deletes its version row, so the roll-forward adds it again at 0 and its first catch-up reads each issue's event log from the start.
 That way back runs with the way back of 20261126110300_check_states whenever that one runs: with the cursor kept, the roll-forward's catch-up would read each log only after it.
-20261130205627_check_state_serials adds the table `check_state_serials`, the serials of the `check.state_changed` events the daemon applied, and touches none of the six, so the block holds over it and leaves the table standing, which the earlier release names in no statement; a rollback to a release before it runs the way back of its own section, [Rolling back the release whose testing move follows Dispatch's check states](#rolling-back-the-release-whose-testing-move-follows-dispatchs-check-states), which drops the table and deletes its version row for the roll-forward.
-20261130205628_phase_verdict_gone gives `phases.verdict`, which it keeps for every earlier release, the default `''`, adds `phases.states_serial` and takes the key `verdict` out of each queued notice, and touches none of the six, so the block holds over it; a rollback to a release before it runs the way back of its own section, [Rolling back the release whose testing move follows Dispatch's check states](#rolling-back-the-release-whose-testing-move-follows-dispatchs-check-states), first, which empties `phases.verdict` and drops `phases.states_serial` for the roll-forward.
+20261130205627_check_state_serials adds the table `check_state_serials`, the serials of the `check.state_changed` events the daemon applied, sets `issues.check_states_seq` back to 0 on every issue, and touches none of the six, so the block holds over it and leaves the table standing, which the earlier release names in no statement; a rollback to a release before it runs the way back of its own section, [Rolling back the release whose testing move follows Dispatch's check states](#rolling-back-the-release-whose-testing-move-follows-dispatchs-check-states), which drops the table and deletes its version row for the roll-forward.
+20261130205628_phase_verdict_gone gives `phases.verdict`, which it keeps for every earlier release, the default `''`, adds `phases.states_serial` and takes the key `verdict` out of each queued notice, and touches none of the six, so the block holds over it; a rollback to a release before it runs the way back of its own section, [Rolling back the release whose testing move follows Dispatch's check states](#rolling-back-the-release-whose-testing-move-follows-dispatchs-check-states), first, which empties `phases.verdict`, reopens each tester whose completion stands while its issue is in `testing`, and drops `phases.states_serial` for the roll-forward.
 20261130205629_phase_return_to adds `phases.return_to` at its default, 0, and touches none of the six, so the block holds over it; a rollback to a release before it runs the way back of its own section, [Rolling back the release whose testing move follows Dispatch's check states](#rolling-back-the-release-whose-testing-move-follows-dispatchs-check-states), first, which drops the column and deletes its version row for the roll-forward.
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.

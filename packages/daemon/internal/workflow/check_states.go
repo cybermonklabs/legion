@@ -49,12 +49,14 @@ type testingJudgement struct {
 //
 // leaveCI leaves out each check a CI job runs, the one whose held state names its job's case,
 // whatever that state is: the testing move passes Config.TestingLeavesCI, which the daemon wires
-// false. Reading every check, one a CI job runs whose job has not ended at the head, or whose end
-// Dispatch could not read (cicase.NotEnded: its run has not concluded, no run of its name is on
-// the head, Dispatch holds no head to read at, GitHub did not answer, a result of the job named no
-// repository Dispatch could resolve, or the read had not started when its batch's bound ended),
+// false. Reading every check, one a CI job runs whose job is not known to have ended at the head
 // waits as well while its state names no result: no_result, or read_failed where Dispatch could
-// not read the job. That is no state the check ends at, so the move sends such a check back only
+// not read the job. A job is not known to have ended where it has not, or where Dispatch could not
+// read its end (cicase.NotEnded: its run has not concluded, no run of its name is on the head,
+// Dispatch holds no head to read at, GitHub did not answer, a result of the job named no repository
+// Dispatch could resolve, or the read had not started when its batch's bound ended), or where its
+// case is one this daemon does not know, which a Dispatch released after it can publish
+// (cicase.Known). That is no state the check ends at, so the move sends such a check back only
 // once its job ended there without a pass. A fail or a pass and a fail is a fail whatever its CI
 // run says.
 //
@@ -76,7 +78,7 @@ func judgeStates(head record.HeadStates, leaveCI bool) (testingJudgement, bool) 
 			continue
 		case state.State == stateYes:
 			continue
-		case cicase.NotEnded(state.CICase) && (state.Reason == reasonNoResult || state.Reason == reasonReadFailed):
+		case state.CICase != "" && !cicase.Ended(state.CICase) && (state.Reason == reasonNoResult || state.Reason == reasonReadFailed):
 			judgement.Waiting = append(judgement.Waiting, check)
 		default:
 			judgement.Failing = append(judgement.Failing, record.FailingCheck{Check: check, State: state.State, Reason: state.Reason})
@@ -97,6 +99,28 @@ func testedHead(issue record.Issue, row record.PhaseRow, pr *record.PullRequest)
 		repo = pr.Repo
 	}
 	return repo, head
+}
+
+// completedTestAt is the head at which issue's testing move waits on Dispatch's check states
+// alone for role, and "" where it does not: role is the tester, the issue stands in testing, and
+// the tester's completion named the head it tested (testedHead), so each later state event decides
+// the move (checkState) and nothing more of the tester is owed. A tester with no completion is
+// still at its work, and one whose completion named no head is owed its completing again
+// (waitsForTestedHead), so either still works the phase. It is the one statement of that rule for
+// the two readers of a tester's claim that ended: the failure that holds nothing (claimFailed's
+// holdsNothingFor) and the report of the claims nothing will wake (Stranded). It reads the
+// tester's row only where role is the tester of an issue in testing, so a reader that asks it of
+// many claims reads a row for those alone.
+func completedTestAt(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, role claim.Role) (string, error) {
+	if role != claim.RoleTester || issue.Phase != phase.Testing {
+		return "", nil
+	}
+	rows, err := store.Phases(ctx, tx, issue.Key)
+	if err != nil {
+		return "", err
+	}
+	_, head := testedHead(issue, record.PhaseRowOf(rows, claim.RoleTester), nil)
+	return head, nil
 }
 
 // decideTesting moves issue out of testing by the states the daemon holds of its checks at the
@@ -270,13 +294,17 @@ func (e *Engine) testingWaits(ctx context.Context, tx pgx.Tx, issue record.Issue
 }
 
 // logTestingMove logs `workflow: the testing move decided` once the fact commits, from the move
-// the agent's objects are written from, where they are written: transition calls it beside
-// noticeFor for the tester's moves back and on (TriggerTesterFailed, TriggerTesterPassed), with
-// the phase moved to, its head and why.Testing, and testingWaits, at the completion, with waits,
-// the wait's head and the move it gives notice. Its attributes are issue, head, leave_ci (the
-// engine's TestingLeavesCI), move, and, only where m is set, waits_for, waiting and failing (the
-// ids of m's failing checks), so a move with no testingMove logs no check and reads no field of a
-// nil m. decideTesting logs nothing itself.
+// the agent's objects are written from: transition calls it for the tester's moves back and on
+// (TriggerTesterFailed, TriggerTesterPassed) once the move's row is chosen, with the phase moved
+// to, its head and why.Testing, before a hold of the parent's children or of its retro takes the
+// start's place, so a held move logs it too; and testingWaits calls it, at the completion, with
+// waits, the wait's head and the move it gives notice. Its attributes are issue, head, leave_ci
+// (the engine's TestingLeavesCI), move, and, only where m is set, waits_for, waiting and failing
+// (the ids of m's failing checks), so a move with no testingMove logs no check and reads no field
+// of a nil m. A task that stops at the fail, since no step before the tester can take the work,
+// logs its stop instead (stopUnreturned). Beside this line decideTesting logs two of its own, each
+// of the step the tester's completion named (row.ReturnTo): that a pass leaves it unused, and, in
+// namedReturn, that a fail finds it no step the task can go back to now.
 func (e *Engine) logTestingMove(ctx context.Context, issue, move, head string, m *testingMove) {
 	args := []any{"issue", issue, "head", head, "leave_ci", e.cfg.TestingLeavesCI, "move", move}
 	if m != nil {

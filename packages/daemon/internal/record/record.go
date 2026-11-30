@@ -814,11 +814,9 @@ func (i Issue) AwaitingPerson() bool { return i.Phase == phase.AwaitingPerson &&
 // (KeepsSlot).
 func (i Issue) Answered() bool { return i.AwaitingPerson() && i.Awaiting.AnsweredAt != nil }
 
-// WorkingPhase is the phase the issue's worker works: the phase its hold left while it is held —
-// the one whose worker's claim failed — and the phase it stands in otherwise. It is the one rule:
-// workflow.RoleFor(i.WorkingPhase()) is the role whose failure holds the issue, the role the
-// stranded report names, and the role the operator's retry of a phase worker acts for (api's
-// retryClaim), which read it here rather than each keeping a copy to drift from.
+// WorkingPhase is the phase a worker works. For a held issue it is the phase the hold left.
+// Otherwise it is the current phase. Claim failure and stranded-claim recovery also check
+// whether a completed tester is waiting for check states rather than for another worker.
 func (i Issue) WorkingPhase() phase.Phase {
 	if i.Hold != nil {
 		return i.Hold.From
@@ -3138,7 +3136,7 @@ type Store interface {
 	// ClearGeneration empties the facts one generation of issue owns: a merged or closed pull
 	// request, the last generation's reading of a still-open one (the next generation runs on the
 	// same branch and pull request), its design gates with what their holders took of them
-	// (DesignTold), and each role's handoff, review rounds, check states serial and summary. Each
+	// (DesignTold), and each role's handoff, review rounds, check states serial, return step and summary. Each
 	// role keeps its claim and the handoff it last named, so a commit an earlier generation reported
 	// is never new again. It answers each issue whose gate rows it deleted, once, in key order, and
 	// queues nothing: the set Dispatch holds for such an issue is the one those rows recorded, so

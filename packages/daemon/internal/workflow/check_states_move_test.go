@@ -106,12 +106,19 @@ func TestATestRecordNamingNoHeadHoldsTheMove(t *testing.T) {
 	assertPhase(t, r.pool, phase.Reviewing)
 }
 
-// Neither the reviewer the pass starts nor the architect told of either move reads a verdict of
-// the tester: the pass starts the reviewer once, its task built from the tester's phase row, which
-// holds none (record.PhaseRow), and the architect's phase-finished notice carries the tester's
-// summary and no verdict key. On a fail the notice carries the check that does not pass.
-func TestTheReviewerAndTheArchitectGetNoTesterVerdict(t *testing.T) {
+// The architect's one phase-finished notice of either testing move is the tester's, of testing,
+// carrying the summary the tester's completion gave, which the testing move's notice of a move back
+// carries beside the head and the failing checks (testingMove.notice). A pass starts the reviewer
+// once.
+func TestTheTestersNoticeOfEitherMoveCarriesItsSummary(t *testing.T) {
 	t.Parallel()
+	tellsTheTester := func(r *statesRig) {
+		r.t.Helper()
+		if notices := r.finishedNotices(); len(notices) != 1 || notices[0].Role != claim.RoleTester || notices[0].Phase != phase.Testing ||
+			notices[0].Summary != "Every check passes." {
+			r.t.Fatalf("phase-finished notices = %+v, want the tester's one of testing with its summary", notices)
+		}
+	}
 	t.Run("a pass", func(t *testing.T) {
 		r := newStatesRig(t, phase.Testing)
 		r.states(headOne, 1, passOf("k1", "tester"))
@@ -120,27 +127,32 @@ func TestTheReviewerAndTheArchitectGetNoTesterVerdict(t *testing.T) {
 		if starts := roleStarts(t, r.pool, claim.RoleReviewer); starts != 1 {
 			t.Fatalf("the pass started the reviewer %d times, want once", starts)
 		}
-		notices := r.finished()
-		if len(notices) != 1 || notices[0]["role"] != "tester" || notices[0]["phase"] != "testing" || notices[0]["summary"] != "Every check passes." {
-			t.Fatalf("phase-finished notices = %v, want the tester's one of testing with its summary", notices)
-		}
-		if _, carries := notices[0]["verdict"]; carries {
-			t.Fatalf("the tester's phase-finished notice %v carries a verdict", notices[0])
-		}
+		tellsTheTester(r)
 	})
 	t.Run("a fail", func(t *testing.T) {
 		r := newStatesRig(t, phase.Testing)
 		r.states(headOne, 1, passOf("k1", "tester"), stateOf("k2", "no", "fail"))
 		r.complete(headOne, 2)
 		r.movedBackFailing(headOne, failingOf("k2", "no", "fail"))
-		notices := r.finished()
-		if len(notices) != 1 || notices[0]["role"] != "tester" || notices[0]["phase"] != "testing" || notices[0]["summary"] != "Every check passes." {
-			t.Fatalf("phase-finished notices = %v, want the tester's one of testing with its summary", notices)
-		}
-		if _, carries := notices[0]["verdict"]; carries {
-			t.Fatalf("the tester's phase-finished notice %v carries a verdict", notices[0])
-		}
+		tellsTheTester(r)
 	})
+}
+
+// A testing move that an open Dispatch child of the issue holds is logged as any testing move is:
+// the fail of k2 decides the move back to implementing, the child holds the parent in
+// awaiting_children in its place, and the line of the move names implementing, the tested head
+// and k2, since it is written before the hold takes the start's place.
+func TestATestingMoveAnOpenChildHoldsIsLogged(t *testing.T) {
+	t.Parallel()
+	r := newStatesRig(t, phase.Testing)
+	seedMirrorChild(t, r.pool, "LEGION-209", "todo", "LEGION-208")
+	r.states(headOne, 1, passOf("k1", "tester"), stateOf("k2", "no", "fail"))
+	r.complete(headOne, 2)
+	assertPhase(t, r.pool, phase.AwaitingChildren)
+	if lines := r.lines(testingMoveDecided); len(lines) != 1 || lines[0]["move"] != string(phase.Implementing) || lines[0]["head"] != headOne ||
+		!reflect.DeepEqual(lineStrings(lines[0], "failing"), []string{"k2"}) {
+		t.Fatalf("the lines %q = %v, want one with move implementing, the head %s and failing k2", testingMoveDecided, lines, headOne)
+	}
 }
 
 // A fail state that arrives while the tester has not completed is held and starts nothing: the

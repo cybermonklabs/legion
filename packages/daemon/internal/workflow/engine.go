@@ -1327,10 +1327,16 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 // A phase role that finished its phase stays live until its issue closes, so its claim can fail
 // while another role works the issue's phase, or while the issue waits on a person: the architect
 // is told in a worker-died of that role, its reason saying the role does not work the issue's phase,
-// and nothing is held, since the phase is not that role's. A later start of the role relaunches its
-// session (the outbox executor's retry of a failed claim). An issue that left the workflow
-// suspended its claims (a parked child) or closed them (a child closed as done), and a lingering
-// tree holds its members where they stood, so neither tells anyone.
+// and nothing is held, since the phase is not that role's. The tester's phase can outlast its
+// work: once its completion named the head it tested, the issue waits in testing for the check
+// states there, which decide the move with nothing more of the tester. Its failure then holds
+// nothing either, and its worker-died's reason says the states decide (holdsNothingFor), so the
+// completion stands and the next state event moves the issue as it would have. A tester still at
+// its work, or whose completion named no head and so is owed again, holds the phase as any
+// working role does. A later start of the role relaunches its session (the outbox executor's
+// retry of a failed claim). An issue that left the workflow suspended its claims (a parked child)
+// or closed them (a child closed as done), and a lingering tree holds its members where they
+// stood, so neither tells anyone.
 //
 // The checking role of a closed issue failing inside a look of its production check ends that look
 // as a report of pending would (endFailedLook): a done issue has no phase to hold, and the look's
@@ -1409,9 +1415,12 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase == phase.Done {
 		return intake.Result{}, err
 	}
-	working := issue.WorkingPhase()
 	failure := noticeFailure(fact)
-	if phase.RoleFor(working) != fact.Role {
+	unheld, err := e.holdsNothingFor(ctx, tx, *issue, fact.Role)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if unheld != "" {
 		// A merge owed to the role whose claim failed is asked again at the ready of that role's
 		// next launch (askAgainAtLaunch), and the notice its failure sends says so (owedAskClause),
 		// after the role's own clauses, so the "it" of noStartOfItsOwn still names the role.
@@ -1419,7 +1428,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		if err != nil {
 			return intake.Result{}, err
 		}
-		reason := joinReason(fmt.Sprintf("the %s does not work %s's phase %s; nothing is held", fact.Role, issue.Key, working), noStartOfItsOwn(fact))
+		reason := joinReason(unheld+"; nothing is held", noStartOfItsOwn(fact))
 		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Failure: failure,
 			Reason: reason + owed})
 	}
@@ -1450,19 +1459,38 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		Failure: failure, Reason: deathReason(fact, failure != nil)})
 }
 
+// holdsNothingFor is why the failure of role's claim holds nothing of issue's phase (claimFailed),
+// as the words a worker-died's reason opens with, and "" where the failure holds the phase. Two
+// roles' failures hold nothing: a role that does not work the issue's phase (phase.RoleFor of
+// record.Issue.WorkingPhase), and the tester whose completion the check states alone now decide
+// (completedTestAt). A hold of the second would stop the states deciding the move, since a state
+// event moves nothing out of held (checkState), and the hold's retry would clear the completion
+// (restart), so testing would be done again where the states it waited for would have decided.
+func (e *Engine) holdsNothingFor(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (string, error) {
+	if working := issue.WorkingPhase(); phase.RoleFor(working) != role {
+		return fmt.Sprintf("the %s does not work %s's phase %s", role, issue.Key, working), nil
+	}
+	head, err := completedTestAt(ctx, tx, e.store, issue, role)
+	if err != nil || head == "" {
+		return "", err
+	}
+	return fmt.Sprintf("the tester completed %s's testing at %s, and the check states there decide its move", issue.Key, head), nil
+}
+
 // noStartOfItsOwn is the clause a worker-died notice of a claim that failed on OpenAI's
 // cyber-policy refusal (supervise.CauseCyberPolicy) says in place of a start of the daemon's own
-// that will not come, and "" for a fact of any other cause: a child's own architect's and a role's
-// outside its issue's phase (claimFailed), and the checking role's of a production check
-// (checkRoleFailedReason). It is the one place that cause is read for a notice. No start of the
-// daemon's own launches such a claim's agent again (supervise.ErrHeldForCyberPolicy), and the
-// clause says that and no more: it names neither the cause's mechanics nor who brings the agent
-// back, since the notice goes to an agent, which acts on a failure the same way whatever failed
-// it. The operator's command lives in the operator's surfaces (supervise.RetryCommand). Two
-// notices carry no clause, since neither promises a start: the held phase's, whose retry the
-// architect decides and which starts the agent in a new session (supervise's freshSession), and the
-// tree architect's, which the controller answers by restarting the tree, whose promotion starts
-// the architect's agent in a new session (StartPromotedArchitect).
+// that will not come, and "" for a fact of any other cause: a child's own architect's, a role's
+// whose failure holds nothing of its issue's phase (claimFailed's holdsNothingFor), and the
+// checking role's of a production check (checkRoleFailedReason). It is the one place that cause
+// is read for a notice. No start of the daemon's own launches such a claim's agent again
+// (supervise.ErrHeldForCyberPolicy), and the clause says that and no more: it names neither the
+// cause's mechanics nor who brings the agent back, since the notice goes to an agent, which acts
+// on a failure the same way whatever failed it. The operator's command lives in the operator's
+// surfaces (supervise.RetryCommand). Two notices carry no clause, since neither promises a start:
+// the held phase's, whose retry the architect decides and which starts the agent in a new session
+// (supervise's freshSession), and the tree architect's, which the controller answers by
+// restarting the tree, whose promotion starts the architect's agent in a new session
+// (StartPromotedArchitect).
 func noStartOfItsOwn(fact intake.ClaimFailed) string {
 	if fact.Cause != supervise.CauseCyberPolicy {
 		return ""
@@ -1529,11 +1557,12 @@ func joinReason(reason, clause string) string {
 // them the notice would say nothing of why the claim failed. A held phase's fact that names no
 // cause does not name `died` either, so its reason names no death.
 //
-// A role that does not work the issue's phase keeps a reason of its own, the daemon's words alone,
-// since what its failure means for that issue is more than this says. A checking role of a closed
-// issue writes this after the look and the role it names (claimFailed), with failureCarried false
-// since that notice carries no failure record, and where this says nothing, a sentence of the
-// daemon's own; then the cause and the look that retries the claim.
+// A role whose failure holds nothing of the issue's phase keeps a reason of its own, the daemon's
+// words alone (holdsNothingFor), since what its failure means for that issue is more than this
+// says. A checking role of a closed issue writes this after the look and the role it names
+// (claimFailed), with failureCarried false since that notice carries no failure record, and where
+// this says nothing, a sentence of the daemon's own; then the cause and the look that retries the
+// claim.
 func deathReason(fact intake.ClaimFailed, failureCarried bool) string {
 	said := make([]string, 0, 2)
 	if !failureCarried && fact.Reason != "" {
@@ -2984,10 +3013,11 @@ func acceptedRoleOn(issue record.Issue, w Walk) (claim.Role, error) {
 	return claim.Role(w.Steps[place.Position-2].Role), nil
 }
 
-// moveWhy is why a transition moves, as one value: Testing, the testing move, on the tester's move
-// back alone, and Reason, the words of every other move that gives one. A move carries one or the
-// other, never both, so the task, the status and the notice of a move all read the same value
-// (reason, noticeFor).
+// moveWhy is why a transition moves, as one value: Testing, the testing move, which the tester's
+// move back (TriggerTesterFailed) always carries and no other move does (decideTesting), and
+// Reason, the words of every other move that gives one. A move carries one or the other, never
+// both, so the task, the status and the notice of a move all read the same value (reason,
+// noticeFor).
 type moveWhy struct {
 	Reason  string
 	Testing *testingMove
@@ -3029,6 +3059,16 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	}
 	if stops {
 		return e.stopUnreturned(ctx, tx, issue, w, endOfTransition(w, trigger, record.StandsAt(issue), "", handoff))
+	}
+	// The testing move's line is written once its row is chosen, from the move its notice is
+	// written from, before a hold of the parent's children or of its retro takes the start's
+	// place, so a held move logs it too: the move back's head and failing checks from why.Testing,
+	// and the move on's head the tester's handoff commit, which the reviewer's task names.
+	switch trigger {
+	case TriggerTesterFailed:
+		e.logTestingMove(ctx, issue.Key, string(row.To), why.Testing.Head, why.Testing)
+	case TriggerTesterPassed:
+		e.logTestingMove(ctx, issue.Key, string(row.To), handoff.HandoffCommit, nil)
 	}
 	// Two counters move here, and they count different things. Every move back to an earlier phase
 	// counts the task a pass: the tester's fail, a review's request for changes and a worker's
@@ -3163,19 +3203,6 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	}
 	if err := e.notice(ctx, tx, issue.Key, noticeFor(trigger, issue, from, row.To, handoff, why)); err != nil {
 		return err
-	}
-	// The testing move's line is written where its notice is, from the same move: the move back's
-	// head and failing checks from why.Testing ("" and none where it is nil), and the move on's
-	// head the tester's handoff commit, which the reviewer's task names.
-	switch trigger {
-	case TriggerTesterFailed:
-		head := ""
-		if why.Testing != nil {
-			head = why.Testing.Head
-		}
-		e.logTestingMove(ctx, issue.Key, string(row.To), head, why.Testing)
-	case TriggerTesterPassed:
-		e.logTestingMove(ctx, issue.Key, string(row.To), handoff.HandoffCommit, nil)
 	}
 	// The merge forward follows the move (mergeForwardOnEntry): a move into implementing drops
 	// it, a move while another role's merge forward of the head is open holds the worker it
@@ -3364,17 +3391,12 @@ func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, ha
 	case TriggerBackward:
 		return record.Notice{Kind: "phase-finished", Role: RoleFor(from), Phase: from,
 			Reason: fmt.Sprintf("moved back to %s by the %s: %s", to, RoleFor(from), why.reason())}
+	case TriggerTesterFailed:
+		return why.Testing.notice(handoff)
 	case TriggerSignOff, TriggerPullRequestMerged:
 		return record.Notice{}
 	}
-	if trigger == TriggerTesterFailed && why.Testing != nil {
-		return why.Testing.notice(handoff)
-	}
-	notice := record.Notice{Kind: "phase-finished", Role: phase.RoleFor(from), Phase: from, Summary: handoff.Summary}
-	if trigger == TriggerTesterFailed {
-		notice.Reason = why.reason()
-	}
-	return notice
+	return record.Notice{Kind: "phase-finished", Role: phase.RoleFor(from), Phase: from, Summary: handoff.Summary}
 }
 
 // StartFirstPhase starts the first phase of one issue the waiting line has just given a slot to.

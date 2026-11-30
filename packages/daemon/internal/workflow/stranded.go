@@ -122,12 +122,15 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[releasedRole]
 // The move that brings each one back is api.StrandedClaim.Move's.
 //
 // It names no other claim: a worker whose phase is not its own is started again when its phase
-// comes, and a tree that is not running runs nothing yet. Nor does it name a child's own
-// architect: while that claim does not hold its role (the daemon's holdsRole), the architect
-// above it takes the child's notices, and a later start of the role brings it back, as
-// supervise's table decides for the state it stands in. The workflow queues such a start itself
-// at its child's first phase start and, for a failed one, at each later phase start
-// (StartFirstPhase, reviveArchitect); others come from elsewhere, an operator's retry or the
+// comes, and so is a tester whose completion the check states alone decide while its issue waits
+// in testing (completedTestAt), whose failure holds nothing (Engine.claimFailed) and whose phase
+// asks nothing more of it unless the states send the work back; a retry offered for it would clear
+// the completion the states decide on (restart). A tree that is not running runs nothing yet. Nor
+// does it name a child's own architect: while that claim does not hold its role (the daemon's
+// holdsRole), the architect above it takes the child's notices, and a later start of the role
+// brings it back, as supervise's table decides for the state it stands in. The workflow queues
+// such a start itself at its child's first phase start and, for a failed one, at each later phase
+// start (StartFirstPhase, reviveArchitect); others come from elsewhere, an operator's retry or the
 // controller's fresh_session among them. One that its own exit retired gets no worker-died, and
 // nothing reports it, this report included.
 // A tree that is not running is a lingering tree — a root that leaves the workflow, closed or
@@ -150,6 +153,8 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[releasedRole]
 //
 // Candidates' queued starts and their claims are read through RoleRuns in bounded batches: a
 // fleet of hundreds of suspended claims makes a few snapshot queries, never one pair per claim.
+// The tester's row is read only for a tester of an issue in testing that those reads leave
+// stranded, the one claim whose report its completion can change.
 // steps are the design-gate steps the deployment gates, which say whether a root's tree runs.
 func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, steps []record.DesignStep, claims []supervise.Claim, wakes []ReleasedWake, now time.Time) ([]supervise.Claim, error) {
 	woken := strandedReleaseWakes(wakes, now)
@@ -241,7 +246,17 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		}
 		for _, candidate := range batch {
 			run := runs[candidate.claim.Token]
-			if candidate.claim.RuleHolds() || StartFor(run, candidate.root, candidate.issue.Generation, candidate.current) {
+			if !candidate.claim.RuleHolds() && !StartFor(run, candidate.root, candidate.issue.Generation, candidate.current) {
+				continue
+			}
+			// A tester whose completion the check states alone decide is owed nothing until its
+			// phase comes again (completedTestAt): its failure held nothing (claimFailed), and a
+			// retry this report offered would clear the completion the states decide on.
+			head, err := completedTestAt(ctx, tx, s, candidate.issue, candidate.claim.Role)
+			if err != nil {
+				return nil, err
+			}
+			if head == "" {
 				stranded = append(stranded, candidate.claim)
 			}
 		}

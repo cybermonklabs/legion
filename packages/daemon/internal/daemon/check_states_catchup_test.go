@@ -440,3 +440,225 @@ func TestTheCheckStatesCatchUpHoldsTheStatesAgainAfterTheWayBackAndTheRollForwar
 		t.Fatalf("the cursor after the roll-forward's first boot = %d, want 11", got)
 	}
 }
+
+// stateEventAt is the event at seq of issue's Dispatch event log that carries state at head of
+// acme/widgets (checkstatetest.Event), whatever words state names.
+func stateEventAt(t *testing.T, issue string, seq int64, head string, state intake.DispatchCheckState) json.RawMessage {
+	t.Helper()
+	return checkstatetest.Event(t, issue, "acme/widgets", head, seq, state)
+}
+
+// deliverLive applies event, a state event of issue's log, as the live consumer applies it:
+// decoded by the intake's decoder, under the id the consumer applies a Dispatch event under.
+func deliverLive(t *testing.T, w *workflowRuntime, issue string, event json.RawMessage) {
+	t.Helper()
+	fact, _, err := intake.DecodeDispatchEvent("ACME", issue, event)
+	if err != nil {
+		t.Fatalf("decode the live state event of %s: %v", issue, err)
+	}
+	var header struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(event, &header); err != nil {
+		t.Fatalf("read the id of the live state event of %s: %v", issue, err)
+	}
+	applyFact(t, w.pool, "dispatch", fmt.Sprintf("dispatch-%d", header.ID), fact, w.handlers...)
+}
+
+// ACME-1 is in testing, and a boot of the release before read its two state events, k1 and k2 at
+// its head, both yes, and raised its cursor past them: that release held each state and recorded no
+// serial. The test stands that store up on this release's schema — it applies both events, raises
+// the cursor to 11 and runs the way back of 20261130205627, which drops the serials and the
+// migration's row — and then runs Migrate, which applies 20261130205627 to that store as the
+// upgrade does. The first boot's catch-up reads ACME-1's log from the start and holds both
+// serials, and the tester's completion after the boot, its test record naming serial 2, passes the
+// fence on the states held and moves ACME-1 to reviewing, though no state event arrives after the
+// upgrade, since each check already read yes. Control: without the migration's update of the
+// cursors, the catch-up reads ACME-1's log after 11, holds no serial and the test fails at its read
+// of the serials; past that read, the completion would wait on an empty table.
+func TestTheFirstBootAfterTheUpgradeHoldsTheSerialsAnEarlierBootRead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	client := &stateLogs{logs: map[string][]json.RawMessage{"ACME-1": {
+		passedAt(t, "ACME-1", 10, 1, statesHeadOne, "k1", "k1", "k2"), passedAt(t, "ACME-1", 11, 2, statesHeadOne, "k2", "k1", "k2"),
+	}}}
+	pool, w := checkStatesRig(t, client)
+	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		if err := records.PutIssue(ctx, tx, acmeIssue("ACME-1", phase.Testing, "in_progress")); err != nil {
+			return err
+		}
+		return openAt(ctx, tx, records, "ACME-1", 70, statesHeadOne)
+	})
+	for _, event := range client.logs["ACME-1"] {
+		deliverLive(t, w, "ACME-1", event)
+	}
+	if _, err := pool.Exec(ctx, `update issues set check_states_seq = 11 where key = 'ACME-1'`); err != nil {
+		t.Fatalf("raise ACME-1's cursor as the release before's boot did: %v", err)
+	}
+	serials, err := migrations.WayBack(checkStateSerialsVersion)
+	if err != nil {
+		t.Fatalf("read the way back of migration %d: %v", checkStateSerialsVersion, err)
+	}
+	if _, err := pool.Exec(ctx, serials, pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("run the way back of migration %d: %v", checkStateSerialsVersion, err)
+	}
+	st, err := store.Open(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	defer st.Close()
+	if applied, err := st.Migrate(ctx); err != nil || applied != 1 {
+		t.Fatalf("the upgrade's migrate applied %d, %v; want the check state serials' migration alone", applied, err)
+	}
+	if got, want := heldStates(t, pool, "ACME-1", statesHeadOne), []string{"k1=yes", "k2=yes"}; !slices.Equal(got, want) || len(heldSerials(t, pool, "ACME-1")) != 0 {
+		t.Fatalf("after the upgrade's migrate ACME-1 holds %v and the serials %v, want %v and none: the case's own premise",
+			got, heldSerials(t, pool, "ACME-1"), want)
+	}
+
+	w.bootID, w.checkStatesCaughtUp = "boot-2", nil
+	if err := w.catchUpCheckStates(ctx); err != nil {
+		t.Fatalf("the first boot's catch-up: %v", err)
+	}
+	if got, want := heldSerials(t, pool, "ACME-1"), []string{"1", "2"}; !slices.Equal(got, want) {
+		t.Fatalf("the serials after the first boot = %v, want %v: each state event an earlier boot read", got, want)
+	}
+	if got, want := client.readsOf("ACME-1"), []string{"ACME-1>0"}; !slices.Equal(got, want) {
+		t.Fatalf("the reads of ACME-1's log = %v, want %v: from the start", got, want)
+	}
+	testerCompletes(t, w, "ACME-1", statesHeadOne, 2)
+	if got := readIssue(t, pool, "ACME-1").Phase; got != phase.Reviewing {
+		t.Fatalf("ACME-1 stands in %s after its tester's completion naming serial 2, want reviewing: both serials held, both checks yes", got)
+	}
+}
+
+// A state event whose CI case this release does not know, a case a later contract of Dispatch's
+// added, is held with that case at the boot, its serial with it, and the cursor moves past it, as
+// past any state it reads. k2's state names no result under that case, so the tester's completion,
+// its test record naming serial 2, waits for k2 as for a CI job that has not ended rather than
+// sending k2 back, and a later state of k2, yes under the same case, moves ACME-1 on to reviewing.
+// Controls: a decoder that refuses the case leaves serial 2 unheld, and the test fails at the read
+// of the serials; a judgement that reads the unknown case as a job that ended sends ACME-1 back to
+// implementing at the completion, and the test fails at the read of its phase.
+func TestTheBootHoldsAStateOfACICaseThisReleaseDoesNotKnow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const laterCase = "a_case_no_dispatch_writes"
+	client := &stateLogs{logs: map[string][]json.RawMessage{"ACME-1": {
+		passedAt(t, "ACME-1", 10, 1, statesHeadOne, "k1", "k1", "k2"),
+		stateEventAt(t, "ACME-1", 11, statesHeadOne, intake.DispatchCheckState{Check: "k2", State: "no", Reason: "no_result", CICase: laterCase,
+			Checks: []string{"k1", "k2"}, Serial: 2}),
+	}}}
+	pool, w := checkStatesRig(t, client)
+	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		if err := records.PutIssue(ctx, tx, acmeIssue("ACME-1", phase.Testing, "in_progress")); err != nil {
+			return err
+		}
+		return openAt(ctx, tx, records, "ACME-1", 70, statesHeadOne)
+	})
+	if err := w.catchUpCheckStates(ctx); err != nil {
+		t.Fatalf("the boot's catch-up: %v", err)
+	}
+	if got, want := heldSerials(t, pool, "ACME-1"), []string{"1", "2"}; !slices.Equal(got, want) {
+		t.Fatalf("the serials after the boot = %v, want %v: the state of the unknown case is held", got, want)
+	}
+	if got, want := textRows(t, pool, `select check_id || '=' || state || ':' || ci_case from check_states where issue = 'ACME-1' and check_id = 'k2'`),
+		[]string{"k2=no:" + laterCase}; !slices.Equal(got, want) {
+		t.Fatalf("k2's state after the boot = %v, want %v: kept with the case as Dispatch wrote it", got, want)
+	}
+	if got := statesCursor(t, pool, "ACME-1"); got != 11 {
+		t.Fatalf("the cursor after the boot = %d, want 11, past the state of the unknown case", got)
+	}
+	testerCompletes(t, w, "ACME-1", statesHeadOne, 2)
+	if got := readIssue(t, pool, "ACME-1").Phase; got != phase.Testing {
+		t.Fatalf("ACME-1 stands in %s after its tester's completion, want testing: k2 names no result under a case not known to have ended", got)
+	}
+	deliverLive(t, w, "ACME-1", stateEventAt(t, "ACME-1", 12, statesHeadOne, intake.DispatchCheckState{Check: "k2", State: "yes", CICase: laterCase,
+		Roles: []string{"ci"}, Checks: []string{"k1", "k2"}, Serial: 3}))
+	if got := readIssue(t, pool, "ACME-1").Phase; got != phase.Reviewing {
+		t.Fatalf("ACME-1 stands in %s after k2's later state, yes, want reviewing", got)
+	}
+}
+
+// A state event whose state is a word this release does not know, a state a later contract of
+// Dispatch's added, is refused: its serial, 2, is held nowhere, so no testing move whose fence
+// reaches it decides on the states held, and the boot's cursor stops just below it, so each boot
+// reads it again. Before it, k2 read yes; the unread event may say k2 no longer does. The tester's
+// completion, its test record naming serial 3, waits, and so does a later valid result, k2 no for
+// fail at serial 4: neither decides across the unread serial. The next boot of this release reads
+// the log again from just below the event and decides nothing either. The boot of a release that
+// reads the word, which the stand-in serves as the event at the same place in a word this release
+// reads, holds serial 2, and the move then decides on the states it holds at that moment, k2's fail
+// at serial 4 among them, and sends ACME-1 back to implementing. Controls: a catch-up that passed
+// over the event for good leaves the cursor at 13 after the first boot and reads nothing again;
+// a fence that counted the refused serial as held would move ACME-1 to reviewing at the tester's
+// completion on k2's stale yes.
+func TestTheCheckStatesCatchUpReadsAStateWordItDoesNotKnowAgainAtEachBoot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	unknown := stateEventAt(t, "ACME-1", 11, statesHeadOne, intake.DispatchCheckState{Check: "k2", State: "pending",
+		Checks: []string{"k1", "k2"}, Serial: 2})
+	if _, _, err := intake.DecodeDispatchEvent("ACME", "ACME-1", unknown); !errors.Is(err, intake.ErrUnknownCheckStateWord) {
+		t.Fatalf("the event of an unknown state word decoded with %v, want intake.ErrUnknownCheckStateWord: the case's own premise", err)
+	}
+	client := &stateLogs{logs: map[string][]json.RawMessage{"ACME-1": {
+		passedAt(t, "ACME-1", 10, 1, statesHeadOne, "k2", "k1", "k2"), unknown, passedAt(t, "ACME-1", 12, 3, statesHeadOne, "k1", "k1", "k2"),
+	}}}
+	pool, w := checkStatesRig(t, client)
+	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		if err := records.PutIssue(ctx, tx, acmeIssue("ACME-1", phase.Testing, "in_progress")); err != nil {
+			return err
+		}
+		return openAt(ctx, tx, records, "ACME-1", 70, statesHeadOne)
+	})
+	if err := w.catchUpCheckStates(ctx); err != nil {
+		t.Fatalf("the first boot's catch-up: %v", err)
+	}
+	if got, want := heldSerials(t, pool, "ACME-1"), []string{"1", "3"}; !slices.Equal(got, want) {
+		t.Fatalf("the serials after the first boot = %v, want %v: the unknown state's serial held nowhere", got, want)
+	}
+	if got, want := heldStates(t, pool, "ACME-1", statesHeadOne), []string{"k1=yes", "k2=yes"}; !slices.Equal(got, want) {
+		t.Fatalf("the states after the first boot = %v, want %v: k2's yes from before the unknown state", got, want)
+	}
+	if got := statesCursor(t, pool, "ACME-1"); got != 10 {
+		t.Fatalf("the cursor after the first boot = %d, want 10, just below the unknown state at 11", got)
+	}
+	testerCompletes(t, w, "ACME-1", statesHeadOne, 3)
+	if got := readIssue(t, pool, "ACME-1").Phase; got != phase.Testing {
+		t.Fatalf("ACME-1 stands in %s after its tester's completion naming serial 3, want testing: serial 2 is unread, so k2's yes may be stale", got)
+	}
+	failed := stateEventAt(t, "ACME-1", 13, statesHeadOne, intake.DispatchCheckState{Check: "k2", State: "no", Reason: "fail",
+		Checks: []string{"k1", "k2"}, Serial: 4})
+	deliverLive(t, w, "ACME-1", failed)
+	client.logs["ACME-1"] = append(client.logs["ACME-1"], failed)
+	if got := readIssue(t, pool, "ACME-1").Phase; got != phase.Testing {
+		t.Fatalf("ACME-1 stands in %s after the later fail of k2, want testing: nothing decides across the unread serial 2", got)
+	}
+
+	w.bootID, w.checkStatesCaughtUp = "boot-2", nil
+	if err := w.catchUpCheckStates(ctx); err != nil {
+		t.Fatalf("the second boot's catch-up: %v", err)
+	}
+	if got := readIssue(t, pool, "ACME-1").Phase; got != phase.Testing || statesCursor(t, pool, "ACME-1") != 10 {
+		t.Fatalf("after the second boot ACME-1 stands in %s at cursor %d, want testing at 10", got, statesCursor(t, pool, "ACME-1"))
+	}
+
+	// A release that reads the word: the stand-in serves the event at 11 in a word this release reads.
+	client.logs["ACME-1"][1] = stateEventAt(t, "ACME-1", 11, statesHeadOne, intake.DispatchCheckState{Check: "k2", State: "unknown", Reason: "read_failed",
+		Checks: []string{"k1", "k2"}, Serial: 2})
+	w.bootID, w.checkStatesCaughtUp = "boot-3", nil
+	if err := w.catchUpCheckStates(ctx); err != nil {
+		t.Fatalf("the third boot's catch-up: %v", err)
+	}
+	if got, want := client.readsOf("ACME-1"), []string{"ACME-1>0", "ACME-1>10", "ACME-1>10"}; !slices.Equal(got, want) {
+		t.Fatalf("the reads of ACME-1's log = %v, want %v: each boot from just below the unknown state", got, want)
+	}
+	if got, want := heldSerials(t, pool, "ACME-1"), []string{"1", "2", "3", "4"}; !slices.Equal(got, want) {
+		t.Fatalf("the serials after the third boot = %v, want %v", got, want)
+	}
+	if got := readIssue(t, pool, "ACME-1").Phase; got != phase.Implementing {
+		t.Fatalf("ACME-1 stands in %s after the third boot, want implementing: k2's fail at serial 4 is the state held once serial 2 is", got)
+	}
+	if got := statesCursor(t, pool, "ACME-1"); got != 13 {
+		t.Fatalf("the cursor after the third boot = %d, want 13", got)
+	}
+}

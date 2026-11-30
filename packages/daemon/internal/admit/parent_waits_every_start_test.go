@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -466,8 +468,8 @@ func pwStatuses(t *testing.T, pool *pgxpool.Pool, key string, want []record.Stat
 }
 
 // pwNotice fails unless one awaiting-children notice is queued for key, to its architect, out of
-// from, naming the parent, the start it holds and what that start was for, and each open child with
-// its Dispatch status, and answers it.
+// from, naming the parent, the start it holds and what that start was for (pwCauseIs), and each
+// open child with its Dispatch status, and answers it.
 func pwNotice(t *testing.T, pool *pgxpool.Pool, from, start phase.Phase, cause string, open ...string) record.Notice {
 	t.Helper()
 	told := spNotices(t, pool, spParent)
@@ -478,13 +480,12 @@ func pwNotice(t *testing.T, pool *pgxpool.Pool, from, start phase.Phase, cause s
 	if notice.Role != claim.RoleArchitect || notice.Phase != from {
 		t.Fatalf("the notice = %+v, want it to the architect, of %s", notice, from)
 	}
-	for _, want := range []string{
-		spParent + " is in awaiting_children, holding the start of " + string(start) + ": " + cause + ".",
-		"No phase of " + spParent + " starts while Dispatch shows an open child under it: " + strings.Join(open, ", ") + ".",
-	} {
-		if !strings.Contains(notice.Reason, want) {
-			t.Fatalf("the notice's reason %q does not say %q", notice.Reason, want)
-		}
+	opening := spParent + " is in awaiting_children, holding the start of " + string(start) + ": "
+	children := ". No phase of " + spParent + " starts while Dispatch shows an open child under it: " + strings.Join(open, ", ") + "."
+	_, rest, opened := strings.Cut(notice.Reason, opening)
+	said, _, closed := strings.Cut(rest, children)
+	if !opened || !closed || !pwCauseIs(said, cause) {
+		t.Fatalf("the notice's reason %q does not say %q, then %s, then %q", notice.Reason, opening, pwCauseWant(cause), children)
 	}
 	return notice
 }
@@ -500,8 +501,9 @@ func pwHeld(t *testing.T, pool *pgxpool.Pool, key string, start phase.Phase, cau
 		t.Fatalf("%s = phase %s, held start %+v, worker starts %+v; want awaiting_children holding the start of %s, since %v is open",
 			key, got.Phase, wait, pwWorkerStarts(t, pool, key), start, open)
 	}
-	if want := cause + ", while these Dispatch children of " + key + " were open: " + strings.Join(open, ", "); wait.Reason != want {
-		t.Fatalf("the held start's reason = %q, want %q", wait.Reason, want)
+	children := ", while these Dispatch children of " + key + " were open: " + strings.Join(open, ", ")
+	if said, held := strings.CutSuffix(wait.Reason, children); !held || !pwCauseIs(said, cause) {
+		t.Fatalf("the held start's reason = %q, want %s followed by %q", wait.Reason, pwCauseWant(cause), children)
 	}
 	if !wait.Since.Equal(fixedNow) || !strings.Contains(wait.Task, "Phase: "+string(start)+".") {
 		t.Fatalf("the held start = %+v, want the task of %s, held since %s", wait, start, fixedNow)
@@ -537,9 +539,29 @@ type pwMove struct {
 	pairs   map[string]int
 }
 
-// pwFailedCause is the cause the held start of a testing move back names: the testing move's own
-// sentence, each check that does not pass at the tested head (workflow's testingMove).
-const pwFailedCause = "these checks do not pass at " + pwHead + ": k1: no (fail)"
+// pwFailedCause stands for what the held start of a testing move back was for: the testing move's
+// own sentence, whose words are workflow's (testingMove) and are held by workflow's own tests.
+// pwCauseIs reads of such a cause only that it names the tested head pwHead and the check k1 that
+// does not pass there, so a rewording in workflow fails nothing here.
+const pwFailedCause = ""
+
+// pwCauseIs says whether said, what a held start says it was for, is cause: the same words, or,
+// for pwFailedCause, words that name pwHead and k1, each as a word of its own.
+func pwCauseIs(said, cause string) bool {
+	if cause != pwFailedCause {
+		return said == cause
+	}
+	words := strings.FieldsFunc(said, func(c rune) bool { return !unicode.IsLetter(c) && !unicode.IsDigit(c) })
+	return slices.Contains(words, pwHead) && slices.Contains(words, "k1")
+}
+
+// pwCauseWant is cause as a failure message names what pwCauseIs wants.
+func pwCauseWant(cause string) string {
+	if cause != pwFailedCause {
+		return fmt.Sprintf("%q", cause)
+	}
+	return "a cause naming " + pwHead + " and k1"
+}
 
 // pwMoves is the nine moves of the ten k12 names that a start follows, the planner's completion
 // first: it is the case the negative control fails at. The tenth, a conflicting head from

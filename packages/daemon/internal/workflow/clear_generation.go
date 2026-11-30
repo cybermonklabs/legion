@@ -13,9 +13,9 @@ import (
 
 // ClearGeneration empties the facts one generation of issue owns (record.Store.ClearGeneration):
 // a merged or closed pull request, the last generation's reading of a still-open one, its design
-// gates, and each role's handoff, review rounds, check states serial and summary. If the clear deletes gate
-// rows of issue, the empty set of design-gate documents is queued for it, due at now
-// (publishEmptied). issue is the record as tx holds it.
+// gates, and each role's handoff, review rounds, check states serial, step to return to
+// (return_to) and summary. If the clear deletes gate rows of issue, the empty set of design-gate
+// documents is queued for it, due at now (publishEmptied). issue is the record as tx holds it.
 //
 // It and ClearTreeGeneration are the only callers that clear a generation: one issue's, for an
 // adopted member and a re-entered child, or a whole tree's, for a re-admitted root. The record

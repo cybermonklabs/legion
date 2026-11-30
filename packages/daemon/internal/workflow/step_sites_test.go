@@ -115,10 +115,19 @@ func move(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, trigger 
 		if err != nil {
 			return err
 		}
-		// A move no completion records (a backward move) says why, as the engine
-		// requires of its notice; the other moves carry the reason unread.
-		return engine.transition(ctx, tx, issue, trigger, target, handoff, pr, moveWhy{Reason: "the step test's move"})
+		return engine.transition(ctx, tx, issue, trigger, target, handoff, pr, whyOf(trigger, "the step test's move"))
 	})
+}
+
+// whyOf is why a test's move on trigger moves, as the handler that raises it gives it: the
+// tester's move back carries the testing move (decideTesting), here a fail of k1 at headOne, and
+// every other move reason, which a move no completion records (a backward move) says in its notice
+// and the other moves carry unread.
+func whyOf(trigger TriggerKind, reason string) moveWhy {
+	if trigger == TriggerTesterFailed {
+		return moveWhy{Testing: &testingMove{Head: headOne, Failing: []record.FailingCheck{{Check: "k1", State: "no", Reason: "fail"}}}}
+	}
+	return moveWhy{Reason: reason}
 }
 
 // stepWrites is every step record row issue's outbox holds, in the order they were written.

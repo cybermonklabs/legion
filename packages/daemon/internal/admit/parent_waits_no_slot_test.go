@@ -1011,7 +1011,13 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		if !strings.HasPrefix(work, wait.Task) {
 			t.Fatalf("the implementer's task = %q, want it to open with the held task %q", work, wait.Task)
 		}
-		for _, want := range []string{"Reason: " + pwFailedCause, "Handoff: test version 1", merged} {
+		// The reason the task carries is what the hold recorded the start was for, read from the
+		// held start rather than written here: its words are workflow's own (pwFailedCause).
+		cause, held := strings.CutSuffix(wait.Reason, ", while these Dispatch children of "+spParent+" were open: "+spChild+" (todo)")
+		if !held || cause == "" {
+			t.Fatalf("the held start's reason = %q, want what the start was for before its open child", wait.Reason)
+		}
+		for _, want := range []string{"Reason: " + cause, "Handoff: test version 1", merged} {
 			if !strings.Contains(work, want) {
 				t.Fatalf("the implementer's task = %q, want it to carry %q", work, want)
 			}

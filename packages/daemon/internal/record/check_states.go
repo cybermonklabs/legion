@@ -102,7 +102,9 @@ func (s *Postgres) PutCheckStateSerial(ctx context.Context, tx pgx.Tx, issue str
 
 // StatesFenceReached: true where serial is 0, or where the daemon holds serial and every serial
 // from the lowest it holds of the issue through serial. A serial below the lowest it holds is
-// reached too: its event came before the first the daemon applied.
+// reached too: its event came before the first the daemon applied. The serial of an event the
+// intake refused is held nowhere (intake's decodeCheckState), so no fence through it is reached,
+// and no state the daemon could not read counts toward a pass.
 func (s *Postgres) StatesFenceReached(ctx context.Context, tx pgx.Tx, issue string, serial int64) (bool, error) {
 	if serial <= 0 {
 		return true, nil
