@@ -2120,7 +2120,7 @@ var githubEventsNotNormalized = []string{
 	"branch_protection_rule", "code_scanning_alert", "commit_comment", "create", "delete",
 	"dependabot_alert", "deployment", "deployment_status", "discussion", "discussion_comment",
 	"fork", "gollum", "installation", "installation_repositories", "issue_dependencies", "label",
-	"member", "merge_group", "meta", "milestone", "package", "page_build", "ping", "project_card",
+	"member", "meta", "milestone", "package", "page_build", "ping", "project_card",
 	"projects_v2_item", "public", "pull_request_review_thread", "registry_package", "release",
 	"repository", "repository_ruleset", "secret_scanning_alert", "security_advisory", "star",
 	"status", "team_add", "watch", "workflow_dispatch", "workflow_job",
@@ -2259,6 +2259,11 @@ func TestEveryPublishedGithubEnvelopeCarriesAJSONObjectPayload(t *testing.T) {
 		{name: "pull_request_review_comment", event: "pull_request_review_comment", body: fixture("pull-request-review-comment-created")},
 		{name: "pull_request_review_comment edited", event: "pull_request_review_comment", body: withAction("pull-request-review-comment-created", "edited")},
 		{name: "pull_request_review_comment not UTF-8", event: "pull_request_review_comment", body: withBody("pull-request-review-comment-created", "comment", notUTF8), mentions: true},
+		{name: "merge_group", event: "merge_group", body: map[string]any{
+			"action":      "checks_requested",
+			"merge_group": map[string]any{"head_sha": "2222222222222222222222222222222222222222", "head_ref": "refs/heads/gh-readonly-queue/main/pr-42-1111111111111111111111111111111111111111", "base_sha": "1111111111111111111111111111111111111111", "base_ref": "refs/heads/main"},
+			"repository":  map[string]any{"name": "example-repo", "full_name": "example-org/example-repo", "owner": map[string]any{"login": "example-org"}},
+		}},
 	}
 	published := map[string]bool{}
 	for _, tc := range cases {
@@ -3994,5 +3999,48 @@ func TestFirstSkipsLeadingBlankLines(t *testing.T) {
 	t.Parallel()
 	if got := first("\n \r\n\tfirst useful line\nsecond line", 160); got != "first useful line" {
 		t.Fatalf("first = %q, want first useful line", got)
+	}
+}
+
+// The merge window's fields: a pull request's payload carries its draft
+// flag and stack_read, and its stack where GitHub put one in the event; with none, stack_read
+// alone, which says the listener read no stack. A merge group asked checks of, and one
+// destroyed, is one envelope on the repository's merge_group topic; other actions publish nothing.
+func TestGithubPayloadCarriesTheMergeWindowsFields(t *testing.T) {
+	t.Parallel()
+	repo := map[string]any{"full_name": "acme/widgets", "name": "widgets", "owner": map[string]any{"login": "acme"}}
+	pull := map[string]any{"number": 7, "draft": true, "stack": map[string]any{"number": 3, "position": 2, "size": 2, "base": map[string]any{"ref": "main"}}}
+	p := decodePayload(t, githubPayload("pull_request", map[string]any{"action": "synchronize", "repository": repo, "pull_request": pull}))
+	for k, want := range map[string]string{"draft": "true", "stack_read": "true", "stack_number": "3", "stack_base_ref": "main", "stack_position": "2", "stack_size": "2"} {
+		if p[k] != want {
+			t.Errorf("a stacked pull request's %s = %q, want %q", k, p[k], want)
+		}
+	}
+	delete(pull, "stack")
+	pull["draft"] = false
+	p = decodePayload(t, githubPayload("pull_request", map[string]any{"action": "synchronize", "repository": repo, "pull_request": pull}))
+	for _, k := range []string{"stack_number", "stack_base_ref", "stack_position", "stack_size"} {
+		if _, ok := p[k]; ok {
+			t.Errorf("a pull request in no stack carries %s = %q, want none", k, p[k])
+		}
+	}
+	if p["stack_read"] != "true" || p["draft"] != "false" {
+		t.Errorf("a pull request in no stack: stack_read %q, draft %q; want true and false", p["stack_read"], p["draft"])
+	}
+	group := map[string]any{"head_sha": "group", "head_ref": "refs/heads/gh-readonly-queue/main/pr-7", "base_sha": "base", "base_ref": "refs/heads/main"}
+	for _, action := range []string{"checks_requested", "destroyed"} {
+		envelopes := GithubEnvelopes(GithubEnvelopeInput{Event: "merge_group", Body: map[string]any{"action": action, "repository": repo, "merge_group": group}}, "@legion")
+		if len(envelopes) != 1 || envelopes[0].Topic != "notifications.github.acme.widgets.merge_group" {
+			t.Fatalf("a merge group %s published %+v, want one envelope on notifications.github.acme.widgets.merge_group", action, envelopes)
+		}
+		p = decodePayload(t, envelopes[0].Payload)
+		for k, want := range map[string]string{"kind": "merge_group", "action": action, "repo": "acme/widgets", "head_sha": "group", "head_ref": group["head_ref"].(string), "base_sha": "base", "base_ref": "refs/heads/main"} {
+			if p[k] != want {
+				t.Errorf("a merge group %s's %s = %q, want %q", action, k, p[k], want)
+			}
+		}
+	}
+	if envelopes := GithubEnvelopes(GithubEnvelopeInput{Event: "merge_group", Body: map[string]any{"repository": repo, "merge_group": group}}, "@legion"); len(envelopes) != 0 {
+		t.Fatalf("a merge group with no action published %+v, want nothing", envelopes)
 	}
 }
