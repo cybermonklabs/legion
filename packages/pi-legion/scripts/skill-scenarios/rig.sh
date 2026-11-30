@@ -211,10 +211,6 @@
 #   LEGION_E2E_MODEL_PROVIDER_MODEL
 #                                 provider, optional: the model id of that block a label's agents run
 #                                 (default the judge's, claude-opus-4-8); the judge keeps its own
-#   LEGION_E2E_MODEL_PROVIDER_COMPACTION_MODEL
-#                                 provider, optional: another model id of that block, one its key is
-#                                 served, on the profile's widget role, which a compaction refused on
-#                                 the agents' model retries on first (install_provider_route)
 #   SKILL_SCENARIOS_MODEL         `profile`: standin, in place of every route above: the profile's
 #                                 one provider block is the model stand-in (install_standin_route),
 #                                 which model-standin.ts serves for each run of a scored scenario,
@@ -585,29 +581,18 @@ install_model_route() {
 # `!cat <absolute file>`, which a judge's container mounts read-only, or with
 # `!<absolute executable>`, a command that prints a fresh key on each call. models.yml is written
 # as JSON, which YAML reads as it stands.
-# With LEGION_E2E_MODEL_PROVIDER_COMPACTION_MODEL, the block's second model is that id, taken the
-# same way, and the profile's widget role names it (route_config). Oh My Pi compacts on the
-# session's model, then on each chat role's model, then on the one model of largest window it holds
-# a key for (session-maintenance.ts, resolveCompactionModelCandidates). For a block named after a
-# built-in provider that last model is a row of the provider's whole catalog, which a gateway key
-# can be refused. Every role route_config writes names MODEL, which the walk tries once, and it
-# leaves two chat roles unwritten: `memory`, which then resolves to no model and adds no candidate,
-# and `widget`. So the walk reaches the widget model before that last pick, and a compaction
-# refused on MODEL retries there.
 install_provider_route() {
-  local profile=$1 home=$2 model_id=$3 compaction=${LEGION_E2E_MODEL_PROVIDER_COMPACTION_MODEL:-} agent
+  local profile=$1 home=$2 model_id=$3 agent
   [ -n "${LEGION_E2E_MODEL_PROVIDER_FILE:-}" ] ||
     { echo "LEGION_E2E_MODEL_PROVIDER_FILE is unset: name the models.yml that holds the provider block" >&2 && return 1; }
   [ -n "${LEGION_E2E_MODEL_PROVIDER:-}" ] ||
     { echo "LEGION_E2E_MODEL_PROVIDER is unset: name the provider block of $LEGION_E2E_MODEL_PROVIDER_FILE" >&2 && return 1; }
-  [ "$compaction" != "$model_id" ] ||
-    { echo "LEGION_E2E_MODEL_PROVIDER_COMPACTION_MODEL is $compaction, the agents' own model: name another model of $LEGION_E2E_MODEL_PROVIDER, which a compaction refused on $model_id retries on" >&2 && return 1; }
   agent=$home/.omp/profiles/$profile/agent
   mkdir -p "$agent"
   # shellcheck disable=SC2016 # JavaScript for bun, not shell
   bun -e '
     const { accessSync, constants, statSync } = await import("node:fs");
-    const [file, name, model, out, compaction] = process.argv.slice(1);
+    const [file, name, model, out] = process.argv.slice(1);
     const fail = (why) => { console.error(`provider route: ${why}`); process.exit(1); };
     let doc;
     try { doc = Bun.YAML.parse(await Bun.file(file).text()); } catch (e) { fail(`cannot read ${file}: ${e.message}`); }
@@ -627,20 +612,16 @@ install_provider_route() {
       if (!runs) fail(`provider ${name} reads its key with ${command}, which is not an executable file`);
     }
     const { models: listed, modelOverrides: _o, discovery: _d, ...connection } = block;
-    const entry = (id) => (Array.isArray(listed) ? listed : []).find((m) => m?.id === id) ?? { id };
-    const ids = compaction ? [model, compaction] : [model];
-    const entries = ids.map(entry);
-    for (const { id, api = block.api, baseUrl } of entries) {
-      if (api === undefined) fail(`provider ${name} names no api for ${id}, on the model or on the provider`);
-      if (!apis.includes(api)) fail(`provider ${name} speaks ${api} for ${id}, not anthropic-messages or openai-responses`);
-      if (api !== "anthropic-messages" && !baseUrl)
-        fail(`provider ${name} gives ${id}, which speaks ${api}, no baseUrl of its own: on the baseUrl of the provider it narrows that baseUrl to ${api}, and each model of the provider of another api keeps its vendor host with this key`);
-    }
-    const models = { providers: { [name]: { ...connection, models: entries } } };
+    const entry = (Array.isArray(listed) ? listed : []).find((m) => m?.id === model) ?? { id: model };
+    const { api = block.api, baseUrl } = entry;
+    if (api === undefined) fail(`provider ${name} names no api for ${model}, on the model or on the provider`);
+    if (!apis.includes(api)) fail(`provider ${name} speaks ${api} for ${model}, not anthropic-messages or openai-responses`);
+    if (api !== "anthropic-messages" && !baseUrl)
+      fail(`provider ${name} gives ${model}, which speaks ${api}, no baseUrl of its own: on the baseUrl of the provider it narrows that baseUrl to ${api}, and each model of the provider of another api keeps its vendor host with this key`);
+    const models = { providers: { [name]: { ...connection, models: [entry] } } };
     await Bun.write(out, `${JSON.stringify(models, null, 2)}\n`);
-  ' "$LEGION_E2E_MODEL_PROVIDER_FILE" "$LEGION_E2E_MODEL_PROVIDER" "$model_id" "$agent/models.yml" "$compaction" || return 1
-  route_config "$agent/config.yml" "$LEGION_E2E_MODEL_PROVIDER/$model_id" install_provider_route \
-    ${compaction:+"$LEGION_E2E_MODEL_PROVIDER/$compaction"}
+  ' "$LEGION_E2E_MODEL_PROVIDER_FILE" "$LEGION_E2E_MODEL_PROVIDER" "$model_id" "$agent/models.yml" || return 1
+  route_config "$agent/config.yml" "$LEGION_E2E_MODEL_PROVIDER/$model_id" install_provider_route
 }
 
 # install_standin_route PROFILE HOME writes the profile's models.yml and config.yml for the model
@@ -661,15 +642,14 @@ install_standin_route() {
   route_config "$agent/config.yml" "$model_standin" install_standin_route
 }
 
-# route_config FILE MODEL WRITER [COMPACTION] writes the profile settings of a route with one model,
-# MODEL: the handler limit, the one enabled model, every built-in provider disabled but the one
-# MODEL's provider block is named after, and every model role on MODEL. WRITER names the function
-# that wrote it. COMPACTION, a model of the same block, goes on the widget role, one of the two
-# chat roles the role loop does not write (install_provider_route says why).
+# route_config FILE MODEL WRITER writes the profile settings of a route with one model, MODEL: the
+# handler limit, the one enabled model, every built-in provider disabled but the one MODEL's
+# provider block is named after, and every model role on MODEL. WRITER names the function that
+# wrote it.
 route_config() {
-  local file=$1 model=$2 compaction=${4:-} role builtin
+  local file=$1 model=$2 role builtin
   {
-    echo "# Written by rig.sh $3: $model is the one model of every turn, and no other provider"
+    echo "# Written by rig.sh $3: $model is the one model, and no other provider"
     echo "# a session or a subagent could fall back to without a word is enabled."
     # The handler limit the gateway and key-file installers write, and which load_label requires
     # of every profile: AskGate's review is one tool call, and the default limit cuts it short.
@@ -686,7 +666,6 @@ route_config() {
     for role in default smol slow vision plan commit tiny task advisor review oracle deep; do
       printf '  %s: %s\n' "$role" "$model"
     done
-    [ -z "$compaction" ] || printf '  widget: %s\n' "$compaction"
   } >"$file"
 }
 

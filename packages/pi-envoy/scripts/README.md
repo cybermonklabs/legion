@@ -369,10 +369,9 @@ LEGION_E2E_MODEL_GATEWAY_URL=<gateway>/anthropic ./rig.sh profile head <checkout
 # or, with no gateway: LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE=<0600 file>
 # or, through a provider block of your own models.yml whose apiKey is `!cat <absolute file>`:
 #   LEGION_E2E_MODEL_ROUTE=provider LEGION_E2E_MODEL_PROVIDER_FILE=<models.yml> LEGION_E2E_MODEL_PROVIDER=<block>
-#   a block named after a built-in provider also takes LEGION_E2E_MODEL_PROVIDER_COMPACTION_MODEL=<another model of it>,
-#   which the profile's widget role names, so a refused compaction retries there and not on a catalog model
-#   such a block's key reaches every model of the provider's catalog, and a listed model that takes the block's baseUrl
-#   narrows it to that model's api: give each openai-responses model its own baseUrl, or OpenAI's other models keep its host
+#   a block named after a built-in provider holds that provider's whole catalog under its key, and a listed model that
+#   takes the block's baseUrl narrows it to that model's api: give each openai-responses model its own baseUrl, or
+#   OpenAI's other models keep its host
 ./rig.sh batch ask-on-message 5 head base   # starts and stops Postgres, NATS, the listener, and each run's own scratch Dispatch
 ./rig.sh batch tester-proof 5 head base
 ./rig.sh score

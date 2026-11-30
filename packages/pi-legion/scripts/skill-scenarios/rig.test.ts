@@ -230,8 +230,6 @@ describe("install_model_route", () => {
         "        thinking:",
         "          mode: anthropic-adaptive",
         "          efforts: [low, high]",
-        "      - id: claude-sonnet-5-5",
-        "        name: Sonnet as the operator names it",
         "",
       ].join("\n")
     );
@@ -264,8 +262,6 @@ describe("install_model_route", () => {
     expect(config).not.toContain("  - anthropic\n");
     expect(config).toContain("  default: anthropic/claude-opus-4-8\n");
     expect(config).toContain("  task: anthropic/claude-opus-4-8\n");
-    // A profile with no compaction model keeps every role on the one model.
-    expect(config).not.toContain("widget:");
     expect(existsSync(path.join(dir, "model-key"))).toBe(false);
   });
 
@@ -289,56 +285,6 @@ describe("install_model_route", () => {
     ]);
     expect(readFileSync(path.join(agent, "config.yml"), "utf8")).toContain(
       "  default: anthropic/claude-opus-5-5\n"
-    );
-  });
-
-  // Catches: a compaction model that is not in the profile's block, is not on the widget role, or
-  // moves another role off the agents' model; and one equal to the agents' model, which the
-  // compaction walk would try once and so guard nothing.
-  test("provider with a compaction model adds the block's entry for it and puts it on widget alone, and refuses the agents' own model", () => {
-    const env = {
-      LEGION_E2E_MODEL_ROUTE: "provider",
-      LEGION_E2E_MODEL_PROVIDER_FILE: providerFile("!cat /run/user/1000/box/gateway-key"),
-      LEGION_E2E_MODEL_PROVIDER: "anthropic",
-    };
-    const dir = profileDir();
-    const taken = route(
-      dir,
-      { ...env, LEGION_E2E_MODEL_PROVIDER_COMPACTION_MODEL: "claude-sonnet-5-5" },
-      "claude-opus-5-5"
-    );
-    expect({ code: taken.code, stderr: taken.code === 0 ? "" : taken.stderr }).toEqual({
-      code: 0,
-      stderr: "",
-    });
-    const agent = path.join(dir, "home/.omp/profiles/skills-test/agent");
-    expect(
-      JSON.parse(readFileSync(path.join(agent, "models.yml"), "utf8")).providers.anthropic.models
-    ).toEqual([
-      { id: "claude-opus-5-5", thinking: { mode: "anthropic-adaptive", efforts: ["low", "high"] } },
-      { id: "claude-sonnet-5-5", name: "Sonnet as the operator names it" },
-    ]);
-    const config = readFileSync(path.join(agent, "config.yml"), "utf8");
-    expect(config).toContain("enabledModels:\n  - anthropic/claude-opus-5-5\n");
-    const roles = config.slice(config.indexOf("modelRoles:\n")).split("\n").slice(1, -1);
-    const onTheOneModel = ["default", "smol", "slow", "vision", "plan", "commit", "tiny", "task"];
-    expect(roles).toEqual(
-      [...onTheOneModel, "advisor", "review", "oracle", "deep"]
-        .map((role) => `  ${role}: anthropic/claude-opus-5-5`)
-        .concat("  widget: anthropic/claude-sonnet-5-5")
-    );
-    const own = profileDir();
-    const refused = route(
-      own,
-      { ...env, LEGION_E2E_MODEL_PROVIDER_COMPACTION_MODEL: "claude-opus-5-5" },
-      "claude-opus-5-5"
-    );
-    expect(refused.code).toBe(1);
-    expect(refused.stderr).toContain(
-      "LEGION_E2E_MODEL_PROVIDER_COMPACTION_MODEL is claude-opus-5-5, the agents' own model"
-    );
-    expect(existsSync(path.join(own, "home/.omp/profiles/skills-test/agent/models.yml"))).toBe(
-      false
     );
   });
 
@@ -5362,8 +5308,7 @@ case $1 in
 batch-scored)
   printf 'case=%s model=%s route=%s provider=%s pg=%s nats=%s omp=%s plans=%s\n' "$SKILL_SCENARIOS_OWNER_WALK_CASE" "$SKILL_SCENARIOS_MODEL" \
     "$LEGION_E2E_MODEL_ROUTE" "$LEGION_E2E_MODEL_PROVIDER" "$SKILL_SCENARIOS_POSTGRES_URL" "$SKILL_SCENARIOS_NATS_URL" "$SKILL_SCENARIOS_OMP" "$SKILL_SCENARIOS_PLANS_ANSWER" >>"$work/rig-env"
-  printf 'provider_model=%s compaction_model=%s provider_file=%s\n' "$LEGION_E2E_MODEL_PROVIDER_MODEL" \
-    "$LEGION_E2E_MODEL_PROVIDER_COMPACTION_MODEL" "$LEGION_E2E_MODEL_PROVIDER_FILE" >>"$work/rig-env"
+  printf 'provider_model=%s provider_file=%s\n' "$LEGION_E2E_MODEL_PROVIDER_MODEL" "$LEGION_E2E_MODEL_PROVIDER_FILE" >>"$work/rig-env"
   mkdir -p "$work/runs/owner-walk-$SKILL_SCENARIOS_OWNER_WALK_CASE-$4-1" "$work/runs/owner-walk-$SKILL_SCENARIOS_OWNER_WALK_CASE-$4-2/logs"
   echo '{"outcome":"scored"}' >"$work/runs/owner-walk-$SKILL_SCENARIOS_OWNER_WALK_CASE-$4-1/row.json"
   echo '{"outcome":"rig-error"}' >"$work/runs/owner-walk-$SKILL_SCENARIOS_OWNER_WALK_CASE-$4-2/row.json"
@@ -5438,7 +5383,7 @@ esac
     );
     expect(job.env).toBe(
       `case=root-B-claude model=standin route= provider= pg=${pod.LEGION_TEST_PG_DSN} nats=${pod.LEGION_TEST_NATS_URL} omp=${pod.LEGION_TEST_OMP} plans=${work}/plans\n` +
-        "provider_model= compaction_model= provider_file=\n"
+        "provider_model= provider_file=\n"
     );
     const lines = job.stdout.trim().split("\n");
     expect(lines).toContain("scored-job: the model: the model stand-in (model-standin.ts)");
@@ -5541,13 +5486,12 @@ esac
   const headCase = (kase: string) => ["owner-walk", "head", "--case", kase, "--count", "1"];
 
   // Catches: a Job with no stand-in that runs on whatever route the pod gives, or with no gateway
-  // it was told of; a provider that exists only to point at the gateway; a Job with no compaction
-  // model, or with the runs' own model as its compaction model, which guards nothing; a GPT block
-  // that names its api on the provider, which leaves models of OpenAI's catalog on OpenAI's host
-  // with the gateway key (the route row below measures it); and a GPT run on the gateway's group
-  // name, which no model of the built-in catalog has. Its control: the same Job without the
-  // gateway's root, which starts nothing.
-  test("scored-job.sh without the model stand-in takes Oh My Pi's built-in provider of its family with a compaction model, and refuses to start without the gateway's root or on a prefixed id", () => {
+  // it was told of; a provider that exists only to point at the gateway; a GPT block that names its
+  // api on the provider, which leaves models of OpenAI's catalog on OpenAI's host with the gateway
+  // key (the route row below measures it); a model the catalog lacks or gets wrong written without
+  // the gateway's limits; and a GPT run on the gateway's group name, which no model of the built-in
+  // catalog has. Its control: the same Job without the gateway's root, which starts nothing.
+  test("scored-job.sh without the model stand-in takes Oh My Pi's built-in provider of its family, and refuses to start without the gateway's root or on a prefixed id", () => {
     const refused = plantedJob().run(pod);
     expect({ code: refused.code, calls: refused.calls }).toEqual({ code: 2, calls: "" });
     expect(refused.stderr).toContain("SKILL_SCENARIOS_GATEWAY_URL is unset");
@@ -5569,31 +5513,29 @@ esac
     const claude = jobOf("claude-opus-5-5", "root-B-claude");
     expect(claude.job.env).toContain("model= route=provider provider=anthropic ");
     expect(claude.job.env).toContain(
-      `provider_model=claude-opus-5-5 compaction_model=claude-sonnet-5-5 provider_file=${claude.work}/providers.yml\n`
+      `provider_model=claude-opus-5-5 provider_file=${claude.work}/providers.yml\n`
     );
     expect(claude.file).toEqual(
       block("anthropic", "http://gateway.example.invalid:4000", { api: "anthropic-messages" }, [
         { id: "claude-opus-5-5" },
-        { id: "claude-sonnet-5-5" },
       ])
     );
-    expect(claude.job.stdout).toContain(
-      "scored-job: the model: anthropic/claude-opus-5-5, and a compaction refused on it retries on anthropic/claude-sonnet-5-5\n"
-    );
-    // A run on the first model of the family's pair takes the second as its compaction model.
-    expect(jobOf("claude-sonnet-5-5", "root-B-claude").job.env).toContain(
-      "provider_model=claude-sonnet-5-5 compaction_model=claude-opus-5-5 "
-    );
+    expect(claude.job.stdout).toContain("scored-job: the model: anthropic/claude-opus-5-5\n");
     const gpt = jobOf("gpt-6.1-sol", "root-B-gpt");
     expect(gpt.job.env).toContain("model= route=provider provider=openai ");
-    expect(gpt.job.env).toContain("provider_model=gpt-6.1-sol compaction_model=gpt-6.2-sol ");
-    // Each GPT model names its api and its baseUrl, and the provider names neither api nor scope,
+    expect(gpt.job.env).toContain(
+      `provider_model=gpt-6.1-sol provider_file=${gpt.work}/providers.yml\n`
+    );
+    // The GPT model names its api and its baseUrl, and the provider names neither api nor scope,
     // so its baseUrl covers every model of OpenAI's catalog.
     const v1 = "http://gateway.example.invalid:4000/v1";
     const responses = { api: "openai-responses", baseUrl: v1 };
     expect(gpt.file).toEqual(
+      block("openai", v1, {}, [{ id: "gpt-6.1-sol", contextWindow: 922000, ...responses }])
+    );
+    // A model the pinned catalog does not hold takes the gateway's own limits.
+    expect(jobOf("gpt-6.2-sol", "root-B-gpt").file).toEqual(
       block("openai", v1, {}, [
-        { id: "gpt-6.1-sol", contextWindow: 922000, ...responses },
         {
           id: "gpt-6.2-sol",
           reasoning: true,
@@ -5603,9 +5545,6 @@ esac
           ...responses,
         },
       ])
-    );
-    expect(jobOf("gpt-6.2-sol", "root-B-gpt").job.env).toContain(
-      "provider_model=gpt-6.2-sol compaction_model=gpt-6.1-sol "
     );
     // The gateway's own group name, which the old gateway-openai provider took, names no model of
     // the built-in provider's catalog.
@@ -5623,249 +5562,23 @@ esac
   const skipOmp = omp === undefined && process.env.GITHUB_ACTIONS !== "true";
   if (skipOmp)
     console.error(
-      "UNKNOWN: rig.test.ts's compaction row runs the real Oh My Pi and needs LEGION_TEST_OMP (the runner's --omp sets it); it does not run here"
+      "UNKNOWN: rig.test.ts's route row runs the real Oh My Pi and needs LEGION_TEST_OMP (the runner's --omp sets it); it does not run here"
     );
 
-  interface GatewayCall {
-    path: string;
-    model: string;
-    compaction: boolean;
-    status: number;
-  }
-  /** A stand-in for the model gateway on 127.0.0.1. It answers each turn on the Messages route
-   * (`/v1/messages`) and on the Responses route (`/v1/responses`): the first turn that offers
-   * tools calls `read` on READ and reports a context of 50,000 input tokens, above the trigger the
-   * row sets, and every later turn says "Done.". It refuses every compaction request, with an
-   * authentication failure in each API's own shape, so Oh My Pi gives up on that candidate and
-   * walks its whole list of compaction models: a summary request (the summarizer's system prompt,
-   * or the summary request as the last message), each POST to `/v1/responses/compact`, and a
-   * streamed Responses compaction's final `compaction_trigger` input item. Its model list is a
-   * 404, so the provider keeps the catalog it bundles. */
-  function gatewayStandIn(read: string) {
-    const calls: GatewayCall[] = [];
-    let turns = 0;
-    type SseEvent = { type: string; [key: string]: unknown };
-    /** The context a turn reports: the first, which calls `read`, is above the row's trigger. */
-    const inputTokens = (calling: boolean) => (calling ? 50_000 : 1_000);
-    const sse = (events: SseEvent[]) =>
-      new Response(
-        events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""),
-        { headers: { "content-type": "text/event-stream" } }
-      );
-    const messagesTurn = (model: string, turn: number) => {
-      const calling = turn === 1;
-      const events: SseEvent[] = [
-        {
-          type: "message_start",
-          message: {
-            id: `msg_${turn}`,
-            type: "message",
-            role: "assistant",
-            model,
-            content: [],
-            stop_reason: null,
-            usage: { input_tokens: inputTokens(calling), output_tokens: 1 },
-          },
-        },
-        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-        {
-          type: "content_block_delta",
-          index: 0,
-          delta: { type: "text_delta", text: calling ? "Reading." : "Done." },
-        },
-        { type: "content_block_stop", index: 0 },
-      ];
-      if (calling)
-        events.push(
-          {
-            type: "content_block_start",
-            index: 1,
-            content_block: { type: "tool_use", id: "toolu_1", name: "read", input: {} },
-          },
-          {
-            type: "content_block_delta",
-            index: 1,
-            delta: { type: "input_json_delta", partial_json: JSON.stringify({ path: read }) },
-          },
-          { type: "content_block_stop", index: 1 }
-        );
-      events.push(
-        {
-          type: "message_delta",
-          delta: { stop_reason: calling ? "tool_use" : "end_turn" },
-          usage: { output_tokens: 5 },
-        },
-        { type: "message_stop" }
-      );
-      return sse(events);
-    };
-    const responsesTurn = (turn: number) => {
-      const calling = turn === 1;
-      const item = calling
-        ? {
-            type: "function_call",
-            id: "fc_1",
-            call_id: "call_1",
-            name: "read",
-            arguments: JSON.stringify({ path: read }),
-            status: "completed",
-          }
-        : {
-            type: "message",
-            id: `msg_${turn}`,
-            role: "assistant",
-            status: "completed",
-            content: [{ type: "output_text", text: "Done.", annotations: [] }],
-          };
-      const input = inputTokens(calling);
-      const id = `resp_${turn}`;
-      let n = 0;
-      const events: SseEvent[] = [
-        { type: "response.created", response: { id, status: "in_progress", output: [] } },
-        {
-          type: "response.output_item.added",
-          output_index: 0,
-          item: calling
-            ? { ...item, arguments: "", status: "in_progress" }
-            : { ...item, content: [] },
-        },
-      ];
-      if (!calling)
-        events.push({
-          type: "response.output_text.delta",
-          output_index: 0,
-          item_id: item.id,
-          content_index: 0,
-          delta: "Done.",
-        });
-      events.push(
-        { type: "response.output_item.done", output_index: 0, item },
-        {
-          type: "response.completed",
-          response: {
-            id,
-            status: "completed",
-            output: [item],
-            usage: {
-              input_tokens: input,
-              input_tokens_details: { cached_tokens: 0 },
-              output_tokens: 5,
-              output_tokens_details: { reasoning_tokens: 0 },
-              total_tokens: input + 5,
-            },
-          },
-        }
-      );
-      return sse(events.map((event) => ({ ...event, sequence_number: n++ })));
-    };
+  /** A stand-in for the model gateway on 127.0.0.1 that answers every request 404, its model list
+   * among them, so a provider keeps the catalog it bundles, and records each request it received. */
+  function gatewayStandIn() {
+    const calls: { path: string; status: number }[] = [];
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
-      async fetch(request) {
-        const route = new URL(request.url).pathname;
-        if (request.method !== "POST") {
-          calls.push({ path: route, model: "", compaction: false, status: 404 });
-          return Response.json({ error: { message: "not found" } }, { status: 404 });
-        }
-        const body = (await request.json()) as Record<string, unknown>;
-        const model = typeof body.model === "string" ? body.model : "";
-        const answer = (response: Response, compaction = false) => {
-          calls.push({ path: route, model, compaction, status: response.status });
-          return response;
-        };
-        const history = body.messages ?? body.input;
-        const last = Array.isArray(history) ? JSON.stringify(history.slice(-1)) : "";
-        const system = JSON.stringify(body.system ?? body.instructions ?? "");
-        if (
-          route.endsWith("/responses/compact") ||
-          (Array.isArray(body.input) && body.input.at(-1)?.type === "compaction_trigger") ||
-          /summarize user.ai coding-assistant conversations/i.test(system) ||
-          /summarize the conversation/i.test(last)
-        ) {
-          const message = `key not allowed to access model ${model}`;
-          const refusal = route.endsWith("/messages")
-            ? { type: "error", error: { type: "authentication_error", message } }
-            : { error: { message, type: "auth_error", code: "401" } };
-          return answer(Response.json(refusal, { status: 401 }), true);
-        }
-        if (route !== "/v1/messages" && route !== "/v1/responses")
-          return answer(
-            Response.json({ error: { message: `no route ${route}` } }, { status: 404 })
-          );
-        // A turn of the session offers tools; a side request (a title, say) offers none.
-        const turn = Array.isArray(body.tools) && body.tools.length > 0 ? ++turns : 0;
-        if (route === "/v1/messages") return answer(messagesTurn(model, turn));
-        return answer(responsesTurn(turn));
+      fetch(request) {
+        calls.push({ path: `${request.method} ${new URL(request.url).pathname}`, status: 404 });
+        return Response.json({ error: { message: "not found" } }, { status: 404 });
       },
     });
     return { url: `http://127.0.0.1:${server.port}`, calls, stop: () => server.stop(true) };
   }
-
-  // V2 compaction keeps the live tools and system prompt and appends compaction_trigger
-  // (the pinned omp's packages/agent/src/compaction/compaction-v2-streaming.ts).
-  test("gateway stand-in excludes summaries and unknown routes from session turns", async () => {
-    for (const endpoint of ["/v1/messages", "/v1/responses"]) {
-      const gateway = gatewayStandIn("/note.txt");
-      try {
-        const send = async (route: string, body: Record<string, unknown>) => {
-          const response = await fetch(`${gateway.url}${route}`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify(body),
-          });
-          return { status: response.status, text: await response.text() };
-        };
-        const session = {
-          model: "runs-model",
-          tools: [{ type: "function", name: "read" }],
-          ...(endpoint.endsWith("/messages")
-            ? { messages: [{ role: "user", content: "Read /note.txt." }] }
-            : { input: [{ role: "user", content: "Read /note.txt." }] }),
-        };
-        const summarySystem =
-          "Summarize user–AI coding-assistant conversations " +
-          "in the exact specified structured format.";
-        for (const summary of [
-          {
-            ...session,
-            ...(endpoint.endsWith("/messages")
-              ? { system: summarySystem }
-              : { instructions: summarySystem }),
-          },
-          {
-            ...session,
-            ...(endpoint.endsWith("/messages")
-              ? { messages: [{ role: "user", content: "Summarize the conversation above." }] }
-              : { input: [{ role: "user", content: "Summarize the conversation above." }] }),
-          },
-        ]) {
-          expect((await send(endpoint, summary)).status).toBe(401);
-        }
-        const native = await send("/v1/responses", {
-          model: session.model,
-          tools: session.tools,
-          instructions: "You are a coding assistant.",
-          input: [{ role: "user", content: "Read /note.txt." }, { type: "compaction_trigger" }],
-        });
-        expect(native.status).toBe(401);
-        expect((await send("/unknown", session)).status).toBe(404);
-        const side = await send(endpoint, { ...session, tools: [] });
-        expect(side.status).toBe(200);
-        expect(side.text).not.toContain('"name":"read"');
-        const first = await send(endpoint, session);
-        expect(first.status).toBe(200);
-        expect(first.text).toContain('"name":"read"');
-        expect(first.text).toContain('"input_tokens":50000');
-        const second = await send(endpoint, session);
-        expect(second.status).toBe(200);
-        expect(second.text).not.toContain('"name":"read"');
-        expect(second.text).toContain('"input_tokens":1000');
-        expect(gateway.calls.filter((call) => call.compaction)).toHaveLength(3);
-      } finally {
-        gateway.stop();
-      }
-    }
-  });
 
   /** The profile that scored-job.sh's own provider file makes for a FAMILY run on MODEL, with the
    * gateway's root at GATEWAY: the planted rig records what the Job exported, and rig.sh's own
@@ -5896,7 +5609,7 @@ esac
         })
     );
     const { route: routeName, provider, provider_file: file } = exported;
-    const { provider_model: runs, compaction_model: compaction } = exported;
+    const { provider_model: runs } = exported;
     expect({ routeName, runs, file }).toEqual({
       routeName: "provider",
       runs: model,
@@ -5909,7 +5622,6 @@ esac
         LEGION_E2E_MODEL_ROUTE: routeName,
         LEGION_E2E_MODEL_PROVIDER_FILE: file,
         LEGION_E2E_MODEL_PROVIDER: provider,
-        LEGION_E2E_MODEL_PROVIDER_COMPACTION_MODEL: compaction,
       },
       runs
     );
@@ -5918,138 +5630,8 @@ esac
       stderr: "",
     });
     const agent = path.join(profile, "home/.omp/profiles/skills-test/agent");
-    return { profile, agent, provider, runs, compaction };
+    return { profile, agent, provider, runs };
   }
-
-  // The compaction walk of the profile that scored-job.sh's own provider file makes (the planted
-  // rig records what the Job exported, and rig.sh's install_provider_route builds the profile from
-  // it), measured on the pinned Oh My Pi against gatewayStandIn. Oh My Pi tries the session's model,
-  // then each chat role's, then the one model of largest window its key reaches
-  // (session-maintenance.ts, resolveCompactionModelCandidates), and the built-in providers hold
-  // their whole catalog under the key. A GPT run walks on the remote compaction Oh My Pi takes
-  // first by default, which is what a Job runs. A Claude run is held to the summary method here
-  // (`compaction.methodOrder: [soft]`), because Anthropic's own remote compaction takes the
-  // session's model alone and the two methods before the summary, snapcompact and handoff, call no
-  // model at all, so a Claude Job of the default order reaches no candidate walk. So the Claude
-  // guard holds the summary method, the one method of that family that walks, and the GPT guard
-  // holds the method its Jobs take. Its control, the same profile with the guard taken out of it
-  // (the widget role and the compaction model's entry), runs first and shows the walk going from
-  // the runs' model straight to a model the file does not name, so the guard's reading can fail.
-  //
-  // Catches: a compaction model the walk does not try right after the runs' own.
-  test.skipIf(skipOmp)(
-    "a compaction refused on the runs' model retries on the family's compaction model, and without it on a catalog model the Job's file does not name",
-    async () => {
-      if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
-      const walk = async (family: "claude" | "gpt", model: string, guarded: boolean) => {
-        const dir = freshDir(`compaction-${family}-${guarded ? "guarded" : "control"}`);
-        const workspace = path.join(dir, "cwd");
-        mkdirSync(workspace);
-        const read = path.join(workspace, "note.txt");
-        writeFileSync(read, "a note\n");
-        const gateway = gatewayStandIn(read);
-        try {
-          const { profile, agent, provider, runs, compaction } = jobProfile(
-            dir,
-            family,
-            model,
-            gateway.url
-          );
-          const config = readFileSync(path.join(agent, "config.yml"), "utf8");
-          const widget = `  widget: ${provider}/${compaction}\n`;
-          expect(config).toContain(widget);
-          const models = JSON.parse(readFileSync(path.join(agent, "models.yml"), "utf8"));
-          const block: { models: { id: string }[] } = models.providers[provider];
-          expect(block.models.map((entry) => entry.id)).toEqual([runs, compaction]);
-          if (!guarded) {
-            const unguarded = config.replace(widget, "");
-            expect(unguarded).not.toContain(widget);
-            writeFileSync(path.join(agent, "config.yml"), unguarded);
-            block.models = block.models.filter((entry) => entry.id !== compaction);
-            expect(block.models.map((entry) => entry.id)).toEqual([runs]);
-            writeFileSync(path.join(agent, "models.yml"), `${JSON.stringify(models, null, 2)}\n`);
-          }
-          // The row's own settings, beside the profile's: a compaction trigger the stand-in's first
-          // turn passes, and the Claude run's summary method.
-          const overlay = path.join(dir, "overlay.yml");
-          writeFileSync(
-            overlay,
-            [
-              "compaction:",
-              ...(family === "claude" ? ["  methodOrder: [soft]"] : []),
-              "  modelThresholds:",
-              `    ${provider}/*: f20000`,
-              "",
-            ].join("\n")
-          );
-          const session = Bun.spawn(
-            [
-              omp,
-              "-p",
-              `Read ${read}, then say Done.`,
-              "--no-extensions",
-              "--no-skills",
-              "--no-rules",
-              "--no-lsp",
-              "--no-title",
-              "--no-session",
-              "--tools",
-              "read",
-              "--config",
-              overlay,
-            ],
-            {
-              cwd: workspace,
-              env: {
-                HOME: path.join(profile, "home"),
-                OMP_PROFILE: "skills-test",
-                PATH: "/usr/local/bin:/usr/bin:/bin",
-                PI_NOTIFICATIONS: "off",
-                PI_NO_TITLE: "1",
-              },
-              stdout: "pipe",
-              stderr: "pipe",
-              timeout: 120_000,
-            }
-          );
-          const [code, stderr] = await Promise.all([
-            session.exited,
-            new Response(session.stderr).text(),
-            new Response(session.stdout).text(),
-          ]);
-          const method = family === "claude" ? "/v1/messages" : "/v1/responses/compact";
-          const compactions = gateway.calls
-            .filter((call) => call.compaction && call.path === method)
-            .map((call) => call.model);
-          console.error(
-            `compaction walk, ${family} run on ${provider}/${runs}, ${guarded ? `guard ${compaction}` : "no guard"}: ${compactions.join(" -> ") || "none"} (session exit ${code}; every call: ${gateway.calls.map((call) => `${call.path} ${call.model} ${call.status}`).join(", ")})`
-          );
-          // A walk the session never started reads as no walk at all, never as a guarded one.
-          expect({
-            compactions: compactions.length > 1,
-            stderr: compactions.length > 1 ? "" : stderr,
-          }).toEqual({ compactions: true, stderr: "" });
-          return { runs, compaction, compactions };
-        } finally {
-          gateway.stop();
-        }
-      };
-      for (const [family, model] of [
-        ["claude", "claude-opus-5-5"],
-        ["gpt", "gpt-6.1-sol"],
-      ] as const) {
-        const control = await walk(family, model, false);
-        expect(control.compactions[0]).toBe(control.runs);
-        // Not a model at all, and a model the file names, each read as a catalog pick: the control
-        // has to land on a third model for the guarded reading to mean anything.
-        expect(control.compactions[1]).toMatch(/^[a-z0-9][a-z0-9.-]+$/);
-        expect([control.runs, control.compaction]).not.toContain(control.compactions[1]);
-        const guarded = await walk(family, model, true);
-        expect(guarded.compactions.slice(0, 2)).toEqual([guarded.runs, guarded.compaction]);
-      }
-    },
-    600_000
-  );
 
   /** An Oh My Pi extension that, as the process ends, writes each model of the registry of the
    * provider ROUTE_PROBE_PROVIDER names to ROUTE_PROBE_OUT: its id, kind, api and baseUrl, which
@@ -6147,9 +5729,9 @@ export default function routeProbe(pi) {
         shape: "file" | "provider-level api"
       ) => {
         const dir = freshDir(`route-${family}-${shape === "file" ? "file" : "control"}`);
-        const gateway = gatewayStandIn(path.join(dir, "note.txt"));
+        const gateway = gatewayStandIn();
         try {
-          const { profile, agent, provider, runs, compaction } = jobProfile(
+          const { profile, agent, provider, runs } = jobProfile(
             dir,
             family,
             model,
@@ -6180,7 +5762,7 @@ export default function routeProbe(pi) {
           // The probe read the registry the listing printed: each listed model is one of its rows.
           const ids = new Set(read.rows.map((row) => `${provider}/${row.id}`));
           expect(read.listed.filter((selector) => !ids.has(selector))).toEqual([]);
-          return { read, off, root, runs, compaction };
+          return { read, off, root, runs };
         } finally {
           gateway.stop();
         }
@@ -6202,15 +5784,12 @@ export default function routeProbe(pi) {
         rows: control.read.rows.length,
         off: [],
       });
-      // The runs' model and the compaction model keep the Responses API at the gateway's /v1.
-      for (const id of [gpt.runs, gpt.compaction]) {
-        const row = gpt.read.rows.find((entry) => entry.id === id);
-        expect({ id, api: row?.api, baseUrl: row?.baseUrl }).toEqual({
-          id,
-          api: "openai-responses",
-          baseUrl: gpt.root,
-        });
-      }
+      // The runs' model keeps the Responses API at the gateway's /v1.
+      const row = gpt.read.rows.find((entry) => entry.id === gpt.runs);
+      expect({ api: row?.api, baseUrl: row?.baseUrl }).toEqual({
+        api: "openai-responses",
+        baseUrl: gpt.root,
+      });
       // Anthropic's catalog at the pin is 21 models, each of anthropic-messages, the block's own api.
       expect(claude.read.listed.length).toBeGreaterThanOrEqual(18);
       expect(claude.off).toEqual([]);

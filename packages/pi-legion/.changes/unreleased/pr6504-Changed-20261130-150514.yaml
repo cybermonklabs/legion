@@ -2,17 +2,16 @@ kind: Changed
 body: |-
   A scored Job's provider file names Oh My Pi's built-in provider of its family, `anthropic` or
   `openai`, in place of the `gateway` and `gateway-openai` ids, which existed only to point at the
-  model gateway. `SKILL_SCENARIOS_MODEL_ID` is a bare gateway model id,
-  with no `<provider>/` before it, and a prefixed one is refused. The file also holds the family's
-  compaction model, which `rig.sh` puts on the profile's widget role
-  (`LEGION_E2E_MODEL_PROVIDER_COMPACTION_MODEL`): with a built-in provider a compaction refused on
-  the runs' model would otherwise retry on the largest-window model of that provider's whole
-  catalog, which the gateway key can refuse. The `openai` entry names its api and base URL on
-  each model it lists, and no api on the provider, so every model of OpenAI's catalog, the
+  model gateway. `SKILL_SCENARIOS_MODEL_ID` is a bare gateway model id, with no `<provider>/`
+  before it, and a prefixed one is refused. The `openai` entry names its api and base URL on the
+  model it lists, and no api on the provider, so every model of OpenAI's catalog, the
   transcription, embedding and decision models among them, goes to the gateway and none to
   OpenAI's own host with the gateway key. `rig.sh`'s provider route takes a block whose api is on
-  each model it copies, and refuses a copied model with no api on either, and an openai-responses
-  model with no base URL of its own, which would narrow the block's base URL to that api.
+  the model it copies, and refuses a copied model with no api on either, and an openai-responses
+  model with no base URL of its own, which would narrow the block's base URL to that api. With a
+  built-in provider the whole catalog is in the session's registry, so a compaction refused on the
+  runs' model now retries on the largest-window model of that catalog, where before there was no
+  second candidate.
 time: 2026-11-30T15:05:14Z
 custom:
     Issue: pr6504

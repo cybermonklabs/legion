@@ -49,15 +49,6 @@
 # --model-gateway writes). Forms A, C and D take SKILL_SCENARIOS_GUIDANCE_MODELS too (rig.sh's
 # header).
 #
-# The file's second model is the family's compaction model, the first of its pair that is not the
-# runs' model: claude-sonnet-5-5 then claude-opus-5-5, or gpt-6.2-sol then gpt-6.1-sol. The profile
-# puts it on the widget role (rig.sh, LEGION_E2E_MODEL_PROVIDER_COMPACTION_MODEL), so a compaction
-# refused on the runs' model retries on it before Oh My Pi's last pick, the largest-window model of
-# the provider's whole catalog, which the key can be refused. Each of the four is a model the
-# gateway serves the team a Job of this kind signs in as, which the deployment's own repository
-# records with that team's model list; the pair of each family is two of them, so whichever model
-# the runs take, the other is served too.
-#
 # A model Oh My Pi's catalog holds gets its metadata from there, which is every Claude id the
 # gateway serves. The three the catalog gets wrong or lacks are written out in the jq program
 # below, as the deployment's own provider block gives them: gpt-6.1-sol, whose window the gateway
@@ -173,16 +164,14 @@ else
   [ -z "${SKILL_SCENARIOS_MODEL:-}" ] || refuse "SKILL_SCENARIOS_MODEL is '$SKILL_SCENARIOS_MODEL': it is standin, or unset for the gateway"
   [ -n "${SKILL_SCENARIOS_GATEWAY_URL:-}" ] || refuse "SKILL_SCENARIOS_GATEWAY_URL is unset: name the model gateway's root, or set SKILL_SCENARIOS_MODEL=standin"
   [ -n "${SKILL_SCENARIOS_MODEL_ID:-}" ] || refuse "SKILL_SCENARIOS_MODEL_ID is unset: name the model of the $family family's runs"
-  provider=anthropic base=${SKILL_SCENARIOS_GATEWAY_URL%/} pair=(claude-sonnet-5-5 claude-opus-5-5)
+  provider=anthropic base=${SKILL_SCENARIOS_GATEWAY_URL%/} example=claude-opus-5-5
   level='{"api": "anthropic-messages"}' own='{}'
   if [ "$family" != claude ]; then
-    provider=openai base=$base/v1 pair=(gpt-6.2-sol gpt-6.1-sol)
+    provider=openai base=$base/v1 example=gpt-6.1-sol
     level='{}' own=$(jq -cn --arg base "$base" '{api: "openai-responses", baseUrl: $base}')
   fi
   [[ $SKILL_SCENARIOS_MODEL_ID != */* ]] ||
-    refuse "SKILL_SCENARIOS_MODEL_ID is '$SKILL_SCENARIOS_MODEL_ID': name the bare gateway id, with no provider before it, as Oh My Pi's built-in $provider provider sends it (${pair[1]}, say)"
-  compaction=${pair[0]}
-  [ "$compaction" != "$SKILL_SCENARIOS_MODEL_ID" ] || compaction=${pair[1]}
+    refuse "SKILL_SCENARIOS_MODEL_ID is '$SKILL_SCENARIOS_MODEL_ID': name the bare gateway id, with no provider before it, as Oh My Pi's built-in $provider provider sends it ($example, say)"
   # The block replaces a built-in provider, and its key reaches every model of that provider's
   # catalog. Its baseUrl reaches every model only while nothing narrows it: a listed model that
   # takes the block's baseUrl narrows it to that model's api, its own or the provider's (Oh My
@@ -194,17 +183,15 @@ else
   # (the header says where they come from). Every other id is written with no limits of its own,
   # and the catalog fills what it holds.
   jq -n --arg provider "$provider" --argjson level "$level" --argjson own "$own" --arg base "$base" \
-    --arg model "$SKILL_SCENARIOS_MODEL_ID" --arg compaction "$compaction" \
-    --arg key "!${SKILL_SCENARIOS_MODEL_KEY_COMMAND:-/work/bin/model-token}" '
+    --arg model "$SKILL_SCENARIOS_MODEL_ID" --arg key "!${SKILL_SCENARIOS_MODEL_KEY_COMMAND:-/work/bin/model-token}" '
     {"gpt-6.1-sol": {contextWindow: 922000},
      "gpt-6.2-sol": {reasoning: true, input: ["text", "image"], contextWindow: 922000, maxTokens: 128000},
      "gpt-6.2-astra": {reasoning: true, input: ["text", "image"], contextWindow: 922000, maxTokens: 128000}} as $gateway
-    | def entry($id): {id: $id} + ($gateway[$id] // {}) + $own;
-    {providers: {($provider): ({baseUrl: $base} + $level + {apiKey: $key, authHeader: true,
-      models: [entry($model), entry($compaction)]})}}' >"$SKILL_SCENARIOS_WORK/providers.yml"
+    | {providers: {($provider): ({baseUrl: $base} + $level + {apiKey: $key, authHeader: true,
+      models: [{id: $model} + ($gateway[$model] // {}) + $own]})}}' >"$SKILL_SCENARIOS_WORK/providers.yml"
   export LEGION_E2E_MODEL_ROUTE=provider LEGION_E2E_MODEL_PROVIDER=$provider LEGION_E2E_MODEL_PROVIDER_MODEL=$SKILL_SCENARIOS_MODEL_ID
-  export LEGION_E2E_MODEL_PROVIDER_COMPACTION_MODEL=$compaction LEGION_E2E_MODEL_PROVIDER_FILE=$SKILL_SCENARIOS_WORK/providers.yml
-  say "the model: $provider/$SKILL_SCENARIOS_MODEL_ID, and a compaction refused on it retries on $provider/$compaction"
+  export LEGION_E2E_MODEL_PROVIDER_FILE=$SKILL_SCENARIOS_WORK/providers.yml
+  say "the model: $provider/$SKILL_SCENARIOS_MODEL_ID"
 fi
 
 checkout=$(cd "${SKILL_SCENARIOS_LABEL_CHECKOUT:-$root}" && pwd -P)
