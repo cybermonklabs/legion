@@ -1286,3 +1286,35 @@ test("each section below the target cards draws at the height of the box it show
     expect(of("drawn"), `at ${width} px`).toEqual(of("box"));
   }
 });
+
+// The architect's (a) (dispatch://INFRA-2918/comment/b0fc2a92-62d9-46ea-846f-5c30454db472, its
+// conditions dispatch://INFRA-2918/comment/3a288763-509a-4bfa-a443-aea13a6924c6): the page mounts
+// the tab from the key in its address before the read of the projects answers
+// (`ProjectPage.tsx`); a key that is no project ends on NotFound once that read answers, naming no
+// project, and the tab, mounted before then, drew no number at any moment, since Dispatch refuses
+// its views: an init script notes whether any number was ever in the page. SLOW(>=2s): seeds
+// every source, so the deployment holds evals to refuse.
+test("an unknown key at the Evals tab's address ends on NotFound and draws no number @evals", async ({
+  page,
+}) => {
+  // Every number a chart or a card of the tab draws.
+  const numbers = "[data-value], [data-values], [data-window-statistic]";
+  await seedEverySource();
+  await page.addInitScript((drawn) => {
+    const seen = { number: false };
+    Object.assign(window, { __evalsNumberSeen: seen });
+    new MutationObserver(() => {
+      if (document.querySelector(drawn) !== null) seen.number = true;
+    }).observe(document, { attributes: true, childList: true, subtree: true });
+  }, numbers);
+  await page.goto("/projects/NOSUCH/evals");
+  await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+  await expect(page.locator("[data-section]")).toHaveCount(0);
+  await expect(page.getByRole("tablist", { name: "Project" })).toHaveCount(0);
+  // What the init script above noted on the page; the page holds nothing else under that name.
+  const seen: unknown = await page.evaluate(() =>
+    "__evalsNumberSeen" in window ? window.__evalsNumberSeen : null
+  );
+  expect(seen).toEqual({ number: false });
+  await expect(page.locator(numbers)).toHaveCount(0);
+});

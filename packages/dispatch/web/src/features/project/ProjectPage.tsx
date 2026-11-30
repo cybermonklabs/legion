@@ -133,13 +133,19 @@ export function ProjectPage(): ReactNode {
       retrying={sources.isFetching}
     />
   );
-  if (projects.isPending) {
+  // The Evals tab mounts from its address's key while the projects read is out, rather than after
+  // it (dispatch://INFRA-2918/comment/b0fc2a92-62d9-46ea-846f-5c30454db472): its views ask for that
+  // key's numbers, which Dispatch refuses for a key that is no project, so the tab draws none of
+  // them. What the page draws of the project itself, its header, waits for the read; once that
+  // answers, a key it does not list is not found.
+  const early = route.kind === "evals" && projects.isPending;
+  if (projects.isPending && !early) {
     return <p className={textMutedOnCanvas}>Loading project…</p>;
   }
   if (projects.isError) {
     return <p className={dangerText}>Could not load this project.</p>;
   }
-  if (project === undefined) {
+  if (project === undefined && !early) {
     return <NotFoundPage />;
   }
   if (route.kind === "project") {
@@ -187,111 +193,113 @@ export function ProjectPage(): ReactNode {
 
   return (
     <section>
-      <header className="flex flex-wrap items-center gap-2 md:min-h-12">
-        <div className="flex min-w-0 max-w-full items-center gap-2 md:max-w-[50%]">
-          <h1
-            className={`min-w-0 truncate text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}
-            title={project.name}
-          >
-            {project.name}
-          </h1>
-          <Link
-            className={`inline-flex min-h-11 shrink-0 items-center rounded-full px-3 text-xs font-semibold md:min-h-9 md:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary}`}
-            to={buildProjectPath({ kind: "issues", project: route.project })}
-          >
-            {route.project}
-          </Link>
-        </div>
-        {/* The reader's own questions on this project, and no credential request: the pending
+      {project === undefined ? null : (
+        <header className="flex flex-wrap items-center gap-2 md:min-h-12">
+          <div className="flex min-w-0 max-w-full items-center gap-2 md:max-w-[50%]">
+            <h1
+              className={`min-w-0 truncate text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}
+              title={project.name}
+            >
+              {project.name}
+            </h1>
+            <Link
+              className={`inline-flex min-h-11 shrink-0 items-center rounded-full px-3 text-xs font-semibold md:min-h-9 md:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary}`}
+              to={buildProjectPath({ kind: "issues", project: route.project })}
+            >
+              {route.project}
+            </Link>
+          </div>
+          {/* The reader's own questions on this project, and no credential request: the pending
             list is global (a request belongs to no project), so counting one here would make
             this project's number partly about another page. */}
-        <BlockedOnYou
-          asks={inbox.data ?? []}
-          className="shrink-0 md:order-last"
-          variant="pill"
-          viewer={viewer}
-        />
-        <div aria-hidden className="basis-full md:hidden" />
-        {/* No wider than the header: five tabs (Architecture, Issues, Documents, Evals,
+          <BlockedOnYou
+            asks={inbox.data ?? []}
+            className="shrink-0 md:order-last"
+            variant="pill"
+            viewer={viewer}
+          />
+          <div aria-hidden className="basis-full md:hidden" />
+          {/* No wider than the header: five tabs (Architecture, Issues, Documents, Evals,
             Settings) are wider than a 360 px phone, and a box that kept their one row would
             push the page sideways. Capped, the tab list wraps its tabs onto a second row. */}
-        <div className="flex max-w-full flex-wrap items-center gap-x-3 gap-y-1">
-          <Tabs
-            activeTab={activeTab}
-            ariaLabel="Project"
-            compact
-            idPrefix="project"
-            onSelect={selectTab}
-            tabs={hasSource ? [architectureTab, ...tabs] : tabs}
-          />
-          {/* No source read yet is not no source: the reader sees that the tab strip may still
+          <div className="flex max-w-full flex-wrap items-center gap-x-3 gap-y-1">
+            <Tabs
+              activeTab={activeTab}
+              ariaLabel="Project"
+              compact
+              idPrefix="project"
+              onSelect={selectTab}
+              tabs={hasSource ? [architectureTab, ...tabs] : tabs}
+            />
+            {/* No source read yet is not no source: the reader sees that the tab strip may still
               gain Architecture, or why it cannot say. A refetch that fails after a read answered
               keeps that answer, and the tab strip with it, so it says nothing here. */}
-          {sources.isPending ? (
-            <span className={`text-xs ${textMutedOnCanvas}`} role="status">
-              Checking for an architecture…
-            </span>
-          ) : sources.isError && sources.data === undefined ? (
-            <span
-              className={`flex flex-wrap items-center gap-2 text-xs ${dangerText}`}
-              role="alert"
-            >
-              Could not check for an architecture.
-              <button
-                className="font-medium underline"
-                onClick={() => void sources.refetch()}
-                type="button"
+            {sources.isPending ? (
+              <span className={`text-xs ${textMutedOnCanvas}`} role="status">
+                Checking for an architecture…
+              </span>
+            ) : sources.isError && sources.data === undefined ? (
+              <span
+                className={`flex flex-wrap items-center gap-2 text-xs ${dangerText}`}
+                role="alert"
               >
-                Retry
-              </button>
-            </span>
-          ) : null}
-        </div>
-        {activeTab === "issues" ? (
-          <div className="flex flex-wrap items-center gap-2 md:ml-auto">
-            <fieldset className={`inline-flex shrink-0 rounded-xl border p-1 ${borderDefault}`}>
-              <legend className="sr-only">Issue view</legend>
-              {(["list", "board"] as const).map((view) => (
+                Could not check for an architecture.
                 <button
-                  aria-pressed={issueView === view}
-                  className={`min-h-11 rounded-lg px-3 text-sm font-medium md:min-h-9 md:px-2 ${
-                    issueView === view ? surfaceMutedStrongBg : surfaceMutedBg
-                  } ${textSecondaryOnCanvas}`}
-                  key={view}
-                  onClick={() => setIssueView(view)}
+                  className="font-medium underline"
+                  onClick={() => void sources.refetch()}
                   type="button"
                 >
-                  {view === "list" ? "List" : "Board"}
+                  Retry
                 </button>
-              ))}
-            </fieldset>
-            {issueView === "board" ? (
-              <button
-                aria-pressed={showEdges}
-                className={`min-h-11 shrink-0 rounded-xl border px-3 text-sm font-medium md:min-h-9 md:px-2 ${borderDefault} ${
-                  showEdges ? surfaceMutedStrongBg : surfaceMutedBg
-                } ${textSecondaryOnCanvas}`}
-                onClick={() => setShowEdges(!showEdges)}
-                type="button"
-              >
-                {showEdges ? "Hide Icebox & Done" : "Show Icebox & Done"}
-              </button>
-            ) : null}
-            {issueView === "board" ? (
-              <button
-                aria-pressed={lanes}
-                className={`min-h-11 shrink-0 rounded-xl border px-3 text-sm font-medium md:min-h-9 md:px-2 ${borderDefault} ${
-                  lanes ? surfaceMutedStrongBg : surfaceMutedBg
-                } ${textSecondaryOnCanvas}`}
-                onClick={() => setLanes(!lanes)}
-                type="button"
-              >
-                {lanes ? "Hide lanes" : "Show lanes"}
-              </button>
+              </span>
             ) : null}
           </div>
-        ) : null}
-      </header>
+          {activeTab === "issues" ? (
+            <div className="flex flex-wrap items-center gap-2 md:ml-auto">
+              <fieldset className={`inline-flex shrink-0 rounded-xl border p-1 ${borderDefault}`}>
+                <legend className="sr-only">Issue view</legend>
+                {(["list", "board"] as const).map((view) => (
+                  <button
+                    aria-pressed={issueView === view}
+                    className={`min-h-11 rounded-lg px-3 text-sm font-medium md:min-h-9 md:px-2 ${
+                      issueView === view ? surfaceMutedStrongBg : surfaceMutedBg
+                    } ${textSecondaryOnCanvas}`}
+                    key={view}
+                    onClick={() => setIssueView(view)}
+                    type="button"
+                  >
+                    {view === "list" ? "List" : "Board"}
+                  </button>
+                ))}
+              </fieldset>
+              {issueView === "board" ? (
+                <button
+                  aria-pressed={showEdges}
+                  className={`min-h-11 shrink-0 rounded-xl border px-3 text-sm font-medium md:min-h-9 md:px-2 ${borderDefault} ${
+                    showEdges ? surfaceMutedStrongBg : surfaceMutedBg
+                  } ${textSecondaryOnCanvas}`}
+                  onClick={() => setShowEdges(!showEdges)}
+                  type="button"
+                >
+                  {showEdges ? "Hide Icebox & Done" : "Show Icebox & Done"}
+                </button>
+              ) : null}
+              {issueView === "board" ? (
+                <button
+                  aria-pressed={lanes}
+                  className={`min-h-11 shrink-0 rounded-xl border px-3 text-sm font-medium md:min-h-9 md:px-2 ${borderDefault} ${
+                    lanes ? surfaceMutedStrongBg : surfaceMutedBg
+                  } ${textSecondaryOnCanvas}`}
+                  onClick={() => setLanes(!lanes)}
+                  type="button"
+                >
+                  {lanes ? "Hide lanes" : "Show lanes"}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+        </header>
+      )}
       {hasSource ? (
         <div
           aria-hidden={activeTab !== "architecture"}
@@ -362,7 +370,7 @@ export function ProjectPage(): ReactNode {
         id="project-settings-panel"
         role="tabpanel"
       >
-        {activeTab === "settings" ? (
+        {activeTab === "settings" && project !== undefined ? (
           // A project with no default repository carries no `default_repo`. Keyed by the project,
           // so another project's tab starts with none of this one's draft, save or refusal.
           <Suspense fallback={null}>
