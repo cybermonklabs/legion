@@ -22,6 +22,7 @@ import { caretInNode, caretInRowBlock, focusInside, rowReference } from "./issue
 import { caretWord } from "./issue-page-j";
 import { planBody, planView } from "./issue-page-k";
 import { expect, type Locator, type Page, test } from "./test";
+import { connect } from "./live-socket-watch";
 import type { Point } from "./touch";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 
@@ -884,6 +885,81 @@ test("a press near a spec's end keeps the caret's line at the press @phone", asy
         Math.abs(moved),
         `a press on the ${what}'s words moves the page ${moved} px`
       ).toBeLessThanOrEqual(1);
+      await page.keyboard.press("Escape");
+      await expect
+        .poll(() => caretInNode(page), { message: `Escape left the caret in the ${what}` })
+        .toBe(false);
+    }
+  });
+});
+
+// R8: a press on a word of a row's code block or of its table opens the row's editor, and a
+// reader's act that comes before the editor draws - a turn of the wheel at 1440 px, a swipe of a
+// finger at 390 px - does not end that editing: the caret still goes in where the press landed
+// once the editor draws. The press lands on a scroller that takes the focus of a press, which
+// the stage then takes out of the page. The row holds the editor's document socket (`/ws/doc/`)
+// until the act is made, so the act stands in that window on every run.
+// SLOW(>=2s): an issue seeded with a spec, a plan and a comment, two loads of the outline read
+// once each has gone quiet, and two presses, each with an act before the editor draws.
+test("a press on a row's code block or table keeps its editing through an act before the editor draws @phone", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  const phone = testInfo.project.name === "iphone";
+  await phase(browser, seedPresses, async (page, seeded) => {
+    await page.setViewportSize(phone ? PHONE : DESKTOP);
+    // While `held` is set, the document socket the page opens next waits for `release`.
+    let held: PromiseWithResolvers<void> | undefined;
+    let waiting = false;
+    await page.routeWebSocket(/\/ws\/doc\//u, async (route) => {
+      if (held !== undefined) {
+        waiting = true;
+        await held.promise;
+      }
+      connect(route);
+    });
+    for (const [pressed, what] of [
+      [CALLOUT.code, "callout's code block"],
+      [CALLOUT.cell, "callout's table"],
+    ] as const) {
+      const load = watchApiRequests(page);
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await expectIssuePageDrawn(page);
+      await expectOpeningLanded(page);
+      await expectLoadSettled(load);
+      await focusThePage(page);
+      const callout = nodeRow(page, seeded.pressed.callout).first();
+      const at = await wordPoint(page, callout, pressed, what);
+      held = Promise.withResolvers<void>();
+      waiting = false;
+      try {
+        await pressAt(page, at, phone);
+        await expect
+          .poll(() => waiting, { message: `a press on the ${what} opened no document socket` })
+          .toBe(true);
+        expect(await caretInNode(page), `the ${what}'s editor drew before the act`).toBe(false);
+        if (phone) {
+          const touch = await page.context().newCDPSession(page);
+          const from = { x: at.x, y: at.y + 60 };
+          await touch.send("Input.dispatchTouchEvent", { touchPoints: [from], type: "touchStart" });
+          await touch.send("Input.dispatchTouchEvent", {
+            touchPoints: [{ x: from.x, y: from.y - 40 }],
+            type: "touchMove",
+          });
+          await touch.send("Input.dispatchTouchEvent", { touchPoints: [], type: "touchEnd" });
+          await touch.detach();
+        } else {
+          await page.mouse.wheel(0, 40);
+        }
+      } finally {
+        held.resolve();
+        held = undefined;
+      }
+      await expect
+        .poll(() => caretWord(page, "selection"), {
+          message: `an act before the ${what}'s editor drew ended the editing a press on it opened`,
+        })
+        .toEqual({ offset: pressed.at, word: pressed.word });
       await page.keyboard.press("Escape");
       await expect
         .poll(() => caretInNode(page), { message: `Escape left the caret in the ${what}` })
