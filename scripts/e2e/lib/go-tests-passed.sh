@@ -22,9 +22,11 @@
 #
 # A LOG awk cannot read holds no line of any NAME's, so every NAME is missing (awk names the file
 # on stderr). With no NAME it says so on stderr and returns 2, since an empty list would pass any
-# run. The prefix reaches awk through the environment of its one command rather than through -v,
-# which reads backslash escapes in the value, and awk's index() matches it as fixed text, where
-# grep would read a pattern.
+# run. With an empty NAME it says so on stderr and returns 2 too, before it reads LOG: that NAME's
+# line, `--- PASS:  (`, is one no run prints, yet the missing list could not name it, so it would
+# pass any run. The prefix reaches awk through the environment of its one command rather than
+# through -v, which reads backslash escapes in the value, and awk's index() matches it as fixed
+# text, where grep would read a pattern.
 go_tests_passed() {
   if [ "$#" -lt 2 ]; then
     echo "go_tests_passed: name at least one test" >&2
@@ -32,6 +34,12 @@ go_tests_passed() {
   fi
   local log=$1 name missing=''
   shift
+  for name in "$@"; do
+    if [ -z "$name" ]; then
+      echo "go_tests_passed: a test name is empty" >&2
+      return 2
+    fi
+  done
   for name in "$@"; do
     GO_TESTS_PASSED_LINE="--- PASS: $name (" awk '
       index($0, ENVIRON["GO_TESTS_PASSED_LINE"]) == 1 { found = 1; exit }

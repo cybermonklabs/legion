@@ -7913,6 +7913,7 @@ A proof reads the test's own line instead: `go test -v` (a test binary's `-test.
 Otherwise it prints on stdout one line, the NAMEs that have no such line, in the order given and separated by single spaces, and returns 1, so the caller names them in its own FAIL line.
 A LOG awk cannot read counts every NAME as missing, and awk names the file on stderr.
 Called with no NAME, it prints `go_tests_passed: name at least one test` on stderr and returns 2, since an empty list must never pass.
+Called with an empty NAME, it prints `go_tests_passed: a test name is empty` on stderr and returns 2 before it reads LOG, since that NAME's line, `--- PASS:  (`, is one no run prints, yet the missing list could not name it, so it would pass any run.
 
 The line must start with that exact text at its first column, and the text is fixed, never a pattern:
 
@@ -7923,7 +7924,7 @@ The line must start with that exact text at its first column, and the text is fi
 awk's `index` matches the text, which awk reads from the environment of its one command rather than from `-v`, which reads backslash escapes in a value; grep would read a pattern.
 
 [`controller-sweep-kind.sh`](#controller-sweep-kindsh) (each driver's check), [`stage4a-sandbox-runtime.sh`](#stage4a-sandbox-runtimesh) (the `harness` check), `dispatch-broker.sh` (each test its mode selects), [`dispatch-served-addresses.sh`](#dispatch-served-addressessh) (its two tests) and [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) (the `proof` check) call it.
-[`lib/go-tests-passed.test.ts`](lib/go-tests-passed.test.ts) (`bun test scripts/e2e/lib`) drives the function over the log of a run whose `-run` matched no test, a skip, a longer name's line and a subtest's line, and the code of the first three callers that reads its driver's output over a stand-in driver that exits 0: `drive` and `run_harness`, each taken out of its script, and the whole of `dispatch-broker.sh` over stand-ins of `go`, `psql` and `python3`.
+[`lib/go-tests-passed.test.ts`](lib/go-tests-passed.test.ts) (`bun test scripts/e2e/lib`) drives the function over the log of a run whose `-run` matched no test, a skip, a longer name's line and a subtest's line, and over a call that names no test and one that names an empty test, and the code of the first three callers that reads its driver's output over a stand-in driver that exits 0: `drive` and `run_harness`, each taken out of its script, and the whole of `dispatch-broker.sh` over stand-ins of `go`, `psql` and `python3`.
 
 ## lib/rig.sh
 
