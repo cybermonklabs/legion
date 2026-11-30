@@ -17122,13 +17122,7 @@ describe("executeDispatchTool", () => {
             priority: null,
             assignee: null,
             claim: null,
-            components: {
-              mode: "inherit",
-              ids: [],
-              unknown: [],
-              reason: null,
-              inherited_from: null,
-            },
+            components: issueComponents("inherit", []),
             route: null,
             repo: null,
             resolved_repo: null,
@@ -17142,7 +17136,7 @@ describe("executeDispatchTool", () => {
         }
         if (target.pathname === `/api/v1/issues/${key}/events`) return response([]);
         if (target.pathname === "/api/v1/references") return response(references(target));
-        // The closure and coverage reads, which this case asserts nothing about.
+        // The references and coverage reads, which this case asserts nothing about.
         return response({ error: "missing", code: "NOT_FOUND" }, 404);
       };
       return (
