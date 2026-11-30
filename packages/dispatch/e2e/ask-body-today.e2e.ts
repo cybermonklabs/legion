@@ -615,10 +615,11 @@ test("the first line stands above the question on every surface @phone @pr", asy
   }
 });
 
-/** An agent's name with an issue key in it, as a Legion role's session title has, which at a
- *  phone's 390 px fits the first line of the Inbox's reading view alone but not beside the time:
+/** An agent's name with an issue key in it, as a Legion role's session title has. At a phone's
+ *  390 px it fits the first line of each surface alone, beside the asker control's icon, toggle
+ *  and live link, but not beside the time in today's Conversation, whose line is the narrowest:
  *  there the base broke it inside itself. */
-const KEYED_NAME = "Legion architect · INFRA-1196 · reading view";
+const KEYED_NAME = "Tester · INFRA-1196";
 const NAME_KEY = "INFRA-1196";
 
 /** An open ask on the seeded issue of the agent `KEYED_NAME` names, which waits on the issue's
@@ -718,12 +719,12 @@ test("at 390 px an asker's name and the issue key in it never break @phone @phon
       expect(drawn.lines, `the name "${drawn.text}" breaks inside itself`).toBe(1);
       expect(drawn.keyLines, `the key ${NAME_KEY} in "${drawn.text}" breaks`).toBe(1);
       expect(drawn.cut, `the name "${drawn.text}" is cut`).toBe(false);
-      if (surface === LINE_SURFACES[0]) {
+      if (surface.name === "today's Conversation") {
         // The case the row is for: the name and the time do not fit one line there, so the time
         // moves under the name rather than break it.
         expect(
           drawn.timeBelow,
-          `the reading view holds "${drawn.text}" beside the time: the seed reads no wrap`
+          `today's Conversation holds "${drawn.text}" beside the time: the seed reads no wrap`
         ).toBe(true);
       }
     });

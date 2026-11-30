@@ -505,9 +505,10 @@ test("the header holds its list and its limits at every width @phone", async ({ 
         await actionsMenuDrop(page),
         `the actions menu opens over its own control at ${width} px`
       ).toBeGreaterThanOrEqual(-0.5);
-      // From 761 px to 1279 px each action of the open menu takes the size its own classes give
-      // it with a mouse, as every control there does: the 44 px floor holds only where a pointer
-      // is coarse (dispatch://INFRA-6757/spec#b-r-floor), and only desktop Chromium reads 1024 px.
+      // From 761 px to 1279 px each action of the open menu is 44 px tall by its own classes
+      // (`IssueActionsMenu.tsx`'s `min-h-11`, `min-[1280px]:min-h-0`), with a mouse as with
+      // touch: the 44 px floor itself holds only where a pointer is coarse
+      // (dispatch://INFRA-6757/spec#b-r-floor).
       if (width === 1024) {
         const actionHeights = await header
           .getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions })
@@ -521,8 +522,8 @@ test("the header holds its list and its limits at every width @phone", async ({ 
           0
         );
         expect(
-          actionHeights.filter((height) => height >= 44 - 0.5),
-          "an action of the actions menu holds the 44 px floor with a mouse at 1024 px"
+          actionHeights.filter((height) => height < 44 - 0.5),
+          "an action of the actions menu is under 44 px at 1024 px"
         ).toEqual([]);
       }
       await header.getByRole("button", { exact: true, name: CONTROL_LABELS.edit_parent }).click();
