@@ -885,11 +885,13 @@ function EpicList({
   count,
   held,
   keys,
+  noStartNext,
   returnFocus,
 }: {
   count: number;
   held: boolean;
   keys: readonly string[];
+  noStartNext?: string;
   returnFocus: () => HTMLElement | null;
 }): ReactNode {
   const hold = held ? "true" : undefined;
@@ -899,9 +901,11 @@ function EpicList({
       {keys.map((key) => (
         <div data-issue-row={key} key={key} tabIndex={-1} {...ROW_MARKER}>
           <input aria-label={`Select ${key}`} type="checkbox" />
-          <button aria-disabled={hold} aria-label={`Start next ${key}`} type="button">
-            Start next
-          </button>
+          {key === noStartNext ? null : (
+            <button aria-disabled={hold} aria-label={`Start next ${key}`} type="button">
+              Start next
+            </button>
+          )}
         </div>
       ))}
       <SelectionBar
@@ -1155,6 +1159,78 @@ test("a marked row's held Start next the reader clicked and then scrolled out of
     },
   });
   expect(got).toEqual(want);
+});
+
+// With no Epic filter, Take out of epic keeps the row the reader marked last. The page draws
+// its focused Start next out of sight without scrolling, then removes that control as the
+// writes settle and the bar goes. The bar still hands focus to the checkbox in that same row.
+test("a marked row drawn out of sight without scrolling takes focus on its checkbox as Take out of epic's bar goes", async () => {
+  const last = "CORE-2";
+  let asked = 0;
+  function List({ held = false, settled = false }: { held?: boolean; settled?: boolean }) {
+    const list = useRef<HTMLDivElement>(null);
+    const place = useLastMarkedPlace({
+      bar: () => screen.queryByRole("toolbar", { name: "Selected issues" }),
+      control: (key) => screen.queryByRole("checkbox", { name: `Select ${key}` }),
+      lastMarked: () => last,
+      list: () => list.current,
+      order: () => EPIC_KEYS,
+      shown: !settled,
+    });
+    return (
+      <div ref={list}>
+        <EpicList
+          count={settled ? 0 : 1}
+          held={held}
+          keys={EPIC_KEYS}
+          noStartNext={settled ? last : undefined}
+          returnFocus={() => {
+            asked += 1;
+            place.land();
+            return null;
+          }}
+        />
+      </div>
+    );
+  }
+
+  for (const redrawn of [false, true]) {
+    const user = userEvent.setup();
+    const view = render(<List />);
+    asked = 0;
+    try {
+      const row = epicRow(last);
+      const mark = rowBox(last);
+      const start = startNextOf(last);
+      await user.click(mark);
+      expect(mark).toBeChecked();
+      pressInBar("Take out of epic");
+      view.rerender(<List held />);
+      const answered = holdHandOff();
+      let top = 48;
+      const box = () => new DOMRect(0, top, 120, 32);
+      for (const element of [row, mark, start]) element.getBoundingClientRect = box;
+      const scrolled = [window.scrollX, window.scrollY];
+      expect(start).toHaveAttribute("aria-disabled", "true");
+      await user.click(start);
+      expect(start).toHaveFocus();
+      top = -400;
+      // The armed press reads the new box at a frame, before Start next leaves the page.
+      await act(nextFrame);
+      expect([window.scrollX, window.scrollY]).toEqual(scrolled);
+      if (redrawn) view.rerender(<List held />);
+      view.rerender(<List held settled />);
+      answered();
+      expect(screen.queryByRole("toolbar", { name: "Selected issues" })).not.toBeInTheDocument();
+      expect(start).not.toBeInTheDocument();
+      expect(row).toBeInTheDocument();
+      expect({ asked, landed: focusLanding() }).toEqual({ asked: 1, landed: `Select ${last}` });
+      expect(mark).toHaveFocus();
+    } finally {
+      view.unmount();
+      disarm();
+    }
+  }
 });
 
 // The same press and writes, with a click on the marked row's held Start next that took no focus
