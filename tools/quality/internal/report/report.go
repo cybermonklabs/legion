@@ -109,17 +109,16 @@ const (
 	ConclusionFailure = "failure"
 )
 
-// Conclusion is the quality-report check's conclusion. It is failure only where the change itself
-// is at fault: a census that fails, a path with no class or one the table does not hold. A row
-// that is FAILED (a tool could not read its input, ran past its deadline or was not at its pin)
-// or PARTIAL (it read some of the change) is neutral, neither clean nor failed: a check that
-// failed would wake Legion's roles to fix what no finding of the change caused. Otherwise it is
-// success; a new finding never changes it.
+// Conclusion is the quality-report check's conclusion. It is failure when the report failed
+// (Failed): a FAILED row, whose tool could not read its input, ran past its deadline or was not at
+// its pin, or a census that fails. It is neutral when a row is PARTIAL and none is FAILED: a tool
+// ran and read some of the change but not all of it, so the report is neither clean nor failed.
+// Otherwise it is success; a new finding never changes it.
 func Conclusion(r Report) string {
 	switch {
-	case r.Census.Failed():
+	case Failed(r):
 		return ConclusionFailure
-	case hasStatus(r, run.StatusFailed) || hasStatus(r, run.StatusPartial):
+	case hasStatus(r, run.StatusPartial):
 		return ConclusionNeutral
 	}
 	return ConclusionSuccess

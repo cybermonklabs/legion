@@ -24,15 +24,19 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/textout"
 )
 
-// ShellCheck runs the gate's ShellCheck, --norc --severity=error, in one process over files
-// (paths relative to dir), and returns its findings. `quality replay` runs tools.ShellCheck.
+// ShellCheck runs the gate's ShellCheck, --norc --severity=error, over files (paths relative to
+// dir), one process per file, and returns their findings. `quality replay` runs tools.ShellCheck,
+// whose container runs one process for each file.
 type ShellCheck func(ctx context.Context, dir string, files []string) ([]diag.Finding, error)
 
-// shellCheckBatch is the count of files one ShellCheck process reads, as the lint job's gate
-// gives each container, and shellCheckParallel the count of processes at once.
+// The stop runs ShellCheck as the lint job's gate does: shellCheckBatch files to a call, each call
+// one container that runs one process per file, since one process holds the memory of every file
+// it read; shellCheckParallel calls at once; and a file of shellCheckAloneBytes or more in a call
+// of its own with no other call beside it, since one such file can take gigabytes alone.
 const (
-	shellCheckBatch    = 32
-	shellCheckParallel = 4
+	shellCheckBatch      = 32
+	shellCheckParallel   = 4
+	shellCheckAloneBytes = 409600
 )
 
 // Options is one replay.
@@ -190,7 +194,7 @@ func StartCensus(head []byte, exists func(path string) bool) []byte {
 
 func shellCheckStop(ctx context.Context, opts Options, commits []commit, changes [][]change, classes map[string]string, res *Result, p *textout.Printer) error {
 	// One tree holds every copy the stop reads: <i>/new/<path> is the commit's copy and
-	// <i>/old/<path> the parent's, so ShellCheck runs over all of them in batches.
+	// <i>/old/<path> the parent's, and ShellCheck reads each copy in a process of its own.
 	root := filepath.Join(opts.Temp, "shellcheck")
 	var files []string
 	type pair struct{ newFile, oldFile, path string }
@@ -275,9 +279,22 @@ func shellCheckStop(ctx context.Context, opts Options, commits []commit, changes
 	return nil
 }
 
-// inBatches runs check over files, shellCheckBatch files to a process and shellCheckParallel
-// processes at once, and returns every batch's findings, or every batch's error.
+// inBatches runs check over files: the files under shellCheckAloneBytes shellCheckBatch to a call,
+// shellCheckParallel calls at once, then each larger file in a call of its own, one after another.
+// It returns every call's findings, or every call's error.
 func inBatches(ctx context.Context, check ShellCheck, dir string, files []string) ([]diag.Finding, error) {
+	var small, large []string
+	for _, f := range files {
+		info, err := os.Stat(filepath.Join(dir, filepath.FromSlash(f)))
+		if err != nil {
+			return nil, err
+		}
+		if info.Size() >= shellCheckAloneBytes {
+			large = append(large, f)
+		} else {
+			small = append(small, f)
+		}
+	}
 	var (
 		mu       sync.Mutex
 		findings []diag.Finding
@@ -285,23 +302,29 @@ func inBatches(ctx context.Context, check ShellCheck, dir string, files []string
 		wg       sync.WaitGroup
 		slots    = make(chan struct{}, shellCheckParallel)
 	)
-	for batch := range slices.Chunk(files, shellCheckBatch) {
+	call := func(batch []string) {
+		found, err := check(ctx, dir, batch)
+		mu.Lock()
+		defer mu.Unlock()
+		if err != nil {
+			errs = append(errs, err)
+			return
+		}
+		findings = append(findings, found...)
+	}
+	for batch := range slices.Chunk(small, shellCheckBatch) {
 		wg.Add(1)
 		slots <- struct{}{}
 		go func() {
 			defer wg.Done()
 			defer func() { <-slots }()
-			found, err := check(ctx, dir, batch)
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				errs = append(errs, err)
-				return
-			}
-			findings = append(findings, found...)
+			call(batch)
 		}()
 	}
 	wg.Wait()
+	for _, f := range large {
+		call([]string{f})
+	}
 	return findings, errors.Join(errs...)
 }
 

@@ -7,8 +7,8 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 )
 
-// TestAllIsEveryCensusToolInItsOrder: All finds each adapter by its own name, in the order of
-// census.ToolNames, and panics on a census tool with no adapter.
+// TestAllIsEveryCensusToolInItsOrder: All returns one adapter for each name of census.ToolNames,
+// in that order.
 func TestAllIsEveryCensusToolInItsOrder(t *testing.T) {
 	var names []string
 	for _, tool := range All() {

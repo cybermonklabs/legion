@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -136,10 +137,11 @@ func newCensus(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-// repoDir returns dir, or the root of the repository that holds the working directory.
+// repoDir returns dir as an absolute path, or the root of the repository that holds the working
+// directory.
 func repoDir(ctx context.Context, dir string) (string, error) {
 	if dir != "" {
-		return dir, nil
+		return filepath.Abs(dir)
 	}
 	out, err := gitx.Run(ctx, ".", nil, "rev-parse", "--show-toplevel")
 	if err != nil {

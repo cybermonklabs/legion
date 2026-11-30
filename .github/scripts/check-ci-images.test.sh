@@ -260,12 +260,6 @@ YAML
 #!/usr/bin/env bash
 docker run --rm --cpus 1 --memory 256m "\$kind_busybox" true
 YAML
-  # The lint job's ShellCheck error gate, whose image the same file assigns.
-  cat > "$root/.github/scripts/shellcheck-changed.sh" <<YAML
-#!/usr/bin/env bash
-image=$REGISTRY@$NATS
-xargs -0 -r -n 32 -a files docker run --rm --cpus 1 --entrypoint sh "\$image" -c 'true' sh
-YAML
   echo "$root"
 }
 

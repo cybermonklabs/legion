@@ -214,7 +214,7 @@ type golangciCall struct {
 
 // golangciCalls groups the units of a plan that exist on side by the module that holds each
 // there, in the order of the modules' paths. A package directory exists on a side when it holds
-// a Go file there, and a module when its go.mod is there and of class go-module. A module runs
+// a Go file there, and a module when golangciModules lists it at that side's commit. A module runs
 // in its go.work's workspace when the nearest go.work above it uses it, and with GOWORK=off
 // otherwise, so no workspace that leaves it out decides its packages.
 func golangciCalls(ctx context.Context, env run.Env, side run.Side, units []string) ([]golangciCall, error) {
@@ -222,10 +222,15 @@ func golangciCalls(ctx context.Context, env run.Env, side run.Side, units []stri
 	if err != nil {
 		return nil, err
 	}
-	isModule, err := golangciModulesOn(env, side, root, units)
+	rev := env.Head
+	if side.Name == "base" {
+		rev = env.Base
+	}
+	modules, err := golangciModules(ctx, env, side.Name, rev)
 	if err != nil {
 		return nil, err
 	}
+	isModule := func(dir string) bool { return modules[dir] }
 	patterns := map[string]map[string]bool{}
 	add := func(module, pattern string) {
 		if patterns[module] == nil {
@@ -266,41 +271,6 @@ func golangciCalls(ctx context.Context, env run.Env, side run.Side, units []stri
 		calls = append(calls, golangciCall{Module: module, Patterns: list, GoWork: gowork})
 	}
 	return calls, nil
-}
-
-// golangciModulesOn returns whether a directory is a module on side: its go.mod is a regular file
-// under root and of class go-module at side. It classes in one batch every go.mod that the units
-// can need: each whole module's own, and each package directory's and its parents'.
-func golangciModulesOn(env run.Env, side run.Side, root string, units []string) (func(dir string) bool, error) {
-	var goMods []string
-	seen := map[string]bool{}
-	consider := func(dir string) {
-		goMod := path.Join(dir, "go.mod")
-		if seen[goMod] {
-			return
-		}
-		seen[goMod] = true
-		if info, err := os.Stat(filepath.Join(root, filepath.FromSlash(goMod))); err == nil && info.Mode().IsRegular() {
-			goMods = append(goMods, goMod)
-		}
-	}
-	for _, unit := range units {
-		if module, ok := strings.CutSuffix(unit, "/..."); ok {
-			consider(module)
-			continue
-		}
-		for dir := unit; ; dir = path.Dir(dir) {
-			consider(dir)
-			if dir == "." {
-				break
-			}
-		}
-	}
-	classes, err := env.Classes(side.Name, goMods)
-	if err != nil {
-		return nil, err
-	}
-	return func(dir string) bool { return classes[path.Join(dir, "go.mod")] == "go-module" }, nil
 }
 
 // golangciHoldsGo reports whether the directory dir holds a Go file.

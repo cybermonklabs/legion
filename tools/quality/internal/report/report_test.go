@@ -220,29 +220,29 @@ func TestPartialRowKeepsItsCountsAndNamesTheUnreadFiles(t *testing.T) {
 		t.Errorf("Failed = %v, Conclusion = %q; want a PARTIAL row not failed and neutral", Failed(r), Conclusion(r))
 	}
 	r.Rows = append(r.Rows, run.Row{Tool: census.Ryl, Status: run.StatusFailed, Reason: "x"})
-	if !Failed(r) {
-		t.Error("a FAILED row beside a PARTIAL one does not fail the report")
+	if !Failed(r) || Conclusion(r) != ConclusionFailure {
+		t.Errorf("Failed = %v, Conclusion = %q; want a FAILED row beside a PARTIAL one failed, and failure", Failed(r), Conclusion(r))
 	}
 }
 
-// TestConclusionFailsOnTheCensusAlone: the check run fails only where the change is at fault (a
-// path with no class or an unknown one). A tool that could not read its input is neutral, so no
-// failed check wakes a role for what no finding of the change caused; the report still exits 1.
-func TestConclusionFailsOnTheCensusAlone(t *testing.T) {
+// TestConclusionIsFailureForAFailedRowAndTheCensus: a tool that could not read its input, a path
+// with no class and a class value the table does not hold each fail the check; a new finding never
+// does.
+func TestConclusionIsFailureForAFailedRowAndTheCensus(t *testing.T) {
 	clean := Report{Census: cleanCensus(), Rows: []run.Row{ranRow(census.Ryl, 3, 0, 0)}}
 	if got := Conclusion(clean); got != ConclusionSuccess {
 		t.Errorf("Conclusion of a clean report with new findings = %q, want success", got)
 	}
 	failedRow := Report{Census: cleanCensus(), Rows: []run.Row{{Tool: census.Sqruff, Status: run.StatusFailed, Reason: "sqruff could not read: a.sql:1 Unparsable section"}}}
-	if got := Conclusion(failedRow); got != ConclusionNeutral || !Failed(failedRow) {
-		t.Errorf("a FAILED row: Conclusion %q, Failed %v; want neutral, and failed", got, Failed(failedRow))
+	if got := Conclusion(failedRow); got != ConclusionFailure || !Failed(failedRow) {
+		t.Errorf("a FAILED row: Conclusion %q, Failed %v; want failure, and failed", got, Failed(failedRow))
 	}
 	for name, c := range map[string]census.Census{
 		"an unclassified path":       {Tracked: 1, Unclassified: []string{"a.qrk"}},
 		"an unknown class value":     {Tracked: 1, Unknown: map[string][]string{"qrk": {"a.qrk"}}},
 		"a census that read no path": {},
 	} {
-		if got := Conclusion(Report{Census: c, Rows: failedRow.Rows}); got != ConclusionFailure {
+		if got := Conclusion(Report{Census: c, Rows: []run.Row{ranRow(census.Ryl, 0, 0, 0)}}); got != ConclusionFailure {
 			t.Errorf("%s: Conclusion = %q, want failure", name, got)
 		}
 	}

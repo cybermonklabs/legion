@@ -40,9 +40,9 @@ const jobMargin = 3 * time.Minute
 // nowFunc is the clock the job's time left is read by. A test replaces it.
 var nowFunc = time.Now
 
-// procRoot is the /proc tree the job's start is read from when its record cannot be read. A test
-// replaces it.
-var procRoot = "/proc"
+// workerStart is the job's start read from its Runner.Worker process, for when the job's record
+// cannot be read. A test replaces it.
+var workerStart = func() (time.Time, error) { return busy.WorkerStart("/proc", os.Getpid()) }
 
 type reportFlags struct {
 	base, head, repo, out, summary, tools string
@@ -57,8 +57,8 @@ func newReport(stdout io.Writer) *cobra.Command {
 		Long: "report runs each linter the change selects on the base and on the head, with the head's tool versions and the base's " +
 			"configuration, and writes report.json, summary.md and conclusion. It exits 1 when a tool could not read its input, ran " +
 			"past its deadline or ran at a version other than its pin, or when a path has no class or one the census table does not " +
-			"hold; never for a new finding. The conclusion is failure only for the census, neutral for a tool that did not read all " +
-			"of the change, and success otherwise.",
+			"hold; never for a new finding. The conclusion is failure when it exits 1, neutral for a PARTIAL row (a tool that did " +
+			"not read all of the change), and success otherwise.",
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// The queue read alone needs the token: it is read here and taken out of this process's
@@ -318,7 +318,7 @@ func jobLimits(ctx context.Context, f reportFlags, getenv func(string) string, c
 	}
 	if started.IsZero() {
 		var err error
-		if started, err = busy.WorkerStart(procRoot, os.Getpid()); err != nil {
+		if started, err = workerStart(); err != nil {
 			notes = append(notes, fmt.Sprintf("the job's start is unknown (%v): nothing keeps the report inside the job's %s limit", err, shortDuration(f.jobTimeout)))
 			shed("the job's start is unknown, so the time its limit leaves is too")
 			return ctx, func() {}, skipped, notes

@@ -88,10 +88,59 @@ func TestShellCheckVersionIsItsVersionLine(t *testing.T) {
 
 func TestShellCheckPathWithGlobCharactersIsLiteral(t *testing.T) {
 	const file = "scripts/a[1] b.sh"
-	for _, docker := range []bool{true, false} {
-		name, args := shellcheckCommand("/work/repo", docker, shellcheckArgs("error", []string{file}))
-		if n := len(args); n < 2 || args[n-2] != "--" || args[n-1] != file {
-			t.Errorf("docker %v: %s %q does not end in -- and the path as one argument", docker, name, args)
+	name, args := shellcheckCommand("/work/repo", false, shellcheckArgs("error", []string{file}))
+	if n := len(args); n < 2 || args[n-2] != "--" || args[n-1] != file {
+		t.Errorf("%s %q does not end in -- and the path as one argument", name, args)
+	}
+	name, args = shellcheckEachCommand("/work/repo", "error", []string{file})
+	if args[len(args)-1] != file || !strings.Contains(shellcheckLoop, `-- "$f"`) {
+		t.Errorf("%s %q, loop %q: the path is not one argument that the loop quotes after --", name, args, shellcheckLoop)
+	}
+}
+
+// TestShellCheckRunsOneProcessPerFileInItsContainer: one ShellCheck process holds the memory of
+// every file it read, so the container runs one process for each file, as the lint job's error
+// gate does.
+func TestShellCheckRunsOneProcessPerFileInItsContainer(t *testing.T) {
+	name, args := shellcheckEachCommand("/work/repo", "error", []string{"a.sh", "b.sh"})
+	want := []string{
+		"run", "--rm", "--cpus", "1", "--memory", "8g", "--mount", "type=bind,src=/work/repo,dst=/repo", "-w", "/repo",
+		"--entrypoint", "sh", ShellCheckImage, "-c", shellcheckLoop, "sh", "error", "a.sh", "b.sh",
+	}
+	if name != "docker" || !reflect.DeepEqual(args, want) {
+		t.Errorf("command = %s %q, want docker %q", name, args, want)
+	}
+	if !strings.Contains(shellcheckLoop, "for f; do shellcheck --norc") {
+		t.Errorf("the loop %q does not run one shellcheck process per file", shellcheckLoop)
+	}
+}
+
+// TestShellCheckEachParseReadsEachFilesStatus: the container prints each file's json1 output and
+// then its exit status, so a file killed at the memory limit, or an answer for fewer files than
+// were asked, is unreadable and named; the other files' findings are read as they are.
+func TestShellCheckEachParseReadsEachFilesStatus(t *testing.T) {
+	comment := `{"comments":[{"file":"a.sh","line":2,"code":1087,"message":"braces"}]}`
+	findings, err := shellcheckEachParse(output{Stdout: []byte(comment + "\n{\"status\":1}\n{\"comments\":[]}\n{\"status\":0}\n")}, []string{"a.sh", "b.sh"})
+	if err != nil || len(findings) != 1 || findings[0].Path != "a.sh" || findings[0].Rule != "SC1087" {
+		t.Fatalf("findings %+v, err %v; want the SC1087 of a.sh alone", findings, err)
+	}
+	for name, c := range map[string]struct {
+		stdout string
+		parts  []string
+	}{
+		"killed": {comment + "\n{\"status\":1}\n\n{\"status\":137}\n", []string{"big.sh", "exited 137", "8g"}},
+		"short":  {comment + "\n{\"status\":1}\n", []string{"1 of 2 files"}},
+	} {
+		_, err := shellcheckEachParse(output{Stdout: []byte(c.stdout)}, []string{"a.sh", "big.sh"})
+		var unreadable *run.Unreadable
+		if !errors.As(err, &unreadable) {
+			t.Errorf("%s: err = %v, want *run.Unreadable", name, err)
+			continue
+		}
+		for _, part := range c.parts {
+			if !strings.Contains(unreadable.Reason, part) {
+				t.Errorf("%s: reason %q does not name %q", name, unreadable.Reason, part)
+			}
 		}
 	}
 }
@@ -120,6 +169,22 @@ func TestShellCheckKilledIsUnreadableAndNamesTheMemoryLimit(t *testing.T) {
 		if !strings.Contains(unreadable.Reason, part) {
 			t.Errorf("reason %q does not name %q", unreadable.Reason, part)
 		}
+	}
+}
+
+// TestShellCheckWithoutDockerRefusesAShellCheckOffItsPin: with no docker, ShellCheck runs the
+// shellcheck on PATH, so it holds that one to the pin before it reads any file.
+func TestShellCheckWithoutDockerRefusesAShellCheckOffItsPin(t *testing.T) {
+	bin := t.TempDir()
+	stub := "#!/bin/sh\nif [ \"$1\" = --version ]; then printf 'ShellCheck - shell script analysis tool\\nversion: 0.10.0\\n'; exit 0; fi\necho '{\"comments\":[]}'\n"
+	if err := os.WriteFile(filepath.Join(bin, "shellcheck"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	_, err := ShellCheck(context.Background(), t.TempDir(), []string{"a.sh"}, "error")
+	var unreadable *run.Unreadable
+	if !errors.As(err, &unreadable) || !strings.Contains(unreadable.Reason, "0.10.0") || !strings.Contains(unreadable.Reason, shellcheckVersion) {
+		t.Fatalf("err = %v, want *run.Unreadable naming 0.10.0 and the pin %s", err, shellcheckVersion)
 	}
 }
 

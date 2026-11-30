@@ -19,7 +19,7 @@ indentation = "enable"
 key-duplicates = "enable"
 key-ordering = "disable"
 # Workflow expressions, changelog bodies and pinned data rows do not wrap, and no rule here sets a
-# YAML width: line-length was most of the preset's findings.
+# YAML width.
 line-length = "disable"
 new-line-at-end-of-file = "enable"
 new-lines = "enable"

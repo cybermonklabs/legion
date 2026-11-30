@@ -53,32 +53,55 @@ func replayIn(t *testing.T, repo string, stops []string, sc ShellCheck) (Result,
 	return res, out.String(), err
 }
 
-// TestInBatchesRunsEachBatchAndKeepsEveryAnswer: the stop reads every copy of a window, more than
-// one ShellCheck process should hold, so each process reads a batch, and no batch's findings or
-// error is lost.
-func TestInBatchesRunsEachBatchAndKeepsEveryAnswer(t *testing.T) {
-	var files []string
-	for i := range 70 {
-		files = append(files, fmt.Sprintf("%d.sh", i))
+// TestSmallFilesRunInBatchesAndALargeFileAlone: the stop runs ShellCheck as the lint job's gate
+// does: up to 32 files to a call, each call one container that runs one process per file
+// (tools.ShellCheck), and a file of 400 KiB or more in a call of its own with no other call beside
+// it. No call's findings or error is lost.
+func TestSmallFilesRunInBatchesAndALargeFileAlone(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{"big.sh": strings.Repeat("#", 409600)}
+	for i := range 40 {
+		files[fmt.Sprintf("%02d.sh", i)] = "echo\n"
 	}
+	testgit.Write(t, dir, files)
+	var names []string
+	for p := range files {
+		names = append(names, p)
+	}
+	slices.Sort(names)
 	var mu sync.Mutex
-	var sizes []int
+	active := 0
+	var sizes, bigBeside []int
 	check := func(_ context.Context, _ string, batch []string) ([]diag.Finding, error) {
 		mu.Lock()
+		active++
 		sizes = append(sizes, len(batch))
+		if slices.Contains(batch, "big.sh") {
+			bigBeside = append(bigBeside, active-1)
+			if len(batch) != 1 {
+				t.Errorf("big.sh ran in the call %v, want a call of its own", batch)
+			}
+		}
 		mu.Unlock()
-		if slices.Contains(batch, "69.sh") {
+		time.Sleep(20 * time.Millisecond)
+		mu.Lock()
+		active--
+		mu.Unlock()
+		if slices.Contains(batch, "39.sh") {
 			return nil, errors.New("planted: shellcheck exited 137")
 		}
 		return []diag.Finding{{Path: batch[0]}}, nil
 	}
-	found, err := inBatches(context.Background(), check, t.TempDir(), files)
+	found, err := inBatches(context.Background(), check, dir, names)
 	slices.Sort(sizes)
-	if !slices.Equal(sizes, []int{6, 32, 32}) {
-		t.Fatalf("batch sizes %v, want 6, 32 and 32", sizes)
+	if !slices.Equal(sizes, []int{1, 8, 32}) {
+		t.Fatalf("call sizes %v, want 32 and 8 small files and big.sh alone", sizes)
+	}
+	if !slices.Equal(bigBeside, []int{0}) {
+		t.Fatalf("big.sh ran beside %v other calls, want 0", bigBeside)
 	}
 	if len(found) != 2 || err == nil || !strings.Contains(err.Error(), "planted: shellcheck exited 137") {
-		t.Fatalf("found %+v, err %v; want the two clean batches' findings and the third batch's error", found, err)
+		t.Fatalf("found %d findings, err %v; want the two clean calls' findings and the planted error", len(found), err)
 	}
 }
 

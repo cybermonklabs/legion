@@ -11,16 +11,17 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
+	"github.com/sjawhar/legion/tools/quality/internal/gitx"
 	"github.com/sjawhar/legion/tools/quality/internal/report"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
+	"github.com/sjawhar/legion/tools/quality/internal/tools"
 )
 
 type failingOutput struct{ err error }
@@ -193,7 +194,7 @@ func TestReportExitsOneOnAFailedRow(t *testing.T) {
 
 // TestReportWritesTheChecksConclusion: the post step reads conclusion beside summary.md. A
 // PARTIAL row is neutral and exits 0; a FAILED row, a tool that could not read its input, is
-// neutral too, so no failed check wakes a role, and exits 1; a path with no class is failure.
+// failure and exits 1, and so is a path with no class.
 func TestReportWritesTheChecksConclusion(t *testing.T) {
 	partial := func(_ context.Context, _ run.Env, side run.Side, _ run.Plan) (run.Result, error) {
 		return run.Result{Version: "1.0.0", Inputs: len(side.Files), Unread: []string{"b.sh"}}, nil
@@ -210,7 +211,7 @@ func TestReportWritesTheChecksConclusion(t *testing.T) {
 	}{
 		{"clean", nil, map[string]string{"a.sh": "echo\n"}, 0, "success"},
 		{"partial", partial, map[string]string{"a.sh": "echo\n"}, 0, "neutral"},
-		{"failed row", unreadable, map[string]string{"a.sh": "echo\n"}, 1, "neutral"},
+		{"failed row", unreadable, map[string]string{"a.sh": "echo\n"}, 1, "failure"},
 		{"unclassified path", nil, map[string]string{"a.sh": "echo\n", "planted.qrk": "q\n"}, 1, "failure"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -377,7 +378,7 @@ func TestReportDeadlineCoversTheQueueRead(t *testing.T) {
 	}
 }
 
-// jobStarted is when the jobs of waitAPI and workerProc started: created 10:00, a 1m wait.
+// jobStarted is when the jobs of waitAPI and stubWorker started: created 10:00, a 1m wait.
 var jobStarted = time.Date(2026, 11, 29, 10, 1, 0, 0, time.UTC)
 
 // atJobMinute sets the report's clock to minutes after jobStarted.
@@ -418,34 +419,12 @@ func TestReportDeadlineIsTheJobsTimeLeft(t *testing.T) {
 	}
 }
 
-// workerProc points the report at a /proc tree whose process chain runs from this test process
-// to a Runner.Worker that started at jobStarted, or to no Runner.Worker when worker is false.
-func workerProc(t *testing.T, worker bool) {
+// stubWorker makes the report read the job's Runner.Worker start as started, or as err.
+func stubWorker(t *testing.T, started time.Time, err error) {
 	t.Helper()
-	root := t.TempDir()
-	start := jobStarted.Unix()
-	write := func(p, content string) {
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// Boot 1,000 s before the start, and the Runner.Worker 100,000 ticks (1,000 s) after boot.
-	write(filepath.Join(root, "stat"), fmt.Sprintf("btime %d\n", start-1000))
-	parent, comm := 4242, "Runner.Worker"
-	if !worker {
-		parent, comm = 1, "bash"
-	}
-	stat := func(pid, ppid int, comm string, ticks int64) string {
-		return fmt.Sprintf("%d (%s) S %d 0 0 0 0 0 0 0 0 0 0 0 0 0 20 0 1 0 %d 0 0\n", pid, comm, ppid, ticks)
-	}
-	write(filepath.Join(root, strconv.Itoa(os.Getpid()), "stat"), stat(os.Getpid(), parent, "quality.test", 200_000))
-	write(filepath.Join(root, "4242", "stat"), stat(4242, 1, comm, 100_000))
-	saved := procRoot
-	procRoot = root
-	t.Cleanup(func() { procRoot = saved })
+	saved := workerStart
+	workerStart = func() (time.Time, error) { return started, err }
+	t.Cleanup(func() { workerStart = saved })
 }
 
 // TestReportDeadlineFallsBackToTheWorkersStart: with the job's record unread, the job's start is
@@ -453,7 +432,7 @@ func workerProc(t *testing.T, worker bool) {
 func TestReportDeadlineFallsBackToTheWorkersStart(t *testing.T) {
 	useTools(t, &fakeTool{name: census.ShellCheck})
 	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
-	workerProc(t, true)
+	stubWorker(t, jobStarted, nil)
 	atJobMinute(t, 28)
 	getenv, client := waitAPI(t, 0, http.StatusInternalServerError)
 	_, out, r, err := reportIn(t, repo, reportFlags{deadline: 14 * time.Minute, jobTimeout: 30 * time.Minute}, getenv, client)
@@ -474,7 +453,7 @@ func TestReportDeadlineFallsBackToTheWorkersStart(t *testing.T) {
 func TestReportWithNoJobStartSkipsTheWholeTreeTools(t *testing.T) {
 	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}}, &fakeTool{name: census.Ryl})
 	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n", "b.yaml": "a: 1\n"})
-	workerProc(t, false)
+	stubWorker(t, time.Time{}, errors.New("no Runner.Worker process is among this process's parents"))
 	getenv, client := waitAPI(t, 0, http.StatusInternalServerError)
 	failedRow, _, r, err := reportIn(t, repo, reportFlags{jobTimeout: 30 * time.Minute}, getenv, client)
 	if err != nil || failedRow {
@@ -596,5 +575,57 @@ func TestBusyReadFailureSkipsNothing(t *testing.T) {
 	}
 	if !strings.Contains(stdout, "queue wait unknown") {
 		t.Fatalf("summary %q does not say the queue wait is unknown", stdout)
+	}
+}
+
+// TestAllToolsSelectByTheirClasses changes one file of each class of the census table and checks
+// that run.Select picks exactly the report's tools that the table names for that class, so each
+// real adapter is selected by its classes and nothing else.
+func TestAllToolsSelectByTheirClasses(t *testing.T) {
+	all := tools.All()
+	for _, class := range census.Table() {
+		env := run.Env{Classes: func(_ string, paths []string) (map[string]string, error) {
+			out := make(map[string]string, len(paths))
+			for _, p := range paths {
+				out[p] = class.Name
+			}
+			return out, nil
+		}}
+		// A path whose base name matches no tool's trigger.
+		changes := []gitx.Change{{Status: 'M', Path: "dir/changed.data"}}
+		var got []string
+		for _, tool := range all {
+			b, h, whole, err := run.Select(tool, env, changes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(b) > 0 || len(h) > 0 || whole {
+				got = append(got, tool.Name())
+			}
+		}
+		if !slices.Equal(got, class.Tools) {
+			t.Errorf("a change of a %s file runs %v, and the census table names %v", class.Name, got, class.Tools)
+		}
+	}
+}
+
+// TestReportReadsARelativeRepoAsItsAbsolutePath: a tool reads each side's tree from its root, and
+// tsc relates the absolute paths its programs list to that root, so `--repo .` gives the tools
+// the repository's absolute path.
+func TestReportReadsARelativeRepoAsItsAbsolutePath(t *testing.T) {
+	var roots []string
+	look := func(_ context.Context, _ run.Env, side run.Side, _ run.Plan) (run.Result, error) {
+		roots = append(roots, side.Root)
+		return run.Result{Version: "1.0.0", Inputs: len(side.Files)}, nil
+	}
+	useTools(t, &fakeTool{name: census.ShellCheck, run: look})
+	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
+	t.Chdir(repo)
+	code, stdout, stderr := runQuality(t, "report", "--repo", ".", "--out", t.TempDir())
+	if code != 0 {
+		t.Fatalf("exit %d; stdout %q stderr %q", code, stdout, stderr)
+	}
+	if len(roots) == 0 || slices.ContainsFunc(roots, func(r string) bool { return !filepath.IsAbs(r) }) {
+		t.Fatalf("the tool read the roots %q, want each an absolute path", roots)
 	}
 }

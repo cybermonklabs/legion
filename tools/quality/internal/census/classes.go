@@ -46,7 +46,7 @@ var table = []Class{
 	{Name: "sql", Tools: []string{Sqruff}},
 	{Name: "yaml", Tools: []string{Ryl}},
 	{Name: "markdown", Tools: []string{Markdownlint}},
-	{Name: "python", Reason: "The report runs no Python tool: every Python file of the repository is to be deleted, so a Python linter would measure only files on their way out."},
+	{Name: "python", Reason: "The report runs no Python tool and installs no Python: each Python file is to be deleted, and no change is to add one, so a Python linter would measure only files on their way out."},
 	{Name: "lean", Reason: "The airlock-lean job builds the model with warnings as errors."},
 	{Name: "jq", Reason: "No standard jq linter. Each program runs under the test of the script that calls it."},
 	{Name: "toml", Reason: "Bun and tool settings. The report pins no TOML linter."},
