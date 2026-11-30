@@ -51,6 +51,14 @@ test("each fault either breaks a property or says why none breaks", () => {
     expect({ name: f.name, one: !f.breaks !== !f.why }).toEqual({ name: f.name, one: true });
 });
 
+test("each fault's weight is a positive integer", () => {
+  for (const { name, weight = 1 } of FAULTS)
+    expect({ name, positive: Number.isInteger(weight) && weight > 0 }).toEqual({
+      name,
+      positive: true,
+    });
+});
+
 test("each fault's fixture is a fixture of examples.qnt FIXTURES", async () => {
   const examples = await readFile(join(MODEL_DIR, "examples.qnt"), "utf8");
   const fixtures = quotedNames(examples, "FIXTURES", /fixture\("([a-z0-9-]+)"/g);

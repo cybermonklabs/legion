@@ -1,4 +1,4 @@
-# close-no-defect (R22): the issue closes only when no defect waits. Dropping it breaks closeOnlyWhenDone. Its runs start from the fixture stopped-by-owner.
+# close-no-defect (R22): the issue closes only when no defect waits. Dropping it breaks closeOnlyWhenDone. Its runs start from the fixture stopped-defect.
 --- a/tests/models/plan-workflow/drop.qnt
 +++ b/tests/models/plan-workflow/drop.qnt
 @@ -6,4 +6,4 @@
@@ -6,5 +6,5 @@
 -  pure val DROP = ""
 -  pure val FOCUS = ""
 +  pure val DROP = "close-no-defect"
-+  pure val FOCUS = "stopped-by-owner"
++  pure val FOCUS = "stopped-defect"
  }

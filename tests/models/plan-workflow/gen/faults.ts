@@ -11,17 +11,18 @@
  * entry in one call of Quint's simulator: workflow.qnt bound as plan_workflow.qnt binds it, with no
  * plan of `PLANS`, no `DROP` and no `FOCUS`, and one setup for each fault, its fixture with `drop`
  * set to the fault (workflow.qnt, `dropOf`); a fault with no fixture runs from every setup that
- * plan_workflow.qnt runs. Its witness `caught_<fault>` holds in a run of the fault once the
- * manifest's property of the fault is broken.
+ * plan_workflow.qnt runs. Its `init` picks a fault in proportion to the fault's `weight`. Its
+ * witness `caught_<fault>` holds in a run of the fault once the manifest's property of the fault
+ * is broken.
  *
  *   bun tests/models/plan-workflow/gen/faults.ts write [<out dir>]
  *     writes faults/<name>.patch for each fault of FAULTS, and faults_ci.qnt, into the model's
  *     directory, or into <out dir> when one is given.
  *
  * gen/faults.test.ts fails when a committed patch or faults_ci.qnt differs from the script's
- * output, when FAULTS and workflow.qnt name different faults, when a fault's fixture is no fixture
- * of examples.qnt, and when the manifest's faults are not the faults of FAULTS that break a
- * property that the ci simulation reaches.
+ * output, when FAULTS and workflow.qnt name different faults, when a fault's weight is no positive
+ * integer, when a fault's fixture is no fixture of examples.qnt, and when the manifest's faults are
+ * not the faults of FAULTS that break a property that the ci simulation reaches.
  */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -61,6 +62,16 @@ interface Fault {
    * from, and that the patch sets `FOCUS` to.
    */
   fixture?: string;
+  /**
+   * How often faults_ci.qnt's `init` picks the fault against a fault of weight 1: a positive
+   * integer, 1 when absent. A fault whose random runs seldom break its property weighs more, so
+   * that the fast check reaches each fault's `caught_` witness in at least 20 of 10,000 samples.
+   * Each fault's share falls as the weights add up, so a fault whose runs often break its property
+   * can weigh more too. The comment beside a weight gives how many of the 10,000 samples of
+   * faults_ci.qnt (seed 0x6542, 30 steps) reached the witness before, with every fault at weight 1
+   * (and, where it says so, another fixture), and after.
+   */
+  weight?: number;
 }
 
 export const FAULTS: Fault[] = [
@@ -77,6 +88,7 @@ export const FAULTS: Fault[] = [
     rule: "a part starts only while its parent runs",
     breaks: "startOrder",
     fixture: "nested",
+    weight: 2, // 115 before, 48 after
   },
   {
     name: "part-added",
@@ -98,6 +110,7 @@ export const FAULTS: Fault[] = [
     rule: "no implementation step starts while a fix waits or runs, and no step starts after a fix ends until it returns",
     breaks: "onlyAllowedStartsOnFixtures",
     fixture: "later-implementation",
+    weight: 10, // 15 before, 32 after
   },
   {
     name: "fix-only-push",
@@ -105,6 +118,7 @@ export const FAULTS: Fault[] = [
     rule: "no step of a task pushes while its fix runs",
     breaks: "fixAlone",
     fixture: "independent",
+    weight: 11, // 10 before, 33 after
   },
   {
     name: "own-pass",
@@ -133,13 +147,15 @@ export const FAULTS: Fault[] = [
     rule: "the default steps' tester and reviewer pass at one head before the acceptance starts",
     breaks: "onlyAllowedStartsOnFixtures",
     fixture: "default",
+    weight: 6, // 25 before, 39 after
   },
   {
     name: "preserve-done",
     cites: "R7",
     rule: "a Done task neither returns nor stops",
     breaks: "doneStays",
-    fixture: "stopped-by-owner",
+    fixture: "shared-stops",
+    weight: 3, // 2 before (fixture stopped-by-owner), 40 after
   },
   {
     name: "rejoin-repaired",
@@ -147,12 +163,14 @@ export const FAULTS: Fault[] = [
     rule: "an attesting task runs again only after each target it failed passed its implementation again",
     breaks: "completionOnFixtures",
     fixture: "late-return",
+    weight: 8, // 13 before, 35 after
   },
   {
     name: "repeat-attestation",
     cites: "R24",
     rule: "Legion tells a target's new head only after the target passed a repeat attestation",
     breaks: "measureDecreases",
+    weight: 2, // 106 before, 40 after
   },
   {
     name: "take-offer",
@@ -179,6 +197,7 @@ export const FAULTS: Fault[] = [
     rule: "a task that started early finishes only when each early input is attested at a head it holds",
     breaks: "attestedMergeOnFixtures",
     fixture: "early-chain",
+    weight: 8, // 16 before, 20 after
   },
   {
     name: "no-open-fix",
@@ -186,6 +205,7 @@ export const FAULTS: Fault[] = [
     rule: "a task finishes only when no fix of it waits or runs",
     breaks: "doneStays",
     fixture: "shared-implementer",
+    weight: 73, // 1 before (the fixture with one CI failure, of task 0 only), 32 after
   },
   {
     name: "current-ci",
@@ -193,6 +213,7 @@ export const FAULTS: Fault[] = [
     rule: "a task finishes only when CI passed at its head",
     breaks: "completionOnFixtures",
     fixture: "stopped",
+    weight: 3, // 62 before, 44 after
   },
   {
     name: "separate-merge",
@@ -207,6 +228,7 @@ export const FAULTS: Fault[] = [
     rule: "a task merges only after each task it needs is Done",
     breaks: "mergeOrder",
     fixture: "early",
+    weight: 7, // 23 before, 44 after
   },
   {
     name: "merge-retro",
@@ -228,6 +250,7 @@ export const FAULTS: Fault[] = [
     rule: "a fix starts only for a task whose CI failed after its first implementation step",
     breaks: "onlyAllowedStartsOnFixtures",
     fixture: "independent",
+    weight: 2, // 69 before, 26 after
   },
   {
     name: "fix-once",
@@ -235,6 +258,7 @@ export const FAULTS: Fault[] = [
     rule: "one fix starts for each failing check at each head",
     breaks: "oneFixPerHead",
     fixture: "independent",
+    weight: 9, // 20 before, 41 after
   },
   {
     name: "fix-drained",
@@ -242,6 +266,7 @@ export const FAULTS: Fault[] = [
     rule: "after a fix, its task returns only once no step of the task is active",
     breaks: "onlyAllowedStartsOnFixtures",
     fixture: "independent",
+    weight: 4, // 46 before, 28 after
   },
   {
     name: "ci-notice-once",
@@ -255,6 +280,7 @@ export const FAULTS: Fault[] = [
     rule: "only a stopped task restarts",
     breaks: "doneStays",
     fixture: "shared-versions",
+    weight: 4, // 51 before, 35 after
   },
   {
     name: "defect-after-last",
@@ -286,7 +312,8 @@ export const FAULTS: Fault[] = [
     cites: "R22",
     rule: "the issue closes only when no defect waits",
     breaks: "closeOnlyWhenDone",
-    fixture: "stopped-by-owner",
+    fixture: "stopped-defect",
+    weight: 3, // 0 before (fixture stopped-by-owner), 28 after
   },
   {
     name: "v-confirm-stale",
@@ -307,6 +334,7 @@ export const FAULTS: Fault[] = [
     rule: "a fresh agent takes an attesting step whose agent wrote behavior of the judged change",
     breaks: "completionOnFixtures",
     fixture: "oldinput-variant",
+    weight: 8, // 14 before, 28 after
   },
   {
     name: "v-late-defect",
@@ -330,6 +358,7 @@ export const FAULTS: Fault[] = [
     rule: "Legion tells every newly attested head",
     breaks: "completionOnFixtures",
     fixture: "early-variant",
+    weight: 4, // 40 before, 34 after
   },
   {
     name: "v-adopt-head",
@@ -337,6 +366,7 @@ export const FAULTS: Fault[] = [
     rule: "a task that started early takes in each newly attested head of its inputs before it finishes",
     breaks: "attestedMergeOnFixtures",
     fixture: "early-chain-variant",
+    weight: 16, // 12 before, 40 after
   },
   {
     name: "v-targets-done",
@@ -344,6 +374,7 @@ export const FAULTS: Fault[] = [
     rule: "an external attester's task finishes only after its targets are Done",
     breaks: "completionOnFixtures",
     fixture: "after-attester-variant",
+    weight: 10, // 18 before, 35 after
   },
   {
     name: "v2-return-earlier",
@@ -358,6 +389,7 @@ export const FAULTS: Fault[] = [
     rule: "a task's retro starts once: a later pass of its last step, after GitHub refused the merge, starts the merger alone",
     breaks: "oneRetroPerMergeOnFixtures",
     fixture: "independent-variant2",
+    weight: 2, // 120 before, 44 after
   },
   {
     name: "v2-ci-stop",
@@ -365,6 +397,7 @@ export const FAULTS: Fault[] = [
     rule: "where no fix can start because the task has no implementation step, Legion stops the task and tells its owner",
     breaks: "completionOnFixtures",
     fixture: "stopped-variant2",
+    weight: 2, // 99 before, 44 after
   },
   {
     name: "refuse-cycle",
@@ -400,6 +433,7 @@ export const FAULTS: Fault[] = [
     rule: "a plan where every step that attests an implementation task has the key of one of its implementers is refused",
     breaks: "completionOnFixtures",
     fixture: "both-author",
+    weight: 3, // 59 before, 35 after
   },
   {
     name: "refuse-merge-wait",
@@ -564,11 +598,12 @@ async function renderFaultsCi(): Promise<string> {
   const faults: { name: string; violates: string }[] = entry?.faults ?? [];
   if (faults.length === 0)
     throw new Error("the manifest's entry plan-workflow must list its faults");
-  const fixtures = faults.map(({ name }) => {
+  const known = faults.map(({ name }) => {
     const fault = FAULTS.find((f) => f.name === name);
     if (!fault) throw new Error(`the manifest's fault ${name} is no fault of FAULTS`);
-    return fault.fixture ?? "";
+    return fault;
   });
+  const weighted = known.filter((f) => (f.weight ?? 1) !== 1);
   const imports = main
     .split("\n")
     .filter(
@@ -587,9 +622,10 @@ async function renderFaultsCi(): Promise<string> {
     "// PLANS, no DROP and no FOCUS, and SETUPS holding for each fault its fixture of examples.qnt FIXTURES",
     "// (the fault's `fixture` in gen/faults.ts) with `drop` set to the fault: each run drops the fault of",
     "// its setup (workflow.qnt, `dropOf`). A fault with no fixture runs from every setup that",
-    "// plan_workflow.qnt runs. Init picks a fault, then one of its setups. `caught_<fault>` is the",
-    "// fault's witness: a run of the fault broke the property that the manifest names for it. The",
-    '// patches of faults/ stay for the deeper run (README.md, "Rules and planted faults").',
+    "// plan_workflow.qnt runs. Init picks a fault in proportion to its weight (WEIGHTS: the fault's",
+    "// `weight` in gen/faults.ts), then one of its setups. `caught_<fault>` is the fault's witness: a run",
+    "// of the fault broke the property that the manifest names for it. The patches of faults/ stay for",
+    '// the deeper run (README.md, "Rules and planted faults").',
     "module faults_ci {",
     ...imports,
     '  import plan_form.Plan from "./plan_form"',
@@ -612,17 +648,28 @@ async function renderFaultsCi(): Promise<string> {
     "  pure val FAULT_SETUPS: List[Setup] = [",
     ...faults.map(
       ({ name }, i) =>
-        `    faultSetups("${name}", "${fixtures[i]}")${i < faults.length - 1 ? "," : ""}`
+        `    faultSetups("${name}", "${known[i].fixture ?? ""}")${i < faults.length - 1 ? "," : ""}`
     ),
     "  ].foldl([], (l, s) => l.concat(s))",
+    "  // The weight of each fault that weighs more than 1 (gen/faults.ts, `weight`): init picks a fault in",
+    "  // proportion to its weight, so that the fast check reaches each fault's witness often enough.",
+    "  pure val WEIGHTS: str -> int = Map(",
+    ...weighted.map(
+      ({ name, weight }, i) => `    "${name}" -> ${weight}${i < weighted.length - 1 ? "," : ""}`
+    ),
+    "  )",
+    "  // The weight of `fault`: its weight in WEIGHTS, or 1.",
+    "  pure def weight(fault: str): int = if (WEIGHTS.keys().contains(fault)) WEIGHTS.get(fault) else 1",
     "",
     ...renderBinding(own),
     "",
-    "  // Init picks a fault, each as often as another, then one of its setups that workflow.qnt's `init`",
-    "  // could pick (`setups`: each whose plan `refusals` admits with the fault dropped).",
+    "  // Init picks a fault in proportion to its weight, as one of `weight(fault)` pairs (fault, copy) for",
+    "  // each fault, then one of its setups that workflow.qnt's `init` could pick (`setups`: each whose plan",
+    "  // `refusals` admits with the fault dropped).",
     "  action init = {",
-    "    nondet fault = wf::setups.map(r => r.drop).oneOf()",
-    "    nondet r = wf::setups.filter(u => u.drop == fault).oneOf()",
+    "    nondet pick = wf::setups.map(r => r.drop)",
+    "      .map(fault => 0.to(weight(fault) - 1).map(copy => (fault, copy))).flatten().oneOf()",
+    "    nondet r = wf::setups.filter(u => u.drop == pick._1).oneOf()",
     "    wf::initSetup(r)",
     "  }",
     "  action step = wf::step",

@@ -130,9 +130,9 @@ module examples {
   pure val restartOnce: Bounds = noBounds.with("k", 1).with("stops", 1).with("versions", 1)
   // A fixture: the moves of Legion outside the module's REDUCE_OUTSIDE run to quiescence before any
   // other move (workflow.qnt, `othersMayAct`), as in the reduced half of faults_test.qnt, which runs each
-  // fault test reduced and unreduced; `stopped-by-owner` runs every interleaving. Its name is what a
-  // fault's patch sets FOCUS to (drop.qnt; the fault's `fixture` in gen/faults.ts). It drops no fault:
-  // faults_ci.qnt sets `drop` of the fixture of each fault.
+  // fault test reduced and unreduced. Its name is what a fault's patch sets FOCUS to (drop.qnt; the
+  // fault's `fixture` in gen/faults.ts). It drops no fault: faults_ci.qnt sets `drop` of the fixture of
+  // each fault.
   pure def fixture(name: str, p: Plan, text: str, bounds: Bounds, twins: Set[str]): Setup =
     { name: name, plan: p, text: text, bounds: bounds, reduce: true, twins: twins, drop: "" }
 
@@ -165,11 +165,11 @@ module examples {
       Set("onlyAllowedStarts")),
     // current-ci, merge-retro, close-done
     fixture("stopped", stopped, "approved", noBounds, Set("completion", "oneRetroPerMerge")),
-    // preserve-done, close-no-defect: every interleaving, since under the reduction Legion closes
-    // the issue before the owner can stop the Done task. preserve-done's test runs plan shared, whose
-    // second task keeps the issue open while the owner stops the Done one.
-    fixture("stopped-by-owner", stopped, "approved", noBounds.with("stops", 1).with("defects", 1), Set())
-      .with("reduce", false),
+    // preserve-done: one task keeps the issue open while the owner stops the other, Done one; two
+    // stops, since random runs often spend one on a task that is not Done yet.
+    fixture("shared-stops", shared, "approved", noBounds.with("stops", 2), Set()),
+    // close-no-defect
+    fixture("stopped-defect", stopped, "approved", noBounds.with("defects", 1), Set()),
     // restart-stopped: two tasks and three later versions, so that one task can be Done while the
     // owner still has a version left to restart it with.
     fixture("shared-versions", shared, "approved", noBounds.with("versions", 3), Set()),
@@ -179,9 +179,11 @@ module examples {
     fixture("after-attester", afterAttester, "approved", noBounds, Set()),
     // early-inputs, separate-merge
     fixture("early-chain", earlyChain, "approved", noBounds, Set("attestedMerge")),
-    // no-open-fix: the review's cleanup commit makes CI run again while the fix waits.
+    // no-open-fix: the review's cleanup commit makes CI run again while the fix waits. Two CI failures
+    // of each task, since random runs often spend one at a head where no fix can start, and either
+    // task's fix can wait while the implementer implements the other.
     fixture("shared-implementer", sharedImplementer, "approved",
-      noBounds.with("ciFails", 1).with("ciTasks", Set(0)).with("cleanups", 1), Set()),
+      noBounds.with("ciFails", 2).with("ciTasks", Set(0, 1)).with("cleanups", 1), Set()),
     // v-confirm-stale
     fixture("stale-variant", stale, "variant", noBounds, Set("completion")),
     // v-substitute
@@ -249,6 +251,8 @@ module examples {
     witness("add-part", nestedRepair, "approved", noBounds.with("mergeRefusals", 1)),
     // didStopAndRestart, didRestartedDone: the owner stops the task and a later version restarts it.
     witness("stop-and-restart", independent, "approved", noBounds.with("stops", 1).with("versions", 1)),
+    // didDefect: a defect that the retro or the merger reports once the task's last step passed.
+    witness("defect", stopped, "approved", noBounds.with("defects", 1)),
     // The approved text's return of a failed test to the later implementation step breaks
     // onlyAllowedStarts (workflow_test.qnt, forwardReturnFindingTest).
     witness("forward-return", stale, "approved", noBounds.with("k", 1)),

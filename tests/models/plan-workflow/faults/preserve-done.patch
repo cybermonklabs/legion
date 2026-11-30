@@ -1,4 +1,4 @@
-# preserve-done (R7): a Done task neither returns nor stops. Dropping it breaks doneStays. Its runs start from the fixture stopped-by-owner.
+# preserve-done (R7): a Done task neither returns nor stops. Dropping it breaks doneStays. Its runs start from the fixture shared-stops.
 --- a/tests/models/plan-workflow/drop.qnt
 +++ b/tests/models/plan-workflow/drop.qnt
 @@ -6,4 +6,4 @@
@@ -6,5 +6,5 @@
 -  pure val DROP = ""
 -  pure val FOCUS = ""
 +  pure val DROP = "preserve-done"
-+  pure val FOCUS = "stopped-by-owner"
++  pure val FOCUS = "shared-stops"
  }
