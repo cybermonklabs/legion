@@ -83,7 +83,7 @@ export const FAULTS: Fault[] = [
     cites: "R7a",
     rule: "no implementation step starts while a fix waits or runs, and no step starts after a fix ends until it returns",
     breaks: "onlyAllowedStartsOnFixtures",
-    fixture: "review-by-implementer",
+    fixture: "later-implementation",
   },
   {
     name: "fix-only-push",

@@ -1,4 +1,4 @@
-# fix-step-order (R7a): no implementation step starts while a fix waits or runs, and no step starts after a fix ends until it returns. Dropping it breaks onlyAllowedStartsOnFixtures. Its runs start from the fixture review-by-implementer.
+# fix-step-order (R7a): no implementation step starts while a fix waits or runs, and no step starts after a fix ends until it returns. Dropping it breaks onlyAllowedStartsOnFixtures. Its runs start from the fixture later-implementation.
 --- a/tests/models/plan-workflow/drop.qnt
 +++ b/tests/models/plan-workflow/drop.qnt
 @@ -6,4 +6,4 @@
@@ -6,5 +6,5 @@
 -  pure val DROP = ""
 -  pure val FOCUS = ""
 +  pure val DROP = "fix-step-order"
-+  pure val FOCUS = "review-by-implementer"
++  pure val FOCUS = "later-implementation"
  }

@@ -14,6 +14,12 @@ module faults_test {
   import fault_basis(POLICY = "approved", FAULT = "agent-free", REDUCED = true, CI_FAILURES = 1) as afr from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "fix-step-order", REDUCED = false, CI_FAILURES = 1) as fs from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "fix-step-order", REDUCED = true, CI_FAILURES = 1) as fsr from "./faults"
+  // fix-step-order under the deeper run's reading of the reduction (deep.qnt, REDUCE_CHAINS_UNCODED):
+  // fault_basis with `chains+uncoded` in place of `all`.
+  import plan_form.REDUCE_CHAINS_UNCODED from "./plan_form"
+  import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "fix-step-order", FOCUS = "",
+    REDUCE = true, REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1,
+    STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as fsc from "./workflow"
   import fault_basis(POLICY = "approved", FAULT = "fix-only-push", REDUCED = false, CI_FAILURES = 1) as fp from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "fix-only-push", REDUCED = true, CI_FAILURES = 1) as fpr from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "own-pass", REDUCED = false, CI_FAILURES = 1) as op from "./faults"
@@ -107,15 +113,22 @@ module faults_test {
   run agentFreeReducedTest = afr::initPlan(shared).then(afr::startTask(0)).then(afr::startTask(1))
     .then(afr::acquire(0)).then(afr::acquire(1)).expect(afr::viol.contains("oneStepPerAgent"))
 
-  // The review by the implementer is ready while that agent runs its own fix.
-  run fixStepOrderTest = fs::initPlan(reviewByImplementer).then(fs::startTask(0)).then(fs::acquire(0))
+  // The second implementation step is ready, and its agent free, while the first one's fix runs.
+  run fixStepOrderTest = fs::initPlan(laterImplementation).then(fs::startTask(0)).then(fs::acquire(0))
     .then(fs::pass(0, true)).then(fs::settle(0)).then(fs::acquire(1)).then(fs::ciReport(0, "fail"))
     .then(fs::startFix(0)).then(fs::runFix(0)).then(fs::pass(1, false)).then(fs::settle(0))
-    .then(fs::endFix(0, true)).then(fs::acquire(2)).expect(fs::viol.contains("onlyAllowedStarts"))
-  run fixStepOrderReducedTest = fsr::initPlan(reviewByImplementer).then(fsr::startTask(0)).then(fsr::acquire(0))
+    .then(fs::acquire(2)).expect(fs::viol.contains("onlyAllowedStarts"))
+  run fixStepOrderReducedTest = fsr::initPlan(laterImplementation).then(fsr::startTask(0)).then(fsr::acquire(0))
     .then(fsr::pass(0, true)).then(fsr::settle(0)).then(fsr::acquire(1)).then(fsr::ciReport(0, "fail"))
     .then(fsr::startFix(0)).then(fsr::runFix(0)).then(fsr::pass(1, false)).then(fsr::settle(0))
-    .then(fsr::endFix(0, true)).then(fsr::acquire(2)).expect(fsr::viol.contains("onlyAllowedStarts"))
+    .then(fsr::acquire(2)).expect(fsr::viol.contains("onlyAllowedStarts"))
+  // The same acts under `chains+uncoded`, where another actor's act may come before an `acquire`:
+  // `step` offers the start of the second implementation step, since no other move of Legion is enabled.
+  run fixStepOrderChainsTest = fsc::initPlan(laterImplementation).then(fsc::startTask(0)).then(fsc::acquire(0))
+    .then(fsc::pass(0, true)).then(fsc::settle(0)).then(fsc::acquire(1)).then(fsc::ciReport(0, "fail"))
+    .then(fsc::startFix(0)).then(fsc::runFix(0)).then(fsc::pass(1, false)).then(fsc::settle(0))
+    .expect(fsc::enabledWork(fsc::state).contains(("acquire", fsc::arg(2))))
+    .then(fsc::acquire(2)).expect(fsc::viol.contains("onlyAllowedStarts"))
 
   run fixOnlyPushTest = fp::initPlan(independent).then(fp::startTask(0)).then(fp::acquire(0))
     .then(fp::pass(0, true)).then(fp::settle(0)).then(fp::acquire(1)).then(fp::ciReport(0, "fail"))

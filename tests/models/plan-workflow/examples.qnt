@@ -97,10 +97,17 @@ module examples {
   // A is attested by T; Z needs A's work only transitively through U.
   pure val earlyChain = example("early-chain", earlyPlan.tasks.put(3, td(Set(2))),
     earlyPlan.steps.put(3, sd(3, 0, Other, 4)))
-  // The implementer also reviews, after an independent test: its review waits while
-  // its own fix runs, so a step can be ready when the fix ends (fault fix-step-order).
+  // The implementer also reviews, after an independent test: its review waits while its own fix
+  // runs, so a step can be ready when the fix ends. The first half of rule fix-step-order keeps it
+  // waiting until Legion acts on that end, which in the reduction's scope `chains+uncoded` Legion
+  // does first anyway (README.md, "Reductions").
   pure val reviewByImplementer = example("review-by-implementer", Map(0 -> td(Set())),
     Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(0, 1, Test, 2), 2 -> sd(0, 2, Review, 1)))
+  // A second implementation step, by another agent, after a test: a failed CI result once the first
+  // passed starts its fix while the test runs, and the second waits while the fix waits or runs
+  // (fault fix-step-order, in both scopes of the reduction).
+  pure val laterImplementation = example("later-implementation", Map(0 -> td(Set())),
+    Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(0, 1, Test, 2), 2 -> sd(0, 2, Impl, 3), 3 -> sd(0, 3, Review, 4)))
   // One implementer for two tasks: one task's fix waits while the other is implemented
   // (fault no-open-fix).
   pure val sharedImplementer = example("shared-implementer", Map(0 -> td(Set()), 1 -> td(Set())),
@@ -113,7 +120,7 @@ module examples {
     afterAttester, bothAuthor, earlyMergeCycle, earlyPlan, independent, ineligible, joinedWrite, lateReturn,
     mergeCycle, multitarget, noAttester, oldinput, plainCycle, refusedMerge, serialClean, serial, stale, stopped,
     twowatch, needsPart, stepsAndOwner, ownerAndImplementation, shared, earlyChain, reviewByImplementer,
-    sharedImplementer)
+    laterImplementation, sharedImplementer)
 
   // No failed report, CI failure, cleanup, refused merge, stop, later version or defect.
   pure val noBounds: Bounds = {
@@ -145,7 +152,7 @@ module examples {
     // agent-free
     fixture("shared", shared, "approved", noBounds, Set()),
     // fix-step-order
-    fixture("review-by-implementer", reviewByImplementer, "approved",
+    fixture("later-implementation", laterImplementation, "approved",
       noBounds.with("ciFails", 1).with("ciTasks", Set(0)), Set("onlyAllowedStarts")),
     // fix-only-push, fix-eligible, fix-once, fix-drained
     fixture("independent", independent, "approved",

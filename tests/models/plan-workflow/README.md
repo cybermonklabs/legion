@@ -306,10 +306,13 @@ R3 asks the README to say, for each such fault, whether a property is missing or
   do, the witness setups do not) and takes its module's scope, and `sim_deep` runs every interleaving of its plans (its
   fixtures read `all`). In both scopes the early CI pass of R1 (below) comes only when nothing else can happen.
   Witness: each planted fault and each finding reaches its violation by fixed actions in both the reduced (`all`) and
-  the unreduced model (`faults_test.qnt`, `workflow_test.qnt`); two faults (`fix-step-order`, `no-open-fix`) need,
-  reduced, a plan where the agent is busy with its own fix or another task (`reviewByImplementer`,
-  `sharedImplementer`). `reduceScopeTest` (`workflow_test.qnt`) shows the two scopes apart: an agent's pass while
-  Legion's one enabled move is `acquire`, which `chains+uncoded` allows and `all` refuses.
+  the unreduced model (`faults_test.qnt`, `workflow_test.qnt`); `no-open-fix` needs, reduced, a plan where the agent
+  is busy with another task (`sharedImplementer`), and `fix-step-order` a plan whose second implementation step is
+  ready while the first one's fix waits or runs (`laterImplementation`), where it breaks its property in
+  `chains+uncoded` too (`fixStepOrderChainsTest`): there `afterFix` comes before `acquire`, so a step that is ready
+  when a fix ends (the review of `reviewByImplementer`) starts only after Legion acted on that end. `reduceScopeTest`
+  (`workflow_test.qnt`) shows the two scopes apart: an agent's pass while Legion's one enabled move is `acquire`, which
+  `chains+uncoded` allows and `all` refuses.
   **What it assumes of an implementation:** each reaction of Legion to one event commits as one transaction, so that no
   agent, CI, GitHub or owner act lands between two of its moves of the scope. Today's daemon does that for two chains
   only: `startTask` with its first step made ready, and `settle` with its outcome and the retro's start. It makes the
