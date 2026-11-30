@@ -50,6 +50,7 @@ each stage.
 | `examples.qnt` | Hand-written plans: the root spec's two examples, the default steps, nested plans, the first model's small cases, and the setups `FIXTURES` (the fixture each planted fault runs from, and the two of finding 7) and `WITNESSES`. |
 | `drop.qnt` | `DROP` and `FOCUS`, the two values a fault's patch changes. |
 | `plan_workflow.qnt`, `deep.qnt`, `sim_deep.qnt` | The three main modules, each alone in its file (`quint verify` writes every module of its file into one string). |
+| `faults_ci.qnt` | The module `faults_ci`: every planted fault of the manifest in one simulator call, each as the fault of its fixture's setup, with one witness `caught_<fault>` for each, written by `gen/faults.ts` (see "Rules and planted faults"). |
 | `workflow_test.qnt`, `faults_test.qnt` | `quint test`: the plan form, each witness and each finding by fixed actions, and each planted fault by fixed actions, unreduced and reduced; and an act that the reduction's two scopes tell apart (`reduceScopeTest`). |
 | `faults/*.patch` | One planted fault for each rule, refusal and action that a witness needs, written by `gen/faults.ts`. |
 | `corpus/` | The corpus of real plans, with its own README. |
@@ -198,15 +199,26 @@ happens.
 
 ## Rules and planted faults
 
-Each rule the model states is one guard, named in `RULES` of `workflow.qnt` and written `rule("<name>", ...)`, so that
-dropping it removes exactly that guard. Each refusal of `refusals` in `plan_form.qnt` can be dropped the same way, and
-so can the sub-owner's report (`action-subReport`), the control of the witness check. A planted fault is the patch
-`faults/<name>.patch`, which sets `DROP` (and `FOCUS`, the fault's fixture plan) in `drop.qnt`; `gen/faults.ts` writes
-every patch. `faults_test.qnt` reaches each fault's violation by fixed actions on its fixture's plan, unreduced and
-reduced, except `preserve-done`, whose test runs plan `shared`: on its fixture's plan the reduction closes the issue
-before the owner can stop the Done task. `repeat-attestation` and `take-offer` have no fixture: their runs start from
-every setup, and their tests run plan `early`. The manifest's entry lists each fault whose break the ci simulation
-reaches, with the one property it breaks.
+Each rule the model states is one guard, named in `RULES` of `workflow.qnt` and written `rule(w, "<name>", ...)`, so
+that dropping it removes exactly that guard. Each refusal of `refusals` in `plan_form.qnt` can be dropped the same way,
+and so can the sub-owner's report (`action-subReport`), the control of the witness check. The dropped rule is a fact of
+the run: its fault is the module's `DROP` when it is set, else its setup's `drop` (`dropOf`); the refusals of init read
+it there (`admits`), and `facts` records it in the run's `info.drop`, which `rule` and `actionOn` read. A planted fault
+is the patch `faults/<name>.patch`, which sets `DROP` (and `FOCUS`, the fault's fixture plan) in `drop.qnt`;
+`gen/faults.ts` writes every patch. `faults_test.qnt` reaches each fault's violation by fixed actions on its fixture's
+plan, unreduced and reduced, except `preserve-done`, whose test runs plan `shared`: on its fixture's plan the reduction
+closes the issue before the owner can stop the Done task. `repeat-attestation` and `take-offer` have no fixture: their
+runs start from every setup, and their tests run plan `early`. The manifest's entry lists each fault whose break the ci
+simulation reaches, with the one property it breaks.
+
+`faults_ci.qnt` checks every fault of the manifest's entry in one call of Quint's simulator, where a patch costs one
+call each, and each call parses and typechecks the model again. It binds `workflow.qnt` as `plan_workflow.qnt` does,
+with no plan of `PLANS`, `DROP` and `FOCUS` "", and `SETUPS` holding each fault's fixture with `drop` set to the
+fault; `repeat-attestation` and `take-offer` run from every setup of `plan_workflow.qnt`, the corpus plan's included.
+Its `init` picks a fault, each as often as another, then one of its setups, and its witness `caught_<fault>` is
+reached in a run of the fault once the manifest's property of the fault is broken. `gen/faults.ts` writes it from the
+manifest, `FAULTS` and `plan_workflow.qnt`'s binding, and `gen/faults.test.ts` fails when the committed file differs.
+The per-fault patches stay for the `deep` depth, whose modules bind `DROP` and `FOCUS` from `drop.qnt`.
 
 | Rule | Root | What it keeps | Fault breaks |
 | --- | --- | --- | --- |

@@ -131,9 +131,10 @@ module examples {
   // A fixture: the moves of Legion outside the module's REDUCE_OUTSIDE run to quiescence before any
   // other move (workflow.qnt, `othersMayAct`), as in the reduced half of faults_test.qnt, which runs each
   // fault test reduced and unreduced; `stopped-by-owner` runs every interleaving. Its name is what a
-  // fault's patch sets FOCUS to (drop.qnt; the fault's `fixture` in gen/faults.ts).
+  // fault's patch sets FOCUS to (drop.qnt; the fault's `fixture` in gen/faults.ts). It drops no fault:
+  // faults_ci.qnt sets `drop` of the fixture of each fault.
   pure def fixture(name: str, p: Plan, text: str, bounds: Bounds, twins: Set[str]): Setup =
-    { name: name, plan: p, text: text, bounds: bounds, reduce: true, twins: twins }
+    { name: name, plan: p, text: text, bounds: bounds, reduce: true, twins: twins, drop: "" }
 
   // The setup of each fault test of faults_test.qnt: its plan and text, and the bounds that its
   // counterexample uses, without a stop, a later version or a defect that only spends the owner's

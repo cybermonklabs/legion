@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { FAULTS, FAULTS_DIR, MODEL_DIR, writeFaults } from "./faults";
+import { FAULTS, FAULTS_CI, FAULTS_DIR, MODEL_DIR, writeFaults } from "./faults";
 import { expectCommitted, scratchDirectories } from "./testing";
 
 const scratch = scratchDirectories("plan-faults-");
@@ -20,13 +20,14 @@ function quotedNames(source: string, name: string, item: RegExp): string[] {
   return [...code.slice(open, end).matchAll(item)].map((m) => m[1]);
 }
 
-test("every committed faults/*.patch is the output of gen/faults.ts", async () => {
+test("every committed faults/*.patch and faults_ci.qnt is the output of gen/faults.ts", async () => {
   const out = await scratch();
   const written = (await writeFaults(out)).sort();
-  expect((await readdir(FAULTS_DIR)).sort()).toEqual(written);
+  const patches = (await readdir(FAULTS_DIR)).map((f) => join("faults", f));
+  expect([...patches, FAULTS_CI].sort()).toEqual(written);
   await expectCommitted(
     out,
-    FAULTS_DIR,
+    MODEL_DIR,
     written,
     "bun tests/models/plan-workflow/gen/faults.ts write"
   );
@@ -41,7 +42,7 @@ test("FAULTS has each rule of RULES, each refusal fault and only actions that wo
   const names = FAULTS.map((f) => f.name);
   expect(new Set(names).size).toBe(names.length);
   const actions = names.filter((n) => n.startsWith("action-"));
-  for (const action of actions) expect(source).toContain(`actionOn("${action}")`);
+  for (const action of actions) expect(source).toContain(`actionOn(w, "${action}")`);
   expect(names.sort()).toEqual([...rules, ...refusals, ...actions].sort());
 });
 
