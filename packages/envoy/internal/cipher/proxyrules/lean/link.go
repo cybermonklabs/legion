@@ -1,4 +1,4 @@
-//go:build leanlink
+//go:build leanlink && cgo
 
 package lean
 

@@ -153,18 +153,14 @@
           "package": "./internal/cipher/proxyrules",
           "run": "^(FuzzAirlock|FuzzKindProfiles|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry|TestTheLinkedCopyServesEveryThreadAndKeepsGoSignals)$",
           "fuzz": "FuzzAirlock",
-          "tags": [
-            "leanlink"
-          ]
+          "tags": ["leanlink"]
         },
         {
           "name": "fixedSeeds",
           "module": "packages/envoy",
           "package": "./internal/cipher/proxyrules",
           "run": "^TestAirlockAgreesOnFixedSeeds$",
-          "tags": [
-            "leanlink"
-          ]
+          "tags": ["leanlink"]
         },
         {
           "name": "readme",
@@ -394,20 +390,12 @@
         "ci": {
           "fuzz": "60s",
           "limit": "300s",
-          "seeds": [
-            "26449",
-            "10608836",
-            "24301"
-          ],
+          "seeds": ["26449", "10608836", "24301"],
           "cases": 4000
         },
         "deep": {
           "fuzz": "1800s",
-          "seeds": [
-            "26449",
-            "10608836",
-            "24301"
-          ],
+          "seeds": ["26449", "10608836", "24301"],
           "cases": 40000
         }
       },
@@ -501,18 +489,14 @@
           "package": "./internal/cipher/policy",
           "run": "^(FuzzEvaluate|TestTheCopysSpacesAreUnicodeIsSpace)$",
           "fuzz": "FuzzEvaluate",
-          "tags": [
-            "leanlink"
-          ]
+          "tags": ["leanlink"]
         },
         {
           "name": "fixedSeeds",
           "module": "packages/envoy",
           "package": "./internal/cipher/policy",
           "run": "^TestEvaluateAgreesOnFixedSeeds$",
-          "tags": [
-            "leanlink"
-          ]
+          "tags": ["leanlink"]
         },
         {
           "name": "readme",
@@ -587,20 +571,12 @@
         "ci": {
           "fuzz": "60s",
           "limit": "300s",
-          "seeds": [
-            "26449",
-            "10608836",
-            "24301"
-          ],
+          "seeds": ["26449", "10608836", "24301"],
           "cases": 4000
         },
         "deep": {
           "fuzz": "1800s",
-          "seeds": [
-            "26449",
-            "10608836",
-            "24301"
-          ],
+          "seeds": ["26449", "10608836", "24301"],
           "cases": 40000
         }
       },

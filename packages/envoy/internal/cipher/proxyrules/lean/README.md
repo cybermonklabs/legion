@@ -30,7 +30,7 @@ bash scripts/airlock-lean-axioms.sh internal/cipher/proxyrules/lean
 go test -count=1 -tags leanlink -run 'FuzzAirlock|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry|TestTheLinked|TestAirlockAgreesOnFixedSeeds' ./internal/cipher/proxyrules/
 ```
 
-The `leanlink` build links the copy and compares in the test's own process.
+The `leanlink` build links the copy and compares in the test's own process; the link needs cgo, so a `leanlink` build with cgo off (Go turns it off when it builds for another platform) compiles no link and compares as the untagged build does.
 Without the tag the same tests compare over a pipe with the program `AIRLOCK_MODEL` names (`lean/.lake/build/bin/airlock-model`), and skip where it names none, so `go test ./...` needs no Lean and no cgo.
 Run with `-count=1`: Go does not know the Lean archives, so a cached result can outlive a rebuilt copy.
 
