@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -628,7 +629,7 @@ func TestANameNoSecretCanCarrySpendsNoMissReread(t *testing.T) {
 // LoadFailedMessage, the line that reports a failed reread of the store, and answers the request
 // with its context's error, writing no request and so no grant.
 func TestARereadItsCallerAbandonedRaisesNoAlarm(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -639,13 +640,13 @@ func TestARereadItsCallerAbandonedRaisesNoAlarm(t *testing.T) {
 	}
 	m.Policy = cur
 	fixtureStore(m).Put(policytest.Secret("BRAND_NEW_KEY", fixtureOperator, policy.TierAgent, "v1"))
-	logged := policytest.CaptureLog(t)
+	capture := captureRecords(m)
 	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), "")
 	if !errors.Is(err, context.Canceled) || req.GrantID != nil {
 		t.Fatalf("Create whose request ended during the reread = %+v, %v; want context.Canceled and no grant", req, err)
 	}
-	if strings.Contains(logged.String(), policy.LoadFailedMessage) {
-		t.Fatalf("an abandoned reread logged the alarm's line:\n%s", logged.String())
+	if alarms := loggedLines(t, capture, policy.LoadFailedMessage); len(alarms) != 0 {
+		t.Fatalf("an abandoned reread logged the alarm's line:\n%s", loggedText(capture))
 	}
 	var written int
 	if err := m.Store.Pool.QueryRow(context.Background(), `select count(*) from requests where enrollment_id=$1`, enr).Scan(&written); err != nil || written != 0 {
@@ -669,7 +670,7 @@ func (d abandoningDescriber) Describe(ctx context.Context, id string, _ secretst
 // Secrets Manager itself fails, while the request is still live, logs LoadFailedMessage once,
 // naming the requested secret, and the name stays unknown with no request written.
 func TestAnOrdinaryRereadFailureRaisesThePolicyAlarm(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	loader := policytest.Loader(secretstoretest.Failing{Store: fixtureStore(m), DescribeErr: errors.New("throttled")}, fixtureService)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
@@ -678,18 +679,12 @@ func TestAnOrdinaryRereadFailureRaisesThePolicyAlarm(t *testing.T) {
 	}
 	m.Policy = cur
 	fixtureStore(m).Put(policytest.Secret("BRAND_NEW_KEY", fixtureOperator, policy.TierAgent, "v1"))
-	logged := policytest.CaptureLog(t)
+	capture := captureRecords(m)
 	if _, err := m.Create(context.Background(), enr, signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), ""); !errors.Is(err, policy.ErrUnknownSecret) {
 		t.Fatalf("Create whose reread Secrets Manager failed = %v; want policy.ErrUnknownSecret", err)
 	}
-	var alarms []string
-	for _, line := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(line, policy.LoadFailedMessage) {
-			alarms = append(alarms, line)
-		}
-	}
-	if len(alarms) != 1 || !strings.Contains(alarms[0], "name=BRAND_NEW_KEY") {
-		t.Fatalf("alarm lines = %q; want exactly one naming BRAND_NEW_KEY\n%s", alarms, logged.String())
+	if alarms := loggedLines(t, capture, policy.LoadFailedMessage); len(alarms) != 1 || alarms[0].attrs["name"] != "BRAND_NEW_KEY" {
+		t.Fatalf("alarm lines = %v; want exactly one naming BRAND_NEW_KEY\n%s", alarms, loggedText(capture))
 	}
 	var written int
 	if err := m.Store.Pool.QueryRow(context.Background(), `select count(*) from requests where enrollment_id=$1`, enr).Scan(&written); err != nil || written != 0 {
@@ -1448,9 +1443,9 @@ const leftOutLine = "broker: a profile's permission was left out, since the inst
 // what the installation holds left out (Release.GitHubLeftOut), and writes one WARN line for each
 // entry (leftOutLine) with the profile's name, the account and the entry.
 func TestTheReleaseNamesEachPermissionTheCutLeftOut(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
-	logged := policytest.CaptureLog(t)
+	t.Parallel()
 	machine, enrollmentID, key, _ := newAppFixture(t, "APP_KEY")
+	capture := captureRecords(machine)
 	retag(t, machine, requestTypeSecret("APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
 	var scopes []secrets.GitHubScope
 	machine.Minters = map[string]Minter{
@@ -1477,18 +1472,20 @@ func TestTheReleaseNamesEachPermissionTheCutLeftOut(t *testing.T) {
 	if !reflect.DeepEqual(scopes, want) {
 		t.Fatalf("the minter's scopes = %+v, want the profile's own, %+v", scopes, want)
 	}
-	var lines []string
-	for _, line := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(line, "permission was left out") {
-			lines = append(lines, line)
+	var lines []slog.Record
+	for _, r := range capture.Records() {
+		if strings.Contains(r.Message, "permission was left out") {
+			lines = append(lines, r)
 		}
 	}
 	if len(lines) != 2 {
-		t.Fatalf("logged %d %q lines, want one for each entry: %s", len(lines), leftOutLine, logged.String())
+		t.Fatalf("logged %d %q lines, want one for each entry: %s", len(lines), leftOutLine, loggedText(capture))
 	}
 	for i, entry := range []string{"contents:write", "members"} {
-		if line := lines[i]; !strings.Contains(line, "WARN "+leftOutLine) || !strings.Contains(line, "name=APP_KEY") || !strings.Contains(line, "account=ada") || !strings.Contains(line, "permission="+entry) {
-			t.Fatalf("line %d = %q; want a WARN %q naming APP_KEY, ada and %s", i, line, leftOutLine, entry)
+		line, attrs := lines[i], map[string]string{}
+		line.Attrs(func(a slog.Attr) bool { attrs[a.Key] = a.Value.String(); return true })
+		if line.Level != slog.LevelWarn || line.Message != leftOutLine || attrs["name"] != "APP_KEY" || attrs["account"] != "ada" || attrs["permission"] != entry {
+			t.Fatalf("line %d = %s %q %v; want a WARN %q naming APP_KEY, ada and %s", i, line.Level, line.Message, attrs, leftOutLine, entry)
 		}
 	}
 }

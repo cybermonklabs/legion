@@ -45,7 +45,7 @@ func wantListed(t *testing.T, m *Machine, recordID string, all, want []string) {
 // line for any one of them. Only the questions move the fake, so the list runs on a goroutine of
 // its own (onItsOwn) and the test waits for its answer (testwait.Receive).
 func TestOtherPeoplesRowsCostTheListOneBound(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	t.Parallel()
 	const rows = 20
 	const takes = 300 * time.Millisecond
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
@@ -61,8 +61,7 @@ func TestOtherPeoplesRowsCostTheListOneBound(t *testing.T) {
 	m.Clock = fake
 	var asked, kinds atomic.Int32
 	m.Projects = kindApart{slowAccess: slowAccess{inner: m.Projects, takes: takes, asked: &asked, clock: fake}, inner: m.Projects, kinds: &kinds}
-	capture := &logtest.Recorder{}
-	logtest.SetDefault(t, capture)
+	capture := captureRecords(m)
 	ctx := t.Context()
 	got := testwait.Receive(t, "insider's list", onItsOwn(func() ([]PendingSummary, error) {
 		return m.PendingForApprover(ctx, insider, PendingStates{})
@@ -197,27 +196,24 @@ func wantUnreadLine(t *testing.T, capture *logtest.Recorder, recordID string) {
 // Dispatch still answers each reader's member kind in both outages; a list whose reader's kind
 // cannot be read holds none of their secret requests (TestAnApproverWhoseMemberKindCannotBeReadIsNoApprover).
 func TestTheFallbackFailsClosed(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	t.Parallel()
 	t.Run("control", func(t *testing.T) {
 		m, stranded := strandedRow(t)
-		capture := &logtest.Recorder{}
-		logtest.SetDefault(t, capture)
+		capture := captureRecords(m)
 		wantListed(t, m, stranded, []string{insider, outsider}, []string{insider})
 		wantNoLine(t, capture, rowUnansweredMessage, fallbackUnreadMessage, fallbackCutMessage)
 	})
 	t.Run("the reader's own read fails", func(t *testing.T) {
 		m, stranded := strandedRow(t)
 		m.Projects = failForPerson{inner: m.Projects, person: outsider}
-		capture := &logtest.Recorder{}
-		logtest.SetDefault(t, capture)
+		capture := captureRecords(m)
 		wantListed(t, m, stranded, []string{outsider}, nil)
 		wantUnreadLine(t, capture, stranded)
 	})
 	t.Run("the responsible person's read fails", func(t *testing.T) {
 		m, stranded := strandedRow(t)
 		m.Projects = failForPerson{inner: m.Projects, person: fixtureOperator}
-		capture := &logtest.Recorder{}
-		logtest.SetDefault(t, capture)
+		capture := captureRecords(m)
 		wantListed(t, m, stranded, []string{insider}, nil)
 		wantUnreadLine(t, capture, stranded)
 	})
@@ -225,8 +221,7 @@ func TestTheFallbackFailsClosed(t *testing.T) {
 		m, stranded := strandedRow(t)
 		dispatch := answerFrom(t, m, dispatchRows(privateTeam(insider)))
 		dispatch.SetProjectsDown(true)
-		capture := &logtest.Recorder{}
-		logtest.SetDefault(t, capture)
+		capture := captureRecords(m)
 		wantListed(t, m, stranded, []string{insider}, nil)
 		wantUnreadLine(t, capture, stranded)
 	})
@@ -234,8 +229,7 @@ func TestTheFallbackFailsClosed(t *testing.T) {
 		m, stranded := strandedRow(t)
 		dispatch := answerFrom(t, m, dispatchRows(privateTeam(insider)))
 		dispatch.SetProjectsDown(true)
-		capture := &logtest.Recorder{}
-		logtest.SetDefault(t, capture)
+		capture := captureRecords(m)
 		wantListed(t, m, stranded, []string{fixtureOperator}, nil)
 		if line := wantLine(t, capture, rowUnansweredMessage, stranded); line["list"] != "pending" || line["error"] == "" {
 			t.Fatalf("the operator's list's line for %s = %v; want it to name the pending list and the error", stranded, line)

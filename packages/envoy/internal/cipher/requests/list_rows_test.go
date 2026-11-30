@@ -535,7 +535,7 @@ func TestNoQuestionIsAskedOnceTheListsClockHasEnded(t *testing.T) {
 // SLOW rows: the threshold listRowsAtOnce's doc states. With no bound on the rows read at once,
 // the TEAM row is read beside the 64, and its first report is its read.
 func TestAListReadsAtMostSixtyFourRowsAtOnce(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	t.Parallel()
 	for _, c := range listsUnderTest {
 		for _, k := range []struct {
 			stalled int
@@ -547,8 +547,7 @@ func TestAListReadsAtMostSixtyFourRowsAtOnce(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, %d rows naming SLOW read first", c.name, k.stalled), func(t *testing.T) {
 				m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 				stall, team, slow := stalledRowsFirst(t, m, c, k.stalled)
-				capture := &logtest.Recorder{}
-				logtest.SetDefault(t, capture)
+				capture := captureRecords(m)
 				listed := readPastOwnRowsClock(t, m, c, stall, func(events *testwait.Stream[rowEvent]) {
 					if k.listed {
 						awaitReads(t, events, team)
@@ -675,15 +674,14 @@ func panicLogged(capture *logtest.Recorder) bool {
 // panics, asked outside any list, is ErrProjectAccessUnavailable. Each panic is logged at ERROR
 // with its stack. Unrecovered, each panic ends the test binary.
 func TestAReadThatPanicsFailsItsRowClosedAndTheListGoesOn(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	t.Parallel()
 	for _, c := range listsUnderTest {
 		t.Run("a question of "+c.name, func(t *testing.T) {
 			m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 			team := c.row(t, m, "panic-team", teamProject+"-1: rotate the deploy key")
 			boom := c.row(t, m, "panic-boom", boomProject+"-1: rotate the boom key")
 			m.Projects = panicsAbout{inner: m.Projects, project: boomProject}
-			capture := &logtest.Recorder{}
-			logtest.SetDefault(t, capture)
+			capture := captureRecords(m)
 
 			listed := c.listed(t, m)
 
@@ -734,8 +732,7 @@ func TestAReadThatPanicsFailsItsRowClosedAndTheListGoesOn(t *testing.T) {
 			t.Fatalf("PendingForApprover(%s) before any panic = %v; want both of PRIV's pod's requests: the test is blind", insider, listed)
 		}
 		m.Projects = panicsAbout{inner: m.Projects, states: true}
-		capture := &logtest.Recorder{}
-		logtest.SetDefault(t, capture)
+		capture := captureRecords(m)
 
 		listed := pendingRecords(t, m, insider)
 
@@ -765,8 +762,7 @@ func TestAReadThatPanicsFailsItsRowClosedAndTheListGoesOn(t *testing.T) {
 			t.Fatalf("GrantsForApprover(%s) before any panic = %v; want both of PRIV's pod's grants: the test is blind", fixtureOperator, listed)
 		}
 		m.Projects = panicsAbout{inner: m.Projects, states: true}
-		capture := &logtest.Recorder{}
-		logtest.SetDefault(t, capture)
+		capture := captureRecords(m)
 
 		listed := approverGrants(t, m, fixtureOperator)
 
@@ -785,8 +781,7 @@ func TestAReadThatPanicsFailsItsRowClosedAndTheListGoesOn(t *testing.T) {
 		m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 		boom := listsUnderTest[0].row(t, m, "panic-decision", boomProject+"-1: rotate the boom key")
 		m.Projects = panicsAbout{inner: m.Projects, project: boomProject}
-		capture := &logtest.Recorder{}
-		logtest.SetDefault(t, capture)
+		capture := captureRecords(m)
 
 		if err := m.HideUnseen(t.Context(), boom, outsider); !errors.Is(err, ErrProjectAccessUnavailable) {
 			t.Errorf("HideUnseen(the request naming BOOM-1, %s) = %v; want ErrProjectAccessUnavailable, failing closed", outsider, err)

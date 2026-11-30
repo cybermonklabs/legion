@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -80,7 +79,7 @@ func (s *stallFor) States(ctx context.Context, projects []string) (map[string]pr
 // asked beside the stalled one, and the SLOW row left off and logged. The pending list and the
 // grant list each do so.
 func TestAStalledProjectLeavesOffOnlyTheRowsNamingIt(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	t.Parallel()
 	requireOwnRowsClockInsideListWindow(t)
 	reasons := []string{"TEAM-1: rotate the deploy key", "rotate the wiki key", stalledProject + "-1: rotate the slow key"}
 	for _, c := range listsUnderTest {
@@ -94,8 +93,7 @@ func TestAStalledProjectLeavesOffOnlyTheRowsNamingIt(t *testing.T) {
 			answerFrom(t, m, dispatchRows(publicTeam))
 			stall := &stallFor{inner: m.Projects, project: stalledProject, hold: 0, arrived: make(chan struct{}, 1)}
 			m.Projects = stall
-			capture := &logtest.Recorder{}
-			logtest.SetDefault(t, capture)
+			capture := captureRecords(m)
 			listed := readPastOwnRowsClock(t, m, c, stall, func(events *testwait.Stream[rowEvent]) { awaitReads(t, events, team, plain) })
 			t.Logf("the list answered %v", listed)
 

@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/sha256"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // valueDigest names a value by its length and the first sixteen hex digits of its SHA-256, which
@@ -46,23 +48,44 @@ func grantAndRelease(t *testing.T, m *Machine, enrollmentID string, key *ecdsa.P
 	return value
 }
 
-// trimLines are the lines a capture holds of TrailingLineEndingRemovedMessage, each without its
-// newline, in the order the broker wrote them.
-func trimLines(captured string) []string {
-	var lines []string
-	for line := range strings.Lines(captured) {
-		if strings.Contains(line, TrailingLineEndingRemovedMessage) {
-			lines = append(lines, strings.TrimRight(line, "\r\n"))
+// trimLines are the records capture holds of TrailingLineEndingRemovedMessage, in the order the
+// broker wrote them.
+func trimLines(capture *logtest.Recorder) []slog.Record {
+	var lines []slog.Record
+	for _, r := range capture.Records() {
+		if strings.Contains(r.Message, TrailingLineEndingRemovedMessage) {
+			lines = append(lines, r)
 		}
 	}
 	return lines
 }
 
+// trimLineText is line as its level, its message and each attribute as key=value, for a failure
+// to show.
+func trimLineText(line slog.Record) string {
+	text := line.Level.String() + " " + line.Message
+	line.Attrs(func(a slog.Attr) bool {
+		text += " " + a.Key + "=" + a.Value.String()
+		return true
+	})
+	return text
+}
+
+// names reports whether line carries a name attribute holding secret.
+func names(line slog.Record, secret string) bool {
+	named := false
+	line.Attrs(func(a slog.Attr) bool {
+		named = named || a.Key == "name" && a.Value.String() == secret
+		return true
+	})
+	return named
+}
+
 // trimLinesNaming counts those lines whose name attribute is secret.
-func trimLinesNaming(captured, secret string) int {
+func trimLinesNaming(capture *logtest.Recorder, secret string) int {
 	count := 0
-	for _, line := range trimLines(captured) {
-		if strings.Contains(line, "name="+secret) {
+	for _, line := range trimLines(capture) {
+		if names(line, secret) {
 			count++
 		}
 	}
@@ -72,30 +95,35 @@ func trimLinesNaming(captured, secret string) int {
 // wantTrimLog holds a capture to one line for each secret whose value the shape rule changed and
 // to none for each it left alone: the line is at INFO, carries TrailingLineEndingRemovedMessage
 // and the one attribute name holding the secret's name, and nothing else — no grant, no
-// enrollment and no part of any value — which the exact line it is compared against pins.
-func wantTrimLog(t *testing.T, captured string, changed, unchanged []string) {
+// enrollment and no part of any value — which the record's level, message and attribute count
+// pin.
+func wantTrimLog(t *testing.T, capture *logtest.Recorder, changed, unchanged []string) {
 	t.Helper()
-	lines := trimLines(captured)
+	lines := trimLines(capture)
+	text := make([]string, len(lines))
+	for i, line := range lines {
+		text[i] = trimLineText(line)
+	}
 	for _, secret := range changed {
-		want, got := "INFO "+TrailingLineEndingRemovedMessage+" name="+secret, 0
+		got := 0
 		for _, line := range lines {
-			if line == want {
+			if line.Level == slog.LevelInfo && line.Message == TrailingLineEndingRemovedMessage && line.NumAttrs() == 1 && names(line, secret) {
 				got++
 			}
 		}
 		if got != 1 {
-			t.Errorf("the log holds %d lines %q, want exactly one; its lines of the shape rule are:\n%s",
-				got, want, strings.Join(lines, "\n"))
+			t.Errorf("the log holds %d INFO lines %q naming %s and nothing else, want exactly one; its lines of the shape rule are:\n%s",
+				got, TrailingLineEndingRemovedMessage, secret, strings.Join(text, "\n"))
 		}
 	}
 	for _, secret := range unchanged {
-		if got := trimLinesNaming(captured, secret); got != 0 {
+		if got := trimLinesNaming(capture, secret); got != 0 {
 			t.Errorf("the log holds %d lines of the shape rule naming %s, want none: the rule changed no value of it", got, secret)
 		}
 	}
 	if len(lines) != len(changed) {
 		t.Errorf("the log holds %d lines of the shape rule, want one for each changed value (%d):\n%s",
-			len(lines), len(changed), strings.Join(lines, "\n"))
+			len(lines), len(changed), strings.Join(text, "\n"))
 	}
 }
 
@@ -110,10 +138,10 @@ func wantTrimLog(t *testing.T, captured string, changed, unchanged []string) {
 // (The values below are fixtures, not credentials; each is read as a length and a digest all
 // the same.)
 func TestTheBrokerTrimsAStoredValuesTrailingLineEnding(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
+	t.Parallel()
 	const pem = "-----BEGIN KEY-----\nabc\n-----END KEY-----\n"
-	logged := policytest.CaptureLog(t)
 	m, enrollmentID, key, _ := newAppFixture(t, "MINTED_INPUT_KEY")
+	capture := captureRecords(m)
 
 	for _, c := range []struct{ row, secret, stored, want string }{
 		{"token-and-a-line-feed", "LINE_FEED_KEY", "tok\n", "tok"},
@@ -164,7 +192,7 @@ func TestTheBrokerTrimsAStoredValuesTrailingLineEnding(t *testing.T) {
 	})
 
 	t.Run("the-log-of-every-changed-value", func(t *testing.T) {
-		wantTrimLog(t, logged.String(),
+		wantTrimLog(t, capture,
 			[]string{"LINE_FEED_KEY", "CARRIAGE_RETURN_LINE_FEED_KEY", "CARRIAGE_RETURN_KEY", "TWO_LINE_FEEDS_KEY", "MINTED_INPUT_KEY"},
 			[]string{"NO_LINE_ENDING_KEY", "PEM_DOCUMENT_KEY", "LINE_FEED_INSIDE_KEY", "ONE_LINE_FEED_KEY", "LEADING_LINE_FEEDS_KEY"})
 	})
@@ -176,9 +204,9 @@ func TestTheBrokerTrimsAStoredValuesTrailingLineEnding(t *testing.T) {
 // word the tag holds, and the log holds one line for each of them. The rows share one fixture
 // and one log capture and none is parallel. (The values below are fixtures, not credentials.)
 func TestTheBrokerReleasesTheTrimmedValue(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
-	logged := policytest.CaptureLog(t)
+	t.Parallel()
 	m, enrollmentID, key, _ := newFixture(t)
+	capture := captureRecords(m)
 	tagged := func(name, leftover, stored string) memory.Secret {
 		s := policytest.Secret(name, fixtureOperator, policy.TierAgent, stored)
 		if leftover != "" {
@@ -203,7 +231,7 @@ func TestTheBrokerReleasesTheTrimmedValue(t *testing.T) {
 	}
 
 	t.Run("the-log-of-every-changed-value", func(t *testing.T) {
-		wantTrimLog(t, logged.String(),
+		wantTrimLog(t, capture,
 			[]string{"NO_LEFTOVER_KEY", "DOCUMENT_SHAPE_KEY", "TOKEN_SHAPE_KEY", "BOGUS_SHAPE_KEY"},
 			nil)
 	})

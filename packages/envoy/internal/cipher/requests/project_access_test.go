@@ -500,7 +500,7 @@ func TestPendingLeavesOutAPrivateRequestForAnOutsider(t *testing.T) {
 // (listApprovesSecrets); while it cannot say that either, the list holds none of those requests
 // (TestAnApproverWhoseMemberKindCannotBeReadIsNoApprover).
 func TestADispatchOutageLeavesOutOnlyTheRowsItCannotAnswerFor(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
+	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	keyedService, keyedServiceKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-g-keyed-"+t.Name())
 	_, keyedGrant := grantOf(t, m, keyedService, keyedServiceKey, "INFRA-13: deploy the broker", "SERVICE_KEY")
@@ -518,7 +518,7 @@ func TestADispatchOutageLeavesOutOnlyTheRowsItCannotAnswerFor(t *testing.T) {
 	}
 	dispatch := answerFrom(t, m, dispatchRows(publicTeam))
 	dispatch.SetProjectsDown(true)
-	logged := policytest.CaptureLog(t)
+	capture := captureRecords(m)
 
 	pendingIDs := func() []string {
 		t.Helper()
@@ -548,12 +548,13 @@ func TestADispatchOutageLeavesOutOnlyTheRowsItCannotAnswerFor(t *testing.T) {
 			t.Fatalf("%s's grants while Dispatch is down = %v; want %s (no issue named) and not %s (INFRA-13)", insider, ids, plainGrant, keyedGrant)
 		}
 	}
+	logged := loggedText(capture)
 	for _, id := range []string{*keyed.RecordID, keyedGrant} {
-		if n := strings.Count(logged.String(), id); n != 1 {
+		if n := strings.Count(logged, id); n != 1 {
 			t.Errorf("the log names %s %d times after two readings of its list; want once:\n%s", id, n, logged)
 		}
 	}
-	if !strings.Contains(logged.String(), "dispatch answered /api/v1/access/projects/INFRA 503") {
+	if !strings.Contains(logged, "dispatch answered /api/v1/access/projects/INFRA 503") {
 		t.Errorf("the log does not carry Dispatch's error:\n%s", logged)
 	}
 

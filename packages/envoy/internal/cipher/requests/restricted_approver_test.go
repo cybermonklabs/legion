@@ -380,7 +380,7 @@ func TestARestrictedMemberKeepsWhatIsTheirOwn(t *testing.T) {
 // Dispatch answers, the lists hold the group's requests again, the dismissal is written, and their
 // revoke ends the group's grant.
 func TestAnApproverWhoseMemberKindCannotBeReadIsNoApprover(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	t.Parallel()
 	rows := groupApproverRows(t)
 	m := rows.m
 	ctx := context.Background()
@@ -447,8 +447,7 @@ func TestAnApproverWhoseMemberKindCannotBeReadIsNoApprover(t *testing.T) {
 		requireMemberKindUnchecked(t, m, *own.GrantID, false)
 	})
 	t.Run("while Dispatch cannot say, a member's revoke of the group's grant is refused", func(t *testing.T) {
-		capture := &logtest.Recorder{}
-		logtest.SetDefault(t, capture)
+		capture := captureRecords(m)
 		asked := rows.dispatch.Calls()
 		// A fresh client, so the read is a call of its own and not the failure the reads above
 		// kept (projectaccess's failureTTL): the revoke is seen to ask.
@@ -832,7 +831,7 @@ func personSessionAnyoneRows(t *testing.T) approverRows {
 // kept is no answer for the revoke either: it asks Dispatch itself, so a restricted member whose
 // grant list failed to read their kind a moment before is refused once Dispatch answers.
 func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	t.Parallel()
 	answers := func(status int, body string) func(*testing.T, approverRows) {
 		return func(_ *testing.T, r approverRows) { r.dispatch.SetAnswer(status, body); r.asks() }
 	}
@@ -845,7 +844,7 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 		}
 	}
 	// revokedAhead fails t unless person's revoke of rows' grant, which answered err while capture
-	// held the default logger, ended the grant, marked its grant.revoked audit row
+	// held the lines of rows' machine, ended the grant, marked its grant.revoked audit row
 	// member_kind_unchecked and wrote one WARN RevokeUncheckedMessage line naming them. It reads
 	// nothing of where the revoke ran, so a row that made the call on a goroutine of its own
 	// checks it here, on the test goroutine.
@@ -862,8 +861,7 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 	}
 	wentAhead := func(t *testing.T, rows approverRows, person string) {
 		t.Helper()
-		capture := &logtest.Recorder{}
-		logtest.SetDefault(t, capture)
+		capture := captureRecords(rows.m)
 		revokedAhead(t, rows, person, capture, rows.m.RevokeByApprover(t.Context(), rows.grant, person, record.HumanActor(person)))
 	}
 	for _, fault := range []struct {
@@ -901,8 +899,7 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 		rows.m.Clock = fake
 		rows.dispatch.SetStall(24 * time.Hour)
 		rows.asks()
-		capture := &logtest.Recorder{}
-		logtest.SetDefault(t, capture)
+		capture := captureRecords(rows.m)
 		ctx := t.Context()
 		calls := rows.dispatch.Calls()
 		at := fake.Now().Add(projectaccess.RelayedReadBound)
@@ -927,8 +924,7 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 	)
 	refused := func(t *testing.T, rows approverRows, person string, is error, why string) {
 		t.Helper()
-		capture := &logtest.Recorder{}
-		logtest.SetDefault(t, capture)
+		capture := captureRecords(rows.m)
 		err := rows.m.RevokeByApprover(t.Context(), rows.grant, person, record.HumanActor(person))
 		var uncheckable *projectaccess.MemberKindUncheckable
 		if !errors.As(err, &uncheckable) || uncheckable.Person != person || is != nil && !errors.Is(err, is) {
@@ -981,8 +977,7 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 		}))
 		t.Cleanup(hanging.Close)
 		rows.m.Projects = projectaccess.New(hanging.URL, rows.dispatch.Account, nil)
-		capture := &logtest.Recorder{}
-		logtest.SetDefault(t, capture)
+		capture := captureRecords(rows.m)
 		err := rows.m.RevokeByApprover(ctx, rows.grant, secondMember, record.HumanActor(secondMember))
 		var uncheckable *projectaccess.MemberKindUncheckable
 		if !errors.As(err, &uncheckable) || uncheckable.Person != secondMember || !uncheckable.CallerEnded() {
@@ -1063,8 +1058,7 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 			projects: projectaccess.New(rows.dispatch.URL, rows.dispatch.Account, nil),
 			kinds:    projectaccess.New(kinds.URL, kinds.Account, nil),
 		}
-		capture := &logtest.Recorder{}
-		logtest.SetDefault(t, capture)
+		capture := captureRecords(rows.m)
 		if err := rows.m.RevokeByApprover(t.Context(), rows.grant, secondMember, record.HumanActor(secondMember)); err != nil {
 			t.Fatalf("RevokeByApprover by %s while Dispatch answers = %v; want it ended", secondMember, err)
 		}
@@ -1080,8 +1074,7 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 	for _, arm := range servicePodArms {
 		t.Run("while Dispatch answers, a full member's revoke of "+arm.name+" ends it", func(t *testing.T) {
 			rows := arm.build(t)
-			capture := &logtest.Recorder{}
-			logtest.SetDefault(t, capture)
+			capture := captureRecords(rows.m)
 			if err := rows.m.RevokeByApprover(t.Context(), rows.grant, secondMember, record.HumanActor(secondMember)); err != nil {
 				t.Fatalf("RevokeByApprover by %s while Dispatch answers = %v; want it ended", secondMember, err)
 			}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -518,7 +519,7 @@ func TestAFailedMintIsNamedAndReleasesNothing(t *testing.T) {
 // attempts the real minter's Retry makes, its line says attempts=3, and the counter holds the
 // third attempt under type google-login.
 func TestAFailedMintsLineNamesItsAttempts(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
+	t.Parallel()
 	machine, enrollmentID, key, _ := newFixture(t)
 	retag(t, machine, requestTypeSecret("FLAKY_LOGIN", policy.TypeGoogleLogin, policy.TierAgent, ""))
 	google := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -535,13 +536,27 @@ func TestAFailedMintsLineNamesItsAttempts(t *testing.T) {
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create = %+v, %v; want an automatic grant", request, err)
 	}
-	logged := policytest.CaptureLog(t)
+	capture := captureRecords(machine)
 	release, err := machine.Values(t.Context(), *request.GrantID, enrollmentID, ReleaseCall{})
 	if !errors.Is(err, ErrMintFailed) || secrets.MintAttempts(err) != 3 || release.Values != nil {
 		t.Fatalf("Values = %v, %v (%d attempts); want ErrMintFailed after 3 attempts", release.Values, err, secrets.MintAttempts(err))
 	}
-	if want := MintFailedMessage + " name=FLAKY_LOGIN type=google-login class=upstream attempts=3 error="; !strings.Contains(logged.String(), want) {
-		t.Fatalf("the log holds %q; want a line holding %q", logged, want)
+	// Each MintFailedMessage record's attributes, as key=value in the order it was written with,
+	// which is the order the operator's guide gives the line's fields in.
+	var lines []string
+	for _, r := range capture.Records() {
+		if r.Message != MintFailedMessage {
+			continue
+		}
+		var line strings.Builder
+		r.Attrs(func(a slog.Attr) bool {
+			fmt.Fprintf(&line, " %s=%s", a.Key, a.Value.String())
+			return true
+		})
+		lines = append(lines, line.String())
+	}
+	if want := " name=FLAKY_LOGIN type=google-login class=upstream attempts=3 error="; !slices.ContainsFunc(lines, func(line string) bool { return strings.HasPrefix(line, want) }) {
+		t.Fatalf("the %q records carry %q; want one whose attributes open %q", MintFailedMessage, lines, want)
 	}
 	recorder := httptest.NewRecorder()
 	registry.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
@@ -557,7 +572,7 @@ func TestAFailedMintsLineNamesItsAttempts(t *testing.T) {
 // no minter, as every unservable secret's does. A new value stored and decoded serves it again,
 // and the same grant mints, since a value's version moves no policy Version.
 func TestAMintThatRefusesTheStoredValueRefusesTheSecret(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
+	// Not parallel: it reads policy.RefusedMessage, a line the policy package writes to the process's default logger (policy.Current's publish), through policytest.CaptureLog's log.SetOutput and log.SetFlags.
 	machine, enrollmentID, key, _ := newAppFixture(t, "REFUSED_APP_KEY")
 	secret := requestTypeSecret("REFUSED_APP_KEY", policy.TypeGitHubApp, policy.TierAgent, "")
 	retag(t, machine, secret)

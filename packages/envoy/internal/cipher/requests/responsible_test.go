@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -228,7 +227,7 @@ func TestASharedRequestIsListedForTheClaimIssuesAssignee(t *testing.T) {
 // is off, and the line holds nothing of what the read held; a row that read nothing, or read an
 // issue nobody is assigned to, logs none.
 func TestASharedRequestWithNoResponsiblePersonIsListedForEveryone(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	t.Parallel()
 	for _, c := range []struct {
 		name      string
 		claim     string
@@ -256,9 +255,8 @@ func TestASharedRequestWithNoResponsiblePersonIsListedForEveryone(t *testing.T) 
 		{name: "a machine whose fleet names no person", machine: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			capture := &logtest.Recorder{}
-			logtest.SetDefault(t, capture)
 			m, _, _, _ := newFixture(t)
+			capture := captureRecords(m)
 			fake := clocktest.New(time.Now())
 			m.Clock = fake
 			if !c.noReader && c.assignees != nil {
