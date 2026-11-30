@@ -78,6 +78,7 @@ export interface MentionFieldHandle {
  */
 export function MentionField({
   askAnswer = false,
+  askingBack = false,
   body,
   className,
   describedBy,
@@ -113,6 +114,10 @@ export function MentionField({
    *  find the selected ask's box by that attribute and move the focus into it
    *  (`features/inbox/Inbox.tsx`). */
   readonly askAnswer?: boolean;
+  /** Whether an ask's answer box (`askAnswer`) holds a question back rather than an answer,
+   *  written as `data-asking-back`: the Inbox's Escape and the card's own find a box asking back
+   *  by it (`inbox/ask-card-keys.ts`'s `ASKING_BACK_SELECTOR`). */
+  readonly askingBack?: boolean;
   readonly body: string;
   /** What this host's layout asks of the box itself, after the field's own classes: a height
    *  the host holds it to, or the text size its surface writes in. */
@@ -400,7 +405,7 @@ export function MentionField({
           ref={bodyFieldRef}
           rows={rows}
           value={body}
-          {...(askAnswer ? { "data-ask-answer": "" } : {})}
+          {...(askAnswer ? { "data-ask-answer": "", "data-asking-back": askingBack } : {})}
         />
       </label>
       {parties.length === 0 ? null : (

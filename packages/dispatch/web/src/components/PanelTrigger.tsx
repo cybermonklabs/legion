@@ -37,6 +37,12 @@ export interface PanelTriggerProps {
   readonly onOpenChange: (open: boolean) => void;
   /** The host owns it, so a page keeps one panel open at a time rather than a row of them. */
   readonly open: boolean;
+  /** The panel's name where the trigger's label is no string and the trigger carries no `title`:
+   *  the ask card's asker, whose label is the asker's name as the card draws it. */
+  readonly panelLabel?: string;
+  /** For a panel with a look of its own, in place of `PANEL_FRAME` and its padding: the ask
+   *  card's asker popover, a wider card in the page's colours inside `NoTooltips`. */
+  readonly panelClassName?: string;
   readonly size?: ControlSize;
   /** A panel of controls - a page's filter panel: its multi-selects, flags and boxes - rather
    *  than a list of rows. The controls stand one under another with a gap between, each at its
@@ -78,6 +84,8 @@ export function PanelTrigger({
   label,
   onOpenChange,
   open,
+  panelClassName,
+  panelLabel,
   size = "comfortable",
   stacked = false,
   title,
@@ -122,9 +130,12 @@ export function PanelTrigger({
         <AnchoredPanel
           align={align}
           anchorRef={trigger}
-          className={`${PANEL_FRAME} text-sm font-normal ${stacked ? "items-start gap-2 p-2" : "p-1"} ${card}`}
+          className={
+            panelClassName ??
+            `${PANEL_FRAME} text-sm font-normal ${stacked ? "items-start gap-2 p-2" : "p-1"} ${card}`
+          }
           focusOnOpen={focusOnOpen}
-          label={title ?? (typeof label === "string" ? label : undefined)}
+          label={title ?? panelLabel ?? (typeof label === "string" ? label : undefined)}
           onDismiss={() => onOpenChange(false)}
           role="dialog"
         >

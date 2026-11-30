@@ -1,12 +1,16 @@
 import { expect, test } from "bun:test";
+import { renderHook } from "@testing-library/react";
 
+import { askCardLeadKeys, registerAskCard, useAskCardKeys } from "../inbox/ask-card-keys";
 import {
+  appKeymap,
   createKeymap,
   DIALOG_SCOPE,
   type KeyBinding,
   type Keymap,
   PAGE_KEYS_ATTRIBUTE,
   PANEL_ATTRIBUTE,
+  useKeymap,
 } from "./keymap";
 
 interface Harness {
@@ -720,4 +724,194 @@ test("rows within a scope read alphabetically, a lowercase word among capitalise
     "Go to project…",
     "Go to Settings",
   ]);
+});
+
+test("conflicts names two bindings of one scope that one press fires while both apply", () => {
+  const { keymap } = harness();
+  let cardHeld = true;
+  keymap.register("ask", [{ id: "rewrite", keys: "r", label: "Rewrite", run: () => {} }]);
+  keymap.register("ask", [
+    { id: "rewrite", keys: "r", label: "Rewrite", run: () => {}, when: () => cardHeld },
+  ]);
+  // Another scope's `r`, and a different key, are no conflict.
+  keymap.register("issue", [{ id: "refresh", keys: "r", label: "Refresh", run: () => {} }]);
+  keymap.register("ask", [{ id: "ask-back", keys: "b", label: "Ask back", run: () => {} }]);
+  expect(keymap.conflicts()).toEqual([
+    { first: "rewrite", keys: "r", scope: "ask", second: "rewrite" },
+  ]);
+  // A binding whose `when()` stands down is no conflict.
+  cardHeld = false;
+  expect(keymap.conflicts()).toEqual([]);
+});
+
+test("conflicts reads `$mod` as the Control or Meta press it matches, and each key of a binding", () => {
+  const { keymap } = harness();
+  keymap.register("global", [{ id: "search", keys: "$mod+k", label: "Search", run: () => {} }]);
+  keymap.register("global", [
+    { id: "other", keys: ["x", "Control+k"], label: "Other", run: () => {} },
+  ]);
+  keymap.register("global", [{ id: "chord", keys: "g k", label: "Chord", run: () => {} }]);
+  expect(keymap.conflicts()).toEqual([
+    { first: "search", keys: "$mod+k", scope: "global", second: "other" },
+  ]);
+});
+
+test("a fallback binding takes the press only where no other binding of its scope does, and is no conflict", () => {
+  const { keymap, press } = harness();
+  const ran: string[] = [];
+  let rowHeld = true;
+  keymap.pushScope(DIALOG_SCOPE);
+  // Registered first, as a dialog registers its Close before what it holds mounts.
+  keymap.register(DIALOG_SCOPE, [
+    {
+      fallback: true,
+      id: "dialog.close",
+      inEditable: true,
+      keys: "Escape",
+      label: "Close dialog",
+      run: () => ran.push("close"),
+    },
+  ]);
+  keymap.register(DIALOG_SCOPE, [
+    {
+      id: "back",
+      inEditable: true,
+      keys: "Escape",
+      label: "Back to the row",
+      run: () => ran.push("back"),
+      when: () => rowHeld,
+    },
+  ]);
+  expect(keymap.conflicts()).toEqual([]);
+  expect(press("Escape")).toBe(true);
+  rowHeld = false;
+  expect(press("Escape")).toBe(true);
+  expect(ran).toEqual(["back", "close"]);
+});
+
+test("conflicts counts in a text field only the bindings that fire in one", () => {
+  const { keymap } = harness();
+  keymap.register("inbox", [{ id: "clear", keys: "Escape", label: "Clear", run: () => {} }]);
+  keymap.register("inbox", [
+    { id: "leave", inEditable: true, keys: "Escape", label: "Leave", run: () => {} },
+  ]);
+  expect(keymap.conflicts()).toEqual([
+    { first: "clear", keys: "Escape", scope: "inbox", second: "leave" },
+  ]);
+  const field = document.body.appendChild(document.createElement("textarea"));
+  try {
+    field.focus();
+    expect(keymap.conflicts()).toEqual([]);
+  } finally {
+    field.remove();
+  }
+});
+
+/** The single keys an ask card binds (`ask-card-keys.ts`): its menu's letters, `w`, `1`–`9` and
+ *  Enter. */
+const CARD_KEYS = ["r", "b", "n", "a", "d", "w", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+
+/** Presses `key` on the focused element, through the application's registry, as
+ *  `KeymapProvider`'s listener does. */
+function pressInApp(key: string): void {
+  const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key });
+  (document.activeElement ?? document.body).dispatchEvent(event);
+  appKeymap.handleKeyDown(event);
+}
+
+test("no two card bindings can act at once in any scope, and the card's scope takes its keys before the page's", () => {
+  const ran: string[] = [];
+  // Two open asks on one page, as a decision block and the margin draw one ask twice, each
+  // offering every action a card has: one option and the answer box.
+  const cards = ["first", "second"].map((name) => {
+    const element = document.body.appendChild(document.createElement("div"));
+    element.setAttribute("data-ask-answering", "");
+    element.tabIndex = -1;
+    const option = element.appendChild(document.createElement("input"));
+    option.type = "radio";
+    option.setAttribute("data-ask-option", "");
+    option.addEventListener("click", () => ran.push(`${name} option`));
+    const box = element.appendChild(document.createElement("textarea"));
+    box.setAttribute("data-ask-answer", "");
+    const act = (what: string) => () => {
+      ran.push(`${name} ${what}`);
+    };
+    const release = registerAskCard(element, {
+      askBack: act("ask back"),
+      decline: act("decline"),
+      define: () => {
+        ran.push(`${name} define`);
+        return true;
+      },
+      handOn: act("hand on"),
+      hasSelection: () => true,
+      rewrite: act("rewrite"),
+      send: act("send"),
+      stopAskingBack: () => false,
+      toggleOriginal: act("original"),
+    });
+    return { box, element, release };
+  });
+  // A card is in hand while it holds the focus. Each registers its keys in every scope a host
+  // puts them in: the card's own, and the dialog's, which the Inbox's drawer is.
+  const hooks = cards.flatMap(({ element }) => {
+    const held = () => (element.contains(document.activeElement) ? element : null);
+    return (["ask", DIALOG_SCOPE] as const).map((scope) =>
+      renderHook(() => useAskCardKeys(held, askCardLeadKeys(held), scope))
+    );
+  });
+  // The page under the cards binds the same keys in its own scope.
+  const page = renderHook(() =>
+    useKeymap(
+      "issue",
+      [...CARD_KEYS, "Enter"].map((key) => ({
+        id: `page-${key}`,
+        keys: key,
+        label: key,
+        run: () => ran.push(`page ${key}`),
+      }))
+    )
+  );
+  const leaveIssue = appKeymap.pushScope("issue");
+  const leaveAsk = appKeymap.pushScope("ask");
+  const [first] = cards;
+  if (first === undefined) throw new Error("no card was drawn");
+  try {
+    // With the focus on either card, and on none, one press reaches one binding of a scope.
+    for (const focus of [first.element, cards[1]?.element, document.body]) {
+      focus?.focus();
+      expect(
+        appKeymap.conflicts().filter((conflict) => [...CARD_KEYS, "Enter"].includes(conflict.keys))
+      ).toEqual([]);
+    }
+    // The card holding the focus takes each key before the page, and the other card none.
+    first.element.focus();
+    for (const key of ["r", "b", "a", "n", "d", "w", "1"]) pressInApp(key);
+    pressInApp("Enter");
+    expect(ran).toEqual([
+      "first rewrite",
+      "first ask back",
+      "first hand on",
+      "first decline",
+      "first define",
+      "first original",
+      "first option",
+    ]);
+    expect(document.activeElement).toBe(first.box);
+    // With no card in hand, the page's keys act.
+    first.box.blur();
+    ran.length = 0;
+    pressInApp("r");
+    pressInApp("Enter");
+    expect(ran).toEqual(["page r", "page Enter"]);
+  } finally {
+    leaveAsk();
+    leaveIssue();
+    page.unmount();
+    for (const hook of hooks) hook.unmount();
+    for (const { element, release } of cards) {
+      release();
+      element.remove();
+    }
+  }
 });

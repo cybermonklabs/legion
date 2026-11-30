@@ -14,12 +14,14 @@ export const CONTROL = Object.freeze({
   displayMenu: "display-menu",
   pager: "pager",
   panelTrigger: "panel-trigger",
+  peoplePicker: "people-picker",
   searchBox: "search-box",
   selectionBar: "selection-bar",
+  splitButton: "split-button",
   tableShell: "table-shell",
 } as const);
 
-/** What a `data-control` attribute carries: no page invents a twelfth. */
+/** What a `data-control` attribute carries: no page invents a fourteenth. */
 export type ControlName = (typeof CONTROL)[keyof typeof CONTROL];
 
 /** The control `root` holds under the name `name` writes into its `data-control`, or null. */

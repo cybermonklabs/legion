@@ -291,7 +291,7 @@ export function AnchoredPanel({
    *  checkbox or a radio inside it leaves the page's keys to the page, and only a control that
    *  takes typed text or a `<select>` keeps a key its own (`PAGE_KEYS_ATTRIBUTE`). */
   pageKeys?: boolean;
-  role?: "dialog";
+  role?: "dialog" | "menu";
 }): ReactNode {
   const panelRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<Placement>({ left: 0, top: 0 });

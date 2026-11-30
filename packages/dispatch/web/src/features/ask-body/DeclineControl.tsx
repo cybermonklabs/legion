@@ -9,9 +9,7 @@ import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   backdrop40,
-  borderDefault,
   card,
-  cardHoverBorder,
   dangerText,
   focusBorder,
   pageFailedText,
@@ -41,10 +39,9 @@ import { ASK_DECLINE_WORDS } from "./ask-body-words";
 import { type AskPalette, authored, type TextMarks } from "./ask-text";
 
 /**
- * The colours of Decline to answer and of its dialog by the palette the ask body's host hands
+ * The colours of Decline to answer's dialog by the palette the ask body's host hands
  * (`AskPalette`), as `issue-page/DecisionActions.tsx` keeps its own: `main`'s are the classes
- * every surface of today's pages draws, and the new issue page's are the ask body's own actions
- * for the control (`AskBody`'s `ON_PAGE.action`) and, for the dialog, the page's Request changes
+ * every surface of today's pages draws, and the new issue page's are the page's Request changes
  * dialog (`doc/ApprovalChip.tsx`'s `ON_PAGE`), which this one follows: the paper inside its
  * hairline rule over the icon rail's dark, its heading the ink, its words and the field's label
  * the muted grey, the count the quiet grey, a refusal the failed red, Cancel the header
@@ -55,7 +52,6 @@ const TONES = {
   main: {
     backdrop: backdrop40,
     cancel: `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`,
-    control: `${borderDefault} ${textSecondaryOnSurface} ${cardHoverBorder}`,
     count: textMutedOnSurface,
     decline: `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`,
     dialog: card,
@@ -68,7 +64,6 @@ const TONES = {
   page: {
     backdrop: "bg-icon-rail/40",
     cancel: `${pageLineBorder} ${pagePaperBg} ${pageMutedText}`,
-    control: `${pageLineBorder} ${pageMutedText}`,
     count: pageQuietText,
     decline: `${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
     dialog: `${pageHairBorder} ${pagePaperBg}`,
@@ -235,11 +230,12 @@ interface DeclinePress extends AskPress {
 
 /**
  * The person's **Decline to answer**: they close an open question with no answer, and Dispatch
- * tells the agent that asked to decide without one. It is drawn on an open question alone -
+ * tells the agent that asked to decide without one. It is offered on an open question alone -
  * an approval request is answered with Approve or Request changes, and the server refuses a
- * decline of one - and, since every surface that shows an ask shows `AskCard`, which draws this,
- * writing it here reaches all of them: the Inbox row, the reading pane, the Conversation, a
- * document's decision block, the margin and the Answers page.
+ * decline of one - and, since every surface that shows an ask draws the ask body, whose actions
+ * menu opens this, writing it here reaches all of them: the Inbox row, the reading pane, the
+ * Conversation, a document's decision block, the margin, Dashboard and the Answers page. The body
+ * owns whether the dialog is open (`open`, `onOpenChange`): the menu item, or the card's `n`.
  *
  * The write takes the row out of the Inbox the moment it goes, as the answer write does, so the
  * ask is held while the server decides it (`useOutstandingAnswerWrite`): the reading column keeps
@@ -247,13 +243,15 @@ interface DeclinePress extends AskPress {
  * The hold is that shared store rather than a report up to the Inbox, as `SnoozeControl` makes
  * one, for the reason the store exists: this card is drawn on surfaces that take no prop of the
  * Inbox's, a document's own decision block among them. `marks` is the ask body's
- * (`AskBodyProps.marks`), which it draws Decline to answer and its dialog's words in.
+ * (`AskBodyProps.marks`), which it draws its dialog's words in.
  */
 export function DeclineControl({
   ask,
   decline,
   marks,
   onDeclined,
+  onOpenChange,
+  open,
   palette = "main",
 }: {
   ask: Ask;
@@ -261,13 +259,15 @@ export function DeclineControl({
   marks?: TextMarks;
   /** Called once the server has recorded the decline, as an answer from this card calls it. */
   onDeclined?: (id: string) => void;
-  /** The palette the control and its dialog draw in (`TONES`): `main`'s, unless the ask body's
-   *  host hands the page's. */
+  onOpenChange: (open: boolean) => void;
+  open: boolean;
+  /** The palette the dialog draws in (`TONES`): `main`'s, unless the ask body's host hands the
+   *  page's. */
   palette?: AskPalette;
 }): ReactNode {
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
-  const [open, setOpen] = useState(false);
+  const setOpen = onOpenChange;
   const question = useQuestionLabel(ask);
   // The dialog shows a refused decline itself, over the note it keeps, so the write is inline:
   // the shell's indicator carries it only while it is out. Each press carries the ask it
@@ -297,17 +297,8 @@ export function DeclineControl({
   });
 
   return (
-    <div className="mt-3">
+    <>
       {question.reads}
-      <button
-        className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${TONES[palette].control}`}
-        disabled={write.isPending}
-        onClick={() => setOpen(true)}
-        type="button"
-        {...marks?.pageChrome}
-      >
-        {write.isPending ? ASK_DECLINE_WORDS.declining : ASK_DECLINE_WORDS.decline}
-      </button>
       {open ? (
         <DeclineDialog
           error={write.isError ? write.error : null}
@@ -331,6 +322,6 @@ export function DeclineControl({
           saving={write.isPending}
         />
       ) : null}
-    </div>
+    </>
   );
 }

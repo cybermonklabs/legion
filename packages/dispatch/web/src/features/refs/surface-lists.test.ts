@@ -2157,6 +2157,9 @@ const FEATURES = "packages/dispatch/web/src/features";
  * (`every entry of the list of fields that hold no stored text is still a draw the walk finds`),
  * so the list cannot outlive the code it speaks for.
  */
+// INFRA-3231's R7 adds four: the page's class strings for a question's later paragraphs and
+// Define's prose (`ON_PAGE.prose`), Dispatch's own reason a rewrite failed, and Define's name of
+// the block a citation names.
 const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string }[] = [
   {
     file: "packages/dispatch/web/src/components/DisplayMenu.tsx",
@@ -2321,6 +2324,28 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     holds:
       "the page's words for the server's reason it cannot say where a result's commit stands, a word of its model the page words, or shows as given when it is new",
     written: "reasonWords(stands.reason, stands.repo)",
+  },
+  {
+    file: `${FEATURES}/ask-body/AskBody.tsx`,
+    holds: "the new page's class string for a question's later paragraphs, never a text",
+    written: "ON_PAGE.prose",
+  },
+  {
+    file: `${FEATURES}/inbox/DefinePopover.tsx`,
+    holds: "the new page's class string for Define's meaning and answer, never a text",
+    written: "ON_PAGE.prose",
+  },
+  {
+    file: `${FEATURES}/inbox/DefinePopover.tsx`,
+    holds:
+      "Define's name of the block a citation names (`citationLabel`): the block's own label, or the heading it stands under, as a reference's name is drawn (`RefLink`'s `named`)",
+    written: "citationLabel(text.markdown, text.blocks ?? [], blockId)",
+  },
+  {
+    file: `${FEATURES}/inbox/RewriteBadge.tsx`,
+    holds:
+      "the server's own reason a rewrite failed or was not applied (`TextRewrite.reason`), which Dispatch writes, or the badge's own words",
+    written: "reason",
   },
 ];
 
