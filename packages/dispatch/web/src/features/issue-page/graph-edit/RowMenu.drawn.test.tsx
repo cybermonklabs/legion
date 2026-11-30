@@ -61,6 +61,7 @@ import { CLEARANCE } from "../identity-block";
 import { presetPath } from "../issue-address";
 import { buildIssueTree, type TreeAsk, type TreeNode } from "../issue-tree";
 import type { LensAct } from "../lenses/LensMenu";
+import * as nodeRow from "../NodeRow";
 import { framesByHand, waitInAct } from "../outline-fixtures";
 import { OutlineWriterProvider } from "../outline-writer";
 import { ANSWER_LINES, CONTROL_LABELS, LENS_WORDS, type Preset } from "../page-words";
@@ -4156,6 +4157,65 @@ test("New row below from the menu draws the new row with the focus in its field 
   ]);
   expect(document.activeElement, "the field does not hold the caret").toBe(field);
   expect(tabStopRow(live.view), "the outline holds another row").toBe(row.dataset.nodeId);
+});
+
+/** `NodeRow` as its module defines it, read before a case's spy stands in for the module's
+ *  export, which `TreeRows` - this file's own draws included - reads from then on. */
+const NodeRowItself = nodeRow.NodeRow;
+
+/** Counts every row the outline draws, by the row's key, from before the page is drawn, so that
+ *  each row is drawn through the stand-in from its first draw on. `keys` is emptied by a case to
+ *  count the draws of one act alone. */
+function countRowDraws(): { readonly keys: string[]; readonly mockRestore: () => void } {
+  const keys: string[] = [];
+  const spy = spyOn(nodeRow, "NodeRow").mockImplementation((props) => {
+    keys.push(props.rowKey);
+    return NodeRowItself(props);
+  });
+  return { keys, mockRestore: () => spy.mockRestore() };
+}
+
+/** How many times the outline drew its rows, `keys` holding the key of each row drawn: the draws
+ *  of the row drawn most often, one where the outline drew every row once. */
+function outlineDraws(keys: readonly string[]): number {
+  const counts = new Map<string, number>();
+  for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
+  return Math.max(0, ...counts.values());
+}
+
+// R3 and this issue's R1, on the page itself rather than on the outline alone: a pick of New row
+// below draws the outline's rows once. The body above the outline holds the editing a row asks
+// for and draws the editor of the document it names (`IssuePresetPanels.tsx`'
+// `useOutlineEditing`), and the pick's editing, with the document read it starts, drew the body
+// again twice over, each time drawing every row of the outline with nothing of the page to
+// change. The room is held: the document read of the issue's own fragment never answers, so no
+// editor of it is ever made and the new row keeps the field it takes the reader's typing in.
+test("a pick of New row below from the menu with the room held renders the outline once", async () => {
+  const user = userEvent.setup();
+  answerTreeReads(converted, NEVER);
+  answerNodeRoutes({ deletes: [deleted.dry_run] });
+  // The room of the issue's own fragment, held: its document read never answers, so the body
+  // draws no editor for it and the row waits for one that is never made.
+  stubs.push(spyOn(api, "getArtifact").mockReturnValue(Promise.withResolvers<Artifact>().promise));
+  const drawn = countRowDraws();
+  try {
+    const view = draw();
+    await openMenu(view, user, HEADING);
+    const before = rowIds(view);
+    // From the pick on.
+    drawn.keys.length = 0;
+    await user.click(entry(view, CONTROL_LABELS.edit_new_below));
+    await waitInAct(50);
+    const field = document.activeElement;
+    expect(
+      field instanceof HTMLTextAreaElement && field.hasAttribute("data-new-row-field"),
+      "the pick put no caret in a new row's field"
+    ).toBe(true);
+    expect(rowIds(view).length, "the pick drew no new row").toBe(before.length + 1);
+    expect(outlineDraws(drawn.keys), "the pick drew the outline's rows more than once").toBe(1);
+  } finally {
+    drawn.mockRestore();
+  }
 });
 
 // R3: the editor made of the room takes the field's words and the caret's offset in them: its
