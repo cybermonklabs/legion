@@ -1113,7 +1113,7 @@ func TestEveryFindARefusalNamesIsTakenWithNoCharacterReferenceAndKeepsUnnamedLin
 	}
 
 	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-	checked, skipped := 0, 0
+	checked, skipped, ran := 0, 0, 0
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
 			edit := func(find string, occurrence *int) []model.EditOp {
@@ -1123,6 +1123,7 @@ func TestEveryFindARefusalNamesIsTakenWithNoCharacterReferenceAndKeepsUnnamedLin
 				return []model.EditOp{{Op: "replace", Find: find, With: tc.with, Occurrence: occurrence}}
 			}
 			service, artifactID := newTestService(t)
+			ran++
 			seedServiceText(t, service, artifactID, tc.markdown)
 			beforeText, err := service.Text(context.Background(), artifactID)
 			if err != nil {
@@ -1206,8 +1207,9 @@ func TestEveryFindARefusalNamesIsTakenWithNoCharacterReferenceAndKeepsUnnamedLin
 			}
 		})
 	}
-	if checked == 0 {
-		t.Fatalf("checked 0 named finds (%d skipped)", skipped)
+	// A row whose service needs the database skips without it, and then checks nothing.
+	if ran > 0 && checked == 0 {
+		t.Fatalf("checked 0 named finds of %d rows run (%d skipped)", ran, skipped)
 	}
 	t.Logf("checked %d named finds, skipped %d refusals naming no find", checked, skipped)
 }

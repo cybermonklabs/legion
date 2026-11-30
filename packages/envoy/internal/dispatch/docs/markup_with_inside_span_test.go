@@ -9,11 +9,12 @@ import (
 )
 
 // A replace's find inside a bold or italic span that spells the span's markup lets with decide the
-// formatting over the text it covers. A with that spells the same markup writes its text under that
-// mark, so the text lands inside the span and the span stays whole: no part of it meets the written
-// text at a space, and markdown writes it with no character reference. Such a replace is taken, as
-// main takes it. Only a with that leaves the mark off splits the span, and that replace, where a part
-// it leaves would end or start on a space, is refused.
+// formatting over the text it covers. A with that writes its text under the span's mark, and under
+// no mark the renderer writes outside it that the span lacks, joins the span, which stays whole: no
+// part of it meets the written text at a space, and markdown writes it with no character
+// reference, so such a replace is taken. A with that leaves the mark off, or writes the text under a
+// mark the renderer writes outside the span's, such as a link, splits the span, and that replace,
+// where a part it leaves would end or start on a space, is refused.
 func TestAFindSpellingASpansMarkupInsideItWithAWithOfTheSameMarkupIsTaken(t *testing.T) {
 	t.Parallel()
 	const (
