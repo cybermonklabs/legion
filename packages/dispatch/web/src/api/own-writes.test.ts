@@ -34,7 +34,7 @@ import {
   issueResultsQuery,
   issueTreeKey,
 } from "./queries";
-import type { Actor, DispatchEvent } from "./types";
+import type { Actor, DispatchEvent, IssueDetails } from "./types";
 
 /**
  * The page's own events (the issue page's change writes: R3 and R6 of that issue, its Design's "The
@@ -54,12 +54,31 @@ import type { Actor, DispatchEvent } from "./types";
 /** Graph's read of the converted issue, the server's own (`__fixtures__/graph-edit.json`). */
 const read = renamed(fixture.tree.converted.person.body) as unknown as TreeAnswer;
 
-/** The spec of the converted issue, by its id: the document each move and delete of a case writes
- *  a version of, and the document a case holds open in the room. */
+/** The spec of the converted issue, by its id: the document of its spec query, which the drain of
+ *  each move and delete of a case writes a version of, and the document a case holds open in the
+ *  room. */
 const SPEC = "<spec>";
 
-/** Another document of the issue: its Verification document. */
+/** Another document of the issue: its Verification document, the document of its Verification
+ *  query. */
 const VERIFICATION = "<verification>";
+
+/** The tree document of the converted issue, by its id, as Graph's read names it (`read.tree`):
+ *  the text a move or a delete changes, whose version the change route writes in its own
+ *  transaction, ahead of the versions its drain writes of the issue's query documents. */
+const TREE = "<tree>";
+
+/** The issue read the page holds: the issue, with each of its queries by the document it reads
+ *  (`queries`), the plan's and the decisions query's under ids of their own. */
+const issueRead = {
+  key: KEY,
+  queries: [
+    { artifact_id: SPEC, query: "spec", subtree: `issue:${KEY}`, takes: null },
+    { artifact_id: VERIFICATION, query: "verification", subtree: `issue:${KEY}`, takes: null },
+    { artifact_id: "<plan>", query: "plan", subtree: `issue:${KEY}`, takes: null },
+    { artifact_id: "<decisions>", query: "decisions", subtree: `issue:${KEY}`, takes: null },
+  ],
+} satisfies Pick<IssueDetails, "key" | "queries">;
 
 /** The statement each move of a case indents: the third of the criterion, whose moves the fixture
  *  captured. */
@@ -150,7 +169,7 @@ function readsOf(
     conversation: { data: held, key: outlineQuery(KEY, "conversation").queryKey },
     specView: { data: held, key: viewKey(KEY, "spec") },
     parentTree: { data: parentTree, key: issueTreeKey(PARENT) },
-    issue: { data: { key: KEY }, key: issueQuery(KEY).queryKey },
+    issue: { data: issueRead, key: issueQuery(KEY).queryKey },
     log: { data: { pageParams: [null], pages: [[]] }, key: ["events", KEY] },
     coverage: { data: {}, key: issueCoverageQuery(KEY).queryKey },
     results: { data: {}, key: issueResultsQuery(KEY).queryKey },
@@ -467,11 +486,13 @@ test("an own event keeps another issue's tree", async () => {
 });
 
 // R3: the events of an own move of a node that no question, decision or reading is, and that no
-// decision's `shaped` tie names, read nothing of the Decisions read, nor any tree of the issue.
+// decision's `shaped` tie names, read nothing of the Decisions read, nor any tree of the issue:
+// neither the route's own version of the tree document nor the drain's events.
 test("an own move of a node that the Decisions read neither holds nor ties reads no Decisions read", async () => {
   const page = feedPage();
   const key = await ownMove(drawOutline(page.client).writes);
   page.reseed();
+  await page.hear(versionOf(TREE, { key }));
   await page.hear(versionOf(SPEC, { key }), askEditedOf(key));
   await waitInAct(1_100);
   expect(page.decisionsReads(), "the own move's events read the Decisions read").toBe(0);
@@ -479,27 +500,56 @@ test("an own move of a node that the Decisions read neither holds nor ties reads
 });
 
 // The events of an own move of a statement a decision shapes read the Decisions read once, and no
-// tree of the issue.
+// tree of the issue. They come in two batches, as Dispatch writes them: the version of the tree
+// document the route writes, which reads none of it, then, after the route's COMMIT, the versions
+// of the issue's query documents the move's drain writes and the `ask.edited` it appends, the first
+// version of which reads it. No later event of the move reads it again.
 test("an own move of a statement that a decision shapes reads the Decisions read once", async () => {
   const page = feedPage(shapedRead);
   const key = await ownMove(drawOutline(page.client).writes);
   page.reseed();
-  await page.hear(versionOf(SPEC, { key }), askEditedOf(key));
+  await page.hear(versionOf(TREE, { key }));
   await waitInAct(1_100);
-  expect(page.decisionsReads(), "the Decisions read, by the own move's events").toBe(1);
+  expect(page.decisionsReads(), "the route's own version read the Decisions read").toBe(0);
+  await page.hear(versionOf(SPEC, { key }), versionOf(VERIFICATION, { key }), askEditedOf(key));
+  await waitInAct(1_100);
+  expect(page.decisionsReads(), "the Decisions read, by the drain's events").toBe(1);
+  await page.hear(versionOf(VERIFICATION, { key }));
+  await waitInAct(1_100);
+  expect(page.decisionsReads(), "the Decisions read, by a later version of the move").toBe(1);
   expect(treeReadsIn(page.stale()), "the own move's events read a tree of the issue").toEqual([]);
 });
 
 // For a delete, any node of the held subtree counts: the delete of the second statement, whose
-// subtree holds the spec's decision, reads the Decisions read once, and no tree of the issue.
+// subtree holds the spec's decision, reads the Decisions read once, on the version of the spec its
+// drain writes and not on the route's own version of the tree document, and no tree of the issue.
 test("an own delete whose held subtree holds a decision reads the Decisions read once", async () => {
   const page = feedPage(decisionUnderStatement);
   const key = await ownDelete(drawOutline(page.client).writes, "<statement-2>", 4);
   page.reseed();
+  await page.hear(versionOf(TREE, { key }));
+  await waitInAct(1_100);
+  expect(page.decisionsReads(), "the route's own version read the Decisions read").toBe(0);
   await page.hear(versionOf(SPEC, { key }));
   await waitInAct(1_100);
-  expect(page.decisionsReads(), "the Decisions read, by the own delete's event").toBe(1);
-  expect(treeReadsIn(page.stale()), "the own delete's event read a tree of the issue").toEqual([]);
+  expect(page.decisionsReads(), "the Decisions read, by the drain's version").toBe(1);
+  expect(treeReadsIn(page.stale()), "the own delete's events read a tree of the issue").toEqual([]);
+});
+
+// Where the page holds no issue read, it cannot tell the drain's version of a query document from
+// the route's own version of the tree document: each version of such a write keeps the Decisions
+// read, as a stale Decisions read draws a wrong page where an extra read only costs the read.
+test("an own move of a statement that a decision shapes, with no issue read held, reads the Decisions read on each version", async () => {
+  const page = feedPage(shapedRead);
+  const key = await ownMove(drawOutline(page.client).writes);
+  page.reseed();
+  page.client.removeQueries({ exact: true, queryKey: issueQuery(KEY).queryKey });
+  await page.hear(versionOf(TREE, { key }));
+  await waitInAct(1_100);
+  expect(page.decisionsReads(), "the route's own version, with no issue read").toBe(1);
+  await page.hear(versionOf(SPEC, { key }), askEditedOf(key));
+  await waitInAct(1_100);
+  expect(page.decisionsReads(), "the drain's version, with no issue read").toBe(2);
 });
 
 // R6: the page keeps its keys of an issue while Graph's outline of it is drawn; once it is no

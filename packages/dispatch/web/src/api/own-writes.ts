@@ -2,6 +2,7 @@ import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 
 import { isViewer } from "./event-refresh";
+import { issueQuery } from "./queries";
 import type { RefreshTarget } from "./query-refresh";
 import type { DispatchEvent } from "./types";
 
@@ -13,10 +14,11 @@ import type { DispatchEvent } from "./types";
  * - each change write of Graph - the `PATCH` of a move, the `PATCH` that places a new row and the
  *   `DELETE` - by its key, which the write sends as `Dispatch-Write-Key` and Dispatch writes on
  *   each event the write causes (`write_key`), with whether the Decisions read holds or ties the
- *   change's node. Graph's node writes record each before it goes (`recordOwnWrite`), and Graph's
- *   new rows let the records of an issue go with Graph's outline of it (`letOwnWritesGo`): a key
- *   let go names no write of the page's, and its events read as another's. No window of time is
- *   kept.
+ *   change's node and no event of the write has read it yet: such a write reads it once, on the
+ *   first version of a query document of the issue that its drain writes. Graph's node writes
+ *   record each before it goes (`recordOwnWrite`), and Graph's new rows let the records of an
+ *   issue go with Graph's outline of it (`letOwnWritesGo`): a key let go names no write of the
+ *   page's, and its events read as another's. No window of time is kept.
  * - each document the page holds open in its room, while it does (`holdOpenInRoom`): the one a
  *   row's editor edits a block of (`useOpenInRoom`, `IssuePresetPanels.tsx`), and the tree
  *   document while a new row waits for its place (`new-rows.ts`' `listen`). The reader's own words
@@ -26,10 +28,12 @@ import type { DispatchEvent } from "./types";
  * page's own only where its actor is the signed-in reader with no `act`: an agent that writes with
  * the person's own token carries `act`, and another login that sends a key it saw writes its
  * events under its own actor. With nothing recorded for the event's issue, every event reads what
- * it reads. Nothing here reads a feature of the page: the records are written from there.
+ * it reads. Nothing here reads a feature of the page: the records are written from there, and the
+ * issue's query documents are those that the page's issue read names (`queries`).
  */
 
-/** One change write of the page's own: whether the Decisions read holds or ties its node. */
+/** One change write of the page's own: whether its events still read the Decisions read, which
+ *  holds or ties its node, until the one event of the write that reads it. */
 interface OwnWrite {
   readonly decisions: boolean;
 }
@@ -119,8 +123,16 @@ export function useOpenInRoom(issue: string, artifact: string | undefined): void
  *
  * - an event that carries the key of a change write of the page's own: every read of its issue's
  *   tree - Graph's outline, Conversation's, each view, and the matches of each target of every
- *   tree for them - and its Decisions read, unless the record says that read holds or ties the
- *   change's node. Another issue's tree, and every other read, stay.
+ *   tree for them - and its Decisions read. Another issue's tree, and every other read, stay.
+ *   Where the record says the Decisions read holds or ties the change's node, the write reads it
+ *   once, on the first of its events that is an `artifact.version` of a query document of the
+ *   issue - its spec, Verification, plan or decisions query - and asks for it. A write's events
+ *   come as the version of the tree document the route writes in its own transaction, then, after
+ *   its COMMIT, the versions its drain writes of the query documents whose records moved, with an
+ *   `ask.edited` where the spec has an open approval request; the Decisions read answers what the
+ *   drain wrote. The route's own version, every other event of the write, and each one after the
+ *   one that read it, read none of it. The page tells a query document by its id alone, as the
+ *   issue read it holds names it (`queries`), and waits for nothing (`versionKind`).
  * - an `artifact.version` that carries no key, of a document the page holds open in its room:
  *   the two outline reads of its issue, Graph's and Conversation's, and the matches of each
  *   target of every tree for them. Each view, the Decisions read and every other read stay.
@@ -148,7 +160,16 @@ export function dropOwnReads(
     const own = held.writes.get(key);
     if (own === undefined) return;
     dropTreeReads(targets, issue, false);
-    if (!own.decisions) dropDecisionsRead(targets, issue);
+    const version = own.decisions ? versionKind(client, event, issue) : "other";
+    if (version === "other") {
+      dropDecisionsRead(targets, issue);
+    } else if (
+      version === "query" &&
+      targets.some(({ queryKey }) => queryKey[0] === DECISIONS_FAMILY && queryKey[1] === issue)
+    ) {
+      // The write's one read of the Decisions read: no later event of the write reads it.
+      held.writes.set(key, { decisions: false });
+    }
     return;
   }
   if (event.type === "artifact.version" && held.open.has(event.payload.artifact_id)) {
@@ -181,6 +202,30 @@ function dropTreeReads(targets: RefreshTarget[], issue: string, views: boolean):
       };
     }
   }
+}
+
+/**
+ * What `event`, an event of a change write of `issue`, is to the write's Decisions read, by the
+ * query documents that `client`'s issue read of `issue` names (`queries`):
+ *
+ * - `"query"`: an `artifact.version` of one of them, which the write's drain writes.
+ * - `"unknown"`: an `artifact.version` where the page holds no issue read, or one that names no
+ *   query document, and so cannot tell the drain's version of a query document from the route's
+ *   own version of the tree document. Such a version keeps the Decisions read, as a stale
+ *   Decisions read draws a wrong page where an extra read only costs the read, and leaves the
+ *   write's one read to its next version.
+ * - `"other"`: a version of any other document, the tree document among them, or any other event.
+ */
+function versionKind(
+  client: QueryClient,
+  event: DispatchEvent,
+  issue: string
+): "query" | "unknown" | "other" {
+  if (event.type !== "artifact.version") return "other";
+  const queries = client.getQueryData(issueQuery(issue).queryKey)?.queries;
+  if (queries === undefined || queries.length === 0) return "unknown";
+  const { artifact_id: artifact } = event.payload;
+  return queries.some((query) => query.artifact_id === artifact) ? "query" : "other";
 }
 
 /** Takes `issue`'s Decisions read out of `targets`. */
