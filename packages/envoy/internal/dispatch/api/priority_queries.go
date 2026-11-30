@@ -112,15 +112,15 @@ const (
 // the walk makes. On production that probing read 67,676 shared buffers for the full read under
 // the generic plan against the 12,827 of the plan made for its values; on the corpus of
 // production's counts it ran 11,336 times, one for each row of the walk, for 33,093 shared
-// buffers. Through the term the walk reads 3,401 buffers under both plans, which is one read of
-// the table, and the full read reads 20,986 shared buffers under the generic plan and 12,833
-// under the plan made for its values, the summary 9,461 under the generic plan. The term's
-// parent_key carries `collate "C"`, which keeps issues_parent_key from serving the step: every
-// index on issues is in the database's default collation, so a comparison in "C" can read none
-// of them, and the step stays on the term's own rows. It joins the same rows a comparison in the
-// default collation would: a non-default implicit collation on one side of a comparison decides
-// it, and en_US is deterministic, so it holds two keys equal exactly when their bytes are
-// (issueAdvancesChainOf says the same of its own start).
+// buffers. Through the term the walk reads 3,401 buffers on the corpus under both plans, which is
+// one read of the table, and on production the full read reads 20,986 shared buffers under the
+// generic plan and 12,833 under the plan made for its values, the summary 9,461 under the generic
+// plan. The term is materialized, and a scan of a materialized term reads its own rows through no
+// index, so that fence keeps issues_parent_key off the step. The term's parent_key carries
+// `collate "C"`, and the step joins the same rows a comparison in the default collation would: a
+// non-default implicit collation on one side of a comparison decides it, and en_US is
+// deterministic, so it holds two keys equal exactly when their bytes are (issueAdvancesChainOf
+// says the same of its own start).
 //
 // `members` is distinct because an issue inherits the same priority from every issue above it
 // that states it. It is materialized: every part of the full read takes its rows, so the walk runs
@@ -239,12 +239,11 @@ const (
 // keys of `members` to issues, which the planner hashes from one read of issues rather than probe
 // issues_pkey for each member issue; one key of each member issue comes out of the distinct,
 // whatever number of priorities it advances, so the join answers one row of each issue. The keys
-// are made distinct under `collate "C"`, as the walk's step through the children term is
-// compared: with m.key in "C" the comparison i.key = m.key runs in "C", and every index on issues
-// is in the database's default collation, so no plan can probe issues_pkey for this join, which
-// is what keeps the generic plan from reading issues a row at a time. The distinct stands below
-// the join rather than a `group by` above it, so the generic plan sizes the join from the keys it
-// is given.
+// are made distinct under `collate "C"`: with m.key in "C" the comparison i.key = m.key runs in
+// "C", and no index of issues covers key in "C", so no plan can probe issues_pkey for this join,
+// which is what keeps the generic plan from reading issues a row at a time. The distinct stands
+// below the join rather than a `group by` above it, so the generic plan sizes the join from the
+// keys it is given.
 //
 // `member_event` is the newest event of each member issue that has one (last_seq > 0): the time
 // of its event of issues.last_seq. Each append sets last_seq to the seq it took, in the statement
@@ -276,12 +275,10 @@ const (
 // Over member_issue the newest event is one scan of that term, filtered on last_seq > 0, which
 // both plans hash for its join to `members`. `materialized` is a fence: the planner plans the
 // CTE on its own, so the join to `members` cannot move below the probe, and the probe runs
-// once for each member issue rather than once for each (issue, priority) pair. That reading
-// was of #5316's text,
-// whose member_event probed the event of last_seq in a lateral: without the fence, on the database
-// cmd/dispatch-seed fills at --scale 1, the planner probed each member row, 14,712 probes for 6,362
-// member issues (TestStatementTimings, PostgreSQL 18.6, 2026-11-24); the `case` over member_issue
-// here was not measured without it.
+// once for each member issue rather than once for each (issue, priority) pair. Without the fence
+// the planner probed each member row: 14,712 probes for 6,362 member issues on the database
+// cmd/dispatch-seed fills at --scale 1 (TestStatementTimings), under a member_event that probed the
+// event of last_seq in a lateral. The `case` over member_issue here was not measured without it.
 //
 // The time can be earlier than the newest created_at over all the events of the members, but only
 // inside a bound. An event that Dispatch appends takes the start of its transaction as its
