@@ -71,7 +71,7 @@ try:
     print("KernelConfig pattern_plugin_id:", kernel_config.pattern_plugin_id)
     print("KernelConfig max_auto_steps:", kernel_config.max_auto_steps)
     print("observability binding:", obs)
-except Exception as exc:  # the refusal, recorded as it comes
+except Exception as exc:
     print(f"parse_agent_spec refused: {type(exc).__name__}: {exc}")
 
 head("G. the plugin's own load of the table (_configure)")
