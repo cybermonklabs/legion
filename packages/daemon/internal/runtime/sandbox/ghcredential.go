@@ -77,9 +77,12 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // repository cache's bearer token in either init layout, so a pod that starts again without a
 // launch can fetch from a cache whose token changed. The walk reads the cache's own Secret, which
 // the cache authorizes requests against, not cacheBearer, the runtime's last remembered copy.
-// It mints the lease and reads the cache Secret once per repository per tick, apart from the
-// fresh cache read on a conflicting write. A failed mint or an unreadable or malformed cache
-// token is logged once per repository per tick, and a missing cache Secret is skipped in silence.
+// It mints the lease once per repository per tick and reads the cache Secret after the first
+// boot Secret for that repository. If the latest cache read yielded a usable token and a pod's
+// boot Secret holds a different one, the walk reads the cache Secret again: a launch may have
+// written a newer token. When a cache token changes, each later pod that still holds the old
+// one costs one more cache read. A failed mint or an unreadable or malformed cache token is
+// logged once per repository per tick, and a missing cache Secret is skipped in silence.
 // Each available token is written independently of the other. The gh bundles are built once per
 // App role and repository of the tick (appauth.Bundles), so a tick over an issue pod reads its
 // two Apps' installations and not its six roles'.
@@ -113,9 +116,10 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 	}
 	cacheReads := map[string]cacheRead{}
 	secrets := r.kube.CoreV1().Secrets(r.namespace)
-	readCacheToken := func(repo ghrepo.Repository, cache string, fresh bool) string {
+	readCacheToken := func(repo ghrepo.Repository, cache, bootToken string) string {
 		last, read := cacheReads[cache]
-		if read && !fresh {
+		// A memo hit can leave the cache key alone, but it cannot supply a token to write.
+		if read && (last.token == "" || last.token == bootToken) {
 			return last.token
 		}
 		reading, cancel := call(ctx)
@@ -163,8 +167,8 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		}
 		lease := provisioning(repo)
 		cache := CacheSandboxName(r.project, repo)
-		r.refreshProvisioningToken(ctx, pod, owner.UID, repo, lease, cache, func(fresh bool) string {
-			return readCacheToken(repo, cache, fresh)
+		r.refreshProvisioningToken(ctx, pod, owner.UID, repo, lease, cache, func(bootToken string) string {
+			return readCacheToken(repo, cache, bootToken)
 		})
 	}
 }
@@ -176,14 +180,12 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 // current even after the kubelet rebuilds the pod's sandbox and runs its init containers again.
 // An empty lease or cache token means that its source could not supply it, so that key is left
 // as it was. Only differing, known tokens are set, in one write that leaves all other keys as
-// they were. A Secret another Sandbox owns is left alone. A write that conflicts is retried
-// once with fresh reads of both Secrets, so the retry does not write an older cache token over
-// one a launch has just written. Other failures are logged and tried at the next tick.
-func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod, uid types.UID, repo ghrepo.Repository, lease, cache string, readCacheToken func(fresh bool) string) {
-	cacheToken := readCacheToken(false)
-	if lease == "" && cacheToken == "" {
-		return
-	}
+// they were. Each attempt reads the pod's boot Secret first and skips a Secret another Sandbox
+// owns. It writes a cache token only from a cache Secret read made after that boot Secret read
+// in the same attempt, so it never overwrites a launch's newer token. A conflicting write is
+// retried once: the walk reads the boot Secret again and checks its cache token again. Other
+// failures are logged and tried at the next tick.
+func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod, uid types.UID, repo ghrepo.Repository, lease, cache string, readCacheToken func(bootToken string) string) {
 	name := secretName(pod.Name)
 	failed := func(err error) {
 		r.log.Warn("sandbox runtime: provisioning token refresh failed", "sandbox", pod.Name, "repo", repo.String(), "err", err)
@@ -198,11 +200,10 @@ func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod,
 		if !ownedBySandbox(secret.OwnerReferences, uid) {
 			return
 		}
-		if retried {
-			cacheToken = readCacheToken(true)
-		}
+		bootToken := string(secret.Data[cacheTokenKey])
+		cacheToken := readCacheToken(bootToken)
 		leaseChanged := lease != "" && string(secret.Data[provisionTokenKey]) != lease
-		cacheChanged := cacheToken != "" && string(secret.Data[cacheTokenKey]) != cacheToken
+		cacheChanged := cacheToken != "" && bootToken != cacheToken
 		if !leaseChanged && !cacheChanged {
 			return
 		}
