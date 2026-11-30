@@ -157,14 +157,18 @@ type Deps struct {
 	// A batch run with none - one by itself, as this package's tests run it - holds no owner,
 	// leaves none out of its read and takes no lock.
 	lanes *lanes
-	// ListenerRefresh renews the stored listener record (route_roster) where a read of a
-	// session's sight found its verdict depended on a list of a record that had expired, before
-	// the sight is read again (ListenerRefresh.settle): the batch's read (lookups.settleSight), a
-	// role forward's holder (withholdUnseenHolders, withholdFromUnseenHolder) and the fallback
-	// pass (fallbackSight). cmd/dispatch builds it before the API and binds the API's refresh into
-	// it once the API is registered. Nil, as this package's tests leave it, refreshes nothing and
-	// judges the record as it stands.
-	ListenerRefresh *ListenerRefresh
+	// RefreshListenerRecord renews the stored listener record (route_roster) where a read of a
+	// session's sight found its verdict rested on a list of a record that had expired, before the
+	// sight is read again (settle): the batch's read (lookups.settleSight), a role forward's holder
+	// (withholdUnseenHolders, withholdFromUnseenHolder) and the fallback pass (fallbackSight). It
+	// answers whether it asked the listener. cmd/dispatch builds the outbox before it registers
+	// the API, and passes one that runs the API's own refresh (api.Background's
+	// RefreshListenerRecord) once the API is registered and answers false, refreshing nothing,
+	// before that: a pair whose verdict rests on a list of an expired record is then not judged,
+	// so that destination is sent nothing and its event backs off, as when the listener does not
+	// answer. Nil, as this package's tests leave it, refreshes nothing and judges each pair by the
+	// record as it stands.
+	RefreshListenerRecord func(context.Context) bool
 }
 
 // now reads the role-forward clock, or time.Now unless a test set one.
@@ -1085,17 +1089,16 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 
 // resolveDestinations gives every event of a batch that has an owner and can be read its envelope
 // and destinations (eventDestinations), reading the followers, authors, recipients and mention
-// deliveries all of them need at once (loadLookups), and then, under the same gate, whether each
-// session those reads and the events' routes name may be shown each event's project
-// (lookups.loadSight), a not-due event's as a due one's: its destinations are what it holds its
-// owner's later events back from (planChains). The sight is judged once the gate is given back
-// (lookups.settleSight), so a wait on the listener holds no other batch's statement back. A read
-// of the sight that fails fails the batch, as a read of the lookups does. An event whose envelope
-// cannot be built has no destination, and the error backs it off. A lookup that failed because
-// ctx ended - a recipient read the process's stop cancelled (loadLookups) - marks its event
-// resolveLost, which releases it as a send the stop cut off does (settleEvent). An event whose
-// list ends at a recipient read that failed is incomplete (unansweredRecipients,
-// batchEvent.incomplete).
+// deliveries all of them need at once, and then, under the same gate, whether each session those
+// reads and the events' routes name may be shown each event's project (readLookups), a not-due
+// event's as a due one's: its destinations are what it holds its owner's later events back from
+// (planChains). The sight is judged once the gate is given back (lookups.settleSight), so a wait
+// on the listener holds no other batch's statement back. A read of the sight that fails fails the
+// batch, as a read of the lookups does. An event whose envelope cannot be built has no
+// destination, and the error backs it off. A lookup that failed because ctx ended - a recipient
+// read the process's stop cancelled (loadLookups) - marks its event resolveLost, which releases it
+// as a send the stop cut off does (settleEvent). An event whose list ends at a recipient read that
+// failed is incomplete (unansweredRecipients, batchEvent.incomplete).
 //
 // The second pass is the one that acts on a mention: a copy held back for a mention past its
 // lease is written as a fallback row, and an attempt the outbox finds abandoned is settled failed
@@ -1130,20 +1133,8 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 		resolvable = append(resolvable, event)
 		_, _ = eventDestinations(ctx, deps, event, want)
 	}
-	// The lookups' statements and the sight's run one after another, and the gate is held from
-	// the first to the last (lanes.statement), so no other batch's statement is run between two
-	// of them.
-	var found *lookups
-	if err := deps.lanes.statement(func() error {
-		var err error
-		if found, err = loadLookups(ctx, deps.Store.Pool, want); err != nil {
-			return err
-		}
-		return found.loadSight(ctx, deps.Store.Pool, want)
-	}); err != nil {
-		return nil, err
-	}
-	if err := found.settleSight(ctx, deps); err != nil {
+	found, err := readLookups(ctx, deps, want)
+	if err != nil {
 		return nil, err
 	}
 	// What the attempts that name no session yet hold back, which the destinations below read
@@ -1304,7 +1295,7 @@ func (d *destinations) addSessions(sessionIDs []string, label string) {
 // A withheld copy is logged once per event, with the event, the project, the session and the
 // route, at Info: nothing failed, and a session's id names no person.
 func (d *destinations) withheld(sessionID, label string) bool {
-	if d.project == "" || d.look == nil {
+	if d.project == "" {
 		return false
 	}
 	if _, already := d.withheldFrom[sessionID]; already {

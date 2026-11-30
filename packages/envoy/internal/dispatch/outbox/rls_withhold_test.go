@@ -373,7 +373,7 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 				_, event := commentOnT1(t, database, broker)
 				refresh, runs := countedRefresh(t, database, renews)
 				publisher := &recordingPublisher{}
-				scanOnce(t, Deps{Store: database, Publisher: publisher, Broker: broker, ListenerRefresh: refresh})
+				scanOnce(t, Deps{Store: database, Publisher: publisher, Broker: broker, RefreshListenerRecord: refresh})
 				sent := sentOn(publisher, contracts.LegacyAgentSubject(withholdListed))
 				published, backedOff := eventOutcome(t, database, event.ID)
 				if runs.Load() == 0 {
@@ -405,7 +405,7 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 		_, event := commentOnT1(t, database, broker)
 		refresh, runs := countedRefresh(t, database, false)
 		publisher := &recordingPublisher{}
-		scanOnce(t, Deps{Store: database, Publisher: publisher, Broker: broker, ListenerRefresh: refresh})
+		scanOnce(t, Deps{Store: database, Publisher: publisher, Broker: broker, RefreshListenerRecord: refresh})
 		published, _ := eventOutcome(t, database, event.ID)
 		for _, session := range []string{withholdListed, withholdMember} {
 			if sent := sentOn(publisher, contracts.LegacyAgentSubject(session)); sent != 1 {
@@ -490,19 +490,19 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 	})
 }
 
-// countedRefresh is a bound refresh counting its runs, which renews the stored listener record
-// when renews.
-func countedRefresh(t *testing.T, database *store.Store, renews bool) (*ListenerRefresh, *atomic.Int32) {
+// countedRefresh is a refresh of the API's, as cmd/dispatch binds it once the API is registered,
+// counting its runs, which renews the stored listener record when renews.
+func countedRefresh(t *testing.T, database *store.Store, renews bool) (func(context.Context) bool, *atomic.Int32) {
 	t.Helper()
-	runs, refresh := &atomic.Int32{}, &ListenerRefresh{}
-	refresh.Bind(func(ctx context.Context) {
+	runs := &atomic.Int32{}
+	return func(ctx context.Context) bool {
 		runs.Add(1)
 		if !renews {
-			return
+			return true
 		}
 		if _, err := database.Pool.Exec(ctx, `update route_roster set sent_at = now(), expires_at = now() + interval '1 hour'`); err != nil {
 			t.Errorf("renew the listener record: %v", err)
 		}
-	})
-	return refresh, runs
+		return true
+	}, runs
 }

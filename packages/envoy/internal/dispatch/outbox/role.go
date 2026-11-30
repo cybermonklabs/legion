@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -17,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 )
@@ -80,6 +78,15 @@ type roleForward struct {
 	// batch's own keep and a fallback row's, and the attempt after the one whose copy expired for
 	// a keep the expiry pass makes again (keepExpiredCopiesAgain). Every other forward ignores it.
 	keepAttempt int
+}
+
+// reachesHolder reports whether f would reach its holder with a copy of its own: a holder is known,
+// and f keeps nothing for a role nobody holds, skips nothing and is not held pending. It is what a
+// forward must be for the holder's sight to be judged (withholdUnseenHolders,
+// withholdFromUnseenHolder) and for it to be held as a row past its mention bound
+// (holdsTheForwardAsARow).
+func (f *roleForward) reachesHolder() bool {
+	return f.holder != "" && f.keptFor == "" && f.skip == "" && f.err == nil
 }
 
 // errStaleRoleResolution is a forward whose resolution was roles.ForwardFenceAge old or older when
@@ -284,124 +291,6 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent, re
 			}
 		}
 	}
-}
-
-// errNoSightReader is a role forward's holder judged with no store in Deps to read its sight from.
-var errNoSightReader = errors.New("the outbox has no store to read the holder's sight from")
-
-// heldUnseen is the skip of a role forward whose holder may not be shown the event's project.
-const heldUnseen = "the role's holder does not see the event's project"
-
-// withholdUnseenHolders judges the holder of every role forward of events that would reach one
-// (resolveRoleHolders) by the rule every session's own copy is judged by (destinations.withheld,
-// access.SessionSeesProjectClause): a holder that may not be shown the event's project is sent
-// nothing, and the forward counts as reached (roleForward.skip), as one to the event's own actor
-// does, so the event is published and the role's later events are not held back for it. The sight
-// of every such holder for every such event's project is read in one statement on the outbox's
-// pool, under its gate, and once more, after the listener is asked again with the gate free, where
-// the verdict depended on a list of an expired listener record (readSight). A read that fails, or a
-// Deps with no store, leaves each forward it would have judged pending with nothing sent
-// (roleForward.err, heldStateUnresolved), backed off and resolved again, as a holder whose claim
-// could not be read is, and a listener record that stays expired leaves so each forward whose
-// verdict depends on a list of it alone (sightOf). A forward the event already reached, one kept
-// for a role nobody holds (whose handover judges the holder it reaches, handOverKeptCopy), and one
-// that sends nothing whatever is judged by nothing here, nor is an event that names no project
-// (destinations.withheld).
-//
-// A withheld forward is logged with the event, the project, the role and the holder, at Info.
-func withholdUnseenHolders(ctx context.Context, deps Deps, events []*batchEvent) {
-	var judged []*destination
-	var owners []*batchEvent
-	holders, projects := map[string]struct{}{}, map[string]struct{}{}
-	for _, event := range events {
-		if event.event.Project == "" {
-			continue
-		}
-		for index := range event.destinationsOf {
-			dest := &event.destinationsOf[index]
-			forward := dest.forward
-			if forward == nil || forward.holder == "" || forward.keptFor != "" || forward.skip != "" || forward.err != nil {
-				continue
-			}
-			if _, reached := event.delivered[dest.subject]; reached {
-				continue
-			}
-			judged = append(judged, dest)
-			owners = append(owners, event)
-			holders[forward.holder] = struct{}{}
-			projects[event.event.Project] = struct{}{}
-		}
-	}
-	if len(judged) == 0 {
-		return
-	}
-	sight, read := access.SessionSight{}, errNoSightReader
-	if deps.Store != nil {
-		sight, read = readSight(ctx, deps, slices.Sorted(maps.Keys(holders)), slices.Sorted(maps.Keys(projects)))
-	}
-	for index, dest := range judged {
-		forward, event := dest.forward, owners[index]
-		sees, err := sightOf(sight, read, forward.holder, event.event.Project)
-		forward.judgeHolderSight(sees, err, "project ", event.event.Project, slog.Int64("event", event.event.ID), event.event.Project, dest.role)
-	}
-}
-
-// judgeHolderSight records the verdict on forward's holder over project, the project of event
-// that a copy for role would carry: a sight that could not be read (err) leaves the forward pending
-// with nothing sent (heldStateUnresolved), its roleForward.err naming what the read was of (of and
-// name), and a holder that does not see project skips it (heldUnseen), logged at Info.
-func (forward *roleForward) judgeHolderSight(sees bool, err error, of, name string, event slog.Attr, project, role string) {
-	switch {
-	case err != nil:
-		forward.heldState = heldStateUnresolved
-		forward.err = fmt.Errorf("read whether the role's holder %s sees %s%s: %w", forward.holder, of, name, err)
-	case !sees:
-		forward.skip = heldUnseen
-		slog.Info(withheldLog, event, "project", project, "role", role, "session", forward.holder)
-	}
-}
-
-// withholdFromUnseenHolder judges the holder forward names, a live holder of role that a copy of
-// item would reach outside a batch's own read of its holders - the handover behind a keep
-// (handOverKeptCopy) and the expiry pass's forward of a copy whose keep ended
-// (keepExpiredCopiesAgain) - as withholdUnseenHolders judges a batch's forwards: a holder that may
-// not be shown the project the event names (carriedProject) is sent nothing, the forward reached
-// with nothing sent (heldUnseen), logged at Info; a payload whose project cannot be read, a Deps
-// with no store and a sight that could not be judged leave the forward pending with nothing sent
-// (heldStateUnresolved). The sight is read in one statement on the outbox's pool under its gate,
-// and again after the listener is asked where the verdict depended on a list of an expired
-// listener record (readSight). A forward that keeps, skips or is pending already, and an event
-// that names no project, are judged by nothing here.
-func withholdFromUnseenHolder(ctx context.Context, deps Deps, role string, item contracts.Envelope, forward *roleForward) {
-	if forward.holder == "" || forward.keptFor != "" || forward.skip != "" || forward.err != nil {
-		return
-	}
-	project, err := carriedProject(item)
-	if err == nil && project == "" {
-		return
-	}
-	sees := false
-	switch {
-	case err != nil:
-	case deps.Store == nil:
-		err = errNoSightReader
-	default:
-		sight, read := readSight(ctx, deps, []string{forward.holder}, []string{project})
-		sees, err = sightOf(sight, read, forward.holder, project)
-	}
-	forward.judgeHolderSight(sees, err, "the project of ", item.EventID, slog.String("event", item.EventID), project, role)
-}
-
-// carriedProject is the project the event item carries names in its payload (model.Event.Project),
-// "" for an event of no project. A payload that does not decode answers an error.
-func carriedProject(item contracts.Envelope) (string, error) {
-	var carried struct {
-		Project string `json:"project"`
-	}
-	if err := json.Unmarshal([]byte(item.Payload), &carried); err != nil {
-		return "", fmt.Errorf("read the project of %s: %w", item.EventID, err)
-	}
-	return carried.Project, nil
 }
 
 // resolveRoles resolves the holder of each of names, once per role and every role at once,
@@ -667,7 +556,7 @@ func roleCopyWaitsForAMention(event *batchEvent, dest destination) bool {
 // again after mentionPendingDelay, and the hold made again then.
 func holdsTheForwardAsARow(ctx context.Context, deps Deps, event *batchEvent, dest *destination) bool {
 	forward := dest.forward
-	if forward.keptFor != "" || forward.skip != "" || forward.err != nil || forward.holder == "" {
+	if !forward.reachesHolder() {
 		return false
 	}
 	if _, reached := event.delivered[dest.subject]; reached {

@@ -8,16 +8,13 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"sync/atomic"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // lookup answers the reads an event's destinations depend on: an ask's followers in the order they
@@ -53,105 +50,6 @@ type lookup interface {
 	// (access.SessionSeesProjectClause). A pair the batch did not judge is an error, never an
 	// answer.
 	sees(sessionID, project string) (bool, error)
-}
-
-// ListenerRefresh is the API's refresh of the stored listener record (route_roster), which every
-// outbox read of a session's sight runs where a verdict depended on a list of a record that had
-// expired, before it reads the sight again (settle): a list decides which private projects a
-// session is shown (access.SightListSQL), and a record past its expires_at lists nothing.
-// cmd/dispatch builds the outbox before it registers the API, so it gives the outbox an empty one
-// and binds the API's refresh into it once the API is registered (Bind). Until then it refreshes
-// nothing, and a pair whose verdict depends on a list of an expired record is not judged: that
-// destination is sent nothing and its event backs off, as when the listener does not answer. A
-// Deps with none, as this package's tests build theirs, refreshes nothing and judges each pair by
-// the record as it stands.
-type ListenerRefresh struct {
-	bound atomic.Pointer[func(context.Context)]
-}
-
-// Bind sets refresh, which asks the listener again and stores its answer for every process: the
-// API's own (api.Background's RefreshListenerRecord).
-func (l *ListenerRefresh) Bind(refresh func(context.Context)) {
-	l.bound.Store(&refresh)
-}
-
-// errListenerRecordExpired is a pair's sight not judged because its verdict depends on a listener
-// list and the stored listener record holds no answer that has not expired, even once the listener
-// was asked again (ListenerRefresh.settle).
-var errListenerRecordExpired = errors.New("the stored listener record has expired and asking the listener again did not renew it, so the session's list could not be read")
-
-// settle answers sight, one read of sessions' sight (access.ReadSessionSight), as the outbox judges
-// by it. Where a verdict of it depended on a list of a listener record that had expired, it runs
-// the bound refresh (askAgain) and answers what reread reads then, whose ListExpired holds each
-// pair whose verdict still depends on a list of an expired record: each caller takes such a pair
-// alone as a sight it could not read (errListenerRecordExpired, sightOf). Where no verdict depended
-// on a list it asks nothing. A nil ListenerRefresh answers sight with no pair held unjudged; one
-// not bound yet asks nothing and answers sight as it was read.
-func (l *ListenerRefresh) settle(ctx context.Context, sight access.SessionSight, reread func() (access.SessionSight, error)) (access.SessionSight, error) {
-	if l == nil {
-		sight.ListExpired = nil
-		return sight, nil
-	}
-	if len(sight.ListExpired) == 0 || !l.askAgain(ctx) {
-		return sight, nil
-	}
-	return reread()
-}
-
-// askAgain runs the bound refresh, and reports false, running nothing, before Bind. Every caller
-// runs it with no outbox lock or gate held (lanes.statement), holding no connection: the refresh
-// may wait on the listener for the API's whole fetch bound, and the gate, the one statement at a
-// time of every batch of a scan, is held around the outbox pool's statements alone. The refresh
-// reads and writes the record on the API's pool under a mark of its own
-// (store.ForConcurrentWorker): the batches of a scan share one mark of the one-connection-per-caller
-// rule, so a statement another batch runs beside the refresh once the gate is free would otherwise
-// have the refresh's statements refused (store.ErrNestedAcquire).
-func (l *ListenerRefresh) askAgain(ctx context.Context) bool {
-	refresh := l.bound.Load()
-	if refresh == nil {
-		return false
-	}
-	(*refresh)(store.ForConcurrentWorker(ctx))
-	return true
-}
-
-// readSight is every outbox read of which of sessions see which of projects but the batch's own
-// (lookups.loadSight, lookups.settleSight): one statement on deps's pool under its gate
-// (readSightOnce), judged as settle judges it, so where a verdict depended on a list of an expired
-// listener record the listener is asked again, with the gate free, and the statement run once
-// more. Its caller judges each pair by what it answers (sightOf).
-func readSight(ctx context.Context, deps Deps, sessions, projects []string) (access.SessionSight, error) {
-	read := func() (access.SessionSight, error) { return readSightOnce(ctx, deps, sessions, projects) }
-	sight, err := read()
-	if err == nil {
-		sight, err = deps.ListenerRefresh.settle(ctx, sight, read)
-	}
-	return sight, err
-}
-
-// readSightOnce is one read of which of sessions see which of projects (access.ReadSessionSight)
-// on deps's pool, under its gate (lanes.statement).
-func readSightOnce(ctx context.Context, deps Deps, sessions, projects []string) (access.SessionSight, error) {
-	var sight access.SessionSight
-	err := deps.lanes.statement(func() error {
-		var read error
-		sight, read = access.ReadSessionSight(ctx, deps.Store.Pool, sessions, projects)
-		return read
-	})
-	return sight, err
-}
-
-// sightOf answers whether session sees project by sight, a read that answered err (readSight):
-// err where the read failed, and errListenerRecordExpired where that pair's verdict still depends
-// on a list of an expired listener record (access.SessionSight.ListExpired), each seeing nothing.
-func sightOf(sight access.SessionSight, err error, session, project string) (bool, error) {
-	switch {
-	case err != nil:
-		return false, err
-	case sight.ListExpired[project][session]:
-		return false, errListenerRecordExpired
-	}
-	return sight.Sees[project][session], nil
 }
 
 // wanted is the lookup a batch's first pass over its events runs: it answers nothing and records
@@ -250,7 +148,8 @@ func (e *unansweredRecipients) Unwrap() error { return e.err }
 // which the column it is read from refuses (validIDs; a thread's is not failed but has no entry),
 // or an id whose recipient read failed (loadRecipients) - keyed by its kind and that same key,
 // with the error the event's destinations then report. sight is what the batch read of its
-// sessions' sight (loadSight), as settleSight judged it, and nil before that read.
+// sessions' sight (readLookups), and nil for a lookups read alone (loadLookups), whose sees then
+// answers an error for every pair (batchSight.covers).
 type lookups struct {
 	asks      map[string][]string
 	roots     map[string]json.RawMessage
@@ -265,15 +164,6 @@ type lookups struct {
 	editOnly map[string]struct{}
 	failed   map[string]error
 	sight    *batchSight
-}
-
-// batchSight is one batch's read of which of its sessions see which of its events' projects
-// (lookups.loadSight): read, of every pair of a session of sessions and a project of projects, as
-// lookups.settleSight judged it, whose ListExpired holds, for each project, the sessions the batch
-// may not judge by it (errListenerRecordExpired).
-type batchSight struct {
-	read               access.SessionSight
-	sessions, projects map[string]struct{}
 }
 
 func (l *lookups) followers(askID string) ([]string, error) {
@@ -356,91 +246,6 @@ func (l *lookups) threadLeaves(commentID string) ([]string, error) {
 }
 
 func (l *lookups) judgedBy(string) {}
-
-// sees answers from the batch's read of its sessions' sight (loadSight, settleSight). A pair that
-// read did not cover, and one whose verdict still depends on a list of an expired listener record
-// (errListenerRecordExpired), answer an error, never a verdict. Before that read every session is
-// seen, as the first pass (wanted) answers it: resolveDestinations reads the sight before the pass
-// that acts on an answer, and a lookups read alone (loadLookups), as this package's tests read
-// one event's, judges no session.
-func (l *lookups) sees(sessionID, project string) (bool, error) {
-	if l.sight == nil {
-		return true, nil
-	}
-	_, session := l.sight.sessions[sessionID]
-	_, judged := l.sight.projects[project]
-	switch {
-	case !session || !judged:
-		return false, fmt.Errorf("the batch read no sight of session %s for project %s", sessionID, project)
-	case l.sight.read.ListExpired[project][sessionID]:
-		return false, fmt.Errorf("the batch read no sight of session %s for project %s: %w", sessionID, project, errListenerRecordExpired)
-	}
-	return l.sight.read.Sees[project][sessionID], nil
-}
-
-// answeredSessions is every session a read of l answered, each once: the ask followers, the
-// session authors of thread roots and of messages, the sessions documents credit, the sessions a
-// reply's thread reaches and the sessions primary documents credit. An author that does not decode
-// is left out; its event's destinations end at that read in any case (decodeAuthor).
-func (l *lookups) answeredSessions() map[string]struct{} {
-	sessions := map[string]struct{}{}
-	for _, lists := range []map[string][]string{l.asks, l.documents, l.primaries} {
-		for _, list := range lists {
-			for _, sessionID := range list {
-				sessions[sessionID] = struct{}{}
-			}
-		}
-	}
-	for _, recipients := range l.threads {
-		for _, recipient := range recipients {
-			sessions[recipient.sessionID] = struct{}{}
-		}
-	}
-	for _, raws := range []map[string]json.RawMessage{l.roots, l.messages} {
-		for _, raw := range raws {
-			var author model.Actor
-			if json.Unmarshal(raw, &author) == nil && author.Kind == "session" {
-				sessions[author.ID] = struct{}{}
-			}
-		}
-	}
-	return sessions
-}
-
-// loadSight reads, in one statement on db, which of the sessions the batch's routes named
-// (wanted.sessions) and its reads answered (answeredSessions) see which of the projects its events
-// are judged against (wanted.projects), by the access package's rule (access.ReadSessionSight),
-// and whether that verdict depended on a list of an expired listener record, and records what it
-// read, which settleSight then judges. resolveDestinations runs it right after loadLookups, under
-// the same gate. A batch whose events name no project, or no session, reads nothing.
-func (l *lookups) loadSight(ctx context.Context, db access.Querier, want *wanted) error {
-	sessions := l.answeredSessions()
-	maps.Copy(sessions, want.sessions)
-	read, err := access.ReadSessionSight(ctx, db, slices.Sorted(maps.Keys(sessions)), slices.Sorted(maps.Keys(want.projects)))
-	if err != nil {
-		return err
-	}
-	l.sight = &batchSight{read: read, sessions: sessions, projects: want.projects}
-	return nil
-}
-
-// settleSight judges the sight loadSight read as every outbox read of a sight is judged
-// (ListenerRefresh.settle), once the gate the lookups held is given back: where a verdict of it
-// depended on a list of an expired listener record, the listener is asked again and the sight read
-// once more, under the gate (readSightOnce). A record that stays expired fails no read: the batch
-// may not judge a pair whose verdict depends on a list of it (sees), so that copy alone is
-// withheld and its event backs off (destinations.withheld), and nothing is sent on a list it could
-// not read. A pair whose verdict depends on no list is judged in the same pass.
-func (l *lookups) settleSight(ctx context.Context, deps Deps) error {
-	read, err := deps.ListenerRefresh.settle(ctx, l.sight.read, func() (access.SessionSight, error) {
-		return readSightOnce(ctx, deps, slices.Sorted(maps.Keys(l.sight.sessions)), slices.Sorted(maps.Keys(l.sight.projects)))
-	})
-	if err != nil {
-		return err
-	}
-	l.sight.read = read
-	return nil
-}
 
 // readings is what the batch read of each comment's mentions, in no order: what the holders of
 // the roles their unpinned attempts target are resolved for (resolveUnpinnedRoleMentions). The

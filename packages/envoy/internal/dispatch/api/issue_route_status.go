@@ -263,15 +263,16 @@ func (s *server) routeRosterOrUnknown(ctx context.Context) routeRoster {
 // refreshListenerRecord asks the listener again where the stored listener answer (route_roster)
 // has passed its expires_at, in this process's one fetch, and stores what it answers for every
 // process (readRouteRoster): it is Background.RefreshListenerRecord, which the outbox runs before
-// it judges a session's sight by the list of a record that had expired (outbox.ListenerRefresh),
-// since the sight rule reads a listener list only from a stored answer that has not passed its
-// expires_at (access.SessionSeesProjectClause). It is the server's own work, which the outbox calls
-// on its own context, so it marks that context as system work (store.WithSystemWork) and its
-// statements on the request store run on the system pool. An end-to-end test process, whose reads
-// keep no stored answer (Deps.ListenerRosterUncached), asks the listener and stores its answer
-// here all the same, as a fetch stores it. A listener that does not answer is stored as the silence
-// it is, which lists no session; a read of the stored answer that fails leaves it as it was, and is
-// logged. A server with no listener or no database refreshes nothing.
+// it judges a session's sight by the list of a record that had expired
+// (outbox.Deps.RefreshListenerRecord), since the sight rule reads a listener list only from a
+// stored answer that has not passed its expires_at (access.SessionSeesProjectClause). It is the
+// server's own work, which the outbox calls on its own context, so it marks that context as system
+// work (store.WithSystemWork) and its statements on the request store run on the system pool. An
+// end-to-end test process, whose reads keep no stored answer (Deps.ListenerRosterUncached), asks
+// the listener and stores its answer here all the same, as a fetch stores it. A listener that does
+// not answer is stored as the silence it is, which lists no session; a read of the stored answer
+// that fails leaves it as it was, and is logged. A server with no listener or no database
+// refreshes nothing.
 func (s *server) refreshListenerRecord(ctx context.Context) {
 	if s.deps.Envoy == nil || s.deps.Store == nil {
 		return

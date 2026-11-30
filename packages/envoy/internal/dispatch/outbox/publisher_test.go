@@ -142,7 +142,7 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 	}
 	want := newWanted()
 	_, _ = eventDestinations(ctx, deps, single, want)
-	found, err := loadLookups(ctx, deps.Store.Pool, want)
+	found, err := readLookups(ctx, deps, want)
 	if err != nil {
 		return err
 	}
@@ -195,6 +195,55 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 		return errMentionPending
 	}
 	return nil
+}
+
+// A batch judges a session's copy only by the sight read beside its lookups (readLookups): a
+// lookups read alone (loadLookups) judges no session, so the copy an event of a project would send
+// to a session's own subject is withheld, and the event's list carries the error that backs it
+// off, never a send. The control reads the same lookups with their sight, and the session, which
+// sees the public project, is sent its copy.
+func TestALookupsReadWithoutItsSightSendsNoSessionACopy(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	route := "session:s1"
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", &route)
+	deps := Deps{Store: database}
+	event := model.Event{
+		ID: 100, IssueKey: new("T-1"), Project: "TT", Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: map[string]any{"id": "00000000-0000-0000-0000-0000000000a1", "body": "Is the order right?"}, Notify: true, CreatedAt: fixtureTime,
+	}
+	item, err := envelope(event, "")
+	if err != nil {
+		t.Fatalf("build the event's envelope: %v", err)
+	}
+	single := &batchEvent{pendingEvent: pendingEvent{event: event, routing: routing{route: &route}}, item: item}
+	want := newWanted()
+	_, _ = eventDestinations(ctx, deps, single, want)
+	session := contracts.LegacyAgentSubject("s1")
+	for _, arm := range []struct {
+		name string
+		read func() (*lookups, error)
+		sent bool
+	}{
+		{name: "lookups read alone", read: func() (*lookups, error) { return loadLookups(ctx, database.Pool, want) }},
+		{name: "lookups read with their sight", read: func() (*lookups, error) { return readLookups(ctx, deps, want) }, sent: true},
+	} {
+		found, err := arm.read()
+		if err != nil {
+			t.Fatalf("%s: %v", arm.name, err)
+		}
+		to, err := eventDestinations(ctx, deps, single, found)
+		listed := slices.ContainsFunc(to.list, func(dest destination) bool { return dest.subject == session })
+		switch {
+		case arm.sent && (!listed || err != nil):
+			t.Fatalf("%s: %s listed %v, error %v; want it sent its copy: the row proves nothing", arm.name, session, listed, err)
+		case !arm.sent && listed:
+			t.Errorf("%s: %s is a destination of the event, want its copy withheld", arm.name, session)
+		case !arm.sent && (err == nil || !strings.Contains(err.Error(), "the batch read no sight of session s1 for project TT")):
+			t.Errorf("%s: the event's list answered %v, want the error that backs it off for the sight it did not read", arm.name, err)
+		}
+	}
 }
 
 // routeTopics runs add, one of an event's route rules, over event with the followers and authors

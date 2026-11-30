@@ -79,7 +79,7 @@ func everyTiedPersonSees(sessionExpr, projectAlias string) string {
 // The clause reads a record past its expires_at as no list at all, and read in the clause's own
 // statement, on its one now(), the second column says whether the clause had a list to read, so it
 // needs no margin: a reader whose verdict of a pair depends on a list and finds the record expired
-// refreshes it and reads again before it judges that pair (the outbox's ListenerRefresh).
+// refreshes it and reads again before it judges that pair (SightListUnread).
 func SightListSQL(sessionExpr, projectAlias string) string {
 	return fragment("SightListSQL", fmt.Sprintf(`%[1]s.visibility = 'private' and %[2]s,
 		coalesce((select answered and expires_at > now() from route_roster), false)`,
@@ -108,16 +108,46 @@ var SessionSightSQL = fragment("SessionSightSQL", `select p.key, s.id, `+
 	cross join unnest($1::text[]) as s(id)
 	where p.key = any($2::text[])`)
 
-// SessionSight is what one read of sessions' sight answers (ReadSessionSight). Sees is, for each
-// project key, the sessions that see it (SessionSeesProjectClause). ListExpired is, for each
-// project key, the sessions whose verdict of it could depend on a listener list while the stored
-// listener record held no answer that had not expired (SightListSQL), so the clause judged that
-// pair by the session's ties alone: a reader that must not judge by a list it could not read
-// refreshes the record and reads again (the outbox's ListenerRefresh), and judges no pair it still
-// holds.
+// SessionSight is what one read of sessions' sight answers (ReadSessionSight), which its reader
+// judges each pair of a session and a project by (Verdict). Sees is, for each project key, the
+// sessions that see it (SessionSeesProjectClause). ListExpired is, for each project key, the
+// sessions whose verdict of it could depend on a listener list while the stored listener record
+// held no answer that had not expired (SightListSQL), so the clause judged that pair by the
+// session's ties alone. A reader with no listener to ask again, which lists nothing, judges by the
+// record as it stands and clears ListExpired where it reads the sight.
 type SessionSight struct {
 	Sees        map[string]map[string]bool
 	ListExpired map[string]map[string]bool
+}
+
+// SightVerdict is what a read of sessions' sight answers of one pair of a session and a project
+// (SessionSight.Verdict).
+type SightVerdict int
+
+const (
+	// SightHidden is a session that may not be shown the project. It is the zero verdict, so a
+	// pair the read marked nothing for reads as hidden.
+	SightHidden SightVerdict = iota
+	// SightSees is a session that may be shown the project.
+	SightSees
+	// SightListUnread is a pair whose verdict rests on a listener list the read could not read
+	// (SessionSight.ListExpired), whatever the clause answered by the session's ties alone. It is
+	// no verdict: its reader refreshes the stored listener record and reads again, and judges by
+	// nothing that rests on that list while the pair still reads so.
+	SightListUnread
+)
+
+// Verdict is the sight's verdict on session over project: SightListUnread where that pair's
+// verdict rests on a listener list of an expired record, else SightSees where the session sees
+// the project, else SightHidden.
+func (s SessionSight) Verdict(session, project string) SightVerdict {
+	switch {
+	case s.ListExpired[project][session]:
+		return SightListUnread
+	case s.Sees[project][session]:
+		return SightSees
+	}
+	return SightHidden
 }
 
 // ReadSessionSight answers, in one statement (SessionSightSQL), which of sessions see which of

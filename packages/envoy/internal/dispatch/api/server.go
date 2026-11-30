@@ -926,8 +926,9 @@ type Background struct {
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
 	// RefreshListenerRecord asks the listener again where the stored listener answer
 	// (route_roster) has passed its expires_at, and stores its answer for every process
-	// (refreshListenerRecord). cmd/dispatch binds it into the outbox (outbox.ListenerRefresh),
-	// which runs it before it judges a session's sight by the list of a record that had expired.
+	// (refreshListenerRecord). cmd/dispatch binds it into the outbox
+	// (outbox.Deps.RefreshListenerRecord), which runs it before it judges a session's sight by the
+	// list of a record that had expired.
 	RefreshListenerRecord func(context.Context)
 	// AccessChanged asks every open live socket to resolve its caller again now (watchSight), which
 	// ends each subscription of a socket whose caller came to see otherwise. cmd/dispatch calls it on

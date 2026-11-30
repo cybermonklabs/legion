@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
-	"slices"
 	"strings"
 	"time"
 
@@ -1833,91 +1831,6 @@ func fallbackCopyWithdrawn(ctx context.Context, deps Deps, held fallbackCopy) (b
 // for the role's next holder, which reaches no session yet (roleForward).
 func fallbackCopyKey(subject string, forward *roleForward) string {
 	return destination{subject: subject, forward: forward}.key()
-}
-
-// fallbackSight is what one fallback pass read of whether the sessions its copies reach may be
-// shown their events' projects (readSight): one statement, before the pass decides any row, over
-// every session whose own topic a claimed row of a judged event is bound for and every project
-// those rows' events name (fallbackEvent.judged), as a batch reads its sessions' sight in one
-// statement (lookups.loadSight), and one more once the listener is asked again where the verdict
-// depended on a list of an expired listener record. A session the pass names only as it decides a
-// row - a role destination's holder - is read then, alone, and kept for the pass's later rows. A
-// read that failed answers its error to every row that asks after it, and a pair whose verdict
-// still depends on a list of an expired listener record answers errListenerRecordExpired to its
-// own rows alone (sightOf), each of which counts an attempt on the row and backs it off, as any
-// decision that fails does. A pass none of whose events is judged reads nothing.
-type fallbackSight struct {
-	ctx  context.Context
-	deps Deps
-	read map[[2]string]pairSight
-	// askedAgain is whether a read of the pass has asked the listener again (readSight), or found
-	// no refresh bound to ask, and still left a pair unjudged: the pass's later reads then read
-	// once (readSightOnce), so a pass asks a listener that does not answer at most once.
-	askedAgain bool
-	err        error
-}
-
-// pairSight is what a read answered of one pair of a session and a project (sightOf).
-type pairSight struct {
-	sees bool
-	err  error
-}
-
-// newFallbackSight is the pass's fallbackSight, the own sessions of its rows of judged events
-// read.
-func newFallbackSight(ctx context.Context, deps Deps, copies []fallbackCopy, events map[int64]fallbackEvent) *fallbackSight {
-	sight := &fallbackSight{ctx: ctx, deps: deps, read: map[[2]string]pairSight{}}
-	sessions, projects := map[string]struct{}{}, map[string]struct{}{}
-	for _, held := range copies {
-		event, found := events[held.eventID]
-		session, ofASession := strings.CutPrefix(held.destination, contracts.AgentTopicPrefix)
-		if !found || !ofASession || !event.judged() {
-			continue
-		}
-		sessions[session] = struct{}{}
-		projects[event.event.Project] = struct{}{}
-	}
-	sight.load(slices.Sorted(maps.Keys(sessions)), slices.Sorted(maps.Keys(projects)))
-	return sight
-}
-
-// load reads the sight of every session of sessions for every project of projects (readSight, or
-// readSightOnce once the pass has asked the listener again), and keeps what it answered of every
-// pair it read.
-func (s *fallbackSight) load(sessions, projects []string) {
-	if len(sessions) == 0 || len(projects) == 0 || s.err != nil {
-		return
-	}
-	read := readSight
-	if s.askedAgain {
-		read = readSightOnce
-	}
-	seen, err := read(s.ctx, s.deps, sessions, projects)
-	if err != nil {
-		s.err = err
-		return
-	}
-	s.askedAgain = s.askedAgain || len(seen.ListExpired) > 0
-	for _, session := range sessions {
-		for _, project := range projects {
-			sees, err := sightOf(seen, nil, session, project)
-			s.read[[2]string{session, project}] = pairSight{sees: sees, err: err}
-		}
-	}
-}
-
-// sees answers whether session may be shown project's events, reading the pair alone where the
-// pass has not read it yet.
-func (s *fallbackSight) sees(session, project string) (bool, error) {
-	pair := [2]string{session, project}
-	if _, read := s.read[pair]; !read {
-		s.load([]string{session}, []string{project})
-		if s.err != nil {
-			return false, s.err
-		}
-	}
-	seen := s.read[pair]
-	return seen.sees, seen.err
 }
 
 // copyHolder is the earlier event of its owner a copy of the comment whose comment.created event

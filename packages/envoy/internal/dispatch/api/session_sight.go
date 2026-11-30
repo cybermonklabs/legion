@@ -34,11 +34,11 @@ import (
 // The session's sight is the session's, never the writer's: it is read as the server, on the
 // system store before the write's transaction opens (readSight), or as the owner inside it where
 // the session is known only there, as a reply's inherited target is (refuseSessionOutsideProjectIn).
-// A verdict that depends on a listener list of a stored listener record that has expired
-// (access.SessionSight.ListExpired) has the record refreshed first, never inside a transaction,
-// and is read again; one that still depends on an expired list is refused 503 ENVOY_UNAVAILABLE,
-// with nothing written. With no listener configured, which lists nothing, the record is judged as
-// it stands.
+// A verdict that rests on a listener list of a stored listener record that has expired
+// (access.SightListUnread) has the record refreshed first, never inside a transaction, and is
+// read again; one that still rests on an expired list is refused 503 ENVOY_UNAVAILABLE, with
+// nothing written. With no listener configured, which lists nothing, the record is judged as it
+// stands (readSightOn).
 //
 // What no writer asks for at the moment of the send - a mention's or a message's send made after
 // its write, by its sender's lane, a Retry or the delivery sweep, a role whose holder the send's
@@ -155,24 +155,34 @@ func (s *server) deliveryProject(ctx context.Context, issueKey, artifactID *stri
 	return projectOf(ctx, pool, issueKey, artifactID)
 }
 
-// readSight is which of sessions see project, read as the server in one statement
-// (access.ReadSessionSight), with the stored listener record refreshed first and read again where
-// a verdict depends on a list of a record that has expired (refreshSightRecord): a write judged
-// before its transaction opens, and a send. A verdict still in ListExpired after that is one whose
-// list Dispatch could not read, as when the listener does not answer, and its caller judges by
-// nothing that rests on that list. With no listener configured it refreshes nothing, and no
-// verdict reads as expired (sightRefusal, withheldFromSession).
+// readSight is which of sessions see project, read as the server in one statement (readSightOn),
+// with the stored listener record refreshed first and read again where a verdict rests on a list
+// of a record that has expired (refreshSightRecord): a write judged before its transaction opens,
+// and a send. A verdict still list unread after that is one whose list Dispatch could not read,
+// as when the listener does not answer, and its caller judges by nothing that rests on that list.
 func (s *server) readSight(ctx context.Context, sessions []string, project string) (access.SessionSight, error) {
 	pool, err := s.sightPool()
 	if err != nil {
 		return access.SessionSight{}, err
 	}
-	sight, err := access.ReadSessionSight(ctx, pool, sessions, []string{project})
-	if err != nil || s.deps.Envoy == nil || len(sight.ListExpired[project]) == 0 {
+	sight, err := s.readSightOn(ctx, pool, sessions, project)
+	if err != nil || len(sight.ListExpired[project]) == 0 {
 		return sight, err
 	}
 	s.refreshSightRecord(ctx)
-	return access.ReadSessionSight(ctx, pool, sessions, []string{project})
+	return s.readSightOn(ctx, pool, sessions, project)
+}
+
+// readSightOn is which of sessions see project, read through q in one statement
+// (access.ReadSessionSight), as every judgement of the api reads it (readSight,
+// refuseSessionOutsideProjectIn). With no listener configured, which lists nothing and so has no
+// list to read again, the record is judged as it stands: no verdict reads as list unread.
+func (s *server) readSightOn(ctx context.Context, q access.Querier, sessions []string, project string) (access.SessionSight, error) {
+	sight, err := access.ReadSessionSight(ctx, q, sessions, []string{project})
+	if err == nil && s.deps.Envoy == nil {
+		sight.ListExpired = nil
+	}
+	return sight, err
 }
 
 // refreshSightRecord asks the listener again for the stored listener record, where it has expired
@@ -213,17 +223,17 @@ func (s *server) refreshBeforeSightInTransaction(ctx context.Context) {
 }
 
 // sightRefusal is the refusal of a write that gives session work of project, or sends it one of
-// project's items, by sight, one read of the session's sight of project: 503 ENVOY_UNAVAILABLE,
-// which a later try outlasts, where the verdict depends on a listener list Dispatch could not read
-// (ListExpired), since neither a refusal nor the write may rest on that list; nil where the
-// session sees project; and 403 SESSION_OUTSIDE_PROJECT otherwise, naming the session, the project
-// and what proves a session's sight of it, so the writer can put that right. With no listener
-// configured the record is judged as it stands.
+// project's items, by sight, one read of the session's sight of project (readSight, readSightOn),
+// by its verdict: 503 ENVOY_UNAVAILABLE, which a later try outlasts, where the verdict rests on a
+// listener list Dispatch could not read (access.SightListUnread), since neither a refusal nor the
+// write may rest on that list; nil where the session sees project; and 403
+// SESSION_OUTSIDE_PROJECT otherwise, naming the session, the project and what proves a session's
+// sight of it, so the writer can put that right.
 func (s *server) sightRefusal(sight access.SessionSight, session, project, what string) error {
-	switch {
-	case s.deps.Envoy != nil && sight.ListExpired[project][session]:
+	switch sight.Verdict(session, project) {
+	case access.SightListUnread:
 		return errorf(apicode.EnvoyUnavailable, sessionSightListExpiredText, session, project)
-	case sight.Sees[project][session]:
+	case access.SightSees:
 		return nil
 	}
 	return errorf(apicode.SessionOutsideProject, sessionOutsideProjectText, session, project, what, project, project)
@@ -275,7 +285,7 @@ func (s *server) refuseSessionOutsideProjectIn(ctx context.Context, tx pgx.Tx, s
 	var sight access.SessionSight
 	if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
 		var err error
-		sight, err = access.ReadSessionSight(ctx, tx, []string{session}, []string{project})
+		sight, err = s.readSightOn(ctx, tx, []string{session}, project)
 		return err
 	}); err != nil {
 		return err
@@ -367,12 +377,11 @@ func (s *server) judgeMessageTarget(
 // message or a file of an agent's conversation. A sight that could not be read withholds the send
 // too, under sightUnreadPrefix, which a later try outlasts, rather than for good.
 //
-// Where the verdict depends on a listener list and the stored listener record has expired, the
+// Where the verdict rests on a listener list and the stored listener record has expired, the
 // record is refreshed first (readSight): a send of the sender's lane, a Retry or the delivery sweep
 // has no request whose reader refreshed it. A record still expired after the refresh, as when the
 // listener does not answer, is a list Dispatch could not read, so the send fails under
-// listenerUnreachablePrefix, which a later try outlasts (retryableDeliveryFailure). With no
-// listener configured the record is judged as it stands.
+// listenerUnreachablePrefix, which a later try outlasts (retryableDeliveryFailure).
 func (s *server) withheldFromSession(ctx context.Context, session string, issueKey, artifactID *string) string {
 	project, err := s.deliveryProject(ctx, issueKey, artifactID)
 	if err != nil {
@@ -382,13 +391,14 @@ func (s *server) withheldFromSession(ctx context.Context, session string, issueK
 		return ""
 	}
 	sight, err := s.readSight(ctx, []string{session}, project)
-	switch {
-	case err != nil:
+	if err != nil {
 		return sightUnreadPrefix + "could not read whether session " + session + " sees project " + project + ", so nothing was sent: " + err.Error()
-	case s.deps.Envoy != nil && sight.ListExpired[project][session]:
+	}
+	switch sight.Verdict(session, project) {
+	case access.SightListUnread:
 		return listenerUnreachablePrefix + "the stored listener record has expired and the listener did not answer again, " +
 			"so Dispatch could not read whether session " + session + " sees project " + project + " and sent nothing"
-	case !sight.Sees[project][session]:
+	case access.SightHidden:
 		return projectWithheldPrefix + "session " + session + " does not see project " + project + ", so nothing was sent"
 	}
 	return ""
