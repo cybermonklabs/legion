@@ -1,5 +1,5 @@
 kind: Added
-body: "When the daemon records the merge of a pull request, it writes a `base-merged` notice for each open pull request of another issue that it records on the merged pull request's branch, to that issue's architect, naming both pull requests: the architect of stacked work waits in `accepting` for that merge, and nothing else tells it of that merge. The notice is written once for each merge, in every phase of the merged issue, and moves no phase, slot or hold. No earlier release decodes the kind, so a rollback deletes its queued rows first (`docs/kubernetes.md`, \"Rolling back the release that tells an architect its base merged\")."
+body: "When the daemon records the merge of a pull request, it writes a `base-merged` notice for each open pull request on the merged pull request's branch whose issue it records on that repository, to that issue's architect, naming both pull requests: the architect of stacked work waits in `accepting` for that merge, and nothing else tells it of that merge. The notice is written once for each merge, in every phase of the merged issue, and moves no phase, slot or hold. No earlier release decodes the kind, so a rollback deletes its queued rows first (`docs/kubernetes.md`, \"Rolling back the release that tells an architect its base merged\")."
 time: 2026-11-30T15:36:07Z
 custom:
     Issue: INFRA-5518
