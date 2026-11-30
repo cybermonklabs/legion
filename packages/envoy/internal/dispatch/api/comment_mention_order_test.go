@@ -284,7 +284,7 @@ func orderOfTheAPISend(t *testing.T) {
 	rig.endIssueWaits(t, "end the waits of the comment's event and the mention's receipt")
 	rig.wakeOutbox(t)
 
-	rig.checkOrder(t, mention, comment, mentionChannel, rig.attemptsSettled)
+	rig.checkOrder(t, mention, comment, mentionChannel)
 }
 
 // orderOfTheFallbackCopy is the row of the outbox's fallback copy of the mention behind a
@@ -354,21 +354,15 @@ func orderOfTheFallbackCopy(t *testing.T) {
 	rig.makeFallbackDue(t, mention, "end the mention's fallback row's wait")
 	rig.wakeOutbox(t)
 	// The woken scan held the comment's own event back again, for the outbox's pending delay,
-	// before the pass after it published the copy. Once the row has settled - the copy out behind
-	// event 1, the mention's attempt already failed - that wait ends too and the outbox is woken
-	// once more, so the scan publishes the comment's event now.
-	testwait.Until(t, "the mention's fallback row settled (its rows)", func() (string, bool) {
-		rows := fallbackCopiesOf(t, rig.database, mention)
-		settled := len(rows) > 0
-		for _, row := range rows {
-			settled = settled && row.settled
-		}
-		return fmt.Sprintf("%+v", rows), settled
-	})
+	// before the pass after it published the copy. Once the comment's one fallback row, at s1's
+	// own subject, has settled - the copy out behind event 1, the mention's attempt already failed -
+	// that wait ends too and the outbox is woken once more, so the scan publishes the comment's
+	// event now.
+	awaitFallbackCopies(t, rig.database, mention, []string{contracts.LegacyAgentSubject("s1")}, true)
 	rig.endEventWait(t, comment, "end the comment's event's wait")
 	rig.wakeOutbox(t)
 
-	rig.checkOrder(t, mention, comment, contracts.LegacyAgentSubject("s1"), rig.attemptsAndCopiesSettled)
+	rig.checkOrder(t, mention, comment, contracts.LegacyAgentSubject("s1"))
 }
 
 // orderOfThePublishedEvent is the control: the stream captures the topic family, so event 1 is
@@ -379,7 +373,7 @@ func orderOfThePublishedEvent(t *testing.T) {
 	rig.awaitFirstPublished(t)
 	mention, comment := rig.postMention(t)
 
-	rig.checkOrder(t, mention, comment, mentionChannel, rig.attemptsSettled)
+	rig.checkOrder(t, mention, comment, mentionChannel)
 }
 
 // orderRig is one row of TestAMentionCopyKeepsTheIssueOrder: the server and the store behind it,
@@ -539,32 +533,16 @@ func (rig *orderRig) makeFallbackDue(t *testing.T, mention, what string) {
 	}
 }
 
-// attemptsSettled reports whether no attempt of comment mention is still pending, read once
-// (attemptsSettled over the attempts the comment committed with).
-func (rig *orderRig) attemptsSettled(t *testing.T, mention string) bool {
+// checkOrder waits until every event of the issue is published and every attempt of the mention
+// has settled (none pending, at least one), and then checks the order s1 took them in: event 1
+// first and the comment's event after it, the comment's one copy on s1's own channels coming on
+// channel - the listener's mention (mentionChannel), or the outbox's publish of the fallback row to
+// s1's own subject.
+func (rig *orderRig) checkOrder(t *testing.T, mention string, comment int64, channel string) {
 	t.Helper()
-	return attemptsSettled(waitForCommentDeliveries(t, rig.database, mention, "the mention's attempts", func([]model.CommentDelivery) bool { return true }))
-}
-
-// attemptsAndCopiesSettled reports whether no attempt of comment mention is still pending and the
-// outbox has settled every fallback row it holds for the comment.
-func (rig *orderRig) attemptsAndCopiesSettled(t *testing.T, mention string) bool {
-	t.Helper()
-	settled := rig.attemptsSettled(t, mention)
-	for _, row := range fallbackCopiesOf(t, rig.database, mention) {
-		settled = settled && row.settled
-	}
-	return settled
-}
-
-// checkOrder waits until every event of the issue is published and the mention settled, as
-// settled reads it, and then checks the order s1 took them in: event 1 first and the comment's
-// event after it, the comment's one copy on s1's own channels coming on channel - the listener's
-// mention (mentionChannel), or the outbox's publish of the fallback row to s1's own subject.
-func (rig *orderRig) checkOrder(t *testing.T, mention string, comment int64, channel string, settled func(t *testing.T, mention string) bool) {
-	t.Helper()
-	waitUntil(t, "every event of the issue published and the mention settled", func() bool {
-		return settled(t, mention) && unpublishedEvents(t, rig.database, rig.issue) == 0
+	waitUntil(t, "every event of the issue published and every attempt of the mention settled", func() bool {
+		return attemptsSettled(waitForCommentDeliveries(t, rig.database, mention, "the mention's attempts", func([]model.CommentDelivery) bool { return true })) &&
+			unpublishedEvents(t, rig.database, rig.issue) == 0
 	})
 
 	taken, own := rig.view.order([]int64{rig.first, comment}, map[string]int64{orderMentionBody: comment}, comment)
