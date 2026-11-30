@@ -482,6 +482,19 @@ func NamedSteps(steps []PlanStep) []plan.Step {
 	return named
 }
 
+// Block returns the task attributes stored on this row. NamedSteps reads the steps from separate rows.
+func (t *PlanTask) Block() plan.Task {
+	return plan.Task{
+		ID:        t.Task,
+		Needs:     t.Needs,
+		PartOf:    t.PartOf,
+		ParentRef: t.ParentRef,
+		Owner:     t.OwnerRole,
+		Merges:    t.Merges,
+		Text:      t.BlockText,
+	}
+}
+
 // Line is the line of phases a task on steps walks (plan.Line): the phase each step's role runs
 // as (plan.RunsAs) in the steps' order, step for a role the deployment defines, then the retro and
 // the merge where the task merges (merges: it is its plan's task that merges, MergingTask).

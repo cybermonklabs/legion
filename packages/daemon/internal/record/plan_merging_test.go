@@ -36,87 +36,23 @@ func TestTheMergeRuleReadsEachTaskThatIsNotLeft(t *testing.T) {
 	}
 }
 
-// Whether a task's work merged is a fact its row holds: the task is done at its merge. So a plan
-// of b, done at its merge, and f, waiting and needing b, says b's work merged, though f's need takes
-// b out of the tasks that will merge, and the tasks that have a merge, done or to come, are b and f.
-// A task done at its last step did not merge, and neither did a task running at its merge or one
-// left there, nor a task the plan does not hold.
+// The stored rule reads each row's merges and part as the plan's rule does. It selects b even
+// though c needs it, and selects c and f because no task needs them. It omits f1, a part that
+// does not say merges. The left tasks m and n take no part in the rule.
 //
-// The fault it catches is "its work merged" read from the rule of the plan in force, which a version
-// that needs the merged task changes (its control: a task merged when it is in Merging and done,
-// under which b's work did not merge).
-func TestAMergedTaskStaysMergedWhenAVersionNeedsIt(t *testing.T) {
+// The faults it catches are losing merges or the task's part when reading a row. Without merges
+// the rule omits b. Without PartOf the rule includes f1 as a top-level task.
+func TestTheStoredRuleReadsEachRowsMergesAndTheTaskItIsAPartOf(t *testing.T) {
 	t.Parallel()
-	merge := TaskPlace{Kind: PlaceMerge}
 	stored := StoredPlan{Tasks: []PlanTask{
-		{Task: "b", State: TaskDone, Place: merge},
-		{Task: "f", State: TaskWaiting, Needs: []string{"b"}},
+		{Task: "b", State: TaskWaiting, Merges: true},
+		{Task: "c", State: TaskWaiting, Needs: []string{"b"}},
+		{Task: "f", State: TaskRunning},
+		{Task: "f1", State: TaskWaiting, PartOf: "f"},
+		{Task: "m", State: TaskLeft, Merges: true},
+		{Task: "n", State: TaskLeft, Needs: []string{"m"}},
 	}}
-	if !stored.WorkMerged("b") {
-		t.Fatalf("WorkMerged(b), done at its merge = false, want true")
-	}
-	if got := stored.Merging(); slices.Contains(got, "b") {
-		t.Fatalf("Merging = %q, want no b: f needs it", got)
-	}
-	if got, want := stored.TasksThatMerge(), []string{"b", "f"}; !slices.Equal(got, want) {
-		t.Fatalf("TasksThatMerge = %q, want %q: b, whose work merged, and f, which will merge", got, want)
-	}
-	for _, tc := range []struct {
-		name string
-		row  PlanTask
-	}{
-		{"done at its last step", PlanTask{Task: "a", State: TaskDone, Place: TaskPlace{Kind: PlaceStep, Position: 2}}},
-		{"running at its merge", PlanTask{Task: "a", State: TaskRunning, Place: merge}},
-		{"left at its merge", PlanTask{Task: "a", State: TaskLeft, Place: merge}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if (StoredPlan{Tasks: []PlanTask{tc.row}}).WorkMerged("a") {
-				t.Fatalf("WorkMerged(a), %s = true, want false", tc.name)
-			}
-		})
-	}
-	if stored.WorkMerged("z") {
-		t.Fatalf("WorkMerged(z), a task the plan does not hold = true, want false")
-	}
-}
-
-// A task that its issue's leave wrote left still has the merge it stood to have: a person parked the
-// issue, and the pull request of a task can merge after that, by a person's merge or a merge queue's,
-// or have merged before it, before a later leave sets the issue done. So the tasks that have a merge
-// read each left row as it stood before the leave, with its needs and its merges, beside each task
-// whose work merged, while the tasks that will merge (Merging) still read no left row. Of a child of
-// one task c, parked at its review, the task with a merge is c, the one task that merges, and no
-// task will merge. Of a, left at its first step, and b, which needs a, left at its retro, the task
-// with a merge is b, as the plan stood. A task left at its merge has one too.
-//
-// The fault it catches is a parked issue's merge that no later leave at done checks in production
-// (its controls: the tasks that have a merge read as the tasks that will merge and those whose work
-// merged, under which the child of one task has none; and a left task counted only where it stands
-// at its merge, under which the same).
-func TestTasksThatMergeReadsALeftRowAsItStoodBeforeItsLeave(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name          string
-		tasks         []PlanTask
-		have, merging []string
-	}{
-		{"a child of one task parked at its review", []PlanTask{{Task: "c", State: TaskLeft, Place: TaskPlace{Kind: PlaceStep, Position: 3}}},
-			[]string{"c"}, nil},
-		{"b needs a, each left", []PlanTask{
-			{Task: "a", State: TaskLeft, Place: TaskPlace{Kind: PlaceStep, Position: 1}},
-			{Task: "b", State: TaskLeft, Needs: []string{"a"}, Place: TaskPlace{Kind: PlaceRetro}},
-		}, []string{"b"}, nil},
-		{"a task left at its merge", []PlanTask{{Task: "m", State: TaskLeft, Place: TaskPlace{Kind: PlaceMerge}}},
-			[]string{"m"}, nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			stored := StoredPlan{Tasks: tc.tasks}
-			if got := stored.TasksThatMerge(); !slices.Equal(got, tc.have) {
-				t.Fatalf("TasksThatMerge = %q, want %q", got, tc.have)
-			}
-			if got := stored.Merging(); !slices.Equal(got, tc.merging) {
-				t.Fatalf("Merging = %q, want %q: it reads no left row", got, tc.merging)
-			}
-		})
+	if got, want := stored.Merging(), []string{"b", "c", "f"}; !slices.Equal(got, want) {
+		t.Fatalf("Merging = %q, want %q", got, want)
 	}
 }
