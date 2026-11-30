@@ -205,13 +205,10 @@ function PlannedState({ step }: { step: PlannedStep }): ReactNode {
   return <StateLabel shown={step} />;
 }
 
-/** What a task's line of needs says, above its planned steps here and in Details' steps
- *  (`DetailsSteps.tsx`): `Needs <task>, <task>` for the tasks of the plan it needs, `Needs not
- *  recorded` where its plan node recorded none (`needs` null while the plan gives it steps), and
- *  null - no line - for a task that needs none (`needs` []) or that the plan does not hold
- *  (`needs` null and no planned step). */
-// `DetailsSteps.tsx` is gone: Details now draws this line once for each task, in the task's
-// group above the entries of its history (`issue-page/history-tasks.tsx`'s `TaskGroup`).
+/** What a task's line of needs says, above its planned steps here and in Details: `Needs <task>,
+ *  <task>` for the tasks of the plan it needs, `Needs not recorded` where its plan node recorded
+ *  none (`needs` null while the plan gives it steps), and null - no line - for a task that needs
+ *  none (`needs` []) or that the plan does not hold (`needs` null and no planned step). */
 export function taskNeedsLine({
   needs,
   planned,
@@ -226,17 +223,12 @@ export function taskNeedsLine({
 }
 
 /** The name of the list of the steps the plan gives `task`, as a reader hears it, here and in
- *  Details' steps. */
-// Details' steps are gone: Details now names this list in each task's group above the entries of
-// its history (`issue-page/history-tasks.tsx`'s `PlannedSteps`).
+ *  Details. */
 export function plannedStepsName(task: string): string {
   return `Planned steps of task ${task}`;
 }
 
-/** What a task none of whose steps has run says in place of its runs, here and in Details'
- *  steps. */
-// Details' steps are gone: Details now draws this line in each task's group above the entries of
-// its history (`issue-page/history-tasks.tsx`'s `TaskGroup`).
+/** What a task none of whose steps has run says in place of its runs, here and in Details. */
 export function noRunLine(task: string): string {
   return `No step of task ${task} has run yet.`;
 }
