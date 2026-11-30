@@ -510,7 +510,7 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
       landNow(live, place.last);
     });
   }, [landNow, settle]);
-  const focusOrLand = useCallback(
+  const askLanding = useCallback(
     (live: MarkedList, last: string | null) => {
       if (anyLeaving(live)) {
         if (focusOnDocument()) {
@@ -558,7 +558,7 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
       if (goingOwes(live, went, leavingFocus.current)) {
         const last = live.lastMarked();
         owe({ actRow: null, kind: "place", last });
-        focusOrLand(live, last);
+        askLanding(live, last);
         return;
       }
       if (live.shown) rememberLeaving(live);
@@ -580,18 +580,20 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
       }
       return;
     }
-    focusOrLand(live, place.last);
+    askLanding(live, place.last);
   });
   /** Owes the landing on the place the row `last` gives, with the row a reader's act left the
    *  focus in where its read owes it again (`actRow`, else null), and asks for it at once, as each
-   *  commit asks while it is owed: the hand-off puts the focus while the list names a listed row
-   *  as leaving (`focusWhileOwed`), else the landing is made after the foot's pass. */
+   *  commit asks while it is owed: while the list names a listed row as leaving, the hand-off
+   *  moves a focus left on the page's body to the mark of the row marked last, else to the list's
+   *  own stop (`focusWhileOwed`), and leaves a focus the reader holds; else it asks for the
+   *  landing after the foot's pass (`landAfterFootPass`). */
   const owePlace = useCallback(
     (live: MarkedList, last: string | null, actRow: Element | null) => {
       owe({ actRow, kind: "place", last });
-      focusOrLand(live, last);
+      askLanding(live, last);
     },
-    [owe, focusOrLand]
+    [owe, askLanding]
   );
   // Where the reader's act left the focus, once it has been answered: in a row the list names as
   // leaving, or on the body because the control that held it (`from`) went with its row, the

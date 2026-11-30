@@ -484,7 +484,7 @@ export function claimBox(box: Element, end: () => void): () => void {
  * partly in sight is then brought whole into sight at its nearest edge, and a focus left wholly
  * out of sight is not scrolled to: while such rows are leaving, the selection bar's hand-off puts
  * the focus, and it lands only once they have gone and the foot's pass has run, by the least
- * scroll of its own (`useLastMarkedPlace`'s `focusOrLand` and `landAfterFootPass`). The browser's
+ * scroll of its own (`useLastMarkedPlace`'s `askLanding` and `landAfterFootPass`). The browser's
  * own scroll anchoring is turned off on the box that scrolls the rows in every commit in which a
  * row above the current one is named as leaving, and in every commit in which the current row
  * itself is named: a thread's own Dismiss takes away the row the reader's hand is on, and the
