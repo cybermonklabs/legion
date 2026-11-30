@@ -14,12 +14,13 @@ A child's architect sends human questions to the architect above it. The root ar
 | Condition | Route |
 | --- | --- |
 | Defect stops the work or has a clear fix, and credentials reach its repository | Fix it in this tree's current or separate pull request. The implementer makes the change. A tester sends its red test, and a reviewer sends findings in its review. Name the fix in the body. |
-| The worker's pull request cannot carry that fix | Publish the evidence to the issue's architect. The architect adds it to an open pull request or files a child. |
-| Fix touches another tree's open pull request | Comment on that issue, mentioning its root architect. Name your pull request and the fix. Continue without waiting. |
 | Credentials do not reach the repository | Send the defect to that repository's project controller. Use your project's controller only when Dispatch maps it to no project. |
 | Production check finds a clear defect after merge | The tester sends it to that controller. |
 | Defect needs a person's decision, a deploy window, or work much larger than your own | Open a human ask. |
 | Finding needs authority, taste, risk appetite or a human-only action | Open a human ask. |
+
+If your pull request cannot carry a reachable fix, send the evidence to the issue's architect. The architect adds the fix to an open pull request or files a child.
+When your fix touches another tree's open pull request, comment on that issue and mention its root architect. Name your pull request and the fix. Continue without waiting.
 
 Fix a problem inside your issue in the change.
 Send a problem inside the tree but outside your issue to the architect on your addressing line.

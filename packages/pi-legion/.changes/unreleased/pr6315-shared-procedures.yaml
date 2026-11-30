@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+    Legion's shared skills route each role to the procedure it needs instead of repeating its
+    ordinary workflow. The existing skill names and live reference paths still resolve.
+time: 2026-11-30T02:29:01Z
+custom:
+    Issue: pr6315
