@@ -6,7 +6,7 @@ import { devices, expect, type Locator, test } from "@playwright/test";
 
 import { type FakeSession, setLiveSessions } from "./agents";
 import { createAsk, createComment, createIssue, createProject, getAsk, patchIssue } from "./api";
-import { type FieldReading, type Reading, type Rect, readAtHostWidth } from "./ask-header-reader";
+import { drawnField, firstLine, lastLine, readAtHostWidth } from "./ask-header-reader";
 import {
   ANSWERED_BLOCK,
   ASK_BODY_BESIDE,
@@ -36,25 +36,6 @@ import { asUser } from "./users";
  */
 
 test.beforeEach(resetToPlanner);
-
-/** A field a host-width row reads, which the header must draw: a reading without it fails the
- *  row, naming it. */
-function drawnField(reading: Reading, name: string): FieldReading & { readonly span: Rect } {
-  const field = reading.fields[name];
-  if (field?.span == null) {
-    throw new Error(`the header draws no ${name}: ${reading.failures.join("; ")}`);
-  }
-  return { ...field, span: field.span };
-}
-
-/** The first and the last line of its row a field stands on. */
-function firstLine(field: FieldReading): number {
-  return Math.min(...field.lines);
-}
-
-function lastLine(field: FieldReading): number {
-  return Math.max(...field.lines);
-}
 
 /** Where a read-only decision block's header puts its parts at the width its host draws it, read
  *  as every sweep reads them: the lines they stand on, whether who asked shares the label's line

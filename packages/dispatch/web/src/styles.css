@@ -524,12 +524,12 @@ html:has([data-issue-page]) {
 
 /* The height of the copy control's box (`components/copy-button-classes.ts`'s `copyBoxClassName`,
    `min-h-11` and `md:min-h-8`), as the page draws it: 2.75rem, 2rem from `md` (Tailwind's own
-   `md:` query), and under 1280 px no less than the 44 px floor above, which is a minimum beside
-   the box's own: at a large default font the box's rem height is the taller. An ask header's first
-   line (`features/ask-body/AskHeader.tsx`) stands each of its parts on a line of this height and
-   centres its words on it, so the kind, who asked, the time and the label share one baseline
-   beside the box whatever its height. A change to the box's classes or to the floor changes this
-   with them. */
+   `md:` query), and under 1280 px the 44 px floor above, which is in no cascade layer and so
+   replaces the box's own layered rem height at every default font size, rather than adding a
+   minimum beside it. An ask header's first line (`features/ask-body/AskHeader.tsx`) stands each
+   of its parts on a line of this height and centres its words on it, so the kind, who asked, the
+   time and the label share one baseline beside the box whatever its height. A change to the
+   box's classes or to the floor changes this with them. */
 :root {
   --copy-box: 2.75rem;
 }
@@ -542,13 +542,7 @@ html:has([data-issue-page]) {
 
 @media (max-width: 1279px) {
   :root {
-    --copy-box: max(2.75rem, 44px);
-  }
-}
-
-@media (min-width: 48rem) and (max-width: 1279px) {
-  :root {
-    --copy-box: max(2rem, 44px);
+    --copy-box: 44px;
   }
 }
 

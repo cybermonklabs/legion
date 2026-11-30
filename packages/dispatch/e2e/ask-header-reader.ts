@@ -81,6 +81,25 @@ export interface Reading {
   readonly width: number;
 }
 
+/** A field a row reads, which the header must draw: a reading without it fails the row, naming
+ *  it. */
+export function drawnField(reading: Reading, name: string): FieldReading & { readonly span: Rect } {
+  const field = reading.fields[name];
+  if (field?.span == null) {
+    throw new Error(`the header draws no ${name}: ${reading.failures.join("; ")}`);
+  }
+  return { ...field, span: field.span };
+}
+
+/** The first and the last line of its row a field stands on. */
+export function firstLine(field: FieldReading): number {
+  return Math.min(...field.lines);
+}
+
+export function lastLine(field: FieldReading): number {
+  return Math.max(...field.lines);
+}
+
 /** The widths a reading is taken at: a sweep's, from `from` up by `step`, to `widest` or the
  *  header's own width, whichever is wider; or the widths `at` alone. */
 type ReadWidths =
@@ -175,6 +194,28 @@ function readHeader(
       .map((rect) => clippedBox(rect, text.parentElement))
       .filter(drawnAtAll);
   };
+  // Each shown text under `element` that draws words, with the element that draws it.
+  const shownTexts = function* (element: Element): Generator<{ parent: Element; text: Text }> {
+    const texts = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
+      const parent = text.parentElement;
+      if (!(text instanceof Text) || text.data.trim() === "" || parent === null) continue;
+      if (shown(parent)) yield { parent, text };
+    }
+  };
+  // A text run's name in a failure: its words, cut after 27 characters.
+  const quoted = (words: string) =>
+    JSON.stringify(words.length > 28 ? `${words.slice(0, 27)}…` : words);
+  // The descent of the font `element` draws its words in, read once for every run of one text:
+  // a run's baseline is the foot of its text's box less that descent. One canvas measures every
+  // width, its font set before each reading.
+  const metrics = document.createElement("canvas").getContext("2d");
+  const descentOf = (element: Element): number => {
+    if (metrics === null) return 0;
+    const style = getComputedStyle(element);
+    metrics.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    return metrics.measureText("x").fontBoundingBoxDescent;
+  };
   const boxRects = (element: Element): Box[] =>
     [...element.getClientRects()]
       .map((rect) => clippedBox(rect, element.parentElement))
@@ -234,10 +275,9 @@ function readHeader(
       if (child instanceof Text) {
         const parent = child.parentElement;
         if (child.data.trim() === "" || parent === null || !shown(parent)) continue;
-        const words = child.data.trim();
         found.push({
           element: parent,
-          name: JSON.stringify(words.length > 28 ? `${words.slice(0, 27)}…` : words),
+          name: quoted(child.data.trim()),
           placed: placed(parent),
           rects: textRects(child),
         });
@@ -280,11 +320,7 @@ function readHeader(
   const extent = (field: Element) => {
     let drawnWidth = 0;
     let whole = 0;
-    const texts = document.createTreeWalker(field, NodeFilter.SHOW_TEXT);
-    for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
-      const parent = text.parentElement;
-      if (!(text instanceof Text) || text.data.trim() === "" || parent === null) continue;
-      if (!shown(parent)) continue;
+    for (const { parent, text } of shownTexts(field)) {
       const range = document.createRange();
       range.selectNodeContents(text);
       for (const rect of range.getClientRects()) {
@@ -389,29 +425,15 @@ function readHeader(
       // The words of the row's first line stand on one baseline: every text run the line
       // draws - the kind, who asked, the time, the label and the marks between them - within
       // the slack of the first run's, whatever the height of the boxes beside them. A run's
-      // baseline is the foot of its text's box less its font's descent, read from the font the
-      // page draws it in, so runs of two sizes are read on one measure.
-      const metrics = document.createElement("canvas").getContext("2d");
-      const baselineOf = (rect: Box, parent: Element): number => {
-        if (metrics === null) return rect.bottom;
-        const style = getComputedStyle(parent);
-        metrics.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-        return rect.bottom - metrics.measureText("x").fontBoundingBoxDescent;
-      };
+      // baseline is the foot of its text's box less its font's descent (`descentOf`), read from
+      // the font the page draws it in, so runs of two sizes are read on one measure.
       const runs: { name: string; rect: Box; baseline: number }[] = [];
-      const texts = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
-      for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
-        const parent = text.parentElement;
-        if (!(text instanceof Text) || text.data.trim() === "" || parent === null) continue;
-        if (!shown(parent) || parent.closest("[data-copy-ref]") !== null || placed(parent))
-          continue;
-        const words = text.data.trim();
+      for (const { parent, text } of shownTexts(row)) {
+        if (parent.closest("[data-copy-ref]") !== null || placed(parent)) continue;
+        const descent = descentOf(parent);
+        const name = quoted(text.data.trim());
         for (const rect of textRects(text)) {
-          runs.push({
-            baseline: baselineOf(rect, parent),
-            name: JSON.stringify(words.length > 28 ? `${words.slice(0, 27)}…` : words),
-            rect,
-          });
+          runs.push({ baseline: rect.bottom - descent, name, rect });
         }
       }
       const anchor = runs[0];
@@ -434,7 +456,7 @@ function readHeader(
       // the middle of each is within the other's height: a box taller than the words beside it
       // stands on their line, and words a line apart do not. Each line's parts are read in the
       // order they stand from the left.
-      const DOT = JSON.stringify("·");
+      const DOT = quoted("·");
       const middle = (rect: Box) => (rect.top + rect.bottom) / 2;
       const within = (y: number, rect: Box) => y > rect.top - SLACK && y < rect.bottom + SLACK;
       const drawnLines: { anchor: Box; parts: Map<Part, Box> }[] = [];

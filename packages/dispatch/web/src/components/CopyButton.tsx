@@ -118,6 +118,9 @@ export function CopyButton({
         </svg>
       </button>
       {status === "idle" ? null : (
+        // `data-copy-status` names the state for a host that keeps room for it, as an ask
+        // header does where its copy control is drawn over a room of its own size
+        // (`features/ask-body/AskHeader.tsx`).
         <span
           aria-live="polite"
           className={`ml-1 text-xs font-medium ${
@@ -129,6 +132,7 @@ export function CopyButton({
                 ? dangerText
                 : pageFailedText
           }`}
+          data-copy-status={status === "copied" ? "copied" : "failed"}
         >
           {status === "copied" ? (
             "Copied"

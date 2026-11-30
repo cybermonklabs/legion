@@ -615,6 +615,9 @@ function CardAskHeader({
           : sessionName(control(askerName(authored(marks, agentText.label(session)))));
   const label = facts.stateLabel;
   const labelled = label !== null || facts.provenance;
+  // The copy control, which an ask with no route of its own does not draw (`itemRoute`): the
+  // room under 32rem keeps a box for it only where it is drawn.
+  const copy = facts.copy("shrink-0");
   return (
     <div
       className="flex items-baseline justify-end gap-x-3 @max-[32rem]/ask-body:flex-wrap @max-[32rem]/ask-body:justify-start"
@@ -677,12 +680,15 @@ function CardAskHeader({
         >
           {leads && labelled ? (
             // The room the label and the copy control take at the right of the first line under
-            // 32rem: the same dot, the label's words in the label's own type and padding, and a
-            // box of the copy control's width, as wide as what is drawn over it. Its words are
-            // CSS's, so it holds no text of its own to read or to find.
+            // 32rem: the same dot, the label's words in the label's own type and padding, a box
+            // of the copy control's width, and while the control says "Copied" (its
+            // `data-copy-status`) that word in the status's own type and margin, as wide as what
+            // is drawn over it: so the word takes width from who asked and when, as a part of
+            // the line would, rather than being drawn over them. Its words are CSS's, so it holds
+            // no text of its own to read or to find.
             <span
               aria-hidden="true"
-              className={`invisible float-right ml-1 hidden h-(--copy-box) items-center gap-x-1 ${narrow("room")}`}
+              className={`invisible float-right ml-1 hidden h-(--copy-box) items-center gap-x-1 ${NARROW.room}`}
             >
               {label === null ? null : (
                 <>
@@ -693,12 +699,17 @@ function CardAskHeader({
                   />
                 </>
               )}
-              {facts.provenance ? <span className="w-(--copy-box)" /> : null}
+              {copy === null ? null : (
+                <>
+                  <span className="w-(--copy-box)" />
+                  <span className="ml-1 hidden font-medium before:content-['Copied'] [[data-ask-card-end]:has([data-copy-status=copied])_&]:inline" />
+                </>
+              )}
             </span>
           ) : null}
           {leads ? (
             <span
-              className={`flex min-w-0 flex-wrap items-center gap-x-1 ${LEADING_WORDS} ${narrow("kind")}`}
+              className={`flex min-w-0 flex-wrap items-center gap-x-1 ${LEADING_WORDS} ${NARROW.kind}`}
             >
               {leading}
             </span>
@@ -748,7 +759,7 @@ function CardAskHeader({
                 </span>
               </>
             )}
-            {facts.copy("shrink-0")}
+            {copy}
           </span>
         )}
       </div>
