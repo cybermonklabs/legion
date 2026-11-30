@@ -251,6 +251,13 @@ func TestAnIssueRoomLoadedAfterAJoinOnAnAdmissionsEarlierReadHoldsTheJoinedDocum
 // find no room to close (ygo answers none for a room still loading), the load would publish the
 // room over the layout without the joined document, its settlement would reserve the room's close
 // (errRoomLayoutMoved), and the writer's next write would be refused (errRoomReloading).
+//
+// Every settlement of the room is also held right after its warm-up (afterSettleWarm) until the
+// commit has answered, so no close of a settlement's own (reloadReplacedRoom) can close the room
+// before the commit does, whichever of the commit's look and the settlement comes first once the
+// load is let go. When the commit answers, the room is read: one still resident over the layout
+// from before the join is one the commit left open, as a commit that closes nothing once its
+// caller has gone would leave it.
 func TestAJoinsCommitClosesItsRoomAfterItsCallerGoesAway(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -278,10 +285,18 @@ func TestAJoinsCommitClosesItsRoomAfterItsCallerGoesAway(t *testing.T) {
 		reservedOnce.Do(func() { close(reserved) })
 		<-letClose
 	}
+	letSettle := make(chan struct{})
+	service.afterSettleWarm = func(warmed string) {
+		if warmed == room.tree {
+			<-letSettle
+		}
+	}
 	releaseLoad := sync.OnceFunc(func() { close(letLoad) })
 	releaseClose := sync.OnceFunc(func() { close(letClose) })
 	testcleanup.Add(t, releaseLoad)
 	testcleanup.Add(t, releaseClose)
+	releaseSettle := sync.OnceFunc(func() { close(letSettle) })
+	testcleanup.Add(t, releaseSettle)
 
 	state := service.lockState(room.tree)
 	generation := state.roomGeneration
@@ -326,19 +341,10 @@ func TestAJoinsCommitClosesItsRoomAfterItsCallerGoesAway(t *testing.T) {
 		answered = true
 	case <-time.After(200 * time.Millisecond):
 	}
-	releaseLoad()
 	if !answered {
+		releaseLoad()
 		select {
 		case commitErr = <-committed:
-		case <-reserved:
-			// A close reserved before the commit answered is one the commit waits out
-			// (awaitReservedClose), so it is let go here and the commit's answer awaited.
-			releaseClose()
-			select {
-			case commitErr = <-committed:
-			case <-time.After(roomWait(t)):
-				t.Fatal("the join's commit did not answer once the close reserved on its room returned")
-			}
 		case <-time.After(roomWait(t)):
 			t.Fatal("the join's commit never answered")
 		}
@@ -346,6 +352,12 @@ func TestAJoinsCommitClosesItsRoomAfterItsCallerGoesAway(t *testing.T) {
 	if commitErr != nil {
 		t.Fatalf("commit the join: %v", commitErr)
 	}
+	// No settlement has passed its warm-up yet, so no close but the commit's has run on the room.
+	if live := service.srv.GetDoc(room.tree); live != nil && !slices.Contains(service.layoutOf(live), joined) {
+		t.Fatalf("the join's commit answered after its caller went away and left the issue room resident over the layout from before the join, %v, which lacks the joined document %s", service.layoutOf(live), joined)
+	}
+	releaseLoad()
+	releaseSettle()
 
 	select {
 	case <-reserved:
