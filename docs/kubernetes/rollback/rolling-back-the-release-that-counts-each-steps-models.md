@@ -14,7 +14,7 @@ The release before cannot run on what this release leaves:
   After a roll forward, the end of such a run would count from the read of an earlier run.
 
 Run the way back below with every daemon of the database stopped, before the earlier image is pinned.
-Run it in one `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1` session, before the block of any older release, each in its file of [`docs/kubernetes/rollback/`](./) or, for contract 146 and the phase entry, in [Pinning a release that drops what a running pod still uses](../../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses):
+Run it in one `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1` session, before the block of any older release, each in its file of [`docs/kubernetes/rollback/`](./) or in [Pinning a release that drops what a running pod still uses](../../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses):
 
 ```sql
 begin;

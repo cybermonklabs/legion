@@ -23,7 +23,7 @@ The kind check keeps the name after the rollback, and the rollback needs no stat
 The tables `step_starts` and `step_starts_rollback` and the function `step_run_witness` (`20261117004117_step_starts`) stay in place: an earlier release names none of them in a statement, so that release boots with them and their rows there.
 `step_starts` holds the count of the starts of each step of each issue, which carries a record's id from the step's start to its end (`StepID` in `internal/workflow/steps.go`), and the mark that gives each run one end.
 An earlier release starts and ends steps and counts none of them, so the rollback keeps in `step_starts_rollback` what the roll forward needs to tell the runs this release counted from the ones it did not: for each issue with a row in `step_starts`, its tree, its witness (`step_run_witness`) and the moment of the rollback.
-Run this with every daemon of the database stopped, before the earlier image is pinned, and before the block of any older release, each in its file of [`docs/kubernetes/rollback/`](./) or, for contract 146 and the phase entry, in [Pinning a release that drops what a running pod still uses](../../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses), which can drop the phase entries the witness reads:
+Run this with every daemon of the database stopped, before the earlier image is pinned, and before the block of any older release, each in its file of [`docs/kubernetes/rollback/`](./) or in [Pinning a release that drops what a running pod still uses](../../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses), which can drop the phase entries the witness reads:
 
 ```sql
 insert into step_starts_rollback (issue, tree, witness, taken_at)
