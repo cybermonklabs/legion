@@ -155,13 +155,36 @@ func keys(m map[string][]byte) []string {
 	return out
 }
 
-// The tool's own git never prompts: no terminal prompt for a credential, and ssh in batch mode.
-func TestGitNeverPrompts(t *testing.T) {
-	t.Setenv("GIT_SSH_COMMAND", "")
+// The tool's own git never prompts: no terminal prompt for a credential, and no graphical askpass
+// for ssh (each git runs in a session of its own, so ssh has no terminal to prompt on). The ssh
+// it runs is the person's own: a core.sshCommand in their configuration is the one a fetch runs.
+func TestGitNeverPromptsAndRunsThePersonsSSH(t *testing.T) {
+	for _, name := range []string{"GIT_SSH_COMMAND", "GIT_SSH"} {
+		if old, ok := os.LookupEnv(name); ok {
+			t.Cleanup(func() { os.Setenv(name, old) })
+			os.Unsetenv(name)
+		}
+	}
 	env := strings.Join(repoEnv(), "\n")
-	for _, want := range []string{"GIT_TERMINAL_PROMPT=0", "GIT_SSH_COMMAND=ssh -o BatchMode=yes"} {
+	for _, want := range []string{"GIT_TERMINAL_PROMPT=0", "SSH_ASKPASS_REQUIRE=never"} {
 		if !strings.Contains(env, want) {
 			t.Errorf("git's environment holds no %s", want)
 		}
+	}
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "ran")
+	ssh := filepath.Join(dir, "my-ssh")
+	if err := os.WriteFile(ssh, []byte("#!/bin/sh\ntouch "+marker+"\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(dir, "gitconfig")
+	if err := os.WriteFile(config, []byte("[core]\n\tsshCommand = "+ssh+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	repo := testgit.Init(t, map[string]string{"a.txt": "a\n"})
+	_, _ = output(context.Background(), repo, fetchEnv(), nil, "ls-remote", "ssh://git@example.invalid/x.git")
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatal("the fetch did not run the core.sshCommand of the person's configuration")
 	}
 }

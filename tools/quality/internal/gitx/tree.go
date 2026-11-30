@@ -515,22 +515,19 @@ func treeGit(ctx context.Context, dir string, extra []string, args ...string) ([
 	return output(ctx, dir, append(treeEnv(), extra...), nil, append(treeOptions, args...)...)
 }
 
-// repoEnv is this process's environment without repositoryVariables, where git never prompts: no
-// terminal prompt for a credential, and ssh in batch mode unless the caller names its own ssh. A
-// run's git works in the background, where a prompt would stop it with nothing to answer it.
+// repoEnv is this process's environment without repositoryVariables, where git never prompts:
+// no terminal prompt for a credential, and no graphical askpass for ssh. Each git runs in a session
+// of its own (proc.RunCommand), so ssh has no terminal to prompt on and fails at once. The ssh it
+// runs is the person's own (GIT_SSH_COMMAND, GIT_SSH or core.sshCommand). A run's git works in the
+// background, where a prompt would stop it with nothing to answer it.
 func repoEnv() []string {
-	env := []string{"GIT_TERMINAL_PROMPT=0"}
-	ssh := false
+	env := []string{"GIT_TERMINAL_PROMPT=0", "SSH_ASKPASS_REQUIRE=never"}
 	for _, kv := range os.Environ() {
-		name, value, _ := strings.Cut(kv, "=")
-		if repositoryVariables[name] || name == "GIT_TERMINAL_PROMPT" || (name == "GIT_SSH_COMMAND" && value == "") {
+		name, _, _ := strings.Cut(kv, "=")
+		if repositoryVariables[name] || name == "GIT_TERMINAL_PROMPT" || name == "SSH_ASKPASS_REQUIRE" {
 			continue
 		}
-		ssh = ssh || name == "GIT_SSH_COMMAND"
 		env = append(env, kv)
-	}
-	if !ssh {
-		env = append(env, "GIT_SSH_COMMAND=ssh -o BatchMode=yes")
 	}
 	return env
 }
