@@ -57,11 +57,14 @@ const (
 	maxNewArtifactKeyBytes = 2692
 )
 
+// listArtifacts answers GET /api/v1/issues/{key}/artifacts: the issue's artifacts, a deleted
+// document left out unless the request asks include_deleted=true, which lists it with its mark
+// (loadArtifacts).
 func (s *server) listArtifacts(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	artifacts, err := s.loadArtifacts(r.Context(), s.deps.Store.Pool, r.PathValue("key"))
+	artifacts, err := s.loadArtifacts(r.Context(), s.deps.Store.Pool, r.PathValue("key"), r.URL.Query().Get("include_deleted") == "true")
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -866,6 +869,12 @@ func (s *server) storeArtifact(
 		}
 	} else if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	} else if refusal := artifactDeletedError(artifact); refusal != nil {
+		// A deleted document keeps its name and its slug, so an upload under either would be the
+		// next version of a document no reader is shown: it is refused, naming the restore that
+		// brings the document back, read under the owner's lock the delete takes too.
+		s.writeHandlerError(w, r, refusal)
 		return
 	} else if err := refuseFileUnderRoleName(r.Context(), tx, writer, target, kind, input.name, &artifact, ""); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -2101,16 +2110,32 @@ func participantsOrEmpty(participants []model.Actor) []model.Actor {
 }
 
 // issueArtifactsStatement lists an issue's artifacts, $1 the issue key, in the order every
-// reader of the issue shows them; collectArtifacts reads its rows. The issue read queues it in
-// a batch with its other reads (getIssue), so the statement and the scan live apart from the
-// sequential loader that every other route calls.
+// reader of the issue shows them, a document its delete marked left out; collectArtifacts reads
+// its rows. The issue read queues it in a batch with its other reads (getIssue), so the statement
+// and the scan live apart from the sequential loader that every other route calls. At a cut the
+// mark is the one the document held then (the artifacts shadow), so a document deleted after the
+// cut is listed as it stood.
 const issueArtifactsStatement = `
+		select ` + docs.ArtifactColumns + `
+		from artifacts where issue_key = $1 and deleted_at is null order by created_at, id
+	`
+
+// issueArtifactsWithDeletedStatement is issueArtifactsStatement with every deleted document
+// listed too, each carrying its mark: the list GET /api/v1/issues/{key}/artifacts?include_deleted=true
+// answers, through which a reader finds a deleted document to restore.
+const issueArtifactsWithDeletedStatement = `
 		select ` + docs.ArtifactColumns + `
 		from artifacts where issue_key = $1 order by created_at, id
 	`
 
-func (s *server) loadArtifacts(ctx context.Context, q queryer, issueKey string) ([]model.Artifact, error) {
-	return listedArtifacts(ctx, q, issueArtifactsStatement, issueKey)
+// loadArtifacts is the issue's artifacts as its list answers them, every deleted document among
+// them where includeDeleted holds.
+func (s *server) loadArtifacts(ctx context.Context, q queryer, issueKey string, includeDeleted bool) ([]model.Artifact, error) {
+	statement := issueArtifactsStatement
+	if includeDeleted {
+		statement = issueArtifactsWithDeletedStatement
+	}
+	return listedArtifacts(ctx, q, statement, issueKey)
 }
 
 // listedArtifacts is the artifacts query names, as every list of them is read: the rows scanned
@@ -2245,7 +2270,28 @@ func parseArtifactID(id string) (string, error) {
 // loadArtifactForRequest reads the artifact the request's path names: an agent conversation's file
 // by its slug, an issue's or a project's document by its slug or filename, whichever the route's
 // row names as the owner a slug is read among (routeRow.DocumentOwner), or an artifact by its id.
+// It is the read of every route that reads or writes the document itself, so it refuses a
+// document its delete marked, 410 ARTIFACT_DELETED (artifactDeletedError), by whichever of the
+// three the path names it: a filename finds a deleted document as it finds a live one
+// (loadDocumentReferences), so a read by filename is refused as one by slug is, and not answered
+// 404. The mark is read with the row, so a read at a cut decides on the mark as it stood at the
+// cut (the artifacts shadow). A route that reads what hangs on the document - its events,
+// comments, asks, reviews and references - reads its row through loadArtifact, which answers a
+// deleted document as it answers a live one.
 func (s *server) loadArtifactForRequest(ctx context.Context, q queryer, r *http.Request) (model.Artifact, error) {
+	artifact, err := s.loadArtifactOfPath(ctx, q, r)
+	if err == nil {
+		err = artifactDeletedError(artifact)
+	}
+	if err != nil {
+		return model.Artifact{}, err
+	}
+	return artifact, nil
+}
+
+// loadArtifactOfPath is loadArtifactForRequest's read of the artifact the path names, a deleted
+// document among them.
+func (s *server) loadArtifactOfPath(ctx context.Context, q queryer, r *http.Request) (model.Artifact, error) {
 	if r.PathValue("session_id") != "" {
 		return s.loadAgentArtifact(ctx, q, r)
 	}
@@ -2569,6 +2615,20 @@ func loadArtifactRowByID(ctx context.Context, q queryer, id string) (model.Artif
 		select `+docs.ArtifactColumns+`
 		from artifacts where id = $1
 	`, parsed))
+}
+
+// loadLiveArtifactRowByID is loadArtifactRowByID for a route that reads or writes the document
+// itself and takes its row alone: it refuses a document its delete marked, 410 ARTIFACT_DELETED
+// (artifactDeletedError), as loadArtifactForRequest refuses one read with its details.
+func loadLiveArtifactRowByID(ctx context.Context, q queryer, id string) (model.Artifact, error) {
+	artifact, err := loadArtifactRowByID(ctx, q, id)
+	if err == nil {
+		err = artifactDeletedError(artifact)
+	}
+	if err != nil {
+		return model.Artifact{}, err
+	}
+	return artifact, nil
 }
 
 // artifactOwnerKey is the owner part of ref_key (artifactTarget.refPrefix), which the 0071
@@ -2934,14 +2994,17 @@ func newArtifactKeyRefusal(target artifactTarget, slug string) error {
 // beginArtifactWrite opens the transaction a write to one artifact runs in: it reads the
 // artifact the request names, takes its owner's lock and reads the row again under that lock. It
 // is the preamble of the title correction (renameArtifactTo), which holds only its own refusals
-// after it; the delete and the restore of a document take it without the closed issue's refusal
-// (beginDocumentMarkWrite). Both are openArtifactWrite.
+// after it, and it refuses a closed issue's artifact and a document its delete marked; the delete
+// and the restore of a document take it with neither refusal (beginDocumentMarkWrite). Both are
+// openArtifactWrite.
 func (s *server) beginArtifactWrite(w http.ResponseWriter, r *http.Request) (pgx.Tx, model.Artifact, artifactTarget, bool) {
-	return s.openArtifactWrite(w, r, true)
+	return s.openArtifactWrite(w, r, false)
 }
 
-// openArtifactWrite is the preamble beginArtifactWrite and beginDocumentMarkWrite share, which
-// refuses a closed issue's artifact where refusesClosed holds.
+// openArtifactWrite is the preamble beginArtifactWrite and beginDocumentMarkWrite share. markWrite
+// is the write of a document's deleted mark itself, the delete or the restore, which takes a
+// closed issue's document and a deleted one; every other write refuses a closed issue's artifact
+// and a deleted document, 410 ARTIFACT_DELETED (artifactDeletedError).
 //
 // Each write is mounted on an artifact's id alone - the correction at /api/v1/artifacts/{id} and
 // /api/v2/artifacts/{id}, the delete there too, the restore at their /restores - so the id the
@@ -2951,18 +3014,20 @@ func (s *server) beginArtifactWrite(w http.ResponseWriter, r *http.Request) (pgx
 // (loadArtifactDetails in renameArtifactTo and restoreArtifact).
 //
 // The owner's own refusals come first, as every write to an owner takes them: a closed issue,
-// where refusesClosed holds, is refused once the document's row says which owner it hangs from,
+// unless markWrite holds, is refused once the document's row says which owner it hangs from,
 // and before anything else of the document is read. An agent's conversation takes no lock because
 // it holds no document (uploadArtifactFor), so the handler's own kind refusal is every answer an
 // artifact of a conversation gets.
 //
 // The row is read again under that lock, so every refusal of the handler, and the document its
 // event carries, read the row as it is now, its deleted mark among it: the first read ran before
-// the lock and a correction, a delete or a restore of the same document may have committed since.
+// the lock and a correction, a delete or a restore of the same document may have committed since,
+// and a delete and a restore take the same lock (deleteArtifactAs), so a write refused for the
+// deleted mark is refused for the mark as it stands under that lock.
 //
 // The caller rolls back the transaction it is answered, as it commits it; a preamble that
 // refuses rolls its own transaction back and writes the refusal itself.
-func (s *server) openArtifactWrite(w http.ResponseWriter, r *http.Request, refusesClosed bool) (pgx.Tx, model.Artifact, artifactTarget, bool) {
+func (s *server) openArtifactWrite(w http.ResponseWriter, r *http.Request, markWrite bool) (pgx.Tx, model.Artifact, artifactTarget, bool) {
 	ctx := r.Context()
 	artifact, err := loadArtifactRowByID(ctx, s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
@@ -2984,7 +3049,7 @@ func (s *server) openArtifactWrite(w http.ResponseWriter, r *http.Request, refus
 	case artifact.IssueKey != nil:
 		target = artifactTarget{IssueKey: artifact.IssueKey}
 		_, open, err := ownerStatus(ctx, issueOwner(*artifact.IssueKey), lockedOwnerRead(tx))
-		if err == nil && refusesClosed {
+		if err == nil && !markWrite {
 			err = refuseClosed(open, refusedWhenClosed)
 		}
 		if err != nil {
@@ -3009,6 +3074,9 @@ func (s *server) openArtifactWrite(w http.ResponseWriter, r *http.Request, refus
 		}
 	}
 	locked, err := loadArtifactRowByID(ctx, tx, artifact.ID)
+	if err == nil && !markWrite {
+		err = artifactDeletedError(locked)
+	}
 	if err != nil {
 		return refused(err)
 	}

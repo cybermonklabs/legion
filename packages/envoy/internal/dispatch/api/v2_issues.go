@@ -948,7 +948,9 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 // /api/v1/artifacts/{id}/blocks/{block_id}/keep records (writeDecisionKeep), of the decision the
 // block opens in the issue's decisions document, once the no-op rule of dispatch://INFRA-4071/spec
 // R8 has found the body is a change: a keep of the same text_sha256 by the person who kept it
-// answers the keep as it stands and writes nothing (putChangesNothing).
+// answers the keep as it stands and writes nothing (putChangesNothing). A decisions document its
+// delete marked is refused 410 ARTIFACT_DELETED (artifactDeletedError), as the /api/v1 keep
+// refuses it by its id.
 func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -970,6 +972,10 @@ func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if !found {
 		writeError(w, r, apicode.BlockNotFound, fmt.Sprintf("issue %s has no decisions document holding a decision %q", key, blockID))
+		return
+	}
+	if refusal := artifactDeletedError(document); refusal != nil {
+		s.writeHandlerError(w, r, refusal)
 		return
 	}
 	decision, err := s.keptDecision(r.Context(), actor, document, blockID)

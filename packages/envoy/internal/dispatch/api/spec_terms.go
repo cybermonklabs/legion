@@ -157,7 +157,9 @@ func listedWhere(document string, version int, issue string) string {
 // root for the moves before it was named too. It reads the issues under root as everyReader: the
 // judgment is the same for each person whose request or approval it judges, and its findings are
 // kept as the reason of a request that others read, so an issue reserved for its author, and what
-// is below it, gives no text to it.
+// is below it, gives no text to it. A document its delete marked defines nothing while it stays
+// deleted: of the documents read, only the root's terms.md can be deleted, since a spec and a
+// Verification document are never deletable (documentNotDeletableRefusal).
 func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string) (approvedSpec, error) {
 	issues, err := refs.IssueDescendants(ctx, q, everyReader, root)
 	if err != nil {
@@ -187,7 +189,7 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string)
 			) latest
 			left join artifact_versions stored on stored.artifact_id = covered.id and stored.number = latest.version
 		) approved
-		where covered.kind = 'doc' and (
+		where covered.kind = 'doc' and covered.deleted_at is null and (
 			(covered.issue_key = any($1::text[]) and (covered.is_primary or `+documentRolePredicate("covered", model.ArtifactRoleVerification)+`))
 			or (covered.issue_key = $2 and covered.slug = $3)
 		)

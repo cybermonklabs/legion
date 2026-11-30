@@ -291,29 +291,52 @@ type searchSplitSQL struct{ ranked, rankFree string }
 // ts_rank_cd (searchKeywordLegs takes the rank expression).
 var searchSplitRankFreeLegs = searchKeywordLegs(func(string) string { return "0::real" })
 
+// The document arm's where clause as main wrote it and as the head writes it: the head's arm
+// leaves out a document its delete marked (dispatch://INFRA-6655), the one clause by which the
+// head's keyword legs differ from main's frozen legs. Each appears once in the legs.
+const (
+	searchSplitMainDocumentWhere = "where a.kind = 'doc' and v.search @@ q.tsq"
+	searchSplitHeadDocumentWhere = "where a.kind = 'doc' and a.deleted_at is null and v.search @@ q.tsq"
+)
+
+// searchSplitHeadLegsOfMain is legs, main's, with the head's document clause in place of main's,
+// which holds legs to that one clause appearing once.
+func searchSplitHeadLegsOfMain(t *testing.T, legs string) string {
+	t.Helper()
+	if count := strings.Count(legs, searchSplitMainDocumentWhere); count != 1 {
+		t.Fatalf("main's keyword legs hold the document arm's clause %q %d times; want once", searchSplitMainDocumentWhere, count)
+	}
+	return strings.Replace(legs, searchSplitMainDocumentWhere, searchSplitHeadDocumentWhere, 1)
+}
+
 // searchSplitStatements is every statement the split can run, by side and then by shape. The
 // head's rank-free statements are built from the head's own builders over the rank-free legs.
-// Main's are main's frozen texts with their keyword legs replaced by those same rank-free legs,
-// which are main's own legs built rank-free once the head's ranked legs are main's: that is held
-// first, against main's frozen legs (mainAt4975SearchKeywordLegs, search_oracle_test.go) byte
-// for byte, so a later change of the head's legs fails here instead of measuring main with the
-// head's text.
+// Main's are main's frozen texts with their keyword legs replaced by those same rank-free legs
+// with main's document clause back in place of the head's, which are main's own legs built
+// rank-free once the head's ranked legs are main's but for that one clause: that is held first,
+// against main's frozen legs (mainAt4975SearchKeywordLegs, search_oracle_test.go) with the head's
+// clause in place of main's (searchSplitHeadLegsOfMain), byte for byte, so any other change of
+// the head's legs fails here instead of measuring main with the head's text.
 func searchSplitStatements(t *testing.T) map[string]map[string]searchSplitSQL {
 	t.Helper()
-	if searchKeywordLegsSQL != mainAt4975SearchKeywordLegs {
+	if headOfMain := searchSplitHeadLegsOfMain(t, mainAt4975SearchKeywordLegs); searchKeywordLegsSQL != headOfMain {
 		at := 0
-		for at < min(len(searchKeywordLegsSQL), len(mainAt4975SearchKeywordLegs)) && searchKeywordLegsSQL[at] == mainAt4975SearchKeywordLegs[at] {
+		for at < min(len(searchKeywordLegsSQL), len(headOfMain)) && searchKeywordLegsSQL[at] == headOfMain[at] {
 			at++
 		}
 		excerpt := func(legs string) string { return legs[max(0, at-40):min(len(legs), at+80)] }
-		t.Fatalf("the head's keyword legs (searchKeywordLegsSQL) are not main's frozen legs (mainAt4975SearchKeywordLegs), so they are not main's own legs: they first differ at byte %d, the head's legs reading %q there and main's %q",
-			at, excerpt(searchKeywordLegsSQL), excerpt(mainAt4975SearchKeywordLegs))
+		t.Fatalf("the head's keyword legs (searchKeywordLegsSQL) are not main's frozen legs (mainAt4975SearchKeywordLegs) with the head's document clause, so they are not main's own legs: they first differ at byte %d, the head's legs reading %q there and main's %q",
+			at, excerpt(searchKeywordLegsSQL), excerpt(headOfMain))
 	}
+	if count := strings.Count(searchSplitRankFreeLegs, searchSplitHeadDocumentWhere); count != 1 {
+		t.Fatalf("the head's rank-free legs hold the document arm's clause %q %d times; want once", searchSplitHeadDocumentWhere, count)
+	}
+	mainRankFreeLegs := strings.Replace(searchSplitRankFreeLegs, searchSplitHeadDocumentWhere, searchSplitMainDocumentWhere, 1)
 	mainRankFree := func(statement string) string {
 		if count := strings.Count(statement, mainAt4975SearchKeywordLegs); count != 1 {
 			t.Fatalf("main's statement holds its keyword legs %d times; want once", count)
 		}
-		return strings.Replace(statement, mainAt4975SearchKeywordLegs, searchSplitRankFreeLegs, 1)
+		return strings.Replace(statement, mainAt4975SearchKeywordLegs, mainRankFreeLegs, 1)
 	}
 	headMeaning := func(scope meaningProjectScope) string {
 		return searchQOpener(12) + searchQueryMeaningBody(searchSplitRankFreeLegs, searchFusedSQL, "", searchMeaningSeenParam, scope)
@@ -333,6 +356,15 @@ func searchSplitStatements(t *testing.T) map[string]map[string]searchSplitSQL {
 			searchShapeMeaningJoined: {searchQueryMeaningJoined, headMeaning(meaningOneProjectJoined)},
 		},
 	}
+}
+
+// TestTheSplitHoldsTheHeadsKeywordLegsToMains runs searchSplitStatements' hold of the head's
+// keyword legs to main's frozen legs, which allows the deleted-document clause alone, with no
+// database and no script directory, so a change of the legs is caught in every run and not only
+// where the split's scripts are written (TestSearchReadSplitScript).
+func TestTheSplitHoldsTheHeadsKeywordLegsToMains(t *testing.T) {
+	t.Parallel()
+	searchSplitStatements(t)
 }
 
 // searchSplitPrepared is the name a statement is prepared under in split.sql.

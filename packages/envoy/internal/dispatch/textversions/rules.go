@@ -109,6 +109,7 @@ var unchangingTypes = map[string]string{
 	"artifact.created":                          "no primary document is created by it: an issue's spec rides issue.created",
 	"artifact.renamed":                          "an issue's primary document is refused a rename (ARTIFACT_PRIMARY), and a name is no text the search reads",
 	"artifact.removed":                          "it changes no issue's title or primary document version",
+	"artifact.restored":                         "it changes no issue's title or primary document version: a primary document is never deleted, so never restored",
 	"artifact.human_edited":                     "it changes no issue's title or primary document version",
 	"artifact.approved":                         "it changes no issue's title or primary document version",
 	"artifact.changes_requested":                "it changes no issue's title or primary document version",

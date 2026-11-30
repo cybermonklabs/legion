@@ -4599,11 +4599,14 @@ type ArtifactReferences struct {
 //
 // DeletedAt and DeletedBy mark a comment or a message its author deleted, as the reads of the
 // post itself carry them (Comment, Message): the body is cleared, so the node carries no text and
-// the edge naming it no excerpt at all, and the mark is what tells a reader why. Nil on a post
-// that stands and on every node of another kind, none of which a delete marks. EditedAt is the
-// time the author of a comment or a message last edited it, nil on a post never edited and on
-// every node of another kind. A block of a comment or a message carries its post's EditedAt and
-// mark too, so a block quoted from a corrected post says so.
+// the edge naming it no excerpt at all, and the mark is what tells a reader why. They mark an
+// artifact node too, a document its delete marked (Artifact's DeletedAt and DeletedBy): the node
+// keeps its name and its references, no block of it resolves until its restore, and the mark is
+// what tells a reader why. Nil on a post that stands, on a live document and on every node of
+// another kind, none of which a delete marks. EditedAt is the time the author of a comment or a
+// message last edited it, nil on a post never edited and on every node of another kind. A block of
+// a comment or a message carries its post's EditedAt and mark too, so a block quoted from a
+// corrected post says so.
 type GraphNode struct {
 	Kind           string      `json:"kind"`
 	ID             string      `json:"id"`
@@ -4738,7 +4741,9 @@ type ReferenceTarget struct {
 	// the post carries them (Comment, Message). A member naming the post is not gone, since the
 	// post keeps its place, and its name is "", the body the delete cleared; a member naming a
 	// block of it is gone, with no name and no tree, since the delete removed every block, and
-	// the mark says why. Both are absent on a post that stands and on every other kind.
+	// the mark says why. They mark a member naming a document its delete marked too, which is not
+	// gone and keeps its name; a member naming a block of such a document is gone, with no mark.
+	// Both are absent on a post that stands, on a live document and on every other kind.
 	DeletedAt *time.Time  `json:"deleted_at,omitempty"`
 	DeletedBy *Actor      `json:"deleted_by,omitempty"`
 	TextTree  DisplayTree `json:"text_tree,omitempty"`

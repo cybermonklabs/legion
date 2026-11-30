@@ -64,6 +64,12 @@ const referenceTargetsMax = contracts.ReferenceTargetsMax
 // indexes the empty body, which takes every block out of the post (planEditedItem, in
 // clearDeletedPostBody).
 //
+// A member naming a document its delete marked is not gone, as a deleted post's member is not:
+// the document keeps its place, and unlike a post's body its name stays, so the member is named
+// by it, beside the delete's deleted_at and deleted_by (refs.TargetName, loadArtifactNodes). A
+// member naming a block of it is gone, since no block of a deleted document resolves
+// (loadBlockNodes), until the restore brings both back as they were.
+//
 // A reference whose item id or block id is written short is read as GET /api/v1/references reads
 // its ?to= (wholeReferences): as the one item that carries the prefix among the items of the
 // owner that the reference names. A prefix that nothing carries leaves the reference as written,

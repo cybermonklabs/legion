@@ -26,7 +26,7 @@ var _ = declareRow(func(s *server) routeRow {
 		// A rebuild replaces a history that does not load, so it answers no DOCUMENT_UNLOADABLE,
 		// and it parses its source afresh, so no stored tree outside the schema is its refusal.
 		Refusals: markdownWriteRefusals(
-			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, artifactNotDocumentRefusal,
+			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, documentDeletedRefusal, artifactNotDocumentRefusal,
 			documentServiceDownRefusal, documentNewerContentRefusal,
 			apicode.Refusal{Condition: apicode.DocumentOpenInRoom, Code: apicode.DocumentLive},
 			apicode.Refusal{Condition: apicode.DocumentHistoryLoads, Code: apicode.DocumentLoads},

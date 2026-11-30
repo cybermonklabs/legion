@@ -106,7 +106,7 @@ func (s *server) listArtifactSubscribers(w http.ResponseWriter, r *http.Request)
 	if _, ok := s.actingPerson(w, r); !ok {
 		return
 	}
-	artifact, _, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r)
+	artifact, _, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, refusesDeleted)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -196,7 +196,7 @@ func (s *server) unsubscribeArtifactSession(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	artifact, own, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r)
+	artifact, own, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, refusesDeleted)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

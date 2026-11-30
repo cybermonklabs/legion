@@ -121,17 +121,18 @@ func (s *server) getArtifactChanges(w http.ResponseWriter, r *http.Request) {
 }
 
 // changedDocument is the document a change set's path names, read as GET …/versions/{number}
-// reads it: an authenticated caller, and the artifact's own row by its id (loadArtifactRowByID),
+// reads it: an authenticated caller, and the artifact's own row by its id (loadLiveArtifactRowByID),
 // the row that route's read finds and the 404 it answers, without the versions and the approval
 // that read goes on to carry, which a change set uses neither of and which say nothing of who may
 // read the document. So a caller reads a change set of exactly what it may read there. An id that
-// names no artifact is that route's 404 ARTIFACT_NOT_FOUND, and a file or an image is 400
-// NOT_DOCUMENT. It writes the refusal and answers false.
+// names no artifact is that route's 404 ARTIFACT_NOT_FOUND, a deleted document its 410
+// ARTIFACT_DELETED, and a file or an image is 400 NOT_DOCUMENT. It writes the refusal and answers
+// false.
 func (s *server) changedDocument(w http.ResponseWriter, r *http.Request) (model.Artifact, bool) {
 	if !s.requireAuthenticated(w, r) {
 		return model.Artifact{}, false
 	}
-	artifact, err := loadArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+	artifact, err := loadLiveArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Artifact{}, false

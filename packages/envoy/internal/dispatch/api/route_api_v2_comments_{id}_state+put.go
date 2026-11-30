@@ -47,7 +47,7 @@ var _ = declareRow(func(s *server) routeRow {
 		// A state projects the margin record again, and an accept writes the suggestion's
 		// replacement into the document (docs.AcceptSuggestion), a reject takes its mark out.
 		Refusals: documentContentRefusals(
-			undeclaredKeyRefusal, commentMissingRefusal, commentInvalidRefusal, issueClosedRefusal, postDeletedRefusal,
+			undeclaredKeyRefusal, commentMissingRefusal, commentInvalidRefusal, issueClosedRefusal, postDeletedRefusal, documentDeletedRefusal,
 			editLostRefusal,
 			apicode.Refusal{Condition: apicode.SuggestionActionInvalid, Code: apicode.InvalidSuggestion},
 			apicode.Refusal{Condition: apicode.SuggestionDecided, Code: apicode.AlreadyActioned},

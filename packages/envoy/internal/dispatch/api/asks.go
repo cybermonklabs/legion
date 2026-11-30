@@ -577,6 +577,13 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
+	// Before the ask's state is read: the delete of its document withdraws the document's open
+	// asks, and the reword of one writes its block into that document, so an ask of a deleted
+	// document answers the delete, not that it is no longer open.
+	if err := askDocumentDeletedError(r.Context(), tx, ask); err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, false
+	}
 	if ask.State != "open" {
 		writeError(w, r, apicode.AskNotOpen, "only open asks may be edited")
 		return model.Ask{}, false
@@ -727,6 +734,26 @@ func blockArtifactOf(ask model.Ask) (string, error) {
 		return "", fmt.Errorf("ask %q has block id without block artifact", ask.ID)
 	}
 	return *ask.BlockArtifactID, nil
+}
+
+// askDocumentDeletedError is the refusal of a write to ask that would write its document, a
+// document its delete marked, 410 ARTIFACT_DELETED (artifactDeletedError), and nil where the
+// document is live or the ask names none: a block ask's document is the one holding its block,
+// and an approval request's the one it asks approval of. It reads the document's row through q,
+// the writer's transaction, which holds the ask's owner's lock: a block ask's owner is its block
+// document's owner (createAskBlock), and the delete and the restore take that lock too.
+func askDocumentDeletedError(ctx context.Context, q queryer, ask model.Ask) error {
+	var document string
+	switch {
+	case ask.BlockArtifactID != nil:
+		document = *ask.BlockArtifactID
+	case ask.Approval != nil:
+		document = ask.Approval.ArtifactID
+	default:
+		return nil
+	}
+	_, err := loadLiveArtifactRowByID(ctx, q, document)
+	return err
 }
 
 func timestampPtr(value *time.Time) *string {

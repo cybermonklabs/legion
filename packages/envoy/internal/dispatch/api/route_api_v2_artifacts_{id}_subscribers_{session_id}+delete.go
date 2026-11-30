@@ -18,6 +18,6 @@ var _ = declareRow(func(s *server) routeRow {
 		OAuthScopes: v2PersonScope,
 		Scope:       scopeProject, ProjectOf: projectPathArtifact, SessionPath: "session_id",
 		IDs:      v2DocumentIDs(),
-		Refusals: unsubscribeRefusals(projectDocumentRefusals(undeclaredKeyRefusal)...),
+		Refusals: unsubscribeRefusals(projectDocumentRefusals(undeclaredKeyRefusal, documentDeletedRefusal)...),
 	}
 })

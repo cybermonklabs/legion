@@ -461,7 +461,7 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	// the ledger in the order it makes them and sent as one batch by Commit.
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	artifact, err := s.loadArtifact(r.Context(), tx, r.PathValue("id"))
+	artifact, err := s.loadArtifactForRequest(r.Context(), tx, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -705,7 +705,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	// the open request and the turn it waits on - is read before the first of them.
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	artifact, err := s.loadArtifact(r.Context(), tx, r.PathValue("id"))
+	artifact, err := s.loadArtifactForRequest(r.Context(), tx, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1301,7 +1301,7 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 	// it is decided on - the document, its owner and its settled versions - is read before it.
 	_, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	artifact, err := s.loadArtifact(r.Context(), tx, r.PathValue("id"))
+	artifact, err := s.loadArtifactForRequest(r.Context(), tx, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

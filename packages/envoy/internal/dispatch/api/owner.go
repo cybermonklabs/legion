@@ -49,8 +49,28 @@ func ownerForArtifact(artifact model.Artifact) owner {
 	return documentOwner(artifact.ID)
 }
 
-func (s *server) documentOwnerFromRequest(ctx context.Context, q queryer, r *http.Request) (model.Artifact, owner, error) {
+// deletedDocument is how a route that names a project document by its {id} answers a document its
+// delete marked (documentOwnerFromRequest): a read of what hangs on the document - its asks,
+// comments and events - answers it as it answers a live one, and a write on the document, or a
+// read of its subscribers, refuses it 410 ARTIFACT_DELETED (artifactDeletedError), before the
+// refusal of an issue's document, so an issue's deleted document is refused for its delete
+// first.
+type deletedDocument bool
+
+const (
+	readsDeleted   deletedDocument = false
+	refusesDeleted deletedDocument = true
+)
+
+// documentOwnerFromRequest is the project document the path's {id} names and the owner its asks,
+// comments, events and subscribers hang from, a deleted document answered as deleted says: an
+// issue's document is 400 ARTIFACT_LINKED, since what hangs on it is the issue's, and a file of an
+// agent's conversation 400 ARTIFACT_AGENT_OWNED.
+func (s *server) documentOwnerFromRequest(ctx context.Context, q queryer, r *http.Request, deleted deletedDocument) (model.Artifact, owner, error) {
 	artifact, err := s.loadArtifact(ctx, q, r.PathValue("id"))
+	if err == nil && deleted == refusesDeleted {
+		err = artifactDeletedError(artifact)
+	}
 	if err != nil {
 		return model.Artifact{}, owner{}, err
 	}

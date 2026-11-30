@@ -76,10 +76,10 @@ func (s *server) putUploadedFile(w http.ResponseWriter, r *http.Request, writer 
 
 // refuseUploadBeforeItsObject answers, from the pool and locking nothing, the refusal
 // storeArtifact's transaction would make of a file or image upload by writer to target under
-// name, in that transaction's order: a project that does not exist, an issue's role document's
-// name or slug, behind the check of who writes an issue's spec or Verification document
-// (refuseFileUnderRoleName), an artifact the name or slug finds whose kind is not kind, a new
-// artifact whose name or reference key is past its bound, the check of who writes an issue's spec
+// name, in that transaction's order: a project that does not exist, a deleted document's name or
+// slug (artifactDeletedError), an issue's role document's name or slug, behind the check of who
+// writes an issue's spec or Verification document (refuseFileUnderRoleName), an artifact the name
+// or slug finds whose kind is not kind, a new
 // or Verification document (refuseSpecWriterOfDocument), which passes a row of no issue without a
 // read, and last a first upload naming a token (namesToken), which storeArtifact's one statement of
 // that rule refuses (uploadNoTokenRefusal). The writer check judges the row the upload would store
@@ -104,6 +104,9 @@ func (s *server) refuseUploadBeforeItsObject(ctx context.Context, target artifac
 	created := false
 	switch {
 	case err == nil:
+		if refusal := artifactDeletedError(artifact); refusal != nil {
+			return "", refusal
+		}
 		if err := refuseFileUnderRoleName(ctx, pool, writer, target, kind, name, &artifact, ""); err != nil {
 			return "", err
 		}

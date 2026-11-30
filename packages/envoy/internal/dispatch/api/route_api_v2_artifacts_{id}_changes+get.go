@@ -21,7 +21,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusOK, Response: artifactChanges{}},
 		IDs:   v2DocumentIDs(),
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, documentMissingRefusal, artifactNotDocumentRefusal,
+			undeclaredKeyRefusal, documentMissingRefusal, documentDeletedRefusal, artifactNotDocumentRefusal,
 			{Condition: apicode.QueryVersionMissing, Code: apicode.NotFound},
 		},
 	}

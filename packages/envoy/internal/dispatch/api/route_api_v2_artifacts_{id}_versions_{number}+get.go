@@ -36,7 +36,7 @@ var _ = declareRow(func(s *server) routeRow {
 		// its refusal: an element a newer build wrote, or another tree outside the schema. The
 		// route never reaches the document service.
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, documentMissingRefusal, versionMissingRefusal, fileStoreDownRefusal,
+			undeclaredKeyRefusal, documentMissingRefusal, documentDeletedRefusal, versionMissingRefusal, fileStoreDownRefusal,
 			documentNewerContentRefusal, documentOutsideSchemaRefusal,
 			{Condition: apicode.FileBytesMissing, Code: apicode.FileMissing},
 			{Condition: apicode.FileStoreNotConfigured, Code: apicode.FileStoreUnconfigured},

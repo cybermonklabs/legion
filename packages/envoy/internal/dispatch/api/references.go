@@ -555,7 +555,10 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 // describes it: the id resolved where it is written short, the document the source's text belongs
 // to, and that document's question blocks by block id. GET /api/v1/references/questions and the
 // source filter of GET /api/v2/asks (listAsksV2) both read it, once each has read kind and id off
-// its own query. It writes a refusal itself and answers false.
+// its own query. The map is read from the document's latest version, so a document its delete
+// marked is refused 410 ARTIFACT_DELETED (artifactDeletedError), as every read of its text is; an
+// id no row holds is answered as it was, with no question. It writes a refusal itself and answers
+// false.
 func (s *server) readQuestionMap(w http.ResponseWriter, r *http.Request, who model.Actor, kind, id string, human bool) (referenceQuestions, bool) {
 	if text.IsIDPrefix(id) {
 		// A prefix nothing carries is left as written, and the read below answers this route's
@@ -577,6 +580,15 @@ func (s *server) readQuestionMap(w http.ResponseWriter, r *http.Request, who mod
 	if document == "" {
 		s.writeHandlerError(w, r, errorf(apicode.NotFound,
 			"the text of %s %s belongs to no document", kind, id))
+		return referenceQuestions{}, false
+	}
+	if artifact, err := loadArtifactRowByID(r.Context(), s.deps.Store.Pool, document); err == nil {
+		if refusal := artifactDeletedError(artifact); refusal != nil {
+			s.writeHandlerError(w, r, refusal)
+			return referenceQuestions{}, false
+		}
+	} else if !isArtifactNotFound(err) {
+		s.writeHandlerError(w, r, err)
 		return referenceQuestions{}, false
 	}
 	questions, err := refs.QuestionMap(r.Context(), s.deps.Store.Pool, who, document)
@@ -1235,7 +1247,9 @@ func (s *server) referencesETag(answer []byte, latestOnly, trees bool) string {
 }
 
 // loadArtifactsByRefKey reads the documents refKeys name, each with every version in number
-// order, or with latestOnly only its latest version. A document with no version is absent.
+// order, or with latestOnly only its latest version. A document with no version is absent. A
+// document its delete marked is read with its mark (DeletedAt, DeletedBy), as its graph node
+// carries it: the reference to it stands, and the mark says why its text is not shown.
 func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys []string, latestOnly bool) (map[string]*model.Artifact, error) {
 	artifacts := make(map[string]*model.Artifact, len(refKeys))
 	if len(refKeys) == 0 {
@@ -1249,7 +1263,7 @@ func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys [
 	}
 	rows, err := q.Query(ctx, `
 		select a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.ref_key, a.slug, a.name, a.kind, a.is_primary,
-		       a.created_by, a.created_at,
+		       a.created_by, a.created_at, a.deleted_at, a.deleted_by,
 		       `+versionColumns+`
 		from artifacts a
 		`+versions+`
@@ -1266,7 +1280,8 @@ func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys [
 	authorsByJSON := map[string][]model.Actor{}
 	for rows.Next() {
 		var artifact model.Artifact
-		var createdBy, authors []byte
+		var createdBy, authors, deletedBy []byte
+		var deletedAt *time.Time
 		var version model.Version
 		if err := rows.Scan(
 			&artifact.ID,
@@ -1280,6 +1295,8 @@ func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys [
 			&artifact.Primary,
 			&createdBy,
 			&artifact.CreatedAt,
+			&deletedAt,
+			&deletedBy,
 			&version.Number,
 			&version.Named,
 			&version.Summary,
@@ -1295,6 +1312,10 @@ func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys [
 		if !found {
 			if err := json.Unmarshal(createdBy, &artifact.CreatedBy); err != nil {
 				return nil, fmt.Errorf("decode artifact author: %w", err)
+			}
+			var err error
+			if artifact.DeletedAt, artifact.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
+				return nil, fmt.Errorf("decode the deleted mark of document %s: %w", artifact.ID, err)
 			}
 			current = &artifact
 			artifacts[artifact.RefKey] = current

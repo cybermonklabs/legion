@@ -303,7 +303,8 @@ func searchRowFilters(status, author, written string, window searchWindow) strin
 // the pre-deploy census lets a migration touch), so an arm reading it tests every document's
 // latest version in turn. The rows are the same ones - 20261101182454's trigger holds
 // document_search at each document's latest version with markdown - and the join to artifacts
-// decides the arm's project, kind and issue.
+// decides the arm's project, kind and issue, and leaves out a document its delete marked, whose
+// document_search row stays, so its restore finds it again with no new index.
 //
 // The text carries no newline of its own at either end: searchKeywordLegs joins it to its
 // neighbours with the union the arms are separated by, and a caller running the arm by itself
@@ -324,7 +325,7 @@ func searchDocumentKeywordLegIn(rank func(searchColumn string) string, projects 
     join artifacts a on a.id = v.artifact_id
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q
-   where a.kind = 'doc' and v.search @@ q.tsq and ` + projects.of("p.key") +
+   where a.kind = 'doc' and a.deleted_at is null and v.search @@ q.tsq and ` + projects.of("p.key") +
 		searchRowFilters("i.status", "a.created_by", "v.created_at", window)
 }
 
@@ -1158,7 +1159,9 @@ func (scope meaningProjectScope) joined() bool {
 // Each candidate CTE binds the predicate of its own node kind besides the one searchKindsCTE
 // binds over every arm: a candidate CTE cuts to its own limit by distance before anything
 // downstream filters it, so a node the acting person may not see would otherwise take a place
-// in that cut and hide a node they may.
+// in that cut and hide a node they may. The document arm leaves out a document its delete
+// marked the same way, inside its limit: its windows stay embedded, so its restore finds it
+// again with nothing written to the index.
 //
 // The document arm probes document_search by its key once for each candidate artifact (the
 // lateral join), because a plain join let the planner read all of document_search and probe
@@ -1192,7 +1195,7 @@ func searchQueryMeaningBodyIn(keywordLegs, fused, exclude string, seen int, scop
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key
     join lateral (select ds.created_at from document_search ds where ds.artifact_id = a.id limit 1) ds on true, q
-   where e.kind = 'document_block' and a.kind = 'doc' and e.embedding is not null and e.model = $11` + scope.candidateProject("p.key") + `
+   where e.kind = 'document_block' and a.kind = 'doc' and a.deleted_at is null and e.embedding is not null and e.model = $11` + scope.candidateProject("p.key") + `
      and ` + refs.VisibleKind("artifact", "a.ref_key", searchParam(seen)) +
 		searchRowFilters("i.status", "a.created_by", "ds.created_at", window) + `
    order by distance

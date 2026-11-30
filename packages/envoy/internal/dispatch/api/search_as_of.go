@@ -377,7 +377,10 @@ var searchAsOfAskProject = `coalesce(i.project_key, (
 // of artifact_versions_artifact_id_number_key and 1.6 s of the first run of the keyword-only
 // statement for `issue` at the newest event of a copy of production's event log, to find the
 // documents whose newest version came later, of which that cut has none. Both arms carry the
-// present arm's columns, filters and rank.
+// present arm's columns, filters and rank, and its rule for a document its delete marked, read as
+// of the cut: artifacts is the shadow there, whose deleted_at is the mark the document held at
+// the cut (asof.artifactsShadow), so a document deleted after the cut is found and one deleted at
+// the cut is not.
 func searchAsOfDocumentLegs(cut string) string {
 	columns := `  select 'document' as kind, 'keyword', a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
          null::text, null::text[],
@@ -389,7 +392,7 @@ func searchAsOfDocumentLegs(cut string) string {
     join artifacts a on a.id = v.artifact_id
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q
-   where a.kind = 'doc' and v.search @@ q.tsq and ($2 = '' or p.key = $2) and v.created_at <= ` + cut +
+   where a.kind = 'doc' and a.deleted_at is null and v.search @@ q.tsq and ($2 = '' or p.key = $2) and v.created_at <= ` + cut +
 		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince) + `
   union all
 ` + columns + `
@@ -400,7 +403,7 @@ func searchAsOfDocumentLegs(cut string) string {
                          order by n.number desc limit 1) v
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q
-   where a.kind = 'doc' and d.created_at > ` + cut + ` and v.search @@ q.tsq and ($2 = '' or p.key = $2)` +
+   where a.kind = 'doc' and a.deleted_at is null and d.created_at > ` + cut + ` and v.search @@ q.tsq and ($2 = '' or p.key = $2)` +
 		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince)
 }
 
@@ -540,7 +543,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, exclude string, seen int
                 left join issues i on i.key = a.issue_key
                 join projects p on p.key = a.project_key
                 join lateral (select v.number, v.created_at from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1) v on true, q
-               where a.id = `+windowOwnerUUID+` and a.kind = 'doc'
+               where a.id = `+windowOwnerUUID+` and a.kind = 'doc' and a.deleted_at is null
                  and v.number = (select max(n.number) from public.artifact_versions n where n.artifact_id = a.id)
                  and `+refs.VisibleKind("artifact", "a.ref_key", searchParam(seen))+
 		project("p.key")+searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince), searchWindowLimit) + `

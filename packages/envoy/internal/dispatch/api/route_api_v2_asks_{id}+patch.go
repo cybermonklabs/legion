@@ -30,7 +30,7 @@ var _ = declareRow(func(s *server) routeRow {
 		// A reword of a block ask rewrites its block (docs.SetAskBlockText).
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, askMissingRefusal, notAuthorRefusal, assigneeNotSignedInRefusal, valuePastBoundRefusal,
-			issueClosedRefusal, askBlockMissingRefusal, documentPastSizeBoundRefusal, askInvalidRefusal,
+			issueClosedRefusal, documentDeletedRefusal, askBlockMissingRefusal, documentPastSizeBoundRefusal, askInvalidRefusal,
 			apicode.Refusal{Condition: apicode.AskNotOpenToEdit, Code: apicode.AskNotOpen},
 			apicode.Refusal{Condition: apicode.AskKindChange, Code: apicode.AskKindFixed},
 			apicode.Refusal{Condition: apicode.AskBlockUnrepresentable, Code: apicode.AskBlockText},

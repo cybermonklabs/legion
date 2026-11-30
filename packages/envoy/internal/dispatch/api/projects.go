@@ -25,8 +25,9 @@ const projectListQuery = `
 // projectOpenAsksJoin joins each project row `p` to its open asks' count, open_asks.total, in one
 // grouped read: an ask belongs to the project of its issue, else of its document, as the inbox
 // reads it, and a project with no open ask has no row of that count, which a coalesce reads as 0.
-// GET /api/v1/projects and the /api/v2 reads of projects (projectV2Query) read the count through
-// it alike.
+// An ask of a project document its delete marked is not counted, as the project's lists leave
+// that document out. GET /api/v1/projects and the /api/v2 reads of projects (projectV2Query) read
+// the count through it alike.
 const projectOpenAsksJoin = `
 		left join (
 			select coalesce(i.project_key, ar.project_key) as project_key, count(*) as total
@@ -35,6 +36,7 @@ const projectOpenAsksJoin = `
 			left join artifacts ar on ar.id = a.artifact_id
 			where a.state = 'open'
 			  and (i.key is null or i.closed_at is null)
+			  and (ar.id is null or ar.deleted_at is null)
 			group by coalesce(i.project_key, ar.project_key)
 		) open_asks on open_asks.project_key = p.key`
 

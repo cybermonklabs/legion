@@ -200,13 +200,14 @@ func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, restored)
 }
 
-// beginDocumentMarkWrite is beginArtifactWrite without the closed issue's refusal, for the two
-// writes of a document's deleted mark alone, the delete and the restore: a document of a closed
-// issue is deleted and restored as an open one's is, and the mark adds no work to the issue. It
-// takes the owner's locks beginArtifactWrite takes, in its order, and answers the row it re-read
-// under them.
+// beginDocumentMarkWrite is beginArtifactWrite without the closed issue's refusal and without
+// the deleted document's, for the two writes of a document's deleted mark alone, the delete and
+// the restore: a document of a closed issue is deleted and restored as an open one's is, the
+// mark adds no work to the issue, and each write reads the mark it finds itself (a second delete,
+// the restore of a live document). It takes the owner's locks beginArtifactWrite takes, in its
+// order, and answers the row it re-read under them.
 func (s *server) beginDocumentMarkWrite(w http.ResponseWriter, r *http.Request) (pgx.Tx, model.Artifact, bool) {
-	tx, artifact, _, ok := s.openArtifactWrite(w, r, false)
+	tx, artifact, _, ok := s.openArtifactWrite(w, r, true)
 	return tx, artifact, ok
 }
 
