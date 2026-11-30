@@ -186,7 +186,7 @@
 // saves on the wire; and a `total` line, the frames summed, whose raw and wire bytes are the
 // payload line's.
 //
-//   bun paint.ts --url <server> --database <url> --project INFRA --case <84d-compare|28d|84d-author> \
+//   bun paint.ts --url <server> --database <url> --project INFRA --case <84d-compare|28d|84d-author|inbox> \
 //     --profile <dir> --measure <the built measure command> [--restarts <dir>] [--fresh-profile 1] \
 //     [--both-ways 1] [--split 1 --server-log <file> [--web-dist <dir> --source-maps <dir>]] \
 //     [--rate stated|ten] \
@@ -228,6 +228,20 @@
 // queryid and its text (lib.ts's dbTopLines); in the author case, where the narrowed read ran
 // within the paint's reading, wholly or in part, `kind=narrowed` lines name the three of the
 // narrowed read alone, each with its share of narrowed_read_db_ms.
+//
+// The inbox case (the architect's Option A,
+// dispatch://INFRA-2918/comment/3b27ef90-8e40-469b-973c-59af810c339b): the Inbox's first paint at
+// `/`, with the tab's cases' warm-up, loads, lines and judging. Its first paint ends when the
+// browser presents the commit in which the Inbox first draws its rows, its empty state or its
+// refusal in place of its skeleton (the mark `dispatch:inbox`, Inbox.tsx through useDrawnMark.ts;
+// lib.ts's INBOX_DRAWN_MARK, inboxPaint), which the 400 ms judges as the tab's. It reads no
+// project and draws no section, so its lines state no section, no job list and no timeline, it
+// prints no boxes and no payload line, and nothing judges every section's drawing, the boxes, the
+// first payload or the merge timeline; its database line states the paint's statements and
+// judges none. Its boot line's route chunk is the Inbox's (`Inbox-*.js`), none at a build whose
+// entry holds the Inbox. It reads nothing else of the app, so it runs at any build whose Inbox
+// sets that mark, with or without the Inbox's own chunk.
+//
 // Budgets (spec R4, R17; k4 and k19), each time the timed load's judged one: the first paint
 // within 400 ms of the navigation; every section drawn within 2 s of it, with no scroll; the
 // narrowed cards drawn within 2 s of it; no section's box a size other than the one it was first
@@ -276,6 +290,8 @@ import {
   flags,
   frameKey,
   type Instrumented,
+  inboxDrawn,
+  inboxPaint,
   inFirstScreen,
   type Judged,
   judge,
@@ -391,14 +407,23 @@ const BUDGET_WIRE = 300 * 1000;
 const BUDGET_NARROWED_MS = 2000;
 /** How long the step waits for run.sh to restart the server: its start_server waits up to 900 s. */
 const RESTART_WAIT_MS = 960 * 1000;
-const cases: Record<string, { query: string; budgetDbMs: number; narrowed: boolean }> = {
-  "84d-compare": { query: "window=84d", budgetDbMs: 150, narrowed: false },
-  "28d": { query: "compare=off", budgetDbMs: 60, narrowed: false },
-  "84d-author": { query: "window=84d", budgetDbMs: 150, narrowed: true },
+/** Each case: the page it opens (`tab`, the Evals tab, at `query`, or `inbox`, `/`), its budget of
+ *  database time at the stated rate (none for the inbox, whose reads nothing bounds), and whether
+ *  it sets the author facet (the header). */
+const cases: Record<
+  string,
+  { page: "tab" | "inbox"; query: string; budgetDbMs: number | null; narrowed: boolean }
+> = {
+  "84d-compare": { page: "tab", query: "window=84d", budgetDbMs: 150, narrowed: false },
+  "28d": { page: "tab", query: "compare=off", budgetDbMs: 60, narrowed: false },
+  "84d-author": { page: "tab", query: "window=84d", budgetDbMs: 150, narrowed: true },
+  inbox: { page: "inbox", query: "", budgetDbMs: null, narrowed: false },
 };
 const chosen = cases[which];
 if (chosen === undefined)
   throw new Error(`--case is one of ${Object.keys(cases).join(", ")}, not ${which}`);
+/** Whether the case opens the Evals tab, whose sections, boxes, payload and timeline it reads. */
+const onTab = chosen.page === "tab";
 
 const db = database(need(given, "database"), 2);
 await db.unsafe(`${OWN} create extension if not exists pg_stat_statements`);
@@ -415,7 +440,7 @@ if (chosen.narrowed) {
     throw new Error("the window holds no pull request, so no author facet can be set");
   query += `&author=${encodeURIComponent(author)}`;
 }
-const path = `/projects/${encodeURIComponent(project)}/evals?${query}`;
+const path = onTab ? `/projects/${encodeURIComponent(project)}/evals?${query}` : "/";
 
 /** The page's viewport, device scale and scroll, and where each section lies in the viewport,
  *  read once every section is drawn, after the moments the case judges, so the read costs them
@@ -465,6 +490,21 @@ function paintTimes(record: Instrumented, screen: Screen | null) {
     };
   });
   return { listTimes, perSection, since, ...screenPaint(perSection) };
+}
+
+/** The inbox case's times, as paintTimes gives the tab's: its first paint, when the browser
+ *  presented the Inbox's first screen (lib.ts's inboxPaint), and no section, job list or moment
+ *  of every section's drawing, since `/` draws none. */
+function inboxTimes(record: Instrumented): ReturnType<typeof paintTimes> {
+  const since = (at: number | null | undefined) =>
+    at === null || at === undefined ? null : at - record.start;
+  return {
+    listTimes: [],
+    perSection: [],
+    since,
+    firstPaint: inboxPaint(record),
+    everySection: null,
+  };
 }
 
 /** The app's JavaScript a page loaded, from its resource timings: how many files, their bytes
@@ -628,17 +668,20 @@ async function navigate(
   const cpuBefore = readCpuStat();
   const called = Date.now();
   await page.goto(`${base}${path}`, { waitUntil: "commit", timeout: timeoutMs });
-  // When the step saw every section drawn: the first payload and the paint's database time are
-  // cut there.
+  // When the step saw every section drawn (the inbox case: the Inbox's first screen): the first
+  // payload and the paint's database time are cut there.
   let paintedAt = 0;
   try {
     // Every section drawn or refused, with the CI section's two job lists (lib.ts's sectionsDrawn),
-    // the sections handed to the page as a value.
-    await page.waitForFunction(sectionsDrawn, sections, { polling: 25, timeout: timeoutMs });
+    // the sections handed to the page as a value; or the Inbox's first screen presented (lib.ts's
+    // inboxDrawn).
+    if (onTab)
+      await page.waitForFunction(sectionsDrawn, sections, { polling: 25, timeout: timeoutMs });
+    else await page.waitForFunction(inboxDrawn, undefined, { polling: 25, timeout: timeoutMs });
     paintedAt = Date.now();
   } catch (error) {
     missed(
-      `tab paint case=${which} rate=${rate}: ${whose} sections did not all draw within ${timeoutMs} ms: ${String(error).slice(0, 200)}`
+      `tab paint case=${which} rate=${rate}: ${whose} ${onTab ? "sections did not all draw" : "Inbox did not draw its first screen"} within ${timeoutMs} ms: ${String(error).slice(0, 200)}`
     );
   }
   const paintReadAt = Date.now();
@@ -688,7 +731,9 @@ async function navigate(
  *  main thread's time before the first paint by part (`firstPaintBusy`, lib.ts's busyIn), null
  *  where the first paint or the trace's main thread is unread. */
 function momentsOf(navigation: Navigation) {
-  const times = paintTimes(navigation.record, navigation.screen);
+  const times = onTab
+    ? paintTimes(navigation.record, navigation.screen)
+    : inboxTimes(navigation.record);
   const narrowedAt = chosen.narrowed
     ? times.since(navigation.record.narrowing.narrowed?.painted)
     : null;
@@ -1134,11 +1179,13 @@ result(
     `warm_run_first_paint_judged_ms=${ms(warmLoad.firstPaintJudged?.judged)}`
 );
 loadCpuLines("timed", 2, timed.cpu, firstPaint, everySection);
-result(
-  `tab paint boxes case=${which} rate=${rate} box_marks=${boxes.filter((one) => one.marked).length} ` +
-    `resized=${boxes.filter((one) => one.changed === true).length} unread=${boxes.filter((one) => one.changed === null).length} ` +
-    `sections=[${boxes.map((one) => `${one.id}:${sizeText(one.shown)}->${sizeText(one.drawn)}${one.marked ? "" : "(no box mark)"}`).join(" ")}]`
-);
+// The boxes and the first payload are the tab's sections' and views', which `/` has none of.
+if (onTab)
+  result(
+    `tab paint boxes case=${which} rate=${rate} box_marks=${boxes.filter((one) => one.marked).length} ` +
+      `resized=${boxes.filter((one) => one.changed === true).length} unread=${boxes.filter((one) => one.changed === null).length} ` +
+      `sections=[${boxes.map((one) => `${one.id}:${sizeText(one.shown)}->${sizeText(one.drawn)}${one.marked ? "" : "(no box mark)"}`).join(" ")}]`
+  );
 // The DOM the first paint drew, a split run's alone (the header): each section drawn or showing
 // its box by then.
 if (split)
@@ -1155,17 +1202,19 @@ if (split)
       }
     )
   );
+if (onTab) {
+  result(
+    `tab paint case=${which} rate=${rate} payload_wire_bytes=${wire} payload_raw_bytes=${raw} budget_wire_bytes=${BUDGET_WIRE} ` +
+      `payload_frames=[${Object.entries(payload)
+        .map(([kind, one]) => `${kind}:${one.frames}:${one.wire}`)
+        .join(" ")}] ` +
+      `live_frames_before_paint=${live.frames.filter((frame) => paintedAt > 0 && frame.heard <= paintedAt).length}`
+  );
+  for (const line of payloadSplitLines(`case=${which} rate=${rate}`, payloadSplit, wireBytes))
+    result(line);
+}
 result(
-  `tab paint case=${which} rate=${rate} payload_wire_bytes=${wire} payload_raw_bytes=${raw} budget_wire_bytes=${BUDGET_WIRE} ` +
-    `payload_frames=[${Object.entries(payload)
-      .map(([kind, one]) => `${kind}:${one.frames}:${one.wire}`)
-      .join(" ")}] ` +
-    `live_frames_before_paint=${live.frames.filter((frame) => paintedAt > 0 && frame.heard <= paintedAt).length}`
-);
-for (const line of payloadSplitLines(`case=${which} rate=${rate}`, payloadSplit, wireBytes))
-  result(line);
-result(
-  `tab paint case=${which} rate=${rate} db_ms=${ms(dbMs)} budget_db_ms=${chosen.budgetDbMs} db_ms_everything_in_flight=${ms(total(atPaint))} ` +
+  `tab paint case=${which} rate=${rate} db_ms=${ms(dbMs)} budget_db_ms=${chosen.budgetDbMs ?? "none"} db_ms_everything_in_flight=${ms(total(atPaint))} ` +
     `first_paint_reads_db_ms=${ms(firstPaintReadsDbMs)} narrowed_read_db_ms_in_paint=${ms(narrowedInPaintDbMs)} ` +
     `narrowed_read_db_ms=${ms(narrowedReadDbMs)} narrowed_read_in_paint=${narrowedInPaint} ` +
     `statements=${own(atPaint).length} catalogued_statements_set_aside=${atPaint.length - own(atPaint).length} ` +
@@ -1199,7 +1248,11 @@ const firstOf = (times: Iterable<number>) => {
   for (const at of times) if (first === null || at < first) first = at;
   return first;
 };
-const routeChunk = boot.scripts.find((one) => one.name.includes("ProjectPage"));
+// The route's own chunk: ProjectPage's for the tab, the Inbox's for `/` (none where the entry
+// holds the Inbox).
+const routeChunk = boot.scripts.find((one) =>
+  onTab ? one.name.includes("ProjectPage") : /\/Inbox-[^/]*\.js$/.test(one.name)
+);
 const subscribeHeard = firstOf(live.subscribed.values());
 const firstSend = firstOf(record.sends.map((one) => one.at));
 const evalsSend = firstOf(
@@ -1455,7 +1508,13 @@ if (timedLoads.judged.length === 0)
   );
 else {
   judgedBound("the first paint", firstPaint, firstPaintJudged, BUDGET_PAINT_MS);
-  judgedBound("every section's drawing", everySection, everySectionJudged, BUDGET_EVERY_SECTION_MS);
+  if (onTab)
+    judgedBound(
+      "every section's drawing",
+      everySection,
+      everySectionJudged,
+      BUDGET_EVERY_SECTION_MS
+    );
   if (chosen.narrowed)
     judgedBound("the narrowed cards' drawing", narrowedAt, narrowedJudged, BUDGET_NARROWED_MS);
 }
@@ -1485,7 +1544,9 @@ if (
   fail(
     `tab paint case=${which} rate=${rate}: the page was ${screen.width}x${screen.height} at device scale ${screen.scale}, scrolled to ${screen.scrollX},${screen.scrollY}, not ${VIEWPORT.width}x${VIEWPORT.height} at device scale 1 at its top`
   );
-if (wire > BUDGET_WIRE || wire === 0) {
+// What follows is the tab's own: its first payload, its database time's budget (the inbox case
+// has none), its sections and its merge timeline.
+if (onTab && (wire > BUDGET_WIRE || wire === 0)) {
   fail(
     `tab paint case=${which} rate=${rate}: the first payload is ${wire} bytes on the wire, over its ${BUDGET_WIRE} (or none was heard)`
   );
@@ -1495,15 +1556,16 @@ if (wire > BUDGET_WIRE || wire === 0) {
 // rate; at ten times the database time counts inside the judged 0.4 s, and a time over 150 or 60 ms
 // is a RECORD line.
 const judgedDbMs = chosen.narrowed ? firstPaintReadsDbMs : dbMs;
-if (judgedDbMs === null || judgedDbMs > chosen.budgetDbMs) {
+if (chosen.budgetDbMs !== null && (judgedDbMs === null || judgedDbMs > chosen.budgetDbMs)) {
   (rate === "ten" ? recordLine : fail)(
     `tab paint case=${which} rate=${rate}: the first paint's reads took ${ms(judgedDbMs)} ms of database time, over its ${chosen.budgetDbMs} ms`
   );
 }
 if (
-  (payload.evals?.frames ?? 0) < 4 ||
-  (payload.items?.frames ?? 0) < 2 ||
-  (daemonRead && (payload["legion-read"]?.frames ?? 0) < 1)
+  onTab &&
+  ((payload.evals?.frames ?? 0) < 4 ||
+    (payload.items?.frames ?? 0) < 2 ||
+    (daemonRead && (payload["legion-read"]?.frames ?? 0) < 1))
 ) {
   fail(
     `tab paint case=${which} rate=${rate}: the first payload holds ${payload.evals?.frames ?? 0} evals, ${payload.items?.frames ?? 0} items ` +
@@ -1512,7 +1574,7 @@ if (
 }
 if (failedSections.length > 0)
   fail(`tab paint case=${which} rate=${rate}: sections refused: ${failedSections.join(", ")}`);
-if (timelineState !== "closed")
+if (onTab && timelineState !== "closed")
   fail(
     `tab paint case=${which} rate=${rate}: the merge timeline is ${timelineState}, not closed, on the first paint`
   );

@@ -15,11 +15,11 @@
 # negative controls) or k14 (this commit over the fixture with the two k14 projects added: k14's
 # writes with pages open and the two projects' first paints, run.sh's k14, with the GitHub stand-in
 # the driver runs on loopback for the server's App), tab (the Evals tab of dispatch://INFRA-2918,
-# T27, in Chromium over the full fixture, job.sh tab: the paint's three cases, each timed on its
-# third load in one browser profile, after a restart, and the recompute under INFRA-2916's write
-# drive, k4 with TEN_TIMES=0 and k19 with TEN_TIMES=1; each case measures the host's Lighthouse
-# BenchmarkIndex first and judges its browser times at an index of 1500, by INFRA-979's ruling, as
-# run.sh's header says)
+# T27, in Chromium over the full fixture, job.sh tab: the paint's four cases, the Inbox's at /
+# among them, each timed on its third load in one browser profile, after a restart, and the
+# recompute under INFRA-2916's write drive, k4 with TEN_TIMES=0 and k19 with TEN_TIMES=1; each
+# case measures the host's Lighthouse BenchmarkIndex first and judges its browser times at an
+# index of 1500, by INFRA-979's ruling, as run.sh's header says)
 # or k22 (job.sh base over the one-project fixture at the base the checks name, legion/INFRA-978
 # 82380570f8, which captures its timeline to /scratch/base-timeline.json, then job.sh head over
 # the same fixture, which compares this commit's pages with that capture). BASE is the base: main

@@ -823,7 +823,9 @@ export function boxChange(
  *  the commit that draws what it names (useDrawnMark.ts) and stamped as the app sets it, through
  *  `performance.mark`; and each size of its element's border box that a ResizeObserver reports
  *  (`sizes`), which the browser reports after its own layout of a frame, so the observer forces
- *  no layout. When each of the CI section's job lists (`[data-job-list]`) first holds no loading
+ *  no layout. When the Inbox first marks its first screen drawn (`inbox`: the mark
+ *  `dispatch:inbox`, INBOX_DRAWN_MARK, set as a section's is), the end of the inbox case's first
+ *  paint. When each of the CI section's job lists (`[data-job-list]`) first holds no loading
  *  line, and the section it lies in; when the narrowed cards' loading mark
  *  (`[data-narrowing="loading"]`) shows and when it gives way to the narrowed values; and for every
  *  frame of the page's live socket (`/ws/live`), when it arrived and when the page had painted
@@ -953,6 +955,7 @@ export function instrument(split: boolean): string {
   const sectionOf = (id) => record.sections[id] || (record.sections[id] = { state: null, sizes: [] });
   const BOX = "dispatch:evals-section-box:";
   const DRAWN = "dispatch:evals-section:";
+  const INBOX = ${JSON.stringify(INBOX_DRAWN_MARK)};
   const setMark = performance.mark;
   performance.mark = function (name, options) {
     const entry = setMark.call(this, name, options);
@@ -962,7 +965,7 @@ export function instrument(split: boolean): string {
         const section = sectionOf(name.slice(box ? BOX.length : DRAWN.length));
         const key = box ? "box" : "drawn";
         if (section[key] === undefined) section[key] = stamp({}, true);
-      }
+      } else if (name === INBOX && record.inbox === undefined) record.inbox = stamp({}, true);
     }
     return entry;
   };
@@ -1030,6 +1033,8 @@ export interface Instrumented {
   /** Each CI job list: when it first held no loading line, whether it failed, and its section. */
   jobLists: Record<string, Stamp & { failed: boolean; section: string | null }>;
   narrowing: { loading?: Stamp; narrowed?: Stamp };
+  /** When the Inbox first marked its first screen drawn (INBOX_DRAWN_MARK), none before. */
+  inbox?: Stamp;
   /** Each live frame: its socket and place, and in a split run how long the page's own handlers of
    *  it ran (`handled`, ms). */
   frames: (Stamp & { socket: number; index: number; handled?: number })[];
@@ -1095,6 +1100,7 @@ export async function readInstrument(page: Page): Promise<Instrumented> {
        const held = !split ? [] : performance.getEntriesByType("mark").filter((entry) => entry.name.startsWith("dispatch:"))
          .map((entry) => ({ name: entry.name, at: performance.timeOrigin + entry.startTime }));
        return { start: r.start, sections: r.sections, jobLists: r.jobLists, narrowing: r.narrowing,
+         inbox: r.inbox,
          frames: r.frames, opened: r.opened || [], sends: r.sends || [],
          marks: (r.marks || []).concat(held), longTasks: r.longTasks || [], commits: r.commits || [],
          doms: r.doms || [] }; })()`
@@ -1184,6 +1190,24 @@ export function firstMark(record: Instrumented, name: string): number | undefine
  *  (EvalsTab.tsx's MountedMark, through useDrawnMark.ts), which a split run's instrument records
  *  (`marks`) and paint.ts's split states as `tab_mounted_ms`. */
 export const TAB_MOUNTED_MARK = "dispatch:evals-tab";
+
+/** The mark the Inbox sets in the commit in which it first draws its rows, its empty state or its
+ *  refusal in place of its skeleton, `dispatch:inbox` (Inbox.tsx, through useDrawnMark.ts): the
+ *  end of the inbox case's first paint, which the instrument stamps (`inbox`). */
+export const INBOX_DRAWN_MARK = "dispatch:inbox";
+
+/** Whether the Inbox has drawn its first screen and the browser has presented it (the instrument's
+ *  `inbox` stamp): paint.ts's wait for the inbox case's first paint. */
+export function inboxDrawn(): boolean {
+  return globalThis.__evalbench?.inbox?.painted !== undefined;
+}
+
+/** The inbox case's first paint, in milliseconds from the navigation's start: when the browser
+ *  presented the Inbox's first screen (the instrument's `inbox` stamp), null while it has not. */
+export function inboxPaint(record: Instrumented): number | null {
+  const painted = record.inbox?.painted;
+  return painted === undefined ? null : painted - record.start;
+}
 
 /** One read of the app's API a page made, from its resource timings (paint.ts's bootOf): its path,
  *  and when its request began and its response ended, in milliseconds from the navigation. */

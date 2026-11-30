@@ -42,7 +42,10 @@ import {
   domLine,
   driverCpuLine,
   framesIn,
+  INBOX_DRAWN_MARK,
   type Instrumented,
+  inboxDrawn,
+  inboxPaint,
   inFirstScreen,
   instrument,
   judge,
@@ -1414,6 +1417,36 @@ describe("the DOM at the first paint", () => {
   });
 });
 
+describe("the inbox case's first paint", () => {
+  test("the instrument stamps the Inbox's first screen by the mark the Inbox sets", () => {
+    for (const split of [false, true]) {
+      const script = instrument(split);
+      expect(script).toContain(`const INBOX = ${JSON.stringify(INBOX_DRAWN_MARK)};`);
+      expect(script).toContain("record.inbox = stamp({}, true)");
+    }
+    expect(INBOX_DRAWN_MARK).toBe("dispatch:inbox");
+  });
+
+  test("the inbox case's first paint is the Inbox's first screen's presentation, from the navigation", () => {
+    const page: Instrumented = {
+      start: 1_000,
+      sections: {},
+      jobLists: {},
+      narrowing: {},
+      frames: [],
+      opened: [],
+      sends: [],
+      marks: [],
+      longTasks: [],
+      commits: [],
+      doms: [],
+    };
+    expect(inboxPaint(page)).toBeNull();
+    expect(inboxPaint({ ...page, inbox: { at: 1_200 } })).toBeNull();
+    expect(inboxPaint({ ...page, inbox: { at: 1_200, painted: 1_234.5 } })).toBe(234.5);
+  });
+});
+
 describe("the functions the page runs", () => {
   /** The function `fn` rebuilt from its source text in a scope of its own, as Playwright sends it to
    *  the page: it runs only where it reads nothing outside itself but its argument and globals. */
@@ -1492,6 +1525,14 @@ describe("the functions the page runs", () => {
     expect(run(sectionsPainted, record({ ci: painted }, [7, 8, 9]), ["ci"])).toBe(true);
     expect(run(sectionsPainted, record({ ci: painted }, [7]), ["ci"])).toBe(false);
     expect(run(sectionsPainted, undefined, ["cards"])).toBe(false);
+  });
+
+  test("the Inbox's first screen presented, and not before", () => {
+    const page = record({}, []);
+    expect(run(inboxDrawn, page, undefined)).toBe(false);
+    expect(run(inboxDrawn, { ...page, inbox: { at: 3 } }, undefined)).toBe(false);
+    expect(run(inboxDrawn, { ...page, inbox: { at: 3, painted: 9 } }, undefined)).toBe(true);
+    expect(run(inboxDrawn, undefined, undefined)).toBe(false);
   });
 });
 

@@ -52,13 +52,13 @@
 #
 # tab is the Evals tab in Chromium (evalbench/tab, through the Playwright packages/dispatch locks),
 # at the run rate its last argument names, which its lines carry: once the consumers have caught
-# up, for each of the paint's three cases (84 days with a compare range, 28 days with none, and 84
-# days from an address that sets the author facet) the server starts and tab/paint.ts opens the tab
-# three times in one Chromium whose profile it keeps on disk (--profile, empty before the case),
-# each time as the first reader of a server just started: the cold load, in the empty profile
-# (which loads the app's JavaScript: the bundle's size and its load time); the warm run, after that
-# one load; and the timed load, after those two, which runs the code V8 stored for the app's
-# scripts on the load before (a hot run: the ruling of
+# up, for each of the paint's four cases (84 days with a compare range, 28 days with none, 84 days
+# from an address that sets the author facet, and `inbox`, the Inbox's first paint at `/`) the
+# server starts and tab/paint.ts opens the page three times in one Chromium whose profile it keeps
+# on disk (--profile, empty before the case), each time as the first reader of a server just
+# started: the cold load, in the empty profile (which loads the app's JavaScript: the bundle's size
+# and its load time); the warm run, after that one load; and the timed load, after those two, which
+# runs the code V8 stored for the app's scripts on the load before (a hot run: the ruling of
 # dispatch://INFRA-2918/comment/1d5d8c4f-0ea7-40ec-9f90-65715eabf0e6, two warm loads, a restart,
 # then the timed load). Before each load but the first, paint.ts asks for a restart (restart-<n>
 # in --restarts), and this script restarts the server under it and answers (restarted-<n>) once
@@ -481,7 +481,7 @@ tab_drive_status() {
 }
 
 if [ "$command" = tab ]; then
-  for paint_case in 84d-compare 28d 84d-author; do
+  for paint_case in 84d-compare 28d 84d-author inbox; do
     # The case's profile, which paint.ts keeps on disk for the case's loads (empty before them),
     # and the directory of its handshake: before each load but the first it writes restart-<n>
     # there, and this script restarts the server and writes restarted-<n> once the new process

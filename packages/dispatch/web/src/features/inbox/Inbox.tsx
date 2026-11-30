@@ -35,6 +35,7 @@ import {
 import { searchWords } from "../agents/agent-search";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
 import { type CredentialRequests, useCredentialRequests } from "../credentials/pending";
+import { useDrawnMark } from "../evals/useDrawnMark";
 import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl } from "../issue/PriorityControl";
 import { AgentName, useAgentText } from "../refs/AgentName";
@@ -1764,6 +1765,11 @@ export function Inbox({
       when: () => searchRef.current !== null && document.activeElement === searchRef.current,
     },
   ]);
+
+  // The commit in which the Inbox first draws its rows, its empty state or its refusal, in place
+  // of its skeleton: the end of the first paint of an address that draws it, which the browser
+  // bench of `/` reads (packages/envoy's evalbench/tab/paint.ts, `case=inbox`).
+  useDrawnMark("dispatch:inbox", !(inbox.isPending || whoAmI.isPending));
 
   if (inbox.isPending || whoAmI.isPending) {
     return <LoadingSkeleton label="Loading your inbox" />;
