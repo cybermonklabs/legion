@@ -788,7 +788,12 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 // since INFRA-1523, whose author is a session for an agent's comment, so a person scope would shut
 // every author of one out of its own edit, and the route holds the caller to that author instead
 // (editComment); and a document's title correction, a suggestion's accept and reject and a
-// thread's reopen, which record the session or the person that made them.
+// thread's reopen, which record the session or the person that made them. Three reads are
+// exceptions too, open to every authenticated caller: the people list and the sessions Dispatch
+// holds a record of, which belong to no project, and the subscriber lists of an issue and of a
+// document, which their handlers hold to the projects the caller sees. So is a subscription's
+// removal: a session removes its own with no scope, and the handler holds the removal of another
+// session's to the person scope (subscriptionRemover).
 func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 	t.Parallel()
 	browserOnly := []string{
@@ -801,12 +806,9 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		"GET /api/v1/me/agent-tokens",
 		"POST /api/v1/me/agent-tokens",
 		"DELETE /api/v1/me/agent-tokens/{id}",
-		"GET /api/v1/users",
 		// A person's own page is no older row either: it reads what one person wrote and what
 		// reached them, so a credential that proves no person has no business on it.
 		"GET /api/v1/people/{login}/nodes",
-		"GET /api/v1/issues/{key}/subscribers",
-		"DELETE /api/v1/issues/{key}/subscribers/{session_id}",
 		"GET /api/v1/inbox",
 		"GET /api/v1/me/answers",
 		"GET /api/v1/me/replies",
@@ -817,10 +819,6 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		// The Dismiss beside it writes the person's own dismissal marks, so it is theirs too.
 		"POST /api/v1/me/inbox/dismiss",
 		"GET /api/v1/agents/{session_id}/messages",
-		// Which sessions Dispatch holds a record of is this change's own row: it answers only
-		// what the conversation read above already tells a caller, so it admits the callers
-		// that read admits and needs its scope.
-		"GET /api/v1/agents/known",
 		// The conversation's files are this change's own row: they are part of the conversation
 		// the read above shows, so the list admits the callers that read admits and needs its
 		// scope.
@@ -837,8 +835,6 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		// the answer above it is: Dispatch takes who hands the question on from the credential,
 		// and a credential the deployment configured is nobody to hand one on.
 		"PUT /api/v1/asks/{id}/asked-of",
-		"GET /api/v1/artifacts/{id}/subscribers",
-		"DELETE /api/v1/artifacts/{id}/subscribers/{session_id}",
 		"POST /api/v1/artifacts/{id}/rebuild",
 		"POST /api/v1/artifacts/{id}/reviews",
 		// The review that names the version its caller read is this change's own row, and the

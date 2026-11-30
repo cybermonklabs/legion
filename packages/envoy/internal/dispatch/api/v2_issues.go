@@ -1120,13 +1120,11 @@ func (s *server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // listIssueSubscribersV2 answers GET /api/v2/issues/{key}/subscribers: one page of the sessions GET
-// /api/v1/issues/{key}/subscribers lists (subscribersOf), the issue held to exist first.
+// /api/v1/issues/{key}/subscribers lists (subscribersOf), the issue held first to exist and to be of
+// a project the caller sees (requireSeenIssue).
 func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.actingPerson(w, r); !ok {
-		return
-	}
 	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	if !s.requireSeenIssue(w, r, key) {
 		return
 	}
 	subscribers, ok := s.subscribersOf(w, r, issueSubscriberBase(key))
@@ -1134,22 +1132,6 @@ func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	WriteJSON(w, http.StatusOK, pageOf(subscribers, v2Query[issueSubscribersV2Query](r).pageQuery))
-}
-
-// unsubscribeIssueSessionV2 answers DELETE /api/v2/issues/{key}/subscribers/{session_id}: the
-// unsubscribe DELETE /api/v1/issues/{key}/subscribers/{session_id} makes (unsubscribeSession), the
-// issue held to exist first; the {session_id} keeps the answer /api/v1 gives it
-// (dispatch://INFRA-4071/spec R7).
-func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
-		return
-	}
-	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBase(key))
 }
 
 // requireResultV2 answers whether the check result id names exists, and where it does not writes

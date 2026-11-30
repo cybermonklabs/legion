@@ -81,8 +81,8 @@ func dispatchRequestBearer(t *testing.T, handler http.Handler, target string) *h
 // TestV2KnownSessionsAnswersWhatTheV1RouteAnswers: GET /api/v2/known-sessions answers, as one page
 // of the list envelope, the rows GET /api/v1/agents/known answers for the same ids (a session that
 // holds a file of its conversation, and one nothing names), refuses the same id that is no session
-// id 400 INVALID_QUERY, and refuses the shared token, which holds no person scope, 403
-// OAUTH_SCOPE_REQUIRED, as /api/v1 does.
+// id 400 INVALID_QUERY, and answers the shared token, which holds no scope, 200 with the answer the
+// person's browser reads, as /api/v1 does: a session's record belongs to no project.
 func TestV2KnownSessionsAnswersWhatTheV1RouteAnswers(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -111,11 +111,14 @@ func TestV2KnownSessionsAnswersWhatTheV1RouteAnswers(t *testing.T) {
 			t.Fatalf("GET %s: status=%d body=%s, want 400 INVALID_QUERY", target, refused.Code, refused.Body.String())
 		}
 	}
-	for _, target := range []string{"/api/v1/agents/known?" + ids.Encode(), "/api/v2/known-sessions?" + ids.Encode()} {
-		refused := dispatchRequestBearer(t, handler, target)
-		if code, _ := refusalOf(t, refused); refused.Code != http.StatusForbidden || code != apicode.OAuthScopeRequired.Name() {
-			t.Fatalf("GET %s under the shared token: status=%d body=%s, want 403 OAUTH_SCOPE_REQUIRED",
-				target, refused.Code, refused.Body.String())
+	for target, browser := range map[string]string{
+		"/api/v1/agents/known?" + ids.Encode():   v1.Body.String(),
+		"/api/v2/known-sessions?" + ids.Encode(): v2.Body.String(),
+	} {
+		shared := dispatchRequestBearer(t, handler, target)
+		if shared.Code != http.StatusOK || shared.Body.String() != browser {
+			t.Fatalf("GET %s under the shared token: status=%d body=%s, want 200 with the browser's answer %s",
+				target, shared.Code, shared.Body.String(), browser)
 		}
 	}
 }

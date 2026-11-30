@@ -130,6 +130,9 @@ var (
 	SessionNotSubscribed = Condition{"session not subscribed"}
 	// TopicNotRemovable is the unsubscription of a session that only a broader topic matches.
 	TopicNotRemovable = Condition{"topic not removable"}
+	// UnsubscribeOfAnotherSession is the unsubscription of a session other than the one the
+	// request acts as, from a credential that does not hold the person scope.
+	UnsubscribeOfAnotherSession = Condition{"unsubscription of another session without the person scope"}
 )
 
 // The conditions of a request body's members.

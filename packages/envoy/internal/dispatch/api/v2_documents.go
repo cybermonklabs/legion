@@ -913,14 +913,11 @@ type artifactSubscribersV2Query struct {
 }
 
 // listArtifactSubscribersV2 answers GET /api/v2/artifacts/{id}/subscribers: one page of the sessions
-// GET /api/v1/artifacts/{id}/subscribers lists (subscribersOf).
+// GET /api/v1/artifacts/{id}/subscribers lists (subscribersOf), the document held to be of a project
+// the caller sees (seenDocument) before it is refused as no project document.
 func (s *server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.actingPerson(w, r); !ok {
-		return
-	}
-	artifact, _, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
+	artifact, ok := s.seenDocument(w, r)
+	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
 	}
 	subscribers, ok := s.subscribersOf(w, r, documentSubscriberBase(artifact.Project, artifact.Slug))

@@ -2198,8 +2198,9 @@ func queryNamesAsOf(raw string) bool {
 // a handler that repeated them could drift from the row it serves. On a row the table gives the
 // `person` scope, the refusal below is a backstop the gate makes unreachable. On the calls whose
 // row declares no scope — `GET /api/v1/issues?pinned=true` (issue_queries.go), a reword of
-// another session's ask (asks.go) and a follow for another session (ask_followers.go) — it is
-// the only check of the scope, and those calls must not lose it.
+// another session's ask (asks.go), a follow for another session (ask_followers.go) and a removal
+// of another session's subscription (subscriptionRemover, subscribers.go) — it is the only check
+// of the scope, and those calls must not lose it.
 //
 // The actor it hands back is the person and not the agent beside them. Every route this opens
 // reads the person from actor.ID (inbox.go, agent_tokens.go, ask_transitions.go), and three
@@ -2268,14 +2269,15 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 // actSessionFromBody records on actor's act the session the request body names, for the
 // person-scope handlers that decode a body actor: an ask's answer and decline (recordAnswer,
 // recordDecline), its reword (rewordAsk), the issue state (putUserState) and an issue mark's
-// write (planMarkWrite), and the follower routes (askFollowerActor). A credential that proved no
-// session of its own - a personal token - names its agent nowhere else on a route whose body is
-// already read, so the body's actor is taken for it, exactly as `?session=` is taken on every
-// other route (actingPerson). A credential that did prove one - a broker-issued token - decides
-// it, and a body naming another session is the disagreement bearerSessionActor and actingPerson
-// both refuse, 403 ACTOR_SESSION_MISMATCH, rather than a write recorded as a session the caller
-// merely asked for. The act keeps SessionProven only when the body names the session the
-// credential proved; a session the body alone names is not proven.
+// write (planMarkWrite), the follower routes (askFollowerActor) and the subscriber removals
+// (subscriptionRemover). A credential that proved no session of its own - a personal token -
+// names its agent nowhere else on a route whose body is already read, so the body's actor is
+// taken for it, exactly as `?session=` is taken on every other route (actingPerson). A credential
+// that did prove one - a broker-issued token - decides it, and a body naming another session is
+// the disagreement bearerSessionActor and actingPerson both refuse, 403 ACTOR_SESSION_MISMATCH,
+// rather than a write recorded as a session the caller merely asked for. The act keeps
+// SessionProven only when the body names the session the credential proved; a session the body
+// alone names is not proven.
 //
 // Only those routes read it: decodeJSON ignores a member the route's input struct does not
 // declare (it logs the member at debug and decodes the rest), so a body actor on any other route
