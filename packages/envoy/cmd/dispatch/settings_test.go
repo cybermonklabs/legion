@@ -1316,8 +1316,18 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": "5341243", "DISPATCH_VERDICT_APP_ID": "5341240"}); boot.VerdictAppID != "5341240" {
 				t.Errorf("both set: VerdictAppID = %q, want the new name's %q", boot.VerdictAppID, "5341240")
 			}
+			// A value of the former name that is no GitHub App id starts Dispatch, matching no
+			// App, with a warning that names the variable: the compose file fills it from the
+			// listener's ENVOY_REVIEWER_APP_ID, which the listener reads the same way.
 			for _, value := range []string{"x", "0", "-1", "5341243x", "5 341 243"} {
-				refusedWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": value}, "DISPATCH_REVIEWER_APP_ID")
+				var logged cmdtest.LockedBuffer
+				logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
+				if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": value}); boot.VerdictAppID != value {
+					t.Errorf("%q: VerdictAppID = %q, want %q, which matches no App", value, boot.VerdictAppID, value)
+				}
+				if !strings.Contains(logged.String(), `"level":"WARN"`) || !strings.Contains(logged.String(), "DISPATCH_REVIEWER_APP_ID is not a GitHub App id") {
+					t.Errorf("%q: the start logged %q, want a WARN naming DISPATCH_REVIEWER_APP_ID", value, logged.String())
+				}
 			}
 			// Its reader: the pass main starts, which compares a verdict check's app.id against
 			// this id. The pass this builds runs nothing, so the rate limits it would read make
@@ -1347,6 +1357,8 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			for _, value := range []string{"x", "0", "-1", "5341240x", "5 341 240"} {
 				refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": value}, "DISPATCH_VERDICT_APP_ID")
 			}
+			// A value of the new name that is no App id is refused also beside a good former one.
+			refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": "x", "DISPATCH_REVIEWER_APP_ID": "5341243"}, "DISPATCH_VERDICT_APP_ID")
 			// Its reader: the pass main starts, which records a verdict check only from that App
 			// and leaves that App's own suites out of the record.
 			_, url := testnats.Start(t)

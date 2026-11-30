@@ -28,10 +28,22 @@ import (
 // run only from that App and no `legion-verdict` run from any App
 // (contracts.ReviewerVerdictDecision), and leaves that App's own check suites out of the record
 // (contracts.VerdictAppsOwnSuite). Unset it is empty: the pass then records no verdict check run
-// and every App's completed suite. A refusal names the setting the value was read from.
+// and every App's completed suite.
+//
+// A value of DISPATCH_VERDICT_APP_ID that is no App id refuses startup naming it. A value of
+// DISPATCH_REVIEWER_APP_ID that is no App id is named at WARN and read as it is, which matches no
+// App: the Dispatch compose file fills that name from the listener's ENVOY_REVIEWER_APP_ID, a
+// running deployment may hold a value there that is no App id, and refusing it would stop Dispatch
+// at the upgrade. The listener reads that value the same way.
 func verdictAppID(env settingValues) (string, error) {
 	name := envconf.Renamed(env.lookup, "DISPATCH_VERDICT_APP_ID", "DISPATCH_REVIEWER_APP_ID")
-	return appIDSetting(env, name, "the verdict App's numeric ID")
+	id, err := appIDSetting(env, name, "the verdict App's numeric ID")
+	if err != nil && name == "DISPATCH_REVIEWER_APP_ID" {
+		raw := strings.TrimSpace(env.get(name))
+		slog.Warn("dispatch: DISPATCH_REVIEWER_APP_ID is not a GitHub App id: it matches no App, so the CI reconcile pass records no tester or architect check run and leaves no App's check suites out; set DISPATCH_VERDICT_APP_ID to the verdict App's id", "value", raw)
+		return raw, nil
+	}
+	return id, err
 }
 
 // appIDSetting is the GitHub App id the setting name holds, as the text of the number GitHub's

@@ -1019,20 +1019,29 @@ func TestLegionVerdictRunsNeverReachTheListenersRecord(t *testing.T) {
 		verdictAppID = "5341240"
 		otherAppID   = "98765"
 	)
-	checkRun := func(name, appID string) string {
+	// runIn is a check run of name by appID, delivered with action and status; a completed one
+	// carries a conclusion. checkRun is a completed one.
+	runIn := func(name, appID, action, status string) string {
+		conclusion := `"conclusion": null,`
+		if status == "completed" {
+			conclusion = `"conclusion": "success",`
+		}
 		return fmt.Sprintf(`{
-			"action": "completed",
+			"action": %q,
 			"check_run": {
 				"id": 987654321,
 				"name": %q,
-				"status": "completed",
-				"conclusion": "success",
+				"status": %q,
+				%s
 				"head_sha": "deadbeef",
 				"app": {"id": %s},
 				"pull_requests": [{"number": 42}]
 			},
 			"repository": {"name": "legion", "owner": {"login": "sjawhar"}, "full_name": "sjawhar/legion"}
-		}`, name, appID)
+		}`, action, name, status, conclusion, appID)
+	}
+	checkRun := func(name, appID string) string {
+		return runIn(name, appID, "completed", "completed")
 	}
 	// post delivers body to a handler configured with verdictApp, and answers what it recorded
 	// and what it logged; it fails the test on any publication.
@@ -1065,15 +1074,23 @@ func TestLegionVerdictRunsNeverReachTheListenersRecord(t *testing.T) {
 			}
 		})
 	}
-	t.Run("the verdict App's legion-verdict is left out", func(t *testing.T) {
-		rec, logged := post(t, verdictAppID, checkRun("legion-verdict", verdictAppID))
-		if len(rec.calls) != 0 {
-			t.Fatalf("recorded %+v, want nothing", rec.calls)
-		}
-		if want := "ci: left out the verdict App's own legion-verdict run check_run=987654321 app_id=" + verdictAppID + " repo=sjawhar/legion sha=deadbeef pr=42"; !strings.Contains(logged, want) {
-			t.Fatalf("log %q does not hold %q", logged, want)
-		}
-	})
+	// A queued or running legion-verdict run recorded would hold the head back from settling, and a
+	// completed one would settle it on the daemon's own verdict, so none is recorded in any state.
+	for _, state := range []struct{ action, status string }{
+		{action: "created", status: "queued"},
+		{action: "created", status: "in_progress"},
+		{action: "completed", status: "completed"},
+	} {
+		t.Run("the verdict App's "+state.status+" legion-verdict is left out", func(t *testing.T) {
+			rec, logged := post(t, verdictAppID, runIn("legion-verdict", verdictAppID, state.action, state.status))
+			if len(rec.calls) != 0 {
+				t.Fatalf("recorded %+v, want nothing", rec.calls)
+			}
+			if want := "ci: left out the verdict App's own legion-verdict run check_run=987654321 app_id=" + verdictAppID + " repo=sjawhar/legion sha=deadbeef pr=42"; !strings.Contains(logged, want) {
+				t.Fatalf("log %q does not hold %q", logged, want)
+			}
+		})
+	}
 	for _, name := range []string{"legion-verdict", "tester"} {
 		t.Run("another App's "+name+" is dropped", func(t *testing.T) {
 			rec, logged := post(t, verdictAppID, checkRun(name, otherAppID))

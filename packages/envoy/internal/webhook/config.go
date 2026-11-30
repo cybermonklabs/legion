@@ -120,8 +120,8 @@ func loadGitHub(cfg *WebhookConfig) error {
 	// name ENVOY_REVIEWER_APP_ID. A value of ENVOY_VERDICT_APP_ID that is not a GitHub App's id
 	// would match no App, so no verdict would be recorded and no suite left out without a word: it
 	// refuses the start. A value of ENVOY_REVIEWER_APP_ID that is no App id is named at WARN and
-	// matches no App, since that name is set outside this repository and its value was never
-	// checked.
+	// matches no App: a running deployment may hold a value under that name that is no App id, and
+	// refusing it would stop that listener at the upgrade.
 	name := envconf.Renamed(os.LookupEnv, "ENVOY_VERDICT_APP_ID", "ENVOY_REVIEWER_APP_ID")
 	verdictAppID := strings.TrimSpace(os.Getenv(name))
 	if verdictAppID == "" {
