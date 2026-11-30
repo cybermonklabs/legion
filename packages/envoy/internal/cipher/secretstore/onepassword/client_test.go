@@ -264,3 +264,27 @@ func TestTheSDKsRefusalOfAReadOnlyWriteIsADenial(t *testing.T) {
 		t.Errorf("the denial is worded %q; want the denial's words, not 1Password's", words)
 	}
 }
+
+// sdkStaleRefusal is the SDK's whole answer to a Put naming an older Version than the item's, as
+// ItemsPut answered it in the test vault on 2026-11-30: a plain-text error.
+const sdkStaleRefusal = "invalid user input: encountered the following errors: The submitted item is not up to date. Refetch the item and retry the request."
+
+// TestTheSDKsRefusalOfAStaleWriteIsTagsChanged: 1Password's refusal of a Put naming an older
+// Version is ErrStale, which is secretstore.ErrTagsChanged, a definite refusal after which nothing
+// was written, worded without 1Password's text; not a denial, not not-found, and not the request
+// limit, so a retag that meets it says the tags changed rather than that its outcome is unknown.
+func TestTheSDKsRefusalOfAStaleWriteIsTagsChanged(t *testing.T) {
+	err := sdkError(errors.New(sdkStaleRefusal))
+	if !errors.Is(err, ErrStale) || !errors.Is(err, secretstore.ErrTagsChanged) {
+		t.Fatalf("sdkError(%q) = %v; want ErrStale, which is secretstore.ErrTagsChanged", sdkStaleRefusal, err)
+	}
+	if errors.Is(err, ErrDenied) || errors.Is(err, secretstore.ErrNotFound) || errors.Is(err, ErrRateLimited) {
+		t.Errorf("sdkError(%q) = %v; a stale write is neither a denial, not-found nor the request limit", sdkStaleRefusal, err)
+	}
+	if !definiteRefusal(err) {
+		t.Errorf("the stale write's refusal %v is not a definite refusal", err)
+	}
+	if words := failureWords(err, 0); !strings.Contains(words, "changed since it was read") || strings.Contains(words, "not up to date") {
+		t.Errorf("the stale write's refusal is worded %q; want the refusal's words, not 1Password's", words)
+	}
+}

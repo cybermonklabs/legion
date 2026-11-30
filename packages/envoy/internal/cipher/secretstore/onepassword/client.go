@@ -9,9 +9,12 @@ package onepassword
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
 
 // State is an item's state in its vault.
@@ -83,6 +86,14 @@ var ErrDenied = errors.New("1Password refused the call to this sign-in")
 // ErrRateLimited is what a client's error wraps when 1Password refused the call at its own
 // request limit (the SDK's RateLimitExceeded), before it acted.
 var ErrRateLimited = errors.New("1Password refused the call at its request limit")
+
+// ErrStale is what a client's error wraps when 1Password refused a Put of an item whose Version is
+// older than the vault's: the item changed since the Put's caller read it, and nothing was
+// written. It wraps secretstore.ErrTagsChanged, the class every store gives such a refusal. The
+// SDK refuses such a Put, measured against the test vault on 2026-11-30 (sdkStale); op 2.41.1's
+// `op item edit` was seen to take a template naming an older version the same day, so the op
+// client answers no ErrStale and a write through it can land over another writer's change.
+var ErrStale = fmt.Errorf("1Password refused a write of an item that changed since it was read: %w", secretstore.ErrTagsChanged)
 
 const (
 	// cipherSection is the title of the section whose text fields are a secret's tags, and the

@@ -116,12 +116,14 @@ func (w *Writer) RemoveTags(ctx context.Context, id string, held secretstore.Hel
 
 // writeTags reads the item fresh and refuses with ErrTagsChanged, writing nothing, where its
 // Version moved since held was read; else it applies change to its cipher fields and Puts the
-// item. A Put that 1Password answered with no definite refusal may have landed
-// (secretstore.TagsUnknown). Whether 1Password itself refuses a Put of an item whose Version is
-// older than the vault's is not measured, so another writer's write between this read and the Put
-// can still land beside it: after the Put the tags are read back and held to check, as on a store
-// whose tag writes take no condition, and check's refusal, or a read-back that failed, comes after
-// the write landed (secretstore.TagsLanded). With no check it reads nothing back.
+// item. Through the SDK, 1Password refuses a Put naming an older Version, so another writer's write
+// between this read and the Put makes the Put write nothing (ErrStale, which is ErrTagsChanged;
+// measured on 2026-11-30: "The submitted item is not up to date. Refetch the item and retry the
+// request."). op 2.41.1 was seen to take such a write, so through op another writer's write can
+// still land beside it. A Put that 1Password answered with no definite refusal may have landed
+// (secretstore.TagsUnknown). After the Put the tags are read back and held to check, which is what
+// still guards a write through op, and check's refusal, or a read-back that failed, comes after the
+// write landed (secretstore.TagsLanded). With no check it reads nothing back.
 func (w *Writer) writeTags(ctx context.Context, id string, held secretstore.HeldTags, check secretstore.TagCheck, change func(map[string]string)) error {
 	item, err := w.active(ctx, id)
 	if err != nil {

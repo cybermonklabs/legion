@@ -170,9 +170,9 @@ func (f *Fake) Create(ctx context.Context, item onepassword.Item) (onepassword.I
 
 // Put writes item's title, credential and cipher fields onto the item of its ID, which keeps its
 // state, and moves its Version and UpdatedAt. An item no Get or Create answered, which carries no
-// CreatedAt, is onepassword.ErrUnreadPut before any call, as both real clients refuse it. It accepts
-// any Version: whether 1Password refuses a Put of an item whose Version is older than the vault's
-// is not measured.
+// CreatedAt, is onepassword.ErrUnreadPut before any call, as both real clients refuse it. A Put
+// naming an older Version than the item's is onepassword.ErrStale, writing nothing, as the SDK
+// client answers 1Password's refusal of it (onepassword.ErrStale).
 func (f *Fake) Put(ctx context.Context, item onepassword.Item) (onepassword.Item, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -185,6 +185,9 @@ func (f *Fake) Put(ctx context.Context, item onepassword.Item) (onepassword.Item
 	held, ok := f.items[item.ID]
 	if !ok {
 		return onepassword.Item{}, fmt.Errorf("the fake vault holds no item %s: %w", item.ID, secretstore.ErrNotFound)
+	}
+	if item.Version < held.Version {
+		return onepassword.Item{}, fmt.Errorf("the fake vault holds item %s at Version %d, past the %d this write was read at: %w", item.ID, held.Version, item.Version, onepassword.ErrStale)
 	}
 	held.Title, held.Credential, held.Cipher = item.Title, item.Credential, item.Cipher
 	return f.hold(held), nil

@@ -320,7 +320,9 @@ func (c opClient) Create(ctx context.Context, item Item) (Item, error) {
 
 // Put runs op item edit with item written onto the JSON op answered for it (opWrite) on op's
 // standard input: op takes an item's own JSON as the template of its edit. An item op did not
-// read is ErrUnreadPut, and runs no op.
+// read is ErrUnreadPut, and runs no op. It answers no ErrStale: op 2.41.1 took an edit whose
+// template names an older version than the item's, against the test vault on 2026-11-30, where
+// the SDK refuses one, so through op another writer's change can be written over.
 func (c opClient) Put(ctx context.Context, item Item) (Item, error) {
 	raw, ok := item.base.([]byte)
 	if !ok {

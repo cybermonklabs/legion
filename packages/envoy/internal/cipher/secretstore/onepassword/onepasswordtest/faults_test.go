@@ -173,3 +173,37 @@ func TestTheFakeRefusesAReadOfAnArchivedItem(t *testing.T) {
 		t.Errorf("a Get of the active item alone = %+v, %v; want it answered", items, err)
 	}
 }
+
+// TestTheFakeRefusesAPutOfAStaleVersion: a Put of an item read at Version 1, after another write
+// moved it to 2, is onepassword.ErrStale, which is secretstore.ErrTagsChanged, as the SDK client
+// answers 1Password's refusal of it; the vault keeps the other write, and a Put of a fresh read is
+// carried out.
+func TestTheFakeRefusesAPutOfAStaleVersion(t *testing.T) {
+	ctx := context.Background()
+	fake := &onepasswordtest.Fake{}
+	held := fake.Hold(onepassword.Item{Title: "cipher-held", Credential: "first"})
+	read, err := fake.Get(ctx, held.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale, other := read[0], read[0]
+	other.Credential = "second"
+	if _, err := fake.Put(ctx, other); err != nil {
+		t.Fatalf("the other writer's Put: %v", err)
+	}
+	stale.Credential = "stale"
+	if _, err := fake.Put(ctx, stale); !errors.Is(err, onepassword.ErrStale) || !errors.Is(err, secretstore.ErrTagsChanged) {
+		t.Fatalf("a Put read at Version %d after another write = %v; want onepassword.ErrStale, which is secretstore.ErrTagsChanged", stale.Version, err)
+	}
+	if got, _ := fake.Item(held.ID); got.Credential != "second" {
+		t.Errorf("the vault holds %q after the stale Put; want the other write's, second", got.Credential)
+	}
+	fresh, err := fake.Get(ctx, held.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh[0].Credential = "third"
+	if _, err := fake.Put(ctx, fresh[0]); err != nil {
+		t.Errorf("a Put of a fresh read = %v; want it carried out", err)
+	}
+}

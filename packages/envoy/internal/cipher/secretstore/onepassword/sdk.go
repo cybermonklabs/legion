@@ -101,10 +101,17 @@ var sdkDeniedWords = []string{"forbidden", "permission", "unauthorized", "not au
 // sdkNotActive is the SDK's refusal of a read of an archived item (Client.Get).
 const sdkNotActive = "item is not in an active state"
 
+// sdkStale is the words of the SDK's refusal of a Put naming an older Version than the item's
+// (ErrStale), which ItemsPut answered in full against the test vault on 2026-11-30: "invalid user
+// input: encountered the following errors: The submitted item is not up to date. Refetch the item
+// and retry the request."
+const sdkStale = "the submitted item is not up to date"
+
 // sdkError marks err, an SDK call's error, with the class this package reads (failure.go):
 // ErrRateLimited for the SDK's RateLimitExceededError, secretstore.ErrNotFound for its refusal of
-// an archived item (sdkNotActive), which holds no active item of that id, and ErrDenied for a
-// message that holds one of sdkDeniedWords. Its text stays the SDK's, which failure never prints.
+// an archived item (sdkNotActive), which holds no active item of that id, ErrStale for its refusal
+// of a Put naming an older Version (sdkStale), and ErrDenied for a message that holds one of
+// sdkDeniedWords. Its text stays the SDK's, which failure never prints.
 func sdkError(err error) error {
 	var limited *sdk.RateLimitExceededError
 	if errors.As(err, &limited) {
@@ -112,6 +119,9 @@ func sdkError(err error) error {
 	}
 	if strings.Contains(strings.ToLower(err.Error()), sdkNotActive) {
 		return fmt.Errorf("%w: %w", secretstore.ErrNotFound, err)
+	}
+	if strings.Contains(strings.ToLower(err.Error()), sdkStale) {
+		return fmt.Errorf("%w: %w", ErrStale, err)
 	}
 	if containsAny(strings.ToLower(err.Error()), sdkDeniedWords) {
 		return fmt.Errorf("%w: %w", ErrDenied, err)

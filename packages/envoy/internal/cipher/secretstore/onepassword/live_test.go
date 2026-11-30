@@ -22,14 +22,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Three tests against a real 1Password vault, beside the registry's runs over the fake: the store
+// Four tests against a real 1Password vault, beside the registry's runs over the fake: the store
 // contract over the SDK signed in with a service account token that may read and write the vault,
-// the writer contract over the same, and the read-only control
-// (TestOnePasswordLiveReadOnlyTokensCreateIsADenial), which signs in with a second service account's token
-// that may only read it. Every item they make is titled under a random prefix of their own and
-// archived at the end, so the vault's other items are untouched. They run only under the tag, with
-// both tokens, and each name holds OnePassword, which c-op-live's run selects; a test whose token
-// is unset skips, which a live run counts as failed:
+// the writer contract over the same, a retag that meets another writer's change
+// (TestOnePasswordLiveARetagThatMeetsAnotherWritersChangeIsTagsChanged), and the read-only
+// control (TestOnePasswordLiveReadOnlyTokensCreateIsADenial), which signs in with a second service
+// account's token that may only read it. Every item they make is titled under a random prefix of
+// their own and archived at the end, so the vault's other items are untouched. They run only under
+// the tag, with both tokens, and each name holds OnePassword, which c-op-live's run selects; a test
+// whose token is unset skips, which a live run counts as failed:
 //
 //	BROKER_ONEPASSWORD_LIVE_VAULT=<vault id> OP_SERVICE_ACCOUNT_TOKEN=<read-write token> \
 //	OP_SERVICE_ACCOUNT_TOKEN_READONLY=<read-only token> \
@@ -206,6 +207,66 @@ func TestOnePasswordLiveReadOnlyTokensCreateIsADenial(t *testing.T) {
 		if o.Title == id {
 			t.Errorf("the vault holds %s (%s) after a refused create", id, o.State)
 		}
+	}
+}
+
+// TestOnePasswordLiveARetagThatMeetsAnotherWritersChangeIsTagsChanged: against the vault, another
+// writer changes the item between the retag's fresh read and its Put (onepasswordtest.Faults), so
+// the Put names an older Version; 1Password refuses it, and the retag answers
+// secretstore.ErrTagsChanged, a definite refusal, and the vault keeps the other writer's change.
+func TestOnePasswordLiveARetagThatMeetsAnotherWritersChangeIsTagsChanged(t *testing.T) {
+	vault := liveVault(t)
+	prefix := livePrefix(t)
+	ctx := testwait.Context(t)
+	other := liveClient(t, vault, prefix)
+	faults := onepasswordtest.NewFaults(nil)
+	live := onepassword.Options{
+		SDKClient: func(ctx context.Context, token, vault string) (onepassword.Client, error) {
+			client, err := onepassword.NewSDKClient(ctx, token, vault)
+			if err != nil {
+				return nil, err
+			}
+			faults.Client = client
+			return faults, nil
+		},
+	}
+	w, err := onepassword.Backend{}.OpenWriter(ctx, secretstore.Settings{
+		Store: onepassword.Name, Prefix: prefix,
+		Fields: map[string]string{"onepassword_vault": vault},
+		Words:  func(s string) string { return s },
+	}, secretstore.WriterOptions{Stores: []secretstore.StoreOptions{live}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+	id := prefix + "stale-key"
+	c := w.PrepareCreate(id, map[string]string{"owner": "ada@example.com", "tier": "agent"})
+	if _, err := c.Begin(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Store(ctx, "v"); err != nil {
+		t.Fatal(err)
+	}
+	held, err := w.CurrentTags(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fired := faults.ChangeBeforeNextPut(other, func(item *onepassword.Item) { item.Cipher["note"] = "the other writer's" })
+	err = w.SetTags(ctx, id, held, map[string]string{"tier": "human"}, secretstore.TagCheck{})
+	if !fired() {
+		t.Fatal("the other writer's change was never made, so the retag met no stale write")
+	}
+	var unknown secretstore.TagsUnknown
+	if !errors.Is(err, secretstore.ErrTagsChanged) || errors.As(err, &unknown) || !w.DefiniteRefusal(err) {
+		t.Fatalf("a retag whose Put met another writer's change = %v; want secretstore.ErrTagsChanged, a definite refusal", err)
+	}
+	t.Logf("the retag that met another writer's change was refused: %v", err)
+	now, err := w.CurrentTags(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if now.Tags["note"] != "the other writer's" || now.Tags["tier"] != "agent" {
+		t.Errorf("the item's tags are %v; want the other writer's change and the retag's tier unwritten", now.Tags)
 	}
 }
 
