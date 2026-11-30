@@ -16,8 +16,7 @@ import {
   type LiveSockets,
   watchLiveSockets,
 } from "./live-socket-watch";
-import { sql } from "./psql";
-import { sqlLiteral } from "./seed";
+import { restoreRetiredBuilds, retireTheServedBuild } from "./seed";
 import { navigateInApp } from "./sends";
 import { expect, type Page, type Request, test, type WebSocketRoute } from "./test";
 import { asUser } from "./users";
@@ -377,49 +376,15 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
   }
 });
 
-/** The commit this file's retired-build row announces the live build under. */
-const RETIRING_COMMIT = "e2e-retired-build";
-
-/** Retires the build this stack serves for every page already open: its dashboard_builds row names
- *  another entry chunk and a commit Dispatch announced every live process serves two hours ago,
- *  first started two hours ago, which is what Dispatch reads a retired build from
- *  (`retiredBuild`, `api/dashboard_builds.go`). Neither table is one the seed empties between
- *  rows, so it answers what puts both back, which the row runs in its `finally`. */
-async function retireTheServedBuild(): Promise<() => Promise<void>> {
-  const saved = JSON.parse(
-    await sql(`
-      select coalesce(json_agg(json_build_object(
-        'build', build, 'entry', entry, 'commit', commit, 'first', first_started_at::text)), '[]')::text
-      from dashboard_builds
-      where build in (select dashboard_build from server_processes
-        where heartbeat_at > now() - interval '15 seconds')`)
-  ) as { build: string; entry: string; commit: string; first: string }[];
-  expect(saved, "the build this stack's live process serves").toHaveLength(1);
-  const builds = saved.map((row) => sqlLiteral(row.build)).join(", ");
-  await sql(
-    `update dashboard_builds set entry = '/assets/index-retired-by-e2e.js', commit = ${sqlLiteral(RETIRING_COMMIT)},
-      first_started_at = now() - interval '2 hours' where build in (${builds})`,
-    `insert into server_build_announcements (commit, announced_at)
-      values (${sqlLiteral(RETIRING_COMMIT)}, now() - interval '2 hours')`
-  );
-  return async () => {
-    await sql(
-      ...saved.map(
-        (row) =>
-          `update dashboard_builds set entry = ${sqlLiteral(row.entry)}, commit = ${sqlLiteral(row.commit)},
-            first_started_at = ${sqlLiteral(row.first)}::timestamptz where build = ${sqlLiteral(row.build)}`
-      ),
-      `delete from server_build_announcements where commit = ${sqlLiteral(RETIRING_COMMIT)}`
-    );
-  };
-}
-
 // A page of a build Dispatch has retired is closed with 4002 on its next socket and stops there:
 // no reconnect, no connection pill, and the notice offers Reload. The socket is the browser's own,
 // with no route in front of it, since what this row reads is the events each engine fires when
 // the server closes a socket right after its handshake: an `error` before the `close` would hand
 // the page no close code, and it would reconnect on its backoff, each socket closed with 4002 in
-// turn. The page here is visible, so it offers Reload rather than reloading.
+// turn. The page here is visible, so it offers Reload rather than reloading. The page's first
+// socket opening and starting its feed is also what reads that no earlier row left the build
+// retired: the next reset puts back what this row's retire changed, wherever this row stopped
+// (`retireTheServedBuild`, e2e/seed.ts).
 // SLOW(>=2s): after the notice, three seconds of real time outlast the first reconnect's spread
 // (`RECONNECT_SPREAD_MS`, 2 s), in which a page that missed the close code would open another.
 test("a page whose build Dispatch retired stops its live socket and offers Reload @webkit", async ({
@@ -429,7 +394,7 @@ test("a page whose build Dispatch retired stops its live socket and offers Reloa
   const issue = await createIssue({ project: "CORE", title: "Retired build" });
 
   const alice = await asUser(browser, "alice");
-  let restore: (() => Promise<void>) | undefined;
+  let retired = false;
   try {
     const page = await alice.newPage();
     const sockets = watchLiveSockets(page);
@@ -440,7 +405,8 @@ test("a page whose build Dispatch retired stops its live socket and offers Reloa
       new URL(sockets.opened[0]?.url() ?? "http://none").searchParams.get("web_build")
     ).toMatch(/^\/assets\/index-[^/]+\.js$/);
 
-    restore = await retireTheServedBuild();
+    retired = true;
+    expect(await retireTheServedBuild(), "the builds this stack's live processes serve").toBe(1);
     // The rotation's reopen is the page's next socket, the one Dispatch now closes with 4002.
     await rotateLiveSockets();
     await expect(page.getByRole("status", { name: "A new version is available" })).toBeVisible();
@@ -450,7 +416,7 @@ test("a page whose build Dispatch retired stops its live socket and offers Reloa
     expect(sockets.open.size).toBe(0);
     await expect(page.getByTestId("connection-pill")).toHaveCount(0);
   } finally {
-    await restore?.();
+    if (retired) await restoreRetiredBuilds();
     await alice.close();
   }
 });

@@ -825,10 +825,11 @@ export const LIVE_SOCKET_MAX_AGE_MS = 3_600_000;
 export const LIVE_SOCKET_MAX_SUBSCRIPTIONS = 64;
 /** The close code Dispatch ends a live socket with at once when the socket's page is of a retired
  *  build (`LIVE_SOCKET_WEB_BUILD_PARAM`): the live server processes serve one other dashboard build,
- *  and an hour has passed since Dispatch announced that every live process serves its commit
- *  (`DISPATCH_SERVER_STARTED_SUBJECT`), which a rollback announces again. Dispatch accepts the
- *  upgrade first, so the page reads the code; the page stops reconnecting and offers Reload, or
- *  reloads at once while it is hidden and holds nothing the reader could lose. Generated into Go as
+ *  which first started more than an hour ago, and no process of any other build has served within
+ *  the hour, so the hour counts from when the fleet last served two builds, however a rollout,
+ *  rollback or undone rollout ended. Dispatch accepts the upgrade first, so the page reads the
+ *  code; the page stops reconnecting and offers Reload, or reloads at once while it is hidden and
+ *  holds nothing the reader could lose. Generated into Go as
  *  `contracts.LiveSocketBuildRetiredClose`. */
 export const LIVE_SOCKET_BUILD_RETIRED_CLOSE = 4002;
 /** The path of a dashboard build's entry chunk, the one script its `index.html` loads under

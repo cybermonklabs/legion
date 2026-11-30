@@ -25,18 +25,32 @@ func firstStartedAgo(t *testing.T, database *store.Store, build string, ago time
 	}
 }
 
-// announcedAgo stamps build's dashboard_builds row with a commit of its own and appends Dispatch's
-// announcement that every live process serves that commit, made ago before the database's now, as
-// the startup announcer writes it (server_build_announcements). Announcements take their order from
-// the calls: the last call is the latest announcement.
-func announcedAgo(t *testing.T, database *store.Store, build string, ago time.Duration) {
+// served moves build's dashboard_builds row to a last start startedAgo and a last time live leftAgo
+// before the database's now, as a build whose last process started and left those long ago reads.
+func served(t *testing.T, database *store.Store, build string, startedAgo, leftAgo time.Duration) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
-		with stamped as (update dashboard_builds set commit = 'commit-' || build where build = $1 returning commit)
-		insert into server_build_announcements (commit, announced_at)
-		select commit, now() - make_interval(secs => $2) from stamped`,
-		build, ago.Seconds()); err != nil {
-		t.Fatalf("announce build %q %s ago: %v", build, ago, err)
+		update dashboard_builds set last_started_at = now() - make_interval(secs => $2),
+			last_live_at = now() - make_interval(secs => $3) where build = $1`,
+		build, startedAgo.Seconds(), leftAgo.Seconds()); err != nil {
+		t.Fatalf("move build %q's last start back %s and its last time live back %s: %v", build, startedAgo, leftAgo, err)
+	}
+}
+
+// stoppedHalfway is oneSettledBuild with a rollout to build-next begun two hours ago and stopped
+// halfway: build-next published and last started then, and its one process's row present until
+// gone runs, which ends it as the undo of the rollout ends it. No last time live is written by
+// the row itself: only the registry's delete can stamp one.
+func stoppedHalfway(gone func(t *testing.T, database *store.Store, instance string)) func(*testing.T, *store.Store) {
+	return func(t *testing.T, database *store.Store) {
+		oneSettledBuild(t, database)
+		publishBuild(t, database, "build-next", "/assets/index-next.js")
+		instance := registerProcess(t, database, "build-next", 0)
+		if _, err := database.Pool.Exec(context.Background(), `
+			update dashboard_builds set last_started_at = now() - interval '2 hours' where build = 'build-next'`); err != nil {
+			t.Fatalf("move build-next's last start back two hours: %v", err)
+		}
+		gone(t, database, instance)
 	}
 }
 
@@ -49,10 +63,10 @@ func liveSocketOfBuild(rig *liveSocketRig, build string) string {
 	return rig.url + "?" + url.Values{contracts.LiveSocketWebBuildParam: {build}}.Encode()
 }
 
-// A page names its build on its live socket's upgrade. An hour after Dispatch announced that every
-// live server process serves one build's commit, a page of another build is told that its build is
-// retired: Dispatch accepts the upgrade, so the page reads the close code, and closes the socket at
-// once with contracts.LiveSocketBuildRetiredClose, which the page turns into Reload.
+// A page names its build on its live socket's upgrade. Once the fleet has served one build alone
+// for an hour, a page of another build is told that its build is retired: Dispatch accepts the
+// upgrade, so the page reads the close code, and closes the socket at once with
+// contracts.LiveSocketBuildRetiredClose, which the page turns into Reload.
 func TestALiveSocketOfARetiredBuildIsClosedAsRetired(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
@@ -72,9 +86,10 @@ func TestALiveSocketOfARetiredBuildIsClosedAsRetired(t *testing.T) {
 // entry chunk spells (Vite's dev server names its build id) or one longer than any entry chunk,
 // one that names none (an agent's, or a page from before pages named their build), and any page
 // while two builds are live (a rolling update or a rollback), while the one live build first
-// started less than an hour ago, or within an hour of the announcement that every live process
-// serves its commit: the end of a rollout that kept two builds live past an hour, and a rollback
-// to a build that first started days ago, which Dispatch announces again.
+// started less than an hour ago, or within an hour of the fleet last serving another build: the
+// end of a rollout that kept two builds live past an hour, a rollback to a build that first
+// started days ago, and the undo of a rollout stopped halfway, whose process left by deregistering
+// or by dying.
 func TestALiveSocketIsServedUnlessItsBuildIsRetired(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -100,31 +115,36 @@ func TestALiveSocketIsServedUnlessItsBuildIsRetired(t *testing.T) {
 			publishBuild(t, database, "build-new", "/assets/index-new.js")
 			publishBuild(t, database, "build-old", "/assets/index-old.js")
 			firstStartedAgo(t, database, "build-new", 2*time.Hour)
-			announcedAgo(t, database, "build-new", 2*time.Hour)
+			served(t, database, "build-old", 3*time.Hour, 2*time.Hour)
 		}},
-		{"no announcement of the live build's commit yet", "/assets/index-old.js", asUser("alice"), func(t *testing.T, database *store.Store) {
-			publishBuild(t, database, "build-new", "/assets/index-new.js")
-			publishBuild(t, database, "build-old", "/assets/index-old.js")
-			registerProcess(t, database, "build-new", 0)
-			firstStartedAgo(t, database, "build-new", 2*time.Hour)
+		{"a rollout that kept two builds live past an hour, the earlier build's last process gone ten minutes ago", "/assets/index-old.js", asUser("alice"), func(t *testing.T, database *store.Store) {
+			oneSettledBuild(t, database)
+			served(t, database, "build-old", 3*time.Hour, 10*time.Minute)
 		}},
-		{"a rollout that kept two builds live past an hour, announced ten minutes ago", "/assets/index-old.js", asUser("alice"), func(t *testing.T, database *store.Store) {
-			publishBuild(t, database, "build-new", "/assets/index-new.js")
-			publishBuild(t, database, "build-old", "/assets/index-old.js")
-			registerProcess(t, database, "build-new", 0)
-			firstStartedAgo(t, database, "build-new", 2*time.Hour)
-			announcedAgo(t, database, "build-old", 3*time.Hour)
-			announcedAgo(t, database, "build-new", 10*time.Minute)
-		}},
-		{"a rollback to a build that first started days ago, announced again ten minutes ago", "/assets/index-old.js", asUser("alice"), func(t *testing.T, database *store.Store) {
-			publishBuild(t, database, "build-new", "/assets/index-new.js")
-			publishBuild(t, database, "build-old", "/assets/index-old.js")
-			registerProcess(t, database, "build-new", 0)
+		{"a rollback to a build that first started days ago, the newer build's last process gone ten minutes ago", "/assets/index-old.js", asUser("alice"), func(t *testing.T, database *store.Store) {
+			oneSettledBuild(t, database)
 			firstStartedAgo(t, database, "build-new", 72*time.Hour)
-			announcedAgo(t, database, "build-new", 72*time.Hour)
-			announcedAgo(t, database, "build-old", 48*time.Hour)
-			announcedAgo(t, database, "build-new", 10*time.Minute)
+			served(t, database, "build-old", 2*time.Hour, 10*time.Minute)
 		}},
+		{"another build started ten minutes ago and not yet registered", "/assets/index-old.js", asUser("alice"), func(t *testing.T, database *store.Store) {
+			oneSettledBuild(t, database)
+			publishBuild(t, database, "build-next", "/assets/index-next.js")
+			served(t, database, "build-next", 10*time.Minute, 72*time.Hour)
+		}},
+		{"a rollout stopped halfway, its process deregistered just now", "/assets/index-next.js", asUser("alice"),
+			stoppedHalfway(func(t *testing.T, database *store.Store, instance string) {
+				if _, err := database.Pool.Exec(context.Background(),
+					`delete from server_processes where instance = $1::uuid`, instance); err != nil {
+					t.Fatalf("deregister build-next's process: %v", err)
+				}
+			})},
+		{"a rollout stopped halfway, its process gone without deregistering ten minutes ago", "/assets/index-next.js", asUser("alice"),
+			stoppedHalfway(func(t *testing.T, database *store.Store, instance string) {
+				if _, err := database.Pool.Exec(context.Background(),
+					`update server_processes set heartbeat_at = now() - interval '10 minutes' where instance = $1::uuid`, instance); err != nil {
+					t.Fatalf("lapse build-next's process: %v", err)
+				}
+			})},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -143,14 +163,14 @@ func TestALiveSocketIsServedUnlessItsBuildIsRetired(t *testing.T) {
 	}
 }
 
-// oneSettledBuild is one live process serving build-new, which first started two hours ago and
-// whose commit Dispatch announced every live process serves two hours ago, with build-old published
-// beside it, as a deployment an hour past its roll reads.
+// oneSettledBuild is one live process serving build-new, which first started two hours ago, with
+// build-old published beside it, last started three hours ago and last live two hours ago, as a
+// deployment an hour past the end of its roll reads.
 func oneSettledBuild(t *testing.T, database *store.Store) {
 	t.Helper()
 	publishBuild(t, database, "build-new", "/assets/index-new.js")
 	publishBuild(t, database, "build-old", "/assets/index-old.js")
 	registerProcess(t, database, "build-new", 0)
 	firstStartedAgo(t, database, "build-new", 2*time.Hour)
-	announcedAgo(t, database, "build-new", 2*time.Hour)
+	served(t, database, "build-old", 3*time.Hour, 2*time.Hour)
 }
