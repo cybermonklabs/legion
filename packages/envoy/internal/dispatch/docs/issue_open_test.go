@@ -167,8 +167,6 @@ func TestClosingAnIssueOnOneProcessClosesEveryProcessesRoomsAndReopeningMakesThe
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	taskA, serverA := newTestServiceInstance(t, database)
-	// Each socket write of either task ends at the test's give-up, not at ygo's ten seconds of
-	// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
 	taskA.srv.PeerWriteTimeout = socketGiveUp(t)
 	taskB, serverB := newTestServiceInstance(t, storetest.SecondProcess(t, database))
 	taskB.srv.PeerWriteTimeout = socketGiveUp(t)
@@ -238,8 +236,6 @@ func TestAKeystrokeTakenBeforeTheIssueClosedIsStoredWhenItsAppendReachesTheGateA
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	taskA, appends := newGatedServiceInstance(t, database)
-	// Each socket write of either task ends at the test's give-up, not at ygo's ten seconds of
-	// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
 	taskA.srv.PeerWriteTimeout = socketGiveUp(t)
 	// Deps.CloseMargin reaches only the store New builds, and this service appends through the
 	// test's own (newGatedAppends), so the margin is set on the store that one wraps. The write
@@ -250,7 +246,6 @@ func TestAKeystrokeTakenBeforeTheIssueClosedIsStoredWhenItsAppendReachesTheGateA
 	appends.pgVersioned().closeMargin = time.Nanosecond
 	serverA := newTestServer(t, taskA)
 	taskB, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
-	taskB.srv.PeerWriteTimeout = socketGiveUp(t)
 	seedServiceText(t, taskA, artifactID, "before")
 	waitForLandedAppends(t, taskA, artifactID)
 	// Each listener hub runs on a clock that nothing moves, so its idle wait and ping never end the
@@ -310,14 +305,11 @@ func TestAKeystrokeTakenBeforeTheIssueClosedIsStoredWhenACompactionFoldedTheHist
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	recorder := &roundTripRecorder{}
-	// Both tasks run on a fake clock that nothing moves, so the close's read of the
+	// Task A runs on a fake clock that nothing moves, so the close's read of the
 	// pending-settlement row never ends a run a loaded machine runs slowly.
 	taskA, serverA := newTestServiceInstanceOnClock(t, storetest.TracedStore(t, database, recorder), nil, clocktest.New(time.Now()))
-	// Each socket write of either task ends at the test's give-up, not at ygo's ten seconds of
-	// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
 	taskA.srv.PeerWriteTimeout = socketGiveUp(t)
-	taskB, _ := newTestServiceInstanceOnClock(t, storetest.SecondProcess(t, database), nil, clocktest.New(time.Now()))
-	taskB.srv.PeerWriteTimeout = socketGiveUp(t)
+	taskB, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
 	seedServiceText(t, taskA, artifactID, "before")
 	waitForLandedAppends(t, taskA, artifactID)
 	// The listener hub runs on a clock that nothing moves, so its idle wait and ping never end the
@@ -422,8 +414,6 @@ func TestABrowserAppendOnAClosedIssueIsRefusedWithoutItsNotification(t *testing.
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	service, server := newTestServiceInstance(t, database)
-	// Each socket write of the service ends at the test's give-up, not at ygo's ten seconds of
-	// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
 	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
@@ -468,15 +458,13 @@ const heldAppendsCloseMargin = 2 * time.Hour
 func newHeldAppendsService(t *testing.T, database *store.Store) (*Service, *httptest.Server) {
 	t.Helper()
 	service := New(Deps{
-		Store:       database,
-		Events:      events.NewBroker(),
-		Identity:    headerIdentity(database),
-		Origins:     testOrigins,
-		Settle:      time.Hour,
-		TestHooks:   true,
-		CloseMargin: heldAppendsCloseMargin,
-		// Each socket write of the service ends at the test's give-up, not at ygo's ten seconds of
-		// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
+		Store:             database,
+		Events:            events.NewBroker(),
+		Identity:          headerIdentity(database),
+		Origins:           testOrigins,
+		Settle:            time.Hour,
+		TestHooks:         true,
+		CloseMargin:       heldAppendsCloseMargin,
 		PeerWriteDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
 	shutDownAtTheEnd(t, service)
@@ -791,8 +779,6 @@ func TestAnIssueClosedWhileTheListenerWasDownClosesItsRoomsOnTheReconnect(t *tes
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	service, server := newTestServiceInstance(t, database)
-	// Each socket write of the service ends at the test's give-up, not at ygo's ten seconds of
-	// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
 	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
@@ -921,8 +907,6 @@ func TestAnIssuesCloseClosesARoomWhoseRecordAlreadyReadsItsIssueClosed(t *testin
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	service, server := newTestServiceInstance(t, database)
-	// Each socket write of the service ends at the test's give-up, not at ygo's ten seconds of
-	// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
 	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
@@ -975,8 +959,6 @@ func TestTheAppendGateClosesARoomWhoseRecordAlreadyReadsItsIssueClosed(t *testin
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	service, server := newTestServiceInstance(t, database)
-	// Each socket write of the service ends at the test's give-up, not at ygo's ten seconds of
-	// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
 	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
@@ -1058,8 +1040,6 @@ func TestTheAppendGatesCloseStandsOverASocketAdmittedWhileItRan(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	service, server := newTestServiceInstance(t, database)
-	// Each socket write of the service ends at the test's give-up, not at ygo's ten seconds of
-	// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
 	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
@@ -1200,8 +1180,6 @@ func TestABurstOfRefusedKeystrokesClosesItsRoomOnce(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	service, appends := newGatedServiceInstance(t, database)
-	// Each socket write of the service ends at the test's give-up, not at ygo's ten seconds of
-	// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
 	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	service.hooks = newTestHooks()
 	server := newTestServer(t, service)
@@ -1278,8 +1256,6 @@ func TestACloseForARefusedAppendLeavesTheRoomThatLoadedInBetweenAlone(t *testing
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	service, server := newTestServiceInstance(t, database)
-	// Each socket write of the service ends at the test's give-up, not at ygo's ten seconds of
-	// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
 	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
@@ -1418,8 +1394,6 @@ func TestACloseForARefusedAppendLeavesTheRecordOfTheRoomThatLoadedInBetweenAlone
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	service, server := newTestServiceInstance(t, database)
-	// Each socket write of the service ends at the test's give-up, not at ygo's ten seconds of
-	// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
 	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
@@ -1524,8 +1498,6 @@ func TestTheAppendGatesCloseMovesTheRecordsLatestEditSourceToThePendingSettlemen
 	// The service runs on a fake clock that nothing moves, so the close's read of the
 	// pending-settlement row never ends a run a loaded machine runs slowly.
 	service, server := newTestServiceInstanceOnClock(t, database, nil, clocktest.New(time.Now()))
-	// Each socket write of the service ends at the test's give-up, not at ygo's ten seconds of
-	// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
 	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	holdSettlements := holdSettlementsOnceArmed(t, service)
 	seedServiceText(t, service, artifactID, "before")
@@ -1654,8 +1626,6 @@ func TestACloseForARefusedAppendLeavesThePendingSettlementRowTheRoomThatLoadedIn
 	// The service runs on a fake clock that nothing moves, so the close's read of the
 	// pending-settlement row never ends a run a loaded machine runs slowly.
 	service, server := newTestServiceInstanceOnClock(t, database, nil, clocktest.New(time.Now()))
-	// Each socket write of the service ends at the test's give-up, not at ygo's ten seconds of
-	// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
 	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	holdSettlements := holdSettlementsOnceArmed(t, service)
 	seedServiceText(t, service, artifactID, "before")
@@ -1788,8 +1758,6 @@ func TestACloseForARefusedAppendWritesNoPendingSettlementRowASettlementTookWhile
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	taskA, serverA := newTestServiceInstance(t, database)
-	// Each socket write of either task ends at the test's give-up, not at ygo's ten seconds of
-	// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
 	taskA.srv.PeerWriteTimeout = socketGiveUp(t)
 	holdSettlements := holdSettlementsOnceArmed(t, taskA)
 	seedServiceText(t, taskA, artifactID, "before")
@@ -1829,7 +1797,6 @@ func TestACloseForARefusedAppendWritesNoPendingSettlementRowASettlementTookWhile
 
 	writeIssueClosed(t, database, "DOC-1", false)
 	taskB, _ := newTestServiceInstance(t, database)
-	taskB.srv.PeerWriteTimeout = socketGiveUp(t)
 	settleTheDocumentNow(t, taskB, artifactID)
 	// The settlement on the other task left task A's record where it was: a close that reads it
 	// now reads what the parked close read, which is the whole case.
@@ -1891,8 +1858,6 @@ func TestACloseForARefusedAppendWritesNoPendingSettlementRowWhereItsSnapshotRead
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	taskA, serverA := newTestServiceInstance(t, database)
-	// Each socket write of either task ends at the test's give-up, not at ygo's ten seconds of
-	// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
 	taskA.srv.PeerWriteTimeout = socketGiveUp(t)
 	holdSettlements := holdSettlementsOnceArmed(t, taskA)
 	seedServiceText(t, taskA, artifactID, "before")
@@ -1937,7 +1902,6 @@ func TestACloseForARefusedAppendWritesNoPendingSettlementRowWhereItsSnapshotRead
 
 	writeIssueClosed(t, database, "DOC-1", false)
 	taskB, _ := newTestServiceInstance(t, database)
-	taskB.srv.PeerWriteTimeout = socketGiveUp(t)
 	carolsEdit := model.Actor{Kind: "user", ID: "carol"}
 	writeThroughLedger(t, taskB, artifactID, carolsEdit, "Carol typed on the other task.\n", withoutVersion)
 	requirePendingSettlementActor(t, taskB, artifactID, carolsEdit,
@@ -2008,8 +1972,6 @@ func TestACloseForARefusedAppendWritesNoPendingSettlementRowWhereTheRecordsSourc
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	service, server := newTestServiceInstance(t, database)
-	// Each socket write of the service ends at the test's give-up, not at ygo's ten seconds of
-	// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
 	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	holdSettlements := holdSettlementsOnceArmed(t, service)
 	seedServiceText(t, service, artifactID, "before")
@@ -2271,8 +2233,6 @@ func TestTheAppendGatesCloseWritesNoPendingSettlementRowASettlementTookInsideIts
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	taskA, serverA := newTestServiceInstance(t, database)
-	// Each socket write of either task ends at the test's give-up, not at ygo's ten seconds of
-	// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
 	taskA.srv.PeerWriteTimeout = socketGiveUp(t)
 	holdSettlements := holdSettlementsOnceArmed(t, taskA)
 	seedServiceText(t, taskA, artifactID, "before")
@@ -2291,7 +2251,6 @@ func TestTheAppendGatesCloseWritesNoPendingSettlementRowASettlementTookInsideIts
 		"alice's keystroke landed on the open issue, the row the close reads at its snapshot")
 
 	taskB, _ := newTestServiceInstance(t, database)
-	taskB.srv.PeerWriteTimeout = socketGiveUp(t)
 	carolsEdit := model.Actor{Kind: "user", ID: "carol"}
 	parked, letClose := parkCloseBetweenItsSnapshotReads(t, taskA, artifactID)
 

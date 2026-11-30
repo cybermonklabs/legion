@@ -137,7 +137,8 @@ type Deps struct {
 	// bound run on (roomQueries), a published write's loss check (publishedLossTimeout,
 	// recordPublishedLoss), VerifyMark's wait for a mark (MarkWait, markTimerOn), a cold read's
 	// fold (coldReadTimeout), the compaction queue's waits (compactionQueue), an issue's
-	// settlement budget at its close (SettleIssueDocuments), Shutdown's drain budget
+	// settlement budget at its close (SettleIssueDocuments), a close's read of the document's
+	// pending-settlement row (closeRowFactsTimeout, readCloseRowFacts), Shutdown's drain budget
 	// (ShutdownDrainBudget) and each room's settlement timer (scheduleSettleAfterLocked); nil
 	// means the real clock. A test hands a clocktest fake and moves it past the wait; with a fake,
 	// every settlement waits until the test moves the fake past its delay. It is also, when set,

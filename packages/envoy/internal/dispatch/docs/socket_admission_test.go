@@ -185,8 +185,6 @@ func TestASocketNamingADocumentByAnotherSpellingOfItsIdIsRefused(t *testing.T) {
 	// The service runs on a fake clock that nothing moves, so Shutdown's drain budget never ends
 	// a run a loaded machine runs slowly.
 	service, server := newTestServiceInstanceOnClock(t, database, nil, clocktest.New(time.Now()))
-	// Each socket write of the service ends at the test's give-up, not at ygo's ten seconds of
-	// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
 	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	seedServiceText(t, service, artifactID, "Shared.")
 	waitForLandedAppends(t, service, artifactID)
@@ -227,7 +225,8 @@ func TestAWarmSocketOpenRendersNothingAndAColdOpenRendersOnce(t *testing.T) {
 	service, server := newTestServiceInstance(t, database)
 	// Both of the service's socket bounds, the refused socket's close and ygo's write deadline,
 	// end where the test's waits do, so a loaded machine slow to write fails nothing.
-	service.srv.CloseFrameTimeout, service.srv.PeerWriteTimeout = socketGiveUp(t), socketGiveUp(t)
+	giveUp := socketGiveUp(t)
+	service.srv.CloseFrameTimeout, service.srv.PeerWriteTimeout = giveUp, giveUp
 	artifactID := createDocuments(t, database, 1)[0]
 	var renders atomic.Int64
 	service.admissionRendered = func(room string) {
@@ -277,8 +276,6 @@ func TestAPreloadOvertakenByTheRoomsLoadIsReleasedWhileItsSocketStaysOpen(t *tes
 	t.Parallel()
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
-	// Each socket write of the service ends at the test's give-up, not at ygo's ten seconds of
-	// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
 	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	artifactID := createDocuments(t, database, 1)[0]
 	// The first admission of this room holds here, where it has read and rendered the document and
@@ -335,8 +332,6 @@ func TestAnIssueClosedWhileASocketLoadsAdmitsItReadOnly(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
-	// Each socket write of the service ends at the test's give-up, not at ygo's ten seconds of
-	// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
 	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	artifactID := createDocuments(t, database, 1)[0]
 	var closed atomic.Bool
@@ -430,8 +425,6 @@ func cappedService(t *testing.T, rooms, connections int) (*Service, *httptest.Se
 		MaxLiveRooms:      rooms,
 		MaxDocConnections: connections,
 		RoomIdleTimeout:   heldRoomIdleTimeout,
-		// Each socket write of the service ends at the test's give-up, not at ygo's ten seconds of
-		// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
 		PeerWriteDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
 	shutDownAtTheEnd(t, service)
@@ -623,8 +616,6 @@ func TestAPreloadOfferedAfterAnEarlierRoomsLateUnloadIsNotKeptWhileTheRoomIsLoad
 	t.Parallel()
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
-	// Each socket write of the service ends at the test's give-up, not at ygo's ten seconds of
-	// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
 	service.srv.PeerWriteTimeout = socketGiveUp(t)
 	artifactID := createDocuments(t, database, 1)[0]
 	admitSocket(t, server.URL, artifactID, "the socket that loads the first room").Close()
@@ -708,14 +699,12 @@ func TestAPreloadOfferedWhileTheRoomLoadsIsReleasedAtThatLoad(t *testing.T) {
 	}}
 	store.armed.Store(true)
 	service := New(Deps{
-		Store:       database,
-		Persistence: store,
-		Events:      events.NewBroker(),
-		Identity:    headerIdentity(database),
-		Origins:     testOrigins,
-		Settle:      time.Hour,
-		// Each socket write of the service ends at the test's give-up, not at ygo's ten seconds of
-		// the wall clock, so a reader a loaded machine is slow to write to keeps its socket.
+		Store:             database,
+		Persistence:       store,
+		Events:            events.NewBroker(),
+		Identity:          headerIdentity(database),
+		Origins:           testOrigins,
+		Settle:            time.Hour,
 		PeerWriteDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
 	shutDownAtTheEnd(t, service)
