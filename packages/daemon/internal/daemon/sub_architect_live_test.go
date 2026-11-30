@@ -166,6 +166,9 @@ func (r *subArchitectLive) seed() {
 	t.Helper()
 	ctx := context.Background()
 	r.board.show(r.tree, "in_progress")
+	// Dispatch shows T's spec approved at its latest version, as its gate row records it, for the
+	// read before each start of a gated step (the outbox's designGateStandsInDispatch).
+	r.board.approve(subArchitectGate, 1, 1)
 	approved := 1
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.records.PutIssue(ctx, tx, record.Issue{

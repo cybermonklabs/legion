@@ -401,13 +401,35 @@ func (p *liveIssueProof) claimant(role claim.Role, session string) *liveClaimant
 	return c
 }
 
-// takeTask is the agent taking the daemon's next task: it reads the prompt the daemon sends,
-// acknowledges it as Oh My Pi does and starts the turn that works it, and returns once the daemon
-// has recorded the claim working on that delivery.
+// takeTask is the agent taking the daemon's next task: it answers each protocol negotiation and
+// pre-adoption get_state probe (not streaming, as Oh My Pi answers out of a turn) that precedes the
+// prompt, reads the prompt the daemon sends, acknowledges it as Oh My Pi does and starts the turn
+// that works it, and returns once the daemon has recorded the claim working on that delivery.
 func (c *liveClaimant) takeTask(want string) shimwire.Prompt {
 	t := c.p.t
 	t.Helper()
-	prompt := c.sh.prompt()
+	var prompt shimwire.Prompt
+	for {
+		frame := c.sh.next()
+		switch f := frame.(type) {
+		case shimwire.NegotiateProtocol:
+			c.sh.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
+		case shimwire.GetState:
+			streaming := false
+			data, err := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
+			if err != nil {
+				t.Fatalf("encode the %s's state: %v", c.role, err)
+			}
+			c.sh.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
+		case shimwire.Prompt:
+			prompt = f
+		default:
+			t.Fatalf("the daemon sent %#v to %s, want a prompt", frame, c.role)
+		}
+		if prompt.ID != "" {
+			break
+		}
+	}
 	if !strings.Contains(prompt.Message, want) {
 		t.Fatalf("the %s was prompted %q, want a task saying %q", c.role, prompt.Message, want)
 	}
@@ -428,12 +450,19 @@ func (c *liveClaimant) startTurn(prompt string) {
 	})
 }
 
-// endTurn is the agent finishing its turn: the agent_end, and behind it the prompt's own result,
-// which is what names the prompt the turn belonged to (shimwire.PromptResult) and retires the
-// task. It returns once the daemon has recorded the claim out of its turn.
+// endTurn is the agent finishing its turn: the turn-end activity report (no background work
+// running, as pi-legion posts before ending a turn), the agent_end, and behind it the prompt's own
+// result, which is what names the prompt the turn belonged to (shimwire.PromptResult) and retires
+// the task. It returns once the daemon has recorded the claim out of its turn.
 func (c *liveClaimant) endTurn() {
 	t := c.p.t
 	t.Helper()
+	if status, body := c.p.d.request(http.MethodPost, "/legion/v1/claims/activity", claim.ActivityRequest{
+		ClaimToken: c.token, SessionID: c.session, Secret: c.secret,
+		Activity: claim.SessionActivity{At: time.Now().UTC()},
+	}, false); status != http.StatusNoContent {
+		t.Fatalf("report the %s's turn-end activity = %d %s, want 204", c.role, status, body)
+	}
 	c.sh.send(shimwire.AgentEnd{})
 	if c.turn != "" {
 		c.sh.send(shimwire.PromptResult{ID: c.turn, AgentInvoked: true})
@@ -472,8 +501,8 @@ type liveGitHub struct {
 	// sha is the pull request's head on GitHub, which a push moves.
 	sha string
 	// conflicting is what GitHub's lazily computed `mergeable` answers: false once the base has
-	// moved past the head, which the daemon reads twice and merges forward in the phase the issue
-	// stands in (workflow's mergeability).
+	// moved past the head, which the daemon reads twice to confirm and then decides on in the phase
+	// the issue stands in (workflow's mergeability).
 	conflicting bool
 	// pullReads counts the reads of the pull request itself this stand-in has answered, a GET of
 	// it and each batch query that asks for it: the merge-state reads a push onto the base asks
@@ -514,7 +543,7 @@ func (g *liveGitHub) head(sha string) {
 }
 
 // conflicts makes GitHub answer `mergeable: false` for the head, as it does once the base has
-// moved past it, and answer it mergeable again once the implementer has merged the base forward.
+// moved past it, and answer it mergeable again once the base has been merged forward.
 func (g *liveGitHub) conflicts(yes bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()

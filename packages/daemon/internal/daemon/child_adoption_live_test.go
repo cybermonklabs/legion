@@ -200,6 +200,9 @@ func (r *childAdoptionLive) seedTrees() {
 	for _, key := range trees {
 		r.board.show(key, "in_progress")
 	}
+	// Dispatch shows T's spec approved at its latest version, as its gate row records it, for the
+	// read before each start of a gated step (the outbox's designGateStandsInDispatch).
+	r.board.approve(childAdoptionGate, 1, 1)
 	approved := 1
 	r.write("the live tree and the two other slotted trees", func(tx pgx.Tx) error {
 		for i, key := range trees {

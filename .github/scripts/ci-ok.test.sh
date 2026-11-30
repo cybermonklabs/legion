@@ -176,6 +176,25 @@ check "and the unselected job's" \
 check "says why it passed" "$(contains "$out" 'changes and lint succeeded, every job changes selected succeeded')"
 check "reports no error" "$(is "$(contains "$out" '::error::')" false)"
 
+echo "case: the full browser lane covers the skipped pull-request subset"
+saved_selected_by=$selected_by
+saved_pull_request_only=$pull_request_only
+selected_by='{"dispatch-browser": "dispatch_browser", "dispatch-browser-pr": "dispatch_browser_pr"}'
+pull_request_only='["dispatch-browser-pr"]'
+browser_outputs=$(with_verdicts '{"dispatch_browser": "true", "dispatch_browser_pr": "false"}' \
+  '{"dispatch_browser": "true", "dispatch_browser_pr": "true"}')
+run_ci_ok "$(needs success "$browser_outputs" success dispatch-browser=success dispatch-browser-pr=skipped)"
+check "passes when the full lane passed" "$(is "$status" 0)"
+check "names the full lane, not a deferred check" \
+  "$(contains "$out" '^dispatch-browser-pr: skipped (not selected: the full dispatch-browser lane covers its rows on this head)$')"
+check "reports no test deferred to the queue" "$(is "$(contains "$out" 'not run at this head: dispatch-browser-pr')" false)"
+for result in failure cancelled skipped; do
+  run_ci_ok "$(needs success "$browser_outputs" success "dispatch-browser=$result" dispatch-browser-pr=skipped)"
+  check "the selected full lane ending $result fails ci-ok" "$(is "$status" 1)"
+done
+selected_by=$saved_selected_by
+pull_request_only=$saved_pull_request_only
+
 echo "case: a job changes did not select, skipped, beside a selected one that succeeded"
 run_ci_ok "$(needs success '{"typecheck": "true", "envoy_client": "false", "worker_image": "false", "docs": "false"}' success \
   typecheck=success envoy-client=skipped worker-image=skipped docs=skipped)"
