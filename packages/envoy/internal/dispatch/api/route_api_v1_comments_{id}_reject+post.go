@@ -4,18 +4,16 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/comments/{id}/reject",
 	Auth:        authAny,
-	Description: "Reject a suggestion.",
+	Description: "Reject a suggestion. The reject records the writer: a session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token holding the person scope - is that person and names nothing.",
 	Handler:     (*server).rejectComment,
 	Successor:   successorIs(http.MethodPut, "/comments/{id}/state"),
 	WriteClass:  scopeProject,
 	ID:          &idRoute{Kind: "comment", NotFound: apicode.NotFound},
-	OAuthScopes: routeScopeSet{model.ScopePerson},
 	Shape:       routeShape{Status: http.StatusOK, Response: shapedComment{}, Request: actorInput{}, OptionalRequest: true},
 })

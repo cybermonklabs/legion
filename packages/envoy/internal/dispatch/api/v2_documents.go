@@ -516,13 +516,15 @@ func (s *server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // renameArtifactV2 answers PATCH /api/v2/artifacts/{id}: the title correction PATCH
-// /api/v1/artifacts/{id} makes (renameArtifactTo), answered as the artifact row.
+// /api/v1/artifacts/{id} makes (renameArtifactTo), by the writer correctionActor resolves from the
+// body's actor, answered as the artifact row.
 func (s *server) renameArtifactV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	input := v2Body[renameArtifactInput](r)
+	actor, ok := s.correctionActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
-	renamed, ok := s.renameArtifactTo(w, r, actor, v2Body[renameArtifactInput](r))
+	renamed, ok := s.renameArtifactTo(w, r, actor, input)
 	if !ok {
 		return
 	}

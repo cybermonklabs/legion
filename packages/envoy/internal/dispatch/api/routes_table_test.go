@@ -783,10 +783,12 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 // Every route Dispatch refused a bearer token on before INFRA-1017, and each later row the list
 // below names with its reason, names the `person` scope now, and no other route of the /api/v1
 // table declares a scope: the routes that declare one are exactly the list's, read from the
-// declarations alone with nothing mounted. The one exception is
-// `PATCH /api/v1/comments/{id}`, which names no scope since INFRA-1523: an agent's comment has an
-// author of kind session, so a person scope would shut every author of one out of its own edit, and
-// the route holds the caller to that author instead (editComment).
+// declarations alone with nothing mounted. The exceptions are the writes that record the writer
+// correctionActor resolves, which a session reaches by naming itself: `PATCH /api/v1/comments/{id}`
+// since INFRA-1523, whose author is a session for an agent's comment, so a person scope would shut
+// every author of one out of its own edit, and the route holds the caller to that author instead
+// (editComment); and a document's title correction, a suggestion's accept and reject and a
+// thread's reopen, which record the session or the person that made them.
 func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 	t.Parallel()
 	browserOnly := []string{
@@ -835,9 +837,6 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		// the answer above it is: Dispatch takes who hands the question on from the credential,
 		// and a credential the deployment configured is nobody to hand one on.
 		"PUT /api/v1/asks/{id}/asked-of",
-		"POST /api/v1/comments/{id}/reopen",
-		"POST /api/v1/comments/{id}/accept",
-		"POST /api/v1/comments/{id}/reject",
 		"GET /api/v1/artifacts/{id}/subscribers",
 		"DELETE /api/v1/artifacts/{id}/subscribers/{session_id}",
 		"POST /api/v1/artifacts/{id}/rebuild",
@@ -845,11 +844,8 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		// The review that names the version its caller read is this change's own row, and the
 		// person's as the review above it is: it records the same review in the person's name.
 		"POST /api/v1/artifacts/{id}/versions/{number}/reviews",
-		// The title correction is this change's own row: a document's title is what every
-		// reader sees it by, so the person whose credential it is corrects one.
-		"PATCH /api/v1/artifacts/{id}",
 		// The removal is this change's own row: a document made by mistake is removed by the
-		// person whose credential it is, as that person's title correction is.
+		// person whose credential it is.
 		"DELETE /api/v1/artifacts/{id}",
 		"GET /api/v1/me/state",
 		"PUT /api/v1/me/issues/{key}/state",
