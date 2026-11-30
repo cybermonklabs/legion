@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -601,6 +603,110 @@ func TestASearchRecordIsListedOnlyToAReaderWhoMaySeeIt(t *testing.T) {
 	}
 	if answer.Total == nil || *answer.Total != len(answer.Items) {
 		t.Errorf("alice reads %d records and a total of %s, want the total to count each", len(answer.Items), searchRecordsTotal(answer))
+	}
+}
+
+// A search names every project it names, though its record keeps only the first ten of them:
+// alice searches through GET /api/v2/search-results naming the ten projects ROSTER0 to ROSTER9 and
+// then VAULT, a private project of hers, and she searches VAULT alone. Erin, an open member who
+// sees every ROSTER project and not VAULT, reads neither record and a total of 0: the first search
+// named VAULT as the second did, whatever its record keeps of its filters. Alice reads both.
+func TestASearchRecordOfMoreProjectsThanItKeepsIsHeldToEveryProjectItNamed(t *testing.T) {
+	t.Parallel()
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
+	ctx := context.Background()
+	const erin = "erin@example.com"
+	var rosters []string
+	for index := range 10 {
+		rosters = append(rosters, fmt.Sprintf("ROSTER%d", index))
+	}
+	for _, key := range append(slices.Clone(rosters), "VAULT") {
+		created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": key + " project"}, "alice")
+		if created.Code != http.StatusCreated {
+			t.Fatalf("create the project %s: status=%d body=%s", key, created.Code, created.Body.String())
+		}
+	}
+	seedExec(t, database, "erin, a full member", `insert into people (email, member_kind) values ($1, 'full')`, erin)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the access writes: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	by := model.Actor{Kind: "user", ID: "alice"}
+	if _, _, err := access.SetOwner(ctx, tx, deps.Events, "VAULT", "alice", by); err != nil {
+		t.Fatalf("give VAULT to alice: %v", err)
+	}
+	if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
+		t.Fatalf("make VAULT private: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the access writes: %v", err)
+	}
+
+	named := url.Values{"q": {"vaultkeeper"}, "project": append(slices.Clone(rosters), "VAULT")}
+	ofEleven := searchIDOf(t, "alice's search of the ten ROSTER projects and VAULT",
+		serveSearch(handler, searchAs("/api/v2/search-results?"+named.Encode(), "alice", "")))
+	ofVault := searchIDOf(t, "alice's search of VAULT", serveSearch(handler, searchAs("/api/v2/search-results?q=vaultkeeper&project=VAULT", "alice", "")))
+	served.detached.wait()
+	now := time.Now().UTC()
+	window := "/api/v2/search-records?" + url.Values{
+		"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
+
+	if answer := readSearchRecords(t, handler, window, erin); len(answer.Items) != 0 || answer.Total == nil || *answer.Total != 0 {
+		t.Errorf("erin reads %v and a total of %s, want neither the search of eleven projects (%s) nor the search of VAULT (%s), and a total of 0",
+			searchRecordIDs(answer), searchRecordsTotal(answer), ofEleven, ofVault)
+	}
+	if read := searchRecordIDs(readSearchRecords(t, handler, window, "alice")); !slices.Contains(read, ofEleven) || !slices.Contains(read, ofVault) {
+		t.Errorf("alice reads %v, want her search of eleven projects (%s) and her search of VAULT (%s)", read, ofEleven, ofVault)
+	}
+}
+
+// A record's caller is the person its credential acts for, whatever the credential: a search made
+// through a person's own agent token names that person as its caller id, as the request's line
+// does (caller kind token), just as the person's search at a browser does (caller kind user). Dave,
+// a restricted member on no project, searches ROSTER both ways. Carol, a restricted member whom
+// ROSTER's access list names, may not see dave, so she reads neither record and a total of 0;
+// alice, an open member, reads both.
+func TestASearchRecordOfAPersonsAgentTokenIsHeldToThePersonRule(t *testing.T) {
+	t.Parallel()
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
+	ctx := context.Background()
+	const carol, dave = "carol@example.com", "dave@example.com"
+	createInteractionIssue(t, handler, "ROSTER", "Fennelgate roster", "Notes on the roster.")
+	seedExec(t, database, "carol and dave, restricted members",
+		`insert into people (email, member_kind) values ($1, 'restricted'), ($2, 'restricted')`, carol, dave)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the access writes: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, "ROSTER", access.PrincipalPerson, carol, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+		t.Fatalf("name carol on ROSTER's access list: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the access writes: %v", err)
+	}
+	token := mintPersonalToken(t, handler, dave, "dave's agent", nil)
+
+	const target = "/api/v1/search?q=fennelgate&project=ROSTER"
+	atBrowser := searchIDOf(t, "dave's search at his browser", serveSearch(handler, searchAs(target, dave, "")))
+	throughToken := httptest.NewRequest(http.MethodGet, target, nil)
+	throughToken.Header.Set("Authorization", "Bearer "+token.Token)
+	ofToken := searchIDOf(t, "dave's search through his agent token", serveSearch(handler, throughToken))
+	served.detached.wait()
+	if record := oneSearchRecord(t, database, "id = $1::uuid", ofToken); record.CallerKind != accesslog.KindToken || record.CallerID != dave {
+		t.Fatalf("dave's search through his agent token is recorded as caller %s %q, want %s %q", record.CallerKind, record.CallerID, accesslog.KindToken, dave)
+	}
+	now := time.Now().UTC()
+	window := "/api/v2/search-records?" + url.Values{
+		"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
+
+	if answer := readSearchRecords(t, handler, window, carol); len(answer.Items) != 0 || answer.Total == nil || *answer.Total != 0 {
+		t.Errorf("carol reads %v and a total of %s, want neither dave's search at his browser (%s) nor his search through his agent token (%s), and a total of 0",
+			searchRecordIDs(answer), searchRecordsTotal(answer), atBrowser, ofToken)
+	}
+	if read := searchRecordIDs(readSearchRecords(t, handler, window, "alice")); !slices.Contains(read, atBrowser) || !slices.Contains(read, ofToken) {
+		t.Errorf("alice reads %v, want dave's two searches (%s and %s)", read, atBrowser, ofToken)
 	}
 }
 
