@@ -1,6 +1,6 @@
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
-import { commentEnd } from "@legion/proof-editor/raw-html";
+import { withoutComments } from "@legion/proof-editor/raw-html";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
@@ -12,7 +12,6 @@ import { useAgents } from "../conversation/useAgents";
 import { searchResultKind, stepActive } from "../search/search-model";
 import { useAgentText } from "./AgentName";
 import { withBlock } from "./block-reference";
-import { codeRanges } from "./code-ranges";
 import { headRefs } from "./head-refs";
 import { type MentionOption, mentionOptions, stoppedRoleOptions } from "./party-options";
 import {
@@ -50,6 +49,7 @@ import {
   shortForm,
 } from "./routes";
 import { textSourceKind, textSourceOf } from "./text-references";
+import { bodyWordsOf } from "./tree-fragment";
 
 /** How long after the last keystroke the search goes out, here and in the search palette
  *  (`features/search/SearchPalette.tsx`), so the two surfaces put the same load on the route;
@@ -119,60 +119,6 @@ function oneLine(text: string): string {
   return headRefs(text.replace(/\s+/gu, " ").trim(), REF_PICKER_TEXT_MAX, "…");
 }
 
-const COMMENT_OPENER = "<!--";
-
-/** Whether the current line at the end of `kept` already carries non-whitespace text, so a
- *  following indented line continues that paragraph rather than opening an indented code block. */
-function hasTextOnLine(kept: readonly string[]): boolean {
-  for (let i = kept.length - 1; i >= 0; i -= 1) {
-    const piece = kept[i];
-    for (let j = piece.length - 1; j >= 0; j -= 1) {
-      const ch = piece[j];
-      if (ch === "\n") return false;
-      if (ch !== " " && ch !== "\t") return true;
-    }
-  }
-  return false;
-}
-
-/** `markdown` without its HTML comments, scanning left to right so whichever of a comment
- *  (`commentEnd`) or a code span or block (`codeRanges`) opens first wins: a `<!--` in code
- *  is the characters a body shows, and a backtick inside an open comment opens no code span. */
-function withoutCommentsOutsideCode(markdown: string): string {
-  if (!markdown.includes(COMMENT_OPENER)) return markdown;
-  const kept: string[] = [];
-  let rest = markdown;
-  let midLine = false;
-  while (rest.length > 0) {
-    let opener = rest.indexOf(COMMENT_OPENER);
-    if (opener < 0) {
-      kept.push(rest);
-      break;
-    }
-    // Mid-line text after a dropped comment is not at column 0, so pad a leading character unless
-    // the comment stood alone on its line and ends right before a line break.
-    const atLineBreak = rest[0] === "\n" || (rest[0] === "\r" && rest[1] === "\n");
-    const pad = midLine && (!atLineBreak || hasTextOnLine(kept)) ? 1 : 0;
-    const ranges = codeRanges(pad === 1 ? `x${rest}` : rest);
-    let rangeIndex = 0;
-    while (opener >= 0) {
-      while (rangeIndex < ranges.length && ranges[rangeIndex].end - pad <= opener) {
-        rangeIndex += 1;
-      }
-      if (rangeIndex >= ranges.length || ranges[rangeIndex].start - pad > opener) break;
-      opener = rest.indexOf(COMMENT_OPENER, ranges[rangeIndex].end - pad);
-    }
-    if (opener < 0) {
-      kept.push(rest);
-      break;
-    }
-    if (opener > 0) kept.push(rest.slice(0, opener));
-    rest = rest.slice(commentEnd(rest, opener));
-    midLine = true;
-  }
-  return kept.join("");
-}
-
 /** What a hit's row is called: the thing's own name where it has one, else the words that
  *  matched, which is all an ask, a comment or a message is named by - and all a hit is named by
  *  when its owner answered no title or name at all. The server marks the matched words in a
@@ -182,8 +128,10 @@ function withoutCommentsOutsideCode(markdown: string): string {
  *
  *  `label` is what the row draws until the reader's engine answers, and where the server sent no
  *  tree. A comment or a message is a body, whose HTML comments, Legion's footer among them, draw
- *  as nothing while any other raw HTML reads as written: its label is its snippet with HTML
- *  comments outside code dropped (`withoutCommentsOutsideCode`). */
+ *  as nothing while any other raw HTML reads as written. The server reads a body's snippet in the
+ *  body mode, which tells a comment from a `<!--` in code, so such a hit's label is the words of
+ *  that tree (`bodyWordsOf`); a hit with no tree, which only a client that asked for none gets,
+ *  is its snippet with every `<!--` read as a comment, in code or not (`withoutComments`). */
 function hitLabel(hit: SearchResult): Pick<RefPickerRow, "label" | "prose"> {
   const named =
     hit.kind === "issue" && hit.owner.kind === "issue"
@@ -195,13 +143,14 @@ function hitLabel(hit: SearchResult): Pick<RefPickerRow, "label" | "prose"> {
   const markdown = snippetSegments(hit.snippet)
     .map((segment) => segment.text)
     .join("");
+  const tree = hit.snippet_tree;
   const body = hit.kind === "comment" || hit.kind === "message";
-  const label = oneLine(body ? withoutCommentsOutsideCode(markdown) : markdown);
+  const label = oneLine(
+    !body ? markdown : tree === undefined ? withoutComments(markdown) : bodyWordsOf(tree)
+  );
   const issue = hit.owner.kind === "issue" ? hit.owner.key : undefined;
   const source = textSourceOf(textSourceKind(hit.kind), hit.id, issue);
-  return hit.snippet_tree === undefined
-    ? { label }
-    : { label, prose: { markdown, source, tree: hit.snippet_tree } };
+  return tree === undefined ? { label } : { label, prose: { markdown, source, tree } };
 }
 
 /** The rows the search answered. A hit whose `href` names no address is left out, which is how

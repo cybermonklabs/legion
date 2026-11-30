@@ -19,6 +19,7 @@ import type {
   SearchResponse,
   SearchResult,
 } from "../../api/types";
+import fixtures from "./__fixtures__/display-trees.json";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { RefPickerList } from "./RefPickerList";
 import {
@@ -1042,6 +1043,46 @@ function commentHit(index: number, snippet: string, snippetTree?: DisplayTree): 
   };
 }
 
+/** A text of the display-tree fixture `pmdoc`'s `TestWebDisplayFixture` writes: its markdown,
+ *  with the sentinels the search marks a match with, and the trees the server reads its snippet
+ *  into, in the body mode for a comment's or a message's text. */
+interface FixtureText {
+  readonly name: string;
+  readonly markdown: string;
+  readonly snippet?: DisplayTree;
+  readonly body_snippet?: DisplayTree;
+}
+
+/** The fixture text `name` as a search hit carries it: its snippet as the route writes one
+ *  (`markSnippet`, api/search.go), HTML-escaped as Go's `html.EscapeString` escapes it and each
+ *  sentinel a `<mark>` tag, and its tree read as `tree` names. */
+function fixtureHit(
+  name: string,
+  tree: "snippet" | "body_snippet"
+): Required<Pick<SearchResult, "snippet" | "snippet_tree">> {
+  const text = (fixtures as FixtureText[]).find((each) => each.name === name);
+  const read = text?.[tree];
+  if (text === undefined || read === undefined) {
+    throw new Error(`the display-tree fixture holds no ${tree} of ${name}`);
+  }
+  const snippet = text.markdown
+    .replaceAll("&", "&amp;")
+    .replaceAll("'", "&#39;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&#34;")
+    .replaceAll("\uE000", "<mark>")
+    .replaceAll("\uE001", "</mark>");
+  return { snippet, snippet_tree: read };
+}
+
+/** A comment's hit on the fixture's body `name`, with the tree the server read it into in the
+ *  body mode. */
+function bodyHit(index: number, name: string): SearchResult {
+  const { snippet, snippet_tree } = fixtureHit(name, "body_snippet");
+  return commentHit(index, snippet, snippet_tree);
+}
+
 // A row is an option the reader takes, which holds no link, so a hit worded with its record's
 // own text draws that text's plain words from the tree the server read it into: its formatting
 // gone, and a mention read as the party's current name rather than as its Markdown.
@@ -1112,13 +1153,13 @@ test("a hit's row drawn as written is cut where no reference crosses the cut", a
   );
 });
 
-// A comment or message hit's fallback label (drawn before the reader's engine answers and
-// wherever the server sent no tree) drops HTML comments such as Legion's footer through
-// proof-editor's own rule, while a document hit keeps its name.
+// A comment or message hit's label, which the row draws before the reader's engine answers, is
+// the words of the tree the server read its snippet into as a body, so Legion's footer is no word
+// of it; a hit with no tree drops the footer through proof-editor's own rule. A document hit
+// keeps its name.
 test("a comment or message hit's label drops Legion's footer, and a document hit keeps its name", async () => {
   const user = userEvent.setup();
-  const footer =
-    "&lt;!-- legion: {&#34;session&#34;:&#34;s1&#34;,&#34;phase&#34;:&#34;retro&#34;} --&gt;";
+  const labels = new Map<string, string>();
   const documentHit: SearchResult = {
     artifact: { name: "notes.md", slug: "notes-md" },
     href: "/issues/CORE-2/artifacts/notes-md",
@@ -1126,7 +1167,7 @@ test("a comment or message hit's label drops Legion's footer, and a document hit
     kind: "document",
     owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
     rank: 0.08,
-    snippet: `Notes on the <mark>relay</mark>\n\n${footer}`,
+    ...fixtureHit("a-document-with-a-footer", "snippet"),
   };
   const messageHit: SearchResult = {
     href: "/issues/CORE-2/messages/message-1",
@@ -1134,12 +1175,16 @@ test("a comment or message hit's label drops Legion's footer, and a document hit
     kind: "message",
     owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
     rank: 0.07,
-    snippet: `The <mark>relay</mark> is back\n\n${footer}`,
+    ...fixtureHit("body-a-message-with-a-footer", "body_snippet"),
   };
   renderHost({
+    onRows: (rows) => {
+      for (const row of rows) labels.set(row.id, row.label);
+    },
     searchAnswer: async () =>
       searchResponse([
-        commentHit(1, `I saw the <mark>relay</mark> drop one\n\n${footer}`),
+        bodyHit(1, "body-a-comment-with-a-footer"),
+        commentHit(2, fixtureHit("body-a-comment-with-a-footer", "body_snippet").snippet),
         messageHit,
         documentHit,
       ]),
@@ -1157,17 +1202,20 @@ test("a comment or message hit's label drops Legion's footer, and a document hit
     ).toEqual([
       "Documents: notes.md",
       "Comments: I saw the relay drop one",
+      "Comments: I saw the relay drop one",
       "Messages: The relay is back",
     ])
   );
+  expect(labels.get("ref-picker-comment-comment-1")).toBe("I saw the relay drop one");
+  expect(labels.get("ref-picker-comment-comment-2")).toBe("I saw the relay drop one");
+  expect(labels.get("ref-picker-message-message-1")).toBe("The relay is back");
+  expect(labels.get("ref-picker-document-document-1")).toBe("notes.md");
 });
 
 // A `<!--` in a code span is the characters a body shows, so it opens no comment in a label
-// either, whether the server sent a tree or not; a comment outside code still drops.
+// either; a comment outside code still drops.
 test("a comment hit whose snippet holds `<!--` in a code span keeps the words after it in its label", async () => {
   const user = userEvent.setup();
-  const snippet = "Write `&lt;!--` to open a <mark>comment</mark> and `--&gt;` to close it";
-  const footer = "&lt;!-- legion: {&#34;session&#34;:&#34;s1&#34;} --&gt;";
   const labels = new Map<string, string>();
   renderHost({
     onRows: (rows) => {
@@ -1175,8 +1223,8 @@ test("a comment hit whose snippet holds `<!--` in a code span keeps the words af
     },
     searchAnswer: async () =>
       searchResponse([
-        commentHit(1, snippet, displayTree("Write `<!--` to open a comment and `-->` to close it")),
-        commentHit(2, `${snippet}\n\n${footer}`),
+        bodyHit(1, "body-an-opener-in-a-code-span"),
+        bodyHit(2, "body-an-opener-in-a-code-span-and-a-footer"),
       ]),
   });
 
@@ -1184,19 +1232,18 @@ test("a comment hit whose snippet holds `<!--` in a code span keeps the words af
   await user.click(comment);
   await user.keyboard("#comment");
   await waitFor(() =>
-    expect(drawnRows()).toContain("Comments: Write `<!--` to open a comment and `-->` to close it")
+    expect(drawnRows()).toContain("Comments: Write <!-- to open a comment and --> to close it")
   );
   expect(labels.get("ref-picker-comment-comment-1")).toBe(
-    "Write `<!--` to open a comment and `-->` to close it"
+    "Write <!-- to open a comment and --> to close it"
   );
   expect(labels.get("ref-picker-comment-comment-2")).toBe(
-    "Write `<!--` to open a comment and `-->` to close it"
+    "Write <!-- to open a comment and --> to close it"
   );
 });
 
 // Inline raw HTML other than a comment reads as its literal characters in a body, so a comment
-// hit's label keeps it even when the server sent a body-mode `snippet_tree` whose `html` node
-// holds the tag in `attrs.value`.
+// hit's label keeps it: the body-mode tree holds the tag as an `html` node's `attrs.value`.
 test("a comment hit with a tree keeps inline raw HTML in its label", async () => {
   const user = userEvent.setup();
   const labels = new Map<string, string>();
@@ -1204,14 +1251,7 @@ test("a comment hit with a tree keeps inline raw HTML in its label", async () =>
     onRows: (rows) => {
       for (const row of rows) labels.set(row.id, row.label);
     },
-    searchAnswer: async () =>
-      searchResponse([
-        commentHit(
-          1,
-          "Fix &lt;Suspense&gt; <mark>fallback</mark>",
-          displayTree("Fix <Suspense> fallback")
-        ),
-      ]),
+    searchAnswer: async () => searchResponse([bodyHit(1, "body-a-tag-in-a-sentence")]),
   });
 
   const comment = await field();
@@ -1226,11 +1266,15 @@ test("a comment hit with a tree keeps inline raw HTML in its label", async () =>
 // after it.
 test("a comment hit whose snippet holds a code span inside an HTML comment drops the whole comment", async () => {
   const user = userEvent.setup();
+  const labels = new Map<string, string>();
   renderHost({
+    onRows: (rows) => {
+      for (const row of rows) labels.set(row.id, row.label);
+    },
     searchAnswer: async () =>
       searchResponse([
-        commentHit(1, "<mark>x</mark> &lt;!-- see `y` --&gt; z"),
-        commentHit(2, "<mark>x</mark> &lt;!-- a ` --&gt; `b &lt;!-- c` d"),
+        bodyHit(1, "body-a-code-span-in-a-comment"),
+        bodyHit(2, "body-a-backtick-in-a-comment"),
       ]),
   });
 
@@ -1240,7 +1284,56 @@ test("a comment hit whose snippet holds a code span inside an HTML comment drops
   await waitFor(() =>
     expect(drawnRows().filter((row) => row.startsWith("Comments:"))).toEqual([
       "Comments: x z",
-      "Comments: x `b <!-- c` d",
+      "Comments: x b <!-- c d",
     ])
+  );
+  expect(labels.get("ref-picker-comment-comment-1")).toBe("x z");
+  expect(labels.get("ref-picker-comment-comment-2")).toBe("x b <!-- c d");
+});
+
+/** Each body of the display-tree fixture the table row below reads, and the label its hit gets:
+ *  the words of the server's body-mode reading, every run of white space one space. */
+const BODY_LABELS: readonly (readonly [string, string])[] = [
+  ["body-a-comment-mid-line", "zq one two"],
+  ["body-an-unclosed-comment", "zq unclosed <!-- gone to the end"],
+  ["body-an-empty-comment", "zq shown"],
+  ["body-an-empty-comment-with-a-dash", "zq shown"],
+  ["body-a-comment-closed-by-a-bang", "zq a <!--b--!>c"],
+  ["body-a-comment-in-a-fence", "zq fence <!-- kept -->"],
+  ["body-a-comment-in-indented-code", "zq <!-- indented kept -->"],
+  ["body-a-comment-in-a-code-span", "zq x <!-- span kept --> y"],
+  ["body-a-tag", "zq <img src=x> kept"],
+  ["body-comments-in-a-quote", "a b c"],
+  ["body-comments-in-a-list-item", "a b para e"],
+  ["body-an-opener-before-a-code-block", "Use <!-- to open a comment: <!-- note -->"],
+  ["body-an-opener-in-a-code-block", "zq block <!-- words after"],
+];
+
+// An HTML comment goes from the label wherever the body mode drops it - in a line, in a quote, in
+// a list item - and a `<!--` the body mode keeps as characters stays: in code, unclosed, or ended
+// by `--!>`, which closes no comment inside a paragraph.
+test("a comment hit's label is the words of its body-mode tree: no comment the body drops, every `<!--` it keeps", async () => {
+  const user = userEvent.setup();
+  const labels = new Map<string, string>();
+  renderHost({
+    onRows: (rows) => {
+      for (const row of rows) labels.set(row.id, row.label);
+    },
+    searchAnswer: async () =>
+      searchResponse(BODY_LABELS.map(([name], index) => bodyHit(index + 1, name))),
+  });
+
+  const comment = await field();
+  await user.click(comment);
+  await user.keyboard("#zq");
+  await waitFor(() =>
+    expect(
+      Object.fromEntries(
+        BODY_LABELS.map(([name], index) => [
+          name,
+          labels.get(`ref-picker-comment-comment-${index + 1}`),
+        ])
+      )
+    ).toEqual(Object.fromEntries(BODY_LABELS))
   );
 });

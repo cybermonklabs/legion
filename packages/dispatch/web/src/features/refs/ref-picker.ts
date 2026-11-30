@@ -180,9 +180,8 @@ export interface RefPickerRow {
   readonly kind: RefPickerKind;
   /** The row's own words - an issue's title, a party's name, a block's first words - which the
    *  browser-side filter matches and the list draws. A row worded with a record's own text is
-   *  that text as written - for a comment or a message, with the HTML comments outside code that
-   *  a body draws as nothing dropped (`hitLabel`) - cut where no reference crosses the cut
-   *  (`headRefs`). */
+   *  that text - as written, or for a comment or a message its words without its HTML comments
+   *  (`hitLabel`) - cut where no reference crosses the cut (`headRefs`). */
   readonly label: string;
   /** The line under the label: where the row is, or what it is. Empty for a row with nothing to
    *  add. */
