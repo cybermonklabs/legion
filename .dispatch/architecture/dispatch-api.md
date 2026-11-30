@@ -92,7 +92,7 @@ The create asks `refuseP0WithoutScope` after it parses the priority and before t
 It asks `refuseNewChildP0WithoutScope` on the pool before the near-copy gate, and again in its transaction after the dependency lock, where the rule decides.
 `writeIssue` asks `refuseP0WithoutScope` and then `refuseResolvedP0WithoutScope` right after it loads the issue under the owner's lock, before every refusal that reads the issue (`409 ISSUE_CHANGED` and `409 ISSUE_CLOSED` among them).
 For a close that names priority 0, clears the own priority or names a parent, it asks both first on the pool, before the close settles the issue's documents (`refuseP0BeforeSettlement`), so such a close refused there writes no document version and no ask.
-A close whose priorities move between that read and the owner's lock can settle the documents and is then refused under the lock, as a close `judgeSpecWriter` refuses can be.
+A close whose priorities move between that read and the owner's lock can settle the documents and is then refused under the lock.
 A credential without `p0` is refused `403 OAUTH_SCOPE_REQUIRED` with `WWW-Authenticate: Bearer error="insufficient_scope", scope="p0"` (`missingScopeError`), and the write writes no field of the issue and no event of it.
 A browser sign-in holds `p0` with `person` and `approve` (`model.Scopes`), and a personal token holds it only where its maker gave it, at the mint or at a later change of its scopes, and may hold it alone.
 A mint that names no scopes gives every scope its maker holds but `p0` (`callerScopes`).

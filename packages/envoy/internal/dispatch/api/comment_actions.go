@@ -66,8 +66,9 @@ func (s *server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id 
 // browser (403 NOT_AUTHOR). Every other credential that proves no session - the deployment's
 // shared token, a pod's service-account token - holds no person scope and keeps that refusal.
 // The ask reword reaches the person along its own path: rewordAsk resolves the actor with
-// requireActor and resolves the person beside it, and falls back to that person only where the
-// session it resolved is not the ask's author (asks.go).
+// requireActor and, where the credential holds the person scope (callerHoldsScope), the person
+// beside it, and falls back to that person only where the session it resolved is not the ask's
+// author (asks.go).
 //
 // The person's act names the agent beside them, from `?session=` (actingPerson). The body
 // names no writer at all in that arm, so actSessionFromBody would have nothing to read.
@@ -444,12 +445,6 @@ func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action st
 // {state: resolved, accepted or rejected}. It answers the comment itself, an accept with
 // whether its text was lost (acceptedComment), or the refusal.
 func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor model.Actor, action string) {
-	// Read before the transaction opens (specWriterOf), for the check of the accept and the
-	// reject below; the resolve writes no document text and reads nothing for it.
-	var writer specWriter
-	if action != "resolve" {
-		writer = s.specWriterOf(r, actor)
-	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -538,13 +533,6 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			projectionKind = kind
 		}
 		if comment.Anchor != nil {
-			// The check of who writes an issue's spec or Verification document, on the document
-			// the suggestion is anchored in, before the document call. The accept and the reject
-			// need the person scope at the route's gate, so the check passes them at once.
-			if err := refuseSpecWriterOfDocuments(r.Context(), tx, writer, comment.Anchor.ArtifactID); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
 			var markErr error
 			if action == "accept" {
 				markErr = s.deps.Docs.AcceptSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)

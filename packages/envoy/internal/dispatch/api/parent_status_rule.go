@@ -143,9 +143,7 @@ type issueWritePlan struct {
 type issueWriteStep struct {
 	key   string
 	title string
-	// project is the issue's project, which no write changes. The check of who writes a
-	// Legion-run issue's spec reads the issue's chain only up to a parent of that project
-	// (refuseSpecWriterOfIssueWrite).
+	// project is the issue's project, which no write changes.
 	project      string
 	statusBefore string
 	// statusAfter is the status the step writes, or nil when the step writes no status.

@@ -477,6 +477,70 @@ func TestAnotherProjectsDaemonPublishesRoleHoldersUnderTheLegionStatusScope(t *t
 	}
 }
 
+// TestRoleHolderPublicationOnAProvenProjectNeedsTheDaemonsProof: while a project's
+// proven-sessions setting is on, a role-holder publication passes only on a credential that proves
+// the session legion-daemon:<project>. The shared token's publication as the Legion daemon of the
+// project is 403 ROLE_HOLDER_NOT_PROVEN naming the project and the daemon's session, and the stored
+// set stays as it was; the daemon's own broker token, which proves its session, publishes; a broker
+// token that proves a tester's session and names the daemon in its body is 403
+// ACTOR_SESSION_MISMATCH. Once a person turns the setting off, the shared token publishes again.
+func TestRoleHolderPublicationOnAProvenProjectNeedsTheDaemonsProof(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	caller := newBrokerCaller(t)
+	createAdviceProject(t, rig.handler, brokerTestProject)
+	issue := createAdviceIssue(t, rig.handler, brokerTestProject, "Role holders on a proven project", nil).Key
+	daemon := legionDaemonSessionOf(issue)
+	path := "/api/v1/issues/" + issue + "/role-holders"
+	provenSessions := "/api/v1/projects/" + brokerTestProject + "/proven-sessions"
+	published := []issueRoleHolder{{Role: "architect", Session: "ses-architect"}, {Role: "tester", Session: "ses-tester"}}
+	next := []issueRoleHolder{{Role: "architect", Session: "ses-architect"}, {Role: "reviewer", Session: "ses-reviewer"}}
+	shared := func(holders []issueRoleHolder) *httptest.ResponseRecorder {
+		return putRoleHoldersAs(t, rig.handler, issue, map[string]any{"holders": holders, "actor": daemonSessionOf(brokerTestProject)})
+	}
+	requireHolders := func(what string, want []issueRoleHolder) {
+		t.Helper()
+		if held := sortedPairs(readRoleHolders(t, rig.handler, issue).Holders); !slices.Equal(held, want) {
+			t.Errorf("%s: %s's role holders are %v, want %v", what, issue, held, want)
+		}
+	}
+	requireTaken(t, "the shared token's publication before the setting is on", shared(published), http.StatusOK)
+	requireTaken(t, "a person turns the proven-sessions setting on", rig.asPerson(t, http.MethodPut, provenSessions, map[string]any{}), http.StatusOK)
+
+	refused := shared(next)
+	if code, message := refusalOf(t, refused); refused.Code != http.StatusForbidden || code != "ROLE_HOLDER_NOT_PROVEN" {
+		t.Errorf("the shared token's publication as %s: status=%d body=%s, want 403 ROLE_HOLDER_NOT_PROVEN", daemon, refused.Code, refused.Body.String())
+	} else {
+		for _, name := range []string{brokerTestProject, daemon} {
+			if !strings.Contains(message, name) {
+				t.Errorf("the shared token's publication as %s: the refusal %q does not name %s", daemon, message, name)
+			}
+		}
+	}
+	requireHolders("after the shared token's refused publication", published)
+
+	const daemonToken, testerToken = "a-daemon-token", "a-tester-token"
+	rig.broker.Says(daemonToken, liveDaemonToken(caller.jkt))
+	tester := liveNamedToken(caller.jkt)
+	tester.Session = "ses-tester"
+	rig.broker.Says(testerToken, tester)
+	proven := rig.serve(caller.presenting(t, http.MethodPut, path, daemonToken, map[string]any{"holders": next}))
+	requireTaken(t, "the publication on the daemon's own broker token", proven, http.StatusOK)
+	requireHolders("after the publication on the daemon's own broker token", next)
+	mismatch := rig.serve(caller.presenting(t, http.MethodPut, path, testerToken, map[string]any{
+		"holders": published, "actor": daemonSessionOf(brokerTestProject),
+	}))
+	if code, _ := refusalOf(t, mismatch); mismatch.Code != http.StatusForbidden || code != "ACTOR_SESSION_MISMATCH" {
+		t.Errorf("the publication on a broker token that proves ses-tester, naming %s: status=%d body=%s, want 403 ACTOR_SESSION_MISMATCH",
+			daemon, mismatch.Code, mismatch.Body.String())
+	}
+	requireHolders("after the publication on a broker token that proves ses-tester", next)
+
+	requireTaken(t, "a person turns the proven-sessions setting off", rig.asPerson(t, http.MethodDelete, provenSessions, nil), http.StatusOK)
+	requireTaken(t, "the shared token's publication with the setting off", shared(published), http.StatusOK)
+	requireHolders("after the shared token's publication with the setting off", published)
+}
+
 // A body that is not the whole set of an issue is refused before the database sees it, and an
 // issue that Dispatch does not know is refused with the code the daemon ends a publication on.
 func TestARoleHoldersPublicationRefusesWhatIsNoSet(t *testing.T) {

@@ -44,19 +44,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"the progress of a keyed attempt. A dry run returns the plan without writing. "+
 			"A refusal of the status change carries the changes that committed before it, but one "+
 			"answered before the options are read carries no changed. Closing with include_children "+
-			"requires a browser sign-in. On an issue Legion runs, a close, a reopen and a labels or parent write that "+
-			"takes the issue out of Legion (unlink_children among them) are 403 DOCUMENT_WRITER_NOT_ARCHITECT from a "+
-			"session that is no person, no architect of the issue or of an issue above it, and not the session of the "+
-			"project's Legion daemon. A move under a parent, after which Legion runs the issue, is 403 "+
-			"DOCUMENT_WRITER_NOT_ARCHITECT from a session that is no person and no architect of the new parent or of "+
-			"an issue above it; a move under a parent of another project is judged as a root of the issue's own "+
-			"project, which this check does not judge. When Legion runs the issue, or an issue under it, before the "+
-			"move, the move is 403 DOCUMENT_WRITER_NOT_ARCHITECT too, wherever the new parent is, from a session that "+
-			"is no person and no architect of each such issue or of an issue above it where it stands. Neither check "+
-			"of a move passes the session of the project's Legion daemon. These checks hold only once a "+
-			"role-holder publication has marked the issue's project, and while the project's proven_sessions is on "+
-			"it also refuses an architect's or the daemon's session on a credential that does not prove it. With "+
-			"DISPATCH_LEGION_STATUS_SCOPE on, "+
+			"requires a browser sign-in. With DISPATCH_LEGION_STATUS_SCOPE on, "+
 			"writes of a Legion issue (one that carries the legion label in any case, or is under an issue of its own "+
 			"project that does) need a credential that holds the person scope or legion-status: a "+
 			"status write (the status the issue holds included) where the issue is a Legion issue before the call or "+
@@ -139,7 +127,6 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
 			rankInvalidRefusal,
 			apicode.Refusal{Condition: apicode.IssueRouteInvalid, Code: apicode.RouteInvalid},
-			specWriterNotArchitectRefusal,
 			apicode.Refusal{Condition: apicode.LegionStatusWriteWithoutScope, Code: apicode.LegionStatusScopeRequired},
 		)...),
 	}

@@ -113,15 +113,13 @@ type IssueDescendant struct {
 // holds the issue's parent, its status, its depth and its project. The rows come nearest first,
 // and at one depth in the order of their projects and numbers. The key itself is not in the
 // answer. An issue with no child, an issue no row has, and the empty key answer []. The read of a
-// status change's plan (api's readStatusChange) and the check of a move's subtree (api's
-// refuseSpecWriterOfMovedSubtree, spec_writer.go) are this query.
+// status change's plan (api's readStatusChange) is this query.
 //
 // It binds no visibility predicate and takes no acting person, for the reason IssueAncestors
-// gives. Every caller is a rule of a write: the plan of a status change, which moves or unlinks
+// gives. Its caller is a rule of a write: the plan of a status change, which moves or unlinks
 // every open issue under the parent so that the parent status rule (R24) holds, and a plan that
-// skipped an issue it may not see would leave that issue open under a done parent; and the check
-// of a move, which must see every issue of the moved subtree that Legion runs. The plan names the
-// issues it will move or unlink to the caller who asked to move or unlink them: its dry run and
+// skipped an issue it may not see would leave that issue open under a done parent. The plan names
+// the issues it will move or unlink to the caller who asked to move or unlink them: its dry run and
 // its answer list them. It leaves out an issue in a private project that the caller's credential
 // does not name (access.CredentialCovers), and each issue below it, which the plan reaches only
 // through it: it does not move or unlink those issues and names them nowhere, and the parent

@@ -55,9 +55,8 @@ var parentDepthCapSQL = strconv.Itoa(parentDepthCap)
 // legionLabel is the label that hands an issue's status to the Legion daemon. The daemon holds
 // its own copy of the spelling (packages/daemon/internal/dispatch/types.go, LegionLabel): the two
 // are separate constants in separate Go modules that have to be changed together, not one shared
-// value. This label also selects the issues whose spec and Verification writers are checked
-// (spec_writer.go). The daemon publishes a separate design-gate record (issue_design_gates.go)
-// for the advice that names which gates a document write made stale.
+// value. The daemon publishes a separate design-gate record (issue_design_gates.go) for the advice
+// that names which gates a document write made stale.
 // With DISPATCH_LEGION_STATUS_SCOPE on, a credential needs the person scope or the legion-status
 // scope to write the status of an issue that this label makes a Legion issue, to take this label
 // off an issue, or to move a Legion issue out from under every labelled issue, but for the status
@@ -95,7 +94,7 @@ var legionManagedStatusOfRowSQL = legionWalkSQL(`select null::text as key, $1::t
 // the caller's owner locks (legion_status_scope.go).
 var legionManagedStatusWithLabelsSQL = `select i.labels, i.project_key, (` + legionManagedStatusSQL + `) from issues i where i.key = $1`
 
-// issueChainSQL builds the chain used by the label, status-writer and document-writer checks.
+// issueChainSQL builds the chain used by the label and status-writer checks.
 // start selects the key, parent, labels, project and depth of the subject row. The chain stays
 // in the subject's project and stops at parentDepthCap links. Set the same collation on both
 // recursive terms: the seed can take labels from a parameter with a different collation.
@@ -117,10 +116,9 @@ func legionWalkSQL(start string) string {
 }
 
 // legionLabelSQL is the match of one label, named label in the statement that splices it, with the
-// label legion, in any ASCII case: lower(label) in the "C" collation. Every answer
-// to "Legion runs" reads this one match - the walk up a chain (legionOnChainSQL) and the labelled
-// issues of a moved subtree (labelledIssuesSQL, spec_writer.go) - so no answer folds the case
-// another way.
+// label legion, in any ASCII case: lower(label) in the "C" collation. Every answer to "Legion runs"
+// reads this one match, through the walk up a chain (legionOnChainSQL), so no answer folds the
+// case another way.
 const legionLabelSQL = `lower(label collate "C") = '` + legionLabel + `'`
 
 // legionOnChainSQL answers whether a row of issueChainSQL's chain carries the label legion, in any
@@ -133,8 +131,7 @@ const legionOnChainSQL = `exists (
 // issue's own row as the caller locked it, and nothing more: an ancestor's labels, and a reparent
 // above the issue, are read as they stand. Claim and write advice use the answer as advice.
 // The status guard checks the stored row and the proposed row (legion_status_scope.go).
-// The document-writer guard also checks whether a write takes the issue out of Legion
-// (spec_writer.go). Neither check locks the ancestors' labels.
+// No read here locks the ancestors' labels.
 func legionManagedStatus(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
 	var managed bool
 	if err := tx.QueryRow(ctx, legionManagedStatusSQL, key).Scan(&managed); err != nil {
