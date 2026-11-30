@@ -472,13 +472,14 @@ func TestATakeoverRecordsReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBou
 
 // A read of a kept copy (Client.NextStoredMessage on the kept role lanes), the read the listener's
 // kept-role sweep walks the copies with (cmd/listener's walkKeptCopies), fails with
-// ErrRequestLostWithConnection at the reconnect when its connection is cut under its
-// STREAM.MSG.GET, rather than waiting out its bound, as the read of the takeover records does: the
-// read goes through requestConfirmed, which waits for the reply under a watch of the connection it
-// went out on, since nats.go fails no request whose connection drops. The relay drops the
-// STREAM.MSG.GET, and the cut comes once it is out. The reconnect takes at most a quarter of the
-// read's bound, and the read fails before half of it.
-// It must not run in parallel: the reconnect must come within 2 s, a quarter of lostReadBound.
+// ErrRequestLostWithConnection at the reconnect when its connection is cut before the answer
+// comes, rather than waiting out its bound: the read goes through requestConfirmed, which waits
+// for the reply under a watch of the connection it went out on, since nats.go fails no request
+// whose connection drops. The relay drops the read's STREAM.MSG.GET but passes the flush behind
+// it, so the publish is confirmed and the read is waiting on its reply when the link is cut, as
+// the consumer call's row does: a cut before the flush's answer would fail the read on its own
+// (nats.go closes a flush its connection drops), with no watch to show.
+// It must not run in parallel: the read must fail within 500 ms of the reconnect it times.
 func TestAKeptCopyReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
 	uri := testnats.URL(t)
 	owner, err := ConnectOwningStream([]string{uri})
@@ -497,13 +498,24 @@ func TestAKeptCopyReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *t
 		t.Fatalf("connect through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
-	requireLostBeforeHalfItsBound(t, relay, client.Connection(), "a read of a kept copy", lostReadBound, func(ctx context.Context) error {
-		_, err := client.NextStoredMessage(ctx, subject, stored.Sequence)
-		return err
-	})
+	conn := client.Connection()
+
+	relay.Arm(1)
+	readCtx, cancelRead := context.WithTimeout(context.Background(), lostRequestWait)
+	defer cancelRead()
+	answers := make(chan lostAnswer, 1)
+	go func() {
+		_, err := client.NextStoredMessage(readCtx, subject, stored.Sequence)
+		answers <- lostAnswer{err: err, at: time.Now()}
+	}()
+	awaitRelaySent(t, relay, 1)
+	awaitFlushedSinceDrop(t, relay)
+	reconnected := cutAndAwaitReconnect(t, relay, conn)
+
+	requireLostAtTheReconnect(t, "a read of a kept copy", answers, reconnected)
 
 	// The read made again on the connection that came back is answered with the copy.
-	ctx, cancel := context.WithTimeout(context.Background(), lostReadBound)
+	ctx, cancel := context.WithTimeout(context.Background(), lostRequestWait)
 	defer cancel()
 	read, err := client.NextStoredMessage(ctx, subject, stored.Sequence)
 	if err != nil {
