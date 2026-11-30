@@ -129,6 +129,7 @@ import {
   daemonOf,
   drawnInstant,
   expectDashboardDrawn,
+  expectHandoffLanded,
   expectShowMoreCounts,
   fieldsPastTheirEntry,
   focusedNodeFacts,
@@ -8188,38 +8189,6 @@ async function seedAddresses(): Promise<AddressSeed> {
     today,
     yesterdayAt,
   };
-}
-
-/**
- * Waits until the history at a handoff's page address has landed on handoff `id`, whose entry is
- * `entry`: Details open, the entry marked, the handoff drawn open with its fields and its line
- * wholly in Details' view, and no day of the history folded. `what` names the case.
- */
-async function expectHandoffLanded(
-  page: Page,
-  entry: string,
-  id: string,
-  what: string
-): Promise<void> {
-  await expect(marginShell(page), `${what}: the address did not open Details`).toBeVisible();
-  await expect(
-    historyPanel(page).locator(`[data-history-entry="${entry}"]`),
-    `${what}: the address did not mark the entry that holds the handoff`
-  ).toHaveAttribute("aria-current", "true");
-  await expect(
-    handoffFoldControl(page, id),
-    `${what}: the address left the handoff folded`
-  ).toHaveAttribute("aria-expanded", "true");
-  await expect(
-    handoffFieldsOf(page, id).first(),
-    `${what}: the handoff's fields are not drawn`
-  ).toBeVisible();
-  await expect
-    .poll(() => whollyInHistoryView(handoffLineOf(page, id)), {
-      message: `${what}: the handoff is not in Details' view`,
-    })
-    .toBe(true);
-  expect(await historyDaysNotOpen(page), `${what}: a day of the history is folded`).toEqual([]);
 }
 
 // A handoff's page address opens the new page with Details open at the history's entry that

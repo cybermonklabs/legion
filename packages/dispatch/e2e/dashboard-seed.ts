@@ -12,7 +12,7 @@ import {
   type LegionClaimState,
   type LegionPhase,
 } from "@legion/contracts/legion-api";
-import type { Actor } from "../web/src/api/types";
+import type { Actor, HandoffSummary } from "../web/src/api/types";
 import { checkStanding } from "../web/src/features/issue-page/statement-rules";
 import { compareTimestamps } from "../web/src/lib/timestamps";
 import {
@@ -211,14 +211,28 @@ export const ROUNDS: Readonly<Record<HandoffPhase, number>> = {
   test: 1,
 };
 
+/** The ids of the handoffs `writeRounds` recorded, by phase, oldest first: the last of a phase is
+ *  its newest, and Reviewing's list is empty. */
+export type RoundIds = Readonly<Record<HandoffPhase, readonly string[]>>;
+
+/** The summary each seeded handoff of `phase` on `key` carries. */
+export function roundSummary(key: string, phase: HandoffPhase): string {
+  return `A ${phase} round of ${key}.`;
+}
+
 /** Records the next handoff of `phase` on `key` as an agent records one: under `token`, a
  *  personal agent token the reader minted, naming the planner's session, since the route refuses
- *  a cookie caller (`POST /api/v1/issues/{key}/handoffs/{phase}`, 403 HANDOFF_FORBIDDEN). */
-export async function writeHandoff(key: string, phase: HandoffPhase, token: string): Promise<void> {
+ *  a cookie caller (`POST /api/v1/issues/{key}/handoffs/{phase}`, 403 HANDOFF_FORBIDDEN). Answers
+ *  the id of the handoff recorded, from the route's 201 answer (`HandoffSummary`). */
+export async function writeHandoff(
+  key: string,
+  phase: HandoffPhase,
+  token: string
+): Promise<string> {
   const answer = await fetch(new URL(`/api/v1/issues/${key}/handoffs/${phase}`, baseUrl), {
     body: JSON.stringify({
       actor: PLANNER,
-      body: JSON.stringify({ phase, schemaVersion: 1, summary: `A ${phase} round of ${key}.` }),
+      body: JSON.stringify({ phase, schemaVersion: 1, summary: roundSummary(key, phase) }),
     }),
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     method: "POST",
@@ -228,15 +242,21 @@ export async function writeHandoff(key: string, phase: HandoffPhase, token: stri
       `the ${phase} handoff of ${key} answered ${answer.status}: ${await answer.text()}`
     );
   }
+  return ((await answer.json()) as Pick<HandoffSummary, "id">).id;
 }
 
 /** The seed's rounds: Planning 2, Implementing 3, Testing 1 and Reviewing none, in that order,
- *  each under the one agent token the reader mints for them. */
-export async function writeRounds(key: string): Promise<void> {
+ *  each under the one agent token the reader mints for them. Answers each phase's ids, oldest
+ *  first (`RoundIds`). */
+export async function writeRounds(key: string): Promise<RoundIds> {
   const token = await mintAgentToken(`dashboard-rounds-${randomUUID().slice(0, 8)}`, READER);
+  const ids: Record<HandoffPhase, string[]> = { implement: [], plan: [], review: [], test: [] };
   for (const phase of ["plan", "implement", "test", "review"] as const) {
-    for (let round = 0; round < ROUNDS[phase]; round += 1) await writeHandoff(key, phase, token);
+    for (let round = 0; round < ROUNDS[phase]; round += 1) {
+      ids[phase].push(await writeHandoff(key, phase, token));
+    }
   }
+  return ids;
 }
 
 // ---------------------------------------------------------------------------------------------

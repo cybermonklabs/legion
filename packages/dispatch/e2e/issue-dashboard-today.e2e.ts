@@ -17,8 +17,10 @@
 //   Reviewing, Accepting, Retro and Merging, each its name and, on Planning, Implementing,
 //   Testing and Reviewing, its count of rounds as a number where it has one. The marked step
 //   carries `aria-current="step"`. The phase's words ("Waiting on a person", "Waiting on
-//   children", "Integrating", "Held", "In another phase") stand in the region. The region holds
-//   no `button` and no `link`.
+//   children", "Integrating", "Held", "In another phase") stand in the region. Each of Planning,
+//   Implementing, Testing and Reviewing that counts a round is a `link` to its newest handoff's
+//   address (`/issues/<KEY>/handoffs/<id>`); every other step is its name alone, and no step is a
+//   `button`.
 // - Waiting on you: the count, `data-testid="dashboard-waiting-count"`, whose text is the
 //   number of items. Each item is one element with `data-testid="dashboard-item-<kind>-<id>"`,
 //   in the order drawn: kind `question` or `approval` with the ask's id, `stale` with the
@@ -41,6 +43,7 @@
 //   word in `span[data-statement-state]`; each check under it a `[data-verification-check]` with
 //   `data-node-id` and `data-node-state`.
 
+import { conversationItemId } from "../web/src/features/issue/pins";
 import {
   DECLARED_WORDS,
   VERIFICATION_WORDS,
@@ -84,13 +87,20 @@ import {
   countOf,
   drawEveryItem,
   drawnItems,
+  expectIssueReadsOnce,
+  expectNoHandoffList,
+  expectPhaseLinks,
   itemOf,
   itemsOf,
   literal,
   mainOfThisRun,
   namedByR8,
+  newestOf,
   nextFive,
+  olderOf,
+  phaseLink,
   ROLE_WORDS,
+  roundsTrack,
   STEP_ROWS,
   STEPS,
   shellPollsOf,
@@ -212,15 +222,23 @@ function phaseState(phase: LegionStateSeed["phase"], configured = true): LegionS
   return { configured, phase, roles: [{ role: "architect", state: "working" }] };
 }
 
-/** The track's region, failing the row where Dashboard draws none. */
-async function trackOf(panel: Locator): Promise<Locator> {
+/** The track's region, failing the row where Dashboard draws none, where its steps are not the
+ *  eight, where it holds a button, or where its links are other than the steps `links` names, in
+ *  the track's order, each read by its text. */
+async function trackOf(
+  panel: Locator,
+  links: readonly (typeof STEPS)[number][] = []
+): Promise<Locator> {
   const track = panel.getByRole("region", { exact: true, name: "Phase" });
   await expect(track, "Dashboard draws no phase track").toBeVisible();
   await expect(track.getByRole("listitem")).toHaveText(
     STEPS.map((step) => new RegExp(`^${step}\\b`))
   );
   await expect(track.getByRole("button")).toHaveCount(0);
-  await expect(track.getByRole("link")).toHaveCount(0);
+  await expect(
+    track.getByRole("link"),
+    "the phase track's links are not the steps the row names"
+  ).toHaveText(links.map((step) => new RegExp(`^${step}\\b`)));
   return track;
 }
 
@@ -248,7 +266,11 @@ test.describe("the phase track reads each phase the issue's Legion state gives",
   test("the phase track reads planning", async ({ page }) => {
     const key = await seedPhaseIssue(phaseState("planning"));
     await writeRounds(key);
-    const track = await trackOf(await openDashboard(page, key));
+    const track = await trackOf(await openDashboard(page, key), [
+      "Planning",
+      "Implementing",
+      "Testing",
+    ]);
     await expectPhase(track, "Planning", null);
     // Each step that takes a handoff carries the seed's rounds of it; a step with none, and the
     // four steps that take no handoff, carry no count.
@@ -310,6 +332,88 @@ test.describe("the phase track reads each phase the issue's Legion state gives",
       );
     });
   }
+});
+
+/** Fails unless today's Conversation tab is open at handoff `newest` of a phase: its card marked,
+ *  its fields open and the card in view; and unless each card of `older`, the phase's older
+ *  handoffs, is drawn neither marked nor open. `what` names the press. */
+async function expectCardOpened(
+  page: Page,
+  newest: string,
+  older: readonly string[],
+  what: string
+): Promise<void> {
+  const card = (id: string) => page.locator(`li[data-turn="${conversationItemId("handoff", id)}"]`);
+  await expect(
+    page.getByRole("tab", { exact: true, name: "Conversation" }),
+    `${what} did not open Conversation`
+  ).toHaveAttribute("aria-selected", "true");
+  await expect(card(newest), `${what} did not mark its handoff's card`).toHaveAttribute(
+    "aria-current",
+    "true"
+  );
+  await expect(
+    card(newest).getByRole("button", { name: "Hide fields" }),
+    `${what} left its handoff's card shut`
+  ).toHaveAttribute("aria-expanded", "true");
+  await expect(card(newest), `${what} did not bring its handoff's card into view`).toBeInViewport();
+  for (const id of older) {
+    await expect(card(id), `${what}: Conversation draws no card of the older ${id}`).toHaveCount(1);
+    await expect(card(id), `${what} marked the older ${id}`).not.toHaveAttribute("aria-current");
+    await expect(
+      card(id).getByRole("button", { name: "Show fields" }),
+      `${what} opened the older ${id}`
+    ).toHaveAttribute("aria-expanded", "false");
+  }
+}
+
+// A press on the track, on today's page with the setting off. Before any press, Dashboard sends
+// each read of the issue once and shows the handoffs only as the track's counts and links; then
+// Planning, Implementing and Testing are each a link to its phase's newest handoff, and Reviewing,
+// which has no round, and the four steps that take no handoff are neither a link nor a button. A
+// press on Implementing opens that handoff's address in Conversation, its card marked, open and in
+// view, and the phase's older cards neither; Back finds Dashboard, and a press on Planning does
+// the same for its phase.
+// SLOW(>=2s): six handoffs written, one load of Dashboard read until nothing has been in flight
+// for 1.5 s, and two presses, each followed into Conversation, with a move back between.
+test("pressing a counted phase opens its newest handoff in Conversation", async ({ page }) => {
+  const key = await seedPhaseIssue(SEEDED_LEGION);
+  const rounds = await writeRounds(key);
+  const reads = watchApiRequests(page);
+  const panel = await openDashboard(page, key);
+  const track = await roundsTrack(panel);
+  await expectLoadSettled(reads);
+  expectIssueReadsOnce(reads, key);
+  await expectNoHandoffList(panel, track, key, rounds);
+  await expectPhaseLinks(track, key, rounds);
+
+  const implementing = newestOf(rounds, "Implementing");
+  await phaseLink(track, "Implementing").click();
+  await expect(page, "pressing Implementing did not open its newest handoff's address").toHaveURL(
+    new RegExp(`/issues/${key}/handoffs/${implementing}$`)
+  );
+  await expectCardOpened(
+    page,
+    implementing,
+    olderOf(rounds, "Implementing"),
+    "pressing Implementing"
+  );
+
+  await page.goBack();
+  await expect(page, "Back did not return to Dashboard's address").toHaveURL(
+    new RegExp(`/issues/${key}/dashboard$`)
+  );
+  await expect(
+    page.getByRole("tab", { exact: true, name: "Dashboard" }),
+    "Back did not select Dashboard"
+  ).toHaveAttribute("aria-selected", "true");
+
+  const planning = newestOf(rounds, "Planning");
+  await phaseLink(track, "Planning").click();
+  await expect(page, "pressing Planning did not open its newest handoff's address").toHaveURL(
+    new RegExp(`/issues/${key}/handoffs/${planning}$`)
+  );
+  await expectCardOpened(page, planning, olderOf(rounds, "Planning"), "pressing Planning");
 });
 
 test("an issue Legion does not run draws no track, no agents and the nothing-waits line", async ({
