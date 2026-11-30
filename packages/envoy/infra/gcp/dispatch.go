@@ -214,6 +214,10 @@ type DispatchArgs struct {
 	EnvoyImage         string `pulumi:"envoyImage,optional"`
 	TailscaleImage     string `pulumi:"tailscaleImage,optional"`
 	CloudSqlProxyImage string `pulumi:"cloudSqlProxyImage,optional"`
+	// MergeWindowImage is the merge window's conflict worker, a release's envoy-merge-window image,
+	// pinned by digest. Set, the component runs the worker beside the app and gives the app
+	// DISPATCH_MERGE_WINDOW_WORKER_URL; unset, it runs none. Refused with clusterOnly.
+	MergeWindowImage string `pulumi:"mergeWindowImage,optional"`
 	// FrontDoorToolsImage is the image the front door's cert-publish container runs on, pinned by
 	// digest: it needs /bin/sh, curl, openssl 3, base64, GNU date, sed, grep and tr, which the envoy
 	// image carries. An input of its own, so a release of the app's image never rolls the front door.
@@ -646,8 +650,8 @@ type DispatchArgs struct {
 	// an envoy-infra release and no Dispatch one.
 	ApiV1End string `pulumi:"apiV1End,optional"`
 
-	// PriorityClassName is the priorityClassName of every pod of the three Deployments (the app,
-	// the front door and the listener), the name of a PriorityClass that already exists in the
+	// PriorityClassName is the priorityClassName of every pod the component deploys, including the
+	// optional merge window worker. It names a PriorityClass that already exists in the
 	// cluster, which this component reads once but never creates: a missing class fails the
 	// preview or update before any Deployment changes, since Kubernetes refuses every pod naming
 	// one. Unset, the pods name none and run at the cluster's default priority.
@@ -755,6 +759,7 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"tailscaleImage", args.TailscaleImage},
 		{"cloudSqlProxyImage", args.CloudSqlProxyImage},
 		{"frontDoorToolsImage", args.FrontDoorToolsImage},
+		{"mergeWindowImage", args.MergeWindowImage},
 		{"natsAudience", args.NatsAudience},
 		{"signInClientId", args.SignInClientId},
 		{"signInDomain", args.SignInDomain},
@@ -1246,13 +1251,12 @@ type dispatchStrategy struct {
 }
 
 // dispatchStrategyFor turns a workload's replica count into its Deployment's update strategy; each
-// of the three Deployments takes it from its own count. At minDispatchReplicas the Deployment is
-// recreated, stopping the old pod before starting the new one: a roll would run the outgoing and
-// the incoming builds together, which is safe only once the outgoing build follows the rules for
-// two builds running side by side and keeps its assets in the shared store, and a one-pod release
-// cannot know that of the build it replaces. Above that count the operator runs such builds and
-// wants no gap in service, so the Deployment rolls: one new pod comes up before any old one goes
-// down.
+// Deployment takes it from its own count. At minDispatchReplicas the Deployment is recreated,
+// stopping the old pod before starting the new one: a roll would run the outgoing and the incoming
+// builds together, which is safe only once the outgoing build follows the rules for two builds
+// running side by side and keeps its assets in the shared store, and a one-pod release cannot know
+// that of the build it replaces. Above that count the operator runs such builds and wants no gap in
+// service, so the Deployment rolls: one new pod comes up before any old one goes down.
 func dispatchStrategyFor(replicas int) dispatchStrategy {
 	if replicas <= minDispatchReplicas {
 		return dispatchStrategy{strategyType: dispatchStrategyRecreate}
@@ -1357,6 +1361,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"networkEndpointGroupName", args.NetworkEndpointGroupName != ""},
 		{"envoyImage", args.EnvoyImage != ""},
 		{"cloudSqlProxyImage", args.CloudSqlProxyImage != ""},
+		{"mergeWindowImage", args.MergeWindowImage != ""},
 		{"natsUrl", args.NatsUrl != nil},
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
 		{"natsAudience", args.NatsAudience != ""},
@@ -2199,6 +2204,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 			return dispatchSettings{}, core.InputErrorf(image.field, "%s %q must be pinned by digest, as <name>@sha256:<64 lowercase hex digits>", image.field, image.ref)
 		}
 	}
+	if args.MergeWindowImage != "" && !imageRule.MatchString(args.MergeWindowImage) {
+		return dispatchSettings{}, core.InputErrorf("mergeWindowImage", "mergeWindowImage %q must be pinned by digest, as <name>@sha256:<64 lowercase hex digits>", args.MergeWindowImage)
+	}
 	if err := refuseDispatchRegion(args.Region); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2630,7 +2638,7 @@ func dispatchReplicas(input string, value *int, fallback int) (int, error) {
 }
 
 // dispatchDisruption is the pods' resolved disruption protection: the one priority class every
-// pod of the three Deployments names, and each Deployment's PodDisruptionBudget minAvailable. ""
+// pod of the component names, and each supported PodDisruptionBudget's minAvailable. ""
 // and 0, rendering nothing, are unset.
 type dispatchDisruption struct {
 	priorityClass                                string
