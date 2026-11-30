@@ -133,7 +133,7 @@ const heldDaemonPerson = "legion-daemon@example.com"
 // its other options. Each replaces the exchange list or the Dispatch an earlier option gave, so a
 // test that holds more than one daemon writes WithExchange and WithDispatch itself.
 func HeldDaemon(account, project string) []Option {
-	exchange, dispatch := heldDaemonAnswers(account, project)
+	exchange, dispatch := heldDaemonAccess(account, project)
 	return []Option{WithExchange(exchange), WithDispatch(dispatch)}
 }
 
@@ -145,16 +145,16 @@ func HeldDaemon(account, project string) []Option {
 // first answers (natscallout.Service.HeldAnswersRead) before it connects the daemon, as Start
 // waits.
 func HeldDaemonDeps(deps natscallout.Deps, account, project string) natscallout.Deps {
-	exchange, dispatch := heldDaemonAnswers(account, project)
+	exchange, dispatch := heldDaemonAccess(account, project)
 	deps.Exchange = exchange.mapped
 	deps.Access, deps.MemberKind = dispatch.access, dispatch.memberKind
 	return deps
 }
 
-// heldDaemonAnswers are the exchange list and the Dispatch of HeldDaemon and HeldDaemonDeps:
+// heldDaemonAccess is the exchange list and the Dispatch of HeldDaemon and HeldDaemonDeps:
 // account's entry, which lists project for heldDaemonPerson, and that person seeing project as a
 // full member.
-func heldDaemonAnswers(account, project string) (exchangeList, Dispatch) {
+func heldDaemonAccess(account, project string) (exchangeList, Dispatch) {
 	return exchangeList{account: {Person: heldDaemonPerson, Projects: []string{project}}},
 		Dispatch{Seen: map[string][]string{project: {heldDaemonPerson}}, MemberKinds: map[string]string{heldDaemonPerson: projectaccess.MemberFull}}
 }
