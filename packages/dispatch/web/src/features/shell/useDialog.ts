@@ -21,7 +21,7 @@ export const NARROW_OR_SHORT_VIEWPORT_QUERY = `${PHONE_VIEWPORT_QUERY}, (max-hei
  *  768. */
 export const MD_VIEWPORT_QUERY = "(min-width: 48rem)";
 /** Below the Inbox page's split width: under 1024 px of window width the page draws its phone
- *  layout, and from 1024 px the list and the reading pane stand side by side (INFRA-6778). One
+ *  layout, and from 1024 px the list and the reading pane stand side by side. One
  *  query for both, so the two layouts can never both hold or both fail. In pixels, not `rem`, so
  *  the split stays a window width of at most 1100 px at any default font size; no Tailwind class
  *  is paired with it, and styles.css's rule for the phone layout's rows names the same pixels. */

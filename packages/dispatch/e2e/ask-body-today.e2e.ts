@@ -156,7 +156,7 @@ const SURFACES: readonly Surface[] = [
       await narrow(page);
       await page.goto("/");
       // Below the split width the list's phone row only names the ask: the reading view the row
-      // opens in place of the list draws its card (#6159).
+      // opens in place of the list draws its card.
       const row = inboxRow(page, seed.asks.byOption.id);
       await expect(row).toBeVisible();
       await expect(ask(row, seed.asks.byOption.id)).toHaveCount(0);
@@ -927,7 +927,7 @@ async function expectRealOptionDigits(page: Page, row: Locator, card: Locator): 
 }
 
 // SLOW(>=2s): the full issue seed and the live document in the Inbox's reading pane, in the
-// reading view a short row opens below 1280 px, and the drawer's cards.
+// reading view a short row opens below the split width, and the drawer's cards.
 test("in the Inbox 1 to 9 pick only real options and Enter reaches the box", async ({ page }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
   const data = await seed();

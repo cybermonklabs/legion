@@ -1,5 +1,5 @@
 /**
- * The Inbox page below the split width, on its phone layout (#6159): short rows, and the one row
+ * The Inbox page below the split width, on its phone layout: short rows, and the one row
  * the reader opens read in place of the list (`PhoneReadingView`), with its way back through the
  * strip's Back, the browser's Back and Escape, and what answering, snoozing, assigning, marking
  * and the server's own moves do to it. Each row draws the phone layout 2 px below the split

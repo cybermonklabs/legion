@@ -1977,9 +1977,7 @@ test("Assign to me PATCHes the viewer's lowercase login and keeps its row until 
     // The optimistic assignment takes the row out of this filter at once; the live write keeps
     // it on screen, so `Assigning…` is shown by the control the reader clicked.
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Assign to me" }).textContent).toBe(
-        "Assigning…"
-      )
+      expect(screen.getByRole("button", { name: "Assign to me" }).textContent).toBe("Assigning…")
     );
     expect(rowIds()).toEqual(["ask-orphan"]);
     // Once the server has recorded it, the refetched inbox carries the new assignee, and with
@@ -2033,9 +2031,7 @@ test("a refused Assign to me keeps its row under the Unassigned filter, with the
     await user.click(screen.getByRole("button", { name: "Assign to me" }));
     // Assigned optimistically, the row matches nothing this filter lists - and stays.
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Assign to me" }).textContent).toBe(
-        "Assigning…"
-      )
+      expect(screen.getByRole("button", { name: "Assign to me" }).textContent).toBe("Assigning…")
     );
     expect(rowIds()).toEqual(["ask-orphan"]);
 
@@ -2166,15 +2162,12 @@ test("a sibling ask of the same issue leaving the list does not drop an in-fligh
   try {
     await screen.findByText("Question A?");
     const rowA = () => screen.getByTestId("ask-ask-a").closest<HTMLElement>("[data-inbox-row]");
-    await user.click(
-      within(rowA() as HTMLElement).getByRole("button", { name: "Assign to me" })
-    );
+    await user.click(within(rowA() as HTMLElement).getByRole("button", { name: "Assign to me" }));
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
     // Both rows are the viewer's optimistically, so B loses its own control; A's write is live.
     await waitFor(() =>
       expect(
-        within(rowA() as HTMLElement).getByRole("button", { name: "Assign to me" })
-          .textContent
+        within(rowA() as HTMLElement).getByRole("button", { name: "Assign to me" }).textContent
       ).toBe("Assigning…")
     );
     expect(

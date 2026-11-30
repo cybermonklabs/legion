@@ -294,8 +294,8 @@ test("the row's Dismiss takes a thread out of the list, the counts and the Inbox
 });
 
 // Below the split width the page draws its phone layout and reads the row a reader opens in place
-// of the list (#6159): the mark stays the row's own checkbox, and the thread's reply box and its
-// Dismiss are the reading view's.
+// of the list: the mark stays the row's own checkbox, and the thread's reply box and its Dismiss
+// are the reading view's.
 // SLOW(>=2s): three rows seeded, then a mark, a thread opened, a reply and a dismiss read back
 // from the server.
 test("on a phone a thread is marked from its short row, and replied to and dismissed from the reading view its row opens @phone @phone-only", async ({

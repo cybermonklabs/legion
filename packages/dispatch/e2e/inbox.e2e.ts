@@ -1860,9 +1860,9 @@ test("an ask card's time stays with its author, never opening a line of its own 
 });
 
 // Below the split width the Inbox page draws its phone layout and reads the row a reader opens
-// in place of the list (#6159). The controls the card used to carry in its row are the reading
-// view's: its head's priority and Snooze, and the card's own Answer, Ask back, Decline to answer
-// and Reaches.
+// in place of the list. The controls the card used to carry in its row are the reading view's:
+// its head's priority and Snooze, and the card's own Answer, Ask back, Decline to answer and
+// Reaches.
 // These rows press each of them there, on a phone, and read the write back from the server.
 
 // SLOW(>=2s): two questions seeded, then a priority and an answer written through the reading

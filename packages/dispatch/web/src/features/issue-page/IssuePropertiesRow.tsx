@@ -11,7 +11,6 @@ import {
 } from "../../components/design-controls";
 import { approvalPillClassName } from "../../components/Pill";
 import {
-  bgTransparent,
   focusVisibleRing,
   pageInkText,
   pageLabelChip,

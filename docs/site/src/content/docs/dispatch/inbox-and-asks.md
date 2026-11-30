@@ -445,8 +445,9 @@ Each row holds, on its first line, who wrote, the issue's key (the document's na
 on a project document), how long ago, and the urgency mark of an urgent question; under that, the
 first two lines of what they wrote: the question, or the reply. A row holds no button: **Copy
 reference** and **Dismiss** are under the opened item's **⋯**. A thread you have not read shows
-its words in bold. Tap the key to open the row, as anywhere else on it; a middle click or a click
-with a modifier key opens the issue or document in its own tab.
+its words in bold. Tap a row's key to open the row, as anywhere else on it; a middle click or a
+click with a modifier key follows the key's link in its own tab: a question to its issue or
+document, a reply to its thread.
 
 Tap a row to open it. One strip, 44 px tall, lies over the top of the item: **←** back to the
 list, the item's issue, document or agent on one line, its urgency and approval state where it

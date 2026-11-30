@@ -1,9 +1,11 @@
 import type { ReactNode } from "react";
 
-import type { MyReplyRow } from "../../api/types";
+import type { InboxRow, MyReplyRow } from "../../api/types";
 import { checkboxAccent } from "../../theme/classes";
+import type { AskOrdinal } from "./ask-name";
 import { type InboxListRow, rowId } from "./list-row";
 import { ThreadLine } from "./ThreadTitle";
+import { useControlName } from "./useControlName";
 
 /** The row's own checkbox, the pointer's way to the mark `x` makes. Every row takes one: with
  *  rows marked the bulk bar offers **Snooze** for the asks among them and **Dismiss** for the
@@ -38,6 +40,29 @@ export function MarkCheckbox({
     <label className="ds-control flex shrink-0">
       <input {...box} />
     </label>
+  );
+}
+
+/** A short row's own checkbox for an open question, named after the question it marks as the
+ *  row's controls are (`useControlName`), whose reader it mounts beside the box. It takes a
+ *  press anywhere in its square (`pressSquare`), as a short row's box does. */
+export function AskMarkCheckbox({
+  ask,
+  marked,
+  onMark,
+  ordinal,
+}: {
+  ask: InboxRow;
+  marked: boolean;
+  onMark: (id: string) => void;
+  ordinal: AskOrdinal | undefined;
+}): ReactNode {
+  const { name, reads } = useControlName(ask, ordinal);
+  return (
+    <>
+      {reads}
+      <MarkCheckbox id={ask.id} marked={marked} name={name} onMark={onMark} pressSquare />
+    </>
   );
 }
 

@@ -4,8 +4,8 @@ import { hasReadingPane } from "./reading-pane";
 import { expandedState, settledState } from "./settled";
 
 /**
- * The Inbox's reading column (INFRA-575) and, below the split width, its phone layout's reading
- * view (#6159), for the specs that drive the Inbox at whatever width their project gives them.
+ * The Inbox's reading column and, below the split width, its phone layout's reading view, for
+ * the specs that drive the Inbox at whatever width their project gives them.
  *
  * The Inbox page draws short rows in `inbox-list` at every width: beside the column a row keeps
  * its checkbox, its owner link, a kind badge, the question's first line and its age, and on the
@@ -141,7 +141,10 @@ export async function askControls(page: Page, askId: string): Promise<Locator> {
 /** Drags the divider between the list and the pane to `x`, the way a pointer does. Only the
  *  side-by-side layout draws one. */
 export async function dragDividerTo(page: Page, x: number): Promise<void> {
-  const box = await page.getByTestId("inbox-pane-divider").boundingBox();
+  const divider = page.getByTestId("inbox-pane-divider");
+  await expect(divider, "the divider between the list and the pane").toBeVisible();
+  // The divider is visible, as the line above waited for, so its box is drawn by now.
+  const box = await divider.boundingBox();
   if (box === null) throw new Error("the divider between the list and the pane is not drawn");
   const y = box.y + box.height / 2;
   await page.mouse.move(box.x + box.width / 2, y);

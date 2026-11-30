@@ -4,7 +4,7 @@
  *
  * The list column has a width of its own in pixels, and the reading pane takes all the width the
  * list leaves: a wider window widens the pane, where the item's words are, and leaves no column
- * standing empty (INFRA-6778). The list starts at `DEFAULT_LIST_WIDTH`; a drag moves its edge,
+ * standing empty. The list starts at `DEFAULT_LIST_WIDTH`; a drag moves its edge,
  * the arrow keys move it a step at a time while the line has the focus, a double-click puts it
  * back, and whatever the reader settles on is kept for their browser (`inbox.list-width`), so a
  * reload opens where they left it. Wherever the line stands, the list keeps `LIST_MIN_WIDTH` and
@@ -15,7 +15,7 @@
  * double-click.
  */
 
-import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import { borderDefault, focusVisibleRing } from "../../theme/classes";
 import { MARGIN_WIDTH_STEP } from "../margin/margin-width";
@@ -53,14 +53,14 @@ export function useListWidth(): [number, (next: number) => void] {
 }
 
 export interface PaneDividerProps {
-  /** The grid the list, the line and the pane are laid out in, whose width a move is held to. */
-  columns: RefObject<HTMLElement | null>;
   onWidthChange: (width: number) => void;
   /** The list's width the reader set, as `useListWidth` keeps it. */
   width: number;
 }
 
-export function PaneDivider({ columns, onWidthChange, width }: PaneDividerProps): ReactNode {
+/** The line, drawn as the middle column of the grid the list and the pane are laid out in: the
+ *  grid is the line's own parent, whose width a move is held to. */
+export function PaneDivider({ onWidthChange, width }: PaneDividerProps): ReactNode {
   const line = useRef<HTMLHRElement>(null);
   const drag = useRef<{ pointerId: number; startWidth: number; startX: number } | undefined>(
     undefined
@@ -68,11 +68,15 @@ export function PaneDivider({ columns, onWidthChange, width }: PaneDividerProps)
   // The widest the list may stand while the pane keeps its minimum: the grid's width less the
   // line's own track and the pane's minimum, read again whenever the grid resizes. Undefined
   // while the grid has no width laid out, and the line then holds the list to its minimum alone.
+  // The grid is read through the line itself, which is in the page by this layout effect: the
+  // grid's own ref is attached only after its children's layout effects, so a grid that mounts
+  // with the line, as it does when the window widens past the split width with a row open, is
+  // not in its ref yet.
   const [widest, setWidest] = useState<number | undefined>(undefined);
   useLayoutEffect(() => {
-    const grid = columns.current;
     const own = line.current;
-    if (grid === null || own === null) return;
+    const grid = own?.parentElement;
+    if (own === null || grid === null || grid === undefined) return;
     const measure = () => {
       if (grid.clientWidth <= 0) return;
       const style = getComputedStyle(own);
@@ -86,7 +90,7 @@ export function PaneDivider({ columns, onWidthChange, width }: PaneDividerProps)
     const observer = new ResizeObserver(measure);
     observer.observe(grid);
     return () => observer.disconnect();
-  }, [columns]);
+  }, []);
   // Where the line stands: the reader's width, or less where the window leaves no room for it.
   const drawn = clampListWidth(width, widest);
   const setWidth = (next: number) => onWidthChange(clampListWidth(next, widest));
