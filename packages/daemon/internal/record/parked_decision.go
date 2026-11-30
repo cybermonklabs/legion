@@ -74,8 +74,8 @@ func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue, steps
 // past the close of its generation and its status has left the workflow (OutOfWorkflow). It is
 // the one predicate that says a person's decision on an ask of that tree is the parked-decision
 // relay's to send to the project's controller (RelayParkedDecision answers RelaySent for it,
-// sjawhar/legion#2163's dispatchAskReply and dispatchAskClosed), and so the one the answer loop
-// reads to send no second notice of its own for the same decision.
+// workflow's dispatchAskReply and dispatchAskClosed), and so the one the answer loop reads to send
+// no second notice of its own for the same decision.
 // A lingering root someone has moved back into the workflow is no parked tree, and the relay
 // sends nothing for it (RelayNotParked).
 func ParkedTree(root Issue) bool { return root.Lingers() && OutOfWorkflow(root.Status) }

@@ -2103,13 +2103,13 @@ type AgentMessage struct {
 // the loop's wake of the agent and an agent_message row carry it unchanged, whose issue, role and
 // session are the agent's.
 //
-// Relayed is whether sjawhar/legion#2163's parked-decision relay carries the decision itself, as
-// the daemon judged it once, where the answer loop gave the decision to a released agent's wake:
-// the relay acts when the person decides, so a row or a held question that passes the decision on
-// later passes it as that judgement says and does not judge the tree again, whose root may have
-// gone to the backlog since. A row a build before the field queued reads false and passes its
-// decision on as the agent-decision notice: at worst a notice beside the relay's, never a decision
-// nobody hears.
+// Relayed is whether the parked-decision relay (RelayParkedDecision) carries the decision itself,
+// as the daemon judged it once, where the answer loop gave the decision to a released agent's
+// wake: the relay acts when the person decides, so a row or a held question that passes the
+// decision on later passes it as that judgement says and does not judge the tree again, whose root
+// may have gone to the backlog since. A row a build before the field queued reads false and passes
+// its decision on as the agent-decision notice: at worst a notice beside the relay's, never a
+// decision nobody hears.
 type AgentMessageDecision struct {
 	ID       string `json:"id"`
 	Asker    string `json:"asker"`

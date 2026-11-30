@@ -1,5 +1,5 @@
 -- 20261130084001_agent_conversations.up.sql — every conversation an agent of this daemon's claims
--- has had (dispatch://INFRA-204).
+-- has had.
 --
 -- One row per session (store.AgentConversation): the Legion project token, issue, role and role
 -- token it ran for, the harness it ran on, where its conversation lives (the session file's path,

@@ -51,10 +51,12 @@ type Tmux struct {
 	// is a refusal again. The operator stops every process
 	// of the other runtime first: nothing else keeps two daemons from driving one store.
 	TakeOver string
-	// SessionDSNFile is `runtime.tmux.session_dsn_file` resolved against the file's directory:
-	// under `session_store: postgres`, the file holding the postgres:// URL of the database every
-	// pane's Oh My Pi is to keep its sessions in, kept as a path that no daemon code reads yet; ""
-	// under `session_store: files`.
+	// SessionDSNFile is `runtime.tmux.session_dsn_file` kept as an absolute path: an absolute one
+	// as written, and a relative one resolved against the file's directory, and against the
+	// working directory too where the file was named by a relative path (resolveTmux). Under
+	// `session_store: postgres` it is the file holding the postgres:// URL of the database every
+	// pane's Oh My Pi is to keep its sessions in, which no daemon code reads yet; "" under
+	// `session_store: files`.
 	SessionDSNFile string
 }
 
@@ -218,20 +220,27 @@ func readPaneEnv(value *yaml.Node, key string) (map[string]string, error) {
 	return env, nil
 }
 
-// resolveTmux settles the file's `runtime.tmux` block: each overlay path and the sessions
-// database's DSN file resolved against the file's directory, the overlays in file order, each once.
-func resolveTmux(block *Tmux, configDir string) *Tmux {
+// resolveTmux settles the file's `runtime.tmux` block: each overlay path resolved against the
+// file's directory, in file order, each once, and the sessions database's DSN file kept as an
+// absolute path (absoluteUnderConfig), an absolute one as written and a relative one resolved
+// against the file's directory, and against the working directory too where the file was named by
+// a relative path (a refusal naming the key where the working directory cannot be read).
+func resolveTmux(block *Tmux, configDir string) (*Tmux, error) {
 	if block == nil {
-		return nil
+		return nil, nil
 	}
 	settled := &Tmux{PaneEnv: block.PaneEnv, TakeOver: block.TakeOver}
 	if block.SessionDSNFile != "" {
-		settled.SessionDSNFile = underConfig(block.SessionDSNFile, configDir)
+		dsnFile, err := absoluteUnderConfig(block.SessionDSNFile, configDir, tmuxSessionDSNFileKey)
+		if err != nil {
+			return nil, err
+		}
+		settled.SessionDSNFile = dsnFile
 	}
 	for _, path := range block.PiConfigFiles {
 		if resolved := underConfig(path, configDir); !slices.Contains(settled.PiConfigFiles, resolved) {
 			settled.PiConfigFiles = append(settled.PiConfigFiles, resolved)
 		}
 	}
-	return settled
+	return settled, nil
 }

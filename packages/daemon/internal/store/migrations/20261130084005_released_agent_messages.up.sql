@@ -1,5 +1,5 @@
 -- 20261130084005_released_agent_messages.up.sql — the answer loop's mark of a question for an
--- agent whose claim the daemon released (dispatch://INFRA-204).
+-- agent whose claim the daemon released.
 --
 -- The answer loop answers for an agent whose claim the daemon released (suspended_by = 'released':
 -- an idle release of its issue pod, or a project's pause) as it answers for any stopped agent, and

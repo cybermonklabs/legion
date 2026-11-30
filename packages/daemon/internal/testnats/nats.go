@@ -507,8 +507,7 @@ func drained(t testing.TB, s *server) {
 // Connection.String prints it, as the reset's own wait reads them (drained). A test that stops
 // something which held a connection asserts on them itself, so the leak reds in the test that
 // caused it rather than in the next test to take the server, where the drain names a connection
-// and no cause (dispatch://INFRA-1964). The test must hold the server already, through URL or
-// JetStream.
+// and no cause. The test must hold the server already, through URL or JetStream.
 func Clients(t testing.TB) []string {
 	t.Helper()
 	connections := Connections(t)

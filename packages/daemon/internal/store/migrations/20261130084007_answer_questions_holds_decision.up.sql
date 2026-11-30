@@ -1,6 +1,6 @@
 -- 20261130084007_answer_questions_holds_decision.up.sql — whether a question the answer loop holds
 -- carries a person's decision it holds for the agent's wake, and whether the parked-decision relay
--- carries that decision (dispatch://INFRA-204).
+-- carries that decision.
 --
 -- A person's decision on the ask of an agent whose claim the daemon released goes to that agent
 -- alone, through the outbox row that wakes its claim (agent_message), and the architect and the
@@ -15,13 +15,13 @@
 -- (store.AnswerQuestion.HoldsDecision). wake alone does not say it: the loop also sets wake for a
 -- released agent's question whose reply it does not post, decision or none.
 --
--- decision_relayed is whether sjawhar/legion#2163's parked-decision relay carries the held decision
--- itself (record.RelayDecisionOutcome), which the loop reads where it records the question and
--- never changes either (store.AnswerQuestion.DecisionRelayed). That relay acts when the person
--- decides, and sends nothing while the tree runs. A pass of the decision later, the row's or the
--- loop's own for a claim held for OpenAI's cyber-policy refusal since, goes by this answer and does
--- not judge the tree again: a root gone to the backlog in between reads as the relay's, and the
--- decision would reach nobody.
+-- decision_relayed is whether the parked-decision relay carries the held decision itself
+-- (record.RelayDecisionOutcome), which the loop reads where it records the question and never
+-- changes either (store.AnswerQuestion.DecisionRelayed). That relay acts when the person decides,
+-- and sends nothing while the tree runs. A pass of the decision later, the row's or the loop's own
+-- for a claim held for OpenAI's cyber-policy refusal since, goes by this answer and does not judge
+-- the tree again: a root gone to the backlog in between reads as the relay's, and the decision
+-- would reach nobody.
 --
 -- Every row before this one reads false in both columns: its wake row, written or still to be
 -- written, carries no decision and ends undelivered, with one line, where the claim has failed or

@@ -1,6 +1,5 @@
 -- 20261130084002_answer_questions.up.sql — every question the Envoy listener hands the daemon for
--- one of its agents that is not running, and what the answer loop spends a day
--- (dispatch://INFRA-204).
+-- one of its agents that is not running, and what the answer loop spends a day.
 --
 -- answer_questions is store.AnswerQuestion: one row per question and the conversation answering
 -- it. identity is what makes a later hand-off the same question: dispatch:<message id> or

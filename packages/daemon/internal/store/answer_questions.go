@@ -65,13 +65,13 @@ const (
 // the decision (record.AgentMessage's Decision), which goes to the architect or the controller if
 // the claim fails or retires before the row wakes it.
 //
-// DecisionRelayed is set with HoldsDecision and never changed either: whether sjawhar/legion#2163's
-// parked-decision relay carries the held decision itself, as the loop read it where it recorded
-// the question (workflow.RelaysDecision), since that relay acts when the person decides. The wake
-// row carries it with the decision (record.AgentMessageDecision.Relayed), and a pass of the
-// decision, the row's or the loop's own for a claim held since, goes by it rather than by the tree
-// as it stands at the pass. A question recorded before the column existed reads false, and its
-// decision is passed on as the agent-decision notice.
+// DecisionRelayed is set with HoldsDecision and never changed either: whether the parked-decision
+// relay carries the held decision itself, as the loop read it where it recorded the question
+// (workflow.RelaysDecision), since that relay acts when the person decides. The wake row carries
+// it with the decision (record.AgentMessageDecision.Relayed), and a pass of the decision, the
+// row's or the loop's own for a claim held since, goes by it rather than by the tree as it stands
+// at the pass. A question recorded before the column existed reads false, and its decision is
+// passed on as the agent-decision notice.
 type AnswerQuestion struct {
 	ID               string
 	Project          string

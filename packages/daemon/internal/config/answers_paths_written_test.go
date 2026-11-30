@@ -6,13 +6,12 @@ import (
 	"testing"
 )
 
-// An absolute routes_file and an absolute api_key_file are kept as written (R4 of INFRA-6164's
-// spec: "an absolute path as written"), not cleaned: a path such as <dir>/link/../models.yml,
-// where link is a symbolic link, names the file the kernel finds through the link's target, and
-// filepath.Clean, which filepath.Abs applies, drops "link/.." and names <dir>/models.yml, another
-// file. Here the file the kernel reads at the written path names the gateway provider, and the
-// file the cleaned path names does not, so a cleaned path refuses the block; the written path loads
-// it, and Answers keeps both paths as written.
+// An absolute routes_file and an absolute api_key_file are kept as written, not cleaned: a path
+// such as <dir>/link/../models.yml, where link is a symbolic link, names the file the kernel finds
+// through the link's target, and filepath.Clean, which filepath.Abs applies, drops "link/.." and
+// names <dir>/models.yml, another file. Here the file the kernel reads at the written path names
+// the gateway provider, and the file the cleaned path names does not, so a cleaned path refuses
+// the block; the written path loads it, and Answers keeps both paths as written.
 func TestAnswersKeepsAnAbsolutePathAsWrittenThroughASymbolicLink(t *testing.T) {
 	root := t.TempDir()
 	real := filepath.Join(root, "real")
