@@ -42,14 +42,9 @@ import {
 import { itemOfBlock } from "./block-reference";
 import { knownSessionQuery } from "./known-sessions";
 import { type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
+import { type AskPartType, type CitedPost, citedPostName, citesPost } from "./post-citation";
 import { editedName, type PostDeletion, postDeletion } from "./post-marks";
-import {
-  type AskPartType,
-  type CitedPost,
-  citedPostName,
-  citesPost,
-  linkTitleMax,
-} from "./reference-names";
+import { linkTitleMax } from "./reference-names";
 import { RecordIssue, recordedRoles, roleHolders } from "./role-holders";
 import {
   buildDispatchReference,

@@ -3,9 +3,9 @@ import { render, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import type { ArtifactBlock, IssueDetails } from "../../api/types";
+import type { CitedPost } from "../refs/post-citation";
 import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
 import {
-  type CitedPost,
   type KnownReferences,
   type PublishedReferences,
   type ReferenceNameReading,

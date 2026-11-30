@@ -3,13 +3,9 @@ import type { Artifact, DisplayTree, IssueDetails, ReferenceTarget } from "../..
 import { blockWords } from "../decision-card/adapters";
 import { storedReading } from "../decision-card/stored-reading";
 import { type AgentText, actorLabelText } from "../refs/AgentName";
+import { type CitedPost, citesPost } from "../refs/post-citation";
 import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
-import {
-  type CitedPost,
-  citesPost,
-  type PublishedReferences,
-  type ReferenceNameReading,
-} from "../refs/reference-names";
+import type { PublishedReferences, ReferenceNameReading } from "../refs/reference-names";
 import { buildDispatchReference, issueOrDocumentTitle, parseNodeReference } from "../refs/routes";
 import { firstWordedBlock } from "../refs/tree-fragment";
 import type { IssueTreeReads, NodeChip } from "./issue-tree";
@@ -117,7 +113,7 @@ export interface TreeContext {
  *   which is no markdown, and is drawn as the read gives it.
  * - **A post** - a comment, an ask, a part of an ask, a message, or a block of a comment or a
  *   message (`citesPost`) - is named by its citation wherever a name is drawn
- *   (`refs/reference-names.tsx`'s `postCitation`), whatever its words above, so its reading
+ *   (`refs/post-citation.ts`'s `postCitation`), whatever its words above, so its reading
  *   carries what the read answered for that (`ReferenceNameReading.cited`): the post's maker
  *   (`ReferenceTarget.author`), the type of a part of an ask (`ask_part`) and the name of the
  *   project document an item of one is on (`document_name`). Its words stay its reading, which

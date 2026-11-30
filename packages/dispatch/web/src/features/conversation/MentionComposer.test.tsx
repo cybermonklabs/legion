@@ -365,6 +365,12 @@ function askRead(id: string): AskRead {
   };
 }
 
+/** What a pill and a stored link name that ask by: its citation (R2 of dispatch://INFRA-6289),
+ *  its issue's key, "question" and its asker, a session no registry lists and whose write
+ *  carries no title, named by its short id as `AgentName` names one; never its question's
+ *  words. */
+const ASK_CITATION = "CORE-1 · question by session:planner…";
+
 /** Each pill under the draft, by its accessible name and the page it opens. */
 function pillsDrawn(pills: HTMLElement): { href: string | null; name: string }[] {
   return within(pills)
@@ -502,7 +508,7 @@ test("a draft's bare key and #id get the titled pills a reader of the stored tex
     const pills = await screen.findByRole("region", { name: "References" });
     const titled = [
       { href: "/issues/CORE-2", name: "CORE-2 Warm the cache" },
-      { href: "/issues/CORE-1/asks/ask-2", name: "Which way round?" },
+      { href: "/issues/CORE-1/asks/ask-2", name: ASK_CITATION },
     ];
     await waitFor(() => expect(pillsDrawn(pills)).toEqual(titled));
     // The draft's `#id` is read against the spec its comment will be written on.
@@ -551,9 +557,7 @@ test("a reply's #id gets the pill its parent comment's scope declares, not the s
     await user.paste("See #q2 here.");
     const pills = await screen.findByRole("region", { name: "References" });
     await waitFor(() =>
-      expect(pillsDrawn(pills)).toEqual([
-        { href: "/issues/CORE-1/asks/ask-2", name: "Which way round?" },
-      ])
+      expect(pillsDrawn(pills)).toEqual([{ href: "/issues/CORE-1/asks/ask-2", name: ASK_CITATION }])
     );
     expect(getReferenceQuestions.mock.calls).toEqual([["comment", "comment-9"]]);
   } finally {

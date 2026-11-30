@@ -23,9 +23,9 @@ import type {
   ReferenceTarget,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import type { CitedPost } from "../refs/post-citation";
 import type { PostDeletion } from "../refs/post-marks";
 import {
-  type CitedPost,
   type KnownReferences,
   type PublishedReferences,
   ReferenceNamesProvider,

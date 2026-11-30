@@ -1,8 +1,9 @@
 import { dispatchOrigins } from "../../api/origins";
 import type { AgentText } from "../refs/AgentName";
 import { isPartyRoute } from "../refs/party-references";
+import { citedPostName, citesPost } from "../refs/post-citation";
 import { editedName } from "../refs/post-marks";
-import { citedPostName, citesPost, type KnownReferences } from "../refs/reference-names";
+import type { KnownReferences } from "../refs/reference-names";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,

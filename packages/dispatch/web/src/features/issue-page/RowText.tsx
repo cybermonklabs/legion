@@ -65,7 +65,7 @@ import { titleReading } from "./statement-rules";
  *
  * A reference to a post - a comment, an ask, a part of an ask, a message, or a block of a comment
  * or a message - reads as its citation, as a link to it does (R2 of dispatch://INFRA-6289,
- * `refs/reference-names.tsx`'s `postCitation`): its issue's key or its project document's name,
+ * `refs/post-citation.ts`'s `postCitation`): its issue's key or its project document's name,
  * its kind, and its author, named as the page names an author (`AgentText.author`) from what
  * the page's read answered of it (`KnownReferences.cited`), never as the published name holds
  * them. One its author corrected reads as the page published it (INFRA-1523, R2 and R3): a post

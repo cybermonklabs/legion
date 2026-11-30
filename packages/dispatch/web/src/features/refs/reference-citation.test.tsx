@@ -27,7 +27,7 @@ import { ReferenceNamesProvider } from "./reference-names";
 /**
  * R2 of dispatch://INFRA-6289: an address of a post - a comment, an ask, a part of an ask, a
  * message, or a block of a comment or a message - that stands alone in a body reads as a
- * citation, `<KEY> · <kind> by <author>` (`reference-names.tsx`'s `postCitation`), never as the
+ * citation, `<KEY> · <kind> by <author>` (`post-citation.ts`'s `postCitation`), never as the
  * post's own first characters, which read as a cut quote. Every row below that names a post fails
  * where a link names it by its first characters again (`linkTitleMax`): each post's words are
  * other words than its citation. A link whose words its author wrote, and every other kind of
