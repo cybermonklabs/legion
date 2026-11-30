@@ -1,0 +1,9 @@
+name = "classify"
+defaultTargets = ["Classify", "classify-model"]
+
+[[lean_lib]]
+name = "Classify"
+
+[[lean_exe]]
+name = "classify-model"
+root = "Main"
