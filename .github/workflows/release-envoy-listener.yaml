@@ -48,9 +48,9 @@ concurrency:
   group: release-envoy-listener-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: false
 
-# Every job declares its own permissions. The build jobs hold no secret but their image's
-# package-push token, and end in a tripwire; attest, merge_window_attest and release_publish hold
-# the credentials.
+# Every job declares its own permissions. The build jobs hold no write scope and no secret, and end
+# in a tripwire; the push, index and attestation jobs and release_publish hold the credentials and
+# run no dependency code.
 # why: .github/ci-notes/release-envoy-listener.md#why-the-workflow-level-permissions-are-empty-and-the-three-kinds-of-job
 permissions: {}
 
@@ -84,8 +84,8 @@ jobs:
           if [ "$GITHUB_REF" = refs/heads/main ]; then main=true; else main=false; fi
           echo "main=$main" >> "$GITHUB_OUTPUT"
 
-  # The archives' architectures, and the image docker, image_index, attest, release_publish and the
-  # worker's merge_window_docker, merge_window_index and merge_window_attest use, derived here
+  # The archives' architectures, and the image docker_push, image_index, attest, release_publish
+  # and the worker's merge_window_push, merge_window_index and merge_window_attest use, derived here
   # because the jobs holding credentials may run no script to derive it.
   # why: .github/ci-notes/release-envoy-listener.md#what-the-targets-job-reads-and-derives-and-why-it-is-a-build-job
   targets:
@@ -107,7 +107,7 @@ jobs:
           # Each value is assigned first, never written as `echo "key=$(…)"`: a command
           # substitution inside echo's arguments cannot fail the step, since echo exits 0
           # whatever the substitution did, so a refusal would publish an empty job output that
-          # docker, image_index, attest, release_publish and the worker's three jobs would all
+          # docker_push, image_index, attest, release_publish and the worker's three jobs would all
           # read.
           envoy=$(jq -c .envoy .github/go-release-targets.json)
           image=$(.github/scripts/repo-paths.sh envoy_image)
@@ -192,14 +192,12 @@ jobs:
           STEP_TIMEOUT_MINUTES: 46
         run: .github/scripts/release-push.sh no-credential
 
-  # One leg per platform, on a runner of its architecture; each pushes by digest and hands it over.
+  # One leg per platform, on a runner of its architecture; each builds and smoke-tests its image and
+  # hands it over as an OCI archive, which docker_push pushes on main.
   # why: .github/ci-notes/release-envoy-listener.md#why-the-image-is-built-one-leg-per-platform
   docker:
     name: docker (${{ matrix.arch }})
-    # targets as well as build: `needs` carries direct dependencies only, so a job reading
-    # needs.targets.outputs.envoy_image must name targets itself, however far back it already
-    # reaches through build.
-    needs: [build, targets]
+    needs: build
     strategy: &image_platforms
       fail-fast: true
       matrix:
@@ -212,11 +210,12 @@ jobs:
     # why: .github/ci-notes/release-envoy-listener.md#the-jobs-budgets
     # 4800 + 3416 = 8216 s -> 137 min.
     timeout-minutes: 137
-    # Builds and pushes images to ghcr.io; nothing here writes to the repository.
+    # Builds, smoke-tests and uploads; nothing here writes to the repository or a registry.
     permissions:
       contents: read
-      packages: write
     env:
+      OCI_ARCHIVE: envoy
+      OCI_ARTIFACT: envoy-image-oci
       IMAGE_ARTIFACT: envoy-image-digest
       # The listener image the smoke test runs against, built by the step below.
       ENVOY_SMOKE_IMAGE: legion-envoy-smoke:${{ github.sha }}
@@ -293,12 +292,6 @@ jobs:
       - name: Container smoke test (testcontainers)
         run: go test -tags smoke -v -timeout 5m ./internal/smoke/
         working-directory: packages/envoy
-      - &image_login
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
       - id: build
         # why: .github/ci-notes/release-envoy-listener.md#the-jobs-budgets
         # 25 + 3150 = 3175 s -> 53 min.
@@ -318,29 +311,43 @@ jobs:
           file: packages/envoy/docker/Dockerfile
           platforms: linux/${{ matrix.arch }}
           provenance: mode=min
-          # Pushed by digest with no tag, which image_index adds once both legs pushed. `outputs`
-          # replaces `push` and `tags`; a `push` beside it would request a second exporter.
-          outputs: type=image,name=${{ needs.targets.outputs.envoy_image }},push-by-digest=true,name-canonical=true,push=true
+          # An OCI archive on the runner, provenance and all, which the push job pushes as it is.
+          # `outputs` replaces `push` and `tags`; a `push` beside it would request a second
+          # exporter.
+          outputs: type=oci,dest=${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
           # envoy-dispatch's /healthz reports this as the commit it was built from; the
           # Dockerfile refuses anything but a full sha.
           build-args: |
             LEGION_COMMIT=${{ github.sha }}
-      # The digest goes to its image's index job, image_index or merge_window_index, as the name of
-      # an empty file, which that job validates before any command reads it.
-      - &record_pushed_digest
-        name: Record the pushed digest
+      # The digest of the archive's one manifest goes to its push job and its index job as the name
+      # of an empty file, which each validates before any command reads it.
+      # why: .github/ci-notes/release-envoy-listener.md#why-the-image-is-pushed-by-a-job-of-its-own-and-only-on-main
+      - &record_archive_digest
+        name: Record the archive's digest
         env:
-          DIGEST: ${{ steps.build.outputs.digest }}
+          ARCHIVE: ${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
         run: |
+          digest=$(tar -xOf "$ARCHIVE" index.json | jq -r 'if (.manifests | length) == 1 then .manifests[0].digest else "" end')
+          if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::$ARCHIVE's index.json names no single sha256 manifest"
+            exit 1
+          fi
           mkdir -p "$RUNNER_TEMP/digests"
-          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
-      # Not named legion-envoy-*, which release_publish downloads into the release's assets.
+          touch "$RUNNER_TEMP/digests/${digest#sha256:}"
+      # Neither artifact is named legion-envoy-*, which release_publish downloads into the release's
+      # assets.
       # why: .github/ci-notes/release-envoy-listener.md#why-the-digest-artifact-is-not-named-legion-envoy
-      - &upload_pushed_digest
+      - &upload_archive_digest
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ${{ env.IMAGE_ARTIFACT }}-${{ matrix.arch }}
           path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+      - &upload_archive
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ env.OCI_ARTIFACT }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
           if-no-files-found: error
       - &image_credential_tripwire
         name: Check this job holds no credential (tripwire)
@@ -349,9 +356,73 @@ jobs:
           STEP_TIMEOUT_MINUTES: 46
         run: .github/scripts/release-push.sh no-credential
 
+  # Pushes each leg's archive by its digest, with no tag, on main alone: the legs that built it ran
+  # dependency code and hold no write scope, and this job runs none. A branch's image is pushed by
+  # image-candidate.yaml once its run has ended.
+  # why: .github/ci-notes/release-envoy-listener.md#why-the-image-is-pushed-by-a-job-of-its-own-and-only-on-main
+  docker_push:
+    name: docker push (${{ matrix.arch }})
+    # targets and ref as well as docker: this job holds packages: write, so it runs no script to
+    # derive the image, and `needs` is not transitive.
+    needs: [docker, targets, ref]
+    if: needs.ref.outputs.main == 'true'
+    strategy: &push_platforms
+      fail-fast: true
+      matrix:
+        arch: [amd64, arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # actions: read downloads the leg's artifacts and packages: write pushes the image; nothing
+    # here writes to the repository.
+    permissions:
+      actions: read
+      packages: write
+    # No cache is restored in a job that holds a credential.
+    cache-mode: none
+    env:
+      IMAGE: ${{ needs.targets.outputs.envoy_image }}
+      OCI_ARCHIVE: envoy
+      OCI_ARTIFACT: envoy-image-oci
+      IMAGE_ARTIFACT: envoy-image-digest
+    steps: &push_steps
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ env.IMAGE_ARTIFACT }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ env.OCI_ARTIFACT }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/oci
+      - &image_login
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # skopeo, the runner image's own, pushes the archive's bytes as they are to the digest its leg
+      # recorded, and refuses a digest the archive's manifest does not have; the registry's copy is
+      # then read back and hashed.
+      - name: Push the archive by its digest
+        env:
+          ARCHIVE: ${{ runner.temp }}/oci/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
+        run: |
+          shopt -s nullglob
+          files=("$RUNNER_TEMP"/digests/*)
+          hex=${files[0]##*/}
+          if [ "${#files[@]}" -ne 1 ] || [[ ! $hex =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::$IMAGE expected one sha256 digest from its build leg, found ${#files[@]} file(s)"
+            exit 1
+          fi
+          skopeo copy --all --preserve-digests "oci-archive:$ARCHIVE" "docker://$IMAGE@sha256:$hex"
+          skopeo inspect --raw "docker://$IMAGE@sha256:$hex" > "$RUNNER_TEMP/pushed-manifest.json"
+          pushed=$(sha256sum < "$RUNNER_TEMP/pushed-manifest.json")
+          if [ "${pushed%% *}" != "$hex" ]; then
+            echo "::error::the registry holds sha256:${pushed%% *} at $IMAGE@sha256:$hex"
+            exit 1
+          fi
+
   merge_window_docker:
     name: merge window docker (${{ matrix.arch }})
-    needs: targets
     strategy: *image_platforms
     runs-on: ${{ matrix.runner }}
     # why: .github/ci-notes/release-envoy-listener.md#the-jobs-budgets
@@ -359,15 +430,14 @@ jobs:
     timeout-minutes: 66
     permissions:
       contents: read
-      packages: write
     env:
+      OCI_ARCHIVE: envoy-merge-window
+      OCI_ARTIFACT: merge-window-image-oci
       IMAGE_ARTIFACT: merge-window-image-digest
     steps:
       - *image_checkout
       - *image_buildx
-      - *image_login
-      - name: Build and push the merge window worker
-        id: build
+      - name: Build the merge window worker
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           BUILDX_METADATA_PROVENANCE: disabled
@@ -377,24 +447,45 @@ jobs:
           file: packages/envoy/docker/merge-window.Dockerfile
           platforms: linux/${{ matrix.arch }}
           provenance: mode=min
-          outputs: type=image,name=${{ needs.targets.outputs.envoy_image }}-merge-window,push-by-digest=true,name-canonical=true,push=true
+          outputs: type=oci,dest=${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
           build-args: LEGION_COMMIT=${{ github.sha }}
-      - *record_pushed_digest
-      - *upload_pushed_digest
+      - *record_archive_digest
+      - *upload_archive_digest
+      - *upload_archive
       - *image_credential_tripwire
+
+  merge_window_push:
+    name: merge window push (${{ matrix.arch }})
+    needs: [merge_window_docker, targets, ref]
+    if: needs.ref.outputs.main == 'true'
+    strategy: *push_platforms
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      packages: write
+    cache-mode: none
+    env:
+      IMAGE: ${{ needs.targets.outputs.envoy_image }}-merge-window
+      OCI_ARCHIVE: envoy-merge-window
+      OCI_ARTIFACT: merge-window-image-oci
+      IMAGE_ARTIFACT: merge-window-image-digest
+    steps: *push_steps
 
   # Joins the legs' images into the envoy:<sha> index. Its inputs come from the docker legs, which
   # ran dependency code, so it checks each digest it reads or writes.
   # why: .github/ci-notes/release-envoy-listener.md#what-image_index-does-and-why-it-checks-each-digest
   image_index:
-    # targets as well as docker: this job holds packages: write, so it runs no script of its own to
-    # derive the image, and `needs` is not transitive.
-    needs: [docker, targets]
+    # targets as well as docker_push: this job holds packages: write, so it runs no script of its
+    # own to derive the image, and `needs` is not transitive.
+    needs: [docker_push, targets]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # Pushes the index and its tag to ghcr.io; nothing here writes to the repository.
     permissions:
       packages: write
+    # No cache is restored in a job that holds a credential.
+    cache-mode: none
     env:
       IMAGE: ${{ needs.targets.outputs.envoy_image }}
       IMAGE_ARTIFACT: envoy-image-digest
@@ -438,11 +529,12 @@ jobs:
           docker buildx imagetools inspect "$IMAGE@$digest"
 
   merge_window_index:
-    needs: [merge_window_docker, targets]
+    needs: [merge_window_push, targets]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       packages: write
+    cache-mode: none
     env:
       IMAGE: ${{ needs.targets.outputs.envoy_image }}-merge-window
       IMAGE_ARTIFACT: merge-window-image-digest

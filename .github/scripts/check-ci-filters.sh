@@ -480,6 +480,17 @@
 #      everything, and its restore step shows the miss as "Cache not found" - and no rule holds the
 #      runner of any other fill family either; and GOPROXY, which decides where a module comes from
 #      and enters no key.
+#  26. a job of any workflow of .github/workflows with a step whose uses: is
+#      ./.github/actions/dispatch-results (ci_report_rule.py's RESULTS_ACTION, the path of the step
+#      this rule looks for), and that runs go test other than as a line of
+#      ci_report_rule.py's REPORT_FORMS, whole and word for word: each line of its run: steps that
+#      holds the word go and after it the word test, but a comment, and is no line of that list,
+#      naming the file, the job, the step, the line and the list; or such a job none of whose lines
+#      is on the list. No line of the list passes a -v or -test.v: go test -json runs the test
+#      binary with -test.v=test2json, whose frame lines carry a mark, and any other value replaces
+#      it, so a test could print a line that reads as its own pass. The rule reads lines as text,
+#      not as bash, and does not look for a go test that a script hides. A job with no such step
+#      is not read.
 #
 # A branch made before the gates and the //ci: lines moved out of ci_job_reads.py keeps its old
 # RULES and GATES there, and .github/ci-filters.yaml, when it merges main: the table refuses to
@@ -694,9 +705,10 @@ export CI_FILTERS_MODE="${1:-check}"
 
 # The engine (ci_filter_coverage.py), its data (ci_job_reads.py, which reads the files of
 # .github/ci-gates and the //ci: lines of the Go files through ci_filter_sources.py), the rules
-# that read no filter and no go command (ci_workflow_rules.py: rules 10 to 14 above, the workspace
-# one given that data's WORKSPACES by main() rather than importing the data itself, the merge-group
-# one reading .github/workflows itself) and the path
+# that read no filter and no go command's closure (ci_workflow_rules.py: rules 10 to 14, 16 and 25
+# above, the workspace one given that data's WORKSPACES by main() rather than importing the data
+# itself, the merge-group one reading .github/workflows itself; ci_report_rule.py: rule 26, given
+# the workflows of .github/workflows by main() as ci_workflow_rules read them) and the path
 # model (workflow_paths.py) sit beside this script in the repository it checks. The engine is
 # imported, not run as a script, so the data's `from ci_filter_coverage import ...` binds the
 # same classes. A gate file or a //ci: line the import cannot read ends the run with one
@@ -820,6 +832,7 @@ with contextlib.ExitStack() as stop:
         loaded = time.monotonic() - started
         progress = ci_filter_coverage.early_progress()
         import ci_workflow_rules
+        import ci_report_rule
     print(f"::{token}::", flush=True)
     print(f"the table, its gate files and the //ci: lines loaded in {loaded:.1f} s", flush=True)
     if progress is not None:

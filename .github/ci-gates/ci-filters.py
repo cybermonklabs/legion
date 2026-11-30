@@ -36,6 +36,8 @@ GATE = gate("ci_filters", "ci-filters", runs=[
     (".github/scripts/ci_job_reads.py", "check-ci-filters.sh's data"),
     (".github/scripts/ci_workflow_rules.py", "check-ci-filters.sh's rules about ci.yaml's conditions and the "
                                              "cache fill workflows, which ci_filter_coverage.main() runs"),
+    (".github/scripts/ci_report_rule.py", "check-ci-filters.sh's report rule, rule 26, which "
+                                          "ci_filter_coverage.main() runs"),
     (".github/scripts/workflow_paths.py", "ci_filter_coverage.py reads filters through it, and "
                                           "check-workflow-files.sh imports its repeated-key test, its node "
                                           "readers and REQUIRED_CHECKS"),
@@ -57,7 +59,9 @@ GATE = gate("ci_filters", "ci-filters", runs=[
                              "that adds it, check_workflow_size, which refuses one grown past the size GitHub starts a "
                              "run from and so has to run on the change that makes it, check_cache_round_trip, which "
                              "holds every restore of a filled family to the fill's key, and ci_only_documents, which "
-                             "finds the files only ci.yaml calls"),
+                             "finds the files only ci.yaml calls; so does ci_report_rule.py's check_report_steps, "
+                             "which holds a job of any of them that runs the results action to its list of go test "
+                             "lines"),
     # Every filter is computed from two sets this check reads in every Go file: the //ci: lines
     # of the tests, and the repository's Go test files the `!` patterns keep a filter off. A test
     # file added, deleted or given a //ci: line anywhere changes what the changes job computes, so

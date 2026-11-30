@@ -51,23 +51,27 @@ of runs that have already built and pushed an image, and none of them is dropped
 
 ## Why the workflow level permissions are empty, and the three kinds of job
 
-Every job declares its own permissions (ref, targets, build, docker, merge_window_docker,
-image_index, merge_window_index, attest, merge_window_attest, release_build, release_names,
-release_publish); nothing runs under this workflow-level default, so it stays empty rather than
-becoming an unreviewed grant to a job added later with no block of its own.
+Every job declares its own permissions (ref, targets, build, docker, docker_push,
+merge_window_docker, merge_window_push, image_index, merge_window_index, attest,
+merge_window_attest, release_build, release_names, release_publish); nothing runs under this
+workflow-level default, so it stays empty rather than becoming an unreviewed grant to a job added
+later with no block of its own.
 
 The release is split into build jobs and credentialed jobs. build, docker, merge_window_docker and
 release_build run the module's code and every third-party module its builds link, so they hold no
-secret and no write scope beyond each image build's package push, and each ends in a tripwire
-(`release-push.sh no-credential`) that fails when a credential is reachable from it anyway.
-attest, merge_window_attest and release_publish hold the credentials and run no dependency code:
-each attestation job runs one pinned action; release_publish only release-push.sh, git, gh, jq,
-sha256sum, `docker buildx imagetools` and the pinned actions of its steps. None of them restores a
-cache (`cache-mode: none`), and the deploy key is in the env of the one step that pushes the tag.
-image_index and merge_window_index are neither: each holds its image's package push alone and runs
-no dependency code, only `docker buildx imagetools` over the digests its image's legs hand over.
-Nor is release_names, which holds the deployment's term list and no write scope and runs no
-dependency code: it checks the changelog entries release_build rendered for private names, and
+secret and no write scope (contents: read alone), and each ends in a tripwire
+(`release-push.sh no-credential`) that fails when a credential is reachable from it anyway. The
+image legs hand their images over as OCI archives instead of pushing them.
+docker_push, merge_window_push, image_index, merge_window_index, attest, merge_window_attest and
+release_publish hold the credentials and run no dependency code: the push jobs run skopeo over the
+archives the image legs hand over; the index jobs run `docker buildx imagetools` over the digests
+those legs hand over; each attestation job runs one pinned action; release_publish only
+release-push.sh, git, gh, jq, sha256sum, `docker buildx imagetools` and the pinned actions of its
+steps. None of them restores a cache (`cache-mode: none`), and the deploy key is in the env of the
+one step that pushes the tag. .github/scripts/check-release-credentials.sh counts packages: write
+among the write scopes, so it refuses this shape's undoing.
+release_names is the third kind: it holds the deployment's term list and no write scope, and runs
+no dependency code. It checks the changelog entries release_build rendered for private names, and
 release_publish releases only when it succeeded.
 
 ## The arguments of the one version computation
@@ -86,15 +90,14 @@ is more than the targets job needs, but it's what every other job of this workfl
 tree (and the wider CI config) does regardless of how much of the tree it touches; a sparse checkout
 in targets alone would be the inconsistency.
 
-It also derives the image docker, image_index, attest and release_publish push, tag, attest or read
-back, and with it the worker's image, the same name with `-merge-window` appended, which
-merge_window_docker, merge_window_index and merge_window_attest push, tag and attest, from
+It also derives the image docker_push, image_index, attest and release_publish push, tag, attest or
+read back, and with it the worker's image, the same name with `-merge-window` appended, which
+merge_window_push, merge_window_index and merge_window_attest push, tag and attest, from
 $GITHUB_REPOSITORY (.github/scripts/repo-paths.sh), so moving the repository to another owner or
 name moves both images with it instead of leaving a literal in every job that names one. It is
-derived in targets and read everywhere else through its output because attest, merge_window_attest
-and release_publish hold credentials (contents: write, id-token or attestations: write), and a job
-holding a credential runs no script of this repository but release-push.sh
-(.github/scripts/check-release-credentials.sh), and the index jobs run no code of the checkout. The
+derived in targets and read everywhere else through its output because those jobs hold credentials
+(contents, packages, id-token or attestations: write), and a job holding a credential runs no
+script of this repository but release-push.sh (.github/scripts/check-release-credentials.sh). The
 targets job holds contents: read alone, so it may run one - which makes it a build job, hence the
 tripwire last, as in build, docker, merge_window_docker and release_build.
 
@@ -112,46 +115,59 @@ the job carried before dispatch://INFRA-1545, and each line below names its slow
   the setup-bun step's two `ci_tools_fetch` calls, 2 x 1708 = 3416 s, above the leak-guard fetch
   of the release-push.sh steps, 6 call sites of one 450 s fetch = 2700 s, and every other retried
   step there. 600 + 3416 = 4016 s -> 67 min.
-- `docker`: 4800 s, the 80 minutes this job carried, which holds its builds (over both legs of
-  this workflow's 15 runs from run 43834530574 to run 43983059481 the smoke build took 134 to
-  234 s and the publish build 7 to 11 s; over both legs of its 5 runs from run 46217687433 to run
-  46231182753 the smoke build took 144 to 213 s and the publish build 7 to 25 s, the 25 s in job
-  141248134998), plus its slowest retried step alone: setup-bun's two `ci_tools_fetch` calls,
-  2 x 1708 = 3416 s. Each build step carries a limit of its own, the build's own work, its
-  measured maximum above, plus the longest single ladder of packages/envoy/docker/Dockerfile,
-  since a build runs its fetches one after another and pays a fault window once, through the
-  first fetch that meets it: the `bun install`, the go-licenses install and the `go mod download`
-  that Dockerfile runs, at 5 x 600 + 150 = 3150 s each. The smoke build's is
-  234 + 3150 = 3384 s -> 57 min. The publish build after it reuses that build's layers from the
-  same builder, so its RUN lines fetch nothing again while the builder holds them;
-  .github/ci-budgets.md#the-budgets-note prices each build step at its own work plus that
-  ladder all the same, so its limit is 25 + 3150 = 3175 s -> 53 min. setup-bun's 3416 s is
-  above both, and above `Check this job holds no credential (tripwire)` too, which runs
+- `docker`: 4800 s, the 80 minutes this job carried, which main's #6433 kept when it moved the
+  push to `docker_push`, and which holds its builds (over both legs of this workflow's 15 runs
+  from run 43834530574 to run 43983059481 the smoke build took 134 to 234 s and the publish build
+  7 to 11 s; over both legs of its 5 runs from run 46217687433 to run 46231182753 the smoke build
+  took 144 to 213 s and the publish build 7 to 25 s, the 25 s in job 141248134998), plus its
+  slowest retried step alone: setup-bun's two `ci_tools_fetch` calls, 2 x 1708 = 3416 s. Each
+  build step carries a limit of its own, the build's own work, its measured maximum above, plus
+  the longest single ladder of packages/envoy/docker/Dockerfile, since a build runs its fetches
+  one after another and pays a fault window once, through the first fetch that meets it: the
+  `bun install`, the go-licenses install and the `go mod download` that Dockerfile runs, at
+  5 x 600 + 150 = 3150 s each. The smoke build's is 234 + 3150 = 3384 s -> 57 min. The publish
+  build after it reuses that build's layers from the same builder, so its RUN lines fetch nothing
+  again while the builder holds them; .github/ci-budgets.md#the-budgets-note prices each build
+  step at its own work plus that ladder all the same, so its limit is 25 + 3150 = 3175 s -> 53 min.
+  Since main's #6433 that build writes an OCI archive on the runner and pushes nothing, and the
+  leg uploads the archive: over both legs of the 3 runs of that form before main ran it, the
+  dispatches from run 46391468733 to run 46458569817, the build took 2 s and the archive's upload
+  4 to 7 s. Its own work stays the 25 s measured with the push, the larger reading, and
+  2 + 3150 = 3152 s would round to the same 53 min. setup-bun's 3416 s is above both builds'
+  figures, and above `Check this job holds no credential (tripwire)` too, which runs
   `.github/scripts/release-push.sh` and so holds that script's leak-guard fetch at every one of
   its call sites, 6 call sites of one 450 s fetch = 2700 s, and above the Go module download and
   the workspace install at 5 x 180 + 150 = 1050 s each. The first sum is 4800 + 3416 = 8216 s,
   and it counts no build twice, since setup-bun's figure holds none. The second sum is the
-  larger of two readings over the 5 runs above: the steps before setup-bun took at most 51 s
-  (job 141213745688), plus its 57 minutes, 51 + 3420 = 3471 s; the steps before the smoke build,
-  whose limit is the same 57 minutes, took at most 63 s in that job, 63 + 3420 = 3483 s. Both are
-  below the first sum.
+  largest of three readings.
+  Over the 5 runs above, the steps before setup-bun took at most 51 s (job 141213745688), plus its
+  57 minutes, 51 + 3420 = 3471 s, and the steps before the smoke build, whose limit is the same
+  57 minutes, took at most 63 s in that job, 63 + 3420 = 3483 s. Over the 3 runs of #6433's form,
+  the steps before the tripwire, the archive's upload among them, took at most 383 s (job
+  141759901614, the amd64 leg of run 46391468733); with the 1050 s of the Go module download those
+  runs did not have, plus the tripwire's 46 minutes, that is 383 + 1050 + 2760 = 4193 s. All three
+  are below the first sum.
   4800 + 3416 = 8216 s -> 137 min. The eight job keys a reviewer of
   dispatch://INFRA-1545 raised by hand did not hold this one, and round 28 of that issue found it
   from the step arithmetic rather than from the figures a comment names.
-- `merge_window_docker`: 1200 s, the 20 minutes main's #6261 gave this job when it added it, above
-  its measured maximum of 83 s over both legs of its 6 successful runs on main from run
-  46340044430 to run 46374536133 (job 141702994500, amd64, and job 141698762063, arm64; the
-  build step took at most 54 s), plus its one retried step: `Check this job holds no credential
-  (tripwire)`. That step is the docker job's own, the YAML anchor `&image_credential_tripwire`,
-  so it carries that step's 46 minutes and its STEP_TIMEOUT_MINUTES wherever the alias stands,
-  and it holds release-push.sh's leak-guard fetch, 6 call sites of one 450 s fetch = 2700 s. Its
-  build step holds no ladder of this repository's helper and so no limit of its own: in
-  packages/envoy/docker/merge-window.Dockerfile, the notices script's install of go-licenses and
-  the apt install run bare, since the script finds no ci-retry.sh beside it in the image, and
-  dispatch://INFRA-6158 holds those fetches. The
-  first sum is 1200 + 2700 = 3900 s, a whole 65 minutes, so the key is the whole minute strictly
-  above it. The second sum, the at most 83 s before the tripwire plus its 46 minutes,
-  83 + 2760 = 2843 s, is below it. 1200 + 2700 = 3900 s -> 66 min.
+- `merge_window_docker`: 1200 s, the 20 minutes main's #6261 gave this job when it added it, which
+  main's #6433 kept when it moved the push to `merge_window_push`, above its measured maximum of
+  83 s over both legs of its 6 successful runs on main from run 46340044430 to run 46374536133
+  (job 141702994500, amd64, and job 141698762063, arm64; the build step took at most 54 s), and of
+  101 s over both legs of the 3 runs of #6433's form, the dispatches from run 46391468733 to run
+  46458569817 (job 141843466100, arm64; the build, which writes an OCI archive there, took at most
+  55 s and the archive's upload 2 to 4 s), plus its one retried step: `Check this job holds no
+  credential (tripwire)`. That step is the docker job's own, the YAML anchor
+  `&image_credential_tripwire`, so it carries that step's 46 minutes and its STEP_TIMEOUT_MINUTES
+  wherever the alias stands, and it holds release-push.sh's leak-guard fetch, 6 call sites of one
+  450 s fetch = 2700 s. Its build step holds no ladder of this repository's helper and so no limit
+  of its own: in packages/envoy/docker/merge-window.Dockerfile, the notices script's install of
+  go-licenses and the apt install run bare, since the script finds no ci-retry.sh beside it in the
+  image, and dispatch://INFRA-6158 holds those fetches. The first sum is 1200 + 2700 = 3900 s, a
+  whole 65 minutes, so the key is the whole minute strictly above it. The second sum, the at most
+  91 s before the tripwire in #6433's form (job 141843466100) plus its 46 minutes,
+  91 + 2760 = 2851 s, is below it, as the 83 s of the earlier runs, 83 + 2760 = 2843 s, was.
+  1200 + 2700 = 3900 s -> 66 min.
 - `release_build`: 600 s, the measured 10 minutes this job carried, plus its slowest retried step
   alone: the leak-guard fetch of the release-push.sh steps, 6 call sites of one 450 s fetch =
   2700 s, above every other retried step there. 600 + 2700 = 3300 s -> 56 min, which carries the
@@ -162,6 +178,12 @@ the job carried before dispatch://INFRA-1545, and each line below names its slow
   = 5400 s, above every other retried step there. 600 + 5400 = 6000 s -> 101 min, which carries
   the whole minute that note gives a step whose own arithmetic is a whole number of minutes
   (91 min there).
+
+`docker_push` and `merge_window_push`, which main's #6433 added, have no line above: each
+downloads its leg's two artifacts, logs in to ghcr.io and pushes the archive with skopeo, and no
+step of either holds a retried call, so each keeps the 10 minutes #6433 gave it. Their
+`skopeo copy` and `skopeo inspect` reach the registry with no retry, and dispatch://INFRA-6158
+holds them, as it holds the same calls of .github/workflows/image-candidate.yaml.
 
 A step that runs `.github/scripts/release-push.sh` carries 46 minutes, the whole minute above that
 script's 6 x 450 = 2700 s, and one that runs it twice carries 91, the whole minute above
@@ -238,9 +260,11 @@ created from 2026-11-20T23:00Z to 2026-11-21T08:25Z.
 Each leg runs on a runner of its own architecture, so no build runs under emulation.
 `docker` builds and smoke-tests Envoy.
 `merge_window_docker` builds the conflict worker from the same revision with the same builder
-settings. Both push by digest. Each leg uploads its digest because a matrix job output would
-retain only one leg's value. The worker build, index and attestation are independent of Envoy's
-release, so a worker build failure neither publishes a worker index nor stops Envoy publication.
+settings. Neither pushes: each leg writes its image as an OCI archive and hands it over with its
+digest, two artifacts per leg, and docker_push or merge_window_push pushes it on main. Each leg
+hands its digest over as a file of its own because a matrix job output would retain only one
+leg's value. The worker build, push, index and attestation are independent of Envoy's release, so
+a worker build failure neither publishes a worker index nor stops Envoy publication.
 
 ## Why the builder sets provenance-add-gha to false, and its image
 
@@ -261,8 +285,8 @@ refuses to run without ENVOY_SMOKE_IMAGE rather than building one, so dropping t
 lane red instead of restoring that budget silently. `load: true` is Docker's documented
 test-before-push shape, and the only build form .github/scripts/check-image-trigger-paths.sh can
 read. Same Dockerfile, context, builder and LEGION_COMMIT as the docker job's publish step, so each
-leg smoke-tests the platform it pushes, natively, before it pushes it, and the publish step reuses
-this build's layers from the same builder: the job builds the image once.
+leg smoke-tests the platform it hands over, natively, before docker_push pushes it, and the publish
+step reuses this build's layers from the same builder: the job builds the image once.
 
 ## What the smoke test's 5-minute bound covers
 
@@ -275,7 +299,8 @@ a build budget.
 ## What mode=min provenance attaches, and what the two env settings drop
 
 Each image's publish step sets `provenance: mode=min`, which attaches a BuildKit SLSA provenance
-attestation to each platform push. Each image index carries its own legs' attestation manifests.
+attestation to each platform's archive; the push job pushes the archive whole, the attestation
+manifest with it. Each image index carries its own legs' attestation manifests.
 The deployment's verification reads it
 (buildDefinition.externalParameters.request.root.request.args["vcs:revision"]) to map the pinned
 digest back to the legion commit it was built from; provenance: false attached none. The builder's
@@ -296,28 +321,55 @@ GitHub's 10 GB limit. Not a registry cache either: any run holding `packages: wr
 main's attested build would read (GHSA-f2v9-hprr-32q3). Uncached, each leg takes 4.2-5.3 minutes
 (docs/solutions/github/measure-a-build-cache-by-what-a-new-commit-invalidates-and-a-hit-by-same-run-job-reruns-pr2297.md).
 
+## Why the image is pushed by a job of its own, and only on main
+
+A job that runs dependency code holds no write scope, packages: write among them
+(.github/scripts/check-release-credentials.sh): the docker legs run bun, go test and a Dockerfile
+build of the whole module, and with packages: write any of that code could push to every package
+this repository may write. So each leg exports its image as an OCI archive
+(`outputs: type=oci`), records the digest of the archive's one manifest, and uploads both; a push
+job that runs no dependency code downloads them and pushes the archive. The push jobs run only when
+the ref job says the run is on main: a workflow_dispatch from another branch builds and smoke-tests
+and pushes nothing, and .github/workflows/image-candidate.yaml pushes that branch's image once the
+run has ended green (.github/ci-notes/image-candidate.md).
+
+The push is `skopeo copy --all --preserve-digests` from the oci-archive to `<image>@<digest>`,
+by digest and with no tag, as each leg pushed before, and image_index adds the tag. skopeo is the
+runner image's own (Skopeo 1.13.3 on ubuntu-24.04), which the credentials check does not count as
+dependency code; crane would need `./.github/actions/install-crane`, which it does. `--all` copies
+the archive's index, its platform manifest and its attestation manifest; `--preserve-digests`
+refuses any conversion, so the bytes pushed are the bytes the leg built. A destination by digest
+makes skopeo refuse an archive whose manifest has another digest ("Digest of source image's manifest
+would not match destination reference"), and the job then reads the manifest back from the
+registry and hashes it, failing by name when the registry holds other bytes at that digest.
+
 ## Why the digest artifact is not named legion-envoy
 
-The docker legs' digest artifact's name must not start with `legion-envoy-`: release_publish
+No artifact of the image legs may have a name that starts with `legion-envoy-`: release_publish
 downloads `pattern: legion-envoy-*` into the release's assets, and release-push.sh handed refuses
-anything there but the archives. The repository's default retention applies, so a re-run of
-image_index or of one failed leg still finds both legs' digests; the files are empty.
+anything there but the archives. So the digests go as `envoy-image-digest-<arch>` and
+`merge-window-image-digest-<arch>`, and the archives as `envoy-image-oci-<arch>` and
+`merge-window-image-oci-<arch>`. The repository's default retention applies to all of them, so a
+re-run of a failed push job, of an index job or of one failed leg still finds both legs'
+artifacts (docs/solutions/github/an-artifact-a-later-job-reads-keeps-the-default-retention-so-a-re-run-of-failed-jobs-still-finds-it-pr2297.md);
+the digest files are empty.
 
 ## What image_index does, and why it checks each digest
 
 The two index jobs use the same steps, each with its own image name and artifact prefix.
 Each joins its native manifests into a commit-tagged index and passes the index's digest to its
 attestation job. Only the Envoy index is an input to `release_publish`.
+Each needs its image's push job, so it runs on main alone, once both legs are in the registry.
 The index jobs hold `packages: write` and run no dependency code, but their inputs come from jobs that ran dependency code.
 Each index job checks that the two build digests are SHA-256 digests with 64 lowercase hexadecimal digits before passing them to a command.
 It checks the index digest the same way before passing it to the attestation job.
-The jobs use the runner's `docker buildx imagetools`, so they do not check out the repository or set up a builder.
+The jobs use the runner's `docker buildx imagetools`, so they do not check out the repository or set up a builder, and they restore no cache (`cache-mode: none`), as every job that holds a credential.
 
 ## What the image attestation proves, and why attest stays in this file
 
 Each attestation job signs the index produced by its own image lane. The `envoy:<sha>` tag alone
-cannot say which run published an image: a workflow_dispatch
-from any branch pushes one too. The attestation's Sigstore certificate carries this workflow file's
+cannot say which run published an image: any run that holds packages: write can move a tag, and
+image-candidate.yaml tags a branch's image the same way. The attestation's Sigstore certificate carries this workflow file's
 identity, ref and commit from the run's OIDC token, which no workflow edit can change, so a consumer
 accepts a digest only when a run of this file on main built it:
 
@@ -335,7 +387,8 @@ the image index's digest, the one image_index, or merge_window_index for the wor
 with `imagetools create` and a deployment pins; a per-platform manifest's attestation would not
 verify against it. This statement is GitHub's, separate from the BuildKit provenance each image
 leg attaches to its platform (`provenance: mode=min`), which the index carries. A branch dispatch
-attests too, and its certificate names `refs/heads/<branch>`, which the command above refuses.
+attests nothing: its attestation jobs skip with its push jobs, and the candidate image
+image-candidate.yaml pushes for it carries no attestation, which the command above refuses.
 
 ## What release_build builds, and why it decides the version
 
@@ -356,7 +409,8 @@ when another run took it first, publishes nothing and sees to it that a run rele
 ("Confirm the version"). Like build and docker, release_build runs the module's code and holds no
 write scope and no secret: whatever that code does to this VM never meets the deploy key, the write
 token or the OIDC token, which release_publish holds on a VM of its own. Only main releases: a
-workflow_dispatch from any other branch publishes its `envoy:<sha>` image and stops there.
+workflow_dispatch from any other branch builds, smoke-tests and stops there, and
+image-candidate.yaml pushes its `envoy:<sha>` image afterwards.
 
 ## Why the version is read first, before setup-go
 
@@ -411,10 +465,11 @@ steps, so the scopes and the deploy key it holds never meet the code the build j
 
 ## What release_publish needs, and when it runs
 
-docker and image_index publish the immutable `envoy:<sha>` index in parallel with the release jobs,
-outside release_publish's group; release_publish serializes only moving tags and releases. Only main
-moves `latest` or cuts a `legion-envoy-v*` tag and release: a workflow_dispatch from any other
-branch publishes its `envoy:<sha>` image and stops there. `latest` moves whatever release_build did;
+docker_push and image_index publish the immutable `envoy:<sha>` index in parallel with the release
+jobs, outside release_publish's group; release_publish serializes only moving tags and releases.
+Only main pushes, moves `latest` or cuts a `legion-envoy-v*` tag and release: a workflow_dispatch
+from any other branch builds and smoke-tests its images and stops there, and image-candidate.yaml
+pushes its `envoy:<sha>` image once the run has ended green. `latest` moves whatever release_build did;
 the release steps run only on its success and release_names', and once "Confirm the version" finds
 no other run took the version. release_publish needs targets too: it holds contents: write, the
 deploy key and the rest, so it runs no script to derive the image it tags and reads back, and takes
