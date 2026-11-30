@@ -1,7 +1,6 @@
 package backends_test
 
 import (
-	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -111,95 +110,26 @@ func TestEachRegistryFileIsBehindItsStoresTag(t *testing.T) {
 	}
 }
 
-// findModule walks up from the package directory to the first go.mod and reads its module path.
-func findModule() (path, root string, err error) {
-	dir, err := os.Getwd()
-	if err != nil {
-		return "", "", fmt.Errorf("UNKNOWN: working directory: %w", err)
-	}
-	for {
-		modFile := filepath.Join(dir, "go.mod")
-		data, err := os.ReadFile(modFile)
-		if err == nil {
-			path := parseModulePath(data)
-			if path == "" {
-				return "", "", fmt.Errorf("UNKNOWN: %s holds no module directive", modFile)
-			}
-			return path, dir, nil
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return "", "", fmt.Errorf("UNKNOWN: read %s: %w", modFile, err)
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return "", "", errors.New("UNKNOWN: no go.mod found above the package directory")
-		}
-		dir = parent
-	}
-}
+// moduleRoot is the envoy module's root, from this package.
+const moduleRoot = "../../../.."
 
-// parseModulePath reads the module directive's path from go.mod's bytes, supporting bare,
-// double-quoted and backtick-quoted paths. It returns "" when no module directive is found.
-func parseModulePath(data []byte) string {
-	text := strings.TrimPrefix(string(data), "\xef\xbb\xbf")
-	for line := range strings.SplitSeq(text, "\n") {
-		line = strings.TrimSpace(line)
-		rest, ok := strings.CutPrefix(line, "module")
-		if !ok || len(rest) == 0 || (rest[0] != ' ' && rest[0] != '\t') {
-			continue
-		}
-		rest = strings.TrimSpace(rest)
-		if rest == "" || strings.HasPrefix(rest, "//") {
-			continue
-		}
-		switch rest[0] {
-		case '"':
-			escaped := false
-			for i := 1; i < len(rest); i++ {
-				if escaped {
-					escaped = false
-					continue
-				}
-				if rest[i] == '\\' {
-					escaped = true
-					continue
-				}
-				if rest[i] == '"' {
-					if path, err := strconv.Unquote(rest[:i+1]); err == nil {
-						return path
-					}
-					return ""
-				}
-			}
-			return ""
-		case '`':
-			if end := strings.IndexByte(rest[1:], '`'); end >= 0 {
-				if path, err := strconv.Unquote(rest[:end+2]); err == nil {
-					return path
-				}
-			}
-			return ""
-		default:
-			if i := strings.Index(rest, "//"); i >= 0 {
-				rest = rest[:i]
-			}
-			fields := strings.Fields(rest)
-			if len(fields) > 0 {
-				return fields[0]
-			}
-		}
-	}
-	return ""
-}
-
-// module answers the path and the root directory of the module this package is in.
-func module(t *testing.T) (path, root string) {
-	t.Helper()
-	path, root, err := findModule()
+// readModulePath is the module path moduleRoot's go.mod declares.
+func readModulePath() (string, error) {
+	modFile := filepath.Join(moduleRoot, "go.mod")
+	body, err := os.ReadFile(modFile)
 	if err != nil {
-		t.Fatal(err)
+		return "", fmt.Errorf("UNKNOWN: read %s: %w", modFile, err)
 	}
-	return path, root
+	for line := range strings.Lines(string(body)) {
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "module"); ok && rest != "" && (rest[0] == ' ' || rest[0] == '\t') {
+			spelled, _, _ := strings.Cut(rest, "//")
+			if path, err := strconv.Unquote(strings.TrimSpace(spelled)); err == nil {
+				return path, nil
+			}
+			return strings.TrimSpace(spelled), nil
+		}
+	}
+	return "", fmt.Errorf("UNKNOWN: %s holds no module directive", modFile)
 }
 
 // under reports whether path is prefix or a package below it.
@@ -225,37 +155,43 @@ type listedPackage struct {
 	hasDeps    bool
 }
 
+// listing is the module's path, from its go.mod, and its packages, from the shared go list call.
+type listing struct {
+	modulePath string
+	pkgs       []listedPackage
+}
+
 // sharedListing runs go list once per test binary so the store-boundary and binary-dependency tests
 // share one walk of the module graph rather than spawning separate go list processes.
 var sharedListing = sync.OnceValues(loadListing)
 
-// loadListing walks the module's packages once from the module root, requesting each package's
-// direct imports and, for the store binaries, their transitive dependencies in a separate
-// tab-delimited column so .Deps is never read as imports.
-func loadListing() ([]listedPackage, error) {
-	modulePath, root, err := findModule()
+// loadListing reads the module's path from its go.mod, then walks the module's packages once from
+// the module root, requesting each package's direct imports and, for the store binaries, their
+// transitive dependencies in a separate tab-delimited column so .Deps is never read as imports.
+func loadListing() (listing, error) {
+	modulePath, err := readModulePath()
 	if err != nil {
-		return nil, err
+		return listing{}, err
 	}
-	format := fmt.Sprintf(
-		"{{.ImportPath}}\t{{join .Imports \" \"}}{{if or (eq .ImportPath %q) (eq .ImportPath %q)}}\t{{join .Deps \" \"}}{{end}}",
-		modulePath+"/"+storeBinaries[0],
-		modulePath+"/"+storeBinaries[1],
-	)
+	binaries := make([]string, 0, len(storeBinaries))
+	for _, rel := range storeBinaries {
+		binaries = append(binaries, fmt.Sprintf("(eq .ImportPath %q)", modulePath+"/"+rel))
+	}
+	format := "{{.ImportPath}}\t{{join .Imports \" \"}}{{if or " + strings.Join(binaries, " ") + "}}\t{{join .Deps \" \"}}{{end}}"
 	args := []string{"-f", format, "./..."}
 	cmd := exec.Command("go", append([]string{"list"}, args...)...)
-	cmd.Dir = root
+	cmd.Dir = moduleRoot
 	out, err := cmd.Output()
 	if err != nil {
 		var stderr string
 		if exit, ok := err.(*exec.ExitError); ok {
 			stderr = string(exit.Stderr)
 		}
-		return nil, fmt.Errorf("go list %s: %v: %s", strings.Join(args, " "), err, stderr)
+		return listing{}, fmt.Errorf("go list %s: %v: %s", strings.Join(args, " "), err, stderr)
 	}
 	trimmed := strings.TrimRight(string(out), "\r\n")
 	if trimmed == "" {
-		return nil, nil
+		return listing{modulePath: modulePath}, nil
 	}
 	lines := strings.Split(trimmed, "\n")
 	pkgs := make([]listedPackage, 0, len(lines))
@@ -264,7 +200,6 @@ func loadListing() ([]listedPackage, error) {
 		if line == "" {
 			continue
 		}
-		// Split strictly on tabs so a binary's .Deps column is never read as direct imports.
 		parts := strings.Split(line, "\t")
 		pkg := listedPackage{importPath: parts[0]}
 		if len(parts) >= 2 {
@@ -276,17 +211,18 @@ func loadListing() ([]listedPackage, error) {
 		}
 		pkgs = append(pkgs, pkg)
 	}
-	return pkgs, nil
+	return listing{modulePath: modulePath, pkgs: pkgs}, nil
 }
 
-// moduleListing answers the memoised module package listing, failing t if the shared walk failed.
-func moduleListing(t *testing.T) []listedPackage {
+// moduleListing answers the module's path and its memoised package listing, failing t if the
+// shared walk failed.
+func moduleListing(t *testing.T) (modulePath string, pkgs []listedPackage) {
 	t.Helper()
-	pkgs, err := sharedListing()
+	listed, err := sharedListing()
 	if err != nil {
 		t.Fatalf("%v", err)
 	}
-	return pkgs
+	return listed.modulePath, listed.pkgs
 }
 
 // TestEachStoreStaysInItsPackage (c-store-boundary): no package of the module but a store's own
@@ -294,13 +230,12 @@ func moduleListing(t *testing.T) []listedPackage {
 // package or one of its ServiceSDKs, so a store's code and its SDK enter a binary through the
 // registry alone, and a build tag that leaves the store out leaves them out.
 func TestEachStoreStaysInItsPackage(t *testing.T) {
-	modulePath, _ := module(t)
 	all := backends.All()
 	if len(all) == 0 {
 		t.Fatal("the registry holds no store")
 	}
+	modulePath, pkgs := moduleListing(t)
 	registry := modulePath + "/internal/cipher/secretstore/backends"
-	pkgs := moduleListing(t)
 	if len(pkgs) < 10 {
 		t.Fatalf("go list listed %d packages of the module; the walk read nothing", len(pkgs))
 	}
@@ -325,8 +260,7 @@ func TestEachStoreStaysInItsPackage(t *testing.T) {
 // TestNoBinaryLinksATestSupportPackage: neither binary that carries a store (cipherd, agent-secrets)
 // links a test-support package, whose fakes stand in for a store.
 func TestNoBinaryLinksATestSupportPackage(t *testing.T) {
-	modulePath, _ := module(t)
-	pkgs := moduleListing(t)
+	modulePath, pkgs := moduleListing(t)
 	byPath := make(map[string]listedPackage, len(pkgs))
 	for _, pkg := range pkgs {
 		byPath[pkg.importPath] = pkg

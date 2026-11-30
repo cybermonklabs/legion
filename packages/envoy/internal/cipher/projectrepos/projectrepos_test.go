@@ -207,7 +207,7 @@ func TestProjectRepositoriesClientGivesUpAfterTwoSeconds(t *testing.T) {
 	}
 	fake.Advance(projectrepos.Timeout)
 	r := testwait.Receive(t, "the read, once the fake clock reached its timeout", done)
-	if r.err == nil || r.got != nil || !errors.Is(r.err, dispatchread.ErrNoAnswer) {
+	if r.got != nil || !errors.Is(r.err, dispatchread.ErrNoAnswer) {
 		t.Fatalf("Repositories(PRIV) from a Dispatch that never answers = %q, %v; want dispatchread.ErrNoAnswer and no list", r.got, r.err)
 	}
 }
