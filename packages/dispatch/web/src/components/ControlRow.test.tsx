@@ -1879,7 +1879,15 @@ test("the bar sizes every slot, leaving the page's size to choose side padding",
 /** A phone's row (`ControlRowProps`'s `phone`): a bar of the page's own that draws the search box
  *  the row hands it and spreads the row's props on its Options control, chips that each take
  *  themselves away, and page controls that do too, as the Inbox's Mark all read does. */
-function PhoneRow({ main, names }: { main?: BarActionProps; names: readonly string[] }) {
+function PhoneRow({
+  label = "Options",
+  main,
+  names,
+}: {
+  label?: string;
+  main?: BarActionProps;
+  names: readonly string[];
+}) {
   const [on, setOn] = useState(names);
   const [markAll, setMarkAll] = useState(true);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -1903,13 +1911,13 @@ function PhoneRow({ main, names }: { main?: BarActionProps; names: readonly stri
         bar: ({ main, options, search }) => (
           <header data-testid="bar">
             {search}
-            <button {...options} aria-label="Options" type="button">
-              Options
+            <button {...options} type="button">
+              {label}
             </button>
             {main}
           </header>
         ),
-        label: "Options",
+        label,
         lead: <a href="/answers">Answered by you</a>,
       }}
       search={{ label: "Search", onChange: () => undefined, value: "" }}
@@ -1932,6 +1940,27 @@ function PhoneRow({ main, names }: { main?: BarActionProps; names: readonly stri
     />
   );
 }
+
+test("Inbox options names its panel in aria-controls only while the panel is drawn", async () => {
+  const user = userEvent.setup();
+  const name = "Inbox options";
+  const view = render(<PhoneRow label={name} names={[]} />);
+  try {
+    const options = screen.getByRole("button", { name });
+    expect(options.getAttribute("aria-controls")).toBeNull();
+
+    await user.click(options);
+    const panel = screen.getByRole("dialog", { name });
+    expect(panel.id).not.toBe("");
+    expect(options).toHaveAttribute("aria-controls", panel.id);
+
+    await user.keyboard("{Escape}");
+    expect(panel).not.toBeInTheDocument();
+    expect(options.getAttribute("aria-controls")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
 
 // On a phone the page's bar holds the search box the row hands it. Its other slots - the switch,
 // the trigger, the actions and the display menu - stand in the panel the bar's control opens,

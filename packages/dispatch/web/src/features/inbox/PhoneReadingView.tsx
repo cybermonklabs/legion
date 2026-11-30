@@ -143,7 +143,7 @@ export function PhoneReadingView({
     [closeMenu, openMenu]
   );
   // A panel a control of More opens - a Snooze's list - is part of More while it stands open
-  // (`HoldsPanels`, which the head draws its controls in), so a pick in it leaves More open with
+  // (`EnclosingPanel`, which the head draws its controls in), so a pick in it leaves More open with
   // the control's refusal and its Retry in sight.
   const holdPanels = usePanelDismiss({
     onOpenChange: onMenuOpenChange,

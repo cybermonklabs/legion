@@ -285,10 +285,10 @@ export interface PhoneRowParts {
   /** The row's main action as a filled icon, which the phone bar draws last. */
   readonly main: ReactNode;
   /** What the bar spreads on its control that opens the panel the row's first line stands in,
-   *  which is that panel's anchor: it names the panel it opens and says whether it is open, and
-   *  a press opens it or shuts it. */
+   *  which is that panel's anchor: it names the panel while open and says whether it is open.
+   *  A press opens it or shuts it. */
   readonly options: {
-    readonly "aria-controls": string;
+    readonly "aria-controls"?: string;
     readonly "aria-expanded": boolean;
     readonly "aria-haspopup": "dialog";
     readonly onClick: () => void;
@@ -869,7 +869,7 @@ export function ControlRow<TData = unknown>({
   const phoneBar = phone?.bar({
     main: mainAction,
     options: {
-      "aria-controls": optionsId,
+      "aria-controls": optionsOpen ? optionsId : undefined,
       "aria-expanded": optionsOpen,
       "aria-haspopup": "dialog",
       onClick: () => setOptionsOpen((was) => !was),

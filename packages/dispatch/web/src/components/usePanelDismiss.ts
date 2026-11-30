@@ -1,13 +1,6 @@
-import {
-  createElement,
-  type ReactNode,
-  type RefObject,
-  useCallback,
-  useEffect,
-  useState,
-} from "react";
+import { type RefObject, useCallback, useEffect, useState } from "react";
 
-import { EnclosingPanel, type HoldPanel } from "./panel-nesting";
+import type { HoldPanel } from "./panel-nesting";
 
 export interface PanelDismissOptions {
   /** Closing the panel, which is the host's state: the hook never holds `open` of its own. */
@@ -31,7 +24,7 @@ export interface PanelDismissOptions {
  * is portalled to the body (`AnchoredPanel`), outside this panel's element, and a press there is
  * no press outside this panel: the reader picking a value is still in the panel they picked it
  * from. The hook answers what counts such a panel (`HoldPanel`), which the host hands the
- * controls that open one (`HoldsPanels`). Escape in that panel is that panel's own, which stops
+ * controls that open one (`EnclosingPanel`). Escape in that panel is that panel's own, which stops
  * it before it reaches this one.
  *
  * The listeners are only attached while `open`, so a closed panel costs nothing.
@@ -78,16 +71,4 @@ export function usePanelDismiss({
     };
   }, [inner, onOpenChange, open, panelRef, triggerRef]);
   return hold;
-}
-
-/** Counts every panel opened from inside `children` (`AnchoredPanel`) as part of the popover
- *  whose `usePanelDismiss` handed out `hold`, for as long as it stands open. */
-export function HoldsPanels({
-  children,
-  hold,
-}: {
-  children: ReactNode;
-  hold: HoldPanel;
-}): ReactNode {
-  return createElement(EnclosingPanel.Provider, { value: hold }, children);
 }
