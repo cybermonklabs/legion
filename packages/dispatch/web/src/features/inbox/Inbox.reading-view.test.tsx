@@ -294,11 +294,11 @@ test("below 1280 px a short row's checkbox marks the row without opening it, and
 });
 
 // Below 1280 px with a row open, the page hides the list under the row's reading view, so the
-// selection bar's hand-off reads the view. Clear selection lands the focus on the view's own
-// checkbox for the open row, and not on a checkbox in the hidden list, from which a browser drops
-// the focus to the page's body: with the open row marked last, and with another row, hidden in the
+// selection bar's hand-off reads the view. Clear selection lands the focus on the view's scroller
+// for the open row, and not on a checkbox in the hidden list, from which a browser drops the
+// focus to the page's body: with the open row marked last, and with another row, hidden in the
 // list, marked last.
-test("below 1280 px with a row open and a row marked, Clear selection on the bar lands the focus on the reading view's own checkbox", async () => {
+test("below 1280 px with a row open and a row marked, Clear selection on the bar lands the focus on the reading view's scroller", async () => {
   const user = userEvent.setup();
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
@@ -420,7 +420,7 @@ const SNOOZED_ROWS = [
 
 /** Opens `ask-b` of `SNOOZED_ROWS`, marks it in its reading view, and picks the bar's Snooze,
  *  whose write `serveHeldSnoozes` holds: the bar stays up, and the row stays drawn in its view,
- *  while the write is out. Answers the row's mark in its view. */
+ *  while the write is out. Answers the view's scroller. */
 async function snoozeOpenRow(user: UserEvent): Promise<HTMLElement> {
   await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
   await user.click(shortRow("ask-b"));
@@ -509,10 +509,10 @@ async function markOpenThread(user: UserEvent): Promise<HTMLElement> {
 // Dismiss of the open row takes the row off the list, and the commit that does draws the list for
 // that one commit, before the selection is handed on to the next row, whose view hides the list
 // again in the commit after. The hand-off reads the open row from the selection, so its landing
-// waits through that commit and is made on the next row's own mark in its view. At 390 px the bar
-// stands under the header and no foot pass is pending, so a landing is made in the commit that
-// asks for it.
-test("at 390 px the bar's Dismiss of the open row lands on the next row's own mark in its reading view, never in the hidden list", async () => {
+// waits through that commit and is made on the next row's view's scroller. At 390 px the bar
+// stands at the foot (`SelectionBar`'s `foot`), and with no float on the page no foot pass is
+// pending, so a landing is made in the commit that asks for it.
+test("at 390 px the bar's Dismiss of the open row lands on the next row's view's scroller, never in the hidden list", async () => {
   const user = userEvent.setup();
   const width = movableReadingPaneWidth(390);
   const threads = serveThreads();
@@ -539,9 +539,9 @@ test("at 390 px the bar's Dismiss of the open row lands on the next row's own ma
 
 // The same for the bar's Snooze of the open row: the bar stays up and the row stays drawn in its
 // view while the write is out, and the commit the write lands in takes the row and the bar away
-// together and draws the list for that one commit. The landing is made on the next row's own mark
-// in its view.
-test("at 390 px the bar's Snooze of the open row lands on the next row's own mark in its reading view once the write lands, never in the hidden list", async () => {
+// together and draws the list for that one commit. The landing is made on the next row's view's
+// scroller.
+test("at 390 px the bar's Snooze of the open row lands on the next row's view's scroller once the write lands, never in the hidden list", async () => {
   const user = userEvent.setup();
   const width = movableReadingPaneWidth(390);
   const snoozes = serveHeldSnoozes(SNOOZED_ROWS);
@@ -565,16 +565,16 @@ test("at 390 px the bar's Snooze of the open row lands on the next row's own mar
   }
 });
 
-// The bar's Dismiss of the open row goes with the bar, parks the focus on the row's own mark in its
+// The bar's Dismiss of the open row goes with the bar, parks the focus on the scroller of the row's
 // reading view while the row is still drawn, and owes the landing. Here the press's own apply waits
 // on the reads it cancels (`useInboxDismiss`), so the row stays drawn in its view while the reader
 // acts. Their wheel or key there is their act, read once it has been answered: it leaves the focus
 // in the view, which is the open row for where the focus stands (`MarkedList`'s `row`), and that
 // row is leaving, so the landing is owed again. The apply then takes the row away and its view
-// with it, which drops the focus onto the body, and the landing is made on the next row's own mark
-// in its view.
+// with it, which drops the focus onto the body, and the landing is made on the next row's view's
+// scroller.
 test.each(["a wheel", "a key"] as const)(
-  "at 390 px, with the landing of the bar's Dismiss of the open row owed, %s in the row's reading view owes it again, made on the next row's mark once the row goes",
+  "at 390 px, with the landing of the bar's Dismiss of the open row owed, %s in the row's reading view owes it again, made on the next row's view's scroller once the row goes",
   async (reader) => {
     const user = userEvent.setup();
     const width = movableReadingPaneWidth(390);
@@ -593,7 +593,8 @@ test.each(["a wheel", "a key"] as const)(
         } else {
           await user.keyboard("{ArrowDown}");
         }
-        // Read once the act has been answered: the focus is still on the mark, in the leaving row.
+        // Read once the act has been answered: the focus is still on the view's scroller, in the
+        // leaving row.
         await afterFrameAndTasks();
         expect(placeOf(document.activeElement)).toBe(placeOf(mark));
         expect(viewRow()).toBe("reply:c2");
@@ -616,13 +617,13 @@ test.each(["a wheel", "a key"] as const)(
 );
 
 // The bar's Snooze of the open row keeps the bar up while its write is out, with the row still
-// drawn in its reading view. The reader unticks the row's own mark there with a click, which
-// leaves the focus on it, in a row the press names as leaving: the view is that row for where the
-// focus stands (`MarkedList`'s `row`). The write lands and takes the row, its view and the bar
-// away in one commit, which drops the focus onto the body before the bar's going can read it. The
-// hand-off remembered the mark in its leaving row, so the going owes the landing, and it is made
-// on the next row's own mark in its view.
-test("at 390 px, with the bar's Snooze of the open row out, an untick of the row's mark in its reading view owes the landing, made on the next row's mark once the row goes", async () => {
+// drawn in its reading view. The reader presses x on the view's scroller, which unticks the open
+// row and leaves the focus on the scroller, in a row the press names as leaving: the view is that
+// row for where the focus stands (`MarkedList`'s `row`). The write lands and takes the row, its
+// view and the bar away in one commit, which drops the focus onto the body before the bar's going
+// can read it. The hand-off remembered the scroller in its leaving row, so the going owes the
+// landing, and it is made on the next row's view's scroller.
+test("at 390 px, with the bar's Snooze of the open row out, an x on the view's scroller that unticks the open row owes the landing, made on the next row's view's scroller once the row goes", async () => {
   const user = userEvent.setup();
   const width = movableReadingPaneWidth(390);
   const snoozes = serveHeldSnoozes(SNOOZED_ROWS);
@@ -730,14 +731,15 @@ function rest(): void {
 // The bar's Dismiss of the open row and of another marked row, while the pointer travels over the
 // list the reading view hides: the list keeps the read it drew while the pointer moves
 // (`useMotionHold`), so both rows stay drawn, the open one in its view, while the write is out and
-// after it lands. The bar's going parks the focus on the open row's own mark and owes the landing,
-// and the reader's wheel or key there owes it again. Dispatch takes the write, and the Dismiss
-// names its rows until the page no longer draws them (`forgetDismissed`). The pointer rests, the
-// list lets both rows go, and the selection is handed on to the next row only in the commit after
-// that one. The open row stays named leaving until then, so the landing waits for the next row's
-// view and is made on that row's own mark, and the focus is never left on the page's body.
+// after it lands. The bar's going parks the focus on the open row's view's scroller and owes the
+// landing, and the reader's wheel or key there owes it again. Dispatch takes the write, and the
+// Dismiss names its rows until the page no longer draws them (`forgetDismissed`). The pointer
+// rests, the list lets both rows go, and the selection is handed on to the next row only in the
+// commit after that one. The open row stays named leaving until then, so the landing waits for
+// the next row's view and is made on that view's scroller, and the focus is never left on the
+// page's body.
 test.each(["no act", "a wheel", "a key"] as const)(
-  "at 390 px, with the bar's Dismiss of the open row and another row out while the pointer travels, %s, the write landing and the rows going lands the focus on the next row's own mark in its reading view, never on the body",
+  "at 390 px, with the bar's Dismiss of the open row and another row out while the pointer travels, %s, the write landing and the rows going lands the focus on the next row's view's scroller, never on the body",
   async (reader) => {
     const user = userEvent.setup();
     const width = movableReadingPaneWidth(390);
@@ -758,7 +760,8 @@ test.each(["no act", "a wheel", "a key"] as const)(
         await user.keyboard("{ArrowDown}");
       }
       travel();
-      // Read once the act has been answered: the focus is still on the mark, in the leaving row.
+      // Read once the act has been answered: the focus is still on the view's scroller, in the
+      // leaving row.
       await afterFrameAndTasks();
       travel();
       expect(placeOf(document.activeElement)).toBe(placeOf(mark));
@@ -833,10 +836,10 @@ test("at 390 px the open row another device dismissed is named leaving by nothin
 
 // A refused Dismiss of the open row ends the row's name at the refusal: the rollback puts the rows
 // back, the reading view still shows the row, and the landing the bar's going owed is made then,
-// on the row's own mark there. Nothing is owed after it: a focus the page drops onto the body is
-// left there by the commits that follow, where a landing still owed would park it on the mark
+// on the view's scroller there. Nothing is owed after it: a focus the page drops onto the body is
+// left there by the commits that follow, where a landing still owed would park it on the scroller
 // again.
-test("at 390 px a refused Dismiss of the open row ends its name at the refusal: the landing is made on the row's own mark in its reading view, and nothing is owed after it", async () => {
+test("at 390 px a refused Dismiss of the open row ends its name at the refusal: the landing is made on the scroller of the row's reading view, and nothing is owed after it", async () => {
   const user = userEvent.setup();
   const width = movableReadingPaneWidth(390);
   const threads = serveHeldDismiss();
@@ -1973,7 +1976,9 @@ interface HeldOpenRow {
   /** Lets the press take the open row away, and waits until the reading view shows the next row.
    *  A second call does nothing more. */
   readonly letGo: () => Promise<void>;
-  /** The open row's own mark in its reading view. */
+  /** What the hand-off parks the focus on for the open row: at 390 px the scroller of its reading
+   *  view (`owedOpenRow`, `snoozedOpenRow`), and at 1440 px its own checkbox in the list beside the
+   *  column (`snoozedSelectedRow`). */
   readonly mark: HTMLElement;
   /** The row the reading view shows once the open row has gone. */
   readonly next: string;
@@ -1996,7 +2001,8 @@ type ViewReader = (user: UserEvent, held: HeldOpenRow) => Promise<void>;
 // act of the reader's sent as an engine sends it (`useLastMarkedPlace`'s doc states each rule).
 // Below 1280 px with a row open the view stands in the list's place, and the hand-off reads the
 // open row alone: the view is that row for where the focus stands (`MarkedList`'s `row`), its
-// own mark is the row's mark, and its landing is made on the next row's own mark in its view.
+// scroller stands where the row's mark would, and its landing is made on the next row's view's
+// scroller.
 describe("the selection bar's hand-off over the Inbox reading view at 390 px, by each rule and each kind of the reader's act", () => {
   /** What each case puts back as it ends, last first. */
   const restores: (() => unknown)[] = [];
@@ -2008,7 +2014,7 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
   /** The middle of three threads opened and marked in its reading view (`markOpenThread`), and
    *  the bar's Dismiss pressed over it with the press's own apply held on the reads it cancels
    *  (`useInboxDismiss`): the bar goes, the row stays drawn in its view, named leaving, and the
-   *  bar's hand-off parks the focus on the row's own mark there and owes its landing until
+   *  bar's hand-off parks the focus on the view's scroller there and owes its landing until
    *  `letGo` lets the apply take the row away. Where `roots` says so, each thread's root is read,
    *  so the view draws the thread's reply box after its scroller in the Tab order
    *  (`serveThreads`). */
@@ -2073,9 +2079,9 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
   }
 
   // Owed, parked: the bar goes while the open row is still drawn in its view. The focus its
-  // going dropped onto the body is parked with no scroll on the row's own mark in its view, the
-  // mark of the row marked last, and nothing else is focused while the row is drawn.
-  test("Owed: the bar gone while the open row is drawn parks the focus on that row's own mark in its view, with no scroll", async () => {
+  // going dropped onto the body is parked with no scroll on the view's scroller, which stands for
+  // the row marked last, and nothing else is focused while the row is drawn.
+  test("Owed: the bar gone while the open row is drawn parks the focus on the scroller of that row's view, with no scroll", async () => {
     const user = userEvent.setup();
     const held = await owedOpenRow(user);
     const parkedOn = held.focused.at(-1);
@@ -2091,8 +2097,8 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
   });
 
   // Landed: once the open row has gone and the selection has been handed on, the landing is made
-  // on the next row's own mark in its view, never in the list the view hides.
-  test("Landed: once the open row has gone, the focus lands on the next row's own mark in its view, never in the hidden list", async () => {
+  // on the next row's view's scroller, never in the list the view hides.
+  test("Landed: once the open row has gone, the focus lands on the next row's view's scroller, never in the hidden list", async () => {
     const user = userEvent.setup();
     const held = await owedOpenRow(user);
     const focus = recordFocus();
@@ -2158,7 +2164,7 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
   // The open row is a row: a focus anywhere in the view is a focus in the open row. The reader's
   // Shift+Tab takes the focus from the parked mark onto the view head's Dismiss, a control of the
   // view that is no mark: read once the key has been answered, it stands in the open row, which is
-  // leaving, so the landing is owed again, and is made on the next row's own mark in its view.
+  // leaving, so the landing is owed again, and is made on the next row's view's scroller.
   test("the open row is a row: Shift+Tab from the parked mark onto the view head's Dismiss leaves the focus in the open row, and the landing is made in the next row's view", async () => {
     const user = userEvent.setup();
     const held = await owedOpenRow(user);
@@ -2178,7 +2184,7 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
   // Cancelled: the reader's own act ends what is owed, and is read once the page has answered it.
   // Where it leaves the focus in the open row - on the parked mark, or on another control of the
   // view a key moved it to - or on the body because the control it was on went with the view,
-  // the landing stays owed, and is made on the next row's own mark in its view. The Tab forward is
+  // the landing stays owed, and is made on the next row's view's scroller. The Tab forward is
   // read on a thread whose view draws its reply box after the scroller in the Tab order
   // (`roots`), so the next control of the view is that box.
   const stillOwed: readonly (readonly [string, ViewReader, boolean?])[] = [
@@ -2435,8 +2441,8 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
   // is out. One press on it, held 100 ms as a hand holds it, after which the engine leaves the
   // focus on the body, as WebKit does after a click on a button, takes nothing but the hold, and
   // the bar's pick stays the cause: once the write lands and the bar goes with the row, the focus
-  // lands on the next row's own mark in its view.
-  test("a press on the view head's Snooze, which the bar's Snooze holds, counts as the bar's: the focus lands on the next row's own mark once the write lands", async () => {
+  // lands on the next row's view's scroller.
+  test("a press on the view head's Snooze, which the bar's Snooze holds, counts as the bar's: the focus lands on the next row's view's scroller once the write lands", async () => {
     const user = userEvent.setup();
     const held = await snoozedOpenRow(user);
     const snooze = within(screen.getByTestId("inbox-reading-view")).getByLabelText(
@@ -2453,7 +2459,7 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
   // leaving, is remembered from the focus events. The bar's Snooze lands, and its answer takes the
   // row, its view and the bar away in one commit, the focus with the view onto the body before the
   // bar's going can read it there: the remembered control has left the page, so the going owes the
-  // landing, made on the next row's own mark in its view.
+  // landing, made on the next row's view's scroller.
   const remembered: readonly (readonly [string, ViewReader])[] = [
     [
       "x on the view's scroller, which unticks the open row",
@@ -2464,7 +2470,7 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
       },
     ],
     [
-      "⌘C on the row's own mark in its view, whose keyup never comes",
+      "⌘C on the view's scroller, whose keyup never comes",
       async (_user, held) => {
         act(() => held.mark.focus());
         metaKeyDown(held.mark, "c", "KeyC");
@@ -2472,13 +2478,13 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
       },
     ],
     [
-      "a press on the row's own mark in its view that the engine cancels",
+      "a press on the view's scroller that the engine cancels",
       async (_user, held) => {
         await pressFor100ms(held.mark, held.mark, "pointercancel");
       },
     ],
     [
-      "a wheel over the focused mark of the row in its view",
+      "a wheel over the view's scroller while it holds the focus",
       async (_user, held) => {
         act(() => held.mark.focus());
         act(() => {
@@ -2488,20 +2494,20 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
       },
     ],
     [
-      "the focused mark of the row in its view taken out of the page with the engine's focusout (Chromium, WebKit)",
+      "the view's scroller, holding the focus, taken out of the page with the engine's focusout (Chromium, WebKit)",
       async (_user, held) => {
         act(() => held.mark.focus());
         restores.push(blurOnRemoval());
       },
     ],
     [
-      "the focused mark of the row in its view taken out of the page with no focusout (Firefox)",
+      "the view's scroller, holding the focus, taken out of the page with no focusout (Firefox)",
       async (_user, held) => {
         act(() => held.mark.focus());
       },
     ],
     [
-      "a window blur with the focus on the row's own mark in its view",
+      "a window blur with the focus on the view's scroller",
       async (_user, held) => {
         act(() => held.mark.focus());
         act(() => {

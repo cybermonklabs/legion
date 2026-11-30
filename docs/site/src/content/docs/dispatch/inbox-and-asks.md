@@ -243,7 +243,7 @@ is read or it is not.
 
 To snooze several asks at once, tick each row's checkbox, or press `x` on the row the right
 column is showing (on the focused row where there is no second column). A bar appears over the
-list, at the foot of the window (at its top on a phone), so no row moves: it reads `3 selected`,
+list, at the foot of the window, so no row moves: it reads `3 selected`,
 with the same four choices and **Clear selection**. If the server refuses some of them, the bar
 says how many and why, and those rows stay ticked. Press `Escape` with no row focused to drop
 every tick.
