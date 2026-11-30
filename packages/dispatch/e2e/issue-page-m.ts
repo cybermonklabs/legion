@@ -7,7 +7,7 @@ import type {
 import { expect, type Locator, type Page, type Request, type Response } from "@playwright/test";
 
 import { routeUrl } from "../web/src/api/paths";
-import type { GraphReferences } from "../web/src/api/types";
+import type { GraphReferences, HandoffBodies } from "../web/src/api/types";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { issueProject } from "../web/src/lib/issue-key";
@@ -19,7 +19,7 @@ import { settledState } from "./settled";
 
 /**
  * What the rows of `e2e/issue-page-m.e2e.ts` read of Details on the new issue page: the
- * history, the steps under it, the facts of the focused row, and the way to them;
+ * history, the runs and the handoffs it holds, the facts of the focused row, and the way to them;
  * `putStepExperiment` and `putPlan`, the two writes of their seeds that `e2e/api.ts` has no
  * wrapper for; `referencesTo`, the read of what references a node that a seed waits on;
  * `daemonOf`, the Legion daemon of a project as their seed's writes name it; and
@@ -51,14 +51,20 @@ import { settledState } from "./settled";
  *   references the row is `[data-node-references]` (`node-references/NodeReferences.tsx`).
  * - **The people** in the People section: "Subscribers" and the row
  *   `[data-details-row="collaborators"]` (`details-more.tsx`).
- * - **The steps** `[data-testid="issue-steps"]`, a `section` named "Steps" under the history
- *   (`DetailsSteps.tsx`): its heading "Steps (<runs>)", under it the line `[data-step-variant]`
- *   where the newest run names an experiment, each task a `section` "Task <task>"
- *   `[data-step-task="<task>"]` with its `h3`, then the line of the tasks it needs
- *   `[data-step-needs]`, the list of the steps the plan gives it `[data-step-planned]`, and its
- *   runs, or the line `[data-step-no-run]` where none of its steps has run; each run
- *   `[data-step-run="<record id>"]`, and each of a run's labelled values
- *   `[data-step-field="<field>"]`, its label the `dt` and its value the `dd`.
+ * - **The runs and the handoffs**, entries of the history (`history-entries.tsx`): under the
+ *   history's heading the line `[data-step-variant]` where the newest run names an experiment;
+ *   then, still above the entries, each task the plan says something of or none of whose steps
+ *   has run a `section` "Task <task>" `[data-step-task="<task>"]` with its `h3`
+ *   (`history-tasks.tsx`), holding the line of the tasks it needs `[data-step-needs]`, the list of
+ *   the steps the plan gives it `[data-step-planned]`, and the line `[data-step-no-run]` where
+ *   none of its steps has run; each run `[data-step-run="<record id>"]`, each of its labelled
+ *   values `[data-step-field="<field>"]`, its label the `dt` and its value the `dd`; each
+ *   handoff, in its own entry or in its run's, its line `[data-handoff-line="<id>"]`, then a
+ *   `span` holding its fold control (a button carrying `aria-expanded`) and its fields
+ *   `[data-handoff-field="<key>"]`, a list in them an `ol`, an object a `dl` of
+ *   `[data-handoff-key="<key>"]`. The entry a handoff's page address names carries
+ *   `aria-current="true"`, and an address of no handoff of the issue draws
+ *   `[data-handoff-missing]` under the heading.
  */
 
 /** The issue's history, in Details. */
@@ -141,9 +147,9 @@ export function historyShowMoreState(page: Page): Promise<HistoryShowMoreState> 
 }
 
 /** Fails where `state`, what the history's Show more says (`historyShowMoreState`), is no number
- *  (`uncounted`) or "0+" (`stopped`), with the message of that one: the history says how many
- *  entries are left while any may be, and its first view and each press read on until more
- *  entries are read than they draw. */
+ *  (`uncounted`) or "0+" (`stopped`), with the message of that one: at an address that names no
+ *  entry older than the log read so far, the history says how many entries are left while any
+ *  may be, and its first view and each press read on until more entries are read than they draw. */
 export function expectShowMoreCounts(
   state: HistoryShowMoreState,
   messages: { readonly stopped: string; readonly uncounted: string }
@@ -321,19 +327,198 @@ export async function expectDashboardDrawn(page: Page, what: string): Promise<vo
   ).toBeVisible();
 }
 
-/** The runs of the issue's steps, under the history in Details. */
-export function stepsSection(page: Page): Locator {
-  return marginShell(page).getByTestId("issue-steps");
-}
-
-/** One run of the steps, by its record's id. */
+/** One run of the issue's steps, by its record's id: its entry in the history. */
 export function stepRun(page: Page, id: string): Locator {
-  return stepsSection(page).locator(`[data-step-run="${id}"]`);
+  return historyPanel(page).locator(`[data-step-run="${id}"]`);
 }
 
-/** The group of one task of the steps, by the task. */
+/** The ids of the runs the history draws, newest first. */
+export function historyRuns(page: Page): Promise<string[]> {
+  return historyPanel(page)
+    .locator("[data-step-run]")
+    .evaluateAll((runs) => runs.map((run) => run.getAttribute("data-step-run") ?? ""));
+}
+
+/** The group of one task under the history's heading, above its entries, by the task. */
 export function stepTask(page: Page, task: string): Locator {
-  return stepsSection(page).locator(`[data-step-task="${task}"]`);
+  return historyPanel(page).locator(`[data-step-task="${task}"]`);
+}
+
+/** The entries of the runs of one task in the history, by the task each entry names. */
+export function taskRuns(page: Page, task: string): Locator {
+  return historyPanel(page)
+    .locator("[data-step-run]")
+    .filter({
+      has: page.locator('[data-step-field="task"] > dd', {
+        hasText: new RegExp(`^${literally(task)}$`, "u"),
+      }),
+    });
+}
+
+/** The line of handoff `id` in the history, in its own entry or in its run's: when, who, its
+ *  phase and its version. */
+export function handoffLineOf(page: Page, id: string): Locator {
+  return historyPanel(page).locator(`[data-handoff-line="${id}"]`);
+}
+
+/** The control that folds handoff `id`'s fields and opens them again. */
+export function handoffFoldControl(page: Page, id: string): Locator {
+  return historyPanel(page).locator(`[data-handoff-line="${id}"] ~ span > button[aria-expanded]`);
+}
+
+/** Handoff `id`'s fields, as the history draws them open. */
+export function handoffFieldsOf(page: Page, id: string): Locator {
+  return historyPanel(page).locator(`[data-handoff-line="${id}"] ~ span [data-handoff-field]`);
+}
+
+/** One read of an issue's handoff bodies the page sent (`GET /api/v1/issues/<key>/handoffs/bodies`),
+ *  as `holdBodiesReads` holds it. */
+export interface HeldBodiesRead {
+  /** When its answer reached the page, by the row's clock, or undefined while it is held or out. */
+  readonly answeredAt: () => number | undefined;
+  /** The ids it asks for, in the order asked. */
+  readonly ids: readonly string[];
+  /** The ids its answer left (`left`), or undefined while it is held or out. */
+  readonly left: () => readonly string[] | undefined;
+  /** Lets it through to the server, and resolves once its answer has reached the page. */
+  readonly release: () => Promise<void>;
+  /** When the page sent it, by the row's clock. */
+  readonly sentAt: number;
+}
+
+/** Holds each read of issue `key`'s handoff bodies the page sends from the call on until the row
+ *  releases it (`HeldBodiesRead`), or, once `passAll` is called, lets each through as it comes,
+ *  the ones held then among them. `reads` lists them in the order sent, and `sentBy(index,
+ *  deadline)` answers read `index` of them as soon as the page sends it, or undefined where the
+ *  page has not sent it by `deadline`, a time by the row's clock. */
+export async function holdBodiesReads(
+  page: Page,
+  key: string
+): Promise<{
+  readonly passAll: () => void;
+  readonly reads: readonly HeldBodiesRead[];
+  readonly sentBy: (index: number, deadline: number) => Promise<HeldBodiesRead | undefined>;
+}> {
+  const reads: HeldBodiesRead[] = [];
+  const gates: (() => void)[] = [];
+  const waiting: (() => void)[] = [];
+  let passing = false;
+  const path = `/api/v1/issues/${key}/handoffs/bodies`;
+  await page.route(
+    (url) => url.pathname === path,
+    async (route) => {
+      const gate = Promise.withResolvers<void>();
+      const answered = Promise.withResolvers<void>();
+      let answeredAt: number | undefined;
+      let left: readonly string[] | undefined;
+      reads.push({
+        answeredAt: () => answeredAt,
+        ids: (new URL(route.request().url()).searchParams.get("ids") ?? "").split(","),
+        left: () => left,
+        release: async () => {
+          gate.resolve();
+          await answered.promise;
+        },
+        sentAt: Date.now(),
+      });
+      for (const wake of waiting.splice(0)) wake();
+      gates.push(gate.resolve);
+      if (passing) gate.resolve();
+      await gate.promise;
+      const response = await route.fetch();
+      await route.fulfill({ response });
+      answeredAt = Date.now();
+      const answer: HandoffBodies = await response.json();
+      left = answer.left ?? [];
+      answered.resolve();
+    }
+  );
+  return {
+    passAll: () => {
+      passing = true;
+      for (const open of gates) open();
+    },
+    reads,
+    sentBy: async (index, deadline) => {
+      while (reads[index] === undefined && Date.now() < deadline) {
+        const sent = Promise.withResolvers<void>();
+        waiting.push(sent.resolve);
+        const timer = setTimeout(sent.resolve, deadline - Date.now());
+        await sent.promise;
+        clearTimeout(timer);
+      }
+      return reads[index];
+    },
+  };
+}
+
+/** Where a handoff's open fields stand against the band the history reads bodies in: the view of
+ *  the box Details scrolls in, and one screen of it above and below (`clamp-measurer.ts`'s
+ *  `NEAR_BAND`, which `handoff-band.ts`'s band reads). */
+export interface BandPlace {
+  /** Whether the place lies wholly above the view. */
+  readonly above: boolean;
+  /** Whether the place lies within a few pixels of an edge of the band, where the page's observer
+   *  and this measure, which read the box's sides a little apart, can differ. */
+  readonly edge: boolean;
+  /** Whether the place crosses the band. */
+  readonly near: boolean;
+}
+
+/** Where the open fields of each handoff of `ids` stand against the band (`BandPlace`): its place,
+ *  the `span` that follows its line and holds its fold control and its fields. A handoff the
+ *  history does not draw, under its Show more, stands nowhere near. */
+export function bandPlaces(page: Page, ids: readonly string[]): Promise<Record<string, BandPlace>> {
+  return historyPanel(page).evaluate((history, handoffs) => {
+    let box: HTMLElement | null = history.parentElement;
+    while (box !== null && !["auto", "scroll"].includes(getComputedStyle(box).overflowY)) {
+      box = box.parentElement;
+    }
+    const view = box === null ? { bottom: innerHeight, top: 0 } : box.getBoundingClientRect();
+    const screen = view.bottom - view.top;
+    const band = { bottom: view.bottom + screen, top: view.top - screen };
+    const places: Record<string, { above: boolean; edge: boolean; near: boolean }> = {};
+    for (const id of handoffs) {
+      const place = history.querySelector(`[data-handoff-line="${CSS.escape(id)}"] ~ span`);
+      const at = place?.getBoundingClientRect();
+      places[id] =
+        at === undefined
+          ? { above: false, edge: false, near: false }
+          : {
+              above: at.bottom <= view.top,
+              edge: Math.abs(at.top - band.bottom) < 4 || Math.abs(at.bottom - band.top) < 4,
+              near: at.top < band.bottom && at.bottom > band.top,
+            };
+    }
+    return places;
+  }, ids);
+}
+
+/** Whether `part` of the history stands wholly in the view of the box Details scrolls in, to a
+ *  pixel, as `bandPlaces` finds that box. */
+export function whollyInHistoryView(part: Locator): Promise<boolean> {
+  return part.evaluate((element) => {
+    let box: HTMLElement | null = element.parentElement;
+    while (box !== null && !["auto", "scroll"].includes(getComputedStyle(box).overflowY)) {
+      box = box.parentElement;
+    }
+    const view = box === null ? { bottom: innerHeight, top: 0 } : box.getBoundingClientRect();
+    const at = element.getBoundingClientRect();
+    return at.height > 0 && at.top >= view.top - 1 && at.bottom <= view.bottom + 1;
+  });
+}
+
+/** The days the history draws that are not drawn open, by their `data-history-day`: one that
+ *  holds no entry, or holds an entry that draws no box. */
+export function historyDaysNotOpen(page: Page): Promise<string[]> {
+  return historyPanel(page).evaluate((history) =>
+    [...history.querySelectorAll("[data-history-day]")].flatMap((day) => {
+      const entries = [...day.querySelectorAll(":scope > ol > [data-history-entry]")];
+      return entries.length === 0 || entries.some((entry) => entry.getClientRects().length === 0)
+        ? [day.getAttribute("data-history-day") ?? ""]
+        : [];
+    })
+  );
 }
 
 /** The page's reads of one issue's steps, as `watchStepsReads` sees them, counted from 0 in the
@@ -341,10 +526,14 @@ export function stepTask(page: Page, task: string): Locator {
 export interface StepsReads {
   /** Whether read `index` has its answer. */
   answered(index: number): boolean;
+  /** When read `index` was answered, by the row's clock, or undefined while it is out. */
+  answeredAt(index: number): number | undefined;
   /** Whether no read is out and none has been sent or answered for the last `ms`. */
   quietFor(ms: number): boolean;
   /** How many reads the page has sent. */
   sent(): number;
+  /** When read `index` was sent, by the row's clock. */
+  sentAt(index: number): number | undefined;
 }
 
 /** Watches the page's reads of issue `key`'s steps (`GET /api/v1/issues/<key>/steps`) from the
@@ -352,10 +541,14 @@ export interface StepsReads {
  *  as answered, as one with a status does: either way it is no longer out. */
 export function watchStepsReads(page: Page, key: string): StepsReads {
   const path = `/api/v1/issues/${key}/steps`;
-  const reads: { answeredAt: number | undefined; readonly request: Request }[] = [];
+  const reads: {
+    answeredAt: number | undefined;
+    readonly request: Request;
+    readonly sentAt: number;
+  }[] = [];
   page.on("request", (request) => {
     if (request.method() === "GET" && new URL(request.url()).pathname === path) {
-      reads.push({ answeredAt: undefined, request });
+      reads.push({ answeredAt: undefined, request, sentAt: Date.now() });
     }
   });
   const answer = (request: Request) => {
@@ -366,15 +559,17 @@ export function watchStepsReads(page: Page, key: string): StepsReads {
   page.on("requestfailed", answer);
   return {
     answered: (index) => reads[index]?.answeredAt !== undefined,
+    answeredAt: (index) => reads[index]?.answeredAt,
     quietFor: (ms) =>
       reads.every((read) => read.answeredAt !== undefined && Date.now() - read.answeredAt >= ms),
     sent: () => reads.length,
+    sentAt: (index) => reads[index]?.sentAt,
   };
 }
 
-/** What the steps draw of the instant `at`, worked out in the page from the browser's own locale,
- *  zone and clock, as the Steps tab draws a run's start and end: the date, with its year where it
- *  is not this one, and the time of day. */
+/** What the history draws of the instant `at` in a run's start or end, worked out in the page
+ *  from the browser's own locale, zone and clock, as the Steps tab draws a run's start and end:
+ *  the date, with its year where it is not this one, and the time of day. */
 export function drawnInstant(page: Page, at: string): Promise<string> {
   return page.evaluate((iso) => {
     const date = new Date(iso);
@@ -389,24 +584,24 @@ export function drawnInstant(page: Page, at: string): Promise<string> {
 }
 
 /**
- * What keeps a value of the steps from being read whole, one line each, or none: Details' box,
- * the nearest box above the section that scrolls it, scrolling sideways; and each run's value
- * wider than its own box, standing out past a side of Details' box, or cut by an ellipsis or a
- * line clamp on it or inside it.
+ * What keeps a value of a run from being read whole, one line each, or none: Details' box, the
+ * nearest box above the history that scrolls it, scrolling sideways; and each run's value wider
+ * than its own box, standing out past a side of Details' box, or cut by an ellipsis or a line
+ * clamp on it or inside it.
  */
-export function stepsUnread(page: Page): Promise<string[]> {
-  return stepsSection(page).evaluate((section) => {
-    let box: HTMLElement | null = section.parentElement;
+export function runValuesUnread(page: Page): Promise<string[]> {
+  return historyPanel(page).evaluate((history) => {
+    let box: HTMLElement | null = history.parentElement;
     while (box !== null && !["auto", "scroll"].includes(getComputedStyle(box).overflowY)) {
       box = box.parentElement;
     }
-    if (box === null) return ["the steps are in no box that scrolls"];
+    if (box === null) return ["the history is in no box that scrolls"];
     const found: string[] = [];
     if (box.scrollWidth > box.clientWidth) {
       found.push(`Details scrolls sideways: ${box.scrollWidth} px in ${box.clientWidth} px`);
     }
     const sides = box.getBoundingClientRect();
-    for (const value of section.querySelectorAll<HTMLElement>("[data-step-field] > dd")) {
+    for (const value of history.querySelectorAll<HTMLElement>("[data-step-field] > dd")) {
       const field = value.parentElement?.getAttribute("data-step-field");
       const run = value.closest("[data-step-run]")?.getAttribute("data-step-run");
       const what = `${field} of ${run} ("${value.textContent}")`;
@@ -424,6 +619,52 @@ export function stepsUnread(page: Page): Promise<string[]> {
         if (style.textOverflow === "ellipsis" || style.webkitLineClamp !== "none") {
           found.push(`${what} is cut by ${part.tagName}'s ellipsis or line clamp`);
         }
+      }
+    }
+    return found;
+  });
+}
+
+/**
+ * Each field of each entry of the history that does not fit its entry's box (the plan's D17, in
+ * place of an `assertFitsItsBox` no file declares): a run's labelled value
+ * (`[data-step-field]`), a handoff's field (`[data-handoff-field]`) and each key of an object in
+ * it (`[data-handoff-key]`), measured against the box of the entry it stands in
+ * (`[data-history-entry]`): one whose box stands past a side of its entry's, or whose content is
+ * wider than its own box, is named with its sizes. A field inside the box a list or an object of
+ * a handoff scrolls in (`overflow: auto`) is measured against that box, which bounds it.
+ */
+export function fieldsPastTheirEntry(page: Page): Promise<string[]> {
+  return historyPanel(page).evaluate((history) => {
+    const found: string[] = [];
+    const fields = history.querySelectorAll<HTMLElement>(
+      "[data-step-field], [data-handoff-field], [data-handoff-key]"
+    );
+    for (const field of fields) {
+      const entry = field.closest<HTMLElement>("[data-history-entry]");
+      const name =
+        field.getAttribute("data-step-field") ??
+        field.getAttribute("data-handoff-field") ??
+        field.getAttribute("data-handoff-key");
+      const what = `${name} of ${entry?.getAttribute("data-history-entry")}`;
+      if (entry === null) {
+        found.push(`${what} stands in no entry`);
+        continue;
+      }
+      let scroller: HTMLElement | null = field.parentElement;
+      while (scroller !== null && scroller !== entry) {
+        if (["auto", "scroll"].includes(getComputedStyle(scroller).overflowX)) break;
+        scroller = scroller.parentElement;
+      }
+      const bound = (scroller ?? entry).getBoundingClientRect();
+      const at = field.getBoundingClientRect();
+      if (at.left < bound.left - 1 || at.right > bound.right + 1) {
+        found.push(
+          `${what} stands past its box, ${at.left}-${at.right} in ${bound.left}-${bound.right}`
+        );
+      }
+      if (field.scrollWidth > field.clientWidth + 1) {
+        found.push(`${what} is ${field.scrollWidth} px in ${field.clientWidth} px`);
       }
     }
     return found;

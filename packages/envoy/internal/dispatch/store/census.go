@@ -15,11 +15,11 @@ import (
 const censusApplicationName = "envoy-dispatch census"
 
 // Census takes the pre-deploy census (pgmigrate.Census) of the database databaseURL names against
-// the migrations this binary embeds, on one connection of its own: a deployment runs it before it
-// rolls the service, so it uses no pool and migrates nothing. It refuses and names a DSN as Open
-// does (pgdsn). It reads under the zero pgmigrate.Locking, the lock discipline of every Store Open
-// returns (Store.locking), so it waits for each lock under the lock_timeout the deployment's runner
-// then waits under.
+// the migrations this binary embeds, on one connection of its own (ConnConfig): a deployment runs
+// it before it rolls the service, so it uses no pool and migrates nothing. It refuses and names a
+// DSN as Open does (pgdsn). It reads under the zero pgmigrate.Locking, the lock discipline of every
+// Store Open returns (Store.locking), so it waits for each lock under the lock_timeout the
+// deployment's runner then waits under.
 func Census(ctx context.Context, databaseURL string) (*pgmigrate.Report, error) {
 	return census(ctx, databaseURL, migrationFiles, pgmigrate.CensusOptions{})
 }
@@ -46,9 +46,9 @@ func censusOf(ctx context.Context, locking pgmigrate.Locking, databaseURL string
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
-	config, err := pgx.ParseConfig(databaseURL)
+	config, err := ConnConfig(databaseURL)
 	if err != nil {
-		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
+		return nil, err
 	}
 	config.RuntimeParams["application_name"] = censusApplicationName
 	// The census's one author-written statement is pinned to the extended protocol on its own
@@ -65,8 +65,8 @@ func censusOf(ctx context.Context, locking pgmigrate.Locking, databaseURL string
 
 // CheckVersions reads what schema_migrations, on the database databaseURL names, records of each
 // version against the migrations this binary embeds, and what the runner's next boot would do
-// with each row (pgmigrate.CheckVersions). It holds one connection of its own, in a read-only
-// transaction, and writes nothing. It refuses and names a DSN as Open does (pgdsn).
+// with each row (pgmigrate.CheckVersions). It holds one connection of its own (ConnConfig), in a
+// read-only transaction, and writes nothing. It refuses and names a DSN as Open does (pgdsn).
 func CheckVersions(ctx context.Context, databaseURL string) (*pgmigrate.VersionCheck, error) {
 	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
 	if err != nil {
@@ -75,7 +75,11 @@ func CheckVersions(ctx context.Context, databaseURL string) (*pgmigrate.VersionC
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
-	conn, err := pgx.Connect(ctx, databaseURL)
+	config, err := ConnConfig(databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}

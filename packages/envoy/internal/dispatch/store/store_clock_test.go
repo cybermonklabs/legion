@@ -9,8 +9,7 @@ import (
 )
 
 // A Store that Open returned runs its timers on the real clock: its clock is nil, and clk answers
-// clock.Real(), so every deployment keeps the timers and durations it had before the store took a
-// clock. A Store whose clock a test set answers that test's fake.
+// clock.Real(). A Store whose clock a test set answers that test's fake.
 func TestAStoreOpenReturnsKeepsTheRealClock(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, latestVersion)

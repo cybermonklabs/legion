@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	neturl "net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -291,7 +292,7 @@ func TestCensusExemptsNoMigrationTheRunnerReadsAsOtherStatements(t *testing.T) {
 	}) {
 		t.Errorf("after 0002 set standard_conforming_strings off for the session, the census answered 0003 with exemption %q and refusals %v; want no exemption and a refusal on the size of things", entry.TableSizeExemption, entry.Refusals)
 	}
-	config, err := pgxpool.ParseConfig(url)
+	config, err := PoolConfig(url)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -406,7 +407,7 @@ func TestCensusAndTheRunnerResolveNamesAlikeAfterStoredCodeChangesTheSession(t *
 			// runner is a store on a pool of one connection to url.
 			runner := func(url string) *Store {
 				t.Helper()
-				config, err := pgxpool.ParseConfig(url)
+				config, err := PoolConfig(url)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -809,7 +810,8 @@ func TestCensusRefusesALockHolderWhoseAgeItCannotSee(t *testing.T) {
 	}
 	asCensus, err := neturl.Parse(base)
 	if err != nil {
-		t.Fatal(err)
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("the test database URL does not parse")
 	}
 	asCensus.User = neturl.UserPassword(censusRole, "census-test")
 	holderPID := holder.PgConn().PID()
@@ -1392,18 +1394,27 @@ func TestCensusAdmitsTheBackfillIndexes(t *testing.T) {
 // set, for the reason TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape gives.
 //
 // The database is a copy of the newest template, which many tests take, with each version's down
-// file run and its row taken out of schema_migrations: each builds one index, its down file drops
-// that index, and no other migration names it, so the copy holds what applying every other
-// migration in order holds. In an issue pod the two dumped the same schema (pg_dump
-// --schema-only), recorded the same rows of schema_migrations, and took the same census, word for
-// word (INFRA-6349). Applying them in order needed a template at the version before the first,
-// which no other test asks for, and the 50 migrations above it, one at a time.
+// file run and its row taken out of schema_migrations. Before it runs a version's down file, the
+// test checks three things on the texts with their comments blanked (pgmigrate.WithoutComments):
+// that the down file holds one drop index statement (lateIndexDrop); that the version's own up
+// migration builds an index of the name that statement drops (lateIndexBuild), each name read as
+// Postgres reads it (sqlName) and the drop's schema left out; and that no other forward migration
+// of the shipped set holds that name, in any case, with no ASCII letter, digit, _ or $ on either
+// side. The other versions' down and census files are not read: no runner applies them. So the
+// copy holds what applying every other migration in order holds. Applying them in order needed a
+// template at the version before the first, which no other test asks for, and the 50 migrations
+// above it, one at a time.
 func requireCensusAdmitsLateIndexes(t *testing.T, versions ...int) {
 	t.Helper()
 	ctx := context.Background()
 	late := map[int]bool{}
 	for _, version := range versions {
 		late[version] = true
+	}
+	migrations := shippedMigrations(t)
+	texts := make([]string, len(migrations))
+	for i, migration := range migrations {
+		texts[i] = pgmigrate.WithoutComments(migration.SQL)
 	}
 	store := openMigratedTestStore(t, latestVersion)
 	for _, version := range versions {
@@ -1414,6 +1425,31 @@ func requireCensusAdmitsLateIndexes(t *testing.T, versions ...int) {
 		down, err := migrationFiles.ReadFile(names[0])
 		if err != nil {
 			t.Fatal(err)
+		}
+		drops := lateIndexDrop.FindAllStringSubmatch(pgmigrate.WithoutComments(string(down)), -1)
+		if len(drops) != 1 {
+			t.Fatalf("migration %d: %s drops %d indexes, comments aside, want one", version, names[0], len(drops))
+		}
+		index := sqlName(drops[0][1])
+		mentions := regexp.MustCompile(`(?i)(?:^|[^a-z0-9_$])` + regexp.QuoteMeta(index) + `(?:[^a-z0-9_$]|$)`)
+		built := false
+		var namers []string
+		for i, migration := range migrations {
+			if migration.Version == version {
+				for _, build := range lateIndexBuild.FindAllStringSubmatch(texts[i], -1) {
+					built = built || sqlName(build[1]) == index
+				}
+				continue
+			}
+			if mentions.MatchString(texts[i]) {
+				namers = append(namers, migration.Name)
+			}
+		}
+		if !built {
+			t.Fatalf("migration %d: %s builds no index %s, the index %s drops, comments aside", version, strings.TrimSuffix(names[0], ".down.sql")+".up.sql", index, names[0])
+		}
+		if len(namers) != 0 {
+			t.Fatalf("migration %d: other forward migrations name %s, the index %s drops, comments aside: %s; so a copy of the newest template with that down file run does not hold what applying every other migration in order holds", version, index, names[0], strings.Join(namers, ", "))
 		}
 		if _, err := store.Pool.Exec(ctx, string(down)); err != nil {
 			t.Fatalf("%s: %v", names[0], err)
@@ -1453,11 +1489,39 @@ func requireCensusAdmitsLateIndexes(t *testing.T, versions ...int) {
 	}
 }
 
+// lateIndexDrop matches a drop index statement on text whose comments are blanked: drop index,
+// then concurrently and if exists where it has them, then the index under its schema or not, then
+// the semicolon that ends the statement, so a drop of a list of indexes, or with cascade or
+// restrict, is no match. Each name is a SQL identifier, bare or quoted (sqlIdentifier, read through
+// sqlName). It captures the index's own name, without its schema.
+var lateIndexDrop = regexp.MustCompile(`(?i)\bdrop\s+index\s+(?:concurrently\s+)?(?:if\s+exists\s+)?` +
+	`(?:` + sqlIdentifier + `\s*\.\s*)?(` + sqlIdentifier + `)\s*;`)
+
+// lateIndexBuild matches the head of a create index statement on text whose comments are blanked:
+// create, then unique where it has it, then index, then concurrently and if not exists where it has
+// them, then the name of the index it builds, which takes no schema (sqlIdentifier, read through
+// sqlName), then on. It captures that name.
+var lateIndexBuild = regexp.MustCompile(`(?i)\bcreate\s+(?:unique\s+)?index\s+(?:concurrently\s+)?(?:if\s+not\s+exists\s+)?` +
+	`(` + sqlIdentifier + `)\s+on\b`)
+
+// sqlIdentifier matches one SQL identifier: a bare one, or a quoted one, inside which a doubled
+// quote stands for one.
+const sqlIdentifier = `(?:[a-z_][a-z0-9_$]*|"(?:[^"]|"")+")`
+
+// sqlName is the name an identifier sqlIdentifier matched names, as Postgres reads it: a bare
+// one folded to lower case, a quoted one as written, without its quotes.
+func sqlName(identifier string) string {
+	if quoted, ok := strings.CutPrefix(identifier, `"`); ok {
+		return strings.ReplaceAll(strings.TrimSuffix(quoted, `"`), `""`, `"`)
+	}
+	return strings.ToLower(identifier)
+}
+
 // blockRefsIndexCensus is the census of the two migrations of block_refs' index of targets - the
 // build of block_refs_to_source (blockRefsSourceIndex) and the drop of block_refs_to, the index it
 // replaces (dropBlockRefsTargetIndex) - over store's database, a copy of the template at
 // beforeBlockRefsSourceIndex, a version before them, under options; every migration numbered
-// between the two is pending there too, from 20261118115645 to 20261120122700, main's
+// between the two is pending there too, from 20261118115645 to 20261120122700,
 // 20261120021308_search_text_versions and the backfill's four indexes (20261119020700 to
 // 20261119021000) among them.
 // Only version's entry is read, never the verdict of the whole set, for the reason
@@ -1772,8 +1836,8 @@ func TestCensusRefusesATouchedTableWhoseReadOutlastsTheStatementTimeout(t *testi
 // census refuses a census naming what its schema lacks, so a shipped one that did would refuse
 // every deploy carrying it; this catches it at review instead.
 //
-// One database walking every census in turn took 111.6 s on CI and ended its leg alone
-// (INFRA-6349), so the censuses are split into storeTestParallelism runs of consecutive ones, each
+// One database walking every census in turn took 111.6 s on CI and ended its leg alone, so the
+// censuses are split into storeTestParallelism runs of consecutive ones, each
 // a parallel subtest named by the versions of its first and last census. A run's database is a
 // copy of the ladder's template migrated through its first census's version less one
 // (openMigratedTestStore), and it walks as the one database did: before each census it applies the
@@ -2082,16 +2146,15 @@ func waitUntilAloneAndOpenFor(t *testing.T, store *Store, pid uint32, open time.
 // database of the server queues (ProcessCatchupInterrupt, sinval.c), and pg_stat_activity shows
 // that session idle with a transaction start at the start of its last statement (StartTransaction,
 // xact.c). So, beside such a load, a census listed the pool's connection, idle since create table
-// untouched, as a transaction open longer than the bound beside the holder (INFRA-6349, CI job
-// 140945482465). The census lists such a session by design, since an idle session can hold a
-// transaction that a migration waits for
+// untouched, as a transaction open longer than the bound beside the holder. The census lists such
+// a session by design, since an idle session can hold a transaction that a migration waits for
 // (TestCensusListsAnIdleSessionHeldInATransactionByNotificationsItDoesNotRead), so the test leaves
 // the database no client session but the holder.
 //
 // The first census keeps a bound of a second, since its verdict reads every transaction open on
 // the test's database, and an autovacuum worker visits a database soon after it is created: at
 // oldTransaction, 4 of 200 runs in an issue pod beside a load of DDL listed a worker that had been
-// open 113 to 215 ms beside the holder (INFRA-6349). The second census reads only refusals, which
+// open 113 to 215 ms beside the holder. The second census reads only refusals, which
 // an autovacuum worker's age does not cause, so it takes oldTransaction.
 func TestCensusRefusesALockHeldOnATouchedTableByAnOldTransaction(t *testing.T) {
 	t.Parallel()
@@ -2248,11 +2311,11 @@ func censusWaitingOnALock(t *testing.T, store *Store, url string, set fs.FS) (*p
 // the SQLSTATE and the holder, and the census still finishes its report: the wait gave up inside a
 // savepoint, so it left the transaction usable.
 //
-// The census reads under production's lock_timeout, 5 s, the zero Locking's that census gives it,
-// as main's did. Under a shorter one a census whose read gives up sooner passes - one that sets a
+// The census reads under production's lock_timeout, 5 s, the zero Locking's that census gives it.
+// Under a shorter one a census whose read gives up sooner passes - one that sets a
 // shorter lock_timeout after its own, reads NOWAIT, or bounds the read by anything else short of
-// 5 s - and no assertion that ends sooner fails on each of those. So the test waits out the 5 s,
-// an exception to the 1 s bar: the refusal names 5s, and the census's wait for things lasts at
+// 5 s - and no assertion that ends sooner fails on each of those. So the test waits out the 5 s:
+// the refusal names 5s, and the census's wait for things lasts at
 // least 5 s on the database's clock, from the start pg_locks gives it to the census's return
 // (censusWaitingOnALock), which each of those fails. The wall clock from the census's start would
 // not do: where the census is the test binary's first parse, it holds the compile of the census's
@@ -2337,7 +2400,7 @@ func TestCensusChecksTheTablesAForeignKeyReachesFromARowTheMigrationWrites(t *te
 	// The second census waits for the lock the test holds on ask_followers under production's
 	// lock_timeout, 5 s, for the reason TestCensusRefusesATouchedTableItCannotReadWithinTheLockTimeout
 	// gives: no assertion that ends sooner fails on every census whose read gives up sooner. So it
-	// waits out the 5 s, an exception to the 1 s bar, and its wait lasts at least that on the
+	// waits out the 5 s, and its wait lasts at least that on the
 	// database's clock (censusWaitingOnALock). The test holds that one lock until the census has
 	// returned, so the refusal is the server's 55P03 at that bound however slowly the server runs.
 	// The first census waited for no lock: the row lock the old transaction held leaves every read

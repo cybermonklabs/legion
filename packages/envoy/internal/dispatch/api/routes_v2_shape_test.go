@@ -582,6 +582,7 @@ func actionWordOf(segment string) string {
 // left out (OfINFRA979), and for each rule a made-up row that breaks it alone is refused by it
 // alone.
 func TestTheV2TableKeepsTheOneShape(t *testing.T) {
+	t.Parallel()
 	var checked []apiRoute
 	for _, route := range servedAt(apiV2, (&server{}).routes()) {
 		if route.OfINFRA979 {
@@ -696,6 +697,7 @@ var v1ActionWordPaths = []string{
 // last wildcard, keyed by that wildcard, or as a collection of its last noun, in the /api/v2 table
 // with that row beside it.
 func TestTheShapeRulesRefuseTheV1Rows(t *testing.T) {
+	t.Parallel()
 	rules := map[string]shapeRule{}
 	for _, rule := range shapeRules() {
 		rules[rule.name] = rule
