@@ -48,6 +48,8 @@ type CIPlan struct {
 	// Steps is the inventory: every step of every reachable workflow and local action, each once,
 	// in the order the files were read.
 	Steps []*Step
+	// Unclassified names each step LoadWithOverlay found no class for.
+	Unclassified []string
 }
 
 // Job is the job of file named id, or nil.

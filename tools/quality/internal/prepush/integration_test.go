@@ -84,17 +84,22 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 		}
 	}
 
-	// A clone at the run's head, on its branch, borrowing this repository's objects.
+	// A run recorded before the markers tests definitions that carry none: QUALITY_PARITY_OVERLAY=1
+	// takes each step's class from this tree's definitions (LoadWithOverlay).
+	overlay := ""
+	if os.Getenv("QUALITY_PARITY_OVERLAY") == "1" {
+		overlay = repoRoot(t)
+	}
+	// A blobless clone at the run's head, on its branch.
 	dir := filepath.Join(t.TempDir(), "legion")
-	common := testgit.Git(t, repoRoot(t), "rev-parse", "--path-format=absolute", "--git-common-dir")
-	testgit.Git(t, filepath.Dir(dir), "clone", "-q", "--no-checkout", "--reference-if-able", common, "https://github.com/"+repo, dir)
+	testgit.Git(t, filepath.Dir(dir), "clone", "-q", "--no-checkout", "--filter=blob:none", "https://github.com/"+repo, dir)
 	testgit.Git(t, dir, "fetch", "-q", "origin", head)
 	testgit.Git(t, dir, "checkout", "-q", "-B", meta.HeadBranch, head)
 
 	runAt := func(selectOnly bool, mutate func(*run.CIPlan) error) run.CIResult {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
-		res, err := Run(ctx, Options{Repo: dir, Target: base, TargetCommit: target, GH: gh, SelectOnly: selectOnly, mutate: mutate}, &stdout, &stderr)
+		res, err := Run(ctx, Options{Repo: dir, Target: base, TargetCommit: target, GH: gh, SelectOnly: selectOnly, mutate: mutate, overlay: overlay}, &stdout, &stderr)
 		if err != nil {
 			t.Fatalf("prepush: %v\n%s", err, stderr.String())
 		}
@@ -110,7 +115,7 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 			t.Fatal(err)
 		}
 		raw, _ := json.MarshalIndent(res, "", "  ")
-		writes := map[string][]byte{"local.json": raw, "ci-jobs.json": evidence(id, jobs), "findings.txt": []byte(strings.Join(findings, "\n") + "\n")}
+		writes := map[string][]byte{"local.json": raw, "ci-jobs.json": evidence(id, jobs), "findings.txt": []byte(strings.Join(findings, "\n") + "\n"), "not-compared.txt": []byte(strings.Join(StoppedBefore(res, jobs), "\n") + "\n")}
 		for name, data := range writes {
 			if err := os.WriteFile(filepath.Join(out, name), data, 0o644); err != nil {
 				t.Fatal(err)

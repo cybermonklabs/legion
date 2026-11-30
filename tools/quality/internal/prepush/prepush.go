@@ -46,6 +46,9 @@ type Options struct {
 	TargetCommit string
 	SelectOnly   bool
 	mutate       func(*run.CIPlan) error
+	// overlay, for the parity driver, is a tree whose definitions carry the markers the checked
+	// tree's predate (LoadWithOverlay).
+	overlay string
 }
 
 // runnerPath is the PATH of a GitHub-hosted Ubuntu runner before any step adds to it: no tool of
@@ -145,7 +148,16 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 	if err != nil {
 		return run.CIResult{}, err
 	}
-	plan, err := Load(ctx, tree.Dir)
+	var plan run.CIPlan
+	if o.overlay != "" {
+		var marked run.CIPlan
+		if marked, err = Load(ctx, o.overlay); err != nil {
+			return run.CIResult{}, fmt.Errorf("the overlay's definitions: %w", err)
+		}
+		plan, err = LoadWithOverlay(ctx, tree.Dir, marked)
+	} else {
+		plan, err = Load(ctx, tree.Dir)
+	}
 	if err != nil {
 		return run.CIResult{}, fmt.Errorf("the checked merge %s: %w", checked.Merge, err)
 	}
@@ -256,6 +268,9 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 		return run.CIResult{}, err
 	}
 	res.Notes, res.Logs, res.HostTools = notes, inv, hostVersion
+	if len(plan.Unclassified) > 0 {
+		res.Notes = append(res.Notes, fmt.Sprintf("%d steps of the checked definitions match no step of the overlay and were not run: %s", len(plan.Unclassified), strings.Join(plan.Unclassified, ", ")))
+	}
 	res.Steps = append(res.Steps, ciOnly(plan)...)
 	incomplete := func(reasons ...string) {
 		if res.Verdict != run.StepFailed {

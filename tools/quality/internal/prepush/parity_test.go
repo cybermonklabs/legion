@@ -60,3 +60,17 @@ func TestCompareParityAgreesAndDisagrees(t *testing.T) {
 		}
 	}
 }
+
+// A step CI skipped because a step before it in its job failed is not compared: CI stops a job
+// at its first failure, and the local run runs every check.
+func TestCompareParitySkipsWhatCIStoppedBefore(t *testing.T) {
+	local := local(localCheck("lint / lint", "First", 0, run.StepFailed, "ci"), localCheck("lint / lint", "Second", 1, run.StepPassed, "ci"))
+	ci := []CIJob{ciJob("lint / lint", 1, CIStep{Number: 1, Name: "Set up job", Conclusion: "success"}, CIStep{Number: 2, Name: "First", Conclusion: "failure"}, CIStep{Number: 3, Name: "Second", Conclusion: "skipped"})}
+	if got := CompareParity(local, ci, nil); len(got) != 0 {
+		t.Fatalf("findings %v, want none: CI never reached Second", got)
+	}
+	notCompared := StoppedBefore(local, ci)
+	if len(notCompared) != 1 || !strings.Contains(notCompared[0], "Second") {
+		t.Fatalf("not compared %v, want Second", notCompared)
+	}
+}

@@ -81,6 +81,9 @@ func CompareParity(local run.CIResult, pr, full []CIJob) []string {
 			findings = append(findings, fmt.Sprintf("%s: CI's record names step %d %q, not this step", name, ci.Number, ci.Name))
 			continue
 		}
+		if onCI && stoppedBefore(prJobs[r.Job], ci) {
+			continue
+		}
 		compared++
 		ranOnCI := onCI && ci.ran()
 		switch {
@@ -109,10 +112,47 @@ func CompareParity(local run.CIResult, pr, full []CIJob) []string {
 			findings = append(findings, verdictFinding(name, r, ci)...)
 		}
 	}
+
 	if compared == 0 {
 		findings = append(findings, "UNKNOWN: no step of the local run was held to CI's record, so nothing was compared")
 	}
 	return findings
+}
+
+// stoppedBefore reports whether CI skipped step s of job because a step before it failed: CI
+// stops a job at its first failure, so it never judged s.
+func stoppedBefore(job CIJob, s CIStep) bool {
+	if s.Conclusion != "skipped" {
+		return false
+	}
+	for _, earlier := range job.Steps {
+		if earlier.Number < s.Number && earlier.Conclusion == "failure" {
+			return true
+		}
+	}
+	return false
+}
+
+// StoppedBefore names each check of local that CompareParity did not compare because CI's job
+// stopped at an earlier failure before it.
+func StoppedBefore(local run.CIResult, pr []CIJob) []string {
+	jobs := latest(pr)
+	var out []string
+	for _, r := range local.Steps {
+		if r.Index < 0 || r.Class != string(run.ClassCheck) {
+			continue
+		}
+		job, ok := jobs[r.Job]
+		if !ok {
+			continue
+		}
+		for _, s := range job.Steps {
+			if s.Number == r.Index+2 && stoppedBefore(job, s) {
+				out = append(out, fmt.Sprintf("%s: %s (step %d)", r.Job, r.Name, s.Number))
+			}
+		}
+	}
+	return out
 }
 
 func conclusion(onCI bool, s CIStep) string {

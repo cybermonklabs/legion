@@ -386,3 +386,44 @@ func TestTriggersAreRead(t *testing.T) {
 		t.Fatalf("the call's secrets: inherit is not read: %+v", j)
 	}
 }
+
+// A tree whose definitions predate the markers (a CI run's recorded tree) takes each step's class
+// from a marked tree's same step, matched by file, job and name (or action, or script); a step
+// no marked tree holds is out of scope and named.
+func TestOverlayClassifiesAnUnmarkedTree(t *testing.T) {
+	marked := tree(t, map[string]string{".github/workflows/ci.yaml": prWorkflow + "      # prepush: check\n      - run: echo unnamed\n"})
+	strip := func(s string) string {
+		var out []string
+		for _, line := range strings.Split(s, "\n") {
+			if !strings.Contains(line, "# prepush:") {
+				out = append(out, line)
+			}
+		}
+		return strings.Join(out, "\n")
+	}
+	bare := tree(t, map[string]string{".github/workflows/ci.yaml": strip(prWorkflow + "      - run: echo unnamed\n      - name: Added later\n        run: echo new\n")})
+	overlay, err := Load(context.Background(), marked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := LoadWithOverlay(context.Background(), bare, overlay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct {
+		name  string
+		class run.Class
+	}{{"Check one", run.ClassCheck}, {"Added later", run.ClassOutOfScope}} {
+		s := findStep(plan.Steps, ".github/workflows/ci.yaml", "lint", want.name)
+		if s == nil || s.Marker.Class != want.class {
+			t.Errorf("%s is %+v, want %s", want.name, s, want.class)
+		}
+	}
+	unnamed := plan.Steps[2]
+	if unnamed.Run == "" || unnamed.Marker.Class != run.ClassCheck {
+		t.Errorf("the unnamed step is %+v, want check by its script", unnamed)
+	}
+	if !slices.Equal(plan.Unclassified, []string{".github/workflows/ci.yaml#lint/#3"}) {
+		t.Fatalf("unclassified %v, want the step added later", plan.Unclassified)
+	}
+}
