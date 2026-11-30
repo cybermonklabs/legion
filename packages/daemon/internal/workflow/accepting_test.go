@@ -35,8 +35,8 @@ func seedAccepting(t *testing.T, pool *pgxpool.Pool) {
 // the architect for. The board already reads needs_review, so no status is written; the
 // architect that owns the issue is already live, so no worker is started, no architect phases row
 // is written and no entry is raised (a start is what raises one); the reviewer's phase-finished
-// goes to the architect as before, and beside it the one owner-step that tells the owner its
-// acceptance (TestTheOwnersAcceptanceIsToldOnceAsAnOwnerStep).
+// goes to the architect, and beside it the one owner-step that tells the owner its acceptance
+// (TestTheOwnersAcceptanceIsToldOnceAsAnOwnerStep).
 func TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

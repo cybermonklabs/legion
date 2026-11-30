@@ -26,14 +26,15 @@ import (
 //   - a write that opens the ask again asks the owner again (askOwnerAgain), since that ask's
 //     delivery is what writes the slot for the implement App before it tells the owner.
 //
-// The writes are the pull request's (putPullRequest: a newer ask, the landing, the clear of the
-// ask on a move into the implementation step or a leave, the close or the merge of the pull
-// request), the issue's (writeIssueOn: a hold, a stopped task's among them, its release, and the
-// issue's leave of the workflow) and a new generation's (clearGeneration: a child set back to
-// todo, an adoption into a tree), which drops the ask with the run. The one other writer that ends
-// an ask, the daemon's rename pass deleting a pull request record whose name another issue's
-// holds, writes no issue whose pod may still be live (internal/daemon's renamePass keep), so no
-// slot of the owner's runs then, and the owner's next launch writes the App the record gives it.
+// The writes are the pull request's (putPullRequest: a newer ask, the landing, the withdrawal of
+// the ask where a move leaves it owed by nobody, the clear of the ask on a move into the
+// implementation step or a leave, the close or the merge of the pull request), the issue's
+// (writeIssueOn: a hold, a stopped task's among them, its release, and the issue's leave of the
+// workflow) and a new generation's (Engine.ClearGeneration: a child set back to todo, an adoption
+// into a tree), which drops the ask with the run. The one other writer that ends an ask, the
+// daemon's rename pass deleting a pull request record whose name another issue's holds, writes no
+// issue whose pod may still be live (internal/daemon's renamePass keep), so no slot of the owner's
+// runs then, and the owner's next launch writes the App the record gives it.
 //
 // A newer ask that replaces the one the record holds (mergeForward: the head moved, or the move
 // out of the implementation step asks again) is a write of the pull request as any other is. Where
@@ -118,13 +119,15 @@ func waitingStep(issue record.Issue, w Walk, asked record.MergeForward) (standin
 //
 // The text (toldAgainTask) names, where the merge landed, the head before it and the head it
 // landed, the commit the step reviews from then on (ownersCommitAt); where the ask ended with no
-// landing, as when the pull request closed unmerged, the head the step waited at, which stays its
-// source. A pull request whose record no longer holds the ask (a clear of it on a move into the
-// implementation step or awaiting_children, a leave, a new generation), a merged pull request, a
-// tree that lingers and an issue that no longer stands at that step tell nothing: a move ends the
-// step's run, and the step it reaches is told by its own start.
+// landing, as when the pull request closed unmerged or merged, the head the step waited at, which
+// stays its source, and the state the pull request is in. A merged pull request moves no issue
+// that does not stand in merging (closeMerged), so the step that waited still runs and is told as
+// at a close. A pull request whose record no longer holds the ask (a clear of it on a move into
+// the implementation step or awaiting_children, a leave, a new generation), a tree that lingers
+// and an issue that no longer stands at that step tell nothing: a move ends the step's run, and
+// the step it reaches is told by its own start.
 func (e *Engine) tellWaitingStepAgain(ctx context.Context, tx pgx.Tx, issue record.Issue, asked record.MergeForward, pr *record.PullRequest) error {
-	if pr == nil || pr.MergeForward == nil || pr.State == record.PullRequestMerged || !issue.ActiveInWorkflow() {
+	if pr == nil || pr.MergeForward == nil || !issue.ActiveInWorkflow() {
 		return nil
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
@@ -251,52 +254,19 @@ func waitedLanding(issue record.Issue, w Walk, pr *record.PullRequest) string {
 }
 
 // ownersCommitAt is the commit an end of the owner's review step issue stands at on w records as
-// that step's reviewed commit (recordOwnersReview, where "" records the commit the step's task gave
-// the owner to read), or the refusal of the end, which records nothing. commit is the commit the
-// end names; direct says the end is the owner's own sign_off or request_backward_move (act), whose
-// commit is optional, and not its report by complete_step, which names it wherever the step stands;
-// required says the caller's claim is on the contract that added that field
-// (intake.SignOff.CommitRequired).
-//
-//   - A commit that names the head a merge forward of the record replaced is refused as every
-//     completion at a replaced head is (mergedForwardRefusal, HANDOFF_HEAD_MERGED_FORWARD), its
-//     message naming the head that merge landed and the head the pull request stands at now: the
-//     caller read code the issue no longer stands on.
-//   - Where a merge forward landed while the step waited (waitedLanding), the commit the end names
-//     is the one recorded: only the caller knows which head it read, since an end sent at the
-//     replaced head before the landing's notice reached the owner reaches the daemon after it. An
-//     end that names none is refused OWNER_COMMIT_REQUIRED where required, and taken from a caller
-//     below the field's contract, which cannot send it, as the release before took it: recording
-//     the head the pull request stands at.
-//   - Elsewhere the report's commit is the one recorded, and a direct end records the step's one
-//     source, the commit it names only where that source holds none (recordOwnersReview,
-//     reviewEnd.named).
+// that step's reviewed commit, or the refusal of the end, which records nothing: the one rule of
+// that commit (reviewedCommitAt), at the head a merge forward landed while the step waited for it
+// (waitedLanding). commit is the commit the end names; direct says the end is the owner's own
+// sign_off or request_backward_move (act) and not its report by complete_step; required says the
+// caller's claim is on the contract that added that field (intake.SignOff.CommitRequired). An end
+// of a step of the owner's of another type, and one of no step of the owner's, records commit as
+// it is named.
 func ownersCommitAt(issue record.Issue, w Walk, pr *record.PullRequest, by claim.Token, commit string, direct, required bool, act string) (string, *intake.Refusal) {
 	step, ok := ownersStep(w, issue)
 	if !ok || step.typ != plan.TypeReview {
 		return commit, nil
 	}
-	if commit != "" {
-		if fence, fenced := mergedForwardRefusal(issue, claim.Role(step.role), by, issue.Phase, commit, pr); fenced {
-			if direct {
-				fence.Act = act
-			}
-			return "", fence.Result().Refusal
-		}
-	}
-	landed := waitedLanding(issue, w, pr)
-	switch {
-	case landed == "" && direct:
-		return "", nil
-	case landed == "" || commit != "":
-		return commit, nil
-	case direct && required:
-		return "", &intake.Refusal{Status: 409, Code: "OWNER_COMMIT_REQUIRED", Message: fmt.Sprintf(
-			"%s: a merge of %s forward landed on pull request #%d at head %s while your step of %s waited for it, and this %s names no commit, so it changed nothing."+
-				" Send it again naming in `commit` the head you read, head %s as the daemon told you this step again.",
-			issue.Key, pr.MergeForward.Base, pr.Number, landed, issue.Phase, act, landed)}
-	}
-	return pr.HeadSHA, nil
+	return reviewedCommitAt(issue, claim.Role(step.role), pr, by, commit, direct, required, false, act, waitedLanding(issue, w, pr))
 }
 
 // openAskAgent is the claim the merge forward pr holds open was asked of
@@ -341,34 +311,6 @@ func (e *Engine) issueWritten(ctx context.Context, tx pgx.Tx, after record.Issue
 		return err
 	}
 	return e.ownersMergeForwardWritten(ctx, tx, *before, after, pr, pr)
-}
-
-// clearGeneration clears the facts of issue's run (Engine.ClearGeneration) before the issue
-// takes its next generation: a re-entry of a child set back to todo (ReenterChild) and an adoption
-// into a tree (moveIntoTree). The clear drops the merge forward of the issue's pull request with
-// the run, so it is a write of that pull request (ownersMergeForwardWritten), which ends a merge
-// forward asked of the owner while the owner's architect may still run. An issue out of the
-// workflow or held (record.Issue.ActiveInWorkflow) has no such ask open before the clear or after
-// it, nor a step of the owner's to tell again, so its pull request is not read.
-func (e *Engine) clearGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	if !issue.ActiveInWorkflow() {
-		return e.ClearGeneration(ctx, tx, issue, e.now())
-	}
-	before, err := e.store.PullRequestRow(ctx, tx, issue.Key)
-	if err != nil {
-		return err
-	}
-	if err := e.ClearGeneration(ctx, tx, issue, e.now()); err != nil {
-		return err
-	}
-	if before == nil {
-		return nil
-	}
-	after, err := e.store.PullRequestRow(ctx, tx, issue.Key)
-	if err != nil {
-		return err
-	}
-	return e.ownersMergeForwardWritten(ctx, tx, issue, issue, before, after)
 }
 
 // askOwnerAgain asks the owner of issue again for the merge forward pr holds, where a write opens

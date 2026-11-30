@@ -99,9 +99,9 @@ func issueAndWalkAt(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string
 // The move of the task sets it (moveTask), and a read of the issue gives the same (Issue.PlaceRole);
 // RoleAt answers it at each phase a place runs as, and OpenRoleOf, which names no architect, answers
 // none at the owner's place. A hold keeps it for the phase it left, and an issue with no plan rows
-// reads none, and the role of each phase as before. The control is the running role read from the
-// step's role alone (RoleAt's StepRole and phase.RoleFor): the owner's step reads the implementer,
-// whose worker a boot, a wake, a silence repair or a catch-up would start for it.
+// reads none, and each phase reads the role phase.RoleFor gives it. The control is the running role
+// read from the step's role alone (RoleAt's StepRole and phase.RoleFor): the owner's step reads the
+// implementer, whose worker a boot, a wake, a silence repair or a catch-up would start for it.
 func TestTheRunningRoleNamesTheClaimThatWorksThePlace(t *testing.T) {
 	t.Parallel()
 	retro := record.TaskPlace{Kind: record.PlaceRetro}

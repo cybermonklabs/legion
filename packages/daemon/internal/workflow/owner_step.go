@@ -205,7 +205,7 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	} else {
 		var pr *record.PullRequest
 		if pr, err = e.store.PullRequestRow(ctx, tx, issue.Key); err == nil {
-			task, err = e.retroAfterCloseTaskOn(ctx, tx, issue, stood, w, pr, true)
+			task, err = e.ownersRetroAfterCloseTask(ctx, tx, issue, stood, w, pr)
 		}
 	}
 	if err != nil {
@@ -509,9 +509,7 @@ const (
 	// runs, and nothing starts its owner.
 	ownerLeft ownerRestart = iota
 	// ownerStopped is an issue whose task was stopped at a step of the owner's (stoppedAtOwnersStep):
-	// that stop is how the architect above a child stops an owner that fails at each start. The
-	// controller stops a root's by the root's backlog write (rootRestartSentence), which takes the
-	// root out of the workflow (ownerLeft).
+	// that stop is how the architect above a child stops an owner that fails at each start.
 	ownerStopped
 	// ownerElsewhere is an issue at no step of its owner's: the next phase start of a child starts
 	// its failed architect again (reviveArchitect).
@@ -540,10 +538,11 @@ const (
 // No count of restarts stops it: the claim reaches failed only after supervise's own attempts, so
 // each restart is one more set of those attempts, and whoever is told of each failure stops a
 // failing owner: the architect above a child by stopping its task (stop_task), which holds the
-// issue, or, where stop_task answers PLAN_NOT_TAKEN, by its status write backlog, which takes the
-// issue out of the workflow; the controller a root by its backlog write. Either leaves the issue at
-// no step of the owner's, so a later failure starts nothing. A caller reads noStartOfItsOwn first:
-// a failure whose cause starts nothing by itself is not restarted.
+// issue, or, where stop_task answers PLAN_NOT_TAKEN, by its status write backlog on a person's word,
+// which takes the issue out of the workflow; the controller a root by its backlog write, also on a
+// person's word. Either leaves the issue at no step of the owner's, so a later failure starts
+// nothing. A caller reads noStartOfItsOwn first: a failure whose cause starts nothing by itself is
+// not restarted.
 //
 // An issue out of the workflow whose retro after its close is its owner's (ownersRetroAfterClose)
 // gets the start of that retro instead (restartRetroOwner), its tree lingering or not: the close
@@ -646,28 +645,37 @@ func ownerStopWords(issue record.Issue, stopper string) string {
 }
 
 // childRestartReason is the reason of the worker-died that tells the architect above a child of
-// the failure of the child's own architect, by what restartFailedOwner did (claimFailed).
+// the failure of the child's own architect, by what restartFailedOwner did (claimFailed). Where
+// the daemon starts the owner again, or a start of it is queued, the reason says how the architect
+// above stops an owner that fails at each start for a cause that stays (ownerStopSentence):
+// stop_task, or, where that answers PLAN_NOT_TAKEN, a person's word to park the child, since an
+// architect writes backlog only when a person asked for it.
 func childRestartReason(issue record.Issue, restart ownerRestart) string {
+	stop := ownerStopWords(issue, fmt.Sprintf(ownerStopSentence, issue.Key))
 	switch restart {
 	case ownerRestarted:
-		stop := ownerStopWords(issue, fmt.Sprintf("To stop it, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, move %s to backlog", issue.Key))
 		return fmt.Sprintf("%s's own architect failed at %s, which only it is told: the daemon starts it again now, and its notices come to you until it runs again. %s",
 			issue.Key, ownersStepWords(issue), stop)
 	case ownerStartQueued:
-		return fmt.Sprintf("%s's own architect failed at %s, which only it is told: a start of it is queued already, and its notices come to you until it runs again",
-			issue.Key, ownersStepWords(issue))
+		return fmt.Sprintf("%s's own architect failed at %s, which only it is told: a start of it is queued already, and its notices come to you until it runs again. %s",
+			issue.Key, ownersStepWords(issue), stop)
 	default:
 		return fmt.Sprintf("%s's own architect failed; its notices come to you until it runs again, and the daemon starts it again at %s's next phase start",
 			issue.Key, issue.Key)
 	}
 }
 
+// ownerStopSentence is how the architect above stops a child's owner that fails at each start of
+// its step for a cause that stays (childRestartReason); %s is the child's key.
+const ownerStopSentence = "Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park %s"
+
 // rootRestartSentence is what the worker-died to the controller adds to the cause of the failure
 // of a root's architect (deathReason) where restartFailedOwner started it again or found a start
-// queued (claimFailed), and "" where it did neither. The controller stops a failing owner of a
-// root by the root's backlog write alone: stop_task is the architect's.
+// queued (claimFailed), and "" where it did neither. stop_task is the architect's, and the
+// controller writes a root's backlog only on a person's word, so for an owner of a root that fails
+// at each start for a cause that stays the controller asks whether to park the root.
 func rootRestartSentence(issue record.Issue, restart ownerRestart) string {
-	stop := ownerStopWords(issue, fmt.Sprintf("To stop it, move %s to backlog.", issue.Key))
+	stop := ownerStopWords(issue, fmt.Sprintf("Where it fails at each start for a cause that stays, ask whether to park %s.", issue.Key))
 	switch restart {
 	case ownerRestarted:
 		return fmt.Sprintf(" It is the owner of %s's step at %s, which only it is told, so the daemon starts it again now. %s",
@@ -683,11 +691,10 @@ func rootRestartSentence(issue record.Issue, restart ownerRestart) string {
 // stoppedAtOwnersStep is whether issue's task was stopped at a step of its owner's (stop_task):
 // held for its stopped task from a phase the owner worked (record.Issue.RoleAt of the phase its
 // hold left is the architect, the running role the held issue keeps), which is how the architect
-// above a child stops an owner that fails at each start (the controller stops a root's by the
-// root's backlog write instead, rootRestartSentence): a later failure of the owner's claim starts
-// nothing. A stop at admitted is none: the architect works admitted as itself, and no step stands
-// there, so a failure there is told as at any place the owner does not work (ownerElsewhere), as
-// record.Issue.OwnersPlace answers no owner's place at admitted.
+// above a child stops an owner that fails at each start: a later failure of the owner's claim
+// starts nothing. A stop at admitted is none: the architect works admitted as itself, and no step
+// stands there, so a failure there is told as at any place the owner does not work
+// (ownerElsewhere), as record.Issue.OwnersPlace answers no owner's place at admitted.
 func stoppedAtOwnersStep(issue record.Issue) bool {
 	hold := issue.Hold
 	return hold != nil && hold.Reason == record.HoldTaskStopped && hold.From != phase.Admitted && issue.RoleAt(hold.From) == claim.RoleArchitect

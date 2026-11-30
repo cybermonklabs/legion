@@ -648,7 +648,7 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // the worker holding the issue's phase, the agent of the task's step that does its implementation
 // work where the issue stands (implementationAgent: the implementer of today's steps, or a role of
 // the type implementation under another name), whose code the checks ran on, and the architect
-// that owns the issue (owningArchitect) - each on the topic of that claim (record.RoleMessage), the
+// that owns the issue (checksArchitect) - each on the topic of that claim (record.RoleMessage), the
 // way the daemon reaches a role holder with a message. In merging the agent of the implementation
 // step is not told: the merge and what breaks it are the merger's to decide, and the merger asks
 // the implementer when it needs it (cybermonklabs/legion#4979). A held issue keeps the worker of
@@ -719,13 +719,10 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
-	// The architect told is the one that owns the issue now (owningArchitect): the issue's own
-	// while its claim holds its role, else the nearest one above it that does, else the tree
-	// root's. A phase the architect itself holds (accepting) is that same architect's acceptance,
-	// so it is told once, as the owner; and an architect this settlement woke is that owner, which
-	// the same walk named in this transaction (settlementWaker), so it is the woken claim left out
-	// below, and its wake task tells it.
-	owner, err := e.owningArchitect(ctx, tx, *issue)
+	// The architect told is the one whose business the issue's place is (checksArchitect), and an
+	// architect this settlement woke is that one (settlementWakeRole), so it is the woken claim
+	// left out below, and its wake task tells it.
+	owner, err := e.checksArchitect(ctx, tx, *issue)
 	if err != nil {
 		return err
 	}
@@ -758,6 +755,20 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 		}
 	}
 	return nil
+}
+
+// checksArchitect is the key of the issue whose architect a CI settlement of issue's pull request
+// tells (tellChecks). At an acceptance the owner does (accepting, at the owner's place,
+// record.Issue.OwnersPlace) it is issue itself, whether its own architect's claim holds its role
+// or not, and whether it has a claim at all: that acceptance is the step of the issue's own
+// architect by rule (record.OwnerClaim), so no architect above the issue is told of it, as none is
+// woken for it (settlementWakeRole). Everywhere else it is the architect that owns the issue now
+// (owningArchitect), as a notice of the issue's phase is routed.
+func (e *Engine) checksArchitect(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
+	if issue.Phase == phase.Accepting && issue.OwnersPlace() {
+		return issue.Key, nil
+	}
+	return e.owningArchitect(ctx, tx, issue)
 }
 
 // owningArchitect is the key of the issue whose architect owns issue now: the end of the owner

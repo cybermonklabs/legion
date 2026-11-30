@@ -1343,12 +1343,14 @@ type HandoffComplete struct {
 	// reviewed commit. 0 where the claim serves no entry, which is judged by neither and moves no
 	// commit.
 	Entry int64
-	// Step is the place of the step the owner reports, from 1, on the owner's report of a step of
-	// its own (api's complete_step), which names it: the workflow takes such a report only from the
-	// owner (record.OwnerClaim, NOT_THE_OWNER) and only while the issue's task stands at that place
-	// and its agent there is the owner, read in the fact's own transaction
-	// (OWNER_STEP_NOT_RUNNING). It is 0 on a worker's completion, which names no step and reads
-	// none.
+	// Step is the place the owner reports on the owner's report of a step or a retro of its own
+	// (api's complete_step), which names it: the step's place, from 1, and 0 for the owner's retro.
+	// The workflow takes such a report only from the owner (record.OwnerClaim, NOT_THE_OWNER) and
+	// only while the issue's task stands at that place and its agent there is the owner, read in the
+	// fact's own transaction (OWNER_STEP_NOT_RUNNING). It is 0 on a worker's completion too, which
+	// names no place: a report of the owner's claim is judged as the owner's whatever its Step
+	// (workflow's judgedReport), and a report of another claim that names a step is refused
+	// NOT_THE_OWNER.
 	Step int
 	// Opened is the open pull request the route read from GitHub for the owner's report of an
 	// implementer step of its own (api's openPullRequestRead), as its webhook would have

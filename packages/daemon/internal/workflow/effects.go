@@ -501,13 +501,19 @@ const testerVerdictLabel = "Tester's verdict"
 // Who the agent is, start reads from the walk at the issue's place, whatever role its caller
 // passes. Where that agent is the owner of the task (Walk.OwnerAt: a step of the key owner, or a
 // retro the owner does), no worker starts: the owner's step starts (startOwnersStep), and the owner
-// is told. The architect's two phases of a run with no plan rows (phase.RoleFor), admitted and
-// accepting, start no worker either: the architect is already started — admission starts a root's
-// with its tree and a child's own starts with the child's first phase (StartFirstPhase). They start
-// the step the issue stands in, which no worker's start begins (startStandingStep): accepting's
-// step, the owner's acceptance of the default steps, which tells its owner the step as one
-// owner-step with the task told composes (startStep), and nothing for admitted, which runs none
-// (stepAt).
+// is told. That start raises the row of the place's worker (record.PlaceWorker), which at an
+// acceptance the owner does is the row of the role acceptance, while each caller cleared the
+// handoff of the role that works the place (Walk.RoleAt), there the architect, which has none
+// (clearHandoff). So the handoff of the place's worker's row is cleared here first, and a run of
+// an owner's step starts with no report of the run before it on its row, as a worker's does: a
+// step after it is told only what this run reports (reportsBefore).
+//
+// The architect's two phases of a run with no plan rows (phase.RoleFor), admitted and accepting,
+// start no worker either: the architect is already started — admission starts a root's with its
+// tree and a child's own starts with the child's first phase (StartFirstPhase). They start the
+// step the issue stands in, which no worker's start begins (startStandingStep): accepting's step,
+// the owner's acceptance of the default steps, which tells its owner the step as one owner-step
+// with the task told composes (startStep), and nothing for admitted, which runs none (stepAt).
 //
 // Every phase start of a child, the move into accepting among them, first starts the child's own
 // architect again when its claim has failed (reviveArchitect). In the workflow one other place
@@ -534,6 +540,10 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, issue record.Issue, w Wal
 		return err
 	}
 	if w.OwnerAt(w.Place) {
+		worker, _ := w.workerAt(w.Place)
+		if err := e.clearHandoff(ctx, tx, issue, w, worker.Role); err != nil {
+			return err
+		}
 		return e.startOwnersStep(ctx, tx, issue, w, told, from, movedBack)
 	}
 	if role == claim.RoleArchitect {

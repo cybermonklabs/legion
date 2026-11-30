@@ -50,12 +50,14 @@ func stepStartsAt(t *testing.T, pool *pgxpool.Pool, key, kind string, place int)
 // the retry tells nothing more, so the owner hears its step once. (A re-admission's promotion is
 // admit's TestATreeAdmittedAgainTellsTheOwnerItsStep.)
 //
-// The controls: start as it was (the caller's role decides; the architect starts nothing) starts the
-// implementer and tells no owner-step in the first three paths, and writes no start record at the
-// two moves into accepting; the owner's branch taken only where the caller passes the architect
-// starts the implementer at the first and a claim of acceptance at the fourth; restart as it was
-// (the architect's phase starts nobody) tells nothing at the retry; the retry that told the owner
-// whatever stood queued writes a second owner-step of the same run beside a queued one.
+// The controls: Engine.start with no owner's branch (the caller's role decides; the architect
+// starts nothing) still queues an owner-step in the first three paths, from the start record the
+// entry of the step writes, and fails them because it queues a start of the implementer beside
+// it, and it writes no start record at the two moves into accepting; the owner's branch taken only
+// where the caller passes the architect starts the implementer at the first and a claim of
+// acceptance at the fourth; restart with no owner's branch (the architect's phase starts nobody)
+// tells nothing at the retry; the retry that told the owner whatever stood queued writes a second
+// owner-step of the same run beside a queued one.
 func TestAnOwnerStepIsToldToTheOwnerFromEachStartPath(t *testing.T) {
 	t.Parallel()
 	owner := treeRoleToken(t, "LEGION-208", claim.RoleArchitect)

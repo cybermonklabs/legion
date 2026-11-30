@@ -1021,7 +1021,8 @@ func (i Issue) ActiveInWorkflow() bool {
 // the owner's, whatever that step's role is called; an ask of another agent leaves the owner's slot
 // alone. It has not ended while the issue is in the workflow and held by nothing
 // (Issue.ActiveInWorkflow) and pr holds the ask open (PullRequest.MergeForwardOpen). Each other
-// state of the two records is an end of it: the landing; the clear of the ask on a move into the
+// state of the two records is an end of it: the landing; the withdrawal of the ask, where a move
+// leaves it owed by nobody (workflow's withdrawUnowed); the clear of the ask on a move into the
 // implementation step, a new generation of the issue or its leave; the close or the merge of the
 // pull request, and a delete of its record; a hold, a stopped task's among them; and the issue's
 // leave. It is the one predicate of the question: the workflow asks it before and after each write
@@ -1858,10 +1859,8 @@ type ConflictRead struct {
 // stood (workflow's implementationAgent), and "" where no task step does that work and for an ask
 // of the merger, which is addressed by its role: what says whose ask it is (OwnersMergeForward),
 // whatever that step's role is called, and who pushed the merge, whom the landing tells nothing
-// (workflow's mergeForwardLanded). Role is the role the ask was made as: that step's role before
-// merging, and the merger in merging (MergeForwardAsker, cybermonklabs/legion#4979); "" in a record
-// of a release before, which asked the implementer (Asked). The one builder of the ask's message
-// reads both (MergeForward.Ask). Told is whom the ask's message reached, by the one rule of told an
+// (workflow's mergeForwardLanded). The one builder of the ask's message reads Agent and Role
+// (MergeForward.Ask). Told is whom the ask's message reached, by the one rule of told an
 // owner-step's run holds too (OwnerTold: the launch and the session of the owner's claim, the
 // daemon's ownerToldMark, Store.MarkMergeForwardTold), and the zero OwnerTold, which reached nobody,
 // until it reached one: a record with no told key, an ask not yet delivered or one the release
@@ -1932,10 +1931,13 @@ func (m MergeForward) Ask(pull int, covers MergeForwardStep) MergeForwardMessage
 }
 
 // MergeForwardOpen says whether pr holds an ask of a merge forward that has not ended by the pull
-// request's own state: pr is open and holds an ask (MergeForward) that has not landed. It is the
-// pull request's half of whether a merge forward asked of the owner is open (OwnersMergeForward).
+// request's own state: pr is open and holds an ask (MergeForward) that has not landed and that its
+// agent was not told is no longer its work (MergeForward.Withdrawn). A withdrawn ask is owed to
+// nobody (MergeForwardOwedAt), so its agent makes no merge for it, and the record keeps it only
+// for its completion fence. It is the pull request's half of whether a merge forward asked of the
+// owner is open (OwnersMergeForward).
 func (pr PullRequest) MergeForwardOpen() bool {
-	return pr.State == PullRequestOpen && pr.MergeForward != nil && pr.MergeForward.Landed == ""
+	return pr.State == PullRequestOpen && pr.MergeForward != nil && pr.MergeForward.Landed == "" && !pr.MergeForward.Withdrawn
 }
 
 // LandedMergeForward is a merge forward that landed before the ask the record holds

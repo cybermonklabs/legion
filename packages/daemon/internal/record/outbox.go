@@ -2786,11 +2786,11 @@ func MergeForwardReaches(step MergeForwardStep, role claim.Role) bool {
 // owes read this rule, the workflow's drop of it on a move into awaiting_children among them. One
 // rule stands beside it: whether the ask holds the owner's slot as the implementer
 // (OwnersMergeForward) reads PullRequest.MergeForwardOpen, which keeps an ask that has not landed
-// open on an open pull request whatever head that pull request stands at. Two checks of the state
-// stand apart too, on purpose, since neither reads the record's ask: the workflow's mergeForward
-// guards the writing of a new ask, so a closed pull request is asked nothing, and its
-// leftMergeForwardAt ends every queued row of a pull request that is not open, the landed and the
-// review among them.
+// and was not withdrawn open on an open pull request whatever head that pull request stands at.
+// Two checks of the state stand apart too, on purpose, since neither reads the record's ask: the
+// workflow's mergeForward guards the writing of a new ask, so a closed pull request is asked
+// nothing, and its leftMergeForwardAt ends every queued row of a pull request that is not open,
+// the landed and the review among them.
 func OpenMergeForward(pr PullRequest) (MergeForward, bool) {
 	asked := pr.MergeForward
 	if pr.State != PullRequestOpen || asked == nil || asked.Head != pr.HeadSHA || asked.Landed != "" {
@@ -4188,14 +4188,17 @@ func designReview(decision DecisionKind) bool {
 // decodes it, so a rollback deletes its unsent rows first (docs/kubernetes.md, "Rolling back the
 // release that names undelivered hook prompts on the issue").
 //
-// `owner-step` is the owner's acceptance (`acceptance:owner`), told to the owner, the issue's own
-// architect (OwnerClaim), and to no architect above it: the step's role, the phase the issue
-// stands in, and the step's task, the text the agent of the step would be given (workflow's
-// tellOwner), with the run it tells (Notice.OwnerStep). The move into accepting tells it, and so
-// does a parent's return from awaiting_children to its acceptance; the daemon tells it again when
-// no turn of the owner heard it (workflow's tellOwedStep). No earlier release decodes it, so a
-// rollback deletes its unsent rows first (docs/kubernetes.md, "Rolling back below the release
-// whose owner does a step").
+// `owner-step` is an owner's step or retro: a step of the key owner, of any role, or a retro the
+// owner does, told to the owner, the issue's own architect (OwnerClaim), and to no architect
+// above it: the step's role ("" for the retro), the phase the issue stands in (the retro's for the
+// retro after a close), and the step's task, the text the agent of the step would be given
+// (workflow's tellOwner), with the run it tells (Notice.OwnerStep). Every start of a run of the
+// owner's tells it (workflow's startStep, from a transition, a task started again, a held retro, a
+// return from awaiting_children and a re-admission's promotion), and so do the close that opens
+// the owner's retro after it, the end of a merge forward the owner's step waited for, and the
+// daemon's telling again where no turn of the owner heard it (workflow's tellOwedStep). No earlier
+// release decodes it, so a rollback deletes its unsent rows first (docs/kubernetes.md, "Rolling
+// back below the release whose owner does a step").
 //
 // `merge-forward-lost` is an ask or a review of a merge forward that will not reach its agent,
 // another agent than the issue's owner, because that agent's claim has failed or retired (the
@@ -4223,9 +4226,9 @@ var validNoticeKinds = []NoticeKind{
 	OwnerStepNotice, MergeForwardLostNotice,
 }
 
-// OwnerStepNotice is the notice of the owner's acceptance, told to the owner by rule (OwnerClaim),
-// the issue's own architect, and to no architect above it (validNoticeKinds says when it is
-// written).
+// OwnerStepNotice is the notice of an owner's step or retro, told to the owner by rule
+// (OwnerClaim), the issue's own architect, and to no architect above it (validNoticeKinds says
+// when it is written).
 const OwnerStepNotice NoticeKind = "owner-step"
 
 // MergeForwardLostNotice is the architect's notice of an ask or a review of a merge forward that

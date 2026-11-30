@@ -73,9 +73,9 @@ type roleForReader struct {
 // which reads the step, the retro or the merge a running task stands at, and answers an error for
 // a task that stands at no act), or reads the
 // retro's role (Engine.tellRetroHeld and Engine.StartHeldRetro, which run only for a parent held
-// before its retro for the issues beneath it, and Engine.retroAgentRole, which names the role of
-// the agent of the retro after a close by the retro's place on the walk of the run that owes it,
-// Walk.RoleAt of the retro, never the architect, even for an issue that closes at admitted), or a
+// before its retro for the issues beneath it, and Engine.retroAtClose, which reads the role of the
+// retro after a close at the retro's place on the walk of the run that owes it, Walk.RoleAt of the
+// retro, never the architect, even for an issue that closes at admitted), or a
 // current completion's role at the place its task runs at (completionOf, which reads the phase alone
 // only on a run with no plan rows, as phase.Of does), or answers RoleFor's role for every phase but
 // step to the readers this list holds (record.Issue.RoleAt), or names the worker of the step a task
@@ -229,7 +229,7 @@ var roleForReaders = map[roleForSite]roleForReader{
 		"TestStopTaskHoldsTheIssueAndStopsTheStep", "TestAStopReachesTheDeploymentRoleThatRuns"}},
 	// The role of the retro's agent on the walk of the run that owes the retro after a close
 	// (Walk.RoleAt of the retro), which is never the architect.
-	{file: "internal/workflow/retro.go", fn: "Engine.retroAgentRole"}: {calls: 1, tests: []string{"TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro"}},
+	{file: "internal/workflow/retro.go", fn: "Engine.retroAtClose"}: {calls: 1, tests: []string{"TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro"}},
 	{file: "internal/workflow/retro_hold.go", fn: "Engine.StartHeldRetro"}: {calls: 1, tests: []string{
 		"TestAParentWithNoAcceptanceIsHeldBeforeItsRetro", "TestAHeldRetroAfterADeploymentStepGetsItsReport", "TestTheRetroRunsAsTheRoleOfItsAgent"}},
 	// The role of the retro's agent the retro-held notice names (Walk.RoleAt of the retro), read only

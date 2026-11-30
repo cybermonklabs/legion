@@ -9,11 +9,12 @@ import (
 
 // The record holds a merge forward asked of the owner that has not ended while the issue is in the
 // workflow and held by nothing (Issue.ActiveInWorkflow), its pull request is open and holds an ask
-// that has not landed (PullRequest.MergeForwardOpen), and the ask reached the owner's claim
-// (MergeForward.Agent), which reads no phases row, so no role name of the implementation step
-// decides it. Each end of the ask answers false: the landing, the clear of the ask, the close and
-// the merge of the pull request, no pull request, a hold, a stopped task and the issue's leave. The
-// controls: an ask of a fresh implementer's claim, and one that reached no claim.
+// that has not landed and was not withdrawn (PullRequest.MergeForwardOpen), and the ask reached the
+// owner's claim (MergeForward.Agent), which reads no phases row, so no role name of the
+// implementation step decides it. Each end of the ask answers false: the landing, the withdrawal,
+// the clear of the ask, the close and the merge of the pull request, no pull request, a hold, a
+// stopped task and the issue's leave. The controls: an ask of a fresh implementer's claim, and one
+// that reached no claim.
 func TestTheRecordHoldsAMergeForwardAskedOfTheOwnerUntilItEnds(t *testing.T) {
 	t.Parallel()
 	issue := issueFixture("LEGION-330")
@@ -34,8 +35,9 @@ func TestTheRecordHoldsAMergeForwardAskedOfTheOwnerUntilItEnds(t *testing.T) {
 		return &PullRequest{Issue: issue.Key, State: PullRequestOpen, HeadSHA: "c0de", MergeForward: &MergeForward{Head: "c0de", Base: "main",
 			Phase: phase.Reviewing, Agent: agent, Why: ConflictCheckNotGreen}}
 	}
-	landed, cleared, closed, merged := askedOf(owner), askedOf(owner), askedOf(owner), askedOf(owner)
+	landed, withdrawn, cleared, closed, merged := askedOf(owner), askedOf(owner), askedOf(owner), askedOf(owner), askedOf(owner)
 	landed.MergeForward.Landed = "d00d"
+	withdrawn.MergeForward.Withdrawn = true
 	cleared.MergeForward = nil
 	closed.State = PullRequestClosed
 	merged.State = PullRequestMerged
@@ -51,6 +53,7 @@ func TestTheRecordHoldsAMergeForwardAskedOfTheOwnerUntilItEnds(t *testing.T) {
 	}{
 		{name: "asked of the owner, open", issue: issue, pr: askedOf(owner), want: true},
 		{name: "landed", issue: issue, pr: landed},
+		{name: "withdrawn", issue: issue, pr: withdrawn},
 		{name: "cleared", issue: issue, pr: cleared},
 		{name: "the pull request closed", issue: issue, pr: closed},
 		{name: "the pull request merged", issue: issue, pr: merged},

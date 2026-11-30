@@ -518,27 +518,25 @@ func (e *Engine) walkToken(issue record.Issue, w Walk, at phase.Phase, role clai
 // stepToken is the claim token of the agent that does the work of place on w, issue's walk, whose
 // role is role: the workflow's one function that makes the token of a step's agent, which each
 // entry takes (enter) and writes to the step's phases row (record.PhaseRow.Claim) and to its step
-// record (startStep). A place whose agent is the owner (Walk.OwnerAt: a step of the key owner, or
-// the retro of a task whose last step of the type implementation is the owner's) is the owner's,
-// the issue's own architect by rule (record.OwnerClaim), as an acceptance the owner does is
-// (startAgent) and as a launch's addressing names it (record.StepToken), whether that architect's
-// claim holds its role or not: the owner's step is never an architect above's. Where AgentAt names
-// an agent, it is that agent's token (claim.AgentToken), so the steps of one key are one claim;
-// where it names none — the merge, and every place of a run with no plan rows — it is the role's
-// own token (R20).
+// record (startStep). Where the walk's task holds place, its token is the one rule of a worker's
+// token (record.StepToken over Walk.workerAt, record.PlaceWorker), which a launch's addressing
+// reads too: the owner's, the issue's own architect by rule (record.OwnerClaim), at a place the
+// owner works (Walk.OwnerAt: a step of the key owner, or the retro of a task whose last step of
+// the type implementation is the owner's), as an acceptance the owner does is (startAgent),
+// whether that architect's claim holds its role or not, so the owner's step is never an architect
+// above's; and elsewhere the token of the agent AgentAt names (claim.AgentToken), so the steps of
+// one key are one claim. Where the walk names no agent there - the merge, every place of a run
+// with no plan rows, and a step whose row holds no name - it is the role's own token.
 func (e *Engine) stepToken(issue record.Issue, w Walk, place record.TaskPlace, role claim.Role) (claim.Token, error) {
-	if w.OwnerAt(place) {
-		return record.OwnerClaim(issue)
-	}
-	name := w.AgentAt(place)
-	if name == "" {
+	worker, ok := w.workerAt(place)
+	if !w.Stored || !ok || !worker.Owner() && worker.Name(w.Steps) == "" {
 		return stepClaim(issue, issue.Key, role)
 	}
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return "", err
 	}
-	return claim.AgentToken(project, issue.Key, name)
+	return record.StepToken(project, issue.Key, worker, w.Steps)
 }
 
 // implementationAgent is the agent that does the implementation work of issue's task where the

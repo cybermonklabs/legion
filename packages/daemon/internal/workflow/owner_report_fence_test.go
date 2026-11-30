@@ -10,7 +10,7 @@ import (
 
 // The owner's report of a step of its own is judged by whether that step runs and its agent is the
 // owner (ownerStepRefusal), not by the claim the step's row names. The start of an owner's step
-// names the issue's own architect on the row (R2), but a row a release before wrote, or one an
+// names the issue's own architect on the row, but a row a release before wrote, or one an
 // architect above started then, can name another architect. The route complete_step takes a
 // report from the issue's own architect alone (record.OwnerClaim), so a check of the report's
 // claim against the row's would leave such a step with no claim that can report it. On
