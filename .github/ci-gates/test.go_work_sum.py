@@ -1,5 +1,5 @@
 # The go_work_sum filter's gate: what job test reads. The check sources no test-lib.sh.
-GATE = harness("go_work_sum", "Check that every checksum a root workspace download needs is committed",
+GATE = harness("go_work_sum", "Check that every checksum a download in the root or the envoy workspace needs is committed",
         f"{SCRIPTS}/check-go-work-sum.sh", [
     ("go.work", "the root workspace: its use list names the modules the check copies"),
     ("go.work.sum", "the root workspace's hashes: a missing hash sends a download there, such as the worker "
@@ -8,4 +8,8 @@ GATE = harness("go_work_sum", "Check that every checksum a root workspace downlo
     (f"{DAEMON}/go.sum", "the daemon module's hashes, copied beside its go.mod"),
     (f"{ENVOY}/go.mod", "the envoy module's requirements, copied into the workspace for the download"),
     (f"{ENVOY}/go.sum", "the envoy module's hashes, copied beside its go.mod"),
+    (f"{ENVOY}/go.work", "the envoy module's own workspace: its use list names the module the check copies"),
+    (f"{ENVOY}/go.work.sum", "the envoy workspace's hashes: a missing hash sends every go command run in "
+                             f"{ENVOY}, such as the release builds of envoy-listener and agent-secrets, to "
+                             "sum.golang.org, and Go writes the hash into the tracked file"),
 ], lib=False)

@@ -555,10 +555,11 @@ jobs:
           CI_FILTERS_FILE: ${{ runner.temp }}/ci-filters/ci-filters.computed.yaml
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-router-outputs.test.sh .github/scripts/ci-router-outputs.test.sh
 
-      # After setup-go, which installs the Go packages/daemon/go.mod pins; go.work pins the same
-      # version, so the check switches no toolchain. After the harnesses above are queued, so they
-      # run beside its download rather than after it.
-      - name: Check that every checksum a root workspace download needs is committed
+      # After setup-go, which installs the Go packages/daemon/go.mod pins; go.work and
+      # packages/envoy/go.work pin the same version, so the check switches no toolchain in either
+      # workspace. After the harnesses above are queued, so they run beside its downloads rather
+      # than after them.
+      - name: Check that every checksum a download in the root or the envoy workspace needs is committed
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_work_sum"')
         run: .github/scripts/check-go-work-sum.sh
 
