@@ -513,7 +513,7 @@ func deleteAnswered(t *testing.T, o *operatorConn, subject string, ask streamReq
 func TestARestoreSurvivesOneReconnect(t *testing.T) {
 	r := newOperatorRig(t, nil)
 	r.setPhase(t, natsgrant.OperatorPhaseHeld)
-	_, js := r.admin(t)
+	adminNC, js := r.admin(t)
 	r.makeStreams(t, 40, 16*1024, 0)
 	sessions := kvBucket(bus.SessionBucket)
 	paced := heldUntilClose(t, r)
@@ -548,12 +548,41 @@ func TestARestoreSurvivesOneReconnect(t *testing.T) {
 		require.Contains(t, err.Error(), sessions)
 		require.Contains(t, err.Error(), "stopped after 2 closes")
 		require.Equal(t, 2, strings.Count(err.Error(), "restore "+sessions), "the command did not name both errors: %v", err)
-		// The empty stream a cut restore leaves appeared about ten seconds after the stall when
-		// nothing deleted it; this waits past that.
-		require.Never(t, func() bool {
-			_, err := js.StreamInfo(sessions)
-			return !errors.Is(err, nats.ErrStreamNotFound)
-		}, 12*time.Second, 500*time.Millisecond, "the stopped restore left %s", sessions)
+		// The read is the meta leader's assignments, the state that would make the stream appear,
+		// and so the first proof of an absence that testwait's package comment names. A restore's
+		// request adds the stream's assignment (nats-server v2.15.1 jsClusteredStreamRestoreRequest
+		// sets sa.Restore), from which the members other than the restoring one make an empty
+		// stream; STREAM.NAMES is answered by the meta leader alone, from those assignments
+		// (jsStreamNamesRequest lists cc.streams). On a correct server the list can hold the name
+		// for a moment after deleteCutRestore: the meta leader answers the confirming delete 10059
+		// while the removal is still in flight (streamAssignmentOrInflight), and lists cc.streams
+		// until the removal is applied, so a list that holds the name is read again, as is a read
+		// that draws no answer or clusterUnavailable. A restore command that skips its last delete
+		// leaves the assignment, so the list keeps the name until the empty stream appears, about
+		// ten seconds after the stall, and the read's STREAM.INFO then fails naming it.
+		testwait.Until(t, "the meta leader's STREAM.NAMES to list "+sessions+" no more", func() (string, bool) {
+			info, err := js.StreamInfo(sessions)
+			if err == nil {
+				t.Fatalf("the stopped restore left %s: STREAM.INFO found it, holding %d messages", sessions, info.State.Msgs)
+			}
+			seen := "STREAM.INFO answered " + err.Error()
+			answer, err := requestAnswer(t, adminNC, "$JS.API.STREAM.NAMES", nil)
+			switch {
+			case err != nil:
+				return fmt.Sprintf("%s; STREAM.NAMES drew no answer (%v)", seen, err), false
+			case answer.Error != nil && answer.Error.ErrCode == clusterUnavailable:
+				return fmt.Sprintf("%s; STREAM.NAMES answered %s", seen, answer.raw), false
+			case answer.Error != nil:
+				t.Fatalf("STREAM.NAMES, read for the stream the stopped restore left (%s), answered %s", sessions, answer.raw)
+			}
+			var names struct {
+				Streams []string `json:"streams"`
+			}
+			require.NoError(t, json.Unmarshal(answer.raw, &names), "STREAM.NAMES answered %s", answer.raw)
+			return fmt.Sprintf("%s; STREAM.NAMES listed %v", seen, names.Streams), !slices.Contains(names.Streams, sessions)
+		})
+		_, err = js.StreamInfo(sessions)
+		require.ErrorIs(t, err, nats.ErrStreamNotFound, "the stopped restore left %s", sessions)
 	})
 }
 
