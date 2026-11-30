@@ -81,10 +81,10 @@ import (
 // record in hand says, because that copy may have been read before the release wrote the mark,
 // and a departure is rare enough that one statement costs nothing.
 //
-// Nor does its pull request keep a merge forward (clearMergeForward): the ask, its landing and
-// the review it asked for are of the run that is leaving, and a run that comes back asks about a
-// conflict afresh. This is the one place an issue leaves the workflow, so it is the one clear of
-// a departure.
+// Nor does the pull request of any of its tasks keep a merge forward (clearMergeForward): the ask,
+// its landing and the review it asked for are of the run that is leaving, which ends the work of
+// every task, and a run that comes back asks about a conflict afresh. This is the one place an
+// issue leaves the workflow, so it is the one clear of a departure.
 //
 // Nor does the open production check of an issue that ran again outlive a leave with no merge of
 // the new run (closeCheckOfARunThatLeft): a check that outlived a child's re-entry or a root's

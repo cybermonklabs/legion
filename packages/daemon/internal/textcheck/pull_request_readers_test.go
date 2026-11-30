@@ -47,9 +47,19 @@ const (
 	// issue (record.Store.TaskPullRequests).
 	itsFact pullRequestClass = "the number its fact names, among each task's"
 	// itsScope is the pull request of the task a step handler's scope is read for
-	// (record.Store.PullRequestOfTask): the held task a retry releases, the task whose step a
-	// promotion starts; the issue's own for a plan of one task and a run with no plan rows.
+	// (record.Store.PullRequestOfTask, or its row alone among each task's rows,
+	// TaskPullRequestRows): the held task a retry releases, the task whose step a promotion starts,
+	// the task whose step a move enters, the task whose start a parent's wait holds; the issue's own
+	// for a plan of one task and a run with no plan rows.
 	itsScope pullRequestClass = "the task its scope is read for"
+	// itsAgent is the pull request of the task whose running step the agent of a role holds
+	// (workflow's agentTask, record.Issue.StepOfAgent), read whole (PullRequestOfTask) or as its row
+	// alone among each task's rows (TaskPullRequestRows); the issue's own for a plan of one task and
+	// a run with no plan rows.
+	itsAgent pullRequestClass = "the task its role's agent works"
+	// eachTask is the pull request of each task of the issue (record.Store.TaskPullRequests): a write
+	// that ends the work of every task, as a leave does.
+	eachTask pullRequestClass = "each task's"
 )
 
 // pullRequestReads are the reads of the record whose call the list counts: the two reads of the
@@ -90,9 +100,9 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestARepositoryCorrectionMovesEachTasksPullRequest"},
 	{file: "internal/record/record.go", fn: "FillIdleClaims"}: {reads: []string{"MergePullRequestRow"}, class: theMerge, part: "P2",
 		test: "TestTheIdleViewReadsTheMergingTasksPullRequest"},
-	{file: "internal/workflow/awaiting_children.go", fn: "Engine.StopForChildren"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P4",
+	{file: "internal/workflow/awaiting_children.go", fn: "Engine.StopForChildren"}: {reads: []string{"TaskPullRequestRows"}, class: itsScope, part: "P4",
 		test: "TestParentWaitsHoldsEveryPhaseStart"},
-	{file: "internal/workflow/awaiting_children.go", fn: "Engine.ReturnFromChildren"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P4",
+	{file: "internal/workflow/awaiting_children.go", fn: "Engine.ReturnFromChildren"}: {reads: []string{"TaskPullRequestRows"}, class: itsScope, part: "P4",
 		test: "TestParentWaitsHoldsEveryPhaseStart"},
 	{file: "internal/workflow/cutover_merger_repair.go", fn: "Engine.cutoverStoppedMerger"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P4",
 		test: "TestTheMergeOfAnIssueIsItsMergingTasksPullRequest"},
@@ -114,17 +124,17 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestTheMergeOfAnIssueIsItsMergingTasksPullRequest"},
 	{file: "internal/workflow/linger.go", fn: "Engine.unfinishedHandOvers"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P4",
 		test: "TestTheMergeOfAnIssueIsItsMergingTasksPullRequest"},
-	{file: "internal/workflow/merge_forward.go", fn: "Engine.mergeForwardOnEntry"}: {reads: []string{"PullRequest"}, class: theIssues, part: "P4",
+	{file: "internal/workflow/merge_forward.go", fn: "Engine.mergeForwardOnEntry"}: {reads: []string{"PullRequestOfTask"}, class: itsScope, part: "P4",
 		test: "TestAConflictOfATaskThatDoesNotMergeIsAskedForItsOwnPullRequest"},
-	{file: "internal/workflow/merge_forward.go", fn: "Engine.holdSentWorker"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P4",
+	{file: "internal/workflow/merge_forward.go", fn: "Engine.holdSentWorker"}: {reads: []string{"TaskPullRequestRows"}, class: itsAgent, part: "P4",
 		test: "TestAConflictOfATaskThatDoesNotMergeIsAskedForItsOwnPullRequest"},
-	{file: "internal/workflow/merge_forward.go", fn: "askAgain"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P4",
+	{file: "internal/workflow/merge_forward.go", fn: "askAgain"}: {reads: []string{"TaskPullRequestRows"}, class: itsAgent, part: "P4",
 		test: "TestAConflictOfATaskThatDoesNotMergeIsAskedForItsOwnPullRequest"},
 	{file: "internal/workflow/merge_forward.go", fn: "recordAskEnd"}: {reads: []string{"TaskPullRequests"}, class: itsNumber, part: "P2",
 		test: "TestAnAskEndAndAConflictConfirmWriteOnlyTheirOwnTasksRow"},
-	{file: "internal/workflow/merge_forward.go", fn: "Engine.owedAskClause"}: {reads: []string{"PullRequest"}, class: theIssues, part: "P4",
+	{file: "internal/workflow/merge_forward.go", fn: "Engine.owedAskClause"}: {reads: []string{"PullRequestOfTask"}, class: itsAgent, part: "P4",
 		test: "TestAConflictOfATaskThatDoesNotMergeIsAskedForItsOwnPullRequest"},
-	{file: "internal/workflow/merge_forward.go", fn: "Engine.clearMergeForward"}: {reads: []string{"PullRequest"}, class: theIssues, part: "P4",
+	{file: "internal/workflow/merge_forward.go", fn: "Engine.clearMergeForward"}: {reads: []string{"TaskPullRequests"}, class: eachTask, part: "P4",
 		test: "TestALeaveClearsTheMergeForwardOfEachTasksPullRequest"},
 	{file: "internal/workflow/merge_forward.go", fn: "MergeForwardAt"}: {reads: []string{"TaskPullRequestRows"}, class: itsNumber, part: "P2",
 		test: "TestAMergeForwardMessageIsJudgedAgainstTheRowItsNumberNames"},

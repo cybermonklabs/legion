@@ -734,3 +734,68 @@ func TestACompletionOfAPhaseTheWaitStoppedIsRefused(t *testing.T) {
 		})
 	}
 }
+
+// A start of one task's step is held by an open Dispatch child unless the entry of that step's own
+// role is one a move out of retro or merging raised (samePhaseExempt, R9's exemption), whatever
+// entry another task's role stands on. LEGION-208, at step under an open child, runs task a at the
+// checker's step and holds task b at the linter's for a failed claim, each step its own agent's,
+// and c, which needs both, waits: two steps of roles the deployment defines stand at the one phase
+// step, so the issue's phase, and the first step that runs at it, are a's checker's. The
+// architect's retry of b starts b's step again. Where the checker's phases row stands on an entry a
+// move out of retro raised and the linter's on none, the child holds b's start: LEGION-208 waits in
+// awaiting_children holding step, and no linter is started. Where the linter's row stands on such
+// an entry and the checker's on none, R9 leaves b's start alone, and the linter is started again
+// while the child is open.
+//
+// The fault it catches is the exemption read for the role of the issue's phase, not the role of the
+// step of the starting task (its control: samePhaseExempt reading the role of the first step that
+// runs at the phase of the issue it is handed, workerAt, as on the base, which reads a's checker
+// for b's start and decides each row the other way).
+func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// accepted is the role whose phases row stands on an entry a move out of retro raised.
+		accepted claim.Role
+		held     bool
+	}{
+		{name: "another task's role stands on an entry out of retro", accepted: "checker", held: true},
+		{name: "the task's own role stands on an entry out of retro", accepted: "linter"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := definingAgents(deploymentEngine())
+			root := stepRoot(t, pool, phase.Step)
+			seedTasks(t, pool, root.Key, root.Generation,
+				planTask{id: "a", steps: []string{"checker"}, agents: []claim.Agent{"checker"}, state: record.TaskRunning, place: atStep(1)},
+				planTask{id: "b", steps: []string{"linter"}, agents: []claim.Agent{"linter"}, state: record.TaskHeld, place: atStep(1)},
+				planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+			for task, role := range map[string]claim.Role{"a": "checker", "b": "linter"} {
+				row := record.PhaseRow{Issue: root.Key, Role: role, Claim: agentClaim(t, root.Key, claim.Agent(role)), StepTask: task, StepPlace: 1, Entry: 1}
+				if role == tc.accepted {
+					row.EntryFrom = phase.Retro
+				}
+				seedPhase(t, pool, row)
+			}
+			mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+
+			mustSpend(t, "the architect's retry of b", applyFacts(t, pool, engine)("retry-b",
+				intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "try b again"}))
+
+			issue := issueOf(t, pool, engine, root.Key)
+			starts := roleStartsOf(t, pool, root.Key, "linter")
+			if tc.held {
+				if issue.Phase != phase.AwaitingChildren || issue.ChildrenWait == nil || issue.ChildrenWait.Start != phase.Step || len(starts) != 0 {
+					t.Fatalf("%s after the retry of b stands in %s holding %+v, with the linter's starts %+v; want awaiting_children holding step and no linter started",
+						root.Key, issue.Phase, issue.ChildrenWait, starts)
+				}
+				return
+			}
+			if issue.Phase != phase.Step || issue.ChildrenWait != nil || len(starts) != 1 {
+				t.Fatalf("%s after the retry of b stands in %s holding %+v, with the linter's starts %+v; want step and the linter started once",
+					root.Key, issue.Phase, issue.ChildrenWait, starts)
+			}
+		})
+	}
+}

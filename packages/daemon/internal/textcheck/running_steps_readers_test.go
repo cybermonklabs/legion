@@ -86,7 +86,11 @@ var runningStepsReaders = map[readerSite]roleForReader{
 	// The running steps of the issue a leave writes: those the move of its last task left, read
 	// fresh by that move (moveTask), none for a task moved to done or left.
 	{file: "internal/workflow/linger.go", fn: "Engine.endTaskWithLeave"}: {calls: 2, tests: []string{"TestTheTaskPlaceAndThePhaseMoveInOneWrite"}},
-	{file: "internal/workflow/plan_stop.go", fn: "rolesAt"}:              {calls: 1, tests: []string{"TestAStopReachesTheDeploymentRoleThatRuns"}},
+	// The task whose running step a role's agent holds, whose pull request a merge forward owed to
+	// that agent, or holding it, is read on (agentTask: holdSentWorker, askAgain, owedAskClause).
+	{file: "internal/workflow/merge_forward.go", fn: "agentTask"}: {calls: 1, tests: []string{
+		"TestAConflictOfATaskThatDoesNotMergeIsAskedForItsOwnPullRequest"}},
+	{file: "internal/workflow/plan_stop.go", fn: "rolesAt"}: {calls: 1, tests: []string{"TestAStopReachesTheDeploymentRoleThatRuns"}},
 	// The role of a held task's own step, which a retry of its hold starts again, whatever other
 	// task works a step of the same phase.
 	{file: "internal/workflow/plan_stop.go", fn: "heldStepRole"}: {calls: 1, tests: []string{

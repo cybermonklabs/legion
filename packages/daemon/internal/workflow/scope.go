@@ -548,16 +548,22 @@ func (e *Engine) scopeAgain(ctx context.Context, tx pgx.Tx, s TaskScope) (TaskSc
 }
 
 // scopePullRequest is the pull request of s's task, read whole (record.Store.PullRequestOfTask):
-// the row on the branch s's task holds (record.PullRequest.Task), nil where it has none. A run with
-// no plan rows reads the task "", whose row is the issue's own, and the one task of a plan of one
-// holds the issue's branch (record.StoredPlan.TaskOfBranch), so each of them reads the issue's pull
-// request, as every reader read it before tasks had pull requests of their own.
+// the row on the branch s's task holds (record.PullRequest.Task, pullRequestTask), nil where it has
+// none.
 func (e *Engine) scopePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, error) {
-	task := ""
-	if s.plan != nil {
-		task = s.walk.Task
+	return e.store.PullRequestOfTask(ctx, tx, s.issue.Key, s.pullRequestTask())
+}
+
+// pullRequestTask is the task a pull request of s's task names (record.PullRequest.Task), which
+// record.Store.PullRequestOfTask reads by: s's task, and "" for a run with no plan rows, whose row
+// is the issue's own. The one task of a plan of one holds the issue's branch
+// (record.StoredPlan.TaskOfBranch), so each of them reads the issue's pull request, as every reader
+// read it before tasks had pull requests of their own.
+func (s TaskScope) pullRequestTask() string {
+	if s.plan == nil {
+		return ""
 	}
-	return e.store.PullRequestOfTask(ctx, tx, s.issue.Key, task)
+	return s.walk.Task
 }
 
 // PromotedScope is the scope a re-admitted tree's promotion starts role on (admit's

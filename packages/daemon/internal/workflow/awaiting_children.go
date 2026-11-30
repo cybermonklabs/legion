@@ -99,16 +99,17 @@ type childrenHold struct {
 //   - marks the issue moved, since this is a phase write (the rule in dispatchIssue);
 //   - cancels every open backstop of the parent's pod, since no role of it has a phase for one to
 //     wake it into (R11), where the engine holds the pod tables (Config.Pods);
-//   - drops the merge forward the pull request's record holds (clearMergeForward), as a move into
-//     implementing does, so every queued message of it finishes undelivered (MergeForwardAt) and
-//     wakes no role of the waiting parent (R11);
+//   - drops the merge forward the record holds on the pull request of each task of the issue
+//     (clearMergeForward), as a move into implementing drops its task's, so every queued message of
+//     them finishes undelivered (MergeForwardAt) and wakes no role of the waiting parent (R11);
 //   - tells the parent's architect once (awaitingChildrenNotice), in place of the phase-finished
 //     notice the start would have sent (R10);
 //   - tells the role whose phase the move ends, where there is one, that its phase ended
 //     and no task of it follows (record.PhaseEnded into awaiting_children);
-//   - and, where the merge forward it drops is the open ask of the head (record.OpenMergeForward:
-//     not landed, on a pull request that is open) and the implementer was not told it is no
-//     longer its work (record.MergeForward.Withdrawn), tells the role it was asked of
+//   - and, where the merge forward it drops on the pull request of s's task, the task whose start
+//     the wait holds and whose worker the move ends, is the open ask of the head
+//     (record.OpenMergeForward: not landed, on a pull request that is open) and the implementer was
+//     not told it is no longer its work (record.MergeForward.Withdrawn), tells the role it was asked of
 //     (record.MergeForward.Asked, the implementer for an ask that names none) of it, named with
 //     its head and its base, and of what to do with a merge of it begun or not (R10): in the
 //     phase-ended message where the phase the move ends is that role's, and otherwise in one role
@@ -183,18 +184,20 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, hold
 	// Nothing asks again during the wait (no merge forward stands in awaiting_children, which is on
 	// no task's line, classify.MergeForwardStands), and the return asks for none: a conflict still there fails the
 	// tester's merge with the base, and the implementer merges forward once GitHub reads the pull
-	// request CONFLICTING (R10). The merge forward the clear drops is named to the role it was
-	// asked of where it was the open ask of the head (record.OpenMergeForward) and not withdrawn, as
-	// withdrawnBy reads it: the implementer for an ask made before merging, and the merger for one
-	// made in merging that a move back out of merging left in the record. The phase the issue stands
-	// in does not decide it, as it decides record.MergeForwardOwedAt, since a merger moved back may
-	// still be at work on it.
-	before, err := e.clearMergeForward(ctx, tx, issue.Key)
+	// request CONFLICTING (R10). The merge forward the clear drops on the pull request of s's task
+	// (pullRequestTask) is named to the role it was asked of where it was the open ask of the head
+	// (record.OpenMergeForward) and not withdrawn, as withdrawnBy reads it: the implementer for an
+	// ask made before merging, and the merger for one made in merging that a move back out of
+	// merging left in the record. The phase the issue stands in does not decide it, as it decides
+	// record.MergeForwardOwedAt, since a merger moved back may still be at work on it. The asks the
+	// clear drops on the pull requests of the other tasks are named to nobody: their queued rows end
+	// undelivered, as every row of a waiting parent's does.
+	cleared, err := e.clearMergeForward(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
 	var dropped *record.DroppedMergeForward
-	if before != nil {
+	if before := pullRequestOfTaskIn(cleared, s.pullRequestTask()); before != nil {
 		if asked, open := record.OpenMergeForward(*before); open && !asked.Withdrawn {
 			dropped = &record.DroppedMergeForward{Head: asked.Head, Base: asked.Base, Role: asked.Asked()}
 		}
@@ -281,13 +284,13 @@ func (e *Engine) childrenHoldingStart(ctx context.Context, tx pgx.Tx, issue reco
 	return e.childrenOpen(ctx, tx, issue, nil)
 }
 
-// childrenHoldingSamePhaseStart is R9's guard on a start of the phase the issue of s stands in,
-// which a retry of a held phase (retryPhase) and the promotion of a re-admitted tree's mid-phase
-// worker (holdPromotedStart) each make: the open Dispatch children of the issue that hold it
+// childrenHoldingSamePhaseStart is R9's guard on a start of the step s's copy stands in, which a
+// retry of a held phase (retryPhase) and the promotion of a re-admitted tree's mid-phase worker
+// (holdPromotedStart) each make: the open Dispatch children of the issue that hold it
 // (childrenHoldingStart, which holds no start once the pull request has merged), none where the
-// phase's role stands on an entry R9 exempts (samePhaseExempt). The pull request is that of s's
-// task (scopePullRequest), read whole, which it answers too: the retry composes its task from it,
-// reads its review round on it and hands it to the move a settled round makes (settleRound,
+// role of that step stands on an entry R9 exempts (samePhaseExempt). The pull request is that of
+// s's task (scopePullRequest), read whole, which it answers too: the retry composes its task from
+// it, reads its review round on it and hands it to the move a settled round makes (settleRound,
 // transition), whether or not children hold the start.
 func (e *Engine) childrenHoldingSamePhaseStart(ctx context.Context, tx pgx.Tx, s TaskScope) ([]record.OpenChild, *record.PullRequest, error) {
 	issue := s.issue
@@ -299,17 +302,21 @@ func (e *Engine) childrenHoldingSamePhaseStart(ctx context.Context, tx pgx.Tx, s
 	if err != nil || len(open) == 0 {
 		return nil, pr, err
 	}
-	if _, exempt, err := e.samePhaseExempt(ctx, tx, issue); err != nil || exempt {
+	if _, exempt, err := e.samePhaseExempt(ctx, tx, s); err != nil || exempt {
 		return nil, pr, err
 	}
 	return open, pr, nil
 }
 
-// samePhaseExempt says whether R9 leaves alone a start of the phase issue stands in that open
-// children would hold because the role of that phase stands on an entry a move out of retro or
-// merging raised (acceptedEntry), and answers that role's phases row.
-func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.PhaseRow, bool, error) {
-	entry, err := e.phaseRow(ctx, tx, issue.Key, workerAt(issue, issue.Phase))
+// samePhaseExempt says whether R9 leaves alone a start of the step s's copy stands in that open
+// children would hold, because the role of that step stands on an entry a move out of retro or
+// merging raised (acceptedEntry), and answers that role's phases row. The role is that of the step
+// of s's own task (Walk.endingRole: the step at the task's place on a task with plan rows, the
+// phase's role on an issue with none), not the role of the first step that runs at the phase the
+// copy stands in, which at step, where every role of the deployment runs, can be another task's
+// (R8 of dispatch://INFRA-6524).
+func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, s TaskScope) (record.PhaseRow, bool, error) {
+	entry, err := e.phaseRow(ctx, tx, s.issue.Key, s.walk.endingRole(s.issue.Phase))
 	if err != nil {
 		return record.PhaseRow{}, false, err
 	}
@@ -476,21 +483,28 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 	if !record.OpenChildHolds(issue.Phase) || len(open) == 0 {
 		return false, nil
 	}
-	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
-	if err != nil || (pr != nil && pr.State == record.PullRequestMerged) {
-		return false, err
-	}
-	entry, exempt, err := e.samePhaseExempt(ctx, tx, issue)
-	if err != nil || exempt {
-		return false, err
-	}
-	role := workerAt(issue, issue.Phase)
 	// The task whose step the stop holds is the one that stands where the issue stands
-	// (standingScope).
+	// (standingScope), and the pull request and the entry R9's exemption reads are that task's:
+	// its pull request's row alone among each task's (pullRequestOfTaskIn), the issue's own for a
+	// plan of one task and a run with no plan rows, and the entry of its step's role
+	// (samePhaseExempt).
 	s, err := e.standingScope(ctx, tx, issue)
 	if err != nil {
 		return false, err
 	}
+	prs, err := e.store.TaskPullRequestRows(ctx, tx, issue.Key)
+	if err != nil {
+		return false, err
+	}
+	pr := pullRequestOfTaskIn(prs, s.pullRequestTask())
+	if pr != nil && pr.State == record.PullRequestMerged {
+		return false, nil
+	}
+	entry, exempt, err := e.samePhaseExempt(ctx, tx, s)
+	if err != nil || exempt {
+		return false, err
+	}
+	role := workerAt(issue, issue.Phase)
 	w := s.walk
 	at, err := e.standingPart(ctx, tx, s)
 	if err != nil {
@@ -651,16 +665,19 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 		return nil
 	}
 	held := *issue.ChildrenWait
-	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
-	if err != nil {
-		return err
-	}
 	// The task the wait holds is the one that stands in awaiting_children over the held start
-	// (standingScope, scopeStanding).
+	// (standingScope, scopeStanding), and the pull request the return reads is that task's: its
+	// row alone among each task's (pullRequestOfTaskIn), the issue's own for a plan of one task and
+	// a run with no plan rows.
 	s, err := e.standingScope(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
+	prs, err := e.store.TaskPullRequestRows(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	pr := pullRequestOfTaskIn(prs, s.pullRequestTask())
 	w := s.walk
 	back := s
 	back.issue.Phase, back.issue.Hold, back.issue.ChildrenWait = held.Start, nil, nil
