@@ -15,10 +15,9 @@ import { threadOwner } from "./list-row";
  *  title, or the document's project and name. Its hover card is always the owner's. With `askId`
  *  the link opens that ask inside its owner (an Inbox row, whose own card is the ask); without it,
  *  the owner itself (an answers row, whose Open already goes to the ask). The issue's key is
- *  never cut; the title, or the document's whole name, is what ends in an ellipsis. Neither
- *  carries a native title: the link opens the owner's hover card (`referenceTriggerProps`),
- *  which shows the whole key and title or project and name, and a title would draw a second
- *  tooltip over that card. */
+ *  never cut; the title, or the document's whole name, is what ends in an ellipsis, and the words
+ *  it cuts carry their whole text as their tooltip (the design's Part 5, 21.2 rules 4 and 10): a
+ *  pointer that rests on the words reads them before the hover card opens. */
 export function AskOwnerLink({
   askId,
   className = "",
@@ -46,7 +45,7 @@ export function AskOwnerLink({
         {...referenceTriggerProps({ key, kind: "issue" })}
       >
         <span className="shrink-0 font-semibold">{key}</span>
-        <TruncatedText>{title}</TruncatedText>
+        <TruncatedText title={`${key} ${title}`}>{title}</TruncatedText>
       </Link>
     );
   }
@@ -66,7 +65,7 @@ export function AskOwnerLink({
       })}
       {...referenceTriggerProps({ kind: "document", project, slug })}
     >
-      <TruncatedText>
+      <TruncatedText title={`${project} · ${name}`}>
         {project} · {name}
       </TruncatedText>
     </Link>

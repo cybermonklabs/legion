@@ -13,7 +13,7 @@ import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
 import { buildDispatchReference, itemRoute } from "../refs/routes";
 import { useThreadOrder } from "../threads/thread-order";
 import { askRepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
-import { type AskCardHead, AskFrameHead, askKind, KindMark, UrgencyWord } from "./AskFrameHead";
+import { type AskCardHead, AskFrameHead, askKind, KindLabel } from "./AskFrameHead";
 import { AskRecipients } from "./AskRecipients";
 import { AskThread } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
@@ -41,6 +41,11 @@ export interface AskCardProps {
    *  card renders only what the block lacks — who asked and when, the exchange, and the composer
    *  or the record. */
   frame?: AskFrame;
+  /** Whether the card takes the whole width its host gives it, inside the host's own padding,
+   *  rather than the 760 px a line of words wants: the Inbox's reading pane passes it, and so,
+   *  below the split width, does its reading view, which is the same column
+   *  (dispatch://INFRA-6758 R8; the INFRA-1196 architect's ruling of 2026-11-30). */
+  fullWidth?: boolean;
   /** What the frame's head draws beside the kind and the urgency (`AskFrameHead`): the Inbox's
    *  hosts draw the issue's line and its controls; every other host draws the head without them,
    *  since the page it stands on names the issue already. */
@@ -86,11 +91,16 @@ export interface AskCardProps {
  * design's Parts 2 to 5): a frame in the card grey inside a hairline rule, whose head carries the
  * kind, the urgency word, the issue's priority beside it and, in the Inbox, the issue as one unit
  * and the Inbox's controls (`AskFrameHead`); under it the ask body (`ask-body/AskBody.tsx`): who
- * asked, the question, then the thread, then the answer controls at the foot in both thread
- * orders. The head replaces the urgency tab over the card's edge and the coloured edge, and the
- * copy handles that stood on a line of their own are in its "⋯" menu. In a phone's reading view
- * the view's strip carries the kind and the urgency, and the head's controls are in its More
- * panel (`ReadingPaneHead`), so the question starts under the strip.
+ * asked, the question, then the thread, whose turn it is, then the answer controls at the foot in
+ * both thread orders. A settled ask keeps the frame and its head, with its record in place of the
+ * answer controls, so a question that closes under the reader stays the card it was. The head
+ * replaces the urgency tab over the card's edge and the coloured edge, and the copy handles that
+ * stood on a line of their own are in its "⋯" menu.
+ *
+ * In the Inbox's phone layout, below the split width, the card draws its phone form (R2's
+ * heights): the reading view's strip carries the kind beside the title, its More the copy
+ * handles, and the card its own actions line under its question - the urgency, the priority,
+ * Assign to me and Snooze - with the issue as one unit and a snooze in words under it.
  *
  * It also holds the form that holds the ask's state (`useAskAnswerForm`), which reads the ask's
  * thread.
@@ -102,6 +112,7 @@ export function AskCard({
   thread = "inline",
   variant = "full",
   frame = "card",
+  fullWidth = false,
   head = { issueLine: false },
   answerAsk: answer = answerAsk,
   createReply: reply = createReply,
@@ -137,8 +148,9 @@ export function AskCard({
   const reference = itemRoute("ask", displayedAsk, ask.document ?? owner);
   const uploadOwner = askUploadOwner(ask, displayedAsk, owner);
   const urgency = askUrgency(displayedAsk.urgency);
-  // In a phone's reading view the strip carries the kind and the urgency beside the title
-  // (`StripMark`), and the head's controls are in its More panel, so the card draws no head.
+  // In a phone's reading view the strip carries the kind beside the title (`StripMark`), and
+  // Open page and the copy handles are in its More panel, so the card draws no head and draws
+  // its own actions line instead (`phoneActions`).
   const dense = useContext(ReadingViewSlotsContext) !== null;
   // The thread's own "still open?" wording must track the post-answer ask, not the possibly
   // stale prop passed to this instance: `completed` renders before an invalidated `ask` prop
@@ -170,9 +182,11 @@ export function AskCard({
   // The one order every thread reads in, the reader's own (`threads/thread-order.ts`). The
   // thread's head changes it through this same instance, so the card redraws at once.
   const [threadOrder, setThreadOrder] = useThreadOrder();
+  // 16 px under the answer controls, as every control under them stands, so each 44 px target is
+  // its own under a finger.
   const referencedByNode =
     reference === undefined || referencedByCount === 0 ? null : (
-      <div className="mt-3">
+      <div className="mt-4">
         <ReferencedByToggle
           controls={referencesPanelId}
           count={referencedByCount}
@@ -215,12 +229,12 @@ export function AskCard({
         uploadOwner={uploadOwner}
       />
     );
-  // In a phone's reading view the card's own actions stand in the card, under the question and
-  // above its thread, rather than behind the view's More (the owner's finding of 2026-11-30
-  // 01:39Z, item 4): the strip holds the kind and the title, so the card draws no head line, and
-  // the space above the question stays within main's (row 1).
+  // In the card's phone form its own actions stand in the card, under the question and above
+  // its thread, rather than behind the view's More (the owner's finding of 2026-11-30 01:39Z,
+  // item 4), so the space above the question stays within main's (row 1). A settled ask draws
+  // them over its record.
   const phoneActions = dense ? (
-    <AskFrameHead actionsOnly ask={ask} head={head} reference={reference} />
+    <AskFrameHead ask={ask} form="actions" head={head} reference={reference} />
   ) : null;
   const body = (
     <AskBody
@@ -233,14 +247,13 @@ export function AskCard({
             {phoneActions}
             {threadNode}
           </>
-        ) : (
-          (phoneActions ?? undefined)
-        )
+        ) : undefined
       }
       decline={decline}
       documentLink={documentLink}
       form={form}
       frame={frame}
+      framed
       markRecord={answerIsNewest ? markNewest : undefined}
       onAnswered={onAnswered}
       owner={owner}
@@ -249,8 +262,9 @@ export function AskCard({
     />
   );
 
-  // A settled ask's record, then its references and its thread under it.
-  if (completed !== null) {
+  // A settled ask's record, then its references and its thread under it. Inside its decision
+  // block the block's frame stands around them.
+  if (completed !== null && inBlock) {
     return (
       <>
         {questionReads}
@@ -261,23 +275,32 @@ export function AskCard({
     );
   }
 
-  const content = (
-    <>
-      {questionReads}
-      {body}
-      <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
-      {referencedByNode}
-      <AskRecipients
-        askId={displayedAsk.id}
-        claimant={threadQuery.data?.claimant ?? null}
-        followers={threadQuery.data?.followers ?? []}
-        owner={displayedAsk}
-        route={threadQuery.data?.route ?? null}
-        routeHolder={threadQuery.data?.route_holder ?? null}
-        routeStatus={threadQuery.data?.route_status ?? null}
-      />
-    </>
-  );
+  const content =
+    completed !== null ? (
+      <>
+        {questionReads}
+        {phoneActions}
+        {body}
+        {referencedByNode}
+        {threadNode}
+      </>
+    ) : (
+      <>
+        {questionReads}
+        {body}
+        <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
+        {referencedByNode}
+        <AskRecipients
+          askId={displayedAsk.id}
+          claimant={threadQuery.data?.claimant ?? null}
+          followers={threadQuery.data?.followers ?? []}
+          owner={displayedAsk}
+          route={threadQuery.data?.route ?? null}
+          routeHolder={threadQuery.data?.route_holder ?? null}
+          routeStatus={threadQuery.data?.route_status ?? null}
+        />
+      </>
+    );
 
   if (inBlock) {
     return (
@@ -292,26 +315,26 @@ export function AskCard({
     );
   }
 
-  // At most 760 px wide, so its words run at most about 100 characters to a line (the design's
-  // Part 5, 21.2 rule 8).
+  // In the Inbox's reading column - the pane beside the list, and below the split width the
+  // reading view, which is the same column - the card takes the whole width the column gives it,
+  // inside the column's own padding. Everywhere else it is at most 760 px wide, so its words run
+  // at most about 100 characters to a line (the design's Part 5, 21.2 rule 8).
   return (
     <article
       aria-label={`${ASK_CARD_WORDS.urgency} ${ASK_SHARED_WORDS.urgency[urgency]}`}
-      className={`relative max-w-[760px] rounded-lg border ${dsCardFrame}`}
+      className={`relative rounded-lg border ${fullWidth ? "w-full" : "max-w-[760px]"} ${dsCardFrame}`}
       // The one handle on a card as a whole, carrying the question the card draws: a page-level
       // key that must not fire while the reader is answering an ask (the issue page's priority
       // digits, beside this card's own options) matches the bare attribute, and the Inbox's
       // answer keys find the selected question's own card by its value (`answerHand` in
       // `Inbox.tsx`). Neither asks for a test id.
       data-ask-card={displayedAsk.id}
-      data-testid={`ask-${displayedAsk.id}`}
+      // A settled ask's record carries the ask's test id itself (`AskCompletionCard`).
+      data-testid={completed === null ? `ask-${displayedAsk.id}` : undefined}
     >
       {dense ? (
         <StripMark>
-          <span className="inline-flex items-center gap-2">
-            <KindMark kind={askKind(displayedAsk)} />
-            <UrgencyWord urgency={urgency} />
-          </span>
+          <KindLabel kind={askKind(displayedAsk)} />
         </StripMark>
       ) : (
         <AskFrameHead ask={ask} head={head} reference={reference} />

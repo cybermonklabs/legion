@@ -3073,7 +3073,9 @@ test("a person hands an ask to another person and it moves between the two Inbox
     const rowControl = handOnControl(inboxPane(alicePage), moved.id);
     await expect(rowControl).toHaveCount(1);
     await expect(rowControl).toHaveValue("alice");
-    await expect(inboxPane(alicePage)).toContainText("Asked of alice");
+    // The Inbox's card names the person it waits on once, as the control: the reader is "you"
+    // (the design's Part 2, 9.2 row 9).
+    await expect(inboxPane(alicePage)).toContainText("Waiting on you");
     await handTo(rowControl, "bob");
     await handsOff(alicePage);
     await expect(inboxPane(alicePage).getByTestId(`ask-${stays.id}`)).toBeVisible();

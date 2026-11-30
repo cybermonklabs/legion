@@ -135,8 +135,11 @@ export function AskChoiceRow({
   // choosing and having chosen read alike.
   return (
     <label className={`${ROW_SHAPE} ${checked ? tones.chosen : tones.choice} ${className}`}>
+      {/* The design language's 16 px mark, 2 px down so it stands beside the first 20 px line
+          of the option's words (the design's Part 5, 21.2 rules 2 and 3). */}
       <input
         checked={checked}
+        className="mt-0.5 size-4 shrink-0"
         data-ask-option={hotkey ? "" : undefined}
         disabled={disabled}
         name={name}

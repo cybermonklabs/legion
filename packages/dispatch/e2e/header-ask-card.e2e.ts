@@ -1,13 +1,13 @@
 /**
  * The header and the ask card in the reviewed design (dispatch://INFRA-6758, c-fixes and
- * c-quality): one row for each clause of R2 (rows 1 to 6; rows 7 to 9, the owner's choices of R3,
- * come once he has chosen), the row that the audits open every surface of R1, the eight audits of
- * the design's Part 5 (22.3), the two rows that the header's refusals are the page's word
- * list's, the four inventory rows of Parts 1 and 2, one test for each member, the five rows of
- * the builds and the case of the header's count, and the states with timing that the part adds,
- * one test for each. Each row seeds its own (`header-ask-card-seed.ts`) and reads with a mouse at
- * 1440, 1024 and 390 px unless it names fewer; a row that reads with a finger opens a context
- * with touch.
+ * c-quality): one row for each clause of R2 (rows 1 to 6; rows 7 and 8, the owner's choices of
+ * R3, come once he has chosen), row 9 and row 10 on the Inbox's reading column, the row that the
+ * audits open every surface of R1, the eight audits of the design's Part 5 (22.3), the two rows
+ * that the header's refusals are the page's word list's, the four inventory rows of Parts 1 and
+ * 2, one test for each member, the five rows of the builds and the case of the header's count,
+ * and the states with timing that the part adds, one test for each. Each row seeds its own
+ * (`header-ask-card-seed.ts`) and reads with a mouse at 1440, 1024 and 390 px unless it names
+ * fewer; a row that reads with a finger opens a context with touch.
  * Each row and audit that reads 390 px carries `@phone`, and the `iphone` project reads it at
  * 390 px alone, with touch (`widths`).
  */
@@ -59,25 +59,32 @@ import {
   seedRootIssue,
   seedRootWithLinks,
 } from "./header-ask-card-seed";
-import { headControls, inboxPane, paneScroller, selectedRow, selectRow } from "./inbox-pane";
+import {
+  dragDividerTo,
+  headControls,
+  inboxPane,
+  paneScroller,
+  selectedRow,
+  selectRow,
+} from "./inbox-pane";
 import { focusThePage } from "./issue-page-g";
 import { pendingWrites } from "./keyed-writes";
+import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { expect, type Locator, type Page, type Request, type Response, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { signIn } from "./users";
 
 test.beforeEach(() => forgetSeedProject());
 
-/** Row 1's constants (the plan's "Row 1's constants"), measured with a mouse at
+/** Row 1's constant (the plan's "Row 1's constants"), measured with a mouse at
  *  a61053b6a1e38f567a821b41aa4c97c44a05e3cb, INFRA-6757's head (`main` at 7844ebbb with
  *  INFRA-6757's commits), on the seed `seedOpenAsk({ replies: 0 })`; the record, with its spec
  *  and every line it printed, is dispatch://INFRA-6758/artifact/row1-constants-a61053b6-md.
  *  `head`: the space from the top of the Inbox item's surface (the reading view below the
  *  Inbox's split, else the pane) to the top of the ask body, 52 px at 390 px with touch too.
- *  `controls`: the height of Filter, View and the search box at 1440 and 1024 px, and at 390 px
- *  of the phone bar's Inbox search and Inbox options. */
+ *  The Inbox's Filter, View and search box are the control bar of dispatch://INFRA-6781, so the
+ *  row reads neither them nor their heights on `main` (spec v8 R4). */
 const MAIN = {
-  controls: { 390: 44, 1024: 44, 1440: 44 },
   head: { 390: 52, 1024: 128, 1440: 100 },
 } as const;
 
@@ -141,15 +148,7 @@ async function headSpace(page: Page, askId: string): Promise<number> {
   }, askId);
 }
 
-async function heightOf(page: Page, selector: string): Promise<number | null> {
-  const element = page.locator(selector).first();
-  if ((await element.count()) === 0 || !(await element.isVisible())) return null;
-  return (await element.boundingBox())?.height ?? null;
-}
-
-test("row 1: the card head and the Inbox controls are lower than on main @phone", async ({
-  page,
-}) => {
+test("row 1: the card's head is lower than on main @phone", async ({ page }) => {
   // With replies, `main` draws the thread above the ask body, so the space above the body would
   // count the thread; with none, both sides measure the head alone (the plan's "Row 1's
   // constants").
@@ -157,24 +156,12 @@ test("row 1: the card head and the Inbox controls are lower than on main @phone"
   const inboxHead: Partial<Record<(typeof WIDTHS)[number], number>> = {};
   for (const width of widths()) {
     await at(page, width);
-    await page.goto("/?assignee=everyone");
-    await expect(page.locator(`[data-inbox-row="${seed.askId}"]`).first()).toBeVisible();
-    const controls =
-      width < 768
-        ? [
-            "[data-inbox-phone-bar] button[aria-label='Inbox search']",
-            "[data-inbox-phone-bar] button[aria-label='Inbox options']",
-          ]
-        : ["[data-inbox-filter]", "[data-inbox-view]", "input[aria-label='Search asks']"];
-    for (const selector of controls) {
-      const height = await heightOf(page, selector);
-      expect(height, `${selector} at ${width}`).not.toBeNull();
-      expect(height ?? 0, `${selector} at ${width}`).toBeLessThan(MAIN.controls[width]);
-      expect(height ?? 0, `${selector} at ${width}`).toBeGreaterThanOrEqual(controlHeight(width));
-    }
     await openInboxItem(page, seed.askId);
     const head = await headSpace(page, seed.askId);
     expect(head, `the head at ${width} px`).toBeLessThan(MAIN.head[width]);
+    // Lower than main's, and not below the design language's smallest control height at that
+    // width: the head holds a line of controls, and a head under one of them hides it.
+    expect(head, `the head at ${width} px`).toBeGreaterThanOrEqual(controlHeight(width));
     inboxHead[width] = head;
   }
   // Threads, which the owner named the worst, at 1440 and 1024 px (ruling 3,
@@ -250,9 +237,11 @@ test("row 3: priority and urgency stand side by side in the card @phone", async 
 });
 
 test("row 4: each issue status draws one compact icon with no word @phone", async ({ page }) => {
-  // Three icon sets at each of three widths: nine Inbox pages and nine issue pages, three times
-  // the work of the row when it read 1440 px alone.
-  test.slow();
+  // Three icon sets at each of three widths: at 1440 and 1024 px one Inbox page and one issue
+  // page for each set, and below the split width each of the eight questions opened on its own,
+  // since a phone row carries no status icon (R9). Twenty-four openings and six page loads
+  // beside them, where the budget covers one row's few loads.
+  test.setTimeout(240_000);
   const seeded = await seedEachStatus();
   for (const set of ["rings", "glyphs", "track"]) {
     await page.addInitScript((chosen) => {
@@ -260,21 +249,30 @@ test("row 4: each issue status draws one compact icon with no word @phone", asyn
     }, set);
     for (const width of widths()) {
       await at(page, width);
-      // On a phone the Inbox draws its phone rows, which carry the issue's status icon too.
-      await page.goto("/?assignee=everyone");
+      // Below the Inbox's split width a row holds no status icon (R9), so there each question is
+      // opened and the icon read in its card's issue unit; from the split width up the list's own
+      // rows carry it beside the issue they name.
+      const opened = width < SPLIT_WIDTH;
+      if (!opened) await page.goto("/?assignee=everyone");
       const shapes = new Map<string, string>();
       // The done issue comes last (`STATUSES`): its header is read after the Inbox's rows.
-      for (const { issueKey, status } of seeded) {
-        const icon =
-          status === "done"
-            ? await (async () => {
-                await page.goto(`/issues/${issueKey}`);
-                return page.locator("[data-header-status] [data-status-icon]").first();
-              })()
-            : page
-                .locator(`[data-inbox-row] [data-status-icon="${status}"]`)
-                .filter({ visible: true })
-                .first();
+      for (const { askId, issueKey, status } of seeded) {
+        let icon: Locator;
+        if (askId === undefined) {
+          // A done issue closes its asks, so its status is read on its own page's header.
+          await page.goto(`/issues/${issueKey}`);
+          icon = page.locator("[data-header-status] [data-status-icon]").first();
+        } else if (opened) {
+          await openInboxItem(page, askId);
+          icon = page
+            .locator(`[data-ask-card="${askId}"] [data-issue-unit] [data-status-icon="${status}"]`)
+            .first();
+        } else {
+          icon = page
+            .locator(`[data-inbox-row] [data-status-icon="${status}"]`)
+            .filter({ visible: true })
+            .first();
+        }
         await expect(icon, `${set} at ${width}: ${status}`).toBeVisible();
         await expect(icon).toHaveAttribute("data-status-icon-set", set);
         await expect(icon).toHaveAttribute("aria-label", statusLabel(status as never));
@@ -321,16 +319,15 @@ test("row 5: an approval in the Inbox shows its thread under the request @phone"
 });
 
 /** The parts of a page the audits hold to the design language (the plan's implementing round 1,
- *  step 1; the design's Part 5, 22.3): the whole header, the whole card, the sidebar, the Inbox
- *  bar and its phone bar, and the Inbox rows; besides them the parts the audits read before (the
- *  card's head, its thread's head, the header's status) and every design control wherever it
- *  stands. */
+ *  step 1; the design's Part 5, 22.3): the whole header, the whole card, the sidebar and the
+ *  Inbox rows; besides them the parts the audits read before (the card's head, its thread's
+ *  head, the header's status) and every design control wherever it stands. The Inbox's bar and
+ *  its phone bar are the control bar of dispatch://INFRA-6781, so the audits do not read them
+ *  (spec v8 R4, c-quality). */
 const ROOTS = [
   "[data-issue-header]",
   "[data-ask-card]",
   "[data-issue-sidebar]",
-  "[data-inbox-bar]",
-  "[data-inbox-phone-bar]",
   "[data-inbox-row]",
   "[data-ask-card-head]",
   "[data-thread-head]",
@@ -439,11 +436,12 @@ async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
   }, selector);
 }
 
-/** No page scrolls sideways (`assertPageFits`), and no part of the header, the card, the sidebar
- *  or the Inbox bar stands past the window's edge: an ancestor that clips its overflow hides
- *  such a box rather than let the page scroll, so the page's scroll alone does not show it. A
- *  box cut inside one of these parts, by an ancestor of its own there that stands within the
- *  window (a truncated title, whose whole text is its tooltip), is a cut line, not an overflow. */
+/** No page scrolls sideways (`assertPageFits`), and no part of the header, the card or the
+ *  sidebar stands past the window's edge: an ancestor that clips its overflow hides such a box
+ *  rather than let the page scroll, so the page's scroll alone does not show it. A box cut
+ *  inside one of these parts, by an ancestor of its own there that stands within the window (a
+ *  truncated title, whose whole text is its tooltip), is a cut line, not an overflow. The
+ *  Inbox's bar is dispatch://INFRA-6781's control bar, which these rules do not read (R4). */
 async function assertFits(page: Page): Promise<void> {
   await assertPageFits(page);
   const past = await page.evaluate(() => {
@@ -451,7 +449,7 @@ async function assertFits(page: Page): Promise<void> {
     const inside = (box: DOMRect) => box.left >= -1 && box.right <= width + 1;
     const found: string[] = [];
     const roots = document.querySelectorAll<HTMLElement>(
-      "[data-issue-header], [data-ask-card], [data-issue-sidebar], [data-inbox-bar]"
+      "[data-issue-header], [data-ask-card], [data-issue-sidebar]"
     );
     for (const root of roots) {
       for (const element of [root, ...root.querySelectorAll<HTMLElement>("*")]) {
@@ -501,6 +499,147 @@ test("row 6: at 1024 px the header and the card fit", async ({ browser }) => {
       if (touch) expect(await hitTargetsOf(page, ".ds-control")).toEqual([]);
     } finally {
       await context.close();
+    }
+  }
+});
+
+/** Row 9's question, three sentences long, so the words the card draws fill more than one line
+ *  at every width it is read at. */
+const THREE_SENTENCES =
+  "The mirror has drifted from the ledger twice this month. A replay would cost the eastern region a whole day of its writes. Do we replay it now, or wait for the next freeze?";
+
+/** The Inbox widths rows 9 and 10 read (Verification v15, row 9; the INFRA-1196 architect's
+ *  ruling of 2026-11-30): a phone's, the phone layout at its widest, the split width itself,
+ *  and the four desktop widths up to 2560 px. */
+const ROW_9_WIDTHS = [390, PHONE_LAYOUT_WIDTH, SPLIT_WIDTH, 1146, 1440, 1920, 2560] as const;
+const ROW_10_WIDTHS = [390, SPLIT_WIDTH, 1146, 1440, 1920, 2560] as const;
+
+/** The widths such a row reads in the running project: all of them with a mouse, and on the
+ *  `iphone` project, which takes the rows tagged `@phone`, the phone's 390 px alone, with touch
+ *  (`widths`). */
+function inboxWidths(all: readonly number[]): readonly number[] {
+  return test.info().project.name === "iphone" ? [390] : all;
+}
+
+/** The box of `part`, which must be drawn. */
+async function boxOf(part: Locator, named: string) {
+  const box = await part.boundingBox();
+  if (box === null) throw new Error(`${named} is not drawn`);
+  return box;
+}
+
+test("row 9: at each Inbox width the question keeps at least half the card's width @phone", async ({
+  page,
+}) => {
+  // The Inbox opened and read at seven widths.
+  test.slow();
+  const seed = await seedOpenAsk({ question: THREE_SENTENCES });
+  for (const width of inboxWidths(ROW_9_WIDTHS)) {
+    await at(page, width);
+    await openInboxItem(page, seed.askId);
+    const card = page.locator(`[data-ask-card="${seed.askId}"]`).first();
+    const body = card.locator("[data-ask-body]").first();
+    const question = body.getByText(THREE_SENTENCES, { exact: true }).first();
+    // The line that names who asked and when, which stands above the question (`AskBody`): the
+    // line holding the ask's time, as the first-line rows of `ask-body-today.e2e.ts` read it.
+    const asker = body
+      .locator("time")
+      .first()
+      .locator("xpath=ancestor::*[self::p or self::div][1]");
+    for (const part of [card, question, asker]) await expect(part).toBeVisible();
+    const cardBox = await boxOf(card, `the card at ${width} px`);
+    const questionBox = await boxOf(question, `the question at ${width} px`);
+    const askerBox = await boxOf(asker, `the asker's line at ${width} px`);
+    expect(
+      questionBox.width,
+      `the question at ${width} px, in a card ${Math.round(cardBox.width)} px wide`
+    ).toBeGreaterThanOrEqual(cardBox.width / 2);
+    expect(
+      askerBox.y + askerBox.height,
+      `the asker's line at ${width} px stands above the question, which starts at ${Math.round(questionBox.y)} px`
+    ).toBeLessThanOrEqual(questionBox.y + 1);
+  }
+});
+
+/** How far the card's own edges stand inside the room the Inbox's reading column gives it: the
+ *  column's content box, inside the column's own padding, narrowed by the padding, the border
+ *  and the scrollbar of each box the column draws the card in. A card that fills the column
+ *  stands 0 px from each. */
+async function cardEdgesInPane(
+  page: Page,
+  askId: string
+): Promise<{ left: number; right: number }> {
+  return page.evaluate((id) => {
+    const card = document.querySelector(`[data-ask-card="${id}"]`);
+    const pane = document.querySelector('[data-testid="inbox-pane"]');
+    if (card === null || pane === null) {
+      throw new Error("the Inbox's reading column draws no card");
+    }
+    // A box's content box: `clientWidth` leaves out its borders and its scrollbar, and its
+    // padding leaves out the room it keeps for itself.
+    const room = (element: Element) => {
+      const style = getComputedStyle(element);
+      const edge = element.getBoundingClientRect().left + element.clientLeft;
+      return {
+        left: edge + Number.parseFloat(style.paddingLeft),
+        right: edge + element.clientWidth - Number.parseFloat(style.paddingRight),
+      };
+    };
+    let left = Number.NEGATIVE_INFINITY;
+    let right = Number.POSITIVE_INFINITY;
+    let reached = false;
+    for (let up = card.parentElement; up !== null; up = up.parentElement) {
+      const own = room(up);
+      left = Math.max(left, own.left);
+      right = Math.min(right, own.right);
+      if (up === pane) {
+        reached = true;
+        break;
+      }
+    }
+    if (!reached) throw new Error("the card does not stand in the Inbox's reading column");
+    const box = card.getBoundingClientRect();
+    return { left: box.left - left, right: right - box.right };
+  }, askId);
+}
+
+/** The card's two edges stand within a pixel of the column's content box. */
+async function expectCardFillsPane(page: Page, askId: string, named: string): Promise<void> {
+  const edges = await cardEdgesInPane(page, askId);
+  expect(
+    Math.abs(edges.left),
+    `${named}: the card's left edge stands ${Math.round(edges.left)} px inside the column's content box`
+  ).toBeLessThanOrEqual(1);
+  expect(
+    Math.abs(edges.right),
+    `${named}: the card's right edge stands ${Math.round(edges.right)} px inside the column's content box`
+  ).toBeLessThanOrEqual(1);
+}
+
+test("row 10: in the Inbox's reading pane the card takes the pane's whole width @phone", async ({
+  page,
+}) => {
+  // The Inbox opened and read at six widths, and at two divider places besides.
+  test.slow();
+  const seed = await seedOpenAsk();
+  for (const width of inboxWidths(ROW_10_WIDTHS)) {
+    await at(page, width);
+    await openInboxItem(page, seed.askId);
+    await expectCardFillsPane(page, seed.askId, `at ${width} px`);
+    // The reader's own divider place is read at 1440 px: the card follows the pane to each end
+    // of a drag, where R7 keeps the list 320 px and the pane 480 px wide.
+    if (width !== 1440) continue;
+    await page.getByTestId("inbox-pane-divider").dblclick();
+    for (const [place, x] of [
+      ["the window's left edge", 0],
+      ["the window's right edge", width - 1],
+    ] as const) {
+      await dragDividerTo(page, x);
+      await expectCardFillsPane(
+        page,
+        seed.askId,
+        `at ${width} px with the divider dragged to ${place}`
+      );
     }
   }
 });
@@ -658,10 +797,7 @@ function surfaces(page: Page, seeds: R1Seeds): Surface[] {
   const block = `[data-dispatch-ask-block="${decision.blockId}"]`;
   return [
     {
-      landmarks: (width) => [
-        { selector: "[data-inbox-row]" },
-        { selector: width < 768 ? "[data-inbox-phone-bar]" : "[data-inbox-bar]" },
-      ],
+      landmarks: () => [{ selector: "[data-inbox-row]" }],
       name: "the Inbox list",
       open: async () => {
         await page.goto("/?assignee=everyone");
@@ -853,8 +989,6 @@ async function findings(page: Page, check: ScriptCheck): Promise<string[]> {
         "[data-reply]",
         "[data-sidebar-row]",
         "[data-inbox-row]",
-        "[data-inbox-bar]",
-        "[data-inbox-phone-bar]",
         "[data-header-status]",
         "[data-issue-header]",
         "[data-issue-sidebar]",

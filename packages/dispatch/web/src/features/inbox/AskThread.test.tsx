@@ -207,11 +207,12 @@ test("an edited reply in an ask thread marks its byline edited, and one nobody e
     const rows = [...view.container.querySelectorAll("[data-reply]")];
     expect(rows).toHaveLength(2);
     const [corrected, kept] = rows as [Element, Element];
-    // The byline is the reply's last line, under its body.
+    // The byline is the reply's first line, above its body (the design's Part 2, 9.2 row 8), its
+    // "·" held to the words beside it by no-break spaces.
     await waitFor(() => expect(corrected.textContent).toContain("Holding until Friday."));
-    expect(corrected.lastElementChild?.textContent).toMatch(/^alice · .+ · edited$/);
+    expect(corrected.firstElementChild?.textContent).toMatch(/^alice\s·\s.+ · edited$/);
     await waitFor(() => expect(kept.textContent).toContain("Agreed."));
-    expect(kept.lastElementChild?.textContent).toMatch(/^alice · /);
+    expect(kept.firstElementChild?.textContent).toMatch(/^alice\s·\s/);
     expect(kept.textContent).not.toContain("edited");
   } finally {
     view.unmount();
@@ -268,7 +269,7 @@ test("a thread whose refetch fails after a reply's edit and delete reads the rep
     failing = true;
 
     await feed.deliver(correction("comment", id, true, ask), [["ask-thread"]]);
-    expect(row()?.lastElementChild?.textContent).toMatch(/^alice · .+ · edited$/);
+    expect(row()?.firstElementChild?.textContent).toMatch(/^alice\s·\s.+ · edited$/);
     expect(quoted()).toEqual({ ...block, edited_at: EDITED_AT });
 
     await feed.deliver(correction("comment", id, false, ask), [["ask-thread"]]);

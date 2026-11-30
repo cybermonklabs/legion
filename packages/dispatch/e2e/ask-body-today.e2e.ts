@@ -288,23 +288,26 @@ async function readFirstLine(
   }, nodes);
 }
 
-/** An open ask's first line: the kind, the asker and the time, in that order, on a line of its
- *  own above the words, from the words' left edge, at every width of the body
- *  (dispatch://INFRA-6757/spec#b-r-source-line). In a body narrower than 32rem a part can take a
- *  line of its own, in the same order, the time under the asker's name included, since a name
- *  never breaks inside itself; in a wider body the asker and the time share one line. `author` is
- *  the asker's name, or the asker's own element where its words are not known ahead. */
+/** An open ask's first line, the card's source line: the asker and the time, in that order, on a
+ *  line of its own above the words, from the words' left edge, at every width of the body
+ *  (dispatch://INFRA-6757/spec#b-r-source-line). The kind stands in the card's head now, beside
+ *  the urgency (the design's Part 2, 9.2 rows 1 and 4), so the line holds who asked and when
+ *  alone. In a body narrower than 32rem the time can take a line of its own under the asker's
+ *  name, since a name never breaks inside itself; in a wider body the asker and the time share
+ *  one line. `author` is the asker's name, or the asker's own element where its words are not
+ *  known ahead. */
 async function expectRow(body: Locator, question: string, author: string | Locator): Promise<void> {
   const words = body.getByText(question, { exact: true }).first();
-  const kind = body.getByText(KIND).first();
   const asker =
     typeof author === "string" ? body.getByText(author, { exact: true }).first() : author;
   const time = body.locator("time").first();
-  for (const part of [words, kind, asker, time]) await expect(part).toBeVisible();
+  // The line that holds the asker: its left edge is where the line starts.
+  const line = time.locator("xpath=ancestor::*[self::p or self::div][1]");
+  for (const part of [words, asker, time, line]) await expect(part).toBeVisible();
   // One read of one layout: the visibility waits above say each part is drawn, not that the rows
   // above the ask will not move before a later read.
-  const { first, parts: boxes, words: wordsBox } = await readFirstLine(words, [kind, asker, time]);
-  const [kindBox, authorBox, timeBox] = boxes;
+  const { first, parts: boxes, words: wordsBox } = await readFirstLine(words, [line, asker, time]);
+  const [lineBox, authorBox, timeBox] = boxes;
   // The line's foot first: beside the words, as the base drew it, it stands below their top.
   for (const box of boxes) {
     expect(
@@ -313,18 +316,15 @@ async function expectRow(body: Locator, question: string, author: string | Locat
     ).toBeLessThanOrEqual(first.top + 1);
   }
   expect(
-    Math.abs(kindBox.x - wordsBox.x),
+    Math.abs(lineBox.x - wordsBox.x),
     "the first line does not start at the words' left edge"
   ).toBeLessThanOrEqual(1);
-  for (const [index, box] of boxes.entries()) {
-    const previous = boxes[index - 1];
-    if (previous === undefined) continue;
-    const sameLine = box.y < previous.y + previous.height && previous.y < box.y + box.height;
-    const inOrder = sameLine
-      ? box.x >= previous.x + previous.width - 1
-      : box.y >= previous.y + previous.height - 1;
-    expect(inOrder, "the first line runs out of order").toBe(true);
-  }
+  const sameLine =
+    timeBox.y < authorBox.y + authorBox.height && authorBox.y < timeBox.y + timeBox.height;
+  const inOrder = sameLine
+    ? timeBox.x >= authorBox.x + authorBox.width - 1
+    : timeBox.y >= authorBox.y + authorBox.height - 1;
+  expect(inOrder, "the first line runs out of order").toBe(true);
   // The body's own box decides, as its container rule does (`@container/ask-body`): the content
   // box of the root, against 32rem of the root's type.
   const narrowBody = await body.evaluate((node) => {
@@ -336,10 +336,7 @@ async function expectRow(body: Locator, question: string, author: string | Locat
     return content < 32 * Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
   });
   if (narrowBody) return;
-  expect(
-    timeBox.y < authorBox.y + authorBox.height && authorBox.y < timeBox.y + timeBox.height,
-    "in a body 32rem wide or wider the time opens a line of its own"
-  ).toBe(true);
+  expect(sameLine, "in a body 32rem wide or wider the time opens a line of its own").toBe(true);
 }
 
 /** The words of an open ask take the body's whole column, the box beside the bullet's gutter,
@@ -906,7 +903,11 @@ test("the reading pane keeps its approval view and the block draws the body with
   await page.goto("/agents");
   await peekTrigger(page).click();
   const approval = ask(drawer(page), data.asks.approval.id).locator(BODY);
-  await expect(approval.getByText("Approval requested", { exact: true })).toBeVisible();
+  // The card's head names the kind (the design's Part 2, 9.2 row 1), where the body's first line
+  // said "Approval requested".
+  await expect(
+    ask(drawer(page), data.asks.approval.id).locator("[data-ask-card-head] [data-ask-kind]")
+  ).toContainText("Approval request");
   await expect(approval.getByText(/^Approved at version /)).toBeVisible();
   await expect(button(approval, "Show diff")).toBeVisible();
 });

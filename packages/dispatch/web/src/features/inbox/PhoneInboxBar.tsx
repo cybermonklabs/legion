@@ -6,7 +6,7 @@ import { InboxCountBadge } from "./InboxCountBadge";
 import { PhoneShape, phoneControl } from "./phone-controls";
 
 /**
- * The Inbox page's one bar on a phone, one line of 36 px that scrolls away with the list. In
+ * The Inbox page's one bar on a phone, one line of 44 px that scrolls away with the list. In
  * this order: the shell's navigation (`ShellNavigationButton`, where the shell draws no bar of its
  * own), the page's name with its count in the navigation's own badge (`InboxCountBadge`), Inbox
  * search, and Inbox options. Inbox search opens the search box in the name's place with the focus
@@ -37,8 +37,8 @@ export function PhoneInboxBar({
   const searchButton = useRef<HTMLButtonElement>(null);
   return (
     <>
-      <header className="flex h-9 min-w-0 items-center gap-2" data-inbox-phone-bar="">
-        <ShellNavigationButton className={`-ml-2 ${phoneControl}`} />
+      <header className="flex h-11 min-w-0 items-center gap-1" data-inbox-phone-bar="">
+        <ShellNavigationButton className={`-ml-2.5 ${phoneControl}`} />
         {searching ? (
           <>
             <div className="flex min-w-0 flex-1">{searchBox}</div>
@@ -56,7 +56,7 @@ export function PhoneInboxBar({
           </>
         ) : (
           <>
-            <h1 className="min-w-0 flex-1 truncate text-xl font-semibold">
+            <h1 className="min-w-0 flex-1 truncate text-base font-semibold">
               Inbox
               {count === 0 ? null : " "}
               <InboxCountBadge count={count} />
@@ -76,7 +76,7 @@ export function PhoneInboxBar({
           aria-controls={optionsId}
           aria-expanded={optionsOpen}
           aria-label="Inbox options"
-          className={`-mr-2 ${phoneControl}`}
+          className={`-mr-2.5 ${phoneControl}`}
           onClick={() => setOptionsOpen(!optionsOpen)}
           type="button"
         >

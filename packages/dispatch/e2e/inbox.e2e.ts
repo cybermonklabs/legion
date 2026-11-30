@@ -1531,14 +1531,20 @@ test("clearing the filter lists every question, and the Unassigned filter lists 
     await expect(page.getByText("Nothing matches this filter")).toBeVisible();
     await expect(page.locator("[data-inbox-row]")).toHaveCount(0);
 
-    // And no row offers to be taken, wherever it is listed: "Assign to me" is what a row nobody
-    // holds carries, and there is none.
+    // And a row offers to be taken where nobody holds its issue, whoever its question reaches
+    // (the design's Part 2, 9.2 row 1: "Assign to me" while nobody holds the issue): the issue
+    // the agent made, whose question falls to carol, offers it; the reader's own issue and the
+    // document's question, which has no issue to hold, do not.
     await navigateInApp(page, "/?assignee=everyone");
     await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
-    for (const ask of [hersAsk, carolsAsk, documentAsk]) {
+    for (const [ask, offers] of [
+      [hersAsk, 0],
+      [carolsAsk, 1],
+      [documentAsk, 0],
+    ] as const) {
       await expect(
-        (await askControls(page, ask.id)).getByRole("button", { name: /^Assign / })
-      ).toHaveCount(0);
+        (await askCard(page, ask.id)).getByRole("button", { name: /^Assign / })
+      ).toHaveCount(offers);
     }
   } finally {
     await alice.close();

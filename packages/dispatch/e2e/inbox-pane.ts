@@ -102,12 +102,16 @@ export async function askCard(page: Page, askId: string): Promise<Locator> {
 }
 
 /** The open row's head: the box holding its controls - a question's priority, "Assign to me",
- *  its Snooze and the owner link beside them, a thread's Open page, copy button and Dismiss. In
- *  the pane at either width; on the phone layout under the reading view's More, which this
- *  presses open when it is closed. The strip that holds More slides away while the item is
- *  scrolled down, so this scrolls the item up a little first, as a reader does to bring it back. */
+ *  its Snooze and the owner link beside them, a thread's Open page, copy button and Dismiss. A
+ *  question's head is the card's own (`[data-ask-card-head]`, `AskFrameHead`); every other row's
+ *  is the column's `header`, and the pane draws one of the two. In the pane at either width; on
+ *  the phone layout under the reading view's More, which this presses open when it is closed.
+ *  The strip that holds More slides away while the item is scrolled down, so this scrolls the
+ *  item up a little first, as a reader does to bring it back. */
 export async function headControls(page: Page): Promise<Locator> {
-  if (hasReadingPane(page)) return inboxPane(page).locator("header").first();
+  if (hasReadingPane(page)) {
+    return inboxPane(page).locator("header, [data-ask-card-head]").first();
+  }
   const more = readingView(page).getByRole("button", { exact: true, name: "More" });
   if ((await expandedState("the reading view's More", more)) === "shut") {
     const strip = readingView(page).locator("[data-inbox-reading-bar]");
@@ -132,6 +136,18 @@ export async function headControls(page: Page): Promise<Locator> {
 export async function askControls(page: Page, askId: string): Promise<Locator> {
   await selectRow(page, askId);
   return headControls(page);
+}
+
+/** Drags the divider between the list and the pane to `x`, the way a pointer does. Only the
+ *  side-by-side layout draws one. */
+export async function dragDividerTo(page: Page, x: number): Promise<void> {
+  const box = await page.getByTestId("inbox-pane-divider").boundingBox();
+  if (box === null) throw new Error("the divider between the list and the pane is not drawn");
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + box.width / 2, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y, { steps: 8 });
+  await page.mouse.up();
 }
 
 /** The box the Inbox's rows scroll in: the list column, which scrolls in itself beside the

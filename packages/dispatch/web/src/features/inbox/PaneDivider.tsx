@@ -99,7 +99,7 @@ export function PaneDivider({ columns, onWidthChange, width }: PaneDividerProps)
       aria-valuemin={LIST_MIN_WIDTH}
       aria-valuenow={drawn}
       aria-valuetext={`List ${drawn} px wide`}
-      className={`mx-3 h-full w-0.5 shrink-0 cursor-col-resize border-0 border-l focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
+      className={`mx-2 h-full w-0.5 shrink-0 cursor-col-resize border-0 border-l focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
       data-testid="inbox-pane-divider"
       onDoubleClick={() => setWidth(DEFAULT_LIST_WIDTH)}
       onKeyDown={(event) => {

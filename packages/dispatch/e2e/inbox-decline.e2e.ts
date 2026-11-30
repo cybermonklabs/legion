@@ -197,7 +197,8 @@ test("an approval request beside a question in one Inbox draws no Decline to ans
   // The approval request is answered with Approve or Request changes, and the server refuses a
   // decline of one, so its card offers the person no such way out.
   const approvalCard = drawer.getByTestId(`ask-${approval.ask.id}`);
-  await expect(approvalCard).toContainText("Approval requested");
+  // Its head names its kind (the design's Part 2, 9.2 row 1).
+  await expect(approvalCard.locator("[data-ask-kind]")).toContainText("Approval request");
   const options = approvalCard.getByRole("group", { name: "Answer options" });
   await expect(options.getByRole("radio", { name: /^Approve/ })).toHaveCount(1);
   await expect(options.getByRole("radio", { name: /^Request changes/ })).toHaveCount(1);

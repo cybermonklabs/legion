@@ -41,7 +41,7 @@ export function IssuePagePreference(): ReactNode {
   );
 }
 
-/** The prototype's three proposals (dispatch://INFRA-6758 R3), each a choice the reader makes
+/** The prototype's two proposals (dispatch://INFRA-6758 R3), each a choice the reader makes
  *  here and every surface that draws it reads, kept in this browser (`prototype-choices.ts`). */
 function PrototypeChoices(): ReactNode {
   return (

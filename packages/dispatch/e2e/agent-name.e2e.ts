@@ -182,9 +182,9 @@ test("the page reads the agent list once, asks nothing per agent, and shows a re
   }
 });
 
-// The ask card's provenance line holds the turn, the asker's copy-handles button with the live
-// link beside it, and the time. On a phone the live link's 44 px touch box and "Waiting on you"
-// leave the asker's name a few letters ("Le…") unless the asker gets a line of its own.
+// The ask card's source line holds the asker's name as the link to its live view, then "asked"
+// and the time, and its turn line "Waiting on you" (the design's Part 2, 9.2 rows 4 and 9). On a
+// phone the asker's name is never cut: a long one wraps at its own spaces.
 //
 // It stayed on the real stack after a measurement, not by the exclusion rules: moved to the
 // stubbed layer it read `scrollWidth` 144 against `clientWidth` 116 and failed, because the
@@ -202,12 +202,8 @@ test("on a phone the ask card's asker reads its whole name beside Waiting on you
     // The card of the row the reader opens: below 1280 px it is read in place of the list.
     const card = await askCard(page, seeded.runAsk);
     await expect(card.getByTestId(`turn-${seeded.runAsk}`)).toHaveText("Waiting on you");
-    await expect(
-      card.getByRole("link", { exact: true, name: `Open live conversation with ${runCurrent}` })
-    ).toBeVisible();
-    const name = card
-      .getByRole("button", { expanded: false, name: /Running agent \(current\)/ })
-      .locator(`[title="${runCurrent} · ${runId}"]`);
+    const name = card.getByRole("link", { exact: true, name: runCurrent }).first();
+    await expect(name).toHaveAttribute("href", /\/agents\/.+\/live$/);
     await expect(name).toHaveText(runCurrent);
     const fits = await name.evaluate((element) => ({
       client: element.clientWidth,

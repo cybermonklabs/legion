@@ -227,7 +227,7 @@ export function PriorityEditor({
  *  exclamation square, in the colour of the words beside it. */
 function UrgentSquare(): ReactNode {
   return (
-    <svg aria-hidden="true" className="size-3.5 shrink-0" viewBox="0 0 14 14">
+    <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 14 14">
       <rect fill="currentColor" height="12" rx="3" width="12" x="1" y="1" />
       <path
         className={dsStrokePaper}
@@ -244,7 +244,7 @@ function UrgentSquare(): ReactNode {
 function PriorityBars({ priority }: { priority: IssuePriority | null }): ReactNode {
   const filled = priority === null ? 0 : 3 - priority;
   return (
-    <svg aria-hidden="true" className="size-3.5 shrink-0" viewBox="0 0 14 14">
+    <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 14 14">
       {[
         { height: 5, x: 1, y: 8 },
         { height: 8, x: 5.5, y: 5 },

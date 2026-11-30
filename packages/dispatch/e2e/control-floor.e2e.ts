@@ -14,7 +14,8 @@
  *   (`IssuePresets.tsx`): `pageMenuItem`, whose `md:min-h-0` leaves `py-[7px]` and `text-sm` at
  *   20 px, 34 px tall from 768 px;
  * - the owner link of a row of today's Inbox list, whose height at 1280 px is the one its classes
- *   give it, read there.
+ *   give it, read there. Below the Inbox's split width that link is a phone row's key
+ *   (`PhoneRowKey`), which keeps its words' height because the row itself is its target.
  *
  * Chromium's emulation reads touch as a coarse primary pointer, and its media-feature overrides
  * do not take `any-pointer`, so no row can drive a device whose primary pointer is a mouse and
@@ -26,7 +27,7 @@ import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { createAsk, createIssue, createProject } from "./api";
-import { inboxRow } from "./inbox-pane";
+import { inboxRow, readingView } from "./inbox-pane";
 import {
   contentsPane,
   gotoIssue,
@@ -39,6 +40,7 @@ import {
   viewportAt,
 } from "./issue-page";
 import { focusBranchControl } from "./issue-page-j";
+import { SPLIT_WIDTH } from "./reading-pane";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -176,10 +178,27 @@ test("with touch the floor holds @phone", async ({ browser }, testInfo) => {
         .toBeGreaterThanOrEqual(44);
     }
     await page.keyboard.press("Escape");
-    atLeast44(
-      await box(await inboxLink(page, seed.askId, width), "the Inbox link"),
-      "the Inbox link"
-    );
+    const link = await inboxLink(page, seed.askId, width);
+    if (width < SPLIT_WIDTH) {
+      // Below the Inbox's split width the key of a phone row keeps its words' height, since the
+      // row itself is that link's target: a plain tap on the key opens the same row in place, as
+      // a press anywhere else in the row does (`PhoneRowKey` in `Inbox.tsx`, and the rule for
+      // `[data-inbox-row-head] a[data-inbox-owner][href]` in styles.css). The 44 px is then the
+      // row's own box, an equivalent target (WCAG 2.2's 2.5.8), and both halves of that are read
+      // here (INFRA-6758's architect's ruling,
+      // dispatch://INFRA-6758/comment/fab6ef72-f4f4-4d7f-992d-e39a137887d3).
+      atLeast44(
+        await box(inboxRow(page, seed.askId).first(), "the Inbox key's row"),
+        "the Inbox key's row"
+      );
+      await link.click();
+      await expect(
+        readingView(page),
+        "a plain tap on the Inbox key opens its own row in place, so the row is the key's target"
+      ).toBeVisible();
+    } else {
+      atLeast44(await box(link, "the Inbox link"), "the Inbox link");
+    }
   } finally {
     await context.close();
   }

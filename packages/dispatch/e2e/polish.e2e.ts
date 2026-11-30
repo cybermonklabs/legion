@@ -73,12 +73,19 @@ test("an untitled session reads the same on the Agents page, the ask card, its f
     const recipients = card.getByRole("region", { name: "Recipients" });
     await expect(recipients).toContainText("Reaches 1");
     await recipients.getByRole("button", { name: /^Reaches/ }).click();
-    // The author line and the follower chip both carry the label — the same text twice.
-    await expect(card.getByText(label, { exact: true })).toHaveCount(2);
+    // The card's source line names the untitled session "An agent", never by its id, with the
+    // whole id as the name's tooltip (the design's Part 2, 9.2 row 4); the follower chip under
+    // Reaches keeps the label the Agents page reads.
+    await expect(card.getByText(label, { exact: true })).toHaveCount(1);
+    await expect(
+      card.locator(`[data-agent-name="${sessionId}"][title="${sessionId}"]`, {
+        hasText: "An agent",
+      })
+    ).toHaveCount(1);
 
     await page.goto(`/issues/${issue.key}/conversation`);
     const conversation = page.getByRole("region", { name: "Conversation" });
-    await expect(conversation.getByTestId(`ask-${ask.id}`)).toContainText(label);
+    await expect(conversation.getByTestId(`ask-${ask.id}`)).toContainText("An agent");
   } finally {
     await context.close();
   }

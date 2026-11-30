@@ -308,8 +308,11 @@ test("on a phone an opened item's words start within 56 px of the top, under one
     await expect(view.getByRole("checkbox", { name: /^Select / })).toHaveCount(0);
     await assertPageFits(page);
 
-    // An urgent question's content starts as high, its urgency a word in the strip: "High", as
-    // the design writes each urgency (design v7, Part 2, 9.2 row 1; dispatch://INFRA-6758).
+    // An urgent question's content starts as high, and its urgency is a word in the card's own
+    // actions line under the question - "High", as the design writes each urgency (design v7,
+    // Part 2, 9.2 row 1): on a phone the card draws its own actions rather than the strip above
+    // it (the owner's finding of 2026-11-30 01:39Z, item 4; dispatch://INFRA-6758 c-fixes
+    // row 3), so the strip holds the kind, the title and the item's place alone.
     await selectRow(page, seed.longId);
     const longWords = view.getByTestId(`ask-${seed.longId}`).getByText(seed.longFirstLine);
     await expect(longWords).toBeVisible();
@@ -319,8 +322,10 @@ test("on a phone an opened item's words start within 56 px of the top, under one
     ).wordsTop;
     numbers.urgentQuestionBodyTop = await bodyTop(view.getByTestId(`ask-${seed.longId}`));
     expect.soft(numbers.urgentQuestionBodyTop).toBeLessThanOrEqual(CONTENT_STARTS_BY);
+    await expect(
+      view.getByTestId(`ask-${seed.longId}`).locator("[data-ask-card-actions] [data-ask-urgency]")
+    ).toHaveText("High");
     const strip = view.locator("[data-inbox-reading-bar]");
-    await expect(strip).toContainText("High");
     const stripEdges = await edges(strip);
     numbers.stripHeight = stripEdges.bottom - stripEdges.top;
     expect(numbers.stripHeight).toBeLessThanOrEqual(FROZEN_AT_MOST);

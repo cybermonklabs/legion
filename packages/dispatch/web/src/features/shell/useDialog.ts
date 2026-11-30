@@ -26,9 +26,10 @@ export const MD_VIEWPORT_QUERY = "(min-width: 48rem)";
  *  the split stays a window width of at most 1100 px at any default font size; no Tailwind class
  *  is paired with it, and styles.css's rule for the phone layout's rows names the same pixels. */
 export const INBOX_PHONE_VIEWPORT_QUERY = "(max-width: 1023px)";
-/** Tailwind's `xl`: from 1280 px the issue page draws its sidebar beside its body, and below it
- *  the layout the reader chose for the widths between (`prototype/prototype-choices.ts`'s
- *  `layout1024`). The Inbox page splits at its own width above (`INBOX_PHONE_VIEWPORT_QUERY`).
+/** Tailwind's `xl`: from 1280 px the issue page draws its sidebar beside its body; from 761 to
+ *  1279 px the sidebar folds under the header (`SidebarFold`), and at 760 px and below it
+ *  stands after the body (`HEADER_SCROLLS_QUERY`). The Inbox page splits at its own width above
+ *  (`INBOX_PHONE_VIEWPORT_QUERY`).
  *  In `rem`, and for `MD_VIEWPORT_QUERY`'s reason: it is paired with `xl:` classes, which
  *  Tailwind declares at `80rem`, so only a `rem` query switches with them at any default font
  *  size. */

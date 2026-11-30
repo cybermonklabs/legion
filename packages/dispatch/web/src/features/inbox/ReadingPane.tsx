@@ -101,6 +101,7 @@ function QuestionCard({
   return (
     <AskCard
       ask={ask}
+      fullWidth
       head={head ?? { issueLine: true }}
       initialThread={{ ask, ...ask.thread }}
       key={ask.id}

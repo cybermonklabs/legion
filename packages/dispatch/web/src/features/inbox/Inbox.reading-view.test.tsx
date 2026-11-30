@@ -349,15 +349,17 @@ test("below the split width Assign to me in the reading view's head PATCHes the 
 
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-orphan"]));
-    // The short row carries no such control: the head of the view the row opens does.
+    // The short row carries no such control: the card in the view the row opens does, named as
+    // the design words it beside the issue its head names.
     expect(
-      within(shortRow("ask-orphan")).queryByRole("button", { name: "Assign CORE-3 to me" })
+      within(shortRow("ask-orphan")).queryByRole("button", { name: /^Assign (.+ )?to me$/ })
     ).toBeNull();
     await user.click(shortRow("ask-orphan"));
     const view = await screen.findByTestId("inbox-reading-view");
-    // The head's controls are under the strip's More.
-    await user.click(within(view).getByRole("button", { name: "More" }));
-    await user.click(within(view).getByRole("button", { name: "Assign CORE-3 to me" }));
+    // In the reading view the card draws its own actions, Assign to me among them, and the
+    // strip's More holds Open page and the copy handles alone (`ReadingPaneHead`'s
+    // `actionsInCard`).
+    await user.click(within(view).getByRole("button", { name: "Assign to me" }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
     );
@@ -720,8 +722,7 @@ test("below the split width the reader's own Assign to me under Unassigned moves
     await waitFor(() => expect(rowIds()).toEqual(["ask-oa", "ask-ob"]));
     await user.click(shortRow("ask-oa"));
     const view = await screen.findByTestId("inbox-reading-view");
-    await user.click(within(view).getByRole("button", { name: "More" }));
-    await user.click(within(view).getByRole("button", { name: "Assign CORE-3 to me" }));
+    await user.click(within(view).getByRole("button", { name: "Assign to me" }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
     );
@@ -956,8 +957,7 @@ test("below the split width an open row the reader's own Assign to me left in th
     await user.click(shortRow("ask-oa"));
     const view = await screen.findByTestId("inbox-reading-view");
     await user.unhover(shortRow("ask-oa"));
-    await user.click(within(view).getByRole("button", { name: "More" }));
-    await user.click(within(view).getByRole("button", { name: "Assign CORE-3 to me" }));
+    await user.click(within(view).getByRole("button", { name: "Assign to me" }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
     );
@@ -975,7 +975,7 @@ test("below the split width an open row the reader's own Assign to me left in th
     });
     // The question the reader took stays in their list, and open.
     await waitFor(() =>
-      expect(within(view).queryByRole("button", { name: /Assign CORE-3 to me/ })).toBeNull()
+      expect(within(view).queryByRole("button", { name: "Assign to me" })).toBeNull()
     );
     expect(address()).toBe("/?item=ask-oa&assignee=everyone");
 

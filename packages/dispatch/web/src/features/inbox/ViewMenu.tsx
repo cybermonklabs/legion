@@ -5,7 +5,7 @@ import {
   card,
   focusVisibleRing,
   selectedCardBg,
-  surfaceMutedHoverBg,
+  surfaceMutedBg,
   textMutedOnCanvas,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
@@ -20,13 +20,6 @@ import {
 } from "../refs/routes";
 import { THREAD_ORDER_LABELS, THREAD_ORDERS, type ThreadOrder } from "../threads/thread-order";
 import { DIMENSION_LABELS } from "./grouping";
-
-/** The look the Inbox bar's three controls share, Filter, Mark all read and this menu's View
- *  trigger: the design language's ghost control, words that fill with the control-edge grey
- *  under the pointer, at its one control height, 28 px from 768 px up and 36 px on a phone, with
- *  a finger's 44 px target around it (`ds-control`, styles.css; dispatch://INFRA-6758 R2; the
- *  design's Part 5, 21.2 rule 3). */
-export const BAR_BUTTON_LOOK = `ds-control inline-flex h-7 items-center rounded-md px-2 text-sm font-medium max-md:h-9 ${surfaceMutedHoverBg} ${textSecondaryOnCanvas}`;
 
 /** How the list may be ordered, as the menu names each choice. */
 const SORT_LABELS: Record<InboxSort, string> = { ...DIMENSION_LABELS, newest: "Newest first" };
@@ -152,7 +145,7 @@ export function ViewMenu({
       <button
         aria-expanded={open}
         aria-haspopup="menu"
-        className={BAR_BUTTON_LOOK}
+        className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-semibold ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnCanvas}`}
         data-inbox-view=""
         onClick={() => onOpenChange(!open)}
         ref={triggerRef}

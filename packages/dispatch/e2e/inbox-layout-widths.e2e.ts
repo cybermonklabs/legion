@@ -16,7 +16,7 @@ import {
   listMyReplies,
   requestApproval,
 } from "./api";
-import { inboxPane, selectRow } from "./inbox-pane";
+import { dragDividerTo, inboxPane, selectRow } from "./inbox-pane";
 import {
   agentRowId,
   asSession,
@@ -176,17 +176,6 @@ function columnWidths(page: Page, what: string): Promise<{ list: number; pane: n
       };
     })
   );
-}
-
-/** Drags the divider between the list and the pane to `x`, the way a pointer does. */
-async function dragDividerTo(page: Page, x: number): Promise<void> {
-  const box = await page.getByTestId("inbox-pane-divider").boundingBox();
-  if (box === null) throw new Error("the divider between the list and the pane is not drawn");
-  const y = box.y + box.height / 2;
-  await page.mouse.move(box.x + box.width / 2, y);
-  await page.mouse.down();
-  await page.mouse.move(x, y, { steps: 8 });
-  await page.mouse.up();
 }
 
 /** Writes a row's measured numbers into its results and its log, also when a limit fails. */

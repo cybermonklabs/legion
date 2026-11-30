@@ -13,7 +13,8 @@ import {
 } from "react";
 
 import { usePanelDismiss } from "../../components/usePanelDismiss";
-import { canvasText, card } from "../../theme/classes";
+import { canvasText, card, textMutedOnCanvas } from "../../theme/classes";
+import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { type InboxListRow, rowId } from "./list-row";
@@ -36,9 +37,9 @@ export interface PhoneMore {
 }
 
 /** The open item's title on a phone's strip: the issue, document or session it belongs to, as
- *  the list's row names it, on one line that ends in an ellipsis. Its box clips what runs past
- *  its room, so the card's kind and urgency the strip carries beside it (`StripMark`) are never
- *  drawn over (dispatch://INFRA-6758). */
+ *  the list's row names it, on one line that ends in an ellipsis; a project document's question
+ *  says so (the design's Part 2, 9.2 row 2). Its box clips what runs past its room, so the card's
+ *  kind the strip carries beside it (`StripMark`) is never drawn over (dispatch://INFRA-6758). */
 function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
   return (
     <div
@@ -46,7 +47,14 @@ function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
       data-inbox-reading-title=""
     >
       {row.kind === "ask" ? (
-        <InboxOwnerLink ask={row.ask} rowOwner={false} />
+        <>
+          <InboxOwnerLink ask={row.ask} rowOwner={false} />
+          {row.ask.document === undefined || row.ask.issue_key !== null ? null : (
+            <span className={`shrink-0 text-sm whitespace-nowrap ${textMutedOnCanvas}`}>
+              {` · ${ASK_CARD_WORDS.project_document}`}
+            </span>
+          )}
+        </>
       ) : (
         <ThreadOwnerLine className="min-w-0 truncate text-sm font-semibold" thread={row.thread} />
       )}
@@ -84,12 +92,12 @@ const SCROLL_SLACK = 4;
  * the whole height, scrolling in itself with its answer box, under one strip of 44 px that lies
  * over its top. In this order, which is also the order of the focus and of a screen reader:
  *
- * - **Strip**, one line that never wraps: Back, the item's title, which is the one element that
- *   shortens, the item's marks (`StripMark`: a question's urgency, an approval's state), the
- *   previous and the next item, and **More**. Each control is a shape and no word
- *   (`phoneControl`). It slides away as the reader scrolls the item down and comes back as they
- *   scroll up or as the focus enters it; it stays while More is open, and each row opens with it
- *   in place.
+ * - **Strip**, one line that never wraps: Back, the item's marks (`StripMark`: a question's kind
+ *   with its mark and its word, an approval's state), the item's title, which is the one element
+ *   that shortens, the previous and the next item, and **More**. Each control is a shape and no
+ *   word (`phoneControl`). It slides away as the reader scrolls the item down and comes back as
+ *   they scroll up or as the focus enters it; it stays while More is open, and each row opens
+ *   with it in place.
  * - **More**: the pane head's controls (`PaneHead`), in a panel over the item under the strip. A
  *   press outside it, a scroll down, a step to another row, and the head's own moves in the item
  *   (Skip to the answer, Next change) close it. A control's refusal or dialog stays in it while it
@@ -224,8 +232,8 @@ export function PhoneReadingView({
         >
           <PhoneShape shape="back" />
         </button>
-        <ReadingViewTitle row={row} />
         <span className="flex shrink-0 items-center gap-1 empty:hidden" ref={setMark} />
+        <ReadingViewTitle row={row} />
         <button
           aria-label="Previous item"
           className={phoneControl}

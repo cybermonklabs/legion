@@ -21,9 +21,9 @@ import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import { ConversationTab } from "../conversation/ConversationTab";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { outsideAskCard } from "../inbox/ask-card";
+import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
 import { useMarginSidebarBox } from "../issue-page/margin-slot";
 import { PlanTab } from "../plan/PlanTab";
-import { useDesktopLayout, usePhoneLayout } from "../prototype/prototype-choices";
 import {
   buildReferencePath,
   documentRoute,
@@ -34,6 +34,7 @@ import {
 } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
+import { READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { StepsTab } from "../steps/StepsTab";
 import { VerificationTab } from "../verification/VerificationTab";
@@ -254,15 +255,15 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   // beside it can hold it. While the margin is a column, the sidebar stands in it, above Comments
   // and Pinned (`useMarginSidebarBox`), and the body keeps the page's column; with the margin
   // collapsed to its rail, beside the body where the page's column holds both. From 761 to
-  // 1279 px, unless the reader chose the desktop or the phone layout for those widths, it stands
-  // under the header folded to one line of its group names (`SidebarFold`); on a phone, after
-  // the body. The header draws the sidebar's groups into whichever box this is, and opens the
-  // fold when a press of its own opens an editor in it (the "⋯" menu's Set the parent).
+  // 1279 px it stands under the header folded to one line of its group names (`SidebarFold`); at
+  // 760 px and below, after the body. The header draws the sidebar's groups into whichever box
+  // this is, and opens the fold when a press of its own opens an editor in it (the "⋯" menu's
+  // Set the parent).
   const [sidebar, setSidebar] = useState<HTMLElement | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const marginSidebar = useMarginSidebarBox();
-  const desktopLayout = useDesktopLayout();
-  const phoneLayout = usePhoneLayout();
+  const desktopLayout = useMediaQuery(READING_PANE_QUERY);
+  const phoneLayout = useMediaQuery(HEADER_SCROLLS_QUERY);
   const handleSpecToolbarChange = useCallback((next: DocumentToolbar | undefined) => {
     setSpecToolbar(next);
     if (next === undefined) {

@@ -1,12 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useState } from "react";
 
-import { usersQuery } from "../../api/queries";
+import { usersQuery, whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
+import { dsGhostSelectBox, dsOverlaySelect } from "../../components/design-controls";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
 import {
   badgeLow,
+  dsOrangeText,
   pageLabelChip,
   pagePaneBg,
   pageQuietText,
@@ -26,7 +28,7 @@ import {
 } from "../issue/badge-select";
 import { Timestamp } from "../refs/Timestamp";
 import { useLiveRegistration } from "../writes/useKeyedWrite";
-import { ASK_HAND_ON_WORDS } from "./ask-body-words";
+import { ASK_HAND_ON_WORDS, ASK_LINE_WORDS } from "./ask-body-words";
 import { authored, type TextMarks } from "./ask-text";
 
 /**
@@ -70,16 +72,33 @@ import { authored, type TextMarks } from "./ask-text";
  * mark of a value; inside `NoTooltips` the time marks itself (`Timestamp`). A refusal is the
  * server's words, with `QueryError`'s Retry beside them, so it wears the mark of a value, as the
  * body's form wears it for the refusals under its answer box.
+ *
+ * The ask card draws it in its own form (`framed`, the design's Part 2, 9.2 row 9): whose turn it
+ * is and who it is asked of on one line under the thread, the person named once, as the control
+ * that hands the question on. Where the question waits on the person it is asked of the control
+ * reads "Waiting on you", in the one orange, or "Waiting on ‹login›" for somebody else; after an
+ * ask-back the agent it waits on stands first in words (`waitingOnAgent`) and the control reads
+ * "Asked of you" or "Asked of ‹login›"; asked of nobody, "Waiting on a person" stands before
+ * "Asked of nobody".
  */
 export function AskHandOn({
   ask,
   assignee,
+  framed = false,
   marks,
+  waitingOnAgent,
 }: {
   ask: Ask;
   assignee: string | null;
+  /** The ask card's form of the line, above. */
+  framed?: boolean;
   marks?: TextMarks;
+  /** In the card's form, "Waiting on ‹agent›" where an agent holds the turn. */
+  waitingOnAgent?: ReactNode;
 }): ReactNode {
+  // Who reads the card, which the card's form names "you": read once for the session, as the
+  // shell reads it before any page draws.
+  const viewer = useQuery({ ...whoAmIQuery(), enabled: framed }).data?.login;
   const [wanted, setWanted] = useState(false);
   const people = useQuery({ ...usersQuery(), enabled: wanted });
   const want = () => setWanted(true);
@@ -131,6 +150,104 @@ export function AskHandOn({
         {authored(marks, waitingOn)}
       </span>
     );
+  const select = (className: string) => (
+    <select
+      aria-label={ASK_HAND_ON_WORDS.hand_to}
+      className={className}
+      data-ask-hand-on={ask.id}
+      onChange={(event) => {
+        const { value } = event.target;
+        if (value !== "") write.submit(value);
+      }}
+      onFocus={want}
+      onMouseDown={(event) => event.stopPropagation()}
+      onPointerDown={(event) => event.stopPropagation()}
+      onPointerEnter={want}
+      onTouchStart={(event) => {
+        event.stopPropagation();
+        want();
+      }}
+      value={waitingOn}
+    >
+      {/* Selected only where the server names no person, which only a Dispatch older than
+          every project naming a default answers. Nobody is not a pick: the route takes a
+          person's email and refuses anything else. */}
+      <option disabled value="" {...marks?.pageChrome}>
+        {ASK_HAND_ON_WORDS.nobody}
+      </option>
+      {/* An option holds text alone, so one that names a person is a value whole. */}
+      {assignee === null ? null : (
+        <option value={assignee} {...marks?.authorText}>
+          {assignee}
+          {` ${ASK_HAND_ON_WORDS.assignee}`}
+        </option>
+      )}
+      {others.map((login) => (
+        <option key={login} value={login} {...marks?.authorText}>
+          {login}
+        </option>
+      ))}
+    </select>
+  );
+  const handedOn =
+    handedOnBy === "" || handedOnAt === null ? null : (
+      <span
+        className={page === null ? undefined : "min-w-0 max-w-full [overflow-wrap:anywhere]"}
+        {...marks?.pageChrome}
+      >
+        {`${ASK_HAND_ON_WORDS.handed_on_by} `}
+        {authored(marks, handedOnBy)} <Timestamp at={handedOnAt} />
+      </span>
+    );
+  const failure = write.failed ? (
+    <span className="basis-full" {...marks?.authorText}>
+      <QueryError
+        message={write.error ?? ASK_HAND_ON_WORDS.failed}
+        onRetry={write.retry}
+        retrying={write.pending}
+      />
+    </span>
+  ) : null;
+
+  if (framed) {
+    const reader = waitingOn !== "" && waitingOn === viewer;
+    const person = reader ? ASK_LINE_WORDS.you : waitingOn;
+    const control = write.pending
+      ? ASK_HAND_ON_WORDS.handing_on
+      : waitingOn === ""
+        ? ASK_HAND_ON_WORDS.asked_of_nobody
+        : `${waitingOnAgent === undefined ? ASK_LINE_WORDS.waiting_on : ASK_HAND_ON_WORDS.asked_of} ${person}`;
+    // The turn's words, where the control alone does not say them: the agent the ask waits on,
+    // or a person, where it is asked of nobody.
+    const turn =
+      waitingOnAgent ??
+      (waitingOn === "" && !write.pending ? (
+        <span data-testid={`turn-${ask.id}`}>{ASK_HAND_ON_WORDS.waiting_on_a_person}</span>
+      ) : null);
+    return (
+      <div
+        className={`mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold ${page === null ? textSecondaryOnSurface : pageQuietText}`}
+        data-ask-turn=""
+      >
+        {turn}
+        <span
+          className={`${dsGhostSelectBox} ${reader && waitingOnAgent === undefined ? dsOrangeText : ""}`}
+        >
+          <span
+            aria-hidden="true"
+            className="whitespace-nowrap"
+            data-testid={turn === null ? `turn-${ask.id}` : undefined}
+          >
+            {control}
+          </span>
+          {select(dsOverlaySelect)}
+        </span>
+        {handedOn === null ? null : <span className="font-normal">{handedOn}</span>}
+        {failure}
+      </div>
+    );
+  }
+
   // Inside `NoTooltips` who the ask waits on and who handed it on are values, so each breaks
   // anywhere and the badge's wrapper narrows to the line rather than keep its width; the select
   // still covers the badge however many lines it takes (`badgeSelectPageWrapper`).
@@ -150,62 +267,10 @@ export function AskHandOn({
               ? ASK_HAND_ON_WORDS.asked_of_nobody
               : askedOf}
         </span>
-        <select
-          aria-label={ASK_HAND_ON_WORDS.hand_to}
-          className={badgeSelectOverlay}
-          data-ask-hand-on={ask.id}
-          onChange={(event) => {
-            const { value } = event.target;
-            if (value !== "") write.submit(value);
-          }}
-          onFocus={want}
-          onMouseDown={(event) => event.stopPropagation()}
-          onPointerDown={(event) => event.stopPropagation()}
-          onPointerEnter={want}
-          onTouchStart={(event) => {
-            event.stopPropagation();
-            want();
-          }}
-          value={waitingOn}
-        >
-          {/* Selected only where the server names no person, which only a Dispatch older than
-              every project naming a default answers. Nobody is not a pick: the route takes a
-              person's email and refuses anything else. */}
-          <option disabled value="" {...marks?.pageChrome}>
-            {ASK_HAND_ON_WORDS.nobody}
-          </option>
-          {/* An option holds text alone, so one that names a person is a value whole. */}
-          {assignee === null ? null : (
-            <option value={assignee} {...marks?.authorText}>
-              {assignee}
-              {` ${ASK_HAND_ON_WORDS.assignee}`}
-            </option>
-          )}
-          {others.map((login) => (
-            <option key={login} value={login} {...marks?.authorText}>
-              {login}
-            </option>
-          ))}
-        </select>
+        {select(badgeSelectOverlay)}
       </span>
-      {handedOnBy === "" || handedOnAt === null ? null : (
-        <span
-          className={page === null ? undefined : "min-w-0 max-w-full [overflow-wrap:anywhere]"}
-          {...marks?.pageChrome}
-        >
-          {`${ASK_HAND_ON_WORDS.handed_on_by} `}
-          {authored(marks, handedOnBy)} <Timestamp at={handedOnAt} />
-        </span>
-      )}
-      {write.failed ? (
-        <span className="basis-full" {...marks?.authorText}>
-          <QueryError
-            message={write.error ?? ASK_HAND_ON_WORDS.failed}
-            onRetry={write.retry}
-            retrying={write.pending}
-          />
-        </span>
-      ) : null}
+      {handedOn}
+      {failure}
     </div>
   );
 }

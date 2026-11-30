@@ -27,15 +27,15 @@ import {
 import type { InboxListRow } from "./list-row";
 import { MARK_ALL_REFUSED_TEXT, MARK_ALL_STOPPED_TEXT, type MarkAllRead } from "./mark-all";
 import { EVERYONE_FILTER_VALUE, inAssigneeFilter, UNASSIGNED_FILTER_VALUE } from "./sections";
-import { BAR_BUTTON_LOOK, ViewMenu, type ViewMenuProps } from "./ViewMenu";
+import { ViewMenu, type ViewMenuProps } from "./ViewMenu";
 
 /** The bar's popovers, each of which opens alone: one of the five filter fields, the assignee
  *  picker beside them, or the **View** menu. */
 export type InboxPopover = InboxFilterField | "assignee" | "view";
 
-/** **Filter** and **Mark all read**: the bar's look (`BAR_BUTTON_LOOK`), with the focus ring the
- *  View trigger leaves to its panel. */
-const BAR_BUTTON_CLASS = `${BAR_BUTTON_LOOK} outline-none focus-visible:ring-2 ${focusVisibleRing}`;
+/** The chrome **Filter** and **Mark all read** share. The **View** trigger's is deliberately
+ *  its own: it carries no focus ring, since its panel takes the focus. */
+const BAR_BUTTON_CLASS = `min-h-11 rounded-lg border px-3 py-2 text-sm font-semibold outline-none focus-visible:ring-2 ${focusVisibleRing} ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnCanvas}`;
 
 /** The chosen values of every field the address carries as a comma list. */
 export type InboxFilters = Partial<Record<InboxFilterField, readonly string[]>>;
@@ -157,7 +157,7 @@ export function InboxFilterTokens({
       {tokens.map((token) => (
         <button
           aria-label={`Remove filter ${token.label}`}
-          className={`ds-control inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-3 text-xs font-medium outline-none focus-visible:ring-2 max-md:h-9 ${focusVisibleRing} ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnCanvas}`}
+          className={`inline-flex min-h-11 shrink-0 items-center gap-1 rounded-full border px-3 text-xs font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnCanvas}`}
           data-inbox-filter-token={token.key}
           key={token.key}
           onClick={token.remove}
@@ -168,7 +168,7 @@ export function InboxFilterTokens({
         </button>
       ))}
       <button
-        className={`ds-control inline-flex h-7 items-center rounded-md px-2 text-xs font-medium outline-none focus-visible:ring-2 max-md:h-9 ${focusVisibleRing} ${textSecondaryOnCanvas}`}
+        className={`min-h-11 rounded-lg px-2 text-xs font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${textSecondaryOnCanvas}`}
         data-inbox-clear-filters=""
         onClick={onClearAll}
         type="button"

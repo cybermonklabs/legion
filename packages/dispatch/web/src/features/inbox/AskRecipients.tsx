@@ -9,7 +9,8 @@ import {
   type WriteBounds,
 } from "../../api/client";
 import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
-import { DisclosureToggle } from "../../components/DisclosureToggle";
+import { ChevronIcon } from "../../components/DisclosureToggle";
+import { dsGhostControl } from "../../components/design-controls";
 import { QueryError } from "../../components/QueryError";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { textMutedOnSurface } from "../../theme/classes";
@@ -344,13 +345,20 @@ export function AskRecipients({
   };
 
   return (
-    <section aria-label="Recipients" className="mt-2">
-      <DisclosureToggle
-        expanded={open}
-        label={counted ? reachLabel({ count, unknownRoute }) : "Recipients"}
-        onToggle={() => setOpen((shown) => !shown)}
-        textClassName={textMutedOnSurface}
-      />
+    // 16 px under the controls above it (Decline to answer, Referenced by): with 28 px controls
+    // their centres then stand 44 px apart, so each control's 44 px target is its own under a
+    // finger (`ds-control`).
+    <section aria-label="Recipients" className="mt-4">
+      {/* A ghost control of the design language's one height (its Part 5, 21.2 rule 3). */}
+      <button
+        aria-expanded={open}
+        className={`${dsGhostControl} ${textMutedOnSurface}`}
+        onClick={() => setOpen((shown) => !shown)}
+        type="button"
+      >
+        {counted ? reachLabel({ count, unknownRoute }) : "Recipients"}
+        <ChevronIcon expanded={open} />
+      </button>
       {!open ? null : (
         <>
           {followers.length === 0 ? null : (
@@ -404,7 +412,7 @@ export function AskRecipients({
           )}
           {subscribers.length === 0 ? null : (
             <>
-              <p className={`mt-1.5 text-xs italic ${textMutedOnSurface}`}>{viaLabel}</p>
+              <p className={`mt-2 text-xs italic ${textMutedOnSurface}`}>{viaLabel}</p>
               <ul
                 aria-label={`Via ${subscription?.noun} subscription`}
                 className="mt-1 flex flex-wrap gap-2"

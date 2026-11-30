@@ -282,6 +282,7 @@ function AnsweredAsk({
   onChangeAnswer,
   palette,
   renderText,
+  sourceLine,
 }: {
   agentNames: AgentNames;
   answers: AskAnswerWithTrees[];
@@ -294,6 +295,7 @@ function AnsweredAsk({
   onChangeAnswer?: () => void;
   palette: AskPalette;
   renderText: AskTextRenderer;
+  sourceLine: ReactNode;
 }): ReactNode {
   const { answer } = ask;
   const tones = TONES[palette];
@@ -315,6 +317,7 @@ function AnsweredAsk({
       <div data-ask-body="">
         <AskAnchorHeader ask={ask} inBlock={frame === "block"} palette={palette} tone="success" />
         <OrphanedAnchorNotice artifactSlug={artifactSlug} ask={ask} palette={palette} />
+        {sourceLine}
         {frame === "block" ? null : (
           <div className={`font-medium ${tones.answeredInk}`}>
             {renderText({
@@ -325,9 +328,11 @@ function AnsweredAsk({
             })}
           </div>
         )}
-        <p className={`mt-1 text-xs ${tones.answeredQuiet}`}>
-          <AskAgent actor={ask.author} agentNames={agentNames} inline />
-        </p>
+        {sourceLine === undefined ? (
+          <p className={`mt-1 text-xs ${tones.answeredQuiet}`}>
+            <AskAgent actor={ask.author} agentNames={agentNames} inline />
+          </p>
+        ) : null}
         {ask.kind === "approval" && documentLink ? (
           <p className={`mt-1 text-sm font-medium ${tones.answeredInk}`}>
             <AskApprovalLink ask={ask} />
@@ -378,7 +383,9 @@ function AnsweredAsk({
           <p className={`mt-2 text-xs ${tones.answeredQuiet}`}>
             {`${ASK_RECORD_WORDS.asked} `}
             <Timestamp at={ask.created_at} />
-            {` · ${ASK_RECORD_WORDS.answered_by}`}{" "}
+            {/* The "·" stands in one unbreakable run with the words beside it, so no line of
+                the record starts or ends with one (the design's Part 5, 22.3). */}
+            <span className="whitespace-nowrap">{` · ${ASK_RECORD_WORDS.answered_by} `}</span>
             <span className="font-semibold">{actorActText(answer.user, answer.act)}</span>{" "}
             <Timestamp at={answer.at} />
           </p>
@@ -392,7 +399,7 @@ function AnsweredAsk({
         />
         {onChangeAnswer === undefined ? null : (
           <button
-            className={`mt-2 min-h-11 text-sm font-semibold underline ${tones.answeredInk}`}
+            className={`ds-control mt-2 inline-flex h-7 items-center text-sm font-semibold underline max-md:h-9 ${tones.answeredInk}`}
             onClick={onChangeAnswer}
             type="button"
           >
@@ -412,6 +419,7 @@ function ResolvedAsk({
   frame,
   palette,
   renderText,
+  sourceLine,
 }: {
   agentNames: AgentNames;
   ask: AskWithTrees & { resolution: AskResolution };
@@ -420,6 +428,7 @@ function ResolvedAsk({
   frame: AskFrame;
   palette: AskPalette;
   renderText: AskTextRenderer;
+  sourceLine: ReactNode;
 }): ReactNode {
   const { resolution } = ask;
   const reason = askResolutionReason(resolution);
@@ -432,6 +441,7 @@ function ResolvedAsk({
       {/* The ask body's root (`AskBody`), inside the record its test id names. */}
       <div data-ask-body="">
         <AskAnchorHeader ask={ask} inBlock={frame === "block"} palette={palette} tone="surface" />
+        {sourceLine}
         {frame === "block" ? null : (
           <div className={`font-medium ${tones.ink}`}>
             {renderText({
@@ -443,14 +453,16 @@ function ResolvedAsk({
           </div>
         )}
         <span
-          className={`mt-2 inline-block rounded-full px-2.5 py-1 text-xs font-medium ${tones.badge}`}
+          className={`mt-2 inline-block rounded-full px-2 py-1 text-xs font-medium ${tones.badge}`}
           data-testid="ask-resolution-badge"
         >
           {askResolutionBadge(resolution)}
         </span>
-        <p className={`mt-1 text-xs ${tones.quiet}`}>
-          <AskAgent actor={ask.author} agentNames={agentNames} inline />
-        </p>
+        {sourceLine === undefined ? (
+          <p className={`mt-1 text-xs ${tones.quiet}`}>
+            <AskAgent actor={ask.author} agentNames={agentNames} inline />
+          </p>
+        ) : null}
         {ask.kind === "approval" && documentLink ? (
           <p className={`mt-1 text-sm ${tones.link}`}>
             <AskApprovalLink ask={ask} />
@@ -473,7 +485,7 @@ function ResolvedAsk({
         <p className={`mt-2 text-xs ${tones.quiet}`}>
           {`${ASK_RECORD_WORDS.asked} `}
           <Timestamp at={ask.created_at} />
-          {" · "}
+          <span className="whitespace-nowrap"> · </span>
           <AskResolutionActor agentNames={agentNames} resolution={resolution} />
           {reason === undefined ? null : (
             <>
@@ -521,6 +533,9 @@ interface AskCompletionCardProps {
   /** The renderer of every text of the record (`AskBodyProps.renderText`): `MarkdownBody`, as
    *  every surface of today's pages draws them, unless the ask body it stands in hands another. */
   renderText?: AskTextRenderer;
+  /** The ask card's source line (`AskBody`'s `framed`): who asked and when, above the question,
+   *  in place of the asker's line under it. */
+  sourceLine?: ReactNode;
 }
 
 export function AskCompletionCard({
@@ -535,6 +550,7 @@ export function AskCompletionCard({
   onChangeAnswer,
   palette = "main",
   renderText = markdownText,
+  sourceLine,
 }: AskCompletionCardProps): ReactNode {
   if (ask.state === "resolved") {
     if (ask.resolution === undefined) {
@@ -549,6 +565,7 @@ export function AskCompletionCard({
         frame={frame}
         palette={palette}
         renderText={renderText}
+        sourceLine={sourceLine}
       />
     );
   }
@@ -565,6 +582,7 @@ export function AskCompletionCard({
       onChangeAnswer={onChangeAnswer}
       palette={palette}
       renderText={renderText}
+      sourceLine={sourceLine}
     />
   );
 }

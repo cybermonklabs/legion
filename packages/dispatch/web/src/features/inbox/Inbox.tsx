@@ -304,7 +304,7 @@ function ShortRowFrame({
       section={section}
       selected={selected}
     >
-      <div className="flex flex-col gap-0.5 py-1.5">
+      <div className="flex flex-col gap-0.5 py-1">
         <div className="flex items-center gap-2" data-inbox-row-head="">
           {check}
           <RowKindIcon type={rowType(row)} />
@@ -386,7 +386,7 @@ function PhoneRowFrame({
       section={section}
       selected={selected}
     >
-      <div className="flex flex-col gap-1 py-1.5">
+      <div className="flex flex-col gap-1 py-1">
         <div className="flex min-w-0 items-center gap-2" data-inbox-row-head="">
           {check}
           <AgentName
@@ -2023,24 +2023,21 @@ export function Inbox({
   ) : null;
   // The box above the bar's own fields, on a line of its own so the fields it searches stay
   // readable in its placeholder at a phone's width. Its classes are the Agents page's own field,
-  // at the design language's one control height (28 px, and a finger's 44 px target around it,
-  // `ds-control`; dispatch://INFRA-6758 R2), plus the focus ring `inputClasses` does not
-  // carry: `f` lands the focus here, and a reader who arrived by key must see where they are. The
-  // cap is said in the title rather than enforced by a `maxLength`, so `capSearchQuery` in the
-  // change handler is the one rule that cuts what is written and what is filtered by.
+  // the 44 px tap target included, plus the focus ring `inputClasses` does not carry: `f` lands
+  // the focus here, and a reader who arrived by key must see where they are. The cap is said in
+  // the title rather than enforced by a `maxLength`, so `capSearchQuery` in the change handler
+  // is the one rule that cuts what is written and what is filtered by.
   const searchBox = (
-    <label className="ds-control flex min-w-0 flex-1 basis-64">
-      <input
-        aria-label="Search asks"
-        className={`ds-control h-7 w-full min-w-0 rounded-md border px-3 text-sm outline-none focus-visible:ring-2 max-md:h-9 ${inputClasses(true)} ${focusVisibleRing}`}
-        onChange={(event) => typeQuery(event.target.value)}
-        placeholder="Issue, title, question or author"
-        ref={placeSearchBox}
-        title={`At most ${SEARCH_QUERY_MAX} characters`}
-        type="search"
-        value={filter.q ?? ""}
-      />
-    </label>
+    <input
+      aria-label="Search asks"
+      className={`min-h-11 min-w-0 flex-1 basis-64 rounded-lg border px-3 py-2 text-sm outline-none focus-visible:ring-2 ${inputClasses(true)} ${focusVisibleRing}`}
+      onChange={(event) => typeQuery(event.target.value)}
+      placeholder="Issue, title, question or author"
+      ref={placeSearchBox}
+      title={`At most ${SEARCH_QUERY_MAX} characters`}
+      type="search"
+      value={filter.q ?? ""}
+    />
   );
   // The bar's fields and the tokens change the same two parts of the address.
   const changeAssignees = (next: readonly string[] | undefined) =>

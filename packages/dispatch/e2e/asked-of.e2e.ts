@@ -178,7 +178,9 @@ test("a person hands an ask to another person and it moves between the two Inbox
     const rowControl = handOnControl(inboxPane(alicePage), moved.id);
     await expect(rowControl).toHaveCount(1);
     await expect(rowControl).toHaveValue("alice");
-    await expect(inboxPane(alicePage)).toContainText("Asked of alice");
+    // The card names the person it waits on once, as the control: the reader is "you" (the
+    // design's Part 2, 9.2 row 9).
+    await expect(inboxPane(alicePage)).toContainText("Waiting on you");
     await handTo(rowControl, "bob");
     await handsOff(alicePage);
     await expect(inboxPane(alicePage).getByTestId(`ask-${stays.id}`)).toBeVisible();
@@ -220,14 +222,14 @@ test("a person hands an ask to another person and it moves between the two Inbox
     expect(handedOn.asked_of_by).toBe("alice");
     expect(handedOn.waiting_on_person).toBe("bob");
     await expect(aliceCard).toBeVisible();
-    await expect(aliceCard).toContainText("Asked of bob");
+    await expect(aliceCard).toContainText("Waiting on bob");
     await expect(aliceCard).toContainText("handed on by alice");
     await expect(aliceCard.locator(`time[datetime="${handedOn.asked_of_at}"]`)).toHaveCount(1);
 
     const bobIssue = await bob.newPage();
     const bobIssueCard = await conversationCard(bobIssue, hers.key, moved.id);
     await expect(bobIssueCard).toBeVisible();
-    await expect(bobIssueCard).toContainText("Asked of bob");
+    await expect(bobIssueCard).toContainText("Waiting on you");
     await expect(handOnControl(bobIssueCard, moved.id)).toHaveCount(1);
     await bobIssue.close();
 

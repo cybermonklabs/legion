@@ -81,12 +81,15 @@ export interface OpenAskSeed {
  */
 export async function seedOpenAsk({
   priority = 1,
+  question = "Do we buy the flat commitment now, or hold until the vendor's offers settle?",
   replies = 0,
   status = "backlog",
   title = "Hold the ledger's cost under its monthly cap before the mirror moves",
   urgency = "high",
 }: {
   priority?: 0 | 1 | 2 | 3;
+  /** What the ask asks, where a row needs words of its own (row 9's three sentences). */
+  question?: string;
   replies?: number;
   status?: string;
   title?: string;
@@ -100,11 +103,7 @@ export async function seedOpenAsk({
   if (status !== "triage") await patchIssue(issue.key, { status });
   const ask = await createAsk(
     issue.key,
-    {
-      options: OPTIONS.map((label) => ({ label })),
-      question: "Do we buy the flat commitment now, or hold until the vendor's offers settle?",
-      urgency,
-    },
+    { options: OPTIONS.map((label) => ({ label })), question, urgency },
     asker
   );
   for (let index = 0; index < replies; index += 1) {
@@ -133,9 +132,13 @@ export const STATUSES = [
 
 /** One issue in each status but done, each with an open question, so the Inbox lists one row
  *  for each (a done issue closes its asks); and one done issue, whose header draws its status.
- *  Titles name no status, so a status word on screen can only be the icon's. */
-export async function seedEachStatus(): Promise<{ status: string; issueKey: string }[]> {
-  const made: { status: string; issueKey: string }[] = [];
+ *  Titles name no status, so a status word on screen can only be the icon's. Each question's id
+ *  comes back with its issue: below the Inbox's split width a row carries no status icon (R9),
+ *  so the question is opened and the icon read in its card. */
+export async function seedEachStatus(): Promise<
+  { askId?: string; status: string; issueKey: string }[]
+> {
+  const made: { askId?: string; status: string; issueKey: string }[] = [];
   for (const [index, status] of STATUSES.entries()) {
     if (status === "done") {
       const key = await project();
@@ -145,7 +148,7 @@ export async function seedEachStatus(): Promise<{ status: string; issueKey: stri
       continue;
     }
     const seed = await seedOpenAsk({ status, title: `Ledger step ${index + 1} of the move` });
-    made.push({ issueKey: seed.issueKey, status });
+    made.push({ askId: seed.askId, issueKey: seed.issueKey, status });
   }
   return made;
 }

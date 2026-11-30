@@ -519,22 +519,34 @@ html:has([data-issue-page]) {
     padding-block: 6px;
   }
 
+  /* Inside the ask card a name in a line of 12 px words - who asked, who replied, whose turn it
+     is - takes 8 px above and below, a step of the design language's spacing scale (its Part 5,
+     21.2 rule 2), which still reaches WCAG 2.5.8's 24 px at that size. */
+  [data-ask-card] .dispatch-inline-link {
+    padding-block: 8px;
+  }
+
   label:has(input[type="checkbox"]),
   label:has(input[type="radio"]) {
     min-height: 44px;
   }
 }
 
-/* The design language's controls (dispatch://INFRA-6758 R2): the issue header's, the ask card's
-   and the Inbox bar's, each marked `ds-control`. Each draws at its own classes' height at every
-   width - 28 px on a desktop, 36 px on a phone - so the 44 px floor above gives way to it, and a
-   text box keeps its 14 px words under a mouse. With a finger the press lands on a box of at
-   least 44 by 44 px centred on the control, which its `::after` draws and which takes no room in
-   the layout (WCAG 2.2's 2.5.5); a text box takes it from the `label` around it, which carries
-   the class. The selector names the element's kind beside the class, so that it outranks the
-   floor's own selector for a link. */
+/* The design language's controls (dispatch://INFRA-6758 R2): the issue header's and the ask
+   card's, each marked `ds-control`. Each draws at its own classes' height at every width -
+   28 px on a desktop, 36 px on a phone - so the 44 px floor above gives way to it, and a text
+   box keeps its 14 px words under a mouse. With a finger the press lands on a box of at least
+   44 by 44 px centred on the control, which its `::after` draws and which takes no room in the
+   layout (WCAG 2.2's 2.5.5); a text box takes it from the `label` around it, which carries the
+   class. Each selector below names the element's kind beside the class and repeats the `:not()`s
+   the floor names for that kind, so that it outranks the floor's own selector: the floor reads a
+   link as `a:not(.prose a):not(.dispatch-inline-link)`, (0,2,2), and a text box as
+   `input:not([type="checkbox"]):not([type="radio"])`, (0,2,1), each of which outranks a bare
+   `.ds-control:is(...)`, (0,2,0). */
 @media (max-width: 1279px) and (any-pointer: coarse) {
-  .ds-control:is(a, button, input, select, textarea, label, [role]) {
+  .ds-control:is(button, select, textarea, label, [role]),
+  a.ds-control:not(.prose a):not(.dispatch-inline-link),
+  input.ds-control:not([type="checkbox"]):not([type="radio"]) {
     min-width: revert-layer;
     min-height: revert-layer;
   }
@@ -561,13 +573,41 @@ html:has([data-issue-page]) {
     transform: translate(-50%, -50%);
   }
 
-  /* A field inside its design control's label (the Inbox's search box) stands above the label's
-     target, so a press on the field lands on the field itself and one beside it on the label,
-     which hands it on to the field (dispatch://INFRA-6758). */
+  /* A field inside its design control's label, whose box the label carries, stands above the
+     label's target, so a press on the field lands on the field itself and one beside it on the
+     label, which hands it on to the field (dispatch://INFRA-6758). */
   label.ds-control > :is(input, textarea) {
     position: relative;
     z-index: 1;
   }
+}
+
+/* A design control that holds a checkbox or a radio, the Inbox row's mark (`MarkCheckbox`), is the
+   16 px mark's own box, and the press square around it is its `::after` at every pointer: the
+   short row it stands in opens on a press anywhere else, so a pointer that misses the box by a
+   little takes the mark rather than the row. The square is 48 px, so a press up to 22 px from
+   the mark's centre lands on it whatever fraction of a pixel the row stands at. */
+label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) {
+  position: relative;
+}
+
+label.ds-control:has(> input:is([type="checkbox"], [type="radio"]))::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 48px;
+  height: 48px;
+  transform: translate(-50%, -50%);
+}
+
+/* The mark itself stands above that square, as a design control's field does above its label's:
+   a press on the mark lands on the mark, and one beside it on the label, which hands it on. The
+   square is the label's own `::after`, so without this it takes every press on the mark's own
+   box - the box a pointer, and a row that presses it, aims at. */
+label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
+  position: relative;
+  z-index: 1;
 }
 
 /* A native select laid invisibly over the design language's control box (`dsOverlaySelect`) is

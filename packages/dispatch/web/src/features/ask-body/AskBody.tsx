@@ -197,6 +197,12 @@ export interface AskBodyProps {
    *  (dispatch://INFRA-6758; the design's Part 2, 9.2 row 8: "the thread should maybe come before
    *  the ability to answer"), in both thread orders. */
   beforeForm?: ReactNode;
+  /** The ask card draws the body (`inbox/AskCard.tsx`): its head names the kind and the urgency,
+   *  so the first line is the card's source line - who asked, then "asked ‹age›" - and whose
+   *  turn it is stands under the thread, above the answer controls, naming the person it is asked
+   *  of once, as the control that hands it on (the design's Part 2, 9.2 rows 4 and 9). A session
+   *  with no title is named "An agent" there, its whole id the name's tooltip. */
+  framed?: boolean;
 }
 
 /**
@@ -231,6 +237,7 @@ export function AskBody({
   decline,
   documentLink,
   form,
+  framed = false,
   frame,
   markRecord,
   marks,
@@ -340,6 +347,8 @@ export function AskBody({
   );
   const submitHintId = `${answerFieldId}-hint`;
   const agentText = useAgentText();
+  // The card's word for a session with no title, in place of its short id (`AgentName`).
+  const unnamedAs = framed ? ASK_CARD_WORDS.unnamed_agent : undefined;
   // The asker as its name's tooltip: a block ask the server indexed with no pending author has
   // an empty label and reads as "asked". A session's tooltip also carries its full id, since
   // the innermost title is the one a browser shows, and an untitled session's name is the short
@@ -374,6 +383,35 @@ export function AskBody({
       ? ASK_LINE_WORDS.urgency[urgency]
       : undefined;
   const turnHolder = askTurnHolder(displayedAsk, (threadQuery.data?.replies ?? []).at(-1));
+  // The card's line of whose turn it is: after an ask-back the agent it waits on, in words, then
+  // the person it is asked of as the control that hands it on; otherwise that control alone,
+  // "Waiting on ‹you or a person›" (`AskHandOn`'s `framed`).
+  const framedTurn =
+    framed && displayedAsk.state === "open" ? (
+      <AskHandOn
+        ask={displayedAsk}
+        assignee={ask.issue?.assignee ?? null}
+        framed
+        marks={marks}
+        waitingOnAgent={
+          turnHolder === null || turnHolder === "you" ? undefined : (
+            <span
+              className="min-w-0 [overflow-wrap:anywhere]"
+              data-testid={`turn-${displayedAsk.id}`}
+            >
+              {`${ASK_LINE_WORDS.waiting_on} `}
+              <AskAgent
+                actor={turnHolder}
+                agentNames={agentNames}
+                inline
+                marks={marks}
+                unnamedAs={unnamedAs}
+              />
+            </span>
+          )
+        }
+      />
+    ) : null;
 
   // Inside `NoTooltips` the actions are the page's (`ON_PAGE`): filled with the ink, or its
   // header control's rule and muted words.
@@ -536,6 +574,32 @@ export function AskBody({
     </div>
   );
 
+  // The ask card's source line (the design's Part 2, 9.2 row 4): who asked, then "asked ‹age›",
+  // on one line at the card's full width above the question, the open question's and a settled
+  // record's alike. The name is never cut: a long one wraps at its own spaces, and the "·" after
+  // it stands in one unbreakable run with the words on both sides of it, so no line of it starts
+  // or ends with one (Part 5, 22.3). An ask with no author says "asked" alone.
+  const sourceLine = (
+    <p className={`min-w-0 text-xs leading-6 ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}>
+      {displayedAsk.author.id === "" ? null : (
+        <span className="font-medium">
+          <AskAgent
+            actor={displayedAsk.author}
+            agentNames={agentNames}
+            inline
+            marks={marks}
+            unnamedAs={unnamedAs}
+          />
+        </span>
+      )}
+      <span className="whitespace-nowrap">
+        {displayedAsk.author.id === "" ? null : " · "}
+        {ownWords(marks, `${ASK_LINE_WORDS.asked} `)}
+      </span>
+      <Timestamp at={displayedAsk.created_at} />
+    </p>
+  );
+
   if (completed !== null) {
     return (
       <>
@@ -551,6 +615,7 @@ export function AskBody({
           onChangeAnswer={canChangeAnswer ? startChanging : undefined}
           palette={palette}
           renderText={renderText}
+          sourceLine={framed ? sourceLine : undefined}
         />
         {unsentAnswer === "" ? null : (
           <UnsentBox
@@ -627,7 +692,9 @@ export function AskBody({
   // holds who asked and when alone, at the right end of a row of its own, as before: up to three
   // quarters of the row, and under nothing in a body narrower than 32rem.
   const dot = ownPart(marks, <Dot />);
-  const firstLine = (
+  const firstLine = framed ? (
+    sourceLine
+  ) : (
     <div
       className={`flex min-w-0 items-center gap-x-1.5 text-xs leading-6 @max-[32rem]/ask-body:flex-wrap ${inBlock ? "max-w-[75%] justify-end @max-[32rem]/ask-body:max-w-full @max-[32rem]/ask-body:basis-full @max-[32rem]/ask-body:justify-start" : ""} ${tooltips ? `${inBlock ? "shrink-0 " : ""}whitespace-nowrap ${textMutedOnSurface}` : `flex-wrap ${ON_PAGE.quiet}`}`}
     >
@@ -672,7 +739,7 @@ export function AskBody({
         <>
           {firstLine}
           <div
-            className={`min-w-0 text-[15px] leading-relaxed font-medium ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
+            className={`min-w-0 text-sm leading-[22px] font-medium ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
           >
             {renderText({
               markdown: displayedAsk.question,
@@ -700,8 +767,9 @@ export function AskBody({
         />
       )}
       {/* Whose turn it is, the one part of the ask's provenance a reader acts on, on its own line
-          under the question. An agent's name is what gives up width. */}
-      {turnHolder === null ? null : (
+          under the question. An agent's name is what gives up width. The card draws it under its
+          thread instead (`framedTurn`). */}
+      {framed || turnHolder === null ? null : (
         <p className={`mt-1.5 flex min-w-0 text-xs${tooltips ? " whitespace-nowrap" : ""}`}>
           <span
             className={`${turnHolder === "you" ? "shrink-0" : tooltips ? "min-w-0 truncate" : "min-w-0 [overflow-wrap:anywhere]"} font-semibold ${tooltips ? textSecondaryOnSurface : ON_PAGE.muted}`}
@@ -723,7 +791,7 @@ export function AskBody({
           is a reader changing the answer of a closed ask. The ask is the fresher read and
           the issue is the caller's own: only an Inbox row carries one, and the ask reads
           do not. */}
-      {displayedAsk.state === "open" ? (
+      {!framed && displayedAsk.state === "open" ? (
         <AskHandOn ask={displayedAsk} assignee={ask.issue?.assignee ?? null} marks={marks} />
       ) : null}
       {askChanged ? (
@@ -735,6 +803,7 @@ export function AskBody({
         </p>
       ) : null}
       {beforeForm === undefined ? null : <div className="mt-4">{beforeForm}</div>}
+      {framedTurn}
       {/* The options, and under them the answer box, which always stands in place. */}
       <form
         className="mt-3 space-y-3"

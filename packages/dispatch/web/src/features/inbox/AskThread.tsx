@@ -67,7 +67,16 @@ function AskReply({
       data-reply=""
       ref={markRef}
     >
-      <div className={textPrimaryOnSurfaceMuted}>
+      {/* Its author and age above its words (the design's Part 2, 9.2 row 8). The "·" stands in
+          one unbreakable run with the spaces beside it, so a byline that wraps never starts or
+          ends a line with one (the design's Part 5, 22.3). */}
+      <p className={`text-xs ${textMutedOnSurfaceMuted}`}>
+        <AgentName actor={comment.author} inline />
+        <span className="whitespace-nowrap"> · </span>
+        <Timestamp at={comment.created_at} />
+        <EditedMark at={comment.edited_at} deleted={postDeletion(comment)} />
+      </p>
+      <div className={`mt-1 ${textPrimaryOnSurfaceMuted}`}>
         <PostBody
           deleted={postDeletion(comment)}
           markdown={comment.body}
@@ -76,10 +85,6 @@ function AskReply({
           tree={comment.body_tree}
         />
       </div>
-      <p className={`mt-1 text-xs ${textMutedOnSurfaceMuted}`}>
-        <AgentName actor={comment.author} inline /> · <Timestamp at={comment.created_at} />
-        <EditedMark at={comment.edited_at} deleted={postDeletion(comment)} />
-      </p>
     </li>
   );
 }
@@ -273,7 +278,7 @@ export function AskReplyComposer({
       />
       <DraftUploadStatus upload={upload} />
       <button
-        className={`self-start rounded-lg border px-3 py-1.5 text-sm font-medium ${borderStrong} ${textSecondaryOnSurface} ${enabledCardHoverBorder} disabled:cursor-not-allowed disabled:opacity-50`}
+        className={`ds-control inline-flex h-7 items-center self-start rounded-md border px-3 text-sm font-medium max-md:h-9 ${borderStrong} ${textSecondaryOnSurface} ${enabledCardHoverBorder} disabled:cursor-not-allowed disabled:opacity-50`}
         disabled={body.trim() === "" || sending || uploading}
         type="submit"
       >
@@ -345,7 +350,7 @@ export function AskThread({
 }: AskThreadProps): ReactNode {
   const replies = thread.data?.replies ?? [];
   const [showAllReplies, setShowAllReplies] = useState<boolean>();
-  const { composerFirst, folded, shown } = threadLayout({
+  const { composerFirst, folded, foldedUnread, shown } = threadLayout({
     collapse: true,
     order,
     replies,
@@ -359,7 +364,7 @@ export function AskThread({
 
   const replyList =
     shown.length === 0 ? null : (
-      <ul className="space-y-2">
+      <ul className="space-y-4">
         {shown.map((comment) => (
           <AskReply
             comment={comment}
@@ -378,12 +383,13 @@ export function AskThread({
       onToggle={() => setShowAllReplies(!showAll)}
       open={showAll}
       replies={(id) => (
-        <ul className="space-y-2" id={id}>
+        <ul className="space-y-4" id={id}>
           {folded.map((comment) => (
             <AskReply comment={comment} current={comment.id === currentReplyId} key={comment.id} />
           ))}
         </ul>
       )}
+      unread={foldedUnread}
     />
   );
   const unsentReply = useUnsentReply(ask);

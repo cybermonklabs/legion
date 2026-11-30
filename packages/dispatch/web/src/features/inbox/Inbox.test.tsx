@@ -1812,8 +1812,10 @@ test("?assignee=unassigned lists nothing, and the two rows nobody was handed are
   try {
     await screen.findByText("Orphan question?");
     expect([...rowIds()].sort()).toEqual(["ask-1", "ask-orphan"]);
-    // Nobody is left to take either: the issue's question is already held.
-    expect(screen.queryByRole("button", { name: /Assign .* to me/ })).not.toBeInTheDocument();
+    // The question whose issue nobody holds offers Assign to me, whoever it reaches (the design's
+    // Part 2, 9.2 row 1): its card's head draws the control once the row is open.
+    await user.click(rowOf("ask-orphan"));
+    expect(await screen.findByRole("button", { name: "Assign to me" })).toBeTruthy();
   } finally {
     theirs.unmount();
     getAsk.mockRestore();
@@ -1968,14 +1970,14 @@ test("Assign to me PATCHes the viewer's lowercase login and keeps its row until 
   const { unmount } = renderInbox("/?assignee=unassigned", { pane: false });
   try {
     await screen.findByText("Orphan question?");
-    await user.click(screen.getByRole("button", { name: "Assign CORE-3 to me" }));
+    await user.click(screen.getByRole("button", { name: "Assign to me" }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
     );
     // The optimistic assignment takes the row out of this filter at once; the live write keeps
     // it on screen, so `Assigning…` is shown by the control the reader clicked.
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Assign CORE-3 to me" }).textContent).toBe(
+      expect(screen.getByRole("button", { name: "Assign to me" }).textContent).toBe(
         "Assigning…"
       )
     );
@@ -2028,10 +2030,10 @@ test("a refused Assign to me keeps its row under the Unassigned filter, with the
   const { unmount } = renderInbox("/?assignee=unassigned", { pane: false });
   try {
     await screen.findByText("Orphan question?");
-    await user.click(screen.getByRole("button", { name: "Assign CORE-3 to me" }));
+    await user.click(screen.getByRole("button", { name: "Assign to me" }));
     // Assigned optimistically, the row matches nothing this filter lists - and stays.
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Assign CORE-3 to me" }).textContent).toBe(
+      expect(screen.getByRole("button", { name: "Assign to me" }).textContent).toBe(
         "Assigning…"
       )
     );
@@ -2165,18 +2167,18 @@ test("a sibling ask of the same issue leaving the list does not drop an in-fligh
     await screen.findByText("Question A?");
     const rowA = () => screen.getByTestId("ask-ask-a").closest<HTMLElement>("[data-inbox-row]");
     await user.click(
-      within(rowA() as HTMLElement).getByRole("button", { name: "Assign CORE-3 to me" })
+      within(rowA() as HTMLElement).getByRole("button", { name: "Assign to me" })
     );
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
     // Both rows are the viewer's optimistically, so B loses its own control; A's write is live.
     await waitFor(() =>
       expect(
-        within(rowA() as HTMLElement).getByRole("button", { name: "Assign CORE-3 to me" })
+        within(rowA() as HTMLElement).getByRole("button", { name: "Assign to me" })
           .textContent
       ).toBe("Assigning…")
     );
     expect(
-      within(rowOf("ask-b")).queryByRole("button", { name: /Assign .* to me/ })
+      within(rowOf("ask-b")).queryByRole("button", { name: /^Assign (.+ )?to me$/ })
     ).not.toBeInTheDocument();
 
     // B is answered elsewhere and leaves the list while A's save is still in flight.
@@ -2187,7 +2189,7 @@ test("a sibling ask of the same issue leaving the list does not drop an in-fligh
     });
     await waitFor(() => expect(screen.queryByText("Question B?")).not.toBeInTheDocument());
     expect(
-      within(rowA() as HTMLElement).getByRole("button", { name: "Assign CORE-3 to me" })
+      within(rowA() as HTMLElement).getByRole("button", { name: "Assign to me" })
     ).toBeTruthy();
 
     // The server refuses: A rolls back, and its own control shows the reason.
@@ -3876,7 +3878,7 @@ test("an unmount inside the column keeps the record: the focus falls to the body
     // The reader takes the question's issue from the column's own head, with the focus on the
     // control that writes.
     const assign = await within(screen.getByTestId("inbox-pane")).findByRole("button", {
-      name: "Assign CORE-2 to me",
+      name: "Assign to me",
     });
     assign.focus();
     expect(assign).toHaveFocus();
@@ -3901,7 +3903,7 @@ test("an unmount inside the column keeps the record: the focus falls to the body
     await waitFor(() =>
       expect(
         within(screen.getByTestId("inbox-pane")).queryByRole("button", {
-          name: "Assign CORE-2 to me",
+          name: "Assign to me",
         })
       ).not.toBeInTheDocument()
     );
@@ -3959,7 +3961,7 @@ test("a focus landing outside the column drops the record an unmount inside it l
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
     await user.keyboard("l");
     const assign = await within(screen.getByTestId("inbox-pane")).findByRole("button", {
-      name: "Assign CORE-2 to me",
+      name: "Assign to me",
     });
     assign.focus();
     await user.click(assign);
@@ -3979,7 +3981,7 @@ test("a focus landing outside the column drops the record an unmount inside it l
     await waitFor(() =>
       expect(
         within(screen.getByTestId("inbox-pane")).queryByRole("button", {
-          name: "Assign CORE-2 to me",
+          name: "Assign to me",
         })
       ).not.toBeInTheDocument()
     );
@@ -4047,7 +4049,7 @@ test("l back into a column an unmount dropped the focus out of leaves the record
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
     await user.keyboard("l");
     const assign = await within(screen.getByTestId("inbox-pane")).findByRole("button", {
-      name: "Assign CORE-2 to me",
+      name: "Assign to me",
     });
     assign.focus();
     await user.click(assign);
@@ -4067,7 +4069,7 @@ test("l back into a column an unmount dropped the focus out of leaves the record
     await waitFor(() =>
       expect(
         within(screen.getByTestId("inbox-pane")).queryByRole("button", {
-          name: "Assign CORE-2 to me",
+          name: "Assign to me",
         })
       ).not.toBeInTheDocument()
     );

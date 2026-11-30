@@ -15,9 +15,9 @@ export interface ReadingViewSlots {
 export const ReadingViewSlotsContext = createContext<ReadingViewSlots | null>(null);
 
 /**
- * One of the open item's marks, drawn in the phone reading view's strip, beside its title: a
- * question's urgency (`AskCard`), an approval's state (`PaneHead`'s `mark`). The strip keeps
- * them in the order they are drawn. Nothing anywhere else, nor before the strip is drawn.
+ * One of the open item's marks, drawn in the phone reading view's strip, before its title: a
+ * question's kind with its word (`AskCard`), an approval's state (`PaneHead`'s `mark`). The strip
+ * keeps them in the order they are drawn. Nothing anywhere else, nor before the strip is drawn.
  */
 export function StripMark({ children }: { children: ReactNode }): ReactNode {
   const slots = useContext(ReadingViewSlotsContext);

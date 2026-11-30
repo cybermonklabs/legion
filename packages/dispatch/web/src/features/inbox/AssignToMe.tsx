@@ -51,7 +51,9 @@ export function AssignToMe({
   return (
     <>
       <button
-        aria-label={`Assign ${issueKey} to me`}
+        // The card's head names the issue beside it, so its control is "Assign to me", as the
+        // design words it (Part 2, 9.2 row 1); a row's names the issue it takes.
+        aria-label={look === "design" ? "Assign to me" : `Assign ${issueKey} to me`}
         className={
           look === "design"
             ? dsGhostControl
