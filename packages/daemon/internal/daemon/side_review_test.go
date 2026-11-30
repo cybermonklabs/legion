@@ -93,7 +93,7 @@ func (s sideAPI) post(t *testing.T, route string, body map[string]any) (int, str
 var sideEntry = config.VerdictRepository{Repository: ghrepo.MustParse("acme/widgets"), SideReviews: true}
 
 // sidePull is pull request 95 of acme/widgets, no Legion issue's, as GitHub answers it at side-1.
-const sidePull = `{"number":95,"state":"open","base":{"ref":"main"},"head":{"ref":"fix/parser","sha":"side-1","repo":{"full_name":"acme/widgets"}}}`
+const sidePull = `{"number":95,"state":"open","base":{"ref":"main","repo":{"full_name":"acme/widgets"}},"head":{"ref":"fix/parser","sha":"side-1","repo":{"full_name":"acme/widgets"}}}`
 
 // Through the real writer: on acme/widgets, whose verdict entry takes side reviews, the
 // controller names ses_s the reviewer of pull request 95, which no Legion issue owns, at its head

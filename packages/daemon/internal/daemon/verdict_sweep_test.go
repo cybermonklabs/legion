@@ -954,7 +954,7 @@ func TestLegionVerdictAForksPullRequestIsNoLegionHead(t *testing.T) {
 	t.Run("alone at its own head", func(t *testing.T) {
 		rig := newVerdictRig(t, nil, []config.VerdictRepository{widgetsEntry}, nothingSeeded)
 		rig.github.mu.Lock()
-		rig.github.pulls[95] = `{"number":95,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/OTHER-1","sha":"fork-1","repo":{"full_name":"stranger/widgets"}}}`
+		rig.github.pulls[95] = `{"number":95,"state":"open","base":{"ref":"main","repo":{"full_name":"acme/widgets"}},"head":{"ref":"legion/OTHER-1","sha":"fork-1","repo":{"full_name":"stranger/widgets"}}}`
 		rig.github.mu.Unlock()
 		approval := outsideReview(1, "a-writer", "approved")
 		approval.Number, approval.CommitID, approval.HeadSHA = 95, "fork-1", "fork-1"
