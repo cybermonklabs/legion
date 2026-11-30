@@ -120,7 +120,7 @@ jobs:
       # environment, which the runner prints in the job log. This file is the pull request's own, so
       # the step holds no secret and the check runs public-only (PRIVATE_NAME_PUBLIC_ONLY):
       # .github/workflows/private-names.yaml checks the same text with the deployment's own list, from
-      # main's copy of the script, and reports `pr-title` on the head as well.
+      # main's copy of the script, under the check name `private-names`.
       # check-pr-text.sh runs by the checkout's own path, and runs check-private-names.sh from its own
       # directory.
       - name: Check the title, body, branch name, commits, comments and reviews

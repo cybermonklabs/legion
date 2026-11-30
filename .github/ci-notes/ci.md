@@ -1712,10 +1712,26 @@ Use `--custom Issue=pr<number>` for the filename's issue part and the `Issue` fi
 The checker finds deployment project prefixes in the repository's `legion/<KEY>-<number>` branches.
 In other fields and the body, it warns only for keys with one of those prefixes, apart from `LEGION` and the placeholder `ACME`.
 The step log lists every finding, including findings past GitHub's annotation limit.
+`private-names` runs on a merge group alone, for the check of that name: its result is the
+group's `private-names` check run, so it carries no report step, and the verdict waits for
+nothing of it (the next section says why the job exists).
 That check asks none of the ci-ok rules of a job named here, and refuses
 one that carries the ci-ok-report step: ci-ok.sh fails a result for a job CI_OK_SELECTED_BY
 cannot map. The list is a JSON array written over lines rather than one long one, as ci.yaml's
 CI_OK_SELECTED_BY, a JSON object, is.
+
+## The private-names job on a merge group
+
+.github/workflows/private-names.yaml reports `private-names` on each same-repository pull
+request's head, from a `pull_request_target` run that checks the head and its text with the
+deployment's own list (.github/ci-notes/private-names.md). No `pull_request_target` run comes on
+a merge group, so once main's ruleset requires `private-names`, the queue needs that check from
+this job: it runs on the group's first attempt alone, holds no secret, since a pull request's own
+workflow files run it, and runs the rules check-private-names.sh spells over the group's tree
+(PRIVATE_NAME_PUBLIC_ONLY=yes). Its name is an expression whose condition is its `if:`, so on
+every other run GitHub skips it and its check run carries the expression's text, never
+`private-names`: a skipped job's check run is a pass, and a pull request's head must get
+`private-names` from the list's run and nothing else.
 
 ## Why changes, pr-title, cancel-started and ci-ok run on arm64
 
@@ -3804,9 +3820,9 @@ messages reach main's squash commit, the generated release notes and GitHub's pa
 comments and reviews are public on its page, so this job checks them, and that the title is a
 conventional commit subject, at every push to a pull request that is not a draft, when a
 draft is marked ready, and on the merge queue's group. It holds no secret, so it checks the
-rules check-private-names.sh spells; .github/workflows/private-names.yaml reports a second
-`pr-title` on each pull request's head, with the deployment's own list
-(.github/ci-notes/private-names.md).
+rules check-private-names.sh spells; .github/workflows/private-names.yaml checks the same text
+and the head's files with the deployment's own list, and reports `private-names` on each pull
+request's head (.github/ci-notes/private-names.md).
 
 It posts nothing: pr-title is this job's own check run, which GitHub puts in this run's own
 check suite, where a check run created with POST /repos/.../check-runs under GITHUB_TOKEN
@@ -3870,9 +3886,8 @@ The step maps no secret: a merge group and a pull request's own events run that 
 workflow files, which could print one. PRIVATE_NAME_PUBLIC_ONLY=yes runs check-private-names.sh's
 rules that the script spells, on every event, and refuses a term list it is handed (that script's
 header). The deployment's own list is checked on each pull request's head and text by
-.github/workflows/private-names.yaml, from main's copy of both scripts, and that job reports
-`pr-title` on the head as well, so a term it finds holds the pull request out of the queue
-(.github/ci-notes/private-names.md). Both scripts run by the checkout's own path;
+.github/workflows/private-names.yaml, from main's copy of both scripts, under the check name
+`private-names` (.github/ci-notes/private-names.md). Both scripts run by the checkout's own path;
 check-pr-text.sh runs check-private-names.sh from its own directory.
 
 ## The merge queue's cancel act. Main's queue builds each group on top

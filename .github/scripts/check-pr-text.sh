@@ -65,7 +65,7 @@
 # PRIVATE_NAME_PUBLIC_ONLY and GITHUB_EVENT_NAME from this script's environment. Those two jobs run
 # a pull request's own workflow files, so they map no list and set PRIVATE_NAME_PUBLIC_ONLY=yes.
 # .github/workflows/private-names.yaml runs main's copy of this script with the list, on each
-# pull request's events, and reports pr-title on the head too; without the list there, a
+# pull request's events, under the check name private-names; without the list there, a
 # pull_request_target run, the script exits 2.
 set -euo pipefail
 

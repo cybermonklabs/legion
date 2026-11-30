@@ -84,7 +84,8 @@ echo "case: a pull request's job that names a stored secret, in each spelling Gi
 n=0
 for trigger in pull_request pull_request_target pull_request_review pull_request_review_comment merge_group issue_comment workflow_run; do
   for expression in "secrets.DEPLOY_KEY" "secrets['DEPLOY_KEY']" 'secrets["DEPLOY_KEY"]' "secrets.deploy_key" \
-    "SECRETS.PRIVATE_NAME_TERMS" "secrets . DEPLOY_KEY" "toJSON(secrets)" "secrets[inputs.name]" "format('{0}', secrets)"; do
+    "SECRETS.PRIVATE_NAME_TERMS" "secrets . DEPLOY_KEY" "toJSON(secrets)" "secrets[inputs.name]" "format('{0}', secrets)" \
+    "format('}}{0}', secrets.DEPLOY_KEY)" "format('it''s }}', secrets.DEPLOY_KEY)"; do
     n=$((n + 1))
     one "planted-$n" ci.yaml "$(workflow "$trigger" "" "$expression")"
     check "$trigger, $expression: exits 1" "$(is "$status" 1)"

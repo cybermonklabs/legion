@@ -16,9 +16,9 @@ concurrency:
 permissions: {}
 
 jobs:
-  # why: .github/ci-notes/private-names.md#why-the-job-is-named-for-pr-title-and-skips-a-forks-pull-request
-  pr-title:
-    name: ${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && 'pr-title' || 'pr-title (fork)' }}
+  # why: .github/ci-notes/private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request
+  private-names:
+    name: ${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && 'private-names' || 'private-names (fork)' }}
     if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
     runs-on: ubuntu-24.04
     timeout-minutes: 10

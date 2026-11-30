@@ -40,40 +40,62 @@ checked too: the run is seconds long. `branches: [main]` keeps it to pull reques
 From 2026-12-02 GitHub blocks `pull_request_target` in a public repository unless an Actions
 event policy allows it (GitHub's changelog of 2026-11-02, "pull_request_target blocked by default
 December 2"). A repository policy that targets this file alone and allows that one event lets it
-run; without one, each run fails at its start with an annotation and checks nothing.
+run. Without one, each run fails at its start with an annotation, no job runs, and the head gets
+no `private-names` check run. That stops a merge only once main's ruleset requires
+`private-names` (the next section but one); until then a run that does not start, for that or any
+other reason (a disabled workflow, a changed policy), lets the pull request merge unchecked.
 
 ## What a newer event cancels
 
-Nothing. The job reports `pr-title`, a check main's ruleset requires, and a cancelled check run of
-a required name is no pass (pr-title.yaml's concurrency comment holds the measurement). A run
-here is seconds long and reads the head and the text as they are when it runs, so letting two
-finish costs a runner for those seconds. The one event family carries the pull request, so its
-number is the whole key.
+Nothing. The job reports `private-names`, which main's ruleset is to require, and a cancelled
+check run of a required name is no pass (pr-title.yaml's concurrency comment holds the
+measurement). A run here is seconds long and reads the head and the text as they are when it
+runs, so letting two finish costs a runner for those seconds. The one event family carries the
+pull request, so its number is the whole key.
 
-## Why the job is named for pr-title, and skips a fork's pull request
+## Why the job has a check name of its own, and skips a fork's pull request
 
-The job's check run is named `pr-title`, which main's ruleset requires. GitHub keeps the newest
-run of each check name, workflow and event on a head, and a failed one of any event blocks the
-merge
-(docs/solutions/github/a-head-is-green-by-the-newest-run-of-each-check-name-workflow-and-event-INFRA-256.md),
-so a term this job finds holds the pull request out of the merge queue, as a term the lint job's
-private-names check found did before. A merge group carries no `pull_request_target` run: ci.yaml's pr-title job
-reports the group's `pr-title`, public-only, over a head this job has already checked.
+The job's check run is named `private-names`, and nothing else reports that name on a pull
+request's head: ci.yaml's job of that name runs on a merge group alone, and on every other run
+GitHub skips it and its check run carries its name expression's text
+(.github/ci-notes/ci.md#the-private-names-job-on-a-merge-group). So once main's ruleset requires
+`private-names`, a term this job finds holds the pull request out of the merge queue, and so does
+a run that never starts, since the required check is then missing rather than passed by another
+workflow's row. Under the name `pr-title`, which ci.yaml's and pr-title.yaml's public-only jobs
+also report, a run that never started would leave only their passing rows
+(docs/solutions/github/a-head-is-green-by-the-newest-run-of-each-check-name-workflow-and-event-INFRA-256.md).
+Until the ruleset requires the name, a failed run here is a red check that blocks nothing. On a
+merge group ci.yaml reports `private-names`, public-only, over a tree whose pull request this
+job has checked.
 
 A fork's pull request is skipped, by the same-event id pair
 (docs/solutions/github/a-same-event-id-pair-answers-is-this-a-fork-and-needs-a-partner-clause-pr2734.md):
 actions/checkout refuses a fork's head under `pull_request_target`, and the job's verdict would let
 a fork's author probe the list one guess at a time. The name is an expression whose condition is
-the job's `if:`, so a skipped run posts the expression's text, not `pr-title`
-(.github/scripts/check-workflow-files.sh, rule 9). A fork's change reaches the merge queue only
-once a maintainer takes the branch into this repository, where this job runs.
+the job's `if:`, so a skipped run posts the expression's text, not `private-names`, and a fork's
+head carries no `private-names` check, which a ruleset that requires the name holds out of the
+queue. Nothing else holds a fork's pull request back: until the ruleset requires the name, a
+fork's change gets the public rules alone before it merges (its own pull-request jobs and the
+merge group's), and no term of the list is checked against it.
+
+## What is checked when
+
+The head's files and the pull request's title, body, branch name, commits, issue comments,
+reviews and review comments are checked at each of the types above. An issue comment, review or
+review comment posted after the last of those events is not checked against the list before the
+merge: `pull_request_target` does not run on a comment or a review, and ci.yaml's merge-group
+pr-title is public-only. Such text is public from the moment it is posted, and the squash merge
+takes the title alone, so the merge publishes nothing it adds.
 
 ## Where the list comes from
 
 The private-names Environment holds PRIVATE_NAME_TERMS, and its branch policy admits main alone,
 so no workflow file but main's can read it. `deployment: false` reads the Environment's secrets
-and creates no deployment, so a pull request's timeline shows none. The repository settings that
-create the Environment and its policy are listed in dispatch://INFRA-6739's plan.
+and creates no deployment, so a pull request's timeline shows none. An Environment a job names
+that does not exist yet GitHub creates on first use, with no branch policy and no secret, and the
+job then reads the repository secret of the same name while one exists. So the Environments,
+their policies and their secrets come first, and the repository secrets are deleted last, once
+main's runs read the Environment copies. dispatch://INFRA-6739's plan lists those settings.
 
 ## The four steps, and why the head's files are only read
 

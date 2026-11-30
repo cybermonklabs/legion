@@ -62,14 +62,14 @@ UNKNOWN_CALLER = "workflow_call (no local caller)"
 ALLOWED = {"DEPLOY_KEY": {"release"}, "PRIVATE_NAME_TERMS": {"release", "private-names"}}
 WHOLE = "<the whole secrets context or a computed name>"
 
-EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
+OPEN = "${{"
 LITERAL = re.compile(r"'(?:[^']|'')*'")
 CONTEXT = re.compile(r"(?<![\w.])secrets\b", re.IGNORECASE)
 MEMBER = re.compile(r"\s*(?:\.\s*(\w+)|\[\s*'(\w+)'\s*\]|\[\s*\"(\w+)\"\s*\])")
 
 # private-names.yaml's job, the one pull-request job that reads a stored secret.
 TRUSTED_PATH = ".github/workflows/private-names.yaml"
-TRUSTED_JOB = "pr-title"
+TRUSTED_JOB = "private-names"
 SAME_REPOSITORY = "github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id"
 CHECKOUT = re.compile(r"actions/checkout@[0-9a-f]{40}")
 TERMS = "${{ secrets.PRIVATE_NAME_TERMS }}"
@@ -91,10 +91,26 @@ def texts(value):
             yield from texts(child)
 
 
-def secret_names(value):
-    """Each stored secret a value's expressions read, upper-cased as GitHub matches them, or WHOLE."""
+def expressions(text):
+    """Each `${{ … }}` expression of a string, as GitHub reads it: it ends at the first `}}` outside
+    a single-quoted string (actions/runner's TemplateReader), so a `}}` inside quotes ends nothing.
+    An expression with no end runs to the end of the string."""
+    start = text.find(OPEN)
+    while start != -1:
+        position, quoted = start + len(OPEN), False
+        while position < len(text) and (quoted or not text.startswith("}}", position)):
+            if text[position] == "'":
+                quoted = not quoted
+            position += 1
+        yield text[start + len(OPEN):position]
+        start = text.find(OPEN, position + 2)
+
+
+def stored_names(value):
+    """Each stored secret's name a value's expressions read, upper-cased as GitHub matches them,
+    or WHOLE."""
     for text in texts(value):
-        for expression in EXPRESSION.findall(text):
+        for expression in expressions(text):
             # A quoted string reads no context; it is blanked in place, so offsets stay, and an
             # index's quoted operand is read back from the expression itself.
             blanked = LITERAL.sub(lambda match: " " * len(match.group()), expression)
@@ -220,7 +236,7 @@ def check(root):
             if job.get("secrets") == "inherit":
                 problems.append(f"{where}: `secrets: inherit` hands a reusable workflow every secret; a called "
                                 f"workflow's job reads what it needs from its own Environment")
-            names = set(secret_names([shared, job])) - {"GITHUB_TOKEN"}
+            names = set(stored_names([shared, job])) - {"GITHUB_TOKEN"}
             if not names:
                 continue
             shown = ", ".join(sorted(names))
@@ -236,13 +252,13 @@ def check(root):
                                 f"job reads it from its own Environment")
                 continue
             environment = environment_name(job)
-            for secret in sorted(names):
-                if secret not in ALLOWED:
-                    problems.append(f"{where}: stored secret {secret} is outside the allowed list "
+            for stored in sorted(names):
+                if stored not in ALLOWED:
+                    problems.append(f"{where}: stored secret {stored} is outside the allowed list "
                                     f"({', '.join(sorted(ALLOWED))}, each on an Environment that admits main only)")
-                elif environment not in ALLOWED[secret]:
-                    problems.append(f"{where}: {secret} is read only on the Environment "
-                                    f"{' or '.join(sorted(ALLOWED[secret]))}, which admits main alone, but the "
+                elif environment not in ALLOWED[stored]:
+                    problems.append(f"{where}: {stored} is read only on the Environment "
+                                    f"{' or '.join(sorted(ALLOWED[stored]))}, each admitting main alone, but the "
                                     f"job's environment is {environment or 'none a literal name gives'}")
     for problem in problems:
         print(f"::error::{problem}")
