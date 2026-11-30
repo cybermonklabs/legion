@@ -90,7 +90,7 @@ func publishFailure(t *testing.T, name string) error {
 	return err
 }
 
-// R2 and R4: a row of each of the nine kinds whose role's claim is ready, and whose every publish
+// R2 and R4: a row of each of the eight kinds whose role's claim is ready, and whose every publish
 // fails without reaching the listener or is answered by a 5xx other than 504, waits on the capped
 // backoff like any other failed publish that keeps its row: publishes at 0, 1, 3, 7, 15, 31, 63,
 // 127, 255 and 511 s, then every 300 s, not every 64 s. It logs its wait once when it starts and

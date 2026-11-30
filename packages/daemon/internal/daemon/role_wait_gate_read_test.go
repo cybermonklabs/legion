@@ -34,7 +34,7 @@ func (s *unansweredHolds) HoldSessions(ctx context.Context, project string, toke
 	return s.Store.HoldSessions(ctx, project, token, holds)
 }
 
-// A row of each of the nine kinds to a registered launch that has not said it is ready, whose gate
+// A row of each of the eight kinds to a registered launch that has not said it is ready, whose gate
 // cannot read whether the claim holds the session it records (supervise.Machine.HoldsItsSession
 // answers the store's error, no claim.Refusal), publishes nothing and ends its run in that
 // failure: the listener was not asked, so the run made no publish, and a store read stays a

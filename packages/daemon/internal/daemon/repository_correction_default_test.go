@@ -15,7 +15,7 @@ package daemon
 
 import (
 	"context"
-	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -207,48 +207,116 @@ const (
 // writes records and nothing else, and the update-round sweep then reads each issue on its own —
 // its own pod, its own round, its own two repositories in the reasons. No batch path opens a
 // round over two issues, and no issue's round names another issue's pod.
+//
+// The sweep queues a claim's ask at the reading that finds its round recorded (askRound), so the
+// first wait runs the second issue's ask too only where the second machine recorded its round
+// before that wait's last sweep. Where the second machine records it after that sweep, its ask is
+// queued at a later sweep, after the lane last ran, and only a wait that runs the lane itself sees
+// that ask reach its session (awaitAskedOf). The second case makes that
+// order: it holds the second issue's round on that claim's feed until the first wait is over
+// (heldRoundPost). The first case holds nothing, so either order can come.
 func TestRepositoryCorrectionOpensAnOrdinaryRoundForEachIssueADefaultChangeMoved(t *testing.T) {
 	t.Parallel()
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
-	second := rig.secondIssue(defaultChangeSecondIssue, defaultChangeSecondPod)
-
-	// The default moved from acme/widgets to zeta/tools, and the record of each issue that
-	// inherits it followed, each correction its own statement.
-	rig.corrects(podUpdateCorrectedRepo, podUpdateCorrectedBranch)
-	rig.correctsIssue(defaultChangeSecondIssue, podUpdateCorrectedRepo, podUpdateCorrectedBranch)
-
-	rig.tick()
-
-	first := rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
-	if first.UpdateReasons != podUpdateRepositoryReason {
-		t.Errorf("%s's round reasons = %q, want %q", podUpdateIssue, first.UpdateReasons, podUpdateRepositoryReason)
-	}
-	other := rig.awaitAskedOf(second, defaultChangeSecondRound)
-	if other.UpdateReasons != podUpdateRepositoryReason {
-		t.Errorf("%s's round reasons = %q, want %q", defaultChangeSecondIssue, other.UpdateReasons, podUpdateRepositoryReason)
-	}
-	if first.UpdateRound == other.UpdateRound {
-		t.Fatalf("both issues are in the round %q, want a round of each issue's own pod", first.UpdateRound)
-	}
-	// Each round asks its own issue's role over Envoy, naming its own round and pod and both
-	// repositories, and no ask of one issue names the other's pod. The lane has run and deleted
-	// each row by now (awaitAsked), so they are read from the rig's record of every row it saw.
-	rounds := map[string]string{podUpdateIssue: podUpdateRound, defaultChangeSecondIssue: defaultChangeSecondRound}
-	pods := map[string]string{podUpdateIssue: podUpdatePod, defaultChangeSecondIssue: defaultChangeSecondPod}
-	for issue := range rounds {
-		asks := rig.asksOn(issue)
-		if len(asks) != 1 {
-			t.Errorf("%s was asked %d times, want once, by its own round", issue, len(asks))
-		}
-		for _, ask := range asks {
-			if ask.Round != rounds[issue] || ask.Pod != pods[issue] {
-				t.Errorf("the ask on %s = %+v, want round %s of pod %s", issue, ask, rounds[issue], pods[issue])
+	for _, tc := range []struct {
+		name string
+		// late holds the second issue's round until the wait for the first issue's ask is over.
+		late bool
+	}{
+		{name: "no round post held"},
+		{name: "the second ask queued after the lane last ran", late: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			hold := newHeldRoundPost(mustClaimToken(t, defaultChangeSecondIssue, claim.RoleImplementer))
+			var opts podUpdateRigOptions
+			if tc.late {
+				opts.beforeDecision = hold.before
 			}
-			if !strings.Contains(ask.Text, podUpdateRepo) || !strings.Contains(ask.Text, podUpdateCorrectedRepo) {
-				t.Errorf("the ask on %s says %q, want it to name both %s and %s", issue, ask.Text, podUpdateRepo, podUpdateCorrectedRepo)
+			rig := newPodUpdateRigWith(t, opts, readyWorker(claim.RoleImplementer))
+			// Let go ahead of the supervisor's stop, which waits for the feed the hold stops.
+			t.Cleanup(hold.let)
+			second := rig.secondIssue(defaultChangeSecondIssue, defaultChangeSecondPod)
+
+			// The default moved from acme/widgets to zeta/tools, and the record of each issue that
+			// inherits it followed, each correction its own statement.
+			rig.corrects(podUpdateCorrectedRepo, podUpdateCorrectedBranch)
+			rig.correctsIssue(defaultChangeSecondIssue, podUpdateCorrectedRepo, podUpdateCorrectedBranch)
+
+			rig.tick()
+
+			first := rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
+			if first.UpdateReasons != podUpdateRepositoryReason {
+				t.Errorf("%s's round reasons = %q, want %q", podUpdateIssue, first.UpdateReasons, podUpdateRepositoryReason)
 			}
-		}
+			if tc.late {
+				// The order is the one this case is for: the second machine took the round's post
+				// and has not recorded it, so no sweep has queued the second issue's ask yet.
+				testwait.Receive(t, "the round's post to "+string(second)+" held on its feed", hold.reached)
+				if c := rig.machineClaim(second); c.UpdateRound != "" {
+					t.Fatalf("%s records the round %q as the first wait ends, want none while its post is held", second, c.UpdateRound)
+				}
+				if asks := rig.asksOn(defaultChangeSecondIssue); len(asks) != 0 {
+					t.Fatalf("%s was asked %d times while its round's post was held, want no ask yet", defaultChangeSecondIssue, len(asks))
+				}
+				hold.let()
+			}
+			other := rig.awaitAskedOf(second, defaultChangeSecondRound)
+			if other.UpdateReasons != podUpdateRepositoryReason {
+				t.Errorf("%s's round reasons = %q, want %q", defaultChangeSecondIssue, other.UpdateReasons, podUpdateRepositoryReason)
+			}
+			if first.UpdateRound == other.UpdateRound {
+				t.Fatalf("both issues are in the round %q, want a round of each issue's own pod", first.UpdateRound)
+			}
+			// Each round asks its own issue's role over Envoy, naming its own round and pod, and no
+			// ask of one issue names the other's pod. The ask's text is written from the reasons its
+			// round records (askRound), which each claim holds as both repositories (above), so no
+			// word of the text is read here. The lane has run and deleted each row by now
+			// (awaitAskedOf), so they are read from the rig's record of every row it saw.
+			rounds := map[string]string{podUpdateIssue: podUpdateRound, defaultChangeSecondIssue: defaultChangeSecondRound}
+			pods := map[string]string{podUpdateIssue: podUpdatePod, defaultChangeSecondIssue: defaultChangeSecondPod}
+			for issue := range rounds {
+				asks := rig.asksOn(issue)
+				if len(asks) != 1 {
+					t.Errorf("%s was asked %d times, want once, by its own round", issue, len(asks))
+				}
+				for _, ask := range asks {
+					if ask.Round != rounds[issue] || ask.Pod != pods[issue] {
+						t.Errorf("the ask on %s is of round %s of pod %s, want round %s of pod %s", issue, ask.Round, ask.Pod, rounds[issue], pods[issue])
+					}
+				}
+			}
+		})
 	}
+}
+
+// heldRoundPost holds the round's post to one claim (supervise.PodUpdateOpen) on that claim's feed
+// before its machine decides it (podUpdateRigOptions.beforeDecision), until let is called: the
+// machine records no round until then, so no sweep queues an ask of it. Every later post to the
+// claim waits behind the held one. reached is closed once the feed holds a post.
+type heldRoundPost struct {
+	token   claim.Token
+	reached chan struct{}
+	letGo   chan struct{}
+	held    sync.Once
+	free    sync.Once
+}
+
+func newHeldRoundPost(token claim.Token) *heldRoundPost {
+	return &heldRoundPost{token: token, reached: make(chan struct{}), letGo: make(chan struct{})}
+}
+
+// before is the rig's beforeDecision: it holds the claim's round posts until let.
+func (h *heldRoundPost) before(token claim.Token, ev supervise.Event) {
+	if _, opens := ev.(supervise.PodUpdateOpen); !opens || token != h.token {
+		return
+	}
+	h.held.Do(func() { close(h.reached) })
+	<-h.letGo
+}
+
+// let lets every held post through, and every later one. A second call does nothing.
+func (h *heldRoundPost) let() {
+	h.free.Do(func() { close(h.letGo) })
 }
 
 // secondIssue seeds another running issue of the project in a pod of its own, restores its one
@@ -291,35 +359,4 @@ func (r *podUpdateRig) secondIssue(issue, pod string) claim.Token {
 func (r *podUpdateRig) correctsIssue(issue, repo, branch string) {
 	r.t.Helper()
 	correctRecord(r.t, r.pool, r.records, issue, repo, branch, r.clock.Now())
-}
-
-// awaitAskedOf sweeps until one claim named by its token records round and the sweep's publish
-// mark of its ask (supervise.Claim.UpdateTaskedAt), which is how a test reads an issue the rig's
-// role map does not name (awaitAsked).
-func (r *podUpdateRig) awaitAskedOf(token claim.Token, round string) supervise.Claim {
-	r.t.Helper()
-	claimOf := func() supervise.Claim {
-		m, ok := r.sup.Machine(token)
-		if !ok {
-			r.t.Fatalf("%s is not supervised", token)
-		}
-		return m.Claim()
-	}
-	asked := func() bool {
-		c := claimOf()
-		return c.UpdateRound == round && c.UpdateTaskedAt != nil
-	}
-	landing := true
-	testwait.Eventually(r.t, string(token)+": the ask of the update round "+round, func() bool {
-		if asked() {
-			return true
-		}
-		if landing {
-			landing = false
-			return false
-		}
-		r.tick()
-		return asked()
-	})
-	return claimOf()
 }

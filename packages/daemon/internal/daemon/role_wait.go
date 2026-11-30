@@ -136,7 +136,7 @@ func publishesOncePerLaunch(view supervise.ClaimView) bool {
 
 // roleWaitGate decides whether row, of a kind that waits for its role, may publish to topic at
 // this run from the daemon's own claim record (dispatch://INFRA-4131/spec#b-r-wait-ready). Every
-// one of the nine executors calls it before publishing, after its own non-claim ends and waits
+// one of the eight executors calls it before publishing, after its own non-claim ends and waits
 // (a notice's fence, a merge forward that no longer stands, a kept message's hour, a released
 // role's deliveryWake, an update round check).
 //
@@ -214,7 +214,7 @@ func (r *outbox) roleWaitGate(row record.OutboxRow, topic string) roleGate {
 // (dispatch://INFRA-4131/spec#b-r-capped; the architect's ruling,
 // dispatch://INFRA-4131/comment/19e7d9e9-97a3-42a1-b0eb-38aaa8e2f502). roleWait answers it as it
 // is, the run's failure, which settle logs as one (`outbox row failed`, at Error) and retries on
-// the outbox's own backoff (record.RetryBackoff). Every executor of the nine kinds hands each
+// the outbox's own backoff (record.RetryBackoff). Every executor of the eight kinds hands each
 // failure of its publish that its kind does not end on to roleWait, so this is the one place that
 // answer is read.
 func (r *outbox) roleWait(topic string, view supervise.ClaimView, answer, waiting error) error {
@@ -539,7 +539,7 @@ func publishFailed(err error) bool {
 // than wait on the capped backoff for ever (permanentRefusal, finishRefused): it takes no wait and
 // writes no wait line, and its end is one line at Error (dispatch://INFRA-4131/spec#b-r-capped; the
 // architect's ruling, dispatch://INFRA-4131/comment/a6f3961a-6c17-45d2-ba41-d7f7d30ce2d4). Every
-// executor of the nine kinds (record.OutboxKind.WaitsForRole) carries that refusal as its role
+// executor of the eight kinds (record.OutboxKind.WaitsForRole) carries that refusal as its role
 // wait's answer (roleWait), which is where this reads it.
 func messageRefused(kind record.OutboxKind, err error) bool {
 	var role roleWaiting

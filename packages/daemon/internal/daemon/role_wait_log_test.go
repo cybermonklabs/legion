@@ -347,7 +347,7 @@ func TestRoleWaitLoggedOnceAtErrorForAReadyRoleThatTakesNothing(t *testing.T) {
 // R4: a role wait's error carries the listener's answer, up to the 4,096 bytes notify keeps of its
 // body, and settle logs a failed run's whole error where the store keeps only its start
 // (outboxErrorInFull, storetext.LogWhole), so a proxy's error page in a listener outage, longer
-// than the 2,048 runes the store keeps, is logged whole at each run. A row of each of the nine
+// than the 2,048 runes the store keeps, is logged whole at each run. A row of each of the eight
 // kinds whose every publish meets such a page, over twenty runs, logs that whole text at Info only
 // beside its wait's own lines above Debug: at the run that starts its wait and at the run that
 // writes its 30-minute line. Every other run logs it at Debug and writes no line above Debug:

@@ -38,7 +38,7 @@ func messageRefusal(t *testing.T, status int) error {
 	return err
 }
 
-// A row of each of the nine kinds whose role's claim is ready, and whose publish the listener
+// A row of each of the eight kinds whose role's claim is ready, and whose publish the listener
 // refuses for itself (a 400 or a 413 with the listener's own error, notify.ErrMessageRefused), ends
 // undelivered at that run, after that one publish: no retry of the same message cures the refusal,
 // so no claim can take the row and it is not sent again on the capped backoff. The end is one line

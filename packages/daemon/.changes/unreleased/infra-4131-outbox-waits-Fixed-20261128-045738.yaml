@@ -2,7 +2,7 @@ kind: Fixed
 body: |-
   The daemon's outbox no longer runs a waiting row every 64 seconds for as long as it waits. A row
   that publishes a message to a role (a notice, a controller notice, a merge-queue removal, a
-  merge-holds change, a merge forward, a hook prompt, a phase end, a role message or an update ask)
+  merge forward, a hook prompt, a phase end, a role message or an update ask)
   now reads the role's claim in the daemon's own record before each publish. While the role has no
   claim, because its start is still owed, or its launch has not registered a session, the row
   publishes nothing. While a launch has not said it is ready, or the claim is suspended by any
