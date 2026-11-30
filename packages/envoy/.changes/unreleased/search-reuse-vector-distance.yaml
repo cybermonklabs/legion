@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  Meaning search reuses each candidate's sort distance for scoring instead of fetching and scoring its vector again. Search keeps the same similarity threshold and ranking.
+time: 2026-11-30T02:22:11Z
