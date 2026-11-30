@@ -518,8 +518,16 @@ var questionSourceKinds = []string{"artifact", "ask", "comment", "message"}
 // and which carries no cache header. A page loaded from a build before
 // cybermonklabs/legion#6273 reads every source map it holds again on each document version and
 // each ask event anywhere, and this is the one answer of the server that reaches such a page
-// already open: its repeats within the minute stay in the browser.
+// already open: its repeats within the minute stay in the browser. The map depends on who asks -
+// refs.ScopeOf names a document only to a caller who may see it, and refs.QuestionMap leaves out
+// the asks the caller may not see - and a browser keeps an answer by its URL, so the answer also
+// says `Vary: Cookie` (sourceQuestionsVary): a person who signs in after another on the same
+// browser profile reads the map again rather than the other person's.
 const sourceQuestionsCacheControl = "private, max-age=60"
+
+// sourceQuestionsVary is the request header a cached source map is kept under besides its URL:
+// the session cookie that says who asks.
+const sourceQuestionsVary = "Cookie"
 
 // getReferenceQuestions answers the question map a `#id` in one source's text resolves against:
 // refs.ScopeOf for the document that text belongs to, then refs.QuestionMap for that document's
@@ -559,6 +567,7 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 	}
 	if kind != "artifact" {
 		w.Header().Set("Cache-Control", sourceQuestionsCacheControl)
+		w.Header().Add("Vary", sourceQuestionsVary)
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }

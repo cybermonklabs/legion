@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -11,8 +12,11 @@ import (
 // loaded from a build before cybermonklabs/legion#6273 reads every source map it holds again on
 // each document version and each ask event anywhere, so a source read answers
 // `Cache-Control: private, max-age=60` and the browser answers those repeats from its own cache for
-// a minute. The document read carries no cache header, so a new question block reaches the page on
-// the event that announces it, and neither does a refusal, which no browser keeps.
+// a minute. The answer depends on who asks - a caller who may not see the document is answered 404,
+// and the map leaves out the asks the caller may not see - so a cached source map says
+// `Vary: Cookie`, and a person who signs in after another on the same browser is never handed the
+// other's map. The document read carries no cache header, so a new question block reaches the page
+// on the event that announces it, and neither does a refusal, which no browser keeps.
 func TestASourcesQuestionMapIsKeptByTheBrowserForAMinute(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -41,11 +45,12 @@ func TestASourcesQuestionMapIsKeptByTheBrowserForAMinute(t *testing.T) {
 
 	for _, read := range []struct {
 		kind, id, cacheControl string
+		variesOnCookie         bool
 	}{
-		{"ask", blockAsk, "private, max-age=60"},
-		{"comment", comment, "private, max-age=60"},
-		{"message", message, "private, max-age=60"},
-		{"artifact", issue.PrimaryArtifactID, ""},
+		{"ask", blockAsk, "private, max-age=60", true},
+		{"comment", comment, "private, max-age=60", true},
+		{"message", message, "private, max-age=60", true},
+		{"artifact", issue.PrimaryArtifactID, "", false},
 	} {
 		answer := dispatchRequest(t, handler, http.MethodGet,
 			"/api/v1/references/questions?kind="+read.kind+"&id="+read.id, nil, "alice")
@@ -54,6 +59,9 @@ func TestASourcesQuestionMapIsKeptByTheBrowserForAMinute(t *testing.T) {
 		}
 		if got := answer.Header().Get("Cache-Control"); got != read.cacheControl {
 			t.Errorf("the question map of %s %s: Cache-Control=%q, want %q", read.kind, read.id, got, read.cacheControl)
+		}
+		if got := variesOnCookie(answer.Header()); got != read.variesOnCookie {
+			t.Errorf("the question map of %s %s: Vary=%q names Cookie=%v, want %v", read.kind, read.id, answer.Header().Values("Vary"), got, read.variesOnCookie)
 		}
 	}
 
@@ -70,4 +78,20 @@ func TestASourcesQuestionMapIsKeptByTheBrowserForAMinute(t *testing.T) {
 	if got := refused.Header().Get("Cache-Control"); got != "" {
 		t.Errorf("the 404 of a message on no document: Cache-Control=%q, want none", got)
 	}
+	if variesOnCookie(refused.Header()) {
+		t.Errorf("the 404 of a message on no document: Vary=%q names Cookie, want it not named", refused.Header().Values("Vary"))
+	}
+}
+
+// variesOnCookie reports whether a Vary field line of header names Cookie, however many lines
+// the answer spells its Vary over.
+func variesOnCookie(header http.Header) bool {
+	for _, line := range header.Values("Vary") {
+		for field := range strings.SplitSeq(line, ",") {
+			if strings.EqualFold(strings.TrimSpace(field), "Cookie") {
+				return true
+			}
+		}
+	}
+	return false
 }
