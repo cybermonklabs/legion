@@ -359,7 +359,7 @@ func TestTheDaemonNeverSendsTheTransitionToken(t *testing.T) {
 
 	// The boot's own path: prepare reads the transition file (readBoot), and the credential is
 	// settled from what prepare planned.
-	p, err := prepare(cfg, quietLogger(), overrides{environ: environ})
+	p, err := prepare(cfg, quietLogger(), overrides{environ: tmuxBootEnviron(cfg.StateDir, environ...)})
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}

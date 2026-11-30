@@ -11,7 +11,7 @@ import (
 
 // The directory a task names as its working copy (WorkspaceDir, which the daemon hands the
 // workflow engine) is the directory the pane starts the agent in: the directory spawn's
-// workspaceDir gives, which the pane's shell command enters before it starts the worker shim
+// workspaceDir gives, which the pane's shell command names as the worker shim's `--dir`
 // (shimShellCommand), for a repository's provisioned workspace and for a configuration with no
 // repository alike.
 func TestTheWorkspaceDirIsThePanesStartDirectory(t *testing.T) {
@@ -37,9 +37,9 @@ func TestTheWorkspaceDirIsThePanesStartDirectory(t *testing.T) {
 			if err != nil || got != want {
 				t.Fatalf("the pane's workspace = %q, %v; want the WorkspaceDir %q", got, err, want)
 			}
-			command := shimShellCommand("socket", "", got, "legion", "unix:///stream", "/token", "", "omp")
-			if enter := "cd " + shellprefix.Word(want) + " && "; !strings.Contains(command, enter) {
-				t.Fatalf("the pane's shell command %q does not enter %q before the worker shim", command, enter)
+			command := shimShellCommand("/usr/bin/tmux", "socket", "", got, "legion", "unix:///stream", "/token", "", "omp")
+			if enter := " --dir " + shellprefix.Word(want) + " "; !strings.Contains(command, enter) {
+				t.Fatalf("the pane's shell command %q does not tell the worker shim %q", command, enter)
 			}
 		})
 	}

@@ -130,3 +130,19 @@ func TestTheTmuxBlockRefusesWhatTheRuntimeOwnsOrWhatHoldsAPassword(t *testing.T)
 		})
 	}
 }
+
+// `runtime.tmux.pane_env` may name PATH, which the runtime composes for no pane any more: the
+// value is carried through as written, reaches a pane through the export in its own command
+// (runtime/tmux's shimShellCommand) and rides no -e pair, and boot and `legion config check`
+// hold it to the daemon's launcher directory first (tmux.CheckLauncherFirst).
+func TestTheTmuxBlockTakesAPath(t *testing.T) {
+	const path = "/var/lib/legion/bin:/opt/toolchain/bin:/usr/bin"
+	cfg, err := LoadForValidation(writeConfigFile(t, minimalFile+"runtime:\n  tmux:\n    pane_env:\n      PATH: "+path+"\n      ELAN_HOME: /opt/elan\n"), noEnv)
+	if err != nil {
+		t.Fatalf("LoadForValidation: %v", err)
+	}
+	want := map[string]string{"PATH": path, "ELAN_HOME": "/opt/elan"}
+	if !reflect.DeepEqual(cfg.Runtime.Tmux.PaneEnv, want) {
+		t.Fatalf("runtime.tmux.pane_env = %+v, want %+v", cfg.Runtime.Tmux.PaneEnv, want)
+	}
+}

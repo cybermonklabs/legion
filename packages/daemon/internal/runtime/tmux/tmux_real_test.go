@@ -62,14 +62,17 @@ var (
 func TestMain(m *testing.M) { os.Exit(runRemovingTheStandins(m)) }
 
 // runRemovingTheStandins runs the package's tests and removes the stand-in binaries' directory
-// afterwards. standins makes that directory during a test, not here, so the deferred call reads
+// and the fake server runtimes' stub tmux (stubTmuxBin) afterwards. standins makes that directory
+// during a test, not here, so the deferred call reads
 // standinDir when it runs rather than taking its value now, when it is still empty. Being
 // deferred, the removal also runs when setup here panics. A run killed by a signal still keeps
 // the directory, which nothing here can help.
 func runRemovingTheStandins(m *testing.M) int {
 	defer func() {
-		if standinDir != "" {
-			os.RemoveAll(standinDir)
+		for _, dir := range []string{standinDir, stubTmuxDir} {
+			if dir != "" {
+				os.RemoveAll(dir)
+			}
 		}
 	}()
 	return m.Run()
@@ -1001,13 +1004,14 @@ func TestRealTmuxLifecycle(t *testing.T) {
 		t.Fatalf("GetState = (%+v, %v)", state, err)
 	}
 
-	// The pane ran `sh -c`, and its OMP runs under the environment the runtime promises, from OMP's
+	// The pane's shell exec'd the shim, so the pane's own process is the shim, and its OMP runs
+	// under the environment the runtime promises, from OMP's
 	// start: Oh My Pi copies its own environment once for every `gh` it runs to resolve a pr:// or
 	// issue:// read (LEGION-262), so GH_CONFIG_DIR and the `legion gh` wrapper's two variables must
 	// be there before its first.
 	pid := panePid(t, loc)
-	if argv := procCmdline(pid); len(argv) < 2 || argv[0] != "/bin/sh" || argv[1] != "-c" {
-		t.Errorf("the pane's process is %q, want /bin/sh -c", argv)
+	if argv := procCmdline(pid); len(argv) < 2 || filepath.Base(argv[0]) != "legion" || argv[1] != "worker-shim" {
+		t.Errorf("the pane's process is %q, want the shim the pane's shell exec'd", argv)
 	}
 	omp := descendant(t, pid, "omp")
 	env := procEnviron(t, omp)
@@ -1890,8 +1894,8 @@ func TestRealTmuxNeverKillsAPaneThatIsNotTheRecordedProcess(t *testing.T) {
 }
 
 // A pane verifies as its recorded process only while its command line holds the marker of a
-// harness the daemon launches (Launcher.Marker): the pane's own root process is `sh -c` on the
-// whole pane command, which names the harness the shim runs. A Claude Code pane verifies under a
+// harness the daemon launches (Launcher.Marker): the pane's own root process is the shim its
+// shell exec'd, whose argv names the harness it runs. A Claude Code pane verifies under a
 // daemon with both launchers; the same live pane, read by a runtime whose one launcher's marker it
 // does not hold, is not its recorded process, and is said not to run that launcher's harness.
 func TestRealTmuxVerifiesAPaneByItsConfiguredHarnessesMarkers(t *testing.T) {
@@ -1909,9 +1913,9 @@ func TestRealTmuxVerifiesAPaneByItsConfiguredHarnessesMarkers(t *testing.T) {
 		t.Fatalf("Spawn: %v", err)
 	}
 	pid := panePid(t, loc)
-	if argv := procCmdline(pid); len(argv) != 3 || argv[0] != shell || argv[1] != "-c" ||
-		!strings.Contains(argv[2], " worker-shim ") || !strings.Contains(argv[2], " claude-bridge -- ") {
-		t.Fatalf("the pane's root process is %q, want sh -c on the pane command running the bridge", argv)
+	if argv := procCmdline(pid); len(argv) < 2 || filepath.Base(argv[0]) != "legion" || argv[1] != "worker-shim" ||
+		!slices.Contains(argv, "claude-bridge") {
+		t.Fatalf("the pane's root process is %q, want the shim it exec'd running the bridge", argv)
 	}
 	if obs := probe(t, r.rt, loc); obs.Kind != runtime.Alive {
 		t.Fatalf("Probe with both launchers = %+v, want alive", obs)

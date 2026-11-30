@@ -14,20 +14,18 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 )
 
 // daemonTools are the binaries Legion itself runs on the host, or hands a pane: the git and jj of
 // workspace provisioning and removal (internal/workspace), and the real gh every pane's `legion gh`
-// runs, which a pane is told as LEGION_GH_PATH. Boot resolves each once, so no Legion-owned child is
-// a PATH lookup that whatever wrapper heads the operator's PATH could answer. A pane's gh is the
-// launcher directory's `legion gh`, and its git and its jj are the launcher directory's
-// `legion git --after` and `legion jj --after` wrappers where workerbin.Install writes each. A
-// daemon started from a pane's shell can resolve either wrapper here. Workspace jj then runs the
-// git wrapper as its git.executable-path, which does no harm: the wrapper reaches a real git one
-// exec later, and provisioning makes no commit. The jj wrapper does no harm either: `legion jj`
-// runs every command but a push on the next jj with its own words, provisioning's commands and
-// checkJJVersion's `jj --version` with no read before them, since each is a built-in jj command or
-// a version flag, and provisioning runs no push.
+// runs, which a pane is told as LEGION_GH_PATH. Boot resolves each once, past the daemon's own
+// launcher directory (resolveTool), so no Legion-owned child is the wrapper that directory holds,
+// which heads the PATH of the daemon and of every pane (tmux.CheckLauncherFirst). A pane's gh is
+// that directory's `legion gh`, and its git and its jj are its `legion git --after` and
+// `legion jj --after` wrappers where workerbin.Install writes each; the daemon's own are the real
+// programs past them. Workspace jj then runs the real git as its git.executable-path, and
+// provisioning and checkJJVersion run the real jj.
 var daemonTools = []string{"git", "jj", "gh"}
 
 // toolEnv is the daemon's own override for a tool at boot, LEGION_<TOOL>_PATH. A pane is told
@@ -35,13 +33,14 @@ var daemonTools = []string{"git", "jj", "gh"}
 // pane's real gh rather than the `legion gh` first on the pane's PATH.
 func toolEnv(tool string) string { return "LEGION_" + strings.ToUpper(tool) + "_PATH" }
 
-// resolveTools resolves each daemon tool (resolveTool). It names every missing tool with its
-// override in one error, and refuses a jj older than the oldest the daemon runs (checkJJVersion).
-func resolveTools(lookupEnv func(string) (string, bool)) (map[string]string, error) {
+// resolveTools resolves each daemon tool (resolveTool) under the daemon's state directory. It
+// names every missing tool with its override in one error, and refuses a jj older than the oldest
+// the daemon runs (checkJJVersion).
+func resolveTools(lookupEnv func(string) (string, bool), stateDir string) (map[string]string, error) {
 	tools := map[string]string{}
 	var missing []string
 	for _, tool := range daemonTools {
-		found, err := resolveTool(lookupEnv, tool)
+		found, err := resolveTool(lookupEnv, stateDir, tool)
 		if err != nil {
 			return nil, err
 		}
@@ -61,19 +60,29 @@ func resolveTools(lookupEnv func(string) (string, bool)) (map[string]string, err
 }
 
 // resolveTool is tool's LEGION_<TOOL>_PATH override, which must be an absolute executable, or the
-// first executable tool on PATH, or "" when there is neither. A gh found on PATH that is a script
-// is refused (RefuseScriptGH); an override is the operator's own word and is taken as it is.
-func resolveTool(lookupEnv func(string) (string, bool), tool string) (string, error) {
+// first executable tool on PATH past the launcher directory under stateDir
+// (workerbin.LauncherDir), or "" when there is neither. The launcher directory is passed over
+// because what it holds is Legion's own wrapper, which would run `legion gh`, `legion git` or
+// `legion jj` again: the daemon's own tool is the real one behind it, as `legion controller start`
+// resolves the controller's gh (controllerRealGH). Boot holds the daemon's PATH to that directory
+// first (tmux.CheckLauncherFirst), so this is what makes the daemon's own lookup reach past it.
+// A gh found on PATH that is a script is refused (RefuseScriptGH); an override is the operator's
+// own word and is taken as it is.
+func resolveTool(lookupEnv func(string) (string, bool), stateDir, tool string) (string, error) {
 	if configured, ok := lookupEnv(toolEnv(tool)); ok && configured != "" {
 		if !filepath.IsAbs(configured) || !isExecutable(configured) {
 			return "", fmt.Errorf("%s is not an absolute executable path: %q", toolEnv(tool), configured)
 		}
 		return configured, nil
 	}
+	launcher := workerbin.LauncherDir(stateDir)
 	path, _ := lookupEnv("PATH")
 	for _, dir := range filepath.SplitList(path) {
+		if dir == "" || !filepath.IsAbs(dir) || filepath.Clean(dir) == launcher {
+			continue
+		}
 		candidate := filepath.Join(dir, tool)
-		if dir != "" && filepath.IsAbs(candidate) && isExecutable(candidate) {
+		if isExecutable(candidate) {
 			if tool == "gh" {
 				if err := RefuseScriptGH(candidate); err != nil {
 					return "", err

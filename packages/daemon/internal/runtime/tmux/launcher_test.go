@@ -86,23 +86,24 @@ func TestEachLauncherNamesWhereItsPaneKeepsSessions(t *testing.T) {
 	}
 }
 
-// The live pane's root process, as /proc/<pane pid>/cmdline holds it on a real tmux server: `sh -c`
-// on the pane's whole shell command, with the shim's inner command spliced in. The harness itself
-// is a descendant, never the pane's pid. Every pane's command holds "omp", if only in
-// `--append-system-prompt`; a Claude Code pane's alone holds ` claude-bridge -- ` (its Marker).
+// The live pane's root process, as /proc/<pane pid>/cmdline holds it on a real tmux server: the
+// shim the pane's shell exec'd, whose argv's NUL-separated words hold the inner command. The
+// harness itself is a descendant, never the pane's pid. Every pane's command holds "omp", if only
+// in `--append-system-prompt`; a Claude Code pane's alone holds ` claude-bridge -- ` (its Marker),
+// which reads as its Marker once the words are joined (runsAgent).
 const (
-	livePaneOmp = "/bin/sh\x00-c\x00tmux set-option -w -t \"$TMUX_PANE\" @legion_owner legion-t1 && export PATH=/state/bin:/usr/bin:/bin && " +
-		"cd /state/workspaces/LEGION-1 && /opt/legion/legion worker-shim --connect unix:///state/stream.sock " +
-		"--boot-token-file /state/secrets/legion-t1-legion-1-architect -- /opt/bin/omp --mode rpc " +
-		"--append-system-prompt /state/secrets/legion-t1-legion-1-architect-system-prompt.md\x00"
-	livePaneClaude = "/bin/sh\x00-c\x00tmux set-option -w -t \"$TMUX_PANE\" @legion_owner legion-t1 && export PATH=/state/bin:/usr/bin:/bin && " +
-		"cd /state/workspaces/LEGION-2 && /opt/legion/legion worker-shim --connect unix:///state/stream.sock " +
-		"--boot-token-file /state/secrets/legion-t1-legion-2-implementer -- /opt/legion/legion claude-bridge -- /opt/claude/bin/claude -p " +
-		"--input-format stream-json --output-format stream-json --verbose --replay-user-messages " +
-		"--thinking-display summarized --permission-mode bypassPermissions --strict-mcp-config " +
-		"--mcp-config /state/claude/legion-t1-legion-2-implementer/mcp.json --plugin-dir /opt/claude-envoy --plugin-dir /opt/claude-envoy/legion " +
-		"--session-id a1917bc9-2989-441e-9eef-c65e0d51bfbf " +
-		"--append-system-prompt-file /state/secrets/legion-t1-legion-2-implementer-system-prompt.md\x00"
+	livePaneOmp = "/opt/legion/legion\x00worker-shim\x00--path\x00/state/bin:/usr/bin:/bin\x00--dir\x00/state/workspaces/LEGION-1\x00" +
+		"--connect\x00unix:///state/stream.sock\x00--boot-token-file\x00/state/secrets/legion-t1-legion-1-architect\x00" +
+		"--\x00/opt/bin/omp\x00--mode\x00rpc\x00" +
+		"--append-system-prompt\x00/state/secrets/legion-t1-legion-1-architect-system-prompt.md\x00"
+	livePaneClaude = "/opt/legion/legion\x00worker-shim\x00--path\x00/state/bin:/usr/bin:/bin\x00--dir\x00/state/workspaces/LEGION-2\x00" +
+		"--connect\x00unix:///state/stream.sock\x00--boot-token-file\x00/state/secrets/legion-t1-legion-2-implementer\x00" +
+		"--\x00/opt/legion/legion\x00claude-bridge\x00--\x00/opt/claude/bin/claude\x00-p\x00" +
+		"--input-format\x00stream-json\x00--output-format\x00stream-json\x00--verbose\x00--replay-user-messages\x00" +
+		"--thinking-display\x00summarized\x00--permission-mode\x00bypassPermissions\x00--strict-mcp-config\x00" +
+		"--mcp-config\x00/state/claude/legion-t1-legion-2-implementer/mcp.json\x00--plugin-dir\x00/opt/claude-envoy\x00--plugin-dir\x00/opt/claude-envoy/legion\x00" +
+		"--session-id\x00a1917bc9-2989-441e-9eef-c65e0d51bfbf\x00" +
+		"--append-system-prompt-file\x00/state/secrets/legion-t1-legion-2-implementer-system-prompt.md\x00"
 )
 
 // verifyPane's command-line tier accepts a pane holding the marker of a harness the daemon launches,

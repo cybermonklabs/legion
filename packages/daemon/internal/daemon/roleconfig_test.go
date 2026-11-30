@@ -24,7 +24,7 @@ func TestRoleConfigFilesReachEitherRuntime(t *testing.T) {
 		claim.RoleController:  {"/etc/legion-operator/fallback.yml", "/etc/legion-operator/controller.yml"},
 	}
 	cfg := config.Config{Runtime: config.Runtime{Name: "tmux"}, RoleConfigFiles: files}
-	if got := tmuxOptions(cfg, "test", nil, "", "", quietLogger()).RoleConfigFiles; !reflect.DeepEqual(got, files) {
+	if got := tmuxOptions(cfg, "test", nil, "", "", nil, quietLogger()).RoleConfigFiles; !reflect.DeepEqual(got, files) {
 		t.Errorf("tmux RoleConfigFiles = %v, want %v", got, files)
 	}
 	k := kubernetesConfig(t, "https://127.0.0.1:1")
@@ -100,7 +100,7 @@ func TestTheTmuxBootRefusesARoleOverlayOhMyPiCannotParse(t *testing.T) {
 	}
 	cfg := testConfig(t)
 	cfg.RoleConfigFiles = map[claim.Role][]string{claim.RoleMerger: {malformed}}
-	p, err := prepare(cfg, quietLogger(), overrides{environ: []string{}, getenv: func(name string) string {
+	p, err := prepare(cfg, quietLogger(), overrides{environ: tmuxBootEnviron(cfg.StateDir), getenv: func(name string) string {
 		if name == "LEGION_OMP_PATH" {
 			return omp
 		}

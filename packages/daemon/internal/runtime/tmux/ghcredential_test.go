@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -86,11 +87,28 @@ func newFakeServerRuntime(t *testing.T, credential runtime.GitHubCredential, log
 	return newFakeServerRuntimeWith(t, credential, log, nil)
 }
 
+// stubTmuxBin is the directory of the stub tmux every fake server runtime's PATH names, made once
+// for the whole test binary and removed with the stand-ins (TestMain). It is one directory and not
+// one per runtime because New resolves tmux to an absolute path (resolveTmuxBinary) and the pane's
+// marker command names it: two runtimes whose panes a test compares must resolve the same tmux.
+// Nothing here ever runs it.
+var stubTmuxBin = sync.OnceValues(func() (string, error) {
+	dir, err := os.MkdirTemp("", "lgt-stub-tmux")
+	if err != nil {
+		return "", err
+	}
+	stubTmuxDir = dir
+	return dir, execfile.Write(filepath.Join(dir, "tmux"), []byte("#!/bin/sh\nexit 1\n"), 0o700)
+})
+
+// stubTmuxDir is the directory stubTmuxBin made, which TestMain removes.
+var stubTmuxDir string
+
 // newFakeServerRuntimeWith is newFakeServerRuntime over the Options change makes, when not nil.
 func newFakeServerRuntimeWith(t *testing.T, credential runtime.GitHubCredential, log *slog.Logger, change func(*Options)) *fakeServerRuntime {
 	t.Helper()
-	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+	bin, err := stubTmuxBin()
+	if err != nil {
 		t.Fatal(err)
 	}
 	opts := Options{
@@ -182,6 +200,19 @@ func (f *fakeServerRuntime) pairs(t *testing.T) []string {
 	}
 	t.Fatal("no new-window reached the fake server")
 	return nil
+}
+
+// paneCommand is the shell command of the one new-window the fake server answered, the last word
+// of its argv (shimShellCommand).
+func (f *fakeServerRuntime) paneCommand(t *testing.T) string {
+	t.Helper()
+	for _, argv := range f.argvs {
+		if verb(argv) == "new-window" {
+			return argv[len(argv)-1]
+		}
+	}
+	t.Fatal("no new-window reached the fake server")
+	return ""
 }
 
 // readHostsToken is the github.com token the hosts.yml under dir holds.

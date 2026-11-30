@@ -102,13 +102,15 @@ func readProviderKeyNames(dir string, paneEnv map[string]string, dispatchConfigu
 
 // checkPaneEnv refuses an operator's pane variable (Options.PaneEnv, `runtime.tmux.pane_env`) that
 // would change what a pane is told by anything but the operator: a name the runtime sets on a tree
-// or controller pane itself, PATH, which the runtime composes, the git identity each launch sets for
+// or controller pane itself, the git identity each launch sets for
 // its role (runtime.GitIdentity.Env), a credential-shaped name, since a secret reaches a pane as a
 // file and never as a value on tmux's command line, every variable runtime.PaneVariableRefusal
 // refuses, and a provider key or its pointer, which the shim would then refuse to start over or
 // skip (internal/shim/config.go). It reads runtimeOwned and controllerOwned and not the composed
 // names (composed), which the operator may set because the runtime writes this launch's share into
-// the value the operator wrote rather than over it. The loader refuses what it can see without the
+// the value the operator wrote rather than over it. PATH is the operator's to set here: a pane's
+// own command exports it (shimShellCommand), and boot holds it to the launcher directory first
+// (daemon's readTmux, CheckLauncherFirst). The loader refuses what it can see without the
 // runtime (config.readPaneEnv); this refuses that again and the rest, at boot, before any pane
 // opens. A refusal names the variable and why, never its value.
 func checkPaneEnv(env map[string]string, providerKeys []string) error {
@@ -118,7 +120,7 @@ func checkPaneEnv(env map[string]string, providerKeys []string) error {
 		switch {
 		case !runtime.IsEnvName(name):
 			return fmt.Errorf("tmux runtime: pane variable %q is not an environment variable name", name)
-		case name == "PATH" || runtimeOwned[name] || controllerOwned[name]:
+		case runtimeOwned[name] || controllerOwned[name]:
 			return fmt.Errorf("tmux runtime: pane variable %s is one the runtime sets on every pane itself", name)
 		case isIdentity:
 			return fmt.Errorf("tmux runtime: pane variable %s is part of the git identity each launch sets for its role", name)

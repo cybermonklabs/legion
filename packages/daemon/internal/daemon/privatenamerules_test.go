@@ -101,8 +101,10 @@ func TestBootRefusesAPrivateNameRuleFileItCannotUse(t *testing.T) {
 				cfg.PrivateNameRulesNamedBy = named
 				want := strings.NewReplacer("{named}", named, "{file}", cfg.PrivateNameRulesFile).Replace(tc.want)
 				var logged testlog.Buffer
+				o := fakeRuntime(fake.NewRuntime(), &built{})
+				o.environ = tmuxBootEnviron(cfg.StateDir)
 
-				err := run(context.Background(), cfg, slog.New(slog.NewJSONHandler(&logged, nil)), fakeRuntime(fake.NewRuntime(), &built{}))
+				err := run(context.Background(), cfg, slog.New(slog.NewJSONHandler(&logged, nil)), o)
 
 				if err == nil || !strings.HasPrefix(err.Error(), want) {
 					t.Fatalf("run = %v, want a refusal starting %q", err, want)
@@ -113,7 +115,7 @@ func TestBootRefusesAPrivateNameRuleFileItCannotUse(t *testing.T) {
 				if none, anyNamed, _ := rulesLines(t, logged.String(), ""); none != 0 || anyNamed != 0 {
 					t.Errorf("the refused boot logged the no-file line %d times and a file's line %d times, want neither; log:\n%s", none, anyNamed, logged.String())
 				}
-				if _, checked := CheckStart(cfg, lookup(nil)); checked == nil || checked.Error() != err.Error() {
+				if _, checked := CheckStart(cfg, tmuxBootLookup(cfg.StateDir, nil)); checked == nil || checked.Error() != err.Error() {
 					t.Errorf("CheckStart = %v, want the boot's own refusal %q", checked, err)
 				}
 			})
@@ -178,7 +180,7 @@ func TestRunLogsThePrivateNameRulesLineAtBoot(t *testing.T) {
 			o.listen = nil
 			var logged testlog.Buffer
 
-			if err := run(context.Background(), cfg, slog.New(slog.NewJSONHandler(&logged, nil)), o); err == nil {
+			if err := run(context.Background(), cfg, slog.New(slog.NewJSONHandler(&logged, nil)), bootEnviron(cfg, o)); err == nil {
 				t.Fatal("run returned no error although another listener held its port")
 			}
 

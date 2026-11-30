@@ -2210,12 +2210,6 @@ func TestLoadRefuses(t *testing.T) {
 			want: `runtime.tmux.pane_env entry 2: its key must be an environment variable name (letters, digits, and underscores, not starting with a digit)`,
 		},
 		{
-			// The runtime composes every pane's PATH: the daemon's own behind its launcher directory.
-			name: "runtime.tmux.pane_env naming PATH",
-			body: minimalFile + "runtime: {tmux: {pane_env: {PATH: /usr/bin}}}\n",
-			want: "runtime.tmux.pane_env names PATH, which the runtime composes for every pane (the daemon's own PATH behind its launcher directory)",
-		},
-		{
 			// A value on tmux's command line is visible to every process on the host; a secret
 			// reaches a pane as a file.
 			name: "runtime.tmux.pane_env naming a credential",

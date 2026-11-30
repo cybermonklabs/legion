@@ -443,6 +443,7 @@ func (f refusalFile) write(t *testing.T) string {
 	t.Setenv("LEGION_OMP_PATH", omp)
 	t.Setenv("LEGION_GH_PATH", omp)
 	dir := t.TempDir()
+	leadPathWithLauncherDir(t, filepath.Join(dir, "state"))
 	beside := map[string]string{"operator-token": "operator\n"}
 	base := tmuxCheckKeys
 	if f.kubernetes {

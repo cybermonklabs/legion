@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/registry"
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -312,6 +313,18 @@ func legionState(t *testing.T) string {
 	home := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", home)
 	return registry.Path(nil, home)
+}
+
+// leadPathWithLauncherDir puts the launcher directory under stateDir first on this process's
+// PATH, as an operator's daemon unit does: a boot under `runtime: tmux` and `legion config check`
+// both refuse a PATH that does not lead with it (daemon's readTmux, tmux.CheckLauncherFirst), so
+// every test here that writes a tmux legion.yaml leads its own PATH with the directory that file
+// names. The machine's own PATH follows, so what a check resolves on it — the Oh My Pi
+// invocation, gh, git, jj, tmux — is what the machine has. It sets an environment variable of
+// the whole process, so a test that reaches it is not parallel.
+func leadPathWithLauncherDir(t *testing.T, stateDir string) {
+	t.Helper()
+	t.Setenv("PATH", workerbin.LauncherDir(stateDir)+string(filepath.ListSeparator)+os.Getenv("PATH"))
 }
 
 // legionConfig writes a configuration whose Postgres is deliberately unreachable: every test
@@ -919,6 +932,7 @@ func workflowConfig(t *testing.T, port int, extra string) (path, marker string) 
 	t.Setenv("LEGION_OMP_PATH", omp)
 	t.Setenv("LEGION_GH_PATH", omp)
 	dir := t.TempDir()
+	leadPathWithLauncherDir(t, filepath.Join(dir, "state"))
 	marker = filepath.Join(dir, "private-key-command-ran")
 	command := "touch " + marker + "; exit 1"
 	body := fmt.Sprintf(`project: DEMO
@@ -1064,6 +1078,7 @@ func projectsConfig(t *testing.T, projects string) string {
 	t.Setenv("LEGION_GH_PATH", omp)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "legion.yaml")
+	leadPathWithLauncherDir(t, filepath.Join(dir, "state"))
 	body := fmt.Sprintf("state_dir: %s\n%s%s", filepath.Join(dir, "state"), tmuxCheckKeys, projects)
 	for name, contents := range map[string]string{path: body, filepath.Join(dir, "operator-token"): "operator-token\n"} {
 		if err := os.WriteFile(name, []byte(contents), 0o600); err != nil {
@@ -1096,6 +1111,85 @@ func TestConfigCheckWarnsForEveryProjectThatStillSetsDeploys(t *testing.T) {
 		demoProjectLines + projectLines("OTHER") + tmuxCapabilityGaps + tmuxPauseUnavailable
 	if code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
+	}
+}
+
+// `legion config check` makes the test a boot makes of the daemon's PATH: it refuses one that is
+// not led by the launcher directory under the file's `state_dir`, the daemon's own PATH and the
+// one `runtime.tmux.pane_env` names alike, and names which of the two it read, the directory,
+// and a directory before it that holds a gh, a git or a jj. An operator runs the check as the
+// daemon's user with the daemon's environment, so what it reads is what the boot will read.
+//
+// A PATH led by a launcher directory that holds nothing yet passes: a deployment's first boot
+// runs before workerbin.Install has written one wrapper there.
+func TestConfigCheckRefusesAPathWithoutTheLauncherDirectoryFirst(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (legionState, projectsConfig and each row's own PATH).
+	legionState(t)
+	withGH, empty, tools := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, tool := range []string{"gh", "git"} {
+		if err := execfile.Write(filepath.Join(withGH, tool), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The git and the jj a check that gets past the PATH test resolves for itself; its gh is the
+	// LEGION_GH_PATH projectsConfig sets. The jj answers a release the daemon runs (minimumJJ).
+	for tool, body := range map[string]string{"git": "#!/bin/sh\nexit 0\n", "jj": "#!/bin/sh\nprintf 'jj 0.46.0\\n'\n"} {
+		if err := execfile.Write(filepath.Join(tools, tool), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The launcher directory is the file's own, which only projectsConfig knows, so each row
+	// writes this mark where that directory goes and the file is rewritten once it is known.
+	const mark = "<the launcher directory>"
+	lead := func(dirs ...string) string { return strings.Join(dirs, string(filepath.ListSeparator)) }
+	for _, tc := range []struct {
+		name string
+		path string
+		says []string
+	}{
+		{name: "the launcher directory is on no entry", path: lead(withGH, empty),
+			says: []string{"does not hold the daemon's launcher directory "}},
+		{name: "a directory holding a gh leads", path: lead(withGH, mark, tools),
+			says: []string{"leads with " + withGH, withGH + " holds a gh and a git"}},
+		{name: "a directory holding none of the three leads", path: lead(empty, mark, withGH),
+			says: []string{"leads with " + empty}},
+		{name: "the launcher directory leads, and nothing is in it yet", path: lead(mark, tools)},
+	} {
+		for _, where := range []string{"the daemon's own PATH", "runtime.tmux.pane_env's PATH"} {
+			t.Run(tc.name+", "+where, func(t *testing.T) {
+				legionState(t)
+				paneEnv := where == "runtime.tmux.pane_env's PATH"
+				projects := "projects:\n  DEMO: {}\n"
+				if paneEnv {
+					projects += "runtime:\n  tmux:\n    pane_env:\n      PATH: " + tc.path + "\n"
+				}
+				config := projectsConfig(t, projects)
+				launcher := filepath.Join(filepath.Dir(config), "state", "bin")
+				if paneEnv {
+					rewrite(t, config, tc.path, strings.ReplaceAll(tc.path, mark, launcher))
+				} else {
+					t.Setenv("PATH", strings.ReplaceAll(tc.path, mark, launcher))
+				}
+
+				var out, errb bytes.Buffer
+				code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+
+				if len(tc.says) == 0 {
+					if code != 0 || errb.Len() != 0 {
+						t.Fatalf("exit code = %d, stderr %q; want 0 and no refusal", code, errb.String())
+					}
+					return
+				}
+				if code != 1 || out.Len() != 0 {
+					t.Fatalf("exit code = %d, stdout %q, stderr %q; want 1 and nothing on stdout", code, out.String(), errb.String())
+				}
+				for _, want := range append([]string{"legion config check: " + where + " ", launcher}, tc.says...) {
+					if !strings.Contains(errb.String(), want) {
+						t.Errorf("stderr %q does not name %q", errb.String(), want)
+					}
+				}
+			})
+		}
 	}
 }
 
@@ -1384,7 +1478,11 @@ func TestConfigCheckRefusesWhatBootRefuses(t *testing.T) {
 				t.Fatal(err)
 			}
 			fixtureenv.Unset(t, "LEGION_GH_PATH")
+			// The shims directory stands behind the launcher directory, which every daemon PATH
+			// leads with (tmux.CheckLauncherFirst): the refusal under test is the one the gh
+			// lookup past that directory makes.
 			t.Setenv("PATH", shims+string(os.PathListSeparator)+os.Getenv("PATH"))
+			leadPathWithLauncherDir(t, filepath.Join(dir, "state"))
 		},
 			func(dir string) string {
 				return "legion config check: the first gh on PATH, " + filepath.Join(dir, "shims", "gh") + ", is a script, not the real gh"

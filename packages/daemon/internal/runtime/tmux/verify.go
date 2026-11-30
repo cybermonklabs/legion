@@ -236,10 +236,17 @@ func (r *Runtime) serverFork(pid int) (bool, error) {
 }
 
 // runsAgent is whether pid's command line holds the marker of a harness the daemon launches
-// (Launcher.Marker, one per configured launcher). The pid is the pane's root process, `sh -c` on the
-// pane's whole shell command (paneCommand), which names the shim's inner command and so the
-// harness. It is asked only just after pid's stat was read, so a command line that has vanished
-// since means the process exited in between — no agent any more (runtime-tmux.ts:859-873).
+// (Launcher.Marker, one per configured launcher). The pid is the pane's root process: the shim
+// the pane's shell execs (shimShellCommand), whose argv holds the inner command and so the
+// harness, and, in the moment between the pane's fork and that exec, the shell itself with the
+// whole pane command as one word. It is asked only just after pid's stat was read, so a command
+// line that has vanished since means the process exited in between — no agent any more
+// (runtime-tmux.ts:859-873).
+//
+// /proc/<pid>/cmdline separates argv's words with NUL bytes, and a marker is written as a command
+// line reads (` claude-bridge -- `), so the words are read here as a shell prints them, with a
+// space at each end: that way a marker whose words are the shim's own argv matches, and one that
+// is a word's tail (`unrelated-claude-bridge`) does not.
 func (r *Runtime) runsAgent(pid int) (bool, error) {
 	cmdline, err := r.readProc(fmt.Sprintf("/proc/%d/cmdline", pid))
 	if err != nil {
@@ -248,8 +255,9 @@ func (r *Runtime) runsAgent(pid int) (bool, error) {
 		}
 		return false, err
 	}
+	words := " " + strings.ReplaceAll(strings.Trim(string(cmdline), "\x00"), "\x00", " ") + " "
 	for _, marker := range r.markers {
-		if strings.Contains(string(cmdline), marker) {
+		if strings.Contains(words, marker) {
 			return true, nil
 		}
 	}

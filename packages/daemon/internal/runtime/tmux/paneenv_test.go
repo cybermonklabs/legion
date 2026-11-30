@@ -49,9 +49,9 @@ func TestThePaneIsToldTheOperatorsVariablesAndOverlays(t *testing.T) {
 }
 
 // New refuses, before any pane opens, an operator pane variable that would change what a pane is
-// told by anything but the operator — a name the runtime sets on a tree or controller pane, PATH,
+// told by anything but the operator — a name the runtime sets on a tree or controller pane,
 // the git identity each launch sets, a provider key or its pointer, a credential-shaped name — and
-// an overlay PI_CONFIG_FILES cannot name.
+// an overlay PI_CONFIG_FILES cannot name. PATH is the operator's to set, and is in no row here.
 func TestNewRefusesAnOperatorPaneVariableTheRuntimeOwns(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -61,7 +61,6 @@ func TestNewRefusesAnOperatorPaneVariableTheRuntimeOwns(t *testing.T) {
 	}{
 		{"a tree pane's variable", map[string]string{"LEGION_ISSUE": "X-1"}, nil, "tmux runtime: pane variable LEGION_ISSUE is one the runtime sets on every pane itself"},
 		{"the controller's marker", map[string]string{"LEGION_CONTROLLER": "1"}, nil, "tmux runtime: pane variable LEGION_CONTROLLER is one the runtime sets on every pane itself"},
-		{"PATH", map[string]string{"PATH": "/usr/bin"}, nil, "tmux runtime: pane variable PATH is one the runtime sets on every pane itself"},
 		{"the git identity", map[string]string{"GIT_AUTHOR_NAME": "someone"}, nil, "tmux runtime: pane variable GIT_AUTHOR_NAME is part of the git identity each launch sets for its role"},
 		{"a credential", map[string]string{"LEDGER_TOKEN": "hunter2"}, nil, "tmux runtime: pane variable LEDGER_TOKEN is credential-shaped: a secret reaches a pane as a file (provider_keys), never as a value"},
 		{"not a variable name", map[string]string{"1X": "y"}, nil, `tmux runtime: pane variable "1X" is not an environment variable name`},

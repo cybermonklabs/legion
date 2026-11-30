@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -233,13 +234,32 @@ type tmuxReads struct {
 	tools    map[string]string               // nil without a repository
 }
 
-// readTmux is tmux's share of readBoot: each backend's launch (resolveLaunchers), Oh My Pi's only
+// readTmux is tmux's share of readBoot: the daemon's own PATH and the PATH of
+// `runtime.tmux.pane_env` where the operator sets one, each led by the daemon's launcher
+// directory (tmux.CheckLauncherFirst), each backend's launch (resolveLaunchers), Oh My Pi's only
 // when boot runs the host's Oh My Pi (hostOMP), every overlay role_config_files names, which must
 // be a file a pane can read (checkRoleConfigFiles), and, for a configuration with a repository, the
 // host's git and jj Legion runs itself.
+//
+// The two PATHs are read first, before any tool is resolved: what the wrappers under the launcher
+// directory answer for — a pane's gh, git and jj — is decided by them, and a daemon whose PATH
+// does not lead with that directory is told so rather than told which tool it is missing. The
+// check runs whatever the configuration's projects are, since every pane of this runtime reads
+// one of those two PATHs.
 func readTmux(cfg config.Config, lookup func(string) (string, bool), getenv func(string) string, hostOMP bool) (tmuxReads, error) {
 	var r tmuxReads
 	var err error
+	path, _ := lookup("PATH")
+	if err := tmux.CheckLauncherFirst(path, cfg.StateDir); err != nil {
+		return tmuxReads{}, fmt.Errorf("the daemon's own PATH %w", err)
+	}
+	if block := cfg.Runtime.Tmux; block != nil {
+		if paneEnvPath, ok := block.PaneEnv["PATH"]; ok {
+			if err := tmux.CheckLauncherFirst(paneEnvPath, cfg.StateDir); err != nil {
+				return tmuxReads{}, fmt.Errorf("runtime.tmux.pane_env's PATH %w", err)
+			}
+		}
+	}
 	if r.launches, err = resolveLaunchers(cfg, lookup, getenv, hostOMP); err != nil {
 		return tmuxReads{}, err
 	}
@@ -247,7 +267,7 @@ func readTmux(cfg config.Config, lookup func(string) (string, bool), getenv func
 		return tmuxReads{}, err
 	}
 	if _, ok := cfg.Projects[cfg.Project]; ok {
-		if r.tools, err = resolveTools(lookup); err != nil {
+		if r.tools, err = resolveTools(lookup, cfg.StateDir); err != nil {
 			return tmuxReads{}, err
 		}
 	}

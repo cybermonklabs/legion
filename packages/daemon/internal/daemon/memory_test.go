@@ -79,7 +79,7 @@ func TestAProjectThatNamesOverlaysHandsThemToTheTmuxRuntimeAtEveryMode(t *testin
 		{"no block", config.Memory{}, fileless},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := tmuxOptions(memoryConfig(tc.memory), "test", nil, "", "", quietLogger()).ExperimentVariants
+			got := tmuxOptions(memoryConfig(tc.memory), "test", nil, "", "", nil, quietLogger()).ExperimentVariants
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("tmux ExperimentVariants = %v, want %v", got, tc.want)
 			}

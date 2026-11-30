@@ -1766,7 +1766,7 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken
 			}
 			return state
 		}
-		p.newRuntime = tmuxRuntime(cfg, p.project, launchers, providerEnvDir, dispatchTokenFile, p.tools["gh"], p.repositories.servesRepository, p.installed, p.left, log)
+		p.newRuntime = tmuxRuntime(cfg, p.project, launchers, providerEnvDir, dispatchTokenFile, p.tools["gh"], o.environment(), p.repositories.servesRepository, p.installed, p.left, log)
 	}
 	return nil
 }
@@ -1870,10 +1870,10 @@ func launchVariants(st *store.Store, declared []config.Experiment, stateDir stri
 // holds its write token for; a daemon with no GitHub Apps hands the runtime none, and its panes
 // hold no gh files. The private server's environment is scrubbed before anything is launched on
 // it.
-func tmuxRuntime(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile, gh string, served func(ghrepo.Repository) bool, installed *appauth.Installed, left *appauth.LeftOut, log *slog.Logger) runtimeFactory {
+func tmuxRuntime(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile, gh string, environ []string, served func(ghrepo.Repository) bool, installed *appauth.Installed, left *appauth.LeftOut, log *slog.Logger) runtimeFactory {
 	return func(ctx context.Context, listener *stream.Listener, streamAddress string, tokens appauth.Source,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
-		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, log)
+		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, environ, log)
 		opts.StreamAddress, opts.Conns = streamAddress, listener
 		if tokens != nil {
 			// The two records the credentials write, shared by both as the Kubernetes runtime's
@@ -1923,12 +1923,18 @@ func claimRepository(issueOf func(context.Context, claim.Token) (string, error),
 	}
 }
 
-// tmuxOptions translates the configuration into the tmux runtime's Options, all but the worker
+// tmuxOptions translates the configuration and the environment boot read into the tmux runtime's
+// Options, all but the worker
 // stream and the GitHub credential function, which boot hands the factory: the `runtime.tmux`
 // block's pane variables, Oh My Pi overlays and take_over among them, each role's own overlays
 // (role_config_files), every declared experiment's arms (experiment.DeclaredVariants), and the
 // checker of the deployment's shared leak check (leak_check), which every pane is told.
-func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, log *slog.Logger) tmux.Options {
+//
+// environ is the daemon's own environment as boot read it (overrides.environment()), which every
+// pane inherits less the names Legion owns (tmux.PaneEnvironment) and which the runtime resolves
+// its tmux on (LEGION_TMUX_PATH, else PATH): the runtime reads the environment readBoot checked,
+// never this process's own, so a test and a daemon are told the same thing.
+func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, environ []string, log *slog.Logger) tmux.Options {
 	opts := tmux.Options{
 		Project:                 project,
 		StateDir:                cfg.StateDir,
@@ -1944,6 +1950,7 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 		ProviderEnvDir:          providerEnvDir,
 		RoleConfigFiles:         cfg.RoleConfigFiles,
 		LeakCheckManifestSHA256: cfg.LeakCheck.ManifestSHA256,
+		Environ:                 environ,
 		Log:                     log,
 	}
 	if block := cfg.Runtime.Tmux; block != nil {

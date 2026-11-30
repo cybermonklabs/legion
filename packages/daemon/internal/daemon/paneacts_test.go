@@ -210,11 +210,11 @@ func TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch(t *testing.T) {
 		rig := newPaneUserRig(t)
 		account := paneuser.Account{Name: "legion-pane", UID: 4242, GID: 4242, Home: "/home/legion-pane"}
 		cfg := config.Config{StateDir: rig.stateDir, Runtime: config.Runtime{Tmux: &config.Tmux{PaneUser: account.Name}}}
-		opts := tmuxOptions(cfg, "legion", nil, "", "", account, rig.host, quietLogger())
+		opts := tmuxOptions(cfg, "legion", nil, "", "", nil, account, rig.host, quietLogger())
 		if opts.PaneUser != account || opts.PaneSwitch == nil {
 			t.Errorf("the runtime is told pane user %+v and switch %v, want %+v and the daemon's switch", opts.PaneUser, opts.PaneSwitch, account)
 		}
-		none := tmuxOptions(config.Config{StateDir: rig.stateDir}, "legion", nil, "", "", paneuser.Account{}, nil, quietLogger())
+		none := tmuxOptions(config.Config{StateDir: rig.stateDir}, "legion", nil, "", "", nil, paneuser.Account{}, nil, quietLogger())
 		if none.PaneSwitch != nil {
 			t.Errorf("a deployment with no pane user gives the runtime a switch: %v", none.PaneSwitch)
 		}

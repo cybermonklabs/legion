@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/envlisting"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 )
 
 func executable(t *testing.T, dir, name string) string {
@@ -389,13 +390,14 @@ func (s *jjScratch) resolve(revision, tool string) {
 // names every missing one with its override.
 func TestResolveToolsPrefersTheOverrideAndNamesEveryMissingTool(t *testing.T) {
 	t.Parallel()
+	stateDir := t.TempDir()
 	onPath, elsewhere := t.TempDir(), t.TempDir()
 	executable(t, onPath, "git")
 	pinned := executable(t, elsewhere, "git")
 	env := map[string]string{"PATH": onPath, "LEGION_GIT_PATH": pinned}
 	lookup := func(name string) (string, bool) { v, ok := env[name]; return v, ok }
 
-	_, err := resolveTools(lookup)
+	_, err := resolveTools(lookup, stateDir)
 	if err == nil || !strings.Contains(err.Error(), "jj (set LEGION_JJ_PATH to an absolute executable path)") ||
 		!strings.Contains(err.Error(), "gh (set LEGION_GH_PATH to an absolute executable path)") || strings.Contains(err.Error(), "git (") {
 		t.Fatalf("resolveTools with no jj or gh = %v, want only jj and gh named with their overrides", err)
@@ -403,7 +405,7 @@ func TestResolveToolsPrefersTheOverrideAndNamesEveryMissingTool(t *testing.T) {
 	fakeJJ(t, onPath, currentJJ)
 	gh := executable(t, elsewhere, "gh")
 	env["LEGION_GH_PATH"] = gh
-	tools, err := resolveTools(lookup)
+	tools, err := resolveTools(lookup, stateDir)
 	if err != nil {
 		t.Fatalf("resolveTools: %v", err)
 	}
@@ -411,7 +413,7 @@ func TestResolveToolsPrefersTheOverrideAndNamesEveryMissingTool(t *testing.T) {
 		t.Fatalf("resolveTools = %v, want the override for git and gh and PATH for jj", tools)
 	}
 	env["LEGION_JJ_PATH"] = "jj"
-	if _, err := resolveTools(lookup); err == nil || !strings.Contains(err.Error(), "LEGION_JJ_PATH") {
+	if _, err := resolveTools(lookup, stateDir); err == nil || !strings.Contains(err.Error(), "LEGION_JJ_PATH") {
 		t.Fatalf("resolveTools with a relative override = %v, want it refused", err)
 	}
 }
@@ -473,7 +475,7 @@ func TestResolveClaudeNamesEveryGap(t *testing.T) {
 // own word, so a script it names is taken.
 func TestResolveToolsRefusesAScriptAsTheRealGh(t *testing.T) {
 	t.Parallel()
-	shims, bin := t.TempDir(), t.TempDir()
+	stateDir, shims, bin := t.TempDir(), t.TempDir(), t.TempDir()
 	binary(t, bin, "git")
 	fakeJJ(t, bin, currentJJ)
 	real := binary(t, bin, "gh")
@@ -484,17 +486,61 @@ func TestResolveToolsRefusesAScriptAsTheRealGh(t *testing.T) {
 	env := map[string]string{"PATH": shims + ":" + bin}
 	lookup := func(name string) (string, bool) { v, ok := env[name]; return v, ok }
 
-	_, err := resolveTools(lookup)
+	_, err := resolveTools(lookup, stateDir)
 	if err == nil || !strings.Contains(err.Error(), "the first gh on PATH, "+shim+", is a script") || !strings.Contains(err.Error(), "LEGION_GH_PATH") {
 		t.Fatalf("resolveTools with a script first on PATH = %v, want it refused naming %s and LEGION_GH_PATH", err, shim)
 	}
 	env["PATH"] = bin + ":" + shims
-	if tools, err := resolveTools(lookup); err != nil || tools["gh"] != real {
+	if tools, err := resolveTools(lookup, stateDir); err != nil || tools["gh"] != real {
 		t.Fatalf("resolveTools with the compiled gh first on PATH = %v, %v; want %s", tools, err, real)
 	}
 	env["PATH"], env["LEGION_GH_PATH"] = shims+":"+bin, shim
-	if tools, err := resolveTools(lookup); err != nil || tools["gh"] != shim {
+	if tools, err := resolveTools(lookup, stateDir); err != nil || tools["gh"] != shim {
 		t.Fatalf("resolveTools with LEGION_GH_PATH naming a script = %v, %v; want %s", tools, err, shim)
+	}
+}
+
+// The daemon's own git, jj and gh are the ones past its launcher directory, which every pane's
+// PATH and its own lead with (tmux.CheckLauncherFirst): what that directory holds is the
+// `legion gh`, `legion git` and `legion jj` wrappers workerbin.Install writes, and a daemon that
+// resolved them would run `legion gh` from inside `legion gh`. The rest of the lookup is
+// unchanged: a script gh found past that directory is still refused as a wrapper of the
+// machine's own.
+func TestTheDaemonsToolsArePastItsLauncherDirectory(t *testing.T) {
+	t.Parallel()
+	stateDir, next := t.TempDir(), t.TempDir()
+	launcher := workerbin.LauncherDir(stateDir)
+	if err := os.MkdirAll(launcher, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The wrappers as workerbin.Install writes them: scripts that run `legion <tool>`.
+	for _, tool := range []string{"gh", "git", "jj"} {
+		if err := execfile.Write(filepath.Join(launcher, tool), []byte("#!/bin/sh\nexec legion "+tool+" \"$@\"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := executable(t, next, "git")
+	jj := fakeJJ(t, next, currentJJ)
+	gh := binary(t, next, "gh")
+	env := map[string]string{"PATH": launcher + string(filepath.ListSeparator) + next}
+	lookup := func(name string) (string, bool) { v, ok := env[name]; return v, ok }
+
+	tools, err := resolveTools(lookup, stateDir)
+	if err != nil {
+		t.Fatalf("resolveTools: %v", err)
+	}
+	for tool, want := range map[string]string{"git": git, "jj": jj, "gh": gh} {
+		if tools[tool] != want {
+			t.Errorf("the daemon's %s = %q, want the one past the launcher directory, %s", tool, tools[tool], want)
+		}
+	}
+
+	// A script gh past the launcher directory is a wrapper of the machine's own, and is refused
+	// as it was before the directory was passed over.
+	shim := executable(t, t.TempDir(), "gh")
+	env["PATH"] = launcher + string(filepath.ListSeparator) + filepath.Dir(shim) + string(filepath.ListSeparator) + next
+	if _, err := resolveTools(lookup, stateDir); err == nil || !strings.Contains(err.Error(), "the first gh on PATH, "+shim+", is a script") {
+		t.Fatalf("resolveTools with a script gh past the launcher directory = %v, want it refused naming %s", err, shim)
 	}
 }
 
@@ -526,7 +572,7 @@ func TestResolveToolsRefusesAJJOlderThanTheLayoutProvisioningReliesOn(t *testing
 			} else {
 				fakeJJ(t, onPath, tc.version)
 			}
-			tools, err := resolveTools(func(name string) (string, bool) { v, ok := env[name]; return v, ok })
+			tools, err := resolveTools(func(name string) (string, bool) { v, ok := env[name]; return v, ok }, t.TempDir())
 			if tc.refused == nil {
 				if err != nil {
 					t.Fatalf("resolveTools with %s = %v, want it accepted", tc.version, err)

@@ -16,7 +16,8 @@ import (
 // `runtime: tmux`, names no runtime, or names kubernetes.
 type Tmux struct {
 	// PaneEnv is `runtime.tmux.pane_env`: plain variables added to every pane's environment, by
-	// name, for what a host's tools read and the daemon's allow-listed environment does not carry
+	// name, for what a pane needs and the daemon's own environment, which a pane otherwise
+	// inherits whole (tmux.PaneEnvironment), does not carry
 	// (a toolchain's home, a cache directory, a public dashboard URL). A name the runtime sets
 	// itself is refused when the runtime is built (tmux.New), and here a credential-shaped one and
 	// every one runtime.PaneVariableRefusal refuses — a variable that places the session a resume
@@ -99,11 +100,12 @@ func readTmux(value *yaml.Node) (*Tmux, error) {
 	return block, nil
 }
 
-// readPaneEnv is `runtime.tmux.pane_env`: each name an environment variable's, PATH refused (the
-// runtime composes a pane's PATH itself), a credential-shaped name refused, each value a plain
-// scalar, and every variable runtime.PaneVariableRefusal refuses, named with its reason and never
-// its value. What only the runtime knows — the names it sets on every pane, the git identity, the
-// provider keys — tmux.New refuses at boot.
+// readPaneEnv is `runtime.tmux.pane_env`: each name an environment variable's, a credential-shaped
+// name refused, each value a plain scalar, and every variable runtime.PaneVariableRefusal refuses,
+// named with its reason and never its value. What only the runtime knows — the names it sets on
+// every pane, the git identity, the provider keys — tmux.New refuses at boot, and PATH, which a
+// pane may be given here, is held to the launcher directory first by boot and by
+// `legion config check` (daemon's readTmux, tmux.CheckLauncherFirst).
 //
 // One variable is read for its content and not its name alone: runtime.SpendAttributesVariable,
 // the operator's own resource attributes, which the runtime appends the launch's issue and role
@@ -124,8 +126,6 @@ func readPaneEnv(value *yaml.Node, key string) (map[string]string, error) {
 		switch {
 		case nameNode.Kind != yaml.ScalarNode || !envVarName.MatchString(name):
 			return nil, envNameRefusal(key, i/2+1)
-		case name == "PATH":
-			return nil, fmt.Errorf("%s names PATH, which the runtime composes for every pane (the daemon's own PATH behind its launcher directory)", key)
 		case runtime.HoldsSecretValue(name):
 			return nil, fmt.Errorf("%s entry %d names a credential-shaped variable: a secret reaches a pane as a file (provider_keys), never as a value on tmux's command line", key, i/2+1)
 		}

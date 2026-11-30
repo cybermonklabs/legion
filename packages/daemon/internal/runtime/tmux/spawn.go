@@ -138,7 +138,8 @@ var ownedNames = func() map[string]bool {
 // over a NAME the pane already carries (internal/shim/config.go:59-98), so a spec that collides
 // with one is refused here rather than launch a pane without its key. operatorEnv is the
 // operator's pane variables (Options.PaneEnv): a spec variable or secret pointer of the same name
-// would have one of the two silently win, so it is refused too.
+// would have one of the two silently win, so it is refused too. PATH is the one name both may
+// hold: it rides no pair, and the launch takes the spec's over the operator's by rule (launch).
 func validateSpawnSpec(spec runtime.SpawnSpec, providerKeys []string, operatorEnv map[string]string) error {
 	if err := runtime.ValidateSpawnSpec(spec, ownedNames); err != nil {
 		return err
@@ -162,7 +163,7 @@ func validateSpawnSpec(spec runtime.SpawnSpec, providerKeys []string, operatorEn
 		}
 	}
 	for _, name := range sortedKeys(spec.Env) {
-		if _, set := operatorEnv[name]; set {
+		if _, set := operatorEnv[name]; set && name != "PATH" {
 			return refuse("Env sets %s, which runtime.tmux.pane_env sets on every pane", name)
 		}
 	}
@@ -304,12 +305,14 @@ type PaneInputs struct {
 // inherits (personTradeVariable), PUBLIC_LEAK_CHECK where the daemon
 // resolved a shared public leak check on its own machine (LeakCheck) and nothing where it
 // resolved none, the deployment's manifest digest where it names one (LeakCheckManifestSHA256), the operator's
-// pane variables sorted, less the composed one (composed), then
+// pane variables sorted, less the composed one (composed) and less PATH, then
 // OTEL_RESOURCE_ATTRIBUTES itself, the operator's own spend attributes with this launch's issue
 // and role written after them (runtime.SpendResourceAttributes), so a pane's attributes name the
 // issue it serves, then the
 // spec's own variables sorted, then a `<NAME>_FILE` pointer per secret file. PATH is never among
-// them — tmux would replace it (LEGION-91) — and neither is any secret's value. No XDG base
+// them, wherever it was written — tmux would replace it (LEGION-91) — so a pane's PATH reaches it
+// through the export in the pane's own command instead (shimShellCommand); and neither is any
+// secret's value. No XDG base
 // directory is among them either: a pane reads the operator's own, as it reads the rest of the
 // daemon's environment (PaneEnvironment). No other tool path
 // is told: a pane's jj and its git are the launcher directory's jj and git wrappers where
@@ -374,7 +377,7 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 		add(leakguard.CheckerVar, in.LeakCheckManifestSHA256)
 	}
 	for _, name := range sortedKeys(in.OperatorEnv) {
-		if !composed[name] {
+		if !composed[name] && name != "PATH" {
 			add(name, in.OperatorEnv[name])
 		}
 	}
@@ -659,10 +662,15 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if err != nil {
 		return runtime.Locator{}, err
 	}
-	// The pane's PATH is the spec's where it names one, else the daemon's own as the pane
-	// environment carries it. The runtime puts nothing in front of it: the operator leads their
-	// own PATH with the daemon's launcher directory, and boot refuses one that does not.
+	// The pane's PATH is the spec's where it names one, else the operator's own pane variable
+	// (`runtime.tmux.pane_env`) where that names one, else the daemon's own as the pane
+	// environment carries it. The runtime puts nothing in front of any of them: the operator
+	// leads the PATH they write with the daemon's launcher directory, and boot refuses one that
+	// does not, the pane variable's included (daemon's readTmux, CheckLauncherFirst).
 	path := r.paneEnv["PATH"]
+	if operator := r.operatorEnv["PATH"]; operator != "" {
+		path = operator
+	}
 	if spec.Env["PATH"] != "" {
 		path = spec.Env["PATH"]
 	}
@@ -670,7 +678,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if err != nil {
 		return runtime.Locator{}, err
 	}
-	command := shimShellCommand(r.socket, path, workDir, r.legion, r.streamAddress, files[0].Path, r.providerEnvDir, inner)
+	command := shimShellCommand(r.tmuxPath, r.socket, path, workDir, r.legion, r.streamAddress, files[0].Path, r.providerEnvDir, inner)
 	// The check is resolved here, once per launch, in the daemon's own environment, because a
 	// pane can resolve none of the three places itself (resolveLeakCheck). A machine that carries
 	// none is no launch failure. A broken setup on this machine — a check named and not there, a
