@@ -693,6 +693,27 @@ func TestLegionVerdictADismissedApprovalTakesItsSuccessBack(t *testing.T) {
 	}
 }
 
+// A closed pull request decides nothing (decideRecorded). The outside pull request 90 closes at
+// out-1, where no other pull request stands, and a person's approval of out-1 that is delivered
+// after the closing writes no success there. No run or status of the App stands on out-1, so
+// nothing is written.
+func TestLegionVerdictALateApprovalOfAClosedPullRequestWritesNothing(t *testing.T) {
+	t.Parallel()
+	rig := newVerdictRig(t, nil, []config.VerdictRepository{widgetsEntry}, nothingSeeded)
+	rig.apply(t, outsideOpened)
+	closed := outsideOpened
+	closed.Closed, closed.UpdatedAt = true, time.Date(2026, 11, 21, 7, 0, 0, 0, time.UTC)
+	rig.apply(t, closed)
+	rig.review(t, outsideReview(1, "a-writer", "approved"))
+	rig.written(t)
+	if writes := rig.github.recorded(); len(writes) != 0 {
+		t.Fatalf("writes = %+v, want none: a closed pull request decides nothing at its head", writes)
+	}
+	if reviews := verdictReviews(t, rig.pool, 90); len(reviews) != 1 || reviews[0].State != "approved" || reviews[0].Head != "out-1" {
+		t.Fatalf("the reviews of pull request 90 read %+v, want the late approval recorded at out-1: the case's premise", reviews)
+	}
+}
+
 // otherProjectsLine is what a daemon logs, once per pull request, of a legion/<KEY> head of
 // another project on one of its verdict repositories.
 const otherProjectsLine = "verdict: the head is another project's issue branch, of whose steps this daemon holds none, so no verdict stands there"
