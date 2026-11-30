@@ -746,17 +746,19 @@ var mergeBaseCorpusStates = []struct {
 
 // holdNewestEventFill holds the corpus to what 20261125144002's fill leaves, before any state is
 // read: every issue with last_seq > 0 holds last_event_at_seq = last_seq and the created_at of its
-// event of last_seq as last_event_at, and every issue with last_seq = 0 holds both null. The COPY
-// wrote every pair null, so the issues whose pair is not null are the rows the fill wrote, which it
-// prints. It fails on each row that breaks the rule, naming the first of them.
+// event of last_seq as last_event_at, and every issue with last_seq = 0 holds both null. It
+// prints how many issues hold a pair at all, which is every issue the corpus wrote with an event:
+// the file writes the pair of each issue it writes and the fill writes the pair of each issue the
+// COPY wrote, which the census counts on its own (readCorpusCensus.filled). It fails on each row
+// that breaks the rule, naming the first of them.
 func holdNewestEventFill(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	var wrote int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from issues where last_event_at is not null or last_event_at_seq is not null`).Scan(&wrote); err != nil {
-		t.Fatalf("count the rows the fill wrote: %v", err)
+	var paired int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from issues where last_event_at is not null or last_event_at_seq is not null`).Scan(&paired); err != nil {
+		t.Fatalf("count the issues that hold a newest-event pair: %v", err)
 	}
-	t.Logf("the fill wrote the newest-event pair of %d issues", wrote)
+	t.Logf("after the fill, %d issues hold a newest-event pair", paired)
 	rows, err := database.Pool.Query(ctx, `
 		select i.key, i.last_seq, i.last_event_at_seq, i.last_event_at, e.created_at
 		from issues i

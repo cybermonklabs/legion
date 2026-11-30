@@ -94,9 +94,9 @@ func TestThePrioritiesReadKeepsItsPlansWithAProjectNamed(t *testing.T) {
 // TestThePrioritiesReadWalksIssuesOnceOnTheCorpus holds the walk over the members that the full
 // read's statement (priorityReadQuery) takes, main's walk (mainNewestEventWalk) seeded from the
 // relations the statement reads itself, on the corpus of production's counts
-// (seedPrioritiesReadCorpus), with no project named and with project PRDW named (the corpus's
-// readCorpusAdvancesProject), under the generic plan a prepared statement settles on and under the
-// plan made for its values, each run at the planner's default settings:
+// (seedPrioritiesReadCorpus), with no project named and with the largest project named (the
+// corpus's readCorpusLargestProject), under the generic plan a prepared statement settles on and
+// under the plan made for its values, each run at the planner's default settings:
 //
 //   - one read of issues in the walk, which runs once (requireWalkReadsIssuesOnce);
 //   - no more shared buffers in the walk, the read of the relations it counts aside
@@ -155,7 +155,7 @@ func TestThePrioritiesReadWalksIssuesOnceOnTheCorpus(t *testing.T) {
 		projects []string
 	}{
 		{"no project named", []string{}},
-		{"project " + readCorpusAdvancesProject + " named", []string{readCorpusAdvancesProject}},
+		{"project " + readCorpusLargestProject + " named", []string{readCorpusLargestProject}},
 	} {
 		seeded := []any{seedKeys, seedIDs, scope.projects}
 		texts := []struct {
