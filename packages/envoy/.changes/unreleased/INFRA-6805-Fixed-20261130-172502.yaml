@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The agent-secrets helper now publishes a machine login's credential, its issued state and the
+  wake of the sessions waiting for a credential in one step. Before, a session registered just
+  after a login, between the login reading as issued and its wake, took the wake of the login that
+  had already installed its credential, so its first enroll retry came at once and restarted its
+  backoff. A session registered after a login now waits out its retry as it should, and one
+  registered before the login is still woken by it.
+time: 2026-11-30T17:25:02Z
+custom:
+    Issue: INFRA-6805
