@@ -160,7 +160,10 @@ let contentLeft = 0;
 let contentWidth = 100;
 /** The rows a case draws at another height than ROW_HEIGHT, by id. */
 let heights: Record<string, number> = {};
+/** The window's own `scrollY` and `innerHeight` as each row found them, which `afterEach` puts
+ *  back: a file run after this one in the same process reads the window happy-dom laid out. */
 let scrollYDescriptor: PropertyDescriptor | undefined;
+let innerHeightDescriptor: PropertyDescriptor | undefined;
 let originalScrollBy: typeof window.scrollBy;
 let restoreSpies: (() => void)[] = [];
 
@@ -220,8 +223,15 @@ function setScrollY(value: number): void {
   Object.defineProperty(window, "scrollY", { configurable: true, value, writable: true });
 }
 
+/** Puts the window's own `key` back as `descriptor` held it, or takes it off where it had none. */
+function putBack(key: "innerHeight" | "scrollY", descriptor: PropertyDescriptor | undefined): void {
+  if (descriptor === undefined) Reflect.deleteProperty(window, key);
+  else Object.defineProperty(window, key, descriptor);
+}
+
 beforeEach(() => {
   scrollYDescriptor = Object.getOwnPropertyDescriptor(window, "scrollY");
+  innerHeightDescriptor = Object.getOwnPropertyDescriptor(window, "innerHeight");
   originalScrollBy = window.scrollBy;
   listTop = LIST_TOP;
   contentLeft = 0;
@@ -283,11 +293,8 @@ beforeEach(() => {
 afterEach(() => {
   for (const restore of restoreSpies) restore();
   window.scrollBy = originalScrollBy;
-  if (scrollYDescriptor === undefined) {
-    Reflect.deleteProperty(window, "scrollY");
-  } else {
-    Object.defineProperty(window, "scrollY", scrollYDescriptor);
-  }
+  putBack("scrollY", scrollYDescriptor);
+  putBack("innerHeight", innerHeightDescriptor);
 });
 
 const ids = (count: number, from = 1) => Array.from({ length: count }, (_, i) => `r${from + i}`);
