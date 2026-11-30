@@ -259,7 +259,7 @@ func TestContractAReLoginReplacesTheKeptLogin(t *testing.T) {
 // enrollment and renews it; the new login keeps working.
 func TestContractAReLoginRetiresTheCredentialItReplaces(t *testing.T) {
 	t.Parallel()
-	cr := newContractRig(t, ciphertest.WithLease(3*time.Second))
+	cr := newContractRigOn(t, ciphertest.WithLease(time.Hour))
 	first := cr.login(t)
 	reg := cr.call(t, Request{Op: "register", WaitSeconds: 10})
 	if !reg.OK || reg.State != "enrolled" || reg.EnrollmentID == "" {
@@ -279,6 +279,22 @@ func TestContractAReLoginRetiresTheCredentialItReplaces(t *testing.T) {
 	if err := cr.broker.Store.Pool.QueryRow(context.Background(), `select lease_expires_at from enrollments where id = $1`, reg.EnrollmentID).Scan(&lease); err != nil {
 		t.Fatal(err)
 	}
+	// The session's first renew waits a third of what is left of its hour's lease on the
+	// Server's fake (renewLoop), the one timer armed there more than a minute past the fake's
+	// start: the register's wait and a connection's deadline stand seconds out. Nothing has moved
+	// the fake, so its moment is its start. The row fires that renew once the retire is done and
+	// the lease it replaces is read.
+	start := cr.clock.Now()
+	renew := testwait.Until(t, "the session's first renew, armed on the Server's fake more than a minute past its start", func() ([]time.Time, bool) {
+		var late []time.Time
+		for _, at := range cr.clock.Armed() {
+			if at.Sub(start) > time.Minute {
+				late = append(late, at)
+			}
+		}
+		return late, len(late) == 1
+	})
+	cr.clock.Set(renew[0])
 	// The session renews its enrollment with its own proof after its login retired.
 	waitUpTo(t, func() bool {
 		var live bool

@@ -959,7 +959,16 @@ func TestRecoverDropsDeadRecords(t *testing.T) {
 	if err := reg.Save(); err != nil {
 		t.Fatal(err)
 	}
-	r := startRig(t, state)
+	r := newRigOn(t, state)
+	// Recover sends the dead record's revoke on a goroutine of its own (goRevoke) before the
+	// rig logs in, so its first try fails for want of a credential, and the bounded revoke
+	// (Server.revoke) arms its retry 2 s later on the server's fake, which nothing has moved from
+	// its start. The row waits for that retry before it logs in, since a first try that ran after
+	// the install would succeed and arm none, and fires it once the login is in.
+	retry := r.clock.Now().Add(2 * time.Second)
+	r.clock.AwaitArmedAt(t, "the dead record's revoke retry, 2 s after its first try failed with no credential", retry)
+	r.login(t)
+	r.clock.Set(retry)
 	waitFor(t, func() bool {
 		r.fake.mu.Lock()
 		defer r.fake.mu.Unlock()

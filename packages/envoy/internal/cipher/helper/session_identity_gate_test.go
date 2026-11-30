@@ -740,7 +740,9 @@ func TestATransientRenewFailureDoesNotCostTheInheritedEnrollment(t *testing.T) {
 	t.Parallel()
 	state := filepath.Join(t.TempDir(), "sessions.json")
 	key := parkedRecord(t, state)
-	r := startRig(t, state)
+	r := newRigOn(t, state)
+	start := r.clock.Now()
+	r.login(t)
 	// The broker holds enr-before for this runtime id but will NOT answer an enroll with it:
 	// its conflict is keyed on (launcher credential, runtime id), not on the key's thumbprint,
 	// so a machine that has logged in again is refused 409 rather than handed the same row.
@@ -752,7 +754,13 @@ func TestATransientRenewFailureDoesNotCostTheInheritedEnrollment(t *testing.T) {
 	r.fake.mu.Unlock()
 
 	id := testSessionID
-	if resp := r.call(t, Request{Op: "register", SessionID: &id, WaitSeconds: 5}); !resp.OK {
+	// The register waits for the session to enroll or for its 5 s on the server's fake
+	// (waitForRegister), and the confirming renew the 503 failed retries a second later on that
+	// same fake (confirmInherited's retry), which nothing has moved from its start. So the row
+	// sends the register, fires that retry once it is armed, and only then reads the answer.
+	replies := sendCall(t, r.sock, Request{Op: "register", SessionID: &id, WaitSeconds: 5})
+	fireArmedAt(t, r.clock, start.Add(time.Second), "the inherited enrollment's confirming renew retried 1 s after the 503")
+	if resp := replyOf(t, replies, "the helper's answer to the register"); !resp.OK {
 		t.Fatalf("register: %+v", resp)
 	}
 	sess := r.srv.Registry.Get(os.Getpid())

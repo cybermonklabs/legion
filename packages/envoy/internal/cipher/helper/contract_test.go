@@ -45,6 +45,10 @@ type contractRig struct {
 	machineFile  string
 	logBuf       *syncBuffer
 	cancel       context.CancelFunc
+	// clock is the fake the Server's own timers run on, for a rig built by newContractRigOn, and
+	// nil for one whose Server keeps the wall clock. The Broker runs on a fake of its own apart
+	// from this one, which approve moves to a login's first poll.
+	clock *clocktest.Fake
 }
 
 // newContractRig mounts a real broker (ciphertest.NewRig, with options) and serves a helper
@@ -55,6 +59,24 @@ func newContractRig(t *testing.T, options ...ciphertest.Option) *contractRig {
 	t.Helper()
 	return startContractHelper(t, ciphertest.NewRig(t, options...), filepath.Join(t.TempDir(), "agent-secrets", "machine.json"), http.DefaultClient,
 		func(s *Server) { s.Broker.Clock = clocktest.New(time.Now()) })
+}
+
+// newContractRigOn is newContractRig with the Server's own timers (a register's wait, the
+// retries' backoff, the renew cadence) on a fake of the row's own, kept on the rig
+// (contractRig.clock), as newRigOn does for the fake broker's rig, so a row fires them rather
+// than waiting them out. Its Broker runs on a second fake, apart from the Server's, which approve
+// moves to a login's first poll, so a row's moves of the Server's fake never fire a wait of the
+// Broker's.
+func newContractRigOn(t *testing.T, options ...ciphertest.Option) *contractRig {
+	t.Helper()
+	fake := clocktest.New(time.Now())
+	cr := startContractHelper(t, ciphertest.NewRig(t, options...), filepath.Join(t.TempDir(), "agent-secrets", "machine.json"), http.DefaultClient,
+		func(s *Server) {
+			s.Clock = fake
+			s.Broker.Clock = clocktest.New(time.Now())
+		})
+	cr.clock = fake
+	return cr
 }
 
 // startContractHelper serves this package's own Server on a real unix socket, its Broker pointed
@@ -427,7 +449,7 @@ func TestContractLoginStatusNamesWhenTheLauncherCredentialExpires(t *testing.T) 
 // ERROR that the broker refused it, and login-status reports no credential held.
 func TestContractRevokingTheMachineLoginEndsItsSessionsAndTheHelperDropsIt(t *testing.T) {
 	t.Parallel()
-	cr := newContractRig(t, ciphertest.WithLease(3*time.Second))
+	cr := newContractRigOn(t, ciphertest.WithLease(time.Hour))
 	b := cr.srv.Broker
 	code, err := b.Login(context.Background(), cr.srv.Hostname)
 	if err != nil {
@@ -445,6 +467,22 @@ func TestContractRevokingTheMachineLoginEndsItsSessionsAndTheHelperDropsIt(t *te
 	if status != http.StatusOK {
 		t.Fatalf("revoke the machine login = %d: %s", status, body)
 	}
+	// The session's first renew waits a third of what is left of its hour's lease on the
+	// Server's fake (renewLoop), the one timer armed there more than a minute past the fake's
+	// start: the register's wait and a connection's deadline stand seconds out. Nothing has moved
+	// the fake, so its moment is its start. The row fires that renew once the revoke has ended
+	// the session it renews.
+	start := cr.clock.Now()
+	renew := testwait.Until(t, "the session's first renew, armed on the Server's fake more than a minute past its start", func() ([]time.Time, bool) {
+		var late []time.Time
+		for _, at := range cr.clock.Armed() {
+			if at.Sub(start) > time.Minute {
+				late = append(late, at)
+			}
+		}
+		return late, len(late) == 1
+	})
+	cr.clock.Set(renew[0])
 
 	refused := `level=ERROR msg="the broker refused the launcher credential (expired or revoked, or a proof it could not verify, such as clock skew or an AGENT_SECRETS_URL mismatch); cleared: no session can enroll under this machine's credential; run: agent-secrets machine login, and have a human approve it" credential_id=` + credentialID + " code=LAUNCHER_INVALID"
 	awaitLogLine(t, cr.logBuf, refused, "the helper never logged its credential refused")
