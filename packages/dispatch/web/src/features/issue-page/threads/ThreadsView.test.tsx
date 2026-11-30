@@ -15,6 +15,7 @@ import {
   EMPTY_STATE_LINES,
   THREADS_WORDS,
 } from "../page-words";
+import { VIEW_LOADING } from "../view-loading-line";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsBareBody from "./fixtures/comments-bare.json";
 import commentsInBody from "./fixtures/comments-in.json";
@@ -135,9 +136,7 @@ describe("the widths (R2)", () => {
 
 /** Each status line the list draws while its reads are out (`ViewLoadingLine`,
  *  dispatch://INFRA-6626 R3). */
-const loadingLines = () => [
-  ...(list()?.querySelectorAll<HTMLElement>("[data-view-loading]") ?? []),
-];
+const loadingLines = () => [...(list()?.querySelectorAll<HTMLElement>(VIEW_LOADING) ?? [])];
 
 /** The words of each status line the list draws. */
 const loadingWords = () => loadingLines().map((line) => line.textContent);

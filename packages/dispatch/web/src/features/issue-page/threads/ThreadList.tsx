@@ -551,11 +551,12 @@ export function ThreadList({
           {ANSWER_LINES.threads_older_build}
         </p>
       ) : null}
-      {view.rows === undefined || marks === undefined ? (
-        view.failed.length === 0 && !view.olderBuild ? (
-          <ViewLoadingLine names={[VIEW_LOADING_LINES.threads.threads]} />
-        ) : null
-      ) : view.rows.length === 0 ? (
+      {(view.rows === undefined || marks === undefined) &&
+      view.failed.length === 0 &&
+      !view.olderBuild ? (
+        <ViewLoadingLine names={[VIEW_LOADING_LINES.threads.threads]} />
+      ) : null}
+      {view.rows === undefined || marks === undefined ? null : view.rows.length === 0 ? (
         view.failed.length === 0 ? (
           <p className={`text-sm ${pageMutedText}`} {...pageChrome}>
             {EMPTY_LINES[choice]}

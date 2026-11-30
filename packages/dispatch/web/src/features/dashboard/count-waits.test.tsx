@@ -18,6 +18,7 @@ import type {
 } from "../../api/types";
 import { CONTROL_LABELS, DASHBOARD_WORDS, VIEW_LOADING_LINES } from "../issue-page/page-words";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
+import { VIEW_LOADING } from "../issue-page/view-loading-line";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { DashboardRead } from "./count-waits";
 import DashboardTab from "./DashboardTab";
@@ -328,7 +329,7 @@ const COUNTS: readonly Count[] = [
 
 /** The status line `count`'s place draws, or null where it draws none. */
 function lineOf(count: Count): HTMLElement | null {
-  return count.place().querySelector<HTMLElement>("[data-view-loading]");
+  return count.place().querySelector<HTMLElement>(VIEW_LOADING);
 }
 
 /** The line that names `reads` as out: "Loading " and their words, joined by commas and "and". */
@@ -395,7 +396,7 @@ for (const count of COUNTS) {
       await drawn();
       const place = count.place();
       expect(
-        place.querySelector("[data-view-loading]"),
+        place.querySelector(VIEW_LOADING),
         `a loading line stands where the line that says ${count.fails} failed should`
       ).toBeNull();
       const failed = [...place.querySelectorAll<HTMLElement>("[data-failed-read]")];
@@ -526,7 +527,7 @@ test("Children done draws its count once the issue read answers, with the other 
       tileNumber(DASHBOARD_WORDS.tiles.children),
       "Children done draws a status line, not its number"
     ).toBe(`${children.counted.length} / ${children.whole}`);
-    expect(tileOf(DASHBOARD_WORDS.tiles.children).querySelector("[data-view-loading]")).toBeNull();
+    expect(tileOf(DASHBOARD_WORDS.tiles.children).querySelector(VIEW_LOADING)).toBeNull();
     await release(served, "asks", "coverage", "results");
   } finally {
     view.unmount();

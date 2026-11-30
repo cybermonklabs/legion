@@ -10,7 +10,7 @@ import {
   ROUNDS,
   type WaitingItem,
 } from "./dashboard-seed";
-import { expect, type Locator, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import type { ApiRequest, ApiRequests } from "./traffic";
 
 /** The eight steps of the track, in order (R3). */
@@ -117,6 +117,63 @@ export async function drawEveryItem(waiting: Locator, seed: DashboardSeed): Prom
   await expect(countOf(waiting)).toHaveText(String(seed.items.length));
   for (let drawn = 5; drawn < seed.items.length; drawn += 5) await nextFive(waiting).click();
   await expect(itemsOf(waiting)).toHaveCount(seed.items.length);
+}
+
+/** What the page counts as a control the keyboard reaches, as `components/focus-place.ts`'s
+ *  `FOCUSABLE` does: a link, a disclosure's summary, a form control that is not disabled, each
+ *  left in the Tab order, or anything given a Tab stop of its own. */
+const FOCUSABLE = [
+  'a[href]:not([tabindex="-1"])',
+  'details > summary:first-of-type:not([tabindex="-1"])',
+  ...["button", "textarea", "input", "select"].map(
+    (tag) => `${tag}:not(:disabled):not([tabindex="-1"])`
+  ),
+  '[tabindex]:not([tabindex="-1"])',
+].join(", ");
+
+/** Whether the focus is on the first control the keyboard reaches in the item `testId`. */
+export function focusOnFirstControl(page: Page, testId: string): Promise<boolean> {
+  return page.evaluate(
+    ([id, focusable]) => {
+      const item = document.querySelector(`[data-testid="${id}"]`);
+      const first = [...(item?.querySelectorAll(focusable) ?? [])].find(
+        (control) => control.closest("[hidden]") === null
+      );
+      return first !== undefined && document.activeElement === first;
+    },
+    [testId, FOCUSABLE] as const
+  );
+}
+
+/** The tiles that wait on the asks, coverage and results reads, each with the line it says while
+ *  they are held (dispatch://INFRA-6626 R2). */
+export const HELD_TILES = [
+  ["met", "Loading which checks serve each statement and the checks' results…"],
+  ["passed", "Loading the checks' results…"],
+  ["questions", "Loading the questions…"],
+] as const;
+
+/** Holds Dashboard's reads of `key`'s open asks, coverage and results, and answers the one that
+ *  lets them go. */
+export async function holdCountReads(page: Page, key: string): Promise<() => void> {
+  const held = Promise.withResolvers<void>();
+  const issue = `/api/v1/issues/${key}`;
+  await page.route(
+    (url) =>
+      (url.pathname === `${issue}/asks` && url.search === "?state=open") ||
+      url.pathname === `${issue}/coverage` ||
+      url.pathname === `${issue}/results`,
+    async (route) => {
+      await held.promise;
+      await route.continue();
+    }
+  );
+  return held.resolve;
+}
+
+/** The tile named `name` among Progress's tiles: the box that draws its name. */
+export function tileBox(progress: Locator, name: string): Locator {
+  return progress.locator(":scope > div > div").filter({ hasText: name });
 }
 
 /** Whether a read of Dashboard's first load is one R8 names on this main, for `seed`: the issue,

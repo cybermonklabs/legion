@@ -59,13 +59,12 @@ export const TILE_READS = {
   questions: ["asks", "viewer"],
 } as const satisfies Readonly<Record<string, readonly DashboardRead[]>>;
 
-/** One of the four tiles, by its key. */
-export type TileName = keyof typeof TILE_READS;
-
 /** What each tile's place draws over `standings` (`countWait`): its number once its reads have
  *  answered, an empty answer among them, else the line of the reads still out or of those that
  *  failed. */
-export function tileWaits(standings: ReadStandings): Readonly<Record<TileName, CountWait>> {
+export function tileWaits(
+  standings: ReadStandings
+): Readonly<Record<keyof typeof TILE_READS, CountWait>> {
   return {
     children: countWait(TILE_READS.children, standings),
     met: countWait(TILE_READS.met, standings),

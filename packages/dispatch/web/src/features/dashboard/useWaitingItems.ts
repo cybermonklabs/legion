@@ -308,14 +308,12 @@ export type WaitingRead = Exclude<DashboardRead, "results">;
 export interface WaitingView {
   /** R4's items over the reads that have answered, newest first. */
   readonly items: readonly WaitingItem[];
-  /** Whether every read the items come from has answered - the reader's login, the issue, its
-   *  open asks, its decisions, its coverage, the reader's unread threads and, where the issue has
-   *  a decisions document, that document's comments - so no item drawn leaves, and no count
-   *  moves, as a read lands. */
-  readonly loaded: boolean;
-  /** Each of those reads as its query answers it, which Dashboard reads how each stands from
-   *  (`readStanding`), so its count says which reads it waits for or which failed. A caller
-   *  that reads only `items` reads none of their states, and renders no more often for them. */
+  /** Each read the items come from as its query answers it - the reader's login, the issue, its
+   *  open asks, its decisions, its coverage, the reader's unread threads and the decisions
+   *  document's comments - which Dashboard reads how each stands from (`readStanding`), so its
+   *  count says which reads it waits for or which failed, and draws no item, and no count, until
+   *  each it waits for has answered (`count-waits.ts`). A caller that reads only `items` reads
+   *  none of their states, and renders no more often for them. */
   readonly reads: Readonly<Record<WaitingRead, QueryRead>>;
 }
 
@@ -339,14 +337,6 @@ export function useWaitingItems(issueKey: string): WaitingView {
   });
   const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH });
   const replies = useQuery({ ...dashboardRepliesQuery(issueKey), ...EVENT_FRESH });
-  const loaded =
-    whoAmI.data !== undefined &&
-    issue.data !== undefined &&
-    asks.data !== undefined &&
-    decisions.data !== undefined &&
-    coverage.data !== undefined &&
-    replies.data !== undefined &&
-    (decisionsDocument === undefined || changes.data !== undefined);
   const items = useMemo(
     () =>
       waitingItems({
@@ -362,7 +352,6 @@ export function useWaitingItems(issueKey: string): WaitingView {
   );
   return {
     items,
-    loaded,
     reads: { asks, changes, coverage, decisions, issue, replies, viewer: whoAmI },
   };
 }

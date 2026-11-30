@@ -19,7 +19,7 @@ import { useKnownReferences } from "../refs/reference-names";
 import { buildDispatchReference, parseNodeReference, referenceHref } from "../refs/routes";
 import { CountWaitLine } from "./CountWaitLine";
 import type { CountWait } from "./count-waits";
-import { childrenTile, metTile, passedTile, questionsTile, type TileName, tileList } from "./tiles";
+import { childrenTile, metTile, passedTile, questionsTile, tileList } from "./tiles";
 
 /** One of the four tiles, by its name in `DASHBOARD_WORDS.tiles`. */
 type TileKey = keyof typeof DASHBOARD_WORDS.tiles;
@@ -266,7 +266,7 @@ export function Tiles({
   waits,
 }: Parameters<typeof tileViews>[0] & {
   /** What each tile waits for (`tiles.ts`'s `tileWaits`). */
-  readonly waits: Readonly<Record<TileName, CountWait>>;
+  readonly waits: Readonly<Record<TileKey, CountWait>>;
 }): ReactNode {
   const tiles = useMemo(
     () => tileViews({ asks, coverage, issue, results, viewer }),

@@ -73,9 +73,10 @@ import {
   type Preset,
   wordsIn,
 } from "../web/src/features/issue-page/page-words";
+import { VIEW_LOADING } from "../web/src/features/issue-page/view-loading-line";
 import { buildIssuePath } from "../web/src/features/refs/routes";
 import { PAGE_COLORS } from "../web/src/theme/classes";
-import { createAsk, createIssue, createProject, getComment, getIssue } from "./api";
+import { getComment, getIssue } from "./api";
 import {
   ASK_TODAY,
   type DashboardSeed,
@@ -83,6 +84,7 @@ import {
   READER,
   SEEDED_LEGION,
   seedDashboard,
+  seedTwoQuestions,
   type WaitingItem,
 } from "./dashboard-seed";
 import {
@@ -90,6 +92,9 @@ import {
   countOf,
   drawEveryItem,
   drawnItems,
+  focusOnFirstControl,
+  HELD_TILES,
+  holdCountReads,
   itemOf,
   itemsOf,
   literal,
@@ -102,9 +107,9 @@ import {
   shellRoutesOf,
   TILES,
   testIdOf,
+  tileBox,
   waitingOf,
 } from "./dashboard-support";
-import { asPlanner, PROJECT } from "./issue-layout-seed-support";
 import {
   contentsPane,
   gotoIssue,
@@ -1181,49 +1186,6 @@ function rowWidth(): number {
   return test.info().project.name === "iphone" ? PHONE_WIDTH : DESKTOP_WIDTH;
 }
 
-/** What the page counts as a control the keyboard reaches, as `components/focus-place.ts`'s
- *  `FOCUSABLE` does: a link, a disclosure's summary, a form control that is not disabled, each
- *  left in the Tab order, or anything given a Tab stop of its own. */
-const FOCUSABLE = [
-  'a[href]:not([tabindex="-1"])',
-  'details > summary:first-of-type:not([tabindex="-1"])',
-  ...["button", "textarea", "input", "select"].map(
-    (tag) => `${tag}:not(:disabled):not([tabindex="-1"])`
-  ),
-  '[tabindex]:not([tabindex="-1"])',
-].join(", ");
-
-/** Whether the focus is on the first control the keyboard reaches in the item `testId`. */
-function focusOnFirstControl(page: Page, testId: string): Promise<boolean> {
-  return page.evaluate(
-    ([id, focusable]) => {
-      const item = document.querySelector(`[data-testid="${id}"]`);
-      const first = [...(item?.querySelectorAll(focusable) ?? [])].find(
-        (control) => control.closest("[hidden]") === null
-      );
-      return first !== undefined && document.activeElement === first;
-    },
-    [testId, FOCUSABLE] as const
-  );
-}
-
-/** A small issue on which two questions wait on the reader, the second asked the newer. */
-async function seedTwoQuestions(): Promise<{ key: string; newer: string; older: string }> {
-  await createProject({ key: PROJECT, name: "What waits" });
-  const issue = await createIssue({ force: true, project: PROJECT, title: "Two questions wait" });
-  const older = await createAsk(
-    issue.key,
-    { question: "Which order does the list take?" },
-    asPlanner
-  );
-  const newer = await createAsk(
-    issue.key,
-    { question: "What does the line say when nothing waits?" },
-    asPlanner
-  );
-  return { key: issue.key, newer: newer.id, older: older.id };
-}
-
 test("an answer by keyboard puts the focus on the next item of what waits @dashboard-waits @phone", async ({
   browser,
 }) => {
@@ -1250,37 +1212,6 @@ test("an answer by keyboard puts the focus on the next item of what waits @dashb
   });
 });
 
-/** The tiles that wait on the asks, coverage and results reads, each with the line it says while
- *  they are held. */
-const HELD_TILES = [
-  ["met", "Loading which checks serve each statement and the checks' results…"],
-  ["passed", "Loading the checks' results…"],
-  ["questions", "Loading the questions…"],
-] as const;
-
-/** Holds Dashboard's reads of `key`'s open asks, coverage and results, and answers the one that
- *  lets them go. */
-async function holdCountReads(page: Page, key: string): Promise<() => void> {
-  const held = Promise.withResolvers<void>();
-  const issue = `/api/v1/issues/${key}`;
-  await page.route(
-    (url) =>
-      (url.pathname === `${issue}/asks` && url.search === "?state=open") ||
-      url.pathname === `${issue}/coverage` ||
-      url.pathname === `${issue}/results`,
-    async (route) => {
-      await held.promise;
-      await route.continue();
-    }
-  );
-  return held.resolve;
-}
-
-/** The tile named `name` among Progress's tiles: the box that draws its name. */
-function tileBox(progress: Locator, name: string): Locator {
-  return progress.locator(":scope > div > div").filter({ hasText: name });
-}
-
 // SLOW(>=2s): the whole Dashboard seed before one load of Dashboard's address, with three of its
 // reads held until each count's line is read.
 test("the counts say what they wait for and draw no number until the asks, coverage and results reads answer @dashboard-waits @phone", async ({
@@ -1292,7 +1223,7 @@ test("the counts say what they wait for and draw no number until the asks, cover
     await gotoIssue(page, presetPath(seed.key, "dashboard"));
     const waiting = waitingOf(issuePage(page));
     const progress = issuePage(page).getByRole("region", { exact: true, name: "Progress" });
-    const line = waiting.locator("[data-view-loading]");
+    const line = waiting.locator(VIEW_LOADING);
     await expect(line, "Waiting on you says nothing of the reads it waits for").toHaveText(
       "Loading the questions and which checks serve each statement…"
     );
@@ -1303,10 +1234,8 @@ test("the counts say what they wait for and draw no number until the asks, cover
     ).toHaveCount(0);
     for (const [tile, words] of HELD_TILES) {
       const box = tileBox(progress, TILES[tile]);
-      await expect(box.locator("[data-view-loading]"), `${TILES[tile]} says nothing`).toHaveText(
-        words
-      );
-      await expect(box.locator("[data-view-loading]")).toHaveAttribute("role", "status");
+      await expect(box.locator(VIEW_LOADING), `${TILES[tile]} says nothing`).toHaveText(words);
+      await expect(box.locator(VIEW_LOADING)).toHaveAttribute("role", "status");
       await expect(box.getByRole("meter"), `${TILES[tile]} draws a meter`).toHaveCount(0);
       await expect(box, `${TILES[tile]} draws a number`).not.toContainText(/\d+ \/ \d+/);
     }

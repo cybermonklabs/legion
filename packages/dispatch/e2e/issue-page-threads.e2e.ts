@@ -15,6 +15,7 @@ import {
   PRESET_NAMES,
   wordsIn,
 } from "../web/src/features/issue-page/page-words";
+import { VIEW_LOADING } from "../web/src/features/issue-page/view-loading-line";
 import { buildIssuePath } from "../web/src/features/refs/routes";
 import { compareTimestamps } from "../web/src/lib/timestamps";
 import {
@@ -2580,11 +2581,9 @@ test("Threads says it loads the threads while its rows and marks reads are held,
         await route.continue();
       }
     );
-    await page.goto(threadsPath(seed.key));
-    await expect(issuePage(page), `${threadsPath(seed.key)} drew no [data-issue-page]`).toHaveCount(
-      1
-    );
-    const line = threadsList(page).locator("[data-view-loading]");
+    // The Threads region is drawn once the issue has answered, which no held read holds back.
+    await loadThreads(page, seed.key);
+    const line = threadsList(page).locator(VIEW_LOADING);
     await expect(line, "Threads says nothing while its rows and marks reads are held").toHaveText(
       "Loading the threads…"
     );

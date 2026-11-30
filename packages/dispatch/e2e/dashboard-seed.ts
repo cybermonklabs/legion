@@ -43,7 +43,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { awaitBlockAsk, pause } from "./issue-layout-seed-support";
+import { awaitBlockAsk, PROJECT, pause } from "./issue-layout-seed-support";
 import { LEGION_PROJECT } from "./legion-seed";
 import { seedLegionState as writeLegionState } from "./legion-state-seed";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
@@ -262,6 +262,24 @@ export async function seedQuietIssue(): Promise<string> {
     title: "An issue Legion does not run",
   });
   return issue.key;
+}
+
+/** A small issue on which two questions wait on the reader, the second asked the newer: the
+ *  rows of the focus after an answer read it on both pages (dispatch://INFRA-6626 R1). */
+export async function seedTwoQuestions(): Promise<{ key: string; newer: string; older: string }> {
+  await createProject({ key: PROJECT, name: "What waits" });
+  const issue = await createIssue({ force: true, project: PROJECT, title: "Two questions wait" });
+  const older = await createAsk(
+    issue.key,
+    { question: "Which order does the list take?" },
+    asPlanner
+  );
+  const newer = await createAsk(
+    issue.key,
+    { question: "What does the line say when nothing waits?" },
+    asPlanner
+  );
+  return { key: issue.key, newer: newer.id, older: older.id };
 }
 
 /** The kinds of what waits on the reader, as Dashboard's items name them. */

@@ -41,20 +41,27 @@ export interface ReadStanding {
   readonly state: "answered" | "failed" | "out";
   /** Reads that read alone again (the query's `refetch`), and nothing else. */
   readonly retry: () => void;
-  /** Whether the read runs again (`isFetching`), while its Retry reads busy. */
+  /** Whether the failed read runs again (`isFetching`), while its Retry reads busy. Like
+   *  `failure`, it carries meaning for a failed read alone: for any other it is false, and the
+   *  query's field is not read, so a read again of an answered read draws Dashboard nothing
+   *  anew. */
   readonly retrying: boolean;
-  /** The read's own count of failures (`errorUpdateCount`), which keys its failed line's alert,
-   *  so a screen reader says each failure again. */
+  /** The failed read's own count of failures (`errorUpdateCount`), which keys its line's alert,
+   *  so a screen reader says each failure again. It carries meaning for a failed read alone: for
+   *  any other it is 0, and the query's field is not read. */
   readonly failure: number;
 }
 
-/** How `query` stands (`ReadStanding`). */
+/** How `query` stands (`ReadStanding`). Its state is read first, and the fields of a failed read
+ *  only for a failed read: a query's result tracks the fields its observer reads. */
 export function readStanding(query: QueryRead): ReadStanding {
+  const state = query.data !== undefined ? "answered" : query.isError ? "failed" : "out";
+  const failed = state === "failed";
   return {
-    failure: query.errorUpdateCount,
+    failure: failed ? query.errorUpdateCount : 0,
     retry: () => void query.refetch(),
-    retrying: query.isFetching,
-    state: query.data !== undefined ? "answered" : query.isError ? "failed" : "out",
+    retrying: failed && query.isFetching,
+    state,
   };
 }
 

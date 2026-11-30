@@ -69,10 +69,8 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
   const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH });
   const results = useQuery({ ...issueResultsQuery(issueKey), ...EVENT_FRESH });
   const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH });
-  // The list counts and draws once each read its items come from has answered (`loaded`), so no
-  // item is drawn that leaves, and no count stands, as a read lands.
   const waiting = useWaitingItems(issueKey);
-  const { items, loaded } = waiting;
+  const { items } = waiting;
   // How each read a count is made from stands, so each count's place says which reads it waits
   // for or which failed, until it can draw its number (dispatch://INFRA-6626 R2).
   const standings: ReadStandings = {
@@ -86,6 +84,10 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
     viewer: readStanding(waiting.reads.viewer),
   };
   const decisionsDocument = decisionsDocumentId(issue.data?.artifacts, decisions.data);
+  // The list counts and draws once each read its items come from has answered (`loaded`), so no
+  // item is drawn that leaves, and no count stands, as a read lands.
+  const wait = countWait(waitingReads(decisionsDocument), standings);
+  const loaded = wait.kind === "drawn";
   const [drawn, setDrawn] = useState(WAITING_STEP);
   // The header's count walks this list, one press after the other (dispatch://INFRA-3940 R5): it
   // is told how many items are drawn, to draw the next five when a press goes past the fifth, and
@@ -170,7 +172,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
             onMore={() => setDrawn((count) => count + WAITING_STEP)}
             page={page}
             viewer={viewer.data?.login}
-            wait={countWait(waitingReads(decisionsDocument), standings)}
+            wait={wait}
           />
           {issue.data === undefined ? null : (
             <Tiles
