@@ -136,6 +136,10 @@ const queuedMark = "Merge queue entry UNMERGEABLE at"
 // record name.
 const queuedTaskID = "t1"
 
+// queuedStepsReaderSession is the session of the shell queuedSeedSteps reads the step records
+// back in, an omp session's shell as a pane's is (cliShell).
+const queuedStepsReaderSession = "ses_merger_queued_steps_reader"
+
 // queuedSpec is the root issue's spec on Dispatch: the pull request's own words.
 const queuedSpec = "# " + queuedTitle + "\n\n## Summary\n\n" + queuedBody + "\n"
 
@@ -377,9 +381,14 @@ func (r *sessionsRun) queuedLinkWorkspace(member *sessionsMember, workspace stri
 // queuedSeedSteps writes Dispatch's record of each step of the merger's task, and of its retro,
 // each passed, as the daemon writes a run's record (outbox's publishStepRecord: PUT
 // /api/v1/issues/{key}/steps/{id} as the daemon's own session, under the id workflow.StepID
-// derives for the run), and reads them back with the `dispatch` a pane runs, as the merger's step
-// 1 reads them. It answers why the run stops before its first turn where that read fails or does
-// not show each record passed, and "" where it does.
+// derives for the run), and reads them back with `dispatch steps --issue <key>`, as the merger's
+// step 1 reads them. The read runs the checkout's `dispatch`, first on this process's PATH as on a
+// pane's, in an omp session's shell (cliShell, session queuedStepsReaderSession) with the agent
+// bearer every other Dispatch read of the run sends (dispatchAgent), the token the panes' token
+// file holds, against the run's Dispatch alone: the shell keeps PATH alone of this process's
+// environment, so nothing of this pod's own Dispatch settings reaches it. It answers why the run
+// stops before its first turn where that read fails or does not show each record passed, and ""
+// where it does.
 func (r *sessionsRun) queuedSeedSteps(member *sessionsMember) string {
 	t := r.t
 	t.Helper()
@@ -409,16 +418,12 @@ func (r *sessionsRun) queuedSeedSteps(member *sessionsMember) string {
 		id := workflow.StepID(member.key, 1, record.StepPlace{Task: queuedTaskID, Kind: step.kind, Place: step.place}, 1)
 		r.dispatchAgent(http.MethodPut, "/api/v1/issues/"+member.key+"/steps/"+id, body, http.StatusOK, nil)
 	}
-	// The checkout's `dispatch`, first on this process's PATH as on a pane's, against the run's
-	// Dispatch alone: nothing of this pod's own Dispatch settings reaches it.
-	command := exec.Command("dispatch", "steps", "--issue", member.key)
-	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "LANG=C.UTF-8",
-		"DISPATCH_URL=" + r.s.dispatch.base, "DISPATCH_TOKEN_FILE=" + r.cfg.DispatchTokenFile}
-	out, err := command.CombinedOutput()
-	said := strings.TrimSpace(string(out))
+	out, code := cliShell{t: t, dir: t.TempDir(), session: queuedStepsReaderSession, base: r.s.dispatch.base, token: r.s.dispatch.token}.
+		run(nil, "dispatch", "steps", "--issue", member.key)
+	said := strings.TrimSpace(string(out.stdout) + string(out.stderr))
 	r.note("dispatch steps --issue %s, the merger's step 1 read:\n%s", member.key, indentOutput(said))
-	if err != nil {
-		return fmt.Sprintf("dispatch steps --issue %s failed (%v), so the merger would read no step of its task", member.key, err)
+	if code != 0 {
+		return fmt.Sprintf("dispatch steps --issue %s failed (exit status %d), so the merger would read no step of its task", member.key, code)
 	}
 	lines := strings.Split(said, "\n")
 	for _, step := range steps {
