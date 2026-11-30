@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -14,15 +15,18 @@ import (
 // resolves once. The server is mounted on a recording mux, which keeps every pattern register
 // mounts, and each row of the table among them is served one request, GET and writes alike, as a
 // signed-in person, naming keys nobody holds and carrying an empty body. withViewer runs before
-// the id prefixes are resolved and before any handler's own refusal, so the server's count of
-// viewer resolutions (server.viewerResolutions) must rise by exactly one for each request; the test
-// lists each route where it did not. The two websockets mounted beside the table resolve their
-// viewer at the upgrade (plan D11) and are no row of it.
+// the id prefixes are resolved and before any handler's own refusal, and its resolution is one
+// statement, access.VisibleProjectsSQL, on the system store it resolves on (access.Resolve), which
+// no other code of a request sends: the server's system store is traced, and the statements of
+// that resolution each request sends must be exactly one; the test lists each route where they
+// were not. The two websockets mounted beside the table resolve their viewer at the upgrade (plan
+// D11) and are no row of it.
 func TestEveryRouteResolvesItsViewer(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedPeople(t, database, rlsOwner)
-	s := newRLSServer(t, database, rlsServerConfig{})
+	recorder := &storetest.StatementRecorder{}
+	s := newRLSServer(t, database, rlsServerConfig{system: storetest.TracedStore(t, database, recorder)})
 	rows := map[string]bool{}
 	for _, route := range s.served.routes() {
 		rows[route.Method+" "+route.Pattern] = true
@@ -35,9 +39,9 @@ func TestEveryRouteResolvesItsViewer(t *testing.T) {
 		}
 		method, path, _ := strings.Cut(pattern, " ")
 		request := withPerson(httptest.NewRequest(method, routeProbePath(path), nil), rlsOwner)
-		before := s.served.viewerResolutions.Load()
+		before := len(recorder.Statements())
 		s.serve(t, request)
-		if resolved := s.served.viewerResolutions.Load() - before; resolved != 1 {
+		if resolved := viewerResolutions(recorder.Statements()[before:]); resolved != 1 {
 			missed = append(missed, fmt.Sprintf("%s (%d)", pattern, resolved))
 		}
 		served++
@@ -49,4 +53,16 @@ func TestEveryRouteResolvesItsViewer(t *testing.T) {
 		t.Errorf("%d of %d routes did not resolve their viewer exactly once for one request (resolutions in brackets):\n  %s",
 			len(missed), served, strings.Join(missed, "\n  "))
 	}
+}
+
+// viewerResolutions counts the viewer resolutions among statements: each is one statement of
+// access.VisibleProjectsSQL (access.Resolve).
+func viewerResolutions(statements []string) int {
+	count := 0
+	for _, statement := range statements {
+		if statement == access.VisibleProjectsSQL() {
+			count++
+		}
+	}
+	return count
 }

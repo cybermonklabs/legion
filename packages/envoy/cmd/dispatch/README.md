@@ -2493,7 +2493,7 @@ So a statement sent past the settings, on a bare connection of the request pool,
 The two builds of a release share these names ("Two builds at once", above).
 
 **The role, `dispatch_app`.**
-Migration `20261130162127_dispatch_app_role` makes it `NOLOGIN NOBYPASSRLS NOINHERIT`, where no database of the cluster has made it yet, and grants it to the migrating login `with set true, inherit false`.
+Migration `20261130181128_dispatch_app_role` makes it `NOLOGIN NOBYPASSRLS NOINHERIT`, where no database of the cluster has made it yet, and grants it to the migrating login `with set true, inherit false`.
 So the login may `set role dispatch_app`, and never holds the role's privileges as its own.
 The role reads and writes every table and uses every sequence of schema `public`, and default privileges give it the same on each table and sequence a later migration makes.
 It holds no privilege on `search_coverage_counts`, `search_coverage_deltas` and `search_coverage_filled`, nor on the deltas' sequence: they count every project, and only the release before this one uses them (`20261128230939`, below).
@@ -2581,7 +2581,8 @@ A migration that states the view again replaces its options, so it states `secur
 `graph_edge_links`, which that migration makes `security_invoker` too, holds the six arms of `graph_edges` whose edge kind is a column (`refs`, the four tables of block links, and the tuples), word for word, so a keyed read of an edge's end compares text columns of their own tables.
 
 **The migrations of row security.**
-Each changes no value a reader had, and its census answers `0`, with its reason in a comment:
+Each changes no value a reader had, and its census gives its reason in a comment;
+each census answers `0` but the two of `issues_repo_lower`, which count the issues whose repository is not lower case:
 
 - `20261128155912_limited_members_through_groups` replaces `session_content_visible`: a group admits a limited member as a direct listing does.
 
@@ -2599,7 +2600,18 @@ Each changes no value a reader had, and its census answers `0`, with its reason 
 - `20261129162727`, `20261129162728` and `20261129162729` index `components (project_key, parent)`, `component_depends (project_key, to_id)` and `issue_component_members (project_key, component_id)`, and `20261129165555`, `20261129165556` and `20261129165557` index `ask_block_refs`, `comment_block_refs` and `message_block_refs` on `(to_kind, to_id, <item>_id)`.
   Each is `-- pgmigrate:non-transactional` with one `create index concurrently if not exists` alone, so no build holds `SHARE` on a component or block-link table against the writes of the release before this one.
 
-- `20261130162127_dispatch_app_role`, the role above, last.
+- `20261130181114_issues_repo_lower` adds `issues_repo_lower`, `check (repo = lower(repo))` on `issues`, `not valid`.
+  The repository rule (`dispatch_repo_visible`, `20261128165628`) compares a repository by the lower case form of the name it is given, and relies on both columns it reads holding that form: `projects.default_repo` by its own check, and `issues.repo` by `issues_repo_lower`.
+  The add is catalog-only and reads no row, so the census admits the migration at any table size, and it takes `ACCESS EXCLUSIVE` on `issues` for the moment it runs, under the runner's `lock_timeout`.
+  From then on Postgres tests the check on every row an insert or an update of `issues` writes, so a later write of an issue whose repository is not lower case would fail, and the census counts those issues.
+
+- `20261130181127_issues_repo_lower_validated` validates `issues_repo_lower` in a transaction of its own.
+  There `validate constraint` reads every row of `issues` under `SHARE UPDATE EXCLUSIVE`, which no read or write of an issue waits for; in `20261130181114`'s transaction it would read them under the add's `ACCESS EXCLUSIVE`, which a check is added `not valid` to avoid (below).
+  The read is not catalog-only, so the census holds `issues` to its size limit, and its census counts the issues whose repository is not lower case, each of which fails the validation.
+  Every writer of the release before this one already stores the lower case form (the API's `parseIssueRepo` through `refs.ExternalRepo`, then `renamedRepo`, and the boot's rename pass, whose rename targets `store.ReadRepoRenames` lowers), so that release runs beside the check unchanged.
+  Should either census count an issue, a migration that lowers those rows ships first.
+
+- `20261130181128_dispatch_app_role`, the role above, last.
 
 A migration added from now on is named `<UTC timestamp>_<name>.up.sql`, the timestamp the moment its author created it, `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`), with its census as `<same timestamp>_<name>.census.sql`.
 The numbered versions are the sequence the set grew up with;

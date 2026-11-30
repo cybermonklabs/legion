@@ -224,6 +224,7 @@ func newGatedServiceInstanceTo(t *testing.T, database *store.Store, logger *slog
 	gated := newGatedAppends(database, logger)
 	service := New(Deps{
 		Store:       database,
+		Request:     storetest.Request(t, database),
 		Persistence: gated,
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),

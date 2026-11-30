@@ -66,7 +66,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // speedCustomPlans is how many runs of a prepared statement on one connection Postgres plans for
@@ -736,13 +736,13 @@ func (s *speedTrace) takeRead() ([]speedStatement, int) {
 // statements, the same for every read: the viewer's resolution on the system store, which
 // withViewer makes once per request (access.Resolve), and what the request store sends around the
 // statements it runs under that viewer (store's viewer.go), the begin, the viewer's settings
-// (storetest.ViewerSettingsStatement) and the commit or rollback. Each takes a round trip of its
+// (store.ViewerSettingsStatement) and the commit or rollback. Each takes a round trip of its
 // own, and no handler sends one.
 func requestLayerStatement(sql string) bool {
 	text := strings.ToLower(strings.TrimSpace(sql))
 	return sql == access.VisibleProjectsSQL() ||
 		text == "begin" || strings.HasPrefix(text, "begin ") || text == "commit" || text == "rollback" ||
-		storetest.ViewerSettingsStatement(sql)
+		store.ViewerSettingsStatement(sql)
 }
 
 func (s *speedTrace) keep(ctx context.Context, sql string, arguments []any) {

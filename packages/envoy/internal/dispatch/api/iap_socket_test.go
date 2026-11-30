@@ -261,7 +261,7 @@ func newIAPDocumentRig(t *testing.T, heartbeat time.Duration, clk, judged clock.
 	rig := &iapDocumentRig{iap: newIAPSocketKeys(t, database, judged)}
 	rig.switched = newSwitchedIdentity(rig.iap.identity)
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker, Identity: rig.switched, Settle: time.Hour})
+	documents := docs.New(docs.Deps{Store: database, Request: storetest.Request(t, database), Events: broker, Identity: rig.switched, Settle: time.Hour})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
 	stores := testDeps(t, database)
 	deps, err := NewDeps(DepsInput{

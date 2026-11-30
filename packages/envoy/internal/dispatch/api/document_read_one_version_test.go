@@ -115,6 +115,7 @@ func newOneVersionReadFixture(t *testing.T) *oneVersionReadFixture {
 	// no version is written that a case did not make.
 	documents := docs.New(docs.Deps{
 		Store: database, Identity: headerIdentity(database), Origins: testOrigins, Settle: time.Hour, TestHooks: true,
+		Request: storetest.Request(t, database),
 	})
 	t.Cleanup(func() {
 		if err := documents.Shutdown(context.Background()); err != nil {

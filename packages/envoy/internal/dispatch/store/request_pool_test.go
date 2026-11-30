@@ -1392,6 +1392,40 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		asTheViewer("after AsOwner over a rule that failed")
 	})
 
+	// A context that ends inside fn ends before AsOwner's switch back is sent: pgx answers that
+	// statement on the client and sends nothing, so the transaction is still open, as the owner.
+	// AsOwner rolls it back, so the caller's next statement on it, sent under a context that has not
+	// ended, is refused (pgx.ErrTxClosed) rather than run as the owner.
+	t.Run("as_owner_rolls_back_a_transaction_whose_context_ended_before_the_switch_back", func(t *testing.T) {
+		request := f.requestPool(t)
+		live := WithViewer(ctx, seesPublic)
+		ending, cancel := context.WithCancel(live)
+		defer cancel()
+		tx, err := request.Begin(ending)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(live)
+		var inside string
+		err = AsOwner(ending, tx, func(tx pgx.Tx) error {
+			if err := tx.QueryRow(ending, `select current_user::text`).Scan(&inside); err != nil {
+				return err
+			}
+			cancel()
+			return nil
+		})
+		if inside != f.login {
+			t.Fatalf("inside AsOwner the rule ran as %q, want the owner %s: the case needs a transaction AsOwner switches", inside, f.login)
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("AsOwner whose context ended inside the rule answered %v, want the switch back's failure, context.Canceled", err)
+		}
+		var after string
+		if err := tx.QueryRow(live, `select current_user::text`).Scan(&after); !errors.Is(err, pgx.ErrTxClosed) {
+			t.Errorf("after AsOwner failed to put %s back, the next statement on its transaction ran as %q (%v), want it refused with pgx.ErrTxClosed: the transaction rolled back, not left open as the owner", requestRole, after, err)
+		}
+	})
+
 	// AsOwner decides whether to switch the role by the settings its transaction began with:
 	// dispatch.viewer_open true and dispatch.viewer_private false, which every policy's first two
 	// arms read (dispatch_viewer_open() and not dispatch_viewer_private()), pass every row to

@@ -764,6 +764,115 @@ func armTexts(arms []graphViewArm) []string {
 	return texts
 }
 
+// typedEdgeArms is the one table of graph_edges' arms with a typed end, which refs.Edges' keyed
+// reads (edgesAt) and the backlink count's typed arms (typedBacklinkArm) both read, so it is held
+// to the view's own text as backlinkArms and graph_edge_links are: graph_edges' text, parsed back
+// into one arm per top-level UNION ALL (parseGraphViewArms), gives every arm whose from_id or to_id
+// the view writes as a cast or a concatenation, in the view's order, and each must be the arm of
+// typedEdgeArms at its place, in its kinds, the relation it reads first, which of its ends are
+// typed (the ends typedEdgeArms keys), and the words of its from_id, to_id and created_at and of
+// its own predicates (typedArmWords). The joins are not compared: typedEdgeArms reads a join on a
+// computed expression through a sub-select of its own (typedEdgeArm.computed), which the view
+// writes as a lateral, and the keyed reads' plan rows hold what those joins read.
+func TestTheTypedEdgeArmsAreTheViewsArmsWithATypedEnd(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	var definition string
+	if err := database.Pool.QueryRow(context.Background(),
+		`select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
+		t.Fatalf("read the graph_edges definition: %v", err)
+	}
+	arms := parseGraphViewArms(t, definition)
+	texts := strings.Split(strings.TrimSuffix(strings.TrimRight(definition, "\n"), ";"), "\nUNION ALL\n")
+	if len(texts) != len(arms) {
+		t.Fatalf("graph_edges splits into %d arms' texts and %d arms", len(texts), len(arms))
+	}
+	var viewed []string
+	for index, arm := range arms {
+		items, where := viewArmItemsAndPredicates(t, index, texts[index])
+		fromID, toID, createdAt := items[1], items[4], items[5]
+		fromTyped, toTyped := typedArmItem(fromID), typedArmItem(toID)
+		if !fromTyped && !toTyped {
+			continue
+		}
+		viewed = append(viewed, armWordsLine(arm.fromKind, arm.kind, arm.toKind, arm.table, fromTyped, toTyped, fromID, toID, createdAt, where))
+	}
+	declared := make([]string, 0, len(typedEdgeArms))
+	for _, arm := range typedEdgeArms {
+		table, _, _ := strings.Cut(arm.table, " ")
+		declared = append(declared, armWordsLine(arm.fromKind, arm.kind, arm.toKind, table, arm.fromKey.keyed(), arm.toKey.keyed(),
+			arm.fromID, arm.toID, arm.createdAt, arm.where))
+	}
+	if !slices.Equal(declared, viewed) {
+		t.Errorf("typedEdgeArms is not graph_edges' arms with a typed end, in the view's order.\nthe view:\n  %s\ntypedEdgeArms:\n  %s\n"+
+			"Change typedEdgeArms (refs/graph.go) with the view: refs.Edges, refs.ReferencedBy and the backlink count read it.",
+			strings.Join(viewed, "\n  "), strings.Join(declared, "\n  "))
+	}
+}
+
+// viewArmItemsAndPredicates is the seven select items of one arm of pg_get_viewdef's
+// pretty-printed graph_edges, each without the trailing comma and the name it fills (` AS <name>`),
+// and the arm's own predicates: its top-level WHERE, which that form opens at two spaces' indent
+// and continues on every line after it, empty for an arm with none.
+func viewArmItemsAndPredicates(t *testing.T, index int, text string) ([]string, string) {
+	t.Helper()
+	lines := strings.Split(text, "\n")
+	items := []string{strings.TrimPrefix(lines[0], " SELECT ")}
+	where := ""
+	for at, line := range lines[1:] {
+		if strings.HasPrefix(line, "   FROM ") {
+			for _, rest := range lines[1+at:] {
+				if predicate, found := strings.CutPrefix(rest, "  WHERE "); found {
+					where = predicate
+				} else if where != "" {
+					where += " " + rest
+				}
+			}
+			break
+		}
+		items = append(items, strings.TrimPrefix(line, "    "))
+	}
+	if len(items) != 7 {
+		t.Fatalf("arm %d of graph_edges selects %d items; want the view's 7:\n%s", index+1, len(items), text)
+	}
+	for position, item := range items {
+		items[position] = armItemName.ReplaceAllString(strings.TrimSuffix(item, ","), "")
+	}
+	return items, where
+}
+
+// typedArmItem reports whether a select item of graph_edges writes a typed end: a cast to text of
+// a typed column (an item's uuid) or a concatenation of a component's project and id.
+func typedArmItem(item string) bool {
+	return strings.Contains(item, "::") || strings.Contains(item, "||")
+}
+
+// armWordsLine is one typed arm as the words the view's text and typedEdgeArms are both read to
+// (armWords).
+func armWordsLine(fromKind, kind, toKind, table string, fromTyped, toTyped bool, fromID, toID, createdAt, where string) string {
+	return fmt.Sprintf("%s %s %s, from %s, typed from %t to %t, from_id %q, to_id %q, created_at %q, where %q",
+		fromKind, kind, toKind, table, fromTyped, toTyped, armWords(fromID), armWords(toID), armWords(createdAt), armWords(where))
+}
+
+// armItemName matches the name a select item fills (` AS <name>`); armQualifier the alias or
+// relation a column is qualified with; armLiteralCast a string literal's cast to text, which the
+// catalogue prints and the Go text leaves out.
+var (
+	armItemName    = regexp.MustCompile(` AS \w+$`)
+	armQualifier   = regexp.MustCompile(`\b[a-z_][a-z0-9_]*\.`)
+	armLiteralCast = regexp.MustCompile(`('[^']*')::text`)
+)
+
+// armWords is SQL as words the catalogue's text and typedEdgeArms' are both read to: lower case,
+// each literal's ::text cast, each column's qualifier, each identifier's quotes (the catalogue
+// quotes a keyword, "position") and every parenthesis taken out, and the spaces between the words
+// made one.
+func armWords(sql string) string {
+	words := armLiteralCast.ReplaceAllString(strings.ToLower(sql), "$1")
+	words = armQualifier.ReplaceAllString(strings.ReplaceAll(words, `"`, ""), "")
+	return strings.Join(strings.Fields(strings.NewReplacer("(", " ", ")", " ").Replace(words)), " ")
+}
+
 // armLiteralItem matches a select item that writes a literal, `'<value>'::text AS <name>`, and
 // armColumnItem one that selects a column, `<alias>.<name>`. A select item of graph_edges is one
 // or the other; anything else fails the parse rather than passing as a shape it did not read.

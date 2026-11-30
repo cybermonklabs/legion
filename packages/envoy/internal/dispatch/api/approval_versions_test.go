@@ -614,6 +614,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 			doc.documentService = docs.New(docs.Deps{
 				Store: database, Events: doc.broker, Settle: settle,
 				Identity: headerIdentity(database),
+				Request:  storetest.Request(t, database),
 			})
 			t.Cleanup(func() { _ = doc.documentService.Shutdown(context.Background()) })
 			return doc.documentService

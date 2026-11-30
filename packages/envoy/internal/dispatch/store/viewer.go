@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -91,6 +92,12 @@ func RequireViewer(ctx context.Context) error {
 	return nil
 }
 
+// viewerSeesSetting opens the viewer's part of the settings statement (viewerSettingsSelect): the
+// set of its first setting, dispatch.viewer_sees, up to its value. Every form of the settings
+// statement carries it, and so does the begin of a transaction begun with the settings written in
+// (beginWith), which writes a literal where the statement holds $1 (ViewerSettingsStatement).
+const viewerSeesSetting = `set_config('dispatch.viewer_sees', `
+
 // viewerSettingsSelect is the viewer's part of the settings statement each transaction of a
 // request pool begins with (plan D2), each setting local to the transaction: the projects the
 // viewer sees, joined with commas; its person; whether it is open; its session; whether the
@@ -98,9 +105,18 @@ func RequireViewer(ctx context.Context) error {
 // the empty string for a viewer that carries none. The D2 reader functions (dispatch_viewer_sees
 // and the rest) are the only readers of these names, and a transaction that set none of them reads
 // each one's fail-closed default.
-const viewerSettingsSelect = `set_config('dispatch.viewer_sees', $1, true), set_config('dispatch.viewer_person', $2, true), ` +
+const viewerSettingsSelect = viewerSeesSetting + `$1, true), set_config('dispatch.viewer_person', $2, true), ` +
 	`set_config('dispatch.viewer_open', $3, true), set_config('dispatch.viewer_session', $4, true), ` +
 	`set_config('dispatch.viewer_private', $5, true), set_config('dispatch.viewer_credential', $6, true)`
+
+// ViewerSettingsStatement reports whether sql sends a viewer's settings (plan D2): the settings
+// statement of a request pool in any of its forms (settingsSQL), as a pipeline carries it
+// (sendPipeline), or the begin of a transaction the pool opens under a viewer, which carries them
+// written in (beginWith). A test that reads what a request pool sent finds the viewer's settings
+// by it, so what it finds moves with the statement.
+func ViewerSettingsStatement(sql string) bool {
+	return strings.Contains(sql, viewerSeesSetting)
+}
 
 // The index of each of the viewer's settings among the values of its settings statement
 // (viewerSettings.values), $1 to $6 in viewerSettingsSelect's order: settingValues writes each,
@@ -154,11 +170,11 @@ var settingsSQL = [settingsForms]string{
 }
 
 // viewerSettings is one viewer's settings statement, as a request pool sends it first in each
-// transaction it opens under that viewer: sql, the statement of the pool's form (settingsSQL), the
-// value of each of its placeholders, $1 to $6, in order, and whether the viewer reads every row
-// by the policies' fast path (readsEveryRow).
+// transaction it opens under that viewer: form, which of the statements of settingsSQL it is, the
+// value of each of its placeholders, $1 to $settingCount, in order, and whether the viewer reads
+// every row by the policies' fast path (readsEveryRow).
 type viewerSettings struct {
-	sql      string
+	form     settingsForm
 	values   [settingCount]string
 	everyRow bool
 }
@@ -182,8 +198,8 @@ func newViewerContext(viewer model.Viewer) *viewerContext {
 		return viewed
 	}
 	everyRow := viewer.ReadsEveryRow()
-	for form := range viewed.settings {
-		viewed.settings[form] = viewerSettings{sql: settingsSQL[form], values: values, everyRow: everyRow}
+	for form := range settingsForms {
+		viewed.settings[form] = viewerSettings{form: form, values: values, everyRow: everyRow}
 	}
 	return viewed
 }
@@ -229,7 +245,7 @@ func settingValues(viewer model.Viewer) ([settingCount]string, error) {
 // pipeline carries it in (sendPipeline).
 func (s *viewerSettings) queue(batch *pgx.Batch) {
 	values := &s.values
-	batch.Queue(s.sql, values[settingSees], values[settingPerson], values[settingOpen],
+	batch.Queue(settingsSQL[s.form], values[settingSees], values[settingPerson], values[settingOpen],
 		values[settingSession], values[settingPrivate], values[settingCredential])
 }
 
@@ -239,22 +255,24 @@ func (s *viewerSettings) queue(batch *pgx.Batch) {
 // round trip. A begin query has no arguments, and pgx sends a statement with none by the simple
 // protocol (pgx.Conn.BeginTx sends it through pgx.Conn.Exec), which runs each statement of the
 // query in turn and answers the first error; the begin leaves the transaction open past the query.
+// Each placeholder, $1 to $settingCount, is one digit.
 func (s *viewerSettings) beginWith(options pgx.TxOptions) string {
+	sql := settingsSQL[s.form]
 	var query strings.Builder
-	size := 64 + len(s.sql)
+	size := 64 + len(sql)
 	for _, value := range s.values {
 		size += 2 * len(value)
 	}
 	query.Grow(size)
 	writeBegin(&query, options)
 	query.WriteString("; ")
-	for index := 0; index < len(s.sql); index++ {
-		if s.sql[index] == '$' && index+1 < len(s.sql) && s.sql[index+1] >= '1' && s.sql[index+1] <= '6' {
-			quoteLiteral(&query, s.values[s.sql[index+1]-'1'])
+	for index := 0; index < len(sql); index++ {
+		if sql[index] == '$' && index+1 < len(sql) && sql[index+1] >= '1' && sql[index+1] < '1'+settingCount {
+			quoteLiteral(&query, s.values[sql[index+1]-'1'])
 			index++
 			continue
 		}
-		query.WriteByte(s.sql[index])
+		query.WriteByte(sql[index])
 	}
 	return query.String()
 }
@@ -361,6 +379,13 @@ type statementPipeline struct {
 	err     error
 }
 
+// pipelineBegin and pipelineCommit are the begin and the commit a request pool's pipeline sends
+// around the viewer's settings and its caller's statements (sendPipeline, RequestPipeline).
+const (
+	pipelineBegin  = "begin"
+	pipelineCommit = "commit"
+)
+
 // sendPipeline takes a connection of p and sends on it, as one batch, the begin, settings, the
 // caller's statements queued and the commit, and reads the begin's and the settings' results, so
 // what is left to read is the caller's results and then the commit's. A begin or settings that fail
@@ -371,10 +396,10 @@ func (p *Pool) sendPipeline(ctx context.Context, settings *viewerSettings, queue
 		return nil, err
 	}
 	batch := &pgx.Batch{QueuedQueries: make([]*pgx.QueuedQuery, 0, len(queued)+3)}
-	batch.Queue("begin")
+	batch.Queue(pipelineBegin)
 	settings.queue(batch)
 	batch.QueuedQueries = append(batch.QueuedQueries, queued...)
-	batch.Queue("commit")
+	batch.Queue(pipelineCommit)
 	pipeline := &statementPipeline{ctx: ctx, conn: conn, results: conn.SendBatch(ctx, batch)}
 	if _, err := pipeline.results.Exec(); err != nil {
 		pipeline.end(err)
@@ -385,6 +410,22 @@ func (p *Pool) sendPipeline(ctx context.Context, settings *viewerSettings, queue
 		return nil, fmt.Errorf("store: send the viewer's settings: %w", err)
 	}
 	return pipeline, nil
+}
+
+// RequestPipeline is the statements batch's caller queued, and whether batch is a request pool's
+// pipeline (sendPipeline): the one round trip a request pool sends each statement of Query,
+// QueryRow and Exec, and each batch of SendBatch, under a viewer as, its begin, the viewer's
+// settings in one of their forms (settingsSQL) and its commit around the caller's statements. A
+// tracer handed such a batch (pgx.TraceBatchStartData) reads the caller's statements here, as main
+// sent them: one statement alone, or the caller's batch. A batch of any other sender answers its
+// own statements and false.
+func RequestPipeline(batch *pgx.Batch) ([]*pgx.QueuedQuery, bool) {
+	queued := batch.QueuedQueries
+	if len(queued) < 4 || queued[0].SQL != pipelineBegin || !slices.Contains(settingsSQL[:], queued[1].SQL) ||
+		queued[len(queued)-1].SQL != pipelineCommit {
+		return queued, false
+	}
+	return queued[2 : len(queued)-1], true
 }
 
 // end ends the pipeline once its caller's results are read, or left: the batch's Close reads what
@@ -709,9 +750,10 @@ func (b *statementBatch) Close() error {
 func (b *statementBatch) Tx() pgx.Tx { return nil }
 
 // runsAsRequestRole reports whether the transaction begun with s runs as RequestRole: its
-// settings statement is the request pool's, which sets the role first, local to the transaction.
+// settings statement is the request pool's (asRequestRole), which sets the role first, local to
+// the transaction.
 func (s *viewerSettings) runsAsRequestRole() bool {
-	return s != nil && s.sql == requestSettingsSQL
+	return s != nil && s.form == asRequestRole
 }
 
 // readsEveryRow reports whether the policies of a transaction begun with s pass every row to its
@@ -747,12 +789,14 @@ func trackedOf(tx pgx.Tx) *trackedTx {
 // transaction of the request role (a private project exists, or the viewer is not open) sets the
 // role to none, local to the transaction, so the role falls back to the session user, the login
 // that owns the tables; runs fn; sets RequestRole back, whatever fn answered; and reads
-// current_user again. A switch back that does not leave tx as RequestRole fails the transaction:
-// AsOwner rolls it back and answers the failure, so no later statement of the caller's runs as the
-// owner. fn sees the transaction's own uncommitted writes and takes no second connection. A switch
-// back that fails because fn left the transaction aborted answers fn's error with it: nothing runs
-// in an aborted transaction but its rollback. A rule that reads through AsOwner again, inside fn,
-// finds the owner role the outer call set and switches nothing.
+// current_user again. A switch back that fails, or that does not leave tx as RequestRole, fails
+// the transaction: AsOwner rolls it back and answers the failure, with fn's error where fn failed,
+// so no later statement of the caller's runs as the owner. A switch back fails where fn left the
+// transaction aborted, in which nothing runs but its rollback, and where ctx ended before it was
+// sent, which pgx answers on the client without sending it, so the transaction would stay open as
+// the owner's. fn sees the transaction's own uncommitted writes and takes no second connection. A
+// rule that reads through AsOwner again, inside fn, finds the owner role the outer call set and
+// switches nothing.
 //
 // Whether it switches is switchesToOwner's answer, which a write phase's owner section
 // (QueueAsOwner) reads too.
@@ -777,7 +821,8 @@ func AsOwner(ctx context.Context, tx pgx.Tx, fn func(tx pgx.Tx) error) error {
 	}
 	var back string
 	if err := tx.QueryRow(ctx, `select set_config('role', $1, true), current_user::text`, RequestRole).Scan(nil, &back); err != nil {
-		return errors.Join(ruleErr, fmt.Errorf("store: put %s back after a rule run as the owner: %w", RequestRole, err))
+		rollbackBounded(ctx, tx)
+		return errors.Join(ruleErr, fmt.Errorf("store: put %s back after a rule run as the owner: %w; the transaction is rolled back", RequestRole, err))
 	}
 	if back != RequestRole {
 		rollbackBounded(ctx, tx)
