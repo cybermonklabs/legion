@@ -329,10 +329,13 @@ type Request struct {
 // check reads each reply whole as its stream ends. A reply it refuses is asked for once more,
 // and the reply to that is the answer the stream carries and OnOutcome is told: where some of
 // the refused reply's answer had already streamed, a replace frame voids it first and the answer
-// starts again (answerRun.replace). A service that refuses that request with a 400, or answers
-// it with a reply that does not fit the schema, is asked the same again for prose, whose text
-// frames are the prose itself; the run then has no block, and reports the refusal. However it
-// ends, the run says the time of each of its steps in one log line as it returns (logSteps).
+// starts again (answerRun.replace). A replace frame likewise voids the answer an earlier model
+// call of the run wrote beside a read it called, where a later call's answer goes back on it
+// (beginAgain), so the stream carries the answer the run accepts and never words the model left
+// behind. A service that refuses that request with a 400, or answers it with a reply that does
+// not fit the schema, is asked the same again for prose, whose text frames are the prose itself;
+// the run then has no block, and reports the refusal. However it ends, the run says the time of
+// each of its steps in one log line as it returns (logSteps).
 func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) error) error {
 	started := time.Now()
 	run := &answerRun{
@@ -406,8 +409,10 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 			var final Final
 			_ = json.Unmarshal(result.Value, &final)
 			// The reader is given the answer whole: whatever of it the snapshots had not
-			// fed the filter, the whole of an answer withheld kept among it, is fed now.
-			// The error is emit's, which run.send kept.
+			// fed the filter, the whole of an answer withheld kept among it, is fed now,
+			// from its first byte where it goes back on words a finished model call left
+			// (beginAgain). The error is emit's, which run.send kept.
+			run.beginAgain(filter, final.Answer, true)
 			if err := run.grow(filter, final.Answer); err != nil {
 				return err
 			}
@@ -587,9 +592,12 @@ type answerRun struct {
 	// filter reads it. The filter holds this same map, so a hit a later search found is citable.
 	citations map[string]Hit
 	// fed is the answer as the filter has been given it so far: the answer property's text
-	// across the structured reply's snapshots, or the prose's. replace empties it where the
-	// check refused a reply whose answer had begun to stream.
-	fed strings.Builder
+	// across the structured reply's snapshots, or the prose's. restart empties it where the
+	// check refused a reply whose answer had begun to stream, and where a later model call's
+	// answer goes back on it. fedEnded says a model call that has since ended wrote it
+	// (answerEnded), and the answer has not grown since.
+	fed      strings.Builder
+	fedEnded bool
 	// searches counts the searches made, the seeding search included; runesLeft is what is left
 	// of the run's body budget, and spent says it is gone, so the hits after the first body that
 	// did not fit are named to the model without one.
@@ -699,10 +707,15 @@ func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadlin
 			var partial struct {
 				Answer *string `json:"answer"`
 			}
-			if json.Unmarshal(snapshot, &partial) != nil || partial.Answer == nil || r.withheld(*partial.Answer) {
+			if json.Unmarshal(snapshot, &partial) != nil || partial.Answer == nil {
 				return nil
 			}
-			return r.grow(filter, *partial.Answer)
+			answer := *partial.Answer
+			r.beginAgain(filter, answer, false)
+			if r.withheld(answer) {
+				return nil
+			}
+			return r.grow(filter, answer)
 		}
 	} else {
 		call.OnText = func(delta string) error { return r.write(filter, delta) }
@@ -712,6 +725,7 @@ func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadlin
 		settled.Add(1)
 		r.settle(step.Usage)
 		r.stepGiven(time.Now())
+		r.answerEnded()
 		return nil
 	}
 	r.beginAttempt()
@@ -958,7 +972,7 @@ func (r *answerRun) logSteps(ended, code string) {
 // grow feeds the filter what answer adds to the answer fed so far. A snapshot is the whole of
 // the object as far as the model has written it, so its answer is the last one's and more; one
 // that is not is a snapshot the model went back on, which the reader has already been given
-// what it can be given of.
+// what it can be given of, unless a later model call wrote it (beginAgain).
 func (r *answerRun) grow(filter *answerFilter, answer string) error {
 	r.mu.Lock()
 	fed := r.fed.String()
@@ -970,11 +984,12 @@ func (r *answerRun) grow(filter *answerFilter, answer string) error {
 	return r.write(filter, added)
 }
 
-// write feeds the filter one piece of the answer.
+// write feeds the filter one piece of the answer, which the model call in flight wrote.
 func (r *answerRun) write(filter *answerFilter, delta string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.fed.WriteString(delta)
+	r.fedEnded = false
 	return filter.Write(delta)
 }
 
@@ -985,28 +1000,62 @@ func (r *answerRun) answered() bool {
 	return r.fed.Len() > 0
 }
 
+// answerEnded marks the answer fed so far as written by a model call that has ended, as every
+// call but a run's last ends, by calling a tool (agentloop's OnStep).
+func (r *answerRun) answerEnded() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.fedEnded = r.fed.Len() > 0
+}
+
+// beginAgain starts the answer again where answer, the run's answer as far as the model has
+// written it, goes back on the answer fed so far, and a model call that has since ended wrote
+// that (answerEnded): the words a model wrote as its answer beside a read it called, which the
+// answer of the call after the read does not carry on. The reader is sent replace and answer is
+// then fed from its first byte (restart), so the reader is shown the answer the run accepts, the
+// one the check judges, and never the words a finished call left. A snapshot of the later call
+// that is still a start of those words may yet carry them on, and is waited past; the accepted
+// answer, which is whole (complete), goes back on them unless it extends them. Within one call a
+// snapshot that does not extend the one before is passed over, as grow passes it over.
+func (r *answerRun) beginAgain(filter *answerFilter, answer string, complete bool) {
+	r.mu.Lock()
+	fed := r.fed.String()
+	again := r.fedEnded && !strings.HasPrefix(answer, fed) && (complete || !strings.HasPrefix(fed, answer))
+	r.mu.Unlock()
+	if again {
+		r.restart(filter)
+	}
+}
+
 // replace starts the answer again where the check refused a reply some of whose answer had
 // reached the filter, and hands the refusal on. agentloop calls Check only where the run has an
 // ask, a model call and time left, so a refusal is always followed by one more ask, and before
-// that ask's first frame the reader is sent replace, which voids every text, item, cut, changed
-// and none frame of the run. The answer fed so far and all the filter holds of it are dropped, so
-// the next reply's answer is fed from its first byte and withheld judges it as a fresh answer. A
-// reply none of whose answer reached the filter is refused with no frame. AskAgain is 1, so the
-// reply asked again is checked no further, and a run replaces its answer once at most. A writer
-// that fails on the frame stops the run's calls, as a failed store read does, since a refusal
-// cannot end the run: Run hands that failure back.
+// that ask's first frame the reader is sent replace (restart). A reply none of whose answer
+// reached the filter is refused with no frame. AskAgain is 1, so the reply asked again is checked
+// no further, and a run's check replaces its answer once at most.
 func (r *answerRun) replace(filter *answerFilter, refusal error) error {
 	if refusal == nil || !r.answered() {
 		return refusal
 	}
+	r.restart(filter)
+	return refusal
+}
+
+// restart voids the answer that reached the reader: the reader is sent replace, which voids
+// every text, item, cut, changed and none frame of the run, and the answer fed so far and all the
+// filter holds of it are dropped, so the next answer is fed from its first byte and withheld
+// judges it as a fresh answer. A writer that fails on the frame stops the run's calls, as a
+// failed store read does, since neither a refusal nor a snapshot can end the run: Run hands that
+// failure back.
+func (r *answerRun) restart(filter *answerFilter) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.fed.Reset()
+	r.fedEnded = false
 	filter.reset()
 	if r.send(Replace()) != nil {
 		r.stop()
 	}
-	return refusal
 }
 
 // check is the structured call's check of its reply (agentloop.Request.Check). The server fills

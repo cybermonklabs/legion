@@ -580,6 +580,14 @@ func TestTheShortAnswerIsCheckedAgainstTheReadThatFillsItsBlock(t *testing.T) {
 			reads:   1,
 		},
 		{
+			name:    "an answer that names the read it made, and none of its counts, beside the chart that read fills",
+			replies: []goingtest.Reply{read, reply("Calling read_progress for DEMO.", chart), reply(counts, chart)},
+			askedAt: 2,
+			again:   "Your answer gives none of the counts the question asks for, and the read you made in this run that fills the block you drew, " + source + ", holds them: write the answer with the counts that read holds.",
+			answer:  counts,
+			reads:   1,
+		},
+		{
 			name:    "the counts beside a chart whose read holds them",
 			replies: []goingtest.Reply{read, reply(counts, chart)},
 			askedAt: -1,
@@ -693,6 +701,64 @@ func TestTheShortAnswerBesideAChartItsReadCannotFillGivesTheCounts(t *testing.T)
 	// The text frames escape every punctuation byte, the full stop among them.
 	if got, want := stream.answer(), strings.ReplaceAll(counts, ".", `\.`); got != want {
 		t.Errorf("the reader was shown %q as the answer, want the reply with the counts alone, %q", got, want)
+	}
+}
+
+// TestTheShortAnswerBeginsAgainWhereALaterCallGoesBackOnWhatStreamed: the words a model writes as
+// its answer beside a read it calls, such as "Calling read_progress for DEMO.", stream as that
+// call writes them, and the call after the read writes the answer anew, with the read's counts,
+// which does not carry those words on. The check judges that later answer and accepts it, so it
+// asks nothing again; the run sends one replace frame as that answer begins, and the reader is
+// shown the answer the run accepted alone, never the words the first call left. A later answer
+// that carries the earlier words on streams on from them, with no replace frame.
+func TestTheShortAnswerBeginsAgainWhereALaterCallGoesBackOnWhatStreamed(t *testing.T) {
+	const (
+		words  = "Show a chart of the DEMO project's issues by status."
+		counts = "DEMO has 3 issues in progress and 2 done."
+	)
+	chart := goingtest.Block{Kind: going.BlockChart, Title: "DEMO by status",
+		Spec: `{"source":"read_progress","params":{"project":"DEMO"},"table":"statuses","x":"status","y":"count"}`}
+	read := []goingtest.ToolCall{{ID: "call_read", Name: going.ReadProgress, Arguments: `{"project":"DEMO"}`}}
+	for _, c := range []struct {
+		name string
+		// first is the answer the first call writes beside its read.
+		first    string
+		replaced bool
+	}{
+		{name: "words the answer after the read goes back on are replaced", first: "Calling read_progress for DEMO.", replaced: true},
+		{name: "words the answer after the read carries on stream on", first: "DEMO has"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			model := goingtest.NewModel(t,
+				goingtest.Reply{Final: &goingtest.Final{Answer: c.first, Block: chart}, ToolCalls: read, Chunk: 5},
+				goingtest.Reply{Final: &goingtest.Final{Answer: counts, Block: chart}, Chunk: 5})
+			answerer := testAnswerer(t, model, going.AnswererConfig{})
+			stream := &answerStream{}
+			request := testReads().request(words, stream)
+			request.Reads = map[string]going.ReadFunc{going.ReadProgress: func(context.Context, json.RawMessage) (going.Read, error) {
+				return going.Read{Tables: map[string][]map[string]any{"statuses": {
+					{"status": "in_progress", "count": 3},
+					{"status": "done", "count": 2},
+				}}}, nil
+			}}
+			if err := answerer.Run(t.Context(), request, stream.emit); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+
+			stream.ended(t)
+			if got := model.Calls(); got != 2 {
+				t.Fatalf("model served %d calls, want 2: the read, then the answer the check accepts", got)
+			}
+			stream.replaced(t, c.replaced)
+			// The text frames escape every punctuation byte, the full stop among them.
+			if got, want := stream.answer(), strings.ReplaceAll(counts, ".", `\.`); got != want {
+				t.Errorf("the reader was shown %q as the answer, want the reply the run accepted alone, %q", got, want)
+			}
+			outcome := stream.reported(t)
+			if outcome.StructuredOutput != going.StructuredOutputAccepted || outcome.Final == nil || outcome.Final.Answer != counts {
+				t.Errorf("outcome = %+v, want the reply %q accepted", outcome, counts)
+			}
+		})
 	}
 }
 

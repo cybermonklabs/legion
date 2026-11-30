@@ -57,11 +57,13 @@ export const GOING_EVENT_CHANGED = "changed";
  *  Generated into Go as `contracts.GoingEventNone`. */
 export const GOING_EVENT_NONE = "none";
 
-/** The frame saying the server's check refused the answer the frames before it carried, after
- *  some of its words had streamed: every `text`, `item`, `cut`, `changed` and `none` frame of the
- *  run before it is void, and the answer that follows, from its first word, is the one the
- *  server's check accepted or asked the model again for. A run sends it once at most, and a run
- *  whose refused answer had not begun to stream sends none.
+/** The frame saying the answer the frames before it carried is void, after some of its words had
+ *  streamed: every `text`, `item`, `cut`, `changed` and `none` frame of the run before it is void,
+ *  and the answer that follows, from its first word, is the one the server's check accepted or
+ *  asked the model again for. The server sends it where its check refused an answer, and where
+ *  the model began its answer again after words a finished model call had written, such as words
+ *  written beside a read it called; a run whose voided answer had not begun to stream sends
+ *  none, and a reader voids what it holds at each one.
  *  Generated into Go as `contracts.GoingEventReplace`. */
 export const GOING_EVENT_REPLACE = "replace";
 
@@ -217,8 +219,8 @@ export interface GoingNoneEvent {
   readonly data: Record<string, never>;
 }
 
-/** The server's check refused the answer the frames before this one carried; the answer that
- *  follows replaces it (`GOING_EVENT_REPLACE`). */
+/** The answer the frames before this one carried is void; the answer that follows replaces it
+ *  (`GOING_EVENT_REPLACE`). */
 export interface GoingReplaceEvent {
   readonly event: typeof GOING_EVENT_REPLACE;
   readonly data: Record<string, never>;

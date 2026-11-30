@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,9 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/goingtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -272,22 +276,28 @@ func TestAShortAnswerInFlightAtShutdownEndsWithServerRestarted(t *testing.T) {
 
 // TestAStoppedShortAnswerEndsItsStreamAtOnceWithItsOwnEnding: a short answer its author stops
 // with the cancel route while its model holds the call ends its stream with the error frame
-// ANSWER_STOPPED, and one a newer question of its person replaces with ANSWER_SUPERSEDED, each
-// within goingStreamGrace of the stop and not at its ends_at, which the server's default window
-// puts minutes away. A reader of the stream is written that ending and the stream ends; the
-// record reads cancelled, and the answer's context ends with a cause naming that ending.
+// ANSWER_STOPPED, with no body or the reason stopped, and with ANSWER_SUPERSEDED where the cancel
+// names a newer question as its reason, as one a newer question of its person replaces does,
+// each within goingStreamGrace of the stop and not at its ends_at, which the server's default
+// window puts minutes away. A reader of the stream is written that ending and the stream ends;
+// the record reads cancelled, and the answer's context ends with a cause naming that ending.
 func TestAStoppedShortAnswerEndsItsStreamAtOnceWithItsOwnEnding(t *testing.T) {
 	t.Parallel()
+	cancel := func(body any) func(t *testing.T, rig goingRoutesRig, run string) {
+		return func(t *testing.T, rig goingRoutesRig, run string) {
+			if cancelled := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/going/requests/"+run+"/cancel", body, "alice"); cancelled.Code != http.StatusOK {
+				t.Fatalf("cancel: status=%d body=%s", cancelled.Code, cancelled.Body.String())
+			}
+		}
+	}
 	for _, c := range []struct {
 		name string
 		code string
 		stop func(t *testing.T, rig goingRoutesRig, run string)
 	}{
-		{name: "its author's cancel", code: contracts.GoingErrorAnswerStopped, stop: func(t *testing.T, rig goingRoutesRig, run string) {
-			if cancelled := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/going/requests/"+run+"/cancel", nil, "alice"); cancelled.Code != http.StatusOK {
-				t.Fatalf("cancel: status=%d body=%s", cancelled.Code, cancelled.Body.String())
-			}
-		}},
+		{name: "its author's cancel", code: contracts.GoingErrorAnswerStopped, stop: cancel(nil)},
+		{name: "its author's cancel naming the stop", code: contracts.GoingErrorAnswerStopped, stop: cancel(map[string]any{"reason": "stopped"})},
+		{name: "its author's cancel naming a newer question", code: contracts.GoingErrorAnswerSuperseded, stop: cancel(map[string]any{"reason": "superseded"})},
 		{name: "a newer question of its person", code: contracts.GoingErrorAnswerSuperseded, stop: func(t *testing.T, rig goingRoutesRig, _ string) {
 			askRun(t, rig, "alice", map[string]any{"words": "the words alice typed next"})
 		}},
@@ -332,6 +342,42 @@ func TestAStoppedShortAnswerEndsItsStreamAtOnceWithItsOwnEnding(t *testing.T) {
 				t.Errorf("the answer's context ended with %v, want the stop that names %s", cause, c.code)
 			}
 		})
+	}
+}
+
+// TestACancelOfAnUnknownReasonStopsNothing: a cancel whose reason is neither stopped nor
+// superseded is refused 400 INVALID_BODY, naming the two, and a body that is no JSON 400
+// INVALID_JSON; neither marks the run cancelled or ends it, so its model still holds the call
+// and the run has stored no ending.
+func TestACancelOfAnUnknownReasonStopsNothing(t *testing.T) {
+	t.Parallel()
+	held := newHeldAnswerer()
+	rig := newGoingRoutesRig(t, held)
+	held.freeAfter(t)
+	run := askRun(t, rig, "alice", map[string]any{"words": "the words alice typed"})
+	waitUntil(t, "the question to reach the model", func() bool { asked, _, _, _ := held.state(); return len(asked) == 1 })
+	refused := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/going/requests/"+run+"/cancel", map[string]any{"reason": "later"}, "alice")
+	if code, text := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != apicode.InvalidBody.V1Name() ||
+		!strings.Contains(text, "stopped") || !strings.Contains(text, "superseded") {
+		t.Errorf("a cancel with the reason \"later\" answered %d %s %q, want 400 %s naming stopped and superseded", refused.Code, code, text, apicode.InvalidBody.V1Name())
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests/"+run+"/cancel", strings.NewReader("not json"))
+	request.Header.Set("X-Dispatch-User", "alice")
+	request.Header.Set("Content-Type", "application/json")
+	malformed := httptest.NewRecorder()
+	rig.handler.ServeHTTP(malformed, request)
+	if code, text := refusalOf(t, malformed); malformed.Code != http.StatusBadRequest || code != apicode.InvalidJSON.V1Name() {
+		t.Errorf("a cancel whose body is no JSON answered %d %s %q, want 400 %s", malformed.Code, code, text, apicode.InvalidJSON.V1Name())
+	}
+	var cancelled bool
+	if err := rig.database.Pool.QueryRow(context.Background(), `select cancelled_at is not null from going_requests where id = $1::uuid`, run).Scan(&cancelled); err != nil || cancelled {
+		t.Errorf("the run's record reads cancelled %t (%v), want it not cancelled", cancelled, err)
+	}
+	if _, err := rig.server.readGoingTerminalEvent(context.Background(), run); !errors.Is(err, pgx.ErrNoRows) {
+		t.Errorf("the run's ending reads %v, want none stored", err)
+	}
+	if _, ended, holding, _ := held.state(); len(ended) != 0 || holding != 1 {
+		t.Errorf("the model holds %d calls and %q ended, want the run's call still held", holding, ended)
 	}
 }
 

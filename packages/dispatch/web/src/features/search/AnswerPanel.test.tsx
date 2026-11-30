@@ -105,9 +105,14 @@ test("the pause asks once with the chip's context, and the next keystroke cancel
       expect(screen.getByTestId("going-answer-text")).toHaveTextContent("The first answer")
     );
 
-    // One more letter: the run is cancelled on Dispatch and its stream let go.
+    // One more letter: the run is cancelled on Dispatch, as superseded by the newer question, and
+    // its stream let go.
     await user.keyboard("s");
-    await waitFor(() => expect(cancelGoingRequest.mock.calls.map(([id]) => id)).toEqual(["run-1"]));
+    await waitFor(() =>
+      expect(cancelGoingRequest.mock.calls.map(([id, , reason]) => [id, reason])).toEqual([
+        ["run-1", "superseded"],
+      ])
+    );
     expect(first?.signal.aborted).toBe(true);
 
     // And the pause after it asks the new words, once.
@@ -511,7 +516,13 @@ test("closing the bar cancels the run out, and a run that ended is never cancell
   await tick(pauseRest);
   await waitFor(() => expect(streams).toHaveLength(1));
   bar.unmount();
-  await waitFor(() => expect(cancelGoingRequest.mock.calls.map(([id]) => id)).toEqual(["run-1"]));
+  // Closing the bar is no newer question: its cancel gives no reason, which Dispatch reads as a
+  // stop.
+  await waitFor(() =>
+    expect(cancelGoingRequest.mock.calls.map(([id, , reason]) => [id, reason])).toEqual([
+      ["run-1", undefined],
+    ])
+  );
 
   const again = renderBar();
   try {
@@ -526,6 +537,53 @@ test("closing the bar cancels the run out, and a run that ended is never cancell
     again.unmount();
   }
   expect(cancelGoingRequest.mock.calls.map(([id]) => id)).toEqual(["run-1"]);
+});
+
+// The keystroke's cancel names its reason: where the bar asks the words now in the box, a newer
+// question takes the run's place, so the cancel says the run was superseded - for a run whose
+// request was still out too, cancelled with that reason the moment its id is known. Emptying the
+// box asks no newer question: its cancel gives no reason, which Dispatch reads as a stop.
+test("the keystroke's cancel says a newer question superseded the run, one whose request was still out included, and emptying the box says nothing, a stop", async () => {
+  const user = userOnFakeClock();
+  const bar = renderBar();
+  const reasons = () => cancelGoingRequest.mock.calls.map(([id, , reason]) => [id, reason]);
+  try {
+    await type(user, "astrolabe");
+    await tick(pauseRest);
+    await waitFor(() => expect(streams).toHaveLength(1));
+    send(streams[0], { data: { text: "The first answer" }, event: "text" });
+    await user.clear(screen.getByRole("combobox", { name: "Search" }));
+    await waitFor(() => expect(reasons()).toEqual([["run-1", undefined]]));
+
+    // The next question's request is held, and one more letter types past it while it is out.
+    const answered = Promise.withResolvers<void>();
+    createGoingRequest.mockImplementationOnce(async (input) => {
+      await answered.promise;
+      return {
+        author: { id: "alice", kind: "user" },
+        created_at: new Date().toISOString(),
+        ends_at: new Date(Date.now() + 60_000).toISOString(),
+        id: "run-late",
+        project: input.project ?? "",
+        words: input.words,
+      };
+    });
+    await type(user, "sextant");
+    await tick(pauseRest);
+    await waitFor(() => expect(createGoingRequest).toHaveBeenCalledTimes(2));
+    await user.keyboard("s");
+    await tick(0);
+    expect(reasons()).toEqual([["run-1", undefined]]);
+    await act(async () => answered.resolve());
+    await waitFor(() =>
+      expect(reasons()).toEqual([
+        ["run-1", undefined],
+        ["run-late", "superseded"],
+      ])
+    );
+  } finally {
+    bar.unmount();
+  }
 });
 
 // The person can stop the short answer at any time (R3): the card offers Stop beside Open in
@@ -556,7 +614,9 @@ test("Stop on the card of a streaming answer cancels its run once, keeps its tex
 
     await user.click(stop);
     await waitFor(() => expect(card).toHaveAttribute("data-state", "stopped"));
-    expect(cancelGoingRequest.mock.calls.map(([id]) => id)).toEqual(["run-1"]);
+    expect(cancelGoingRequest.mock.calls.map(([id, , reason]) => [id, reason])).toEqual([
+      ["run-1", undefined],
+    ]);
     expect(streams[0]?.signal.aborted).toBe(true);
     expect(screen.getByTestId("going-answer-text").textContent).toBe("The first answer");
     expect(screen.getByTestId("going-answer-stopped")).toHaveTextContent(
@@ -617,9 +677,11 @@ test("the card offers Stop only while the answer to the words in the box streams
   } finally {
     bar.unmount();
   }
-  // The keystroke cancelled the run it typed past; the run that ended and the one that failed
-  // were never cancelled.
-  expect(cancelGoingRequest.mock.calls.map(([id]) => id)).toEqual(["run-2"]);
+  // The keystroke cancelled the run it typed past, as superseded; the run that ended and the one
+  // that failed were never cancelled.
+  expect(cancelGoingRequest.mock.calls.map(([id, , reason]) => [id, reason])).toEqual([
+    ["run-2", "superseded"],
+  ]);
 });
 
 // A short answer its server ended as it shut down (`GOING_ERROR_SERVER_RESTARTED`) was stopped by
@@ -790,7 +852,8 @@ test("each frame of the stream is drawn as its own line, and the item frames are
   }
 });
 
-// The server's check may refuse an answer some of whose words had already streamed (R3): its
+// The server may replace an answer some of whose words had already streamed (R3): where its check
+// refuses the reply, or where the model's next answer does not extend a preamble that streamed. Its
 // replace frame voids every frame of the answer before it - the text, the items, the cut and the
 // changed lines - and the frames after it are the answer from its first word, under a line that
 // says Dispatch replaced the first.
@@ -860,7 +923,7 @@ test("a replace frame voids every frame of the answer before it, and the card dr
     expect(within(card).queryByTestId("going-answer-cut")).not.toBeInTheDocument();
     expect(within(card).queryByTestId("going-answer-changed")).not.toBeInTheDocument();
     expect(within(card).getByTestId("going-answer-replaced")).toHaveTextContent(
-      /^Dispatch checked the first answer and replaced it\.$/u
+      /^Dispatch replaced the first answer\.$/u
     );
   } finally {
     bar.unmount();

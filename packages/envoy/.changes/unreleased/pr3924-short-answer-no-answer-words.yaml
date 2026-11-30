@@ -41,7 +41,11 @@ body: |-
   of whose words had already streamed, the stream carries a
   `replace` frame before the answer the model is asked for again, which voids every text, item,
   cut, changed and none frame before it, and the bar's card then shows that answer alone with the
-  line "Dispatch checked the first answer and replaced it." An answer that writes a count a read of
+  line "Dispatch replaced the first answer." The stream carries a `replace` frame too where a
+  model call's answer goes back on words an earlier call wrote as its answer beside a read it
+  called, such as "Calling read_progress for DEMO." beside a chart whose answer, after the read,
+  gives the read's counts, so the card shows the answer the check judged, with those counts, and
+  not the words the earlier call left. An answer that writes a count a read of
   the run returned, or an issue key the read's rows name, rests on that read: after the answer's
   text the stream carries an `item` frame naming the read's source - a project's progress,
   architecture or activity, an issue, the Agents page, Delivery or Pipeline - which the `end`

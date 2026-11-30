@@ -86,6 +86,29 @@ type goingCancellation struct {
 	CancelledAt time.Time `json:"cancelled_at"`
 }
 
+// goingCancelInput is the cancel route's optional body: why its author stops the run, which
+// names the ending the run stores (goingCancelEndings). No body, {} and an empty reason are the
+// person's stop.
+type goingCancelInput struct {
+	Reason string `json:"reason,omitempty" enum:"stopped,superseded"`
+}
+
+// The reasons a cancel names, and the ending each stores: the person stopped the answer
+// (ANSWER_STOPPED), the default, or asked a newer question, which the bar cancels the older run
+// for on the keystroke before that question's POST (ANSWER_SUPERSEDED).
+const (
+	goingCancelStopped    = "stopped"
+	goingCancelSuperseded = "superseded"
+)
+
+// goingCancelEndings is the ending each reason a cancel may name stores, the empty reason being
+// the person's stop.
+var goingCancelEndings = map[string]string{
+	"":                    contracts.GoingErrorAnswerStopped,
+	goingCancelStopped:    contracts.GoingErrorAnswerStopped,
+	goingCancelSuperseded: contracts.GoingErrorAnswerSuperseded,
+}
+
 // goingContextPathMax and goingContextBlockMax bound the chip's two free-text fields, in UTF-16
 // units: a page's path and a block id are each far shorter, and a record holds neither whole past
 // these.
@@ -790,20 +813,33 @@ func (s *server) readCallersGoingRequest(w http.ResponseWriter, r *http.Request)
 
 // cancelGoingRequest cancels one run: POST /api/v1/going/requests/{id}/cancel. The
 // bar sends it on the first keystroke after a run began and when it closes, so a stale answer
-// stops rather than arriving later. Only the run's author may cancel it, and every other caller
-// is answered as the stream answers a stranger. The record marks the run cancelled and stores its
-// ending, the error frame ANSWER_STOPPED (cancelGoingRun), so every reader of the run, on any pod,
-// reads the frames it stored and then that ending, and its stream ends at once; whichever process
-// is answering it stores no further frame and its answer ends at its next delta, and a run this
-// process is answering is stopped at once besides, with a cause naming that ending (going.Stop).
-// Cancelling a run that has already ended keeps its ending, and one cancelled before answers the
-// first cancel's moment.
+// stops rather than arriving later. Its optional body names why (goingCancelInput): no body, or
+// the reason stopped, is the person's stop, and superseded a newer question of the person's; any
+// other reason is refused 400 INVALID_BODY, naming the two, and stops nothing. Only the run's
+// author may cancel it, and every other caller is answered as the stream answers a stranger. The
+// record marks the run cancelled and stores the reason's ending, the error frame ANSWER_STOPPED or
+// ANSWER_SUPERSEDED (cancelGoingRun), so every reader of the run, on any pod, reads the frames it
+// stored and then that ending, and its stream ends at once; whichever process is answering it
+// stores no further frame and its answer ends at its next delta, and a run this process is
+// answering is stopped at once besides, with a cause naming that ending (going.Stop). Cancelling
+// a run that has already ended keeps its ending, and one cancelled before answers the first
+// cancel's moment.
 func (s *server) cancelGoingRequest(w http.ResponseWriter, r *http.Request) {
+	var input goingCancelInput
+	if !s.decodeOptionalJSON(w, r, &input) {
+		return
+	}
+	ending, known := goingCancelEndings[input.Reason]
+	if !known {
+		writeError(w, r, apicode.InvalidBody, fmt.Sprintf("reason %q is no reason of a cancel: %s (the person stopped the answer, the reason of a cancel that names none) or %s (the person asked a newer question)",
+			input.Reason, goingCancelStopped, goingCancelSuperseded))
+		return
+	}
 	request, ok := s.readCallersGoingRequest(w, r)
 	if !ok {
 		return
 	}
-	cancelled, err := s.cancelGoingRun(r.Context(), request.ID, contracts.GoingErrorAnswerStopped)
+	cancelled, err := s.cancelGoingRun(r.Context(), request.ID, ending)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// The sweep deleted the run between the read and the cancel: there is nothing left to
 		// stop, and nothing of it to read.
@@ -815,7 +851,7 @@ func (s *server) cancelGoingRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cancel, running := s.goingCancels.Load(request.ID); running {
-		cancel.(context.CancelCauseFunc)(going.Stop{Code: contracts.GoingErrorAnswerStopped})
+		cancel.(context.CancelCauseFunc)(going.Stop{Code: ending})
 	}
 	WriteJSON(w, http.StatusOK, goingCancellation{ID: request.ID, CancelledAt: cancelled})
 }

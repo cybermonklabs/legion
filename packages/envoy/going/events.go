@@ -113,9 +113,10 @@ func None() Event {
 	return Event{Name: contracts.GoingEventNone, Data: NoneData{}}
 }
 
-// Replace says the server's check refused the answer some of whose words had already streamed:
-// every text, item, cut, changed and none frame before it is void, and the frames after it are
-// the answer the model was asked for again, from its first word. A run sends it once at most.
+// Replace says the answer some of whose words had already streamed is void: the server's check
+// refused it, or the model began its answer again after words a finished model call wrote. Every
+// text, item, cut, changed and none frame before it is void, and the frames after it are the
+// answer from its first word.
 func Replace() Event {
 	return Event{Name: contracts.GoingEventReplace, Data: ReplaceData{}}
 }

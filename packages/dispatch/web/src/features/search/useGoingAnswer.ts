@@ -113,7 +113,8 @@ export interface GoingAnswer {
   readonly changed: number | undefined;
   /** Whether the model wrote no answer text at all. */
   readonly none: boolean;
-  /** Whether the server's check refused an answer some of whose words had already streamed: its
+  /** Whether the server replaced an answer some of whose words had already streamed - its check
+   *  refused the reply, or the model's next answer did not extend a preamble that streamed: its
    *  `replace` frame voided the text, items, cut, changed and none of the frames before it, and
    *  what this holds of them now is the answer that took its place. */
   readonly replaced: boolean;
@@ -231,13 +232,16 @@ function unreachableAnswer(answer: GoingAnswer, error: unknown): GoingAnswer {
   };
 }
 
-/** The run the bar has out: at most one per bar. `id` is unset while its request is out. */
+/** The run the bar has out: at most one per bar. `id` is unset while its request is out.
+ *  `reason` is what its cancel tells Dispatch once the bar lets it go: `"superseded"` where a
+ *  newer question of the person's takes its place, and undefined, a stop, otherwise. */
 interface OutRun {
   readonly controller: AbortController;
   readonly replayed: boolean;
   readonly words: string;
   id: string | undefined;
   ended: boolean;
+  reason: "superseded" | undefined;
 }
 
 /** What `useGoingAnswer` answers: the answer, the earlier answer the panel keeps in its place,
@@ -336,20 +340,26 @@ export function useGoingAnswer({
   // silence deadline, as the one keyed path takes every write of the page.
   const bounds = useCallback((): WriteBounds => goingBounds(loginNow.current), []);
 
-  const stop = useCallback(() => {
-    const run = out.current;
-    out.current = null;
-    if (run === null) {
-      return;
-    }
-    run.controller.abort();
-    // A run still answering is cancelled on Dispatch, so its model call ends. One whose request
-    // is still out is cancelled as that request answers (`ask`), and one that ended, or a replay
-    // of one, has nothing left to stop.
-    if (run.id !== undefined && !run.ended && !run.replayed) {
-      api.cancelGoingRequest(run.id, bounds()).catch(() => undefined);
-    }
-  }, [bounds]);
+  // Lets the run out go, cancelling it on Dispatch with `reason`, which only the next keystroke's
+  // newer question gives: the person's stop, closing the bar and `drop` give none.
+  const stop = useCallback(
+    (reason?: "superseded") => {
+      const run = out.current;
+      out.current = null;
+      if (run === null) {
+        return;
+      }
+      run.reason = reason;
+      run.controller.abort();
+      // A run still answering is cancelled on Dispatch, so its model call ends. One whose
+      // request is still out is cancelled as that request answers (`ask`), with the same reason,
+      // and one that ended, or a replay of one, has nothing left to stop.
+      if (run.id !== undefined && !run.ended && !run.replayed) {
+        api.cancelGoingRequest(run.id, bounds(), run.reason).catch(() => undefined);
+      }
+    },
+    [bounds]
+  );
 
   const drop = useCallback(() => {
     // The run's `end` frame may have come in with the decision, before a render read either, and
@@ -427,6 +437,7 @@ export function useGoingAnswer({
         controller: new AbortController(),
         ended: false,
         id: undefined,
+        reason: undefined,
         replayed: false,
         words: asked,
       };
@@ -439,7 +450,7 @@ export function useGoingAnswer({
         (request) => {
           run.id = request.id;
           if (out.current !== run) {
-            api.cancelGoingRequest(request.id, bounds()).catch(() => undefined);
+            api.cancelGoingRequest(request.id, bounds(), run.reason).catch(() => undefined);
             return;
           }
           setAnswer((current) =>
@@ -470,10 +481,12 @@ export function useGoingAnswer({
   // person stopped on.
   useEffect(() => {
     // The run before answers words the person has typed past, so it is cancelled and its answer
-    // let go; the replay stays only while the box is still empty. What the panel keeps of it the
-    // render the words changed in worked out already (`keeping`).
+    // let go; the replay stays only while the box is still empty. Where the bar asks the words
+    // now in the box, a newer question takes the run's place, and its cancel says so
+    // (`"superseded"`); an emptied box, or words the bar asks nothing of, stop it. What the panel
+    // keeps of it the render the words changed in worked out already (`keeping`).
     if (out.current?.replayed !== true || words !== "") {
-      stop();
+      stop(enabled ? "superseded" : undefined);
     }
     setAnswer((current) => (current?.replayed === true && words === "" ? current : undefined));
     if (!enabled) {
@@ -494,6 +507,7 @@ export function useGoingAnswer({
       controller: new AbortController(),
       ended: false,
       id: kept.id,
+      reason: undefined,
       replayed: true,
       words: kept.words,
     };

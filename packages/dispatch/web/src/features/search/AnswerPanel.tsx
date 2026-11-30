@@ -347,7 +347,7 @@ function AnswerBody({
           )}
           {answer.replaced ? (
             <p className={noteClassName} data-testid="going-answer-replaced">
-              Dispatch checked the first answer and replaced it.
+              Dispatch replaced the first answer.
             </p>
           ) : null}
           {restsOnNothing ? (

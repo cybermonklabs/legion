@@ -10,10 +10,11 @@ body: |-
   roster the answer read was. `fixtures/going/` holds the data of each frame as the Dispatch
   server's own Go types write it, and `src/going.test.ts` holds every fixture to these types key
   for key. It also declares `replace` (`GoingReplaceEvent`, written into Go as
-  `GoingEventReplace`), which carries no data: the server sends it once at most, where its check
-  refused a short answer some of whose words had already streamed, and it voids every `text`,
-  `item`, `cut`, `changed` and `none` frame before it, so the frames after it are the answer the
-  model was asked for again, from its first word.
+  `GoingEventReplace`), which carries no data: the server sends it where its check refused a
+  short answer some of whose words had already streamed, and where the model began its answer
+  again after words a finished model call had written, such as words written beside a read it
+  called, and it voids every `text`, `item`, `cut`, `changed` and `none` frame before it, so the
+  frames after it are the answer from its first word.
   `schemas/dispatch-openapi.json` and `src/dispatch-api.generated.ts` carry the shapes of the new
   routes: the capability read's new shape; a run of the bar's agent, started with
   `POST /api/v1/going/runs` (`GoingRunInput`), read and stopped as `GoingRun`

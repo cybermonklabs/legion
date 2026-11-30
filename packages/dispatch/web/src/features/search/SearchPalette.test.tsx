@@ -3399,7 +3399,10 @@ test("Esc in the box while the short answer streams stops it once, and the bar s
 
     await user.keyboard("{Escape}");
     await waitFor(() => expect(card).toHaveAttribute("data-state", "stopped"));
-    expect(spies.cancelGoingRequest.mock.calls.map(([id]) => id)).toEqual(["run-1"]);
+    // The person's stop gives no reason, which Dispatch reads as a stop.
+    expect(spies.cancelGoingRequest.mock.calls.map(([id, , reason]) => [id, reason])).toEqual([
+      ["run-1", undefined],
+    ]);
     expect(spies.streams[0]?.signal.aborted).toBe(true);
     expect(screen.getByTestId("going-answer-stopped")).toHaveTextContent(
       "You stopped this answer."

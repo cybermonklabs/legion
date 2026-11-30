@@ -299,6 +299,9 @@ test("the line Do stops the run the pause asked: the bar cancels it on Dispatch 
     decide("do", "dispatch_issue_update");
     await waitFor(() => expect(spies.cancelGoingRequest).toHaveBeenCalledTimes(1));
     expect(spies.cancelGoingRequest.mock.calls[0]?.[0]).toBe(streams[0]?.id);
+    // The line Do asks no newer question: the cancel gives no reason, which Dispatch reads as a
+    // stop.
+    expect(spies.cancelGoingRequest.mock.calls[0]?.[2]).toBeUndefined();
     expect(streams[0]?.signal.aborted).toBe(true);
     expect(lineRow()).toHaveAttribute("data-line", "do");
   } finally {

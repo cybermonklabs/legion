@@ -18,3 +18,7 @@ body: |-
   A stop, and a newer question of the same person, each end the run's stream at once with a code
   of its own, `ANSWER_STOPPED` or `ANSWER_SUPERSEDED`, stored as the run's ending, and the server
   logs either as a stop rather than as a run that ran out of time.
+  `POST /api/v1/going/requests/{id}/cancel` takes an optional body `{"reason": "stopped"}` or
+  `{"reason": "superseded"}`, the second storing `ANSWER_SUPERSEDED` for a cancel the bar sends
+  as a newer question is typed, where no body stores `ANSWER_STOPPED` as before, and any other
+  reason is refused `400 INVALID_BODY`.

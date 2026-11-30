@@ -454,7 +454,7 @@ test("an answer the card streamed and the server's check then refused gives way 
     // The card ends on the answer from the read alone, and says the first was replaced.
     await expect(answerText(page)).toHaveText(corrected);
     await expect(answerPanel(page).getByTestId("going-answer-replaced")).toHaveText(
-      "Dispatch checked the first answer and replaced it."
+      "Dispatch replaced the first answer."
     );
     await expect(answerPanel(page)).not.toContainText("no answer");
     // One question, whose short answer made its model calls inside the bound: the refused reply,

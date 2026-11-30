@@ -8,4 +8,7 @@ body: |-
   it shut down while the run answered, and `GOING_ERROR_ANSWER_STOPPED` (`ANSWER_STOPPED`,
   `contracts.GoingErrorAnswerStopped`) and `GOING_ERROR_ANSWER_SUPERSEDED` (`ANSWER_SUPERSEDED`,
   `contracts.GoingErrorAnswerSuperseded`), the codes of a run its author stopped and of one a
-  newer question of the same person replaced.
+  newer question of the same person replaced. `schemas/dispatch-openapi.json` gives
+  `POST /api/v1/going/requests/{id}/cancel` an optional body, `{reason}`, `stopped` or
+  `superseded`. `GOING_EVENT_REPLACE` may now come more than once in one run: also where the
+  model began its answer again after words a finished model call wrote.

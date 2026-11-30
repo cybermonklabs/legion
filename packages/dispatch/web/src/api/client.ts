@@ -1475,10 +1475,18 @@ export class DispatchApiClient {
     return this.post("/api/v1/going/requests", {}, input, bounds);
   }
 
-  /** `POST /api/v1/going/requests/{id}/cancel`: stops a run the person typed past or closed the
-   *  bar on, so its model call ends rather than writing an answer nobody reads. */
-  cancelGoingRequest(id: string, bounds: WriteBounds) {
-    return this.post("/api/v1/going/requests/{id}/cancel", { id }, undefined, bounds);
+  /** `POST /api/v1/going/requests/{id}/cancel`: stops a run the person stopped, typed past or
+   *  closed the bar on, so its model call ends rather than writing an answer nobody reads. The
+   *  run's stream ends with `ANSWER_SUPERSEDED` where `reason` is `"superseded"`, a newer question
+   *  of the person's taking its place, and with `ANSWER_STOPPED` otherwise; the request carries a
+   *  body only where a reason is given. */
+  cancelGoingRequest(id: string, bounds: WriteBounds, reason?: "stopped" | "superseded") {
+    return this.post(
+      "/api/v1/going/requests/{id}/cancel",
+      { id },
+      reason === undefined ? undefined : { reason },
+      bounds
+    );
   }
 
   /** `GET /api/v1/going/capability`: what the bar can do on this Dispatch, each part apart - the
