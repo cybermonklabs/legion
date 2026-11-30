@@ -621,16 +621,7 @@ func (r *issueRig) ready(role claim.Role, conn runtime.Conn) (claim.Token, *supe
 	if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token}); err != nil {
 		r.t.Fatalf("spawn %s: %v", token, err)
 	}
-	generation := machine.Claim().Generation
-	for _, ev := range []supervise.Event{
-		supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses-" + string(role),
-			SessionFile: "/sessions/" + string(role) + ".jsonl", PluginContract: api.DaemonAPIVersion()},
-		supervise.RequestReady{Claim: token, Generation: generation, Session: "ses-" + string(role)},
-	} {
-		if err := machine.Handle(r.ctx, ev); err != nil {
-			r.t.Fatalf("handle %T for %s: %v", ev, token, err)
-		}
-	}
+	r.sayReady(token, machine)
 	return token, machine
 }
 
