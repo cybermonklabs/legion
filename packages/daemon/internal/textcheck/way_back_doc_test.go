@@ -47,6 +47,12 @@ const (
 	wayBackExtract               = "../daemon/upgrade_way_back_extract.txt"
 	architectEntryWayBackExtract = "../daemon/upgrade_architect_entry_way_back_extract.txt"
 	wayBackGuide                 = "docs/kubernetes.md"
+	// rollbackPages holds the guide's sections that say how to roll a release back, each a page of
+	// its own named for its heading's anchor (sectionPage), and migrationPages a page for each store
+	// migration recorded above the phase entry, named for it (migrationPage): each release adds its
+	// own page, so two releases touch no line in common.
+	rollbackPages  = "docs/kubernetes/rollback"
+	migrationPages = "docs/kubernetes/migrations"
 	// wayBackMark is the line that deletes the migration's version row, which no other rollback's
 	// block carries. The version is internal/daemon's phaseEntryMigration, written out because
 	// importing internal/daemon would put the daemon, and every file that package's own tests
@@ -176,18 +182,35 @@ func assertIsTheGuidesBlock(t *testing.T, held heldBlock, heading, mark string) 
 		return
 	}
 	t.Errorf("%s and %s's way back disagree:\n%s%s; change them in one commit",
-		held.Name, wayBackGuide, wayBackBlockDifference(held.Label, held.Text, guide), held.Why)
+		held.Name, sectionPage(heading), wayBackBlockDifference(held.Label, held.Text, guide), held.Why)
 }
 
-// wayBackBlockOfTheGuide is a way back as docs/kubernetes.md carries it (wayBackBlockIn): the
-// content of the one fenced block a reader sees holding mark, in the section heading opens. name
-// names, in a failure, where the text the check holds that block to was read from: a committed
-// extract, or a migration's header. A guide with no such block stops the test rather than
-// skipping it: an absence here would read exactly like a pass, and what this check guards is the
-// copy an operator runs at a rollback.
+// sectionPage is the page of the guide that holds the section heading opens: a section that says
+// how to roll a release back (its heading opens "Rolling back " or "Rolling out and rolling back ")
+// is a page of rollbackPages named for its heading's anchor, and any other is the guide's own.
+func sectionPage(heading string) string {
+	if strings.HasPrefix(heading, "Rolling back ") || strings.HasPrefix(heading, "Rolling out and rolling back ") {
+		return rollbackPages + "/" + sectionAnchor(heading) + ".md"
+	}
+	return wayBackGuide
+}
+
+// migrationPage is the page of migrationPages that describes migration, by the name the guide
+// writes it.
+func migrationPage(migration string) string {
+	return migrationPages + "/" + migration + ".md"
+}
+
+// wayBackBlockOfTheGuide is a way back as the guide carries it (wayBackBlockIn): the content of the
+// one fenced block a reader sees holding mark, in the section heading opens, on that section's page
+// (sectionPage). name names, in a failure, where the text the check holds that block to was read
+// from: a committed extract, or a migration's header. A page with no such block stops the test
+// rather than skipping it: an absence here would read exactly like a pass, and what this check
+// guards is the copy an operator runs at a rollback.
 func wayBackBlockOfTheGuide(t *testing.T, heading, mark, name string) string {
 	t.Helper()
-	block, err := wayBackBlockIn(wayBackGuide, shippedText(t, wayBackGuide), heading, mark)
+	page := sectionPage(heading)
+	block, err := wayBackBlockIn(page, shippedText(t, page), heading, mark)
 	if err != nil {
 		t.Fatalf("%v; that block is the way back an operator runs, and the check holds it to %s", err, name)
 	}

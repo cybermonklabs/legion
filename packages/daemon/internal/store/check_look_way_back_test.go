@@ -40,16 +40,11 @@ func TestTheWayBackClearsTheKeptLookOfAClaimOfARunningIssueAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	guide, err := os.ReadFile("../../../../docs/kubernetes.md")
+	section, err := os.ReadFile("../../../../docs/kubernetes/rollback/rolling-back-the-release-whose-check-report-names-its-check.md")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("the release has no documented way back: %v", err)
 	}
-	_, section, ok := strings.Cut(string(guide), "#### Rolling back the release whose check report names its check\n")
-	if !ok {
-		t.Fatal("the release has no documented way back")
-	}
-	section, _, _ = strings.Cut(section, "\n#### ")
-	_, sql, ok := strings.Cut(section, "```sql\n")
+	_, sql, ok := strings.Cut(string(section), "```sql\n")
 	if !ok {
 		t.Fatal("the way back has no SQL block")
 	}

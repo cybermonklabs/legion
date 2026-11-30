@@ -1,12 +1,16 @@
 package textcheck
 
 // This test reads the store's migrations through migrations.All: its import puts their embed
-// in the go list closure of the text-check run, which needs no row, so the guide is its one row.
-//ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for phaseEntryList
+// in the go list closure of the text-check run, which needs no row, so the guide and its pages of
+// migrations are its rows.
+//ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for phaseEntryList, which holds it to the line that sends a reader to the pages of migrations
+//ci:reads docs/kubernetes/migrations/*.md `packages/daemon/internal/textcheck/phase_entry_migrations_doc_test.go#shippedPages` reads each under ../../../.. for phaseEntryList
 
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,40 +20,43 @@ import (
 )
 
 // The way back of store migration 20261111225552_phase_entry in docs/kubernetes.md drops six
-// columns and deletes that migration's own version row, and the lines after its block name each
-// migration recorded above it and say what the block does to it: it holds over the migration, or
-// the migration is reversed first. An operator rolls a store back by that list. A migration the
-// list leaves out is one nobody told them about, and a name it carries that no migration has
-// sends them looking for a way back that does not exist. Every change that adds a migration of the
-// daemon puts one more above the phase entry, so these tests hold the list to the embedded
-// migrations in both directions. The sentence that opens the list carries no count and no
-// contract number: every change that adds a migration would have to edit the one, and every
-// change of the daemon API contract the other, and the list it opens is held to the migrations
-// of the tree it ships in, which is all the sentence says.
+// columns and deletes that migration's own version row, and the line after its block sends the
+// operator to a page for each migration recorded above it, docs/kubernetes/migrations/<name>.md,
+// which says what the block does to it: it holds over the migration, or the migration is reversed
+// first. An operator rolls a store back by those pages. A migration no page describes is one
+// nobody told them about, and a name a page carries that no migration has sends them looking for
+// a way back that does not exist. Every change that adds a migration of the daemon puts one more
+// above the phase entry, so these tests hold the pages to the embedded migrations in both
+// directions. Each migration has a page of its own, so two changes that each add one touch no
+// line in common, and the line that sends the operator there carries no count and no contract
+// number: every change that adds a migration would have to edit the one, and every change of the
+// daemon API contract the other.
 //
 // The migrations are read through migrations.All, the set the daemon's binary embeds and its
 // Migrate applies, rather than through a copy. That package is the migrations themselves and the
 // rule of their names, so importing it puts in this job's filter the files whose change these
 // tests must see, and nothing else of the daemon.
 //
-// The list is what a reader sees of it (visibleMarkdown): a name inside an HTML comment counts
-// for nothing, since the rendered guide does not show it, and a list whose opening sentence or
-// ending line a comment hides is no list a reader finds. A migration the list describes is one an
-// entry says what the block does to: one the entry opens on, alone or joined by "and" to the
-// others it speaks for (entrySubjects). A name anywhere else in an entry, a later clause or a
-// parenthesis or another's reference, is a mention in passing, which tells the operator nothing
-// of what the block does to that migration, so it describes nothing; the list's every name is
-// still held to the embedded set.
+// The pages are what a reader sees of them (visibleMarkdown): a name inside an HTML comment counts
+// for nothing, since the rendered page does not show it, a page whose every name a comment hides
+// describes nothing a reader finds, and a line of the guide that sends the reader to the pages is
+// none where a comment hides it. A migration the pages describe is one an entry says what the
+// block does to: one a line of a page opens on, alone or joined by "and" to the others it speaks
+// for (entrySubjects). A name anywhere else in an entry, a later clause or a parenthesis or
+// another's reference, is a mention in passing, which tells the operator nothing of what the
+// block does to that migration, so it describes nothing; every name of the pages is still held to
+// the embedded set. A page is named for the migration its first line opens on, so the name of the
+// file an operator opens is the migration it describes.
 const (
-	// phaseEntryMigration is the migration whose way back the list follows, by the name the guide
-	// (wayBackGuide, way_back_doc_test.go) writes. The list's subject is every embedded migration
-	// with a higher version.
+	// phaseEntryMigration is the migration whose way back the pages follow, by the name the guide
+	// (wayBackGuide, way_back_doc_test.go) writes. Their subject is every embedded migration with
+	// a higher version.
 	phaseEntryMigration = "20261111225552_phase_entry"
-	// phaseEntryListEnd opens the line after the list, the one that names the identifier of the
-	// phase entry's block.
-	phaseEntryListEnd = "The `20261111225552` is the identifier of "
-	// phaseEntryListOpening is the sentence that opens the list, the whole of its line.
-	phaseEntryListOpening = "The migrations recorded above this one are these."
+	// phaseEntryListPointer is the line of the guide, after the phase entry's block, that sends the
+	// operator to the pages of migrationPages: the whole of its line.
+	phaseEntryListPointer = "The migrations recorded above this one each have a file of their own in " +
+		"[`docs/kubernetes/migrations/`](kubernetes/migrations/), named for the migration, which says what it " +
+		"adds or changes and what this block does to it."
 	// migrationName is a migration's name as the guide writes it, the file's name without
 	// `.up.sql`: the one rule both patterns below find a name by.
 	migrationName = `\d{14}_\w+`
@@ -64,91 +71,98 @@ var (
 	entrySubject = regexp.MustCompile(`(?:^| and )(` + migrationName + `)(?:, of \S+,)?`)
 )
 
-// Every migration the daemon embeds above the phase entry is described in the list after the
-// phase entry's way back. An operator who rolls back by the list is told nothing of a migration
-// it leaves out, or names only in passing: neither that the block holds over it nor that it must
+// Every migration the daemon embeds above the phase entry is described in the pages after the
+// phase entry's way back. An operator who rolls back by the pages is told nothing of a migration
+// they leave out, or name only in passing: neither that the block holds over it nor that it must
 // be reversed first.
 func TestTheGuideNamesEveryMigrationAboveThePhaseEntry(t *testing.T) {
 	above, _ := embeddedMigrationsAboveThePhaseEntry(t)
 	if missing := phaseEntryList(t).undescribed(above); len(missing) > 0 {
-		t.Errorf("%s's list of the migrations recorded above %s describes no %s: give each an entry "+
-			"beside the one it belongs with, opening on its name, alone or joined by \"and\" to the others "+
-			"the entry speaks for, saying what it adds or changes and what the phase entry's block does to "+
-			"it; a name inside an HTML comment, or in passing elsewhere in an entry, does not count",
-			wayBackGuide, phaseEntryMigration, strings.Join(missing, ", "))
+		t.Errorf("%s's pages of the migrations recorded above %s describe no %s: give each a page "+
+			"%s/<name>.md, opening on its name, alone or joined by \"and\" to the others the page speaks "+
+			"for, saying what it adds or changes and what the phase entry's block does to it; a name inside "+
+			"an HTML comment, or in passing elsewhere in a page, does not count",
+			wayBackGuide, phaseEntryMigration, strings.Join(missing, ", "), migrationPages)
 	}
 }
 
-// The list names no migration but the ones the daemon embeds above the phase entry. A name that
+// The pages name no migration but the ones the daemon embeds above the phase entry. A name that
 // no migration has, or one at or below the phase entry, tells the operator of a migration the
 // block has nothing to do with, or misspells one it has.
 func TestTheGuidesListAboveThePhaseEntryNamesOnlyThoseMigrations(t *testing.T) {
 	above, all := embeddedMigrationsAboveThePhaseEntry(t)
 	for _, name := range phaseEntryList(t).strays(above) {
 		if slices.Contains(all, name) {
-			t.Errorf("%s's list of the migrations recorded above %s names %s, which is not above it",
+			t.Errorf("%s's pages of the migrations recorded above %s name %s, which is not above it",
 				wayBackGuide, phaseEntryMigration, name)
 			continue
 		}
-		t.Errorf("%s's list of the migrations recorded above %s names %s, and the daemon embeds no "+
+		t.Errorf("%s's pages of the migrations recorded above %s name %s, and the daemon embeds no "+
 			"migration of that name", wayBackGuide, phaseEntryMigration, name)
 	}
 }
 
-// A migration the list names only inside an HTML comment is one the operator never reads: the
-// rendered guide shows nothing of it. So the list counts no name a comment holds, whether the
-// comment fills a line, follows an entry or spans lines, and still counts every name of an entry
-// the reader sees. A comment that hides the sentence opening the list, opened before it or around
-// it alone, or one never closed, which hides the line that ends the list, leaves no list a reader
-// sees, so the list is refused as hidden rather than read. A comment closed before the sentence,
-// and a "<!--" inside a fenced block, hide nothing of it. Each case is a list as the guide writes
-// one (phaseEntryListText), after the text before it.
+// A migration a page names only inside an HTML comment is one the operator never reads: the
+// rendered page shows nothing of it. So the pages count no name a comment holds, whether the
+// comment fills a line, follows an entry, spans lines or is never closed, and still count every
+// name of an entry the reader sees. A page whose every name a comment holds describes nothing a
+// reader sees, and a guide whose line to the pages a comment holds sends no reader there, so each
+// is refused as hidden rather than read. A "<!--" inside a fenced block hides nothing. A page is
+// refused where its first line opens on another migration than the one it is named for. Each case
+// is a guide that sends the reader to the pages (phaseEntryListPointer) and the pages it sends
+// them to, each named for the migration it describes unless the case says otherwise.
 func TestTheListCountsNoMigrationNamedOnlyInAnHTMLComment(t *testing.T) {
+	const seen, also = "20990101000001_seen", "20990101000003_seen_with_it"
 	for _, list := range []struct {
-		shape, before, entries string
-		want                   []string
-		err                    error
+		shape, guide string
+		pages        []phaseEntryPage
+		want         []string
+		err          error
 	}{
 		{"a comment on a line of its own", "",
-			"20990101000001_seen adds a column.\n<!-- 20990101000002_hidden adds a table. -->",
-			[]string{"20990101000001_seen"}, nil},
+			[]phaseEntryPage{{seen, seen + " adds a column.\n<!-- 20990101000002_hidden adds a table. -->\n"}},
+			[]string{seen}, nil},
 		{"a comment after an entry", "",
-			"20990101000001_seen adds a column. <!-- 20990101000002_hidden adds a table. -->",
-			[]string{"20990101000001_seen"}, nil},
+			[]phaseEntryPage{{seen, seen + " adds a column. <!-- 20990101000002_hidden adds a table. -->\n"}},
+			[]string{seen}, nil},
 		{"a comment across lines", "",
-			"20990101000001_seen adds a column.\n<!--\n20990101000002_hidden adds a table.\n-->",
-			[]string{"20990101000001_seen"}, nil},
+			[]phaseEntryPage{{seen, seen + " adds a column.\n<!--\n20990101000002_hidden adds a table.\n-->\n"}},
+			[]string{seen}, nil},
 		{"a comment never closed", "",
-			"20990101000001_seen adds a column.\n<!-- 20990101000002_hidden adds a table.",
-			nil, errHidden},
+			[]phaseEntryPage{{seen, seen + " adds a column.\n<!-- 20990101000002_hidden adds a table.\n"}},
+			[]string{seen}, nil},
 		{"one visible entry for two migrations", "",
-			"20990101000001_seen and 20990101000003_seen_with_it touch none of the six.",
-			[]string{"20990101000001_seen", "20990101000003_seen_with_it"}, nil},
-		{"a comment opened before the opening sentence and closed inside the list", "<!--\n",
-			"20990101000002_hidden adds a table.\n-->\n20990101000001_seen adds a column.",
+			[]phaseEntryPage{{seen, seen + " and " + also + " touch none of the six.\n"}},
+			[]string{seen, also}, nil},
+		{"a comment closed before the page's first entry", "",
+			[]phaseEntryPage{{seen, "<!--\n20990101000002_hidden adds a table.\n-->\n" + seen + " adds a column.\n"}},
+			[]string{seen}, nil},
+		{"a comment opened inside a fenced block after the first entry", "",
+			[]phaseEntryPage{{seen, seen + " adds a column.\n\n```\n<!--\n```\n\n" + also + " adds an index.\n"}},
+			[]string{seen, also}, nil},
+		{"a page inside a comment", "",
+			[]phaseEntryPage{{seen, seen + " adds a column.\n"}, {"20990101000002_hidden", "<!--\n20990101000002_hidden adds a table.\n-->\n"}},
 			nil, errHidden},
-		{"the whole list inside a comment", "<!--\n",
-			"20990101000001_seen adds a column.\n-->",
+		{"the guide's line to the pages inside a comment", "<!--\n" + phaseEntryListPointer + "\n-->\n",
+			[]phaseEntryPage{{seen, seen + " adds a column.\n"}},
 			nil, errHidden},
-		{"the opening sentence alone inside a comment", "<!--\n",
-			"-->\n20990101000001_seen adds a column.",
-			nil, errHidden},
-		{"a comment closed before the opening sentence", "<!--\n20990101000002_hidden adds a table.\n-->\n",
-			"20990101000001_seen adds a column.",
-			[]string{"20990101000001_seen"}, nil},
-		{"a comment opened inside a fenced block before the list", "```\n<!--\n```\n",
-			"20990101000001_seen adds a column.",
-			[]string{"20990101000001_seen"}, nil},
+		{"a page named for another migration", "",
+			[]phaseEntryPage{{"20990101000002_other", seen + " adds a column.\n"}},
+			nil, errPageName},
 	} {
-		listing, err := readPhaseEntryList(list.shape, phaseEntryListText(list.before, list.entries))
+		guide := list.guide
+		if guide == "" {
+			guide = phaseEntryListPointer + "\n"
+		}
+		listing, err := readPhaseEntryList(guide, list.pages)
 		if !errors.Is(err, list.err) {
-			t.Errorf("%s: reading the list answers the error %v, want %v: %q", list.shape, err, list.err,
-				list.before+list.entries)
+			t.Errorf("%s: reading the pages answers the error %v, want %v: %q", list.shape, err, list.err,
+				list.pages)
 			continue
 		}
 		if !slices.Equal(listing.described, list.want) || !slices.Equal(listing.named, list.want) {
-			t.Errorf("%s: the list describes %v and names %v, want %v for both: %q", list.shape,
-				listing.described, listing.named, list.want, list.entries)
+			t.Errorf("%s: the pages describe %v and name %v, want %v for both: %q", list.shape,
+				listing.described, listing.named, list.want, list.pages)
 		}
 	}
 }
@@ -197,7 +211,8 @@ func TestTheListDescribesOnlyTheMigrationsThatOpenAnEntry(t *testing.T) {
 			"20990101000001_alone, of 20990101000002_passing, adds a column.",
 			[]string{"20990101000001_alone"}, []string{"20990101000002_passing"}},
 	} {
-		listing, err := readPhaseEntryList(list.shape, phaseEntryListText("", list.entry))
+		listing, err := readPhaseEntryList(phaseEntryListPointer+"\n",
+			[]phaseEntryPage{{list.described[0], list.entry + "\n"}})
 		if err != nil {
 			t.Errorf("%s: %v", list.shape, err)
 			continue
@@ -218,13 +233,9 @@ func TestTheListDescribesOnlyTheMigrationsThatOpenAnEntry(t *testing.T) {
 	}
 }
 
-// phaseEntryListText is a text that holds a list as the guide writes one: before, then the
-// sentence that opens the list, its entries (one or several lines, no newline after the last),
-// and the line that ends it.
-func phaseEntryListText(before, entries string) string {
-	return before + phaseEntryListOpening + "\n" + entries + "\n" + phaseEntryListEnd +
-		"`20261111225552_phase_entry.up.sql`.\n"
-}
+// phaseEntryPage is a page of migrationPages: the migration it is named for, its file's name
+// without `.md`, and its text.
+type phaseEntryPage struct{ migration, text string }
 
 // embeddedMigrationsAboveThePhaseEntry is every migration the daemon embeds above the phase entry,
 // and every migration it embeds, each by the name the guide writes, in version order. A set
@@ -249,15 +260,41 @@ func embeddedMigrationsAboveThePhaseEntry(t *testing.T) (above, all []string) {
 	return all[at+1:], all
 }
 
-// phaseEntryList is the list in the guide (readPhaseEntryList). A guide it cannot read the list of
-// stops the test.
+// phaseEntryList is the pages of the migrations above the phase entry, as the guide sends a reader
+// to them (readPhaseEntryList). A guide or pages it cannot read stop the test.
 func phaseEntryList(t *testing.T) phaseEntryListing {
 	t.Helper()
-	listing, err := readPhaseEntryList(wayBackGuide, shippedText(t, wayBackGuide))
+	listing, err := readPhaseEntryList(shippedText(t, wayBackGuide), shippedPages(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return listing
+}
+
+// shippedPages is every page of migrationPages, in the order of their names, which is the order
+// of the migrations' versions. A directory with no page stops the test: pages held to nothing
+// would pass.
+func shippedPages(t *testing.T) []phaseEntryPage {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join("..", "..", "..", "..", filepath.FromSlash(migrationPages)))
+	if err != nil {
+		t.Fatalf("read %s: %v", migrationPages, err)
+	}
+	var pages []phaseEntryPage
+	for _, entry := range entries {
+		name, ok := strings.CutSuffix(entry.Name(), ".md")
+		if !ok || entry.IsDir() {
+			t.Errorf("%s holds %s, which is no page of a migration: give each migration a file "+
+				"<name>.md there and nothing else", migrationPages, entry.Name())
+			continue
+		}
+		pages = append(pages, phaseEntryPage{name, shippedText(t, migrationPage(name))})
+	}
+	if len(pages) == 0 {
+		t.Fatalf("UNKNOWN: %s holds no page, so the migrations above %s are held to nothing", migrationPages,
+			phaseEntryMigration)
+	}
+	return pages
 }
 
 // phaseEntryListing is the list as a reader sees it. It holds the migrations its entries describe,
@@ -293,56 +330,55 @@ func (l phaseEntryListing) strays(above []string) []string {
 // errHidden is why a check refuses a line it reads the guide by: only an HTML comment holds it.
 var errHidden = errors.New("only an HTML comment holds it, and the rendered guide shows none of it")
 
-// readPhaseEntryList reads the list in text, the guide called name, where a reader sees it
-// (visibleMarkdown): the lines after its opening sentence, up to the line phaseEntryListEnd opens.
-// It answers the migrations the list describes, every migration name it carries, and its visible
-// lines, one entry to a line. A text with no such sentence or with two, with no such line after
-// it, or whose list names no migration is refused: each would otherwise read as a list that names
-// nothing, which
-// TestTheGuidesListAboveThePhaseEntryNamesOnlyThoseMigrations passes. A sentence or line that only
-// an HTML comment holds is refused as hidden (errHidden), a comment opened before the sentence
-// among them: that comment hides the sentence and whatever of the list it runs over.
-func readPhaseEntryList(name, text string) (phaseEntryListing, error) {
-	written, lines := strings.Split(text, "\n"), strings.Split(visibleMarkdown(text), "\n")
-	start := -1
-	for i, line := range lines {
-		if line != phaseEntryListOpening {
-			continue
+// errPageName is why readPhaseEntryList refuses a page: its first line opens on another migration
+// than the one the page is named for, or on none.
+var errPageName = errors.New("its first line opens on another migration than the one it is named for")
+
+// readPhaseEntryList reads the pages of the migrations above the phase entry where a reader sees
+// them (visibleMarkdown), after the guide's line that sends the reader there
+// (phaseEntryListPointer). It answers the migrations the pages describe, every migration name
+// they carry, and their visible lines, one entry to a line. A guide without that line, a page
+// that names no migration and a page whose first line opens on another migration than the one it
+// is named for (errPageName) are refused, the first two since each would otherwise read as pages
+// that name nothing, which TestTheGuidesListAboveThePhaseEntryNamesOnlyThoseMigrations passes. A
+// line of the guide or a page whose every name only an HTML comment holds is refused as hidden
+// (errHidden).
+func readPhaseEntryList(guide string, pages []phaseEntryPage) (phaseEntryListing, error) {
+	if !slices.Contains(strings.Split(visibleMarkdown(guide), "\n"), phaseEntryListPointer) {
+		if slices.Contains(strings.Split(guide, "\n"), phaseEntryListPointer) {
+			return phaseEntryListing{}, fmt.Errorf("%s's line %q, which sends a reader to the pages of the "+
+				"migrations recorded above %s: %w", wayBackGuide, phaseEntryListPointer, phaseEntryMigration, errHidden)
 		}
-		if start >= 0 {
-			return phaseEntryListing{}, fmt.Errorf("%s opens the list of the migrations above %s twice, at "+
-				"lines %d and %d", name, phaseEntryMigration, start+1, i+1)
-		}
-		start = i
-	}
-	if start < 0 && slices.Contains(written, phaseEntryListOpening) {
-		return phaseEntryListing{}, fmt.Errorf("%s's line %q, which opens the list of the migrations "+
-			"recorded above %s: %w", name, phaseEntryListOpening, phaseEntryMigration, errHidden)
-	}
-	if start < 0 {
-		return phaseEntryListing{}, fmt.Errorf("%s carries no line %q: that sentence, which carries no "+
-			"count and no contract number, opens the list of the migrations recorded above %s after that "+
-			"migration's way back", name, phaseEntryListOpening, phaseEntryMigration)
-	}
-	isEnd := func(line string) bool { return strings.HasPrefix(line, phaseEntryListEnd) }
-	end := slices.IndexFunc(lines[start+1:], isEnd)
-	if end < 0 && slices.ContainsFunc(written[start+1:], isEnd) {
-		return phaseEntryListing{}, fmt.Errorf("%s's line opening %q after line %d, which ends the list of "+
-			"the migrations above %s: %w", name, phaseEntryListEnd, start+1, phaseEntryMigration, errHidden)
-	}
-	if end < 0 {
-		return phaseEntryListing{}, fmt.Errorf("%s carries no line opening %q after line %d, which ends the "+
-			"list of the migrations above %s", name, phaseEntryListEnd, start+1, phaseEntryMigration)
+		return phaseEntryListing{}, fmt.Errorf("%s carries no line %q: that line, which carries no count "+
+			"and no contract number, sends a reader to the pages of the migrations recorded above %s after that "+
+			"migration's way back", wayBackGuide, phaseEntryListPointer, phaseEntryMigration)
 	}
 	var listing phaseEntryListing
-	visible := strings.Join(lines[start+1:start+1+end], "\n")
-	listing.named = migrationNameInGuide.FindAllString(visible, -1)
-	if len(listing.named) == 0 {
-		return phaseEntryListing{}, fmt.Errorf("%s's list after line %d names no migration", name, start+1)
-	}
-	listing.entries = strings.Split(visible, "\n")
-	for _, entry := range listing.entries {
-		listing.described = append(listing.described, entrySubjects(strings.TrimLeft(entry, " \t"))...)
+	for _, page := range pages {
+		name := migrationPage(page.migration)
+		visible := visibleMarkdown(page.text)
+		named := migrationNameInGuide.FindAllString(visible, -1)
+		switch {
+		case len(named) == 0 && migrationNameInGuide.MatchString(page.text):
+			return phaseEntryListing{}, fmt.Errorf("%s's migrations: %w", name, errHidden)
+		case len(named) == 0:
+			return phaseEntryListing{}, fmt.Errorf("%s names no migration", name)
+		}
+		// A page's lines a reader sees, a blank line or one a comment blanked left out.
+		var entries []string
+		for _, line := range strings.Split(visible, "\n") {
+			if strings.TrimSpace(line) != "" {
+				entries = append(entries, line)
+			}
+		}
+		if first := entrySubjects(entries[0]); len(first) == 0 || first[0] != page.migration {
+			return phaseEntryListing{}, fmt.Errorf("%s opens on %q: %w", name, entries[0], errPageName)
+		}
+		listing.named = append(listing.named, named...)
+		listing.entries = append(listing.entries, entries...)
+		for _, entry := range entries {
+			listing.described = append(listing.described, entrySubjects(strings.TrimLeft(entry, " \t"))...)
+		}
 	}
 	return listing, nil
 }

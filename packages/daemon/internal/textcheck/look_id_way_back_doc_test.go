@@ -3,7 +3,7 @@ package textcheck
 // This test reads the look id's migration through migrations.WayBack, and internal/store's
 // look_id_way_back_test.go and migration_20261127171352_test.go, which run that migration's way
 // back, read no text outside their package, so the guide is this one's one row.
-//ci:reads docs/kubernetes.md wayBackBlockOfTheGuide reads it under ../../../.. (shippedText) for TestTheLookIDWayBackIsOneTextInTheHeaderAndTheGuide
+//ci:reads docs/kubernetes/rollback/rolling-back-the-release-whose-look-report-gives-its-look-id.md wayBackBlockOfTheGuide reads it under ../../../.. (shippedText) for TestTheLookIDWayBackIsOneTextInTheHeaderAndTheGuide
 
 import "testing"
 

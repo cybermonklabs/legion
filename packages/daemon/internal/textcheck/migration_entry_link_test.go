@@ -3,16 +3,17 @@ package textcheck
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 	"unicode"
 )
 
-// The guide's list of the migrations recorded above the phase entry sends an operator from a
-// migration to its release's own way back by a link in the migration's entry. These two checks
-// hold that link where a reader follows it, in both readings of the page: the entry links the
-// section's anchor (entryLinkIn), and the page has the one heading that anchor names
+// The page of a migration recorded above the phase entry sends an operator from that migration to
+// its release's own way back by a link in the migration's entry. These two checks hold that link
+// where a reader follows it, in both readings of the page: the entry links the section's page
+// (entryLinkIn, sectionLinkFrom), and that page has the one heading the link names
 // (sectionHeadingIn).
 
 var (
@@ -23,7 +24,7 @@ var (
 	// migration's name, where the list gives a migration one entry.
 	errEntries = errors.New("more than one entry opens on it, where the list gives a migration one")
 	// errNoLink is why linkOfTheEntry refuses a reading: the migration's entry links no section by
-	// the section's anchor.
+	// the section's page.
 	errNoLink = errors.New("its entry links no section")
 	// errNotOneSection is why headingOf refuses a reading: no heading of the section's text stands
 	// outside a fenced block, or more than one does, so the anchor names no one section.
@@ -35,8 +36,8 @@ var (
 // page with no entry are refused for it. An entry, a link or a second entry that only an HTML
 // comment holds, and a comment that splits the link, make the two readings disagree, and are
 // refused for the comment. A "<!--" inside a fenced block hides nothing, and nor does one inside a
-// line that its paragraph never closes, which the page shows as text. Each case is a list as the
-// guide writes one, the entry among others.
+// line that its paragraph never closes, which the page shows as text. Each case is a page of
+// migrations as the guide writes one, the entry among others.
 func TestTheEntryCheckReadsTheLinkOfTheEntryAReaderSees(t *testing.T) {
 	const (
 		migration = "20990101000001_recorded"
@@ -44,12 +45,12 @@ func TestTheEntryCheckReadsTheLinkOfTheEntryAReaderSees(t *testing.T) {
 		other     = "20990101000002_other touches none of the six, so the block holds over it.\n"
 		entry     = migration + " touches none of the six, so the block holds over it, and a rollback to a " +
 			"release before it takes the steps of its own section, "
-		link   = "[Rolling back the release that records each step](#rolling-back-the-release-that-records-each-step).\n"
+		link   = "[Rolling back the release that records each step](../rollback/rolling-back-the-release-that-records-each-step.md).\n"
 		linked = entry + link
 		// redirected is the entry linking the role-holders publication's section, which another
 		// entry of the list links.
 		redirected = entry + "[Rolling back the release that publishes each issue's role sessions to Dispatch]" +
-			"(#rolling-back-the-release-that-publishes-each-issues-role-sessions-to-dispatch).\n"
+			"(../rollback/rolling-back-the-release-that-publishes-each-issues-role-sessions-to-dispatch.md).\n"
 	)
 	for _, list := range []struct {
 		shape, text string
@@ -65,7 +66,7 @@ func TestTheEntryCheckReadsTheLinkOfTheEntryAReaderSees(t *testing.T) {
 		{"the entry inside an HTML comment", other + "<!--\n" + linked + "-->\n", errCommented},
 		{"a second entry inside an HTML comment", other + linked + "<!--\n" + redirected + "-->\n", errCommented},
 		{"an HTML comment splitting the link", other + entry +
-			"[Rolling back the release that records each step](#rolling-back-the-release-<!-- each -->that-records-each-step).\n",
+			"[Rolling back the release that records each step](../rollback/rolling-back-the-release-<!-- each -->that-records-each-step.md).\n",
 			errCommented},
 		{"a comment opened inside a fenced block before the list", "```html\n<!--\n```\n" + other + linked, nil},
 		{"a \"<!--\" never closed inside a line before the list", "The entries follow. <!-- a note\n\n" + other + linked, nil},
@@ -108,28 +109,29 @@ func TestTheSectionHeadingCheckReadsTheHeadingAReaderSees(t *testing.T) {
 	}
 }
 
-// entryLinkIn holds the entry of migration in text, a Markdown page carrying the guide's list of
-// migrations, to its link to the section heading opens, in both readings of the page
-// (bothReadings): as written, and as it renders (visibleMarkdown). So an entry or a link that only
-// an HTML comment holds, which the rendered page does not show, fails, and so does a second entry
-// only the text as written carries or a link a comment splits.
+// entryLinkIn holds the entry of migration in text, the page of migrationPages that describes it,
+// to its link to the section heading opens, in both readings of the page (bothReadings): as
+// written, and as it renders (visibleMarkdown). So an entry or a link that only an HTML comment
+// holds, which the rendered page does not show, fails, and so does a second entry only the text as
+// written carries or a link a comment splits.
 func entryLinkIn(text, migration, heading string) error {
 	return bothReadings(linkOfTheEntry(text, migration, heading),
 		linkOfTheEntry(visibleMarkdown(text), migration, heading))
 }
 
-// linkOfTheEntry holds one reading of a page: the one line opening on migration's name, its entry in
-// the list, links the section heading opens by that heading's anchor (sectionAnchor). A reading with
-// no such line (errNoEntry) or with two (errEntries), and one whose line carries no such link
-// (errNoLink), is refused.
+// linkOfTheEntry holds one reading of a page: the one line opening on migration's name, its entry,
+// links the section heading opens by that section's page (sectionLinkFrom). A reading with no such
+// line (errNoEntry) or with two (errEntries), and one whose line carries no such link (errNoLink),
+// is refused.
 func linkOfTheEntry(text, migration, heading string) error {
 	opens := regexp.MustCompile(`^` + regexp.QuoteMeta(migration) + `\b`)
+	target := sectionLinkFrom(migrationPages, heading)
 	entries := 0
 	linked := false
 	for _, line := range strings.Split(text, "\n") {
 		if opens.MatchString(line) {
 			entries++
-			linked = strings.Contains(line, "](#"+sectionAnchor(heading)+")")
+			linked = strings.Contains(line, "]("+target+")")
 		}
 	}
 	switch {
@@ -138,9 +140,24 @@ func linkOfTheEntry(text, migration, heading string) error {
 	case entries > 1:
 		return fmt.Errorf("%s: %d lines open on it: %w", migration, entries, errEntries)
 	case !linked:
-		return fmt.Errorf("%s: %w %q, whose anchor is #%s", migration, errNoLink, heading, sectionAnchor(heading))
+		return fmt.Errorf("%s: %w %q, whose page is %s", migration, errNoLink, heading, target)
 	}
 	return nil
+}
+
+// sectionLinkFrom is the target a link of a page in dir names the section heading opens by: the
+// path of the section's page (sectionPage) from dir, with the heading's anchor after it where that
+// page is the guide, which holds other sections too.
+func sectionLinkFrom(dir, heading string) string {
+	page := sectionPage(heading)
+	link, err := filepath.Rel(filepath.FromSlash(dir), filepath.FromSlash(page))
+	if err != nil {
+		panic(fmt.Sprintf("%s and %s are both paths from the repository's root: %v", dir, page, err))
+	}
+	if page == wayBackGuide {
+		return filepath.ToSlash(link) + "#" + sectionAnchor(heading)
+	}
+	return filepath.ToSlash(link)
 }
 
 // sectionHeadingIn holds text, a Markdown page, to the one heading of heading's text that a link to

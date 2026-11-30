@@ -9,8 +9,15 @@ import { gfm } from "micromark-extension-gfm";
 
 const SCRIPT = resolve(import.meta.dir, "semantic-line-breaks.ts");
 const REPO_ROOT = resolve(import.meta.dir, "..");
-/** The root guide, the contributing guide, the e2e README and the Kubernetes doc. */
-const GUIDES = ["AGENTS.md", "CONTRIBUTING.md", "scripts/e2e/README.md", "docs/kubernetes.md"];
+/** The root guide, the contributing guide, the e2e README, and the Kubernetes doc with each of its
+ * pages, the files of docs/kubernetes/ (scripts/kubernetes-guide-entries.ts). */
+const GUIDES = [
+  "AGENTS.md",
+  "CONTRIBUTING.md",
+  "scripts/e2e/README.md",
+  "docs/kubernetes.md",
+  ...[...new Bun.Glob("docs/kubernetes/*/*.md").scanSync({ cwd: REPO_ROOT })].sort(),
+];
 
 /** Runs the script as a contributor does: `bun scripts/semantic-line-breaks.ts [--write] <files>`. */
 function run(args: string[]) {
