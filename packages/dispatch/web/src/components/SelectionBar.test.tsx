@@ -250,9 +250,11 @@ test("every bar stands under the header below sm and at the foot from sm up, the
 // From `sm` up the room the project List keeps at its end is the compact bar's band in the foot
 // inset: how far above the screen's bottom edge the bar's top stands, its whole height and the
 // 1rem under it, published while the bar is drawn (`SELECTION_BAR_TOP_PROPERTY`), so a bar that
-// wraps onto three lines gives the List room of that height. The Inbox's comfortable bar
-// publishes its band too, the room the Inbox keeps after its list (the architect's goal red team
-// of 530b6eb4..b9c9b69a, dispatch://INFRA-3135/comment/1e143e25-65aa-40b4-a213-a1ded5602b85).
+// wraps onto three lines gives the List room of that height. The comfortable bar, the Inbox's,
+// publishes its band too (the architect's goal red team of 530b6eb4..b9c9b69a,
+// dispatch://INFRA-3135/comment/1e143e25-65aa-40b4-a213-a1ded5602b85): the room the Inbox keeps
+// after its list, which the Inbox's bar publishes under a property of its own (`roomProperty`,
+// the case of two bars below).
 test("from sm up the bar publishes how far above the screen's foot its top stands while it is drawn, the room of its whole height, the compact bar and the comfortable one alike", () => {
   const restoreWidth = windowWidth(640);
   const property = () =>
@@ -370,6 +372,76 @@ test("the phone bar stays at the top across sm, publishes no foot band and puts 
     expect(property()).toBe("");
   } finally {
     view.unmount();
+    restoreWidth();
+  }
+});
+
+/** The property the second bar of the case below is given to publish its band under
+ *  (`SelectionBarProps`'s `roomProperty`), as the Inbox's bar is given its own. */
+const OWN_ROOM_PROPERTY = "--own-selection-bar-top";
+
+// A list keeps room at its end only for the selection bar that stands over it (the architect's
+// rule, dispatch://INFRA-3135/comment/c1837d63-443a-4354-9a8e-9d44758b5c2a). With rows of the
+// project List marked, the Inbox drawer opened over the List, which covers the List's bar, padded
+// its own list by that bar's band - 73.8 px below its last row against 15.8 px with none marked -
+// since both bars published under `SELECTION_BAR_TOP_PROPERTY` (the last row of
+// `e2e/table-controls.e2e.ts`, 75c2e232). So each bar publishes its band under its own property
+// alone (`roomProperty`), the List's under the default and the drawer's under its own, and the
+// one that goes leaves the other's property standing.
+test("two bars at the foot each publish their band under their own property alone, the default one and one given its own, and the one that goes leaves the other's standing", () => {
+  const restoreWidth = windowWidth(640);
+  // Each toolbar laid out 16 px above the screen's bottom edge, as `sm:bottom-4` stands it: the
+  // List's one line 42 px tall, the drawer's 44 px. happy-dom lays nothing out.
+  const own = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (this.getAttribute("role") !== "toolbar") return own.call(this);
+    const height = this.getAttribute("aria-label") === "List rows" ? 42 : 44;
+    const bottom = window.innerHeight - 16;
+    return new DOMRect(8, bottom - height, 344, height);
+  });
+  const bars = (list: number, drawer: number) => (
+    <>
+      <SelectionBar count={list} label="List rows" marked={tickedRows} size="compact">
+        <button type="button">Clear selection</button>
+      </SelectionBar>
+      <SelectionBar
+        count={drawer}
+        label="Drawer rows"
+        marked={tickedRows}
+        roomProperty={OWN_ROOM_PROPERTY}
+      >
+        <button type="button">Clear selection</button>
+      </SelectionBar>
+    </>
+  );
+  const read = () => {
+    const { style } = document.documentElement;
+    return {
+      default: style.getPropertyValue(SELECTION_BAR_TOP_PROPERTY),
+      own: style.getPropertyValue(OWN_ROOM_PROPERTY),
+    };
+  };
+  const view = render(bars(2, 2));
+  try {
+    const reads: Record<string, { default: string; own: string }> = { "both drawn": read() };
+    view.rerender(bars(2, 0));
+    reads["the drawer's bar gone"] = read();
+    view.rerender(bars(2, 2));
+    view.rerender(bars(0, 2));
+    reads["the List's bar gone"] = read();
+    view.rerender(bars(0, 0));
+    reads["both gone"] = read();
+    expect(reads).toEqual({
+      "both drawn": { default: "58px", own: "60px" },
+      "both gone": { default: "", own: "" },
+      "the List's bar gone": { default: "", own: "60px" },
+      "the drawer's bar gone": { default: "58px", own: "" },
+    });
+  } finally {
+    view.unmount();
+    rect.mockRestore();
     restoreWidth();
   }
 });
@@ -627,12 +699,17 @@ test("the bar going with a control the reader scrolled out of sight hands the fo
   const view = render(<MarkedList count={2} returnFocus={returnFocus} />);
   let answered: () => void = () => undefined;
   try {
+    // The bar's line of actions scrolls sideways (`overflow-x: auto`, `BAR_LINE`), which happy-dom,
+    // reading no style sheet, computes from the line's own style alone.
+    const line = screen.getByRole("button", { name: "Clear selection" })
+      .parentElement as HTMLElement;
+    line.style.overflowX = "auto";
     const clear = pressInBar("Clear selection");
     // The host holds the press through its write, as the Inbox and the List hold theirs.
     answered = holdHandOff();
-    // The line 300 px wide at the foot of the window, scrolled until Clear selection is 400 px
-    // past its left edge.
-    const line = clear.parentElement as HTMLElement;
+    // The line 300 px wide at the foot of the window, scrolled 400 px, until Clear selection is
+    // 400 px past its left edge.
+    line.scrollLeft = 400;
     line.getBoundingClientRect = () => new DOMRect(0, 700, 300, 44);
     clear.getBoundingClientRect = () => new DOMRect(-400, 704, 120, 36);
     act(() => {
@@ -939,6 +1016,8 @@ async function takeOutOfEpic(
   } finally {
     view.unmount();
     disarm();
+    // A case may scroll the window: the next starts at its top.
+    window.scrollTo(0, 0);
   }
 }
 
@@ -1074,7 +1153,9 @@ test("a marked row's held Start next the reader clicked and then scrolled out of
       whileHeld: async (user, redraw) => {
         const start = startNextOf("CORE-2");
         await user.click(start);
-        // The page scrolled down past the row: its Start next stands above the window's top edge.
+        // The page scrolled down past the row: the window scrolled 400 px down, and the row's
+        // Start next stands above the window's top edge.
+        window.scrollTo(0, 400);
         start.getBoundingClientRect = () => new DOMRect(0, -400, 120, 32);
         // The armed press reads what the reader can see of the focused control at each frame.
         await act(nextFrame);

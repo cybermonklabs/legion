@@ -8899,6 +8899,181 @@ test("a bulk action that takes the marked rows out of the project List's view ha
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
+// SLOW(>=2s): at each of two widths, an epic of ninety issues and an epic of two seeded, each merged
+// into another epic from the project List with its close held until the List has drawn the moves.
+// INFRA-3135, the architect's census (dispatch://INFRA-3135/comment/329916e9-0496-4bd9-afcf-
+// 63d27d2f8d70, item 2), and builds Job infra-3135-m32-p09i-8smhv at 75c2e232, which logged the
+// loss in Chromium and WebKit at 1440 and 390, the same each time: on the project List grouped by
+// epic, the reader picks another epic in an epic group's Merge into another epic and confirms the
+// merge, which hands the focus back to the group's Epic actions. The merge moves the source's
+// issues under the target, and the List draws each move as its live update reads the list again,
+// so the source's heading line still stands when they have all moved, with the source epic's own
+// row under it. The read after the source's close takes that line and that row away together. At
+// 75c2e232 the focus then landed above the table's rows, on 'Epic' at 1440 and 'Priority' at 390
+// by the architect's count, in Chromium, Firefox and WebKit, never on a heading line: the table's
+// hand-off walked back over the main content from the place the line left, over the column head's
+// controls, and took no control at that place, since none stood in the lost line. The architect's
+// rule: a group's heading line that leaves under the reader's press hands the focus to the heading
+// line now at its place among the table's heading lines, at the lost control's place in its own
+// line, else to the heading line before it, each only while the reader can see it, else to the
+// list's own stop with no scroll.
+// The close is held here until the List draws the source epic's own row, which it draws only once
+// no issue is under the source, so each run reads the order the probe logged. Two cases, each
+// failing at 75c2e232. The source drawn first, with the target's line after it: that line moves up
+// into the place, and at 75c2e232 the walk back passed over it, at the place but no line of the
+// source's, to the column head, the nearest controls before the place. The source drawn last, with
+// the target's line before it: no line stands at the place, and at 75c2e232 the walk back reached
+// the controls of the last issue moved under the target first, the nearest before the place.
+// At 95febf16 the source drawn last failed at 390 alone, 3 of 3, the same in Chromium and WebKit:
+// the focus ended on the page's body. Builds Jobs infra-3135-m33-p09c-l66gj and
+// infra-3135-m33-p09d-wqwm8 logged why. Playwright's click scrolled the source's Epic actions into
+// view, the page's `scrollY` at 513 and the table's box's `scrollTop` at 20, and the press noted
+// them in sight at 347..391 px. The List's draw of the moves - the source's two issues under the
+// target's heading line, above the source's line, and the source epic's own row under the
+// source's line - then took them 153 px down, to 500..544 px, below the bottom of the table's box
+// (-8..392 px), with `scrollY` still 513 and `scrollTop` still 20; the press read that move as the
+// reader's scroll out of their sight, and the hand-off moved nothing. The rule: an element the
+// press watches counts as scrolled out of the reader's sight only where the window's scroll
+// position, or that of a box that clips it, differs from what it was at the last read that found
+// it in sight (`focus-place.ts`'s `readSight`), so a move of the page's own draw is handed on.
+// Its engines: a focused control taken away with a parent, for which WebKit fires no `focusout`:
+// the clause of the `webkit` project that names the page-own focus row (e2e/playwright.config.ts).
+test("an epic group's Merge hands the focus from its Epic actions to the Epic actions of the heading line now at their place once its line goes, or of the line before it where the group was drawn last, never the column head or the body, at 1440 and 390 @webkit", async ({
+  page,
+}) => {
+  test.setTimeout(240_000);
+  // The close of the epic `holding` names is held until the row lets it through.
+  let holding = "";
+  const held: Route[] = [];
+  await page.route(/\/api\/v1\/issues\/[^/?]+$/, async (route) => {
+    const request = route.request();
+    if (
+      request.method() !== "PATCH" ||
+      holding === "" ||
+      new URL(request.url()).pathname !== `/api/v1/issues/${holding}`
+    ) {
+      return route.fallback();
+    }
+    held.push(route);
+  });
+  const headings = page.getByTestId("issues-table-scroll").locator("[data-hand-off-container]");
+  const lineOf = (name: string) =>
+    page.locator("tr", { has: page.getByRole("link", { exact: true, name }) });
+  /** What holds the focus: its name, the epic whose heading line holds it, whether it is in the
+   *  table's head, and whether its box lies whole inside the window and the table's box, below the
+   *  table's sticky head. */
+  const landing = () =>
+    page.evaluate(() => {
+      const focused = document.activeElement;
+      if (!(focused instanceof HTMLElement) || focused === document.body) {
+        return { inHead: false, line: null, name: "the body", whole: false };
+      }
+      const scroller = document.querySelector('[data-testid="issues-table-scroll"]');
+      const frame = scroller?.getBoundingClientRect();
+      const head = scroller?.querySelector("thead th")?.getBoundingClientRect();
+      const own = focused.getBoundingClientRect();
+      const top = Math.max(0, frame?.top ?? 0, head?.bottom ?? 0);
+      const bottom = Math.min(window.innerHeight, frame?.bottom ?? window.innerHeight);
+      const left = Math.max(0, frame?.left ?? 0);
+      const right = Math.min(window.innerWidth, frame?.right ?? window.innerWidth);
+      return {
+        inHead: focused.closest("thead") !== null,
+        line:
+          focused
+            .closest("[data-hand-off-container]")
+            ?.querySelector("a[href]")
+            ?.textContent?.trim() ?? null,
+        name:
+          focused.getAttribute("aria-label") ||
+          focused.textContent?.trim().slice(0, 40) ||
+          focused.tagName.toLowerCase(),
+        whole:
+          own.top >= top - 1 &&
+          own.bottom <= bottom + 1 &&
+          own.left >= left - 1 &&
+          own.right <= right + 1,
+      };
+    });
+  const wrong: string[] = [];
+  for (const [step, size] of [
+    { height: 900, width: 1440 },
+    { height: 664, width: 390 },
+  ].entries()) {
+    for (const merge of [
+      { drawn: "first", issues: 90, prefix: "MF" },
+      { drawn: "last", issues: 2, prefix: "ML" },
+    ] as const) {
+      const where = `project List at ${size.width}x${size.height}, the source drawn ${merge.drawn}`;
+      // One project per width and case. The epic made first takes the lower key, and the List
+      // draws its group first.
+      const key = `${merge.prefix}${step === 0 ? "A" : "B"}`;
+      await createProject({ key, name: `Merge ${merge.drawn} ${size.width}` });
+      const keys: Record<string, string> = {};
+      for (const title of merge.drawn === "first"
+        ? ["Table epic", "Other epic"]
+        : ["Other epic", "Table epic"]) {
+        const epic = await createIssue({ labels: ["epic"], project: key, title });
+        keys[title] = epic.key;
+      }
+      const source = keys["Table epic"] ?? "";
+      const target = keys["Other epic"] ?? "";
+      for (let batch = 0; batch < merge.issues; batch += 10) {
+        await Promise.all(
+          Array.from({ length: Math.min(10, merge.issues - batch) }, (_, offset) =>
+            createIssue({ parent: source, project: key, title: `Merged row ${batch + offset}` })
+          )
+        );
+      }
+      const sourceName = `${source} · Table epic`;
+      const targetName = `${target} · Other epic`;
+      const sourceLine = lineOf(sourceName);
+      const sourceActions = sourceLine.getByRole("button", { name: "Epic actions ▾" });
+      await page.setViewportSize(size);
+      await page.goto(`/projects/${key}/issues?group=epic`);
+      await sourceActions.click();
+      await pickFromList(listTrigger(page, "Merge into another epic"), "Other epic");
+      await page.getByRole("button", { name: "Merge…" }).click();
+      holding = source;
+      await page
+        .getByRole("dialog", { name: "Merge this epic?" })
+        .getByRole("button", { exact: true, name: "Merge" })
+        .click();
+      await expect(sourceActions, `${where}: the confirm kept no focus there`).toBeFocused();
+      // The List draws the source epic's own row once no issue is under it: every move is drawn,
+      // and the source's line still stands, ahead of the target's or after it.
+      await expect(page.locator(`[data-issue-row="${source}"]`)).toBeAttached({ timeout: 60_000 });
+      await expect(headings).toHaveCount(2);
+      await expect(headings.nth(merge.drawn === "first" ? 0 : 1)).toContainText(sourceName);
+      await expect(headings.nth(merge.drawn === "first" ? 1 : 0)).toContainText(targetName);
+      await expect(sourceActions, `${where}: the focus left before the close`).toBeFocused();
+      await expect
+        .poll(() => held.length, { message: `${where}: the source's close was never sent` })
+        .toBeGreaterThan(0);
+      holding = "";
+      for (const route of held.splice(0)) await route.continue().catch(() => undefined);
+      await expect(sourceLine).toHaveCount(0, { timeout: 30_000 });
+      await expect(
+        page.getByRole("region", { name: "Project issues" }).getByRole("status")
+      ).toContainText("Merged “Table epic” into “Other epic”.");
+      // The List lets its controls go once the read after the merge has settled.
+      await expect(
+        lineOf(targetName).getByRole("button", { name: "Epic actions ▾" })
+      ).not.toHaveAttribute("aria-disabled", "true");
+      await nextFrames(page);
+      await nextFrames(page);
+      // One read is the answer: the merge and the read after it are over, and nothing moves now.
+      const now = await landing();
+      const said = `the focus is on ${now.name}${now.line === null ? "" : ` in the heading line of ${now.line}`}`;
+      if (now.inHead || now.name !== "Epic actions ▾" || now.line !== targetName) {
+        wrong.push(`${where}: ${said}, not on the Epic actions of ${targetName}`);
+      } else if (!now.whole) {
+        wrong.push(`${where}: ${said}, not wholly in sight`);
+      }
+    }
+  }
+  expect(wrong, wrong.join("; ")).toEqual([]);
+});
+
 // INFRA-3135, round 24 (the tester's, from the architect's goal red team of 2026-11-22T11:06Z;
 // measured in builds Job infra-3135-s-h-z2mdn at 3fce6150): with the Inbox narrowed to the
 // Planner's asks and to questions, the Type chip is the shared `Chip`, a `<button
@@ -14006,7 +14181,8 @@ test("at 390 the Inbox selection bar replaces the reading strip, and clearing it
 });
 
 // At 390 the selection bar replaces the list's own bar and does not add room at the foot.
-// At 1440 it still overlays the foot, with room at the end for the last checkbox to take a press.
+// At 1440 it still overlays the foot, publishing its band under `--inbox-selection-bar-top`
+// for the list's end room, so the last checkbox can take a press.
 // At both widths Snooze removes its own focused control while the bar stays for a marked thread.
 // R4 lands on the next row itself, wholly in sight on the list's side of the bar.
 // SLOW(>=2s): twenty-four asks and a thread seeded, and a snooze written from the bar at each of
@@ -15025,6 +15201,125 @@ test("with rows of the project List marked, the Inbox drawer opened over the Lis
     if (!(Math.abs(marked - unmarked) <= 1)) {
       wrong.push(
         `${where}: scrolled to its end the drawer shows ${Math.round(marked * 10) / 10} px below its last row with two List rows marked, against ${Math.round(unmarked * 10) / 10} px with none`
+      );
+    }
+  }
+  expect(wrong, wrong.join("; ")).toEqual([]);
+});
+
+// INFRA-3135, round 32 (the tester's), on the goal red team's O1 of 2026-11-30 13:40Z
+// (dispatch://INFRA-3135/comment/7a4bcdf4-2b2a-4f94-930f-b074948b4693): a landing of the Inbox
+// drawer's selection bar counts the project List's bar, which the drawer covers, as a cover at the
+// drawer's foot, since `barAtFoot()` (SelectionBar.tsx) takes the first selection bar in the
+// document, the List's while List rows are marked. Measured on f3962b93 merged with main 8d354c25
+// in builds Job infra-3135-r32o1-fm25s, in Chromium, Firefox and WebKit at 1440x900 and 1280x800:
+// with two rows of the drawer marked and the mark of the row marked last 30 px above the drawer's
+// bottom edge, the drawer bar's Clear selection lands the focus on that mark and scrolls the
+// drawer's list 36 px with two List rows marked, which stands the mark on the List bar's top edge
+// (842 px at 1440), and 0 px with none. The rule (design note v15, "A bar at the foot keeps the
+// list's end room", and dispatch://INFRA-3135/comment/c1837d63-443a-4354-9a8e-9d44758b5c2a): only
+// the bar that stands over a list counts for that list, so the drawer's landing is the same with
+// List rows marked as with none.
+// SLOW(>=2s): thirty issues and eighteen asks seeded, and the drawer opened twice at each of two widths.
+test("with rows of the project List marked, a landing of the Inbox drawer's selection bar near the drawer's foot scrolls the drawer's list no more than with none marked, at 1440 and 1280", async ({
+  page,
+}) => {
+  test.setTimeout(240_000);
+  await createProject({ key: "CORE", name: "Core" });
+  const keys: string[] = [];
+  for (let index = 0; index < 30; index++) {
+    keys.push((await createIssue({ project: "CORE", title: `Drawer row ${index}` })).key);
+  }
+  for (let index = 0; index < 18; index++) {
+    await createAsk(
+      keys[index] ?? "",
+      { options: [{ label: "Yes" }, { label: "No" }], question: `Drawer ask ${index}: ship it?` },
+      asSession()
+    );
+  }
+  const listBar = page.getByRole("toolbar", { name: "Selected issues" });
+  const drawerBar = page.getByRole("toolbar", { name: "Selected rows" });
+  const aside = page.getByTestId("inbox-drawer");
+  const markOf = (id: string) => aside.locator(`[data-inbox-row="${id}"] input[type="checkbox"]`);
+  /** Opens the drawer over the List, marks two of its rows, the mark of the row marked last 30 px
+   *  above the drawer's bottom edge, and presses the drawer bar's Clear selection: gives how far
+   *  that landing scrolled the drawer's list and whether the focus is on that mark. */
+  const clearLanding = async (): Promise<{ focused: boolean; moved: number }> => {
+    await peekTrigger(page).click();
+    await expect(drawer(page)).toBeVisible();
+    await expect.poll(() => aside.locator("[data-inbox-row]").count()).toBeGreaterThanOrEqual(10);
+    const ids = await aside.evaluate((node) =>
+      [...node.querySelectorAll<HTMLElement>("[data-inbox-row]")]
+        .filter((row) => row.querySelector('input[type="checkbox"]') !== null)
+        .map((row) => row.getAttribute("data-inbox-row") ?? "")
+    );
+    const last = ids[7] ?? "";
+    // Stands the mark of the row marked last with its centre 30 px above the drawer's bottom edge.
+    const place = async () => {
+      await markOf(last).evaluate((mark) => {
+        const box = mark.closest('[data-testid="inbox-drawer"]');
+        if (box === null) return;
+        const own = mark.getBoundingClientRect();
+        const bottom = Math.min(window.innerHeight, box.getBoundingClientRect().bottom);
+        box.scrollTop += (own.top + own.bottom) / 2 - (bottom - 30);
+      });
+      await settledScrollTop(aside);
+      await nextFrames(page);
+    };
+    await place();
+    for (const id of [ids[5] ?? "", last]) {
+      await markOf(id).focus();
+      await page.keyboard.press("Space");
+      await expect(markOf(id)).toBeChecked();
+    }
+    await expect(drawerBar).toBeVisible();
+    await place();
+    await drawerBar.getByRole("button", { exact: true, name: "Clear selection" }).focus();
+    const before = await aside.evaluate((node) => node.scrollTop);
+    await page.keyboard.press("Enter");
+    await expect(drawerBar).toHaveCount(0);
+    await settledScrollTop(aside);
+    await nextFrames(page);
+    // One read is the answer: the bar has gone, its landing is made, and nothing moves now.
+    return {
+      focused: await markOf(last).evaluate((mark) => mark === document.activeElement),
+      moved: (await aside.evaluate((node) => node.scrollTop)) - before,
+    };
+  };
+  const wrong: string[] = [];
+  for (const size of [
+    { height: 900, width: 1440 },
+    { height: 800, width: 1280 },
+  ]) {
+    await page.setViewportSize(size);
+    const where = `the Inbox drawer over the project List at ${size.width}x${size.height}`;
+    await page.goto("/projects/CORE/issues");
+    await expect.poll(() => page.locator("[data-issue-row]").count()).toBeGreaterThanOrEqual(8);
+    const none = await clearLanding();
+    await page.goto("/projects/CORE/issues");
+    await expect.poll(() => page.locator("[data-issue-row]").count()).toBeGreaterThanOrEqual(8);
+    const order = await page.evaluate(() =>
+      [...document.querySelectorAll<HTMLElement>("[data-issue-row]")]
+        .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)
+        .map((row) => row.getAttribute("data-issue-row") ?? "")
+    );
+    for (const key of [order[2] ?? "", order[3] ?? ""]) {
+      const mark = page.getByRole("checkbox", { exact: true, name: `Select ${key}` });
+      await mark.focus();
+      await page.keyboard.press("Space");
+      await expect(mark).toBeChecked();
+    }
+    await expect(listBar).toContainText("2 selected");
+    const marked = await clearLanding();
+    await expect(listBar, `${where}: the List's bar went with the drawer's landing`).toHaveCount(1);
+    if (!none.focused || !marked.focused) {
+      wrong.push(
+        `${where}: the drawer bar's Clear selection left the focus off the mark of the row marked last`
+      );
+    }
+    if (!(Math.abs(marked.moved - none.moved) <= 1)) {
+      wrong.push(
+        `${where}: the drawer bar's Clear selection, landing on a mark 30 px above the drawer's bottom edge, scrolled the drawer's list ${Math.round(marked.moved)} px with two List rows marked, against ${Math.round(none.moved)} px with none`
       );
     }
   }

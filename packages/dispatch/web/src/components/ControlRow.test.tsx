@@ -1741,7 +1741,8 @@ test("an action the reader scrolled out of sight goes with a live update and han
   try {
     const mark = screen.getByRole("button", { name: "Mark all read" });
     act(() => mark.focus());
-    // The page scrolled the bar 2,000 px above the window's top edge.
+    // The page scrolled 2,000 px down, which left the bar that far above the window's top edge.
+    window.scrollTo(0, 2_000);
     mark.getBoundingClientRect = () => new DOMRect(0, -2_000, 120, 44);
     act(() => {
       document.dispatchEvent(new Event("scroll"));
@@ -1752,6 +1753,7 @@ test("an action the reader scrolled out of sight goes with a live update and han
     expect(screen.getByRole("button", { name: "Archive all" })).not.toHaveFocus();
     expect(document.activeElement).toBe(document.body);
   } finally {
+    window.scrollTo(0, 0);
     view.unmount();
   }
 });
