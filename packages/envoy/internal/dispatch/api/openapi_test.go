@@ -267,17 +267,11 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 			operation, _ := paths[pattern].(map[string]any)[strings.ToLower(method)].(map[string]any)
 			response, _ := operation["responses"].(map[string]any)[status].(map[string]any)
 			schema, _ := response["content"].(map[string]any)["application/json"].(map[string]any)["schema"].(map[string]any)
-			alternatives, isAnyOf := schema["anyOf"].([]any)
-			if !isAnyOf {
+			if _, isAnyOf := schema["anyOf"].([]any); !isAnyOf {
 				t.Errorf("%s answers %s with %v, want an anyOf that holds %s beside its rich refusal", name, status, schema, plain)
 				continue
 			}
-			refs := make([]string, 0, len(alternatives))
-			for _, alternative := range alternatives {
-				if ref, isRef := alternative.(map[string]any)["$ref"].(string); isRef {
-					refs = append(refs, ref)
-				}
-			}
+			refs := openAPIAnyOfRefs(schema)
 			if !slices.Contains(refs, plain) || len(refs) < 2 {
 				t.Errorf("%s answers %s with %v, want %s beside its rich refusal", name, status, refs, plain)
 			}
@@ -327,13 +321,7 @@ func TestAnUndeclaredQueryKeyStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 					continue
 				}
 				checked++
-				alternatives, _ := schema["anyOf"].([]any)
-				refs := make([]string, 0, len(alternatives))
-				for _, alternative := range alternatives {
-					if ref, isRef := alternative.(map[string]any)["$ref"].(string); isRef {
-						refs = append(refs, ref)
-					}
-				}
+				refs := openAPIAnyOfRefs(schema)
 				if !slices.Contains(refs, unknown) || !slices.Contains(refs, plain) {
 					t.Errorf("%s %s answers 400 with %s, want an anyOf that holds %s beside %s",
 						strings.ToUpper(method), pattern, encoded, plain, unknown)
@@ -967,6 +955,19 @@ func openAPIAt(node map[string]any, path ...string) map[string]any {
 		node, _ = node[key].(map[string]any)
 	}
 	return node
+}
+
+// openAPIAnyOfRefs are the $refs among the alternatives of schema's anyOf, in its order, and none
+// where schema holds no anyOf.
+func openAPIAnyOfRefs(schema map[string]any) []string {
+	alternatives, _ := schema["anyOf"].([]any)
+	refs := make([]string, 0, len(alternatives))
+	for _, alternative := range alternatives {
+		if ref, isRef := alternative.(map[string]any)["$ref"].(string); isRef {
+			refs = append(refs, ref)
+		}
+	}
+	return refs
 }
 
 // Decision 3 of the plan of dispatch://INFRA-4071: the /api/v2 document lists every code /api/v2
