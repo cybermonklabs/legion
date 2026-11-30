@@ -8,10 +8,12 @@ body: |-
   minute; a refused update of anything else still ends the start. A refused request of the private
   forms, such as the open of `envoy_private_projects` or the subscribe of the private role lanes,
   is logged at WARN at most once a minute for each subject, where any other refusal the connection
-  reports is an ERROR. A listener that connects by an nkey seed (`NATS_NKEY_SEED_FILE` or
-  `NATS_NKEY_SEED`) asks its hub for neither, since a hub that stores a client's seed holds no
-  private project: it reads no project as closing or private and no person as limited, and says so
-  once at INFO.
+  reports is an ERROR. A listener or Dispatch that connects by an nkey seed (`NATS_NKEY_SEED_FILE`
+  or `NATS_NKEY_SEED`) asks its hub for no `envoy_private_projects` bucket (and a listener asks for
+  no private role lanes), since a hub that stores a client's seed holds no private project: a
+  listener reads no project as closing or private and no person as limited, Dispatch's reconcile
+  reads the bucket as refused while writes that need it fail `503 PRIVATE_BUCKET_UNAVAILABLE`, and
+  each says so once at INFO.
 time: 2026-11-29T14:49:23Z
 custom:
     Issue: pr6268

@@ -4138,7 +4138,7 @@ It exits 0 once the change commits, or when there is nothing to change;
 2 for a key no project holds, for an email that is not a signed-in full member's, and for arguments that are not exactly a key and an email, writing nothing;
 and 1 when the database or the bucket of closing and private projects cannot be opened or written.
 A change of a closing or private project, or one whose former or new owner is a limited member, also writes that bucket before it commits ("The bucket of closing and private projects", below).
-For it the command reads the server's own bus settings (`NATS_URLS` or `envoy.natsUrls`, the nkey seed, the reach settings and `ENVOY_NATS_REPLICAS`) and connects only once a write needs the bucket.
+For it the command reads the server's own bus settings (`NATS_URLS` or `envoy.natsUrls`, the NATS credential, the reach settings and `ENVOY_NATS_REPLICAS`) and connects only once a write needs the bucket; a client connecting by an nkey seed asks the hub for no bucket and refuses the write.
 With no NATS server configured such a write is refused, naming the bus, and with `DISPATCH_NATS_DISABLED=1` the command writes no bucket, as the server does.
 No write clears an owner: an update that would is refused with `check_violation` (`23514`, the trigger `projects_owner_kept`), and so is an owner that is empty or not lowercase (the column's check).
 Giving a project to the person who owns it already writes nothing, and the command says so.
@@ -4193,7 +4193,7 @@ It writes each closing or private project's key it reaches even when the value d
 Any other write reads and writes nothing of the bucket and needs no bus, so a deployment with no closing or private project and no limited member writes no bucket and has none.
 Dispatch creates the bucket, at `ENVOY_NATS_REPLICAS` copies, before its first key write.
 A switch to public whose key delete finds no bucket creates it, empty, only when this server process has seen the bucket since it started, and otherwise creates nothing.
-A write that needs the bucket while the hub refuses it, does not answer within 5 seconds, or the server's bus is not connected is answered `503 PRIVATE_BUCKET_UNAVAILABLE`, and one whose value is larger than the hub's max payload `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, naming both sizes.
+A write that needs the bucket while the hub refuses it, the server connects by an nkey seed, the hub does not answer within 5 seconds, or the server's bus is not connected is answered `503 PRIVATE_BUCKET_UNAVAILABLE`, and one whose value is larger than the hub's max payload `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, naming both sizes.
 A switch to private's closing state refuses a Slack channel that another closing or private project lists, `409 SLACK_CHANNEL_SHARED`.
 A switch to public deletes the project's key only after its commit, and a write that did not commit after it wrote the bucket writes back what the committed tables hold, retrying in the background until it succeeds or the process stops.
 Every write takes one Postgres advisory lock and computes each value from the tables under it, so two processes, two builds of a rolling update among them, never leave a value that misses either's commit.
@@ -4203,6 +4203,8 @@ A run on a bucket that already equals the tables writes nothing.
 A run that finds no bucket creates it with each closing or private project's key and `limited-members`; with none of them, it creates the bucket, empty, only when this process has seen the bucket since it started.
 So a bucket the hub lost comes back within 15 seconds, and each listener that held one of its keys, and failed closed meanwhile, serves again.
 A run the bucket does not take is logged at ERROR, naming each project and limited member it did not write, once for each run of failures, and the first run that succeeds after one is logged at INFO.
+A Dispatch that connects by an nkey seed (`NATS_NKEY_SEED_FILE` or `NATS_NKEY_SEED`) makes no request for the bucket, logging `dispatch: NATS connects by an nkey seed, so the hub holds no private project and Dispatch asks for no bucket envoy_private_projects` once at start: its reconcile reads the bucket as refused, writes nothing and makes no NATS request, and every write that must put or delete a key fails `503 PRIVATE_BUCKET_UNAVAILABLE`.
+A Dispatch that connects with a service token, or with no credential, keeps asking for the bucket as above.
 With `DISPATCH_NATS_DISABLED=1` no listener reads a bus of the process, so no write writes the bucket (`access.NoBucket`), and the start logs `dispatch: NATS disabled, so no access write writes the bucket envoy_private_projects` once.
 
 ### Pre-deploy census
@@ -8615,7 +8617,7 @@ Each item below names a status and code, then its meaning.
 
 - `503 PRIVATE_BUCKET_UNAVAILABLE`, `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, `409 SLACK_CHANNEL_SHARED`
 
-  An access write needed the bucket of closing and private projects ("The bucket of closing and private projects") and the hub refused it, did not answer within 5 seconds, or the server's bus is not connected;
+  An access write needed the bucket of closing and private projects ("The bucket of closing and private projects") and the hub refused it, the server connects by an nkey seed, the hub did not answer within 5 seconds, or the server's bus is not connected;
   the value it would write is larger than the hub's max payload, and the message names both sizes;
   or a switch to private names a Slack channel that another closing or private project lists, which the message names only to a caller who sees that project, respectively.
   The write is not made.

@@ -78,10 +78,11 @@ Lost: the hub answers that the bucket does not exist, or the copy's watch finds 
 The view keeps every value, logs the loss once at WARN, and is not current, with `limited-members` read as forged, until a later open finds the bucket and that watch's first complete read confirms the copy, logged at INFO.
 Dispatch's reconcile creates a lost bucket again within 15 seconds (`privatebucket.ReconcileEvery`), first empty and then with each key.
 So the view carries each key it held at the loss, with its last value, for one `ReconcileEvery` on its own clock after the watch of the new bucket began, whatever the new bucket's first read found (`carried`).
-Until then a project is private when the new bucket holds its key or the lost one held it, and the new bucket's value wins for a key in both.
+A bucket lost and created again before the view's own probe finds it gone, whose read `kvwatch` marks `Recreated` (`privateProjectsCopy.BeginRead`), carries each key the view holds at that read's start the same way, for one `ReconcileEvery` from the read's start on the view's clock; a view that holds no key carries nothing and reads the new bucket as it is.
+Until the carry ends a project is private when the new bucket holds its key or the lost one held it, and the new bucket's value wins for a key in both.
 Then the view reads the bucket as the reconcile has made it, and the loop's next tick, at most 2 seconds later, drops the carried keys and tells the view's listeners of each one the new bucket does not hold (`endCarry`).
 A carried key the tables no longer hold reads private for up to 15 seconds more, which fails closed.
-A second loss during the carry carries the keys of both buckets.
+A second loss or recreated read during the carry carries the keys of both buckets.
 Watched: a `kvwatch` copy of the bucket, which the view's own probe, a `STREAM.INFO` of `KV_envoy_private_projects` every 2 seconds, confirms while the stream's last sequence is at most the newest revision the copy has applied, so a quiet bucket stays confirmed and a stalled watch does not.
 The view is current while its last confirmation is at most 30 seconds old (`privatebucket.FailClosedAfter`), and past that it has failed closed, logged at ERROR, until the next confirmation.
 A lost view is not current from the loss on.
