@@ -482,9 +482,9 @@ export function claimBox(box: Element, end: () => void): () => void {
  * keeps its place once it has gone (`standInFor`) is held the same way: the row after it, which
  * moves up into its place, else the row before it. A current row that holds the focus and is left
  * partly in sight is then brought whole into sight at its nearest edge, and a focus left wholly
- * out of sight is not scrolled to: while such rows are leaving, the selection bar's hand-off rests
+ * out of sight is not scrolled to: while such rows are leaving, the selection bar's hand-off puts
  * the focus, and it lands only once they have gone and the foot's pass has run, by the least
- * scroll of its own (`useLastMarkedPlace`'s `restOrLand` and `landAfterFootPass`). The browser's
+ * scroll of its own (`useLastMarkedPlace`'s `focusOrLand` and `landAfterFootPass`). The browser's
  * own scroll anchoring is turned off on the box that scrolls the rows in every commit in which a
  * row above the current one is named as leaving, and in every commit in which the current row
  * itself is named: a thread's own Dismiss takes away the row the reader's hand is on, and the
@@ -1934,7 +1934,7 @@ export class ViewportAnchor extends Component<
     // it had before they went or came: the resize this commit makes of the list would put that row
     // back there (`contentResized`), and scroll the whole list back by their height. In the Inbox
     // at 1440x900, with the pointer resting on a row below the rows the bar's Snooze took and the
-    // focus on the mark the bar's hand-off rested it on, that moved the row the hand-off had just
+    // focus on the mark the bar's hand-off put it on, that moved the row the hand-off had just
     // landed on by 134 px (builds Job `infra-3135-i-h5-g6tnd`).
     if (pressMoved && this.held?.id !== place.id) this.keepPlace(null);
     // The rows a press of the reader's took away moved this row up, or the rows it brought in

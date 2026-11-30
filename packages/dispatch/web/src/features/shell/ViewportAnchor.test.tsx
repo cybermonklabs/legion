@@ -3191,7 +3191,7 @@ test("a resize after the rows a press took away have gone puts back no row under
     if (hovered === null) throw new Error("r8 missing");
     fireEvent.pointerOver(hovered, { clientX: 20, clientY: 370 });
     const before = viewportTop("r8") ?? 0;
-    // The hand-off rests the focus on r3's own control, with no move of the pointer's or scroll.
+    // The hand-off puts the focus on r3's own control, with no move of the pointer's or scroll.
     buttonOf("r3").focus();
 
     view.rerender(

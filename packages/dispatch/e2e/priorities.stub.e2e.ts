@@ -12,7 +12,7 @@
  *  `web/src/features/priorities/former-layouts.ts`, which `web/src/main.tsx` calls), and the
  *  priorities table reads an address's sort by the column's former id the same way
  *  (`PRIORITY_FORMER_IDS`), and no filter of that column under either id: one under the former
- *  id names no column the table has, and the column, a count, has none (`readTableView`,
+ *  id names no column the table has, and the column, a count, has none (`priorityTableGrammar`,
  *  `web/src/features/priorities/priority-table-view.ts`). */
 import { expect, type Page } from "@playwright/test";
 
