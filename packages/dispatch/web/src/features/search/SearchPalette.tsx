@@ -1,3 +1,4 @@
+import { SEARCH_DEGRADED_MEANING_TIMEOUT } from "@legion/contracts";
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -2046,6 +2047,20 @@ function PaletteDialog({
                     retrying={projects.isFetching}
                   />
                 </div>
+              ) : null}
+              {/* A meaning search that timed out is a fact of these hits, not of how the
+                  deployment is set up (design v3, rule 8): a hit that uses other words may be
+                  missing, so the bar says so under them. A search that ran on words alone because
+                  meaning search is not running says nothing. */}
+              {search.data?.degraded === SEARCH_DEGRADED_MEANING_TIMEOUT ? (
+                <p
+                  className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
+                  data-testid="search-degraded"
+                  role="status"
+                >
+                  Searching words only: meaning search timed out, so a hit that uses other words may
+                  be missing.
+                </p>
               ) : null}
               {/* The foot: the keys of the highlighted row alone (design v3, state 1), quieter
                   than any row above them - and only where there is a pointer that can hover,

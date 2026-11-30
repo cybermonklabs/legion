@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+  SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_PHRASE,
 } from "@legion/contracts";
@@ -2454,6 +2455,30 @@ test("a search that ran on words alone shows its hits and says nothing of meanin
     expect(screen.getAllByRole("option")).toHaveLength(3);
     expect(screen.queryByTestId("search-degraded")).toBeNull();
     expect(screen.queryByText(/meaning search/)).toBeNull();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+// A meaning search that timed out is a fact of these hits, not of setup: the bar lists the hits
+// and says a hit that uses other words may be missing.
+test("a search whose meaning search timed out shows its hits and says a hit may be missing", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer(results),
+    degraded: SEARCH_DEGRADED_MEANING_TIMEOUT,
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    const line = await screen.findByTestId("search-degraded");
+    expect(line.textContent).toBe(
+      "Searching words only: meaning search timed out, so a hit that uses other words may be missing."
+    );
+    expect(screen.getAllByRole("option")).toHaveLength(3);
   } finally {
     search.mockRestore();
     view.unmount();
