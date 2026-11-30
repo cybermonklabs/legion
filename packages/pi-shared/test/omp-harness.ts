@@ -7,7 +7,7 @@
 // flags and the RPC stream are the Oh My Pi pin's (the repository's .omp-pin), so a pin bump that
 // changes one is fixed here once.
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -733,14 +733,58 @@ export interface Rpc {
   readonly pid: number;
 }
 
+/** A skill of the profile's own, as `writeStandinSkills` writes it. */
+export interface StandinSkill {
+  /** The skill's name: its directory and its frontmatter `name`. */
+  readonly name: string;
+  /** Its frontmatter `description`, which Oh My Pi requires of a profile's skill. */
+  readonly description: string;
+  /** What follows the frontmatter; empty by default. */
+  readonly body?: string;
+}
+
+/**
+ * Makes `skills` the skills of the profile under `home`, and nothing else: each is
+ * `<name>/SKILL.md` under `.omp/agent/skills`, the user directory the pin's own skill provider
+ * scans (`loadSkills`, packages/coding-agent/src/discovery/builtin.ts), with the frontmatter
+ * `name` and `description` that scan reads, and which skips a skill without a description
+ * (`scanSkillsFromDir`, discovery/helpers.ts), then `body`. The directory is written afresh at each
+ * call, so a skill an earlier call wrote and `skills` leaves out is gone.
+ */
+export function writeStandinSkills(home: string, skills: readonly StandinSkill[]): void {
+  const directory = path.join(home, ".omp", "agent", "skills");
+  rmSync(directory, { recursive: true, force: true });
+  for (const { name, description, body = "" } of skills) {
+    mkdirSync(path.join(directory, name), { recursive: true });
+    writeFileSync(
+      path.join(directory, name, "SKILL.md"),
+      [
+        "---",
+        `name: ${JSON.stringify(name)}`,
+        `description: ${JSON.stringify(description)}`,
+        "---",
+        body,
+        "",
+      ].join("\n")
+    );
+  }
+}
+
 /**
  * Starts `omp --mode rpc` in `workspace` with only `extensions` loaded — absolute paths, since this
  * module lives in another package than its callers (pass `path.join(import.meta.dir, …)`) — no
- * skills, rules, LSP or title call, its transcripts under `sessions`, `home` as HOME and `bin`, when
- * given, first on PATH. `args` go on the command line after those flags, which is where a second
- * life of one pane names `--resume <session>`. `onFrame` gets each RPC frame omp prints, in order.
- * Both of omp's streams are read to the end, so a full pipe never blocks it, and the child is
- * killed at cleanup.
+ * rules, LSP or title call, its transcripts under `sessions`, `home` as HOME and `bin`, when given,
+ * first on PATH. It loads no skills unless `skills` is given: then omp discovers skills, and the
+ * profile's are `skills`, written by `writeStandinSkills` before omp starts, so a later life of one
+ * session started with another list sees that list. With skills, omp also asks the model, in the
+ * background, to compress each skill's description into a routing hint
+ * (packages/coding-agent/src/extensibility/skill-descriptions.ts at the pin): a Messages request
+ * with no system prompt, which the stand-in answers like any other. The system prompt lists a skill
+ * with its description until that hint is stored in the profile, and a life started after that
+ * lists the hint, so the prompt of a session differs between those two lives. `args` go on the
+ * command line after those flags, which is where a second life of one pane names
+ * `--resume <session>`. `onFrame` gets each RPC frame omp prints, in order. Both of omp's streams
+ * are read to the end, so a full pipe never blocks it, and the child is killed at cleanup.
  */
 export function spawnRpc(
   binary: string,
@@ -752,10 +796,12 @@ export function spawnRpc(
     readonly bin?: string;
     readonly env: Record<string, string>;
     readonly args?: readonly string[];
+    readonly skills?: readonly StandinSkill[];
     readonly onFrame: (frame: object) => void;
   },
   cleanup: Cleanup
 ): Rpc {
+  if (options.skills !== undefined) writeStandinSkills(options.home, options.skills);
   const child = Bun.spawn(
     [binary, "--mode", "rpc", ...ompFlags(options), ...(options.args ?? [])],
     {
@@ -803,16 +849,18 @@ export function spawnRpc(
   };
 }
 
-/** The flags `spawnRpc` and `spawnInteractive` start omp with: only `extensions` loaded. */
+/** The flags `spawnRpc` and `spawnInteractive` start omp with: only `extensions` loaded, and no
+ *  skills unless `skills` is given. */
 function ompFlags(options: {
   readonly extensions: readonly string[];
   readonly workspace: string;
   readonly sessions: string;
+  readonly skills?: readonly StandinSkill[];
 }): string[] {
   return [
     "--no-extensions",
     ...options.extensions.flatMap((file) => ["-e", file]),
-    "--no-skills",
+    ...(options.skills === undefined ? ["--no-skills"] : []),
     "--no-rules",
     "--no-lsp",
     "--no-title",
@@ -949,8 +997,30 @@ export function spawnInteractive(
 /**
  * The Anthropic Messages stream for one scripted reply. `inputTokens` is the input usage its
  * `message_start` reports, which a caller raises to push the session past a compaction threshold.
+ *
+ * `cache` is what the reply says it did with the prompt cache: `message_start`'s usage then carries
+ * `read` as `cache_read_input_tokens`, `write` as `cache_creation_input_tokens`, and `write` again as
+ * the five-minute part of the split `cache_creation`. The pin's Anthropic provider reads them there
+ * into the reply's `cacheRead` and `cacheWrite`, and the split, through `applyAnthropicUsageExtras`,
+ * into `usage.cttl` (packages/ai/src/providers/anthropic.ts); the `message_delta` carries none of
+ * them, so the provider keeps those. A reply without `cache` used no cache, and Oh My Pi infers a
+ * live prompt-cache entry only from a reply that read or wrote it (`scanBranchPromptCache`,
+ * packages/coding-agent/src/session/agent-session.ts), while its restore of a transcript's stored
+ * prompt needs a live entry (`transcriptPromptCacheLive`, which `#restoreStoredPrompt` in
+ * session/session-tools.ts asks). The split is the five-minute one because the stand-in is an
+ * API-key provider with a local `baseUrl`, for which `resolvePromptCacheTier`
+ * (session/cache-warmer.ts) gives `short`: it is no OAuth seat, and off Anthropic's own endpoint
+ * its models do not support long retention (`resolveAnthropicPolicy`,
+ * packages/catalog/src/compat/resolve.ts). A one-hour split would mark the entry `long`
+ * (`observedPromptCacheTier`), a retention change against the `short` the next request asks for,
+ * which makes the entry not live (`#inferredPromptCacheEntry`).
  */
-export function messageStream(blocks: readonly Block[], id: string, inputTokens = 5): string {
+export function messageStream(
+  blocks: readonly Block[],
+  id: string,
+  inputTokens = 5,
+  { cache }: { readonly cache?: { readonly read: number; readonly write: number } } = {}
+): string {
   const events: [string, unknown][] = [
     [
       "message_start",
@@ -964,7 +1034,20 @@ export function messageStream(blocks: readonly Block[], id: string, inputTokens 
           content: [],
           stop_reason: null,
           stop_sequence: null,
-          usage: { input_tokens: inputTokens, output_tokens: 1 },
+          usage: {
+            input_tokens: inputTokens,
+            output_tokens: 1,
+            ...(cache === undefined
+              ? {}
+              : {
+                  cache_read_input_tokens: cache.read,
+                  cache_creation_input_tokens: cache.write,
+                  cache_creation: {
+                    ephemeral_5m_input_tokens: cache.write,
+                    ephemeral_1h_input_tokens: 0,
+                  },
+                }),
+          },
         },
       },
     ],

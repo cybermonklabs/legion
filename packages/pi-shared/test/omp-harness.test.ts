@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { deliverSubject, RelayHeader } from "@legion/envoy-client/consumer-delivery";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -8,6 +8,7 @@ import {
   describeDifference,
   firstRequestDifference,
   isSelfCheck,
+  messageStream,
   newestMessage,
   ownMessages,
   type RelayFrame,
@@ -15,6 +16,7 @@ import {
   sendRelayFrame,
   transcriptRecordsIn,
   writeStandinProfile,
+  writeStandinSkills,
 } from "./omp-harness";
 
 // The host's date/cwd reminder as the pinned Oh My Pi sent it in the stall watch's live proof, with
@@ -222,6 +224,80 @@ test("a reasoning stand-in's models.yml row reasons with explicit adaptive think
   const [plain] = models.providers.plain?.models ?? [];
   expect(plain).toMatchObject({ id: "plain-model", reasoning: false });
   expect(plain).not.toHaveProperty("thinking");
+});
+
+/** The usage `message_start` and `message_delta` report in a stream `messageStream` wrote. */
+function streamUsage(stream: string): {
+  readonly start: Record<string, unknown>;
+  readonly delta: Record<string, unknown>;
+} {
+  const events = stream
+    .split("\n\n")
+    .filter((event) => event !== "")
+    .map((event) => {
+      const match = /^event: (.+)\ndata: (.+)$/.exec(event);
+      if (match?.[1] === undefined || match[2] === undefined) {
+        throw new Error(`not one SSE event: ${event}`);
+      }
+      return { name: match[1], data: JSON.parse(match[2]) as Record<string, unknown> };
+    });
+  const start = events.find(({ name }) => name === "message_start")?.data.message as
+    | { readonly usage?: Record<string, unknown> }
+    | undefined;
+  const delta = events.find(({ name }) => name === "message_delta")?.data as
+    | { readonly usage?: Record<string, unknown> }
+    | undefined;
+  return { start: start?.usage ?? {}, delta: delta?.usage ?? {} };
+}
+
+test("a reply reports prompt-cache usage only when given it, its write as the five-minute split", () => {
+  const blocks = [{ type: "text", text: "Done." }] as const;
+  const cached = streamUsage(messageStream(blocks, "msg_1", 7, { cache: { read: 40, write: 12 } }));
+  expect(cached.start).toEqual({
+    input_tokens: 7,
+    output_tokens: 1,
+    cache_read_input_tokens: 40,
+    cache_creation_input_tokens: 12,
+    cache_creation: { ephemeral_5m_input_tokens: 12, ephemeral_1h_input_tokens: 0 },
+  });
+  // The provider takes a count the delta gives over the start's, so the delta gives none.
+  expect(cached.delta).toEqual({ output_tokens: 1 });
+
+  const plain = streamUsage(messageStream(blocks, "msg_1"));
+  expect(plain.start).toEqual({ input_tokens: 5, output_tokens: 1 });
+  expect(plain.delta).toEqual({ output_tokens: 1 });
+});
+
+/** The frontmatter and body of `name`'s SKILL.md under `home`'s profile, split where Oh My Pi's
+ *  `parseFrontmatter` splits them. */
+function skillFile(home: string, name: string): { frontmatter: unknown; body: string } {
+  const text = readFileSync(join(home, ".omp", "agent", "skills", name, "SKILL.md"), "utf8");
+  const match = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(text);
+  if (match?.[1] === undefined || match[2] === undefined) {
+    throw new Error(`no frontmatter in ${name}'s SKILL.md:\n${text}`);
+  }
+  return { frontmatter: Bun.YAML.parse(match[1]), body: match[2].trim() };
+}
+
+test("the profile's skills are the list the newest call names, each with its name and description", () => {
+  const home = profiles();
+  const colon = "Use for alpha: a description with a colon.";
+  writeStandinSkills(home, [
+    { name: "alpha", description: colon, body: "Alpha's steps." },
+    { name: "beta", description: "Use for beta." },
+  ]);
+  expect(skillFile(home, "alpha")).toEqual({
+    frontmatter: { name: "alpha", description: colon },
+    body: "Alpha's steps.",
+  });
+  expect(skillFile(home, "beta")).toEqual({
+    frontmatter: { name: "beta", description: "Use for beta." },
+    body: "",
+  });
+
+  // A later life of the session that names another list sees only that list.
+  writeStandinSkills(home, [{ name: "beta", description: "Use for beta." }]);
+  expect(readdirSync(join(home, ".omp", "agent", "skills"))).toEqual(["beta"]);
 });
 
 /**
