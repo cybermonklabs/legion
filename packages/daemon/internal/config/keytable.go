@@ -577,7 +577,7 @@ var nestedKeys = []memberGroup{
 		{Name: "repository", Default: "none: an entry that names no repository is refused", RequiredBy: "yes",
 			Description: "The repository, `<owner>/<name>`, named once in the list and compared without case."},
 		{Name: "ci_reviewer", Default: "no bot's review is a verdict on the repository", RequiredBy: "no",
-			Description: "A GitHub App's bot login, `<slug>[bot]`, whose last review at a head that no Legion issue owns is the verdict on that head; the daemon counts its review only where the review body's `<!-- ci-review-head <commit> -->` line names that head."},
+			Description: "A GitHub App's bot login, `<slug>[bot]`, whose last review at a head that no Legion issue owns is the verdict on that head. A review GitHub delivers by webhook counts at the commit it read; one the daemon's sweep reads from GitHub's list of a pull request's reviews, which names no commit, counts only where the review body's `<!-- ci-review-head <commit> -->` line names the pull request's current head."},
 		{Name: "side_reviews", Default: "`false`", RequiredBy: "no",
 			Description: "Whether the verdict the controller relays from the reviewer it named for a pull request and its head is the verdict on a head that no Legion issue owns."},
 	}},
