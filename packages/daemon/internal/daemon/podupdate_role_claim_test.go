@@ -492,6 +492,34 @@ func TestALimitThatHoldsBackTheRoundAStartWaitsOnIsToldOnce(t *testing.T) {
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 }
 
+// A limit of the project on its update rounds holds back the round a claim of the checker waits
+// on: the operator's spawn of the checker, a launch with no start row, is refused with a wait
+// that names the pod built before the deployment defined it (supervise.Claim.AwaitsPod), while
+// pod_update_max_open_rounds lets one round open and another issue, which sorts first, holds it.
+// The walk tells the controller once, over two sweeps and the sweeps after them, that the checker
+// waits on the pod and which limit holds the round back, as it tells of a start that waits
+// (TestALimitThatHoldsBackTheRoundAStartWaitsOnIsToldOnce); once the limit lets it, the round
+// opens through that claim over the reason the runtime reads of the pod for the checker. The
+// control is the telling of the waiting starts alone (tellLimitHeldWait passing over the claims
+// that wait), which told nothing of the claim.
+func TestALimitThatHoldsBackTheRoundAClaimWaitsOnIsToldOnce(t *testing.T) {
+	t.Parallel()
+	rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer))
+	rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
+	rig.driftingIssue("LEGION-1", "1f0e5c2a-7b3d-4e98-a6c1-0d2f9b8e3a47")
+	rig.wantCheckerWaitsUncharged("the operator's spawn", rig.operatorSpawns())
+	rig.sweepsSettled(2)
+	rig.noRoundOver("while the other issue holds the one open round", claim.RoleImplementer, checkerRole)
+	if told := rig.wantPodWaitToldOnce("the sweeps while the limit holds the round back", checkerRole); !strings.Contains(told, "pod_update_max_open_rounds (1)") {
+		t.Errorf("the notice %q does not name the limit that holds the round back", told)
+	}
+	rig.s.cfg.PodUpdateMaxOpenRounds = nil
+	rig.tick()
+	if opened := rig.awaitRound(claim.RoleImplementer, podUpdateRound); opened.UpdateReasons != checkerRolesDrift {
+		t.Errorf("the round records reasons %q, want %q read through the waiting checker", opened.UpdateReasons, checkerRolesDrift)
+	}
+}
+
 // The mark of a limit's telling is dated by the telling, and a later wait held back by the same
 // limit on the same pod is told again once the mark is older than that wait: the mark stands for
 // a wait by the rule a decline holds a wait's round back by, only where the oldest wait on the pod

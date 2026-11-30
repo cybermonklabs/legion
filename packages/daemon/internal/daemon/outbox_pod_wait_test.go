@@ -230,6 +230,52 @@ func TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce(t *testing.T) {
 	})
 }
 
+// A round open over the issue's pod where no claim records that pod, no process in it and no
+// launch that waits on it (the case podlessRound handles: the walk ends the round, replaces the
+// pod by issue, or tells of the late round or of the pause's hold), makes the pod the walk's
+// (walkOwnsPod). So the fence of a start of the checker, a role the pod was built without, tells
+// the controller nothing of its wait under a deployment with no idle release, over two tries, and
+// marks no notice on the row, where with no round open it tells that the start waits until an
+// operator acts (TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce). The control is the
+// walk's ownership without the open round, which told the wait as one nothing but an operator
+// ends while the walk's round decided the pod.
+func TestAStartsFenceTellsNothingWhileARoundIsOpenOverAPodNoClaimRecords(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	runner, sup, _, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
+	implementer, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := time.Now().UTC()
+	if err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
+		TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator,
+		UpdateRound: supervise.PodRound("pod-1"), UpdateReasons: "roles implementer, without checker", UpdateOpenedAt: &opened}); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := sup.Claims(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, byIssue := sup.podUpdateGroups(claims)
+	if pod, split := groupPod(byIssue[issue.Key]); openPodRound(byIssue[issue.Key]) != supervise.PodRound("pod-1") || pod != "" || split {
+		t.Fatalf("the issue's claims read round %q and pod %q (split %t), want the round open over pod-1 and no pod a claim records",
+			openPodRound(byIssue[issue.Key]), pod, split)
+	}
+	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: "checker", Task: "Check it.", Generation: issue.Generation}, time.Now())
+	row.ID = 96
+	for _, attempt := range []string{"first", "second"} {
+		err := runner.execute(ctx, row)
+		if notices := outboxPodWaitHeld(t, runner, issue.Key); len(notices) != 0 {
+			t.Fatalf("the %s try queued the pod-wait-held notices %q, want none: the round open over the pod is the walk's to end or to tell of", attempt, notices)
+		}
+		if err == nil || !strings.HasPrefix(err.Error(), pods.StartWaitsForPodPrefix) || strings.HasPrefix(err.Error(), startWaitToldPrefix) {
+			t.Fatalf("the %s try = %v, want a wait that begins %q and not %q", attempt, err, pods.StartWaitsForPodPrefix, startWaitToldPrefix)
+		}
+		row.LastError = err.Error()
+	}
+}
+
 // A start of the checker that waits on the pod while a decline of that pod stands, where no claim
 // of the issue records a pod (a process in it, or a launch that waits on it), is told to the
 // controller once by its own fence: no round can open, and the idle release holds the pod for the
