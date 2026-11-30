@@ -1,10 +1,16 @@
 #!/bin/bash
 
-# Until Python can write frames, report only the failed step and exit status.
+bootstrap_log=/scratch/copy-run-bootstrap.log
+
+# Until Python can write frames, report the failed step, its exit status and the last 20 lines of
+# the bootstrap log, each cut to 200 characters. The log holds apt, curl, make and git output, run
+# before any restore, so no row of a copy. The lines go base64-encoded, so no JSON escaping is
+# needed, and the whole frame stays under the reader's 8,000 bytes.
 bootstrap_error() {
-    local step=$1 status=$2 payload checksum digest
-    payload=$(printf '{"kind":"error","message":"Bootstrap failed","step":"%s","exit_status":%d}' \
-        "$step" "$status" | gzip -n | base64 -w0)
+    local step=$1 status=$2 payload checksum digest tail
+    tail=$({ tail -n 20 "$bootstrap_log" 2>/dev/null || true; } | cut -c1-200 | base64 -w0)
+    payload=$(printf '{"kind":"error","message":"Bootstrap failed","step":"%s","exit_status":%d,"log_tail_b64":"%s"}' \
+        "$step" "$status" "$tail" | gzip -n | base64 -w0)
     checksum=$(printf '%s' "$payload" | sha256sum)
     checksum=${checksum:0:16}
     digest=$(printf '%s' "$checksum" | sha256sum)
@@ -17,7 +23,7 @@ bootstrap() {
     set -euo pipefail
     step=bootstrap-log
     trap 'status=$?; if (( status != 0 )); then bootstrap_error "$step" "$status" >&3; fi' EXIT
-    exec >/scratch/copy-run-bootstrap.log 2>&1
+    exec >"$bootstrap_log" 2>&1
 
     step=packages
     export DEBIAN_FRONTEND=noninteractive

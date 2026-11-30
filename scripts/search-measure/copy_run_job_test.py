@@ -22,14 +22,22 @@ class BootstrapTest(unittest.TestCase):
     @unittest.skipUnless(all(shutil.which(name) for name in ("bash", "gzip", "sha256sum")),
                          "bash, gzip and sha256sum are required")
     def test_the_bash_error_frame_and_end_are_readable(self):
-        result = subprocess.run(
-            ["bash", "-c", 'source "$1"; set -euo pipefail; bootstrap_error packages 17',
-             "copy-run-test", str(HERE / "copy_run_entry.sh")],
-            capture_output=True, text=True, check=True, timeout=10)
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory, "bootstrap.log")
+            log.write_text("".join(f"apt line {n} " + "x" * 300 + "\n" for n in range(1, 31)), encoding="utf-8")
+            result = subprocess.run(
+                ["bash", "-c", 'source "$1"; bootstrap_log=$2; set -euo pipefail; bootstrap_error packages 17',
+                 "copy-run-test", str(HERE / "copy_run_entry.sh"), str(log)],
+                capture_output=True, text=True, check=True, timeout=10)
         self.assertEqual(result.stderr, "")
-        self.assertEqual(read_frames(result.stdout.splitlines()), [
-            {"kind": "error", "message": "Bootstrap failed", "step": "packages", "exit_status": 17},
-        ])
+        self.assertTrue(all(len(line.encode()) <= MAX_LINE_BYTES for line in result.stdout.splitlines()))
+        [record] = read_frames(result.stdout.splitlines())
+        tail = base64.b64decode(record.pop("log_tail_b64")).decode().splitlines()
+        self.assertEqual(record, {"kind": "error", "message": "Bootstrap failed", "step": "packages",
+                                  "exit_status": 17})
+        # The last 20 lines, each cut to 200 characters.
+        self.assertEqual([line.split()[2] for line in tail], [str(n) for n in range(11, 31)])
+        self.assertEqual({len(line) for line in tail}, {200})
 
 
 class ProbeTest(unittest.TestCase):
