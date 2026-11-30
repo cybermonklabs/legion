@@ -60,9 +60,8 @@ func TestAnAcceptanceStartNamesTheAgentThatDoesIt(t *testing.T) {
 // so the owner's sign_off there is refused SIGNOFF_NOT_THE_OWNERS, naming the step and its agent,
 // and the issue stays at the step. The twin is the owner's own acceptance, `acceptance:owner`, here
 // its task's last step, whose sign-off moves the task on to its retro, as an issue with no plan
-// rows does (the tests of today's sign-off). The control is signOff reading the phase alone: the
-// owner's sign-off of the
-// fresh agent's step is taken and starts the retro before that agent's reading arrives.
+// rows does. The control is signOff reading the phase alone: the owner's sign-off of the fresh
+// agent's step is taken and starts the retro before that agent's reading arrives.
 func TestASignOffEndsOnlyTheOwnersOwnAcceptance(t *testing.T) {
 	t.Parallel()
 	t.Run("the fresh agent's acceptance", func(t *testing.T) {

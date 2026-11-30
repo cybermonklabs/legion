@@ -80,8 +80,8 @@ func TestAMessageToTheOwnersStepReachesTheOwnerWhateverItsRowNames(t *testing.T)
 // acceptance rows name LEGION-208's architect: the landing sends one review, to LEGION-209's own
 // architect, which covers the landed, since that architect is also the worker of the acceptance
 // step (record.Issue.StepWorker). No landed goes, and the record keeps that the review was asked
-// (record.MergeForward.ReviewAsked), which the merger waits on. This holds on a base without
-// dispatch://INFRA-6533's T1, which asks no review of a landing in accepting.
+// (record.MergeForward.ReviewAsked), which the merger waits on. A landing in accepting that asks no
+// review fails this test.
 //
 // The control: the same child whose rows name its own architect, which gets the same one review.
 // It shows the review reaches the owner where the reviewer's row names it, so the case above fails

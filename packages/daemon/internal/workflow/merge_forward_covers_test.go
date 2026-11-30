@@ -239,9 +239,9 @@ func TestTheAgentAskedToMergeThatWorksTheStepGetsTheAskAndItCoversTheHold(t *tes
 // A covering message stands in for the one it covers whichever of the two its sender addresses
 // first (addressMergeForward): a review addressed after a landed to the same claim replaces that
 // landed, in its place, and carries it in Covers, as a review addressed before the landed does. The
-// callers address the covering message first today, so only this test drives the other order. Each
-// message is the event's template completed with its recipient and step. The control is a landed to
-// another claim, which is sent whole, in the order given, beside the review.
+// workflow's senders address the covering message first, so only this test drives the other order.
+// Each message is the event's template completed with its recipient and step. The control is a
+// landed to another claim, which is sent whole, in the order given, beside the review.
 func TestACoveringMessageStandsInForTheOneItCoversInEitherOrder(t *testing.T) {
 	t.Parallel()
 	owner := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))

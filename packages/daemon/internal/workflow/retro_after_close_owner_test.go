@@ -14,10 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The helpers of R7 of dispatch://INFRA-4382 (rule 17 of its plan): the retro after a close names
-// the agent record.PlaceWorker names, and where that agent is the owner, the owner is told the
-// retro as an owner-step and reports it on the done issue. Each case of
-// TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro that reads them runs a plan this release
+// The helpers of the tests of the agent a retro after a close names: it names the agent
+// record.PlaceWorker names, and where that agent is the owner, the owner is told the retro as an
+// owner-step and reports it on the done issue. Each case of
+// TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro that reads them runs a plan the daemon
 // takes: `tester`, whose retro is the owner's (api's TestEachPlanOfOneTaskTheOwnerWritesIsTaken),
 // or `implementer:x reviewer implementer:y`, two agents of one role (plan's
 // TestARoleCanStandAtTwoSteps). It gives that plan before the run's first step as register_plan's
@@ -119,8 +119,8 @@ func ownerStepsSince(t *testing.T, r *retroRig, key string, mark int64) []record
 }
 
 // assertOwnersRetroAfterClose fails unless the close of key since mark told its owner the retro of
-// run as R7 asks (rule 17's form (A)): exactly one owner-step since mark, of task a's retro, place
-// 0, at the run's count of starts starts, whose task is the retro's after the close and names
+// run as one owner-step: exactly one owner-step since mark, of task a's retro, place 0, at the
+// run's count of starts starts, whose task is the retro's after the close and names
 // complete_step; that one is the only owner-step of that run the outbox holds, so a queued one was
 // dropped; no start of any claim, the implementer's among them, and no start of a retro after a
 // close; the owner's claim, the one record.PlaceWorker names at the retro, spared by the close;
@@ -166,7 +166,7 @@ func assertOwnersRetroAfterClose(t *testing.T, r *retroRig, key string, run uint
 
 // assertOwnersReportTaken fails unless the owner's rated report of key's retro after its close, of
 // run, is taken: the run's record ends passed by the report, the retro's step row ends, and the
-// rating is written on it.
+// rating is written on the retro's step row.
 func assertOwnersReportTaken(t *testing.T, r *retroRig, key string, run uint64) {
 	t.Helper()
 	mark := r.mark(t)
@@ -177,7 +177,7 @@ func assertOwnersReportTaken(t *testing.T, r *retroRig, key string, run uint64) 
 	if !found || row.ended == nil || row.outcome != record.RetroOutcomePassed || row.endedBy != record.RetroEndReport {
 		t.Fatalf("the run_retros row of %s run %d after the owner's report = %+v, want it ended passed by the report", key, run, row)
 	}
-	if _, ends, rated := retroStepsSince(t, r.pool, key, mark); len(ends) != 1 || len(rated) != 1 || rated[0].PlanRating.Rating != 4 {
-		t.Fatalf("the retro step rows of %s after the owner's report: ends %+v, rated %+v; want the retro's end and its rating 4", key, ends, rated)
+	if _, ends, rated := retroStepsSince(t, r.pool, key, mark); len(ends) != 1 || len(rated) != 1 || rated[0].Kind != record.PlaceRetro || rated[0].PlanRating.Rating != 4 {
+		t.Fatalf("the retro step rows of %s after the owner's report: ends %+v, rated %+v; want the retro's end and its rating 4 on the retro's row", key, ends, rated)
 	}
 }

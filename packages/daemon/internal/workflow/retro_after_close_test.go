@@ -1021,20 +1021,20 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			}
 		}})
 	}
-	// R7 of dispatch://INFRA-4382 (rule 17 of its plan): the retro after a close names the agent
-	// record.PlaceWorker names on the run that owes it. Where that agent is the owner, the close
-	// tells it the retro as one owner-step (form (A)) and keeps its claim, and the owner's rated
-	// report, the fact complete_step builds from that owner-step's fields, is taken on the done
-	// issue. Each row runs a plan this release takes, `tester` or `implementer:x reviewer
-	// implementer:y`, and gives it before the run's first step as register_plan's fact records it,
-	// through the store's plan writer (planned, whose file says why not through the route).
+	// The retro after a close names the agent record.PlaceWorker names on the run that owes it.
+	// Where that agent is the owner, the close tells it the retro as one owner-step and keeps its
+	// claim, and the owner's rated report, the fact complete_step builds from that owner-step's
+	// fields, is taken on the done issue. Each row runs a plan the daemon takes, `tester` or
+	// `implementer:x reviewer implementer:y`, and gives it before the run's first step as
+	// register_plan's fact records it, through the store's plan writer (planned, whose file says why
+	// not through the route).
 	for _, child := range []bool{true, false} {
 		tree := "a root"
 		if child {
 			tree = "a child"
 		}
 		rows = append(rows,
-			row{"r7 the owner's retro of the plan tester, " + tree + " closed before its retro", func(t *testing.T) {
+			row{"the owner's retro of the plan tester, " + tree + " closed before its retro", func(t *testing.T) {
 				r := newRetroRig(t)
 				key, run := r.planned(t, child, "tester")
 				mark := r.mark(t)
@@ -1042,7 +1042,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 				assertOwnersRetroAfterClose(t, r, key, run, 1, mark)
 				assertOwnersReportTaken(t, r, key, run)
 			}},
-			row{"r7 the owner's retro of the plan tester told by an owner-step still queued, " + tree + " closed in it", func(t *testing.T) {
+			row{"the owner's retro of the plan tester told by an owner-step still queued, " + tree + " closed in it", func(t *testing.T) {
 				r := newRetroRig(t)
 				key, run := r.planned(t, child, "tester")
 				seedPhase(t, r.pool, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: "tester-claim", HandoffCommit: stepHead, Verdict: "pass",
@@ -1060,7 +1060,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 		)
 	}
 	rows = append(rows,
-		row{"r7 two agents of one role, implementer:x reviewer implementer:y, a child closed before its retro", func(t *testing.T) {
+		row{"two agents of one role, implementer:x reviewer implementer:y, a child closed before its retro", func(t *testing.T) {
 			r := newRetroRig(t)
 			key, run := r.planned(t, true, "implementer:x", "reviewer", "implementer:y")
 			y := placeWorkerClaim(t, r, key, run, retroOfTask)
@@ -1083,7 +1083,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 				t.Fatalf("the run_retros row of %s run %d = %+v (found %t), want a retro after its close open by y's claim %s", key, run, row, found, y)
 			}
 		}},
-		row{"r7 a child closed at generation 4, its plan implementer tester registered and not started, while generation 3's plan tester owes its retro", func(t *testing.T) {
+		row{"a child closed at generation 4, its plan implementer tester registered and not started, while generation 3's plan tester owes its retro", func(t *testing.T) {
 			r := newRetroRig(t)
 			key, run := r.planned(t, true, "tester")
 			r.person(t, key, "backlog")

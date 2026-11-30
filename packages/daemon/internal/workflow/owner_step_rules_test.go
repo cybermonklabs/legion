@@ -104,7 +104,7 @@ func TestTheOwnerStepHoldsTheTaskTheStepsAgentWouldGet(t *testing.T) {
 	})
 }
 
-// The owner's step is never an architect above's (R2): a child, LEGION-209, stands at its own
+// The owner's step is never an architect above's: a child, LEGION-209, stands at its own
 // `implementer:owner` step while its own architect's claim holds no role and no start of it waits
 // (it failed, it has no claim, or the operator suspended it), and the root's architect runs. The
 // step's start record, its `phases` row and its owner-step name the child's own architect, the
@@ -120,10 +120,10 @@ func TestTheOwnerStepHoldsTheTaskTheStepsAgentWouldGet(t *testing.T) {
 // The root's architect keeps its act on the child in accepting: its sign_off of the child's
 // `acceptance:owner` is taken.
 //
-// The controls: Engine.stepToken naming the nearest running architect above, as #5162's
-// Engine.ownerAgent does, makes the record and the row name the root's architect; the engine's
-// check of the claim that asks a backward move skipping architects takes the root's architect's
-// move at `reviewer:owner`. The route's own refusal of a report from a launch newer than the
+// The controls: Engine.stepToken naming the nearest running architect above in place of the owner
+// by rule makes the record and the row name the root's architect; the engine's check of the claim
+// that asks a backward move skipping architects takes the root's architect's move at
+// `reviewer:owner`. The route's own refusal of a report from a launch newer than the
 // step's start is the route's (api's TestCompleteStepIsTheOwnersReportOfItsOwnStep, its row of a
 // child's own architect that started again).
 func TestAnOwnersStepIsNeverDoneByAnArchitectAbove(t *testing.T) {
@@ -264,8 +264,8 @@ func TestAnOwnersStepIsNeverDoneByAnArchitectAbove(t *testing.T) {
 // with the task the step's start told. Where an owner-step of the run is still queued, the
 // hand-over queues the catch-up and no second owner-step.
 //
-// The control: HandOverKept that queues the catch-up alone, as at #5162's head, queues no
-// owner-step in the first row.
+// The control: HandOverKept that queues the catch-up alone, telling the owner no owed step after
+// it, queues no owner-step in the first row.
 func TestAHandOverCatchUpTellsTheOwnersUntoldStepOfAnyRole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

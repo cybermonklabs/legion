@@ -93,11 +93,12 @@ func acceptingRoot(t *testing.T, pool *pgxpool.Pool) record.Issue {
 }
 
 // The move into accepting of an issue on the default steps queues one owner-step to the issue's
-// own architect, beside the reviewer's phase-finished, which goes as before: the owner-step names
-// the run of step 5 the move started and holds the task of the acceptance, the text a start of
-// the step's agent is given, here with the move's reason. It starts no claim.
+// own architect, beside the reviewer's phase-finished: the owner-step names the run of step 5 the
+// move started and holds the task of the acceptance, the text a start of the step's agent is given,
+// here with the move's reason. It starts no claim.
 //
-// The control: before the owner-step, the move queued the phase-finished alone.
+// The controls: a move that queues the phase-finished alone fails on the owner-step, and a move
+// that starts a fresh agent of acceptance beside the owner-step fails on the starts.
 func TestTheOwnersAcceptanceIsToldOnceAsAnOwnerStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -117,9 +118,7 @@ func TestTheOwnersAcceptanceIsToldOnceAsAnOwnerStep(t *testing.T) {
 	if finished := noticesOf(t, pool, root.Key, "phase-finished"); len(finished) != 1 || finished[0].Role != claim.RoleReviewer {
 		t.Fatalf("the move into accepting told the phase-finished notices %+v, want the reviewer's one", finished)
 	}
-	if starts := roleStartsOf(t, pool, root.Key, claim.RoleArchitect); len(starts) != 0 {
-		t.Fatalf("the move into accepting queued the architect starts %+v, want none", starts)
-	}
+	assertNoClaimStarts(t, pool, root.Key)
 }
 
 // An issue on the default steps stands at acceptance:owner, its phase-finished and owner-step
@@ -147,9 +146,7 @@ func TestTheDefaultAcceptanceNoTurnHeardIsToldAgain(t *testing.T) {
 		if len(told) != 1 || told[0].OwnerStep == nil || *told[0].OwnerStep != want || !strings.Contains(told[0].Reason, "Resume the existing phase work.") {
 			t.Fatalf("the pass told %+v, want the one owner-step of run %+v with the resume task of the acceptance", told, want)
 		}
-		if starts := roleStartsOf(t, pool, root.Key, claim.RoleArchitect); len(starts) != 0 {
-			t.Fatalf("the pass queued the architect starts %+v, want none", starts)
-		}
+		assertNoClaimStarts(t, pool, root.Key)
 		if result := applyOwned(t, pool, later, "owner-silent:1", ownerSilence(root.Key, 1)); !result.Duplicate {
 			t.Fatalf("the same silence again = %+v, want a duplicate", result)
 		}
@@ -234,13 +231,15 @@ func TestAFinishBetweenTheOwedReadsTellsTheOwnerNothing(t *testing.T) {
 // The owner of a root stands at its own acceptance:owner with an open run whose owner-step reached
 // no session of its claim's launch, and a person's decision kept for its tree is handed over
 // (Engine.HandOverKept), as the outbox hands over what a catch-up that reached no architect named.
-// Exactly one catch-up and exactly one owner-step, with the resume task of the acceptance, are
-// queued: Engine.CatchUpTheTreesOwed, which the hand-over writes its catch-up through, tells the
-// owed step after it by the ready's one rule (tellOwedAfterCatchUp), as claimReady does. Where an
-// owner-step of the run is still queued, the hand-over queues the catch-up and no second
-// owner-step.
+// Exactly one catch-up, written fresh in place of the one handed over, and exactly one owner-step,
+// with the resume task of the acceptance, are queued: Engine.CatchUpTheTreesOwed, which the
+// hand-over writes its catch-up through, tells the owed step after it by the ready's one rule
+// (tellOwedAfterCatchUp), as claimReady does. Where an owner-step of the run is still queued, the
+// hand-over writes the catch-up and no second owner-step.
 //
-// The control: CatchUpTheTreesOwed with its telling deleted queues no owner-step in the first row.
+// The controls: CatchUpTheTreesOwed with its telling deleted queues no owner-step in the first row;
+// CatchUpTheTreesOwed that tells the owed step and writes no catch-up leaves the catch-up handed
+// over in place, which fails both rows.
 func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -289,6 +288,14 @@ func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 			if caught := noticesOf(t, pool, root.Key, "catch-up"); len(caught) != 1 || caught[0].CatchUp == nil || caught[0].CatchUp.Kept == nil {
 				t.Fatalf("the hand-over left the catch-ups %+v, want one that names the kept decision", caught)
 			}
+			var fresh int64
+			if err := pool.QueryRow(t.Context(), `select id from outbox where kind = $1 and issue = $2 and payload->>'kind' = 'catch-up'`,
+				string(record.OutboxKindNotice), root.Key).Scan(&fresh); err != nil {
+				t.Fatalf("read the catch-up's row after the hand-over: %v", err)
+			}
+			if fresh == from {
+				t.Fatalf("after the hand-over the catch-up is row %d, the row it handed over, want a fresh catch-up in its place", fresh)
+			}
 			told := ownerSteps(t, pool, root.Key)
 			run := record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}
 			if len(told) != 1 || told[0].OwnerStep == nil || *told[0].OwnerStep != run {
@@ -304,8 +311,8 @@ func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 // A parent waits in awaiting_children holding the start of its acceptance:owner, and its last
 // child is done, its pull request merged during the wait: the return takes the parent to its
 // acceptance, queues exactly one owner-step with the whole task of the acceptance, the task the
-// wait held, which holdForChildren built for the place of the acceptance, and starts no claim of a
-// step's worker. The awaiting-children notice that the parent waits on its sign_off goes as before.
+// wait held, which holdForChildren built for the place of the acceptance, and starts no claim. It
+// also tells the awaiting-children notice that the parent waits on its sign_off.
 //
 // The control: ReturnFromChildren that gives Engine.start its empty task text at an architect's
 // place queues an owner-step that holds no task.
@@ -335,11 +342,7 @@ func TestAParentReturningFromItsChildrenIsToldItsAcceptance(t *testing.T) {
 	if want := parent.ChildrenWait.Task; told[0].Reason != want {
 		t.Fatalf("the owner-step's task is %q, want the task the wait held for the acceptance, line for line: %q", told[0].Reason, want)
 	}
-	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger} {
-		if starts := roleStartsOf(t, pool, cwParent, role); len(starts) != 0 {
-			t.Fatalf("the return queued the %s starts %+v, want none", role, starts)
-		}
-	}
+	assertNoClaimStarts(t, pool, cwParent)
 	if waits := noticesOf(t, pool, cwParent, AwaitingChildrenNoticeKind); len(waits) != 1 {
 		t.Fatalf("the return told the awaiting-children notices %+v, want the one that says it waits on the sign_off", waits)
 	}
@@ -394,7 +397,8 @@ func failedOwnerChild(t *testing.T, pool *pgxpool.Pool, session string) {
 // transaction, the plain start of that claim (childArchitectStart) and one worker-died to the
 // architect above, whose reason says the daemon starts it again now. The fourth failure of one run
 // does the same as the first: no count of restarts stops it. A claim whose session no store holds
-// gets the same plain start of the same claim, which the outbox's start runs in a fresh session.
+// gets the same plain start of the same claim, which asks for no fresh session
+// (record.SuperviseRequest.FreshSession).
 //
 // The control: a restart bounded at three queues no start at the fourth failure.
 func TestAChildsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) {

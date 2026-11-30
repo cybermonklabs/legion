@@ -42,7 +42,7 @@ func putPullRequest(t *testing.T, pool *pgxpool.Pool, key string, state record.P
 	seedPR(t, pool, pr)
 }
 
-// dropPullRequest removes key's pull request record, as a rename collision does (R5's known limit).
+// dropPullRequest removes key's pull request record, as a rename collision does.
 func dropPullRequest(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), "delete from pull_requests where issue = $1", key); err != nil {
@@ -104,7 +104,8 @@ func assertMerging(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string,
 // retro. The controls are these mutations: the row from retro to done taken out (row 1 waits at
 // merging), the decision read from the record at the move (rows 2 and 3), a writer at every move
 // into the retro (row 5), a writer on the arrival in the retro alone (row 6), and a close that
-// opens a check from the record at the close (row 7).
+// opens a check from the record at the close (row 7, where testEngine's deployment checks in
+// production).
 func TestATaskWithNoPullRequestIsDoneWhenItsRetroEnds(t *testing.T) {
 	t.Parallel()
 	t.Run("1 no pull request at the last step nor at the retro's end: done", func(t *testing.T) {
@@ -187,12 +188,10 @@ func TestATaskWithNoPullRequestIsDoneWhenItsRetroEnds(t *testing.T) {
 		assertMerging(t, pool, engine, root.Key, 1)
 	})
 
-	t.Run("7 production checks on, a merged record put during the retro: done, and no check", func(t *testing.T) {
+	t.Run("7 a merged record put during the retro: done, and no check", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
 		engine := returnEngine()
-		engine.cfg.ProductionCheckRole = claim.RoleTester
-		engine.cfg.ProductionCheckBound = checkBound
 		root := rootWithNoPullRequest(t, pool, "tester")
 		testerPassesIntoRetro(t, pool, engine, root.Key)
 		putPullRequest(t, pool, root.Key, record.PullRequestMerged)
@@ -238,9 +237,10 @@ func reviewersVerdict(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, ver
 // with the task and the step; its pass starts the retro, which the owner does, since the task has
 // no step of the type implementation. A fail at X that names the planner's step, returnTo 1, sends
 // the work back, and after the planner reports Y the reviewer's next run is told the commit its run
-// before read, ` Last reviewed commit: X.`. The controls are today's reviewing case, every
-// completion to settleRound, which leaves the issue at reviewing whatever the verdict, and the
-// reviewed commit cleared between the two runs, which fails the returned row.
+// before read, ` Last reviewed commit: X.`. The controls are a reviewing case that sends every
+// completion to settleRound, which leaves the issue at reviewing whatever the verdict; the
+// reviewed commit cleared between the two runs, which fails the returned row; and a task-stopped
+// notice that names neither the task nor the step, which fails the fail's row.
 func TestAStepOfTheTypeReviewWithNoPullRequestEndsByItsVerdict(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -254,6 +254,11 @@ func TestAStepOfTheTypeReviewWithNoPullRequestEndsByItsVerdict(t *testing.T) {
 			told := noticesOf(t, pool, key, "task-stopped")
 			if len(told) != 1 || told[0].Role != claim.RoleReviewer || told[0].Phase != phase.Reviewing {
 				t.Fatalf("the fail told %+v, want one task-stopped of step 2's role reviewer at reviewing", told)
+			}
+			for _, part := range []string{"task a of " + key + " was stopped", "step 2 (reviewer) failed"} {
+				if !strings.Contains(told[0].Reason, part) {
+					t.Fatalf("the fail told the owner %q, want it to name the task and the step, holding %q", told[0].Reason, part)
+				}
 			}
 		}},
 		{verdict: "pass", check: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {

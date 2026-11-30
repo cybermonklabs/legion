@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -44,13 +45,15 @@ func ownersReview(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, 
 
 // A review step the owner does ends by the owner's own report, with or without a review on
 // GitHub: its fail returns the work to the step its returnTo names, whose agent is told the
-// owner's report, and its pass starts the retro. No review on GitHub decides it: a request for
-// changes from an account with write access, which settles a reviewer's round on its own, moves
-// nothing at the owner's step and tells nothing.
+// owner's report, its summary in its task, and its pass starts the retro. No review on GitHub
+// decides it: a request for changes from an account with write access, which settles a reviewer's
+// round on its own and is written on the reviewer's row here too, moves nothing at the owner's step
+// and tells nothing.
 //
-// The controls: today's reviewing case (every completion to settleRound) leaves the owner's fail
-// and pass at reviewing; reviewRound without the owner's case takes the person's request for
-// changes back to step 1 while the owner's step runs.
+// The controls: a reviewing case that sends every completion to settleRound leaves the owner's
+// fail and pass at reviewing; reviewRound without the owner's case takes the person's request for
+// changes back to step 1 while the owner's step runs; a task of the returned step that names no
+// summary of the report handed to it fails the fail's row.
 func TestAnOwnersReviewStepEndsByItsReport(t *testing.T) {
 	t.Parallel()
 	t.Run("the owner's fail returns the work to step 1", func(t *testing.T) {
@@ -62,8 +65,12 @@ func TestAnOwnersReviewStepEndsByItsReport(t *testing.T) {
 			t.Fatalf("the owner's fail was refused: %+v", result.Refusal)
 		}
 		assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
-		if start := lastStartOf(t, pool, root.Key, claim.RoleImplementer); start.Phase != phase.Implementing {
+		start := lastStartOf(t, pool, root.Key, claim.RoleImplementer)
+		if start.Phase != phase.Implementing {
 			t.Fatalf("the implementer's start after the owner's fail = %+v, want one in implementing", start)
+		}
+		if summary := "The rollback path is unnamed."; !strings.Contains(start.Task, summary) {
+			t.Fatalf("the implementer's task after the owner's fail is %q, want it to hold the owner's report %q", start.Task, summary)
 		}
 	})
 
@@ -89,6 +96,9 @@ func TestAnOwnersReviewStepEndsByItsReport(t *testing.T) {
 		notices := len(issueOutboxOf(t, pool, root.Key, string(record.OutboxKindNotice)))
 		applyFacts(t, pool, engine)("person-requests-changes", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 3,
 			State: "changes_requested", CommitID: "head", HeadSHA: "head", Author: "a-writer", AuthorCanWrite: true, Body: "rename it"})
+		if row := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer); row.Decision == nil || row.Decision.State != "changes_requested" || row.Decision.Head != "head" {
+			t.Fatalf("the reviewer's row after the person's review holds the decision %+v, want the request for changes of head: this case proves nothing without it", row.Decision)
+		}
 		assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, stepPlace(2))
 		if after := len(issueOutboxOf(t, pool, root.Key, string(record.OutboxKindNotice))); after != notices {
 			t.Fatalf("the person's review wrote %d notices, want none", after-notices)
@@ -101,9 +111,8 @@ func TestAnOwnersReviewStepEndsByItsReport(t *testing.T) {
 // (classify.RoundWaitsOnMergeState): the step ends by the owner's own report, and reviewRound
 // answers no round there. So the review, a fact the gate owes no read for in reviewing
 // (classify.MergeStateReadOwed), asks for no read of GitHub's merge state, although the approval
-// stands on a head GitHub holds `blocked`. The control is the rule before this one, where the
-// round of that approval waited on GitHub and the review asked for a read that nothing would ever
-// settle.
+// stands on a head GitHub holds `blocked`. The control is a round of that approval that waits on
+// GitHub, where the review asks for a read that nothing would ever settle.
 func TestAnApprovalOnGitHubAtTheOwnersReviewStepAsksForNoMergeStateRead(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -128,8 +137,8 @@ func TestAnApprovalOnGitHubAtTheOwnersReviewStepAsksForNoMergeStateRead(t *testi
 
 // A failed review step of the owner counts no review round: the owner reviewed nothing another
 // agent wrote, so its fail is no round review_round_cap bounds. A reviewer's request for changes on
-// GitHub that rejects its round counts one, as it always has. The control is the round counted on
-// every request for changes: the owner's fail raises the count to 1.
+// GitHub that rejects its round counts one. The control is the round counted on every request for
+// changes: the owner's fail raises the count to 1.
 func TestAFailedReviewStepOfTheOwnerCountsNoRound(t *testing.T) {
 	t.Parallel()
 	t.Run("the owner's fail", func(t *testing.T) {

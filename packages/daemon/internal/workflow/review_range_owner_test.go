@@ -156,12 +156,14 @@ func signOffWith(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, b
 //     (`Handoff commit: X.`), not the head at the move.
 //   - critic:owner, a review role the plan defines whose step runs as step: the commit its
 //     complete_step fail named, and the fail counts no review round.
-//   - tester:owner, a step of another type, names no commit read.
+//   - tester:owner, a step of another type: its second owner-step names no commit read, and its
+//     row holds none.
 //
 // In a task with no pull request, where no head of a pull request can stand in:
 //
-//   - `tester acceptance:owner`, the owner's complete_step fail at X with returnTo 1: after the
-//     tester reports Y, the acceptance's next owner-step names X.
+//   - `tester acceptance:owner`, the tester reporting Z and the owner's complete_step fail naming X
+//     with returnTo 1: after the tester reports Y, the acceptance's next owner-step names X, the
+//     commit the fail named, not Z, the commit the one source held.
 //   - `tester acceptance:owner`, the owner's direct request_backward_move naming no commit: the
 //     commit the tester's handoff named, X, which its row holds (the one source).
 //   - `tester acceptance:owner reviewer:owner`, three commits: the tester reports X and the owner's
@@ -183,13 +185,15 @@ func signOffWith(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, b
 // by the direct move's rule, or none); a record of the reviewed commit that returns where the run
 // has no plan rows fails the default acceptance's row; a direct move that records the pull
 // request's head fails the direct move's row (it names Y); a fail of critic:owner that counts a
-// round fails that row on the count; recordOwnersReview that writes nothing with no pull request
-// fails the direct move's row of `tester acceptance:owner`; an owner's end that writes ReviewedHead
-// alone, and accept that hands on the step before's own commit, fail the `tester acceptance:owner
-// reviewer:owner` row; accept that hands on the acceptance's commit only with no pull request
-// record fails the pull request's row; a sign_off naming no commit that is taken where the one
-// source is empty fails the two 409 rows; and the refusal keyed on the empty source alone fails the
-// older caller's row.
+// round fails that row on the count; a step of another type whose end records the commit its fail
+// names, and whose task names it, fails the tester:owner row; a fail by complete_step that records
+// the one source in place of the commit it names fails the `tester acceptance:owner` fail's row (it
+// names Z); recordOwnersReview that writes nothing with no pull request fails the direct move's row
+// of `tester acceptance:owner`; an owner's end that writes ReviewedHead alone, and accept that hands
+// on the step before's own commit, fail the `tester acceptance:owner reviewer:owner` row; accept
+// that hands on the acceptance's commit only with no pull request record fails the pull request's
+// row; a sign_off naming no commit that is taken where the one source is empty fails the two 409
+// rows; and the refusal keyed on the empty source alone fails the older caller's row.
 func TestAReviewStepOfTheOwnerGetsTheCommitItsRunBeforeRead(t *testing.T) {
 	t.Parallel()
 	t.Run("reviewer:owner", func(t *testing.T) {
@@ -282,9 +286,9 @@ func TestAReviewStepOfTheOwnerGetsTheCommitItsRunBeforeRead(t *testing.T) {
 			t.Fatalf("the acceptance's first owner-step = %+v, want one naming the implementer's commit: this case proves nothing", first)
 		}
 		pushTo(t, pool, engine, root.Key, "head-y")
-		if result := applyFacts(t, pool, engine)("move-back", rootsMoveBack(t, pool, engine, root.Key, phase.Implementing, "the migration is not tested")); result.Refusal != nil {
-			t.Fatalf("the owner's move back was refused: %+v", result.Refusal)
-		}
+		back := rootsMoveBack(t, pool, engine, root.Key, phase.Implementing, "the migration is not tested")
+		back.Direct, back.CommitRequired = true, true
+		takenEnd(t, pool, engine, "the owner's direct move", back)
 		ownerStepAgain(t, pool, engine, root.Key, "head-2")
 		told := ownerSteps(t, pool, root.Key)
 		if len(told) != 2 || told[1].Role != claim.RoleAcceptance {
@@ -336,18 +340,22 @@ func TestAReviewStepOfTheOwnerGetsTheCommitItsRunBeforeRead(t *testing.T) {
 			t.Fatalf("the owner's test fail was refused: %+v", result.Refusal)
 		}
 		ownerStepAgain(t, pool, engine, root.Key, "head-2")
-		if told := ownerSteps(t, pool, root.Key); len(told) != 2 {
+		told := ownerSteps(t, pool, root.Key)
+		if len(told) != 2 {
 			t.Fatalf("the owner was told %+v, want two owner-steps of the tester's step", told)
+		}
+		if label := reviewround.CommitLabel + ": "; strings.Contains(told[1].Reason, label) {
+			t.Fatalf("the tester's second owner-step's task is %q, want no %q line: the step reviews nothing", told[1].Reason, label)
 		}
 		if got := reviewedHead(t, pool, engine, root.Key, claim.RoleTester); got != "" {
 			t.Fatalf("the tester's row at the second run holds %q, want no commit read: the step reviews nothing", got)
 		}
 	})
 
-	t.Run("tester acceptance:owner, the owner's complete_step fail at X", func(t *testing.T) {
+	t.Run("tester acceptance:owner, the owner's complete_step fail at X after the tester's report at Z", func(t *testing.T) {
 		t.Parallel()
 		pool, engine, key := reportsRoot(t, "tester", "acceptance:owner")
-		reportsCommit(t, pool, engine, key, claim.RoleTester, "pass", commitX, 1, 0)
+		reportsCommit(t, pool, engine, key, claim.RoleTester, "pass", commitZ, 1, 0)
 		assertWalksAt(t, pool, engine, key, phase.Accepting, stepPlace(2))
 		fail := rootsMoveBack(t, pool, engine, key, phase.Testing, "the migration is not tested")
 		fail.ReturnTo, fail.Commit, fail.CommitRequired = 1, commitX, true

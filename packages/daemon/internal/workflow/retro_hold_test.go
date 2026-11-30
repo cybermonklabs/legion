@@ -578,8 +578,8 @@ func TestAReviewersReportAfterItsApprovalHeldAParentForItsChildrenIsTaken(t *tes
 // its task's last step of the type implementation (Walk.RoleAt of the retro), which is the role the
 // held retro starts once the issues beneath it leave (StartHeldRetro). In `coder checker`, coder a
 // role of the deployment of the type implementation, the checker's pass holds the parent for its
-// child, and the retro-held notice names coder. The control is the notice as it was, which named
-// the role of the phase retro (phase.RoleFor), the implementer, whose work the hold does not keep.
+// child, and the retro-held notice names coder. The control is a notice that names the role of the
+// phase retro (phase.RoleFor), the implementer, whose work the hold does not keep.
 func TestARetroHeldNoticeNamesTheRoleOfTheRetrosAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

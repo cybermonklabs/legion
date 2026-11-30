@@ -227,18 +227,18 @@ func TestAMergeForwardAsksTheAgentOfTheTasksImplementationStep(t *testing.T) {
 }
 
 // One agent that works two steps gets one message for the landing, the review covering the landed
-// (record.MergeForwardCovers, dispatch://INFRA-4112 R5). In the plan `implementer reviewer:a
-// tester:a` key a's agent, `…-reviewer`, ran the reviewer's step and runs the tester's, and a
-// merge forward lands while the issue is in testing, after the reviewer's step: the landed would
-// tell the tester to go on with its step at the new head, and the review asks the reviewer to
-// approve that head or request changes, with no completion. The review covers the landed, so the
-// one claim of key a gets the review alone, with Covers set to MergeForwardLanded, naming the head
-// the merge left, and the record of the pull request keeps that the review was asked
-// (ReviewAsked), which holds the merger's merge to the reviewer's approval. The review tells the
-// architect alone what the reviewer decided: the tester's step is key a's own, so a tell to the
-// tester would go to the agent's own topic, and the row marks that (OneAgent). The control is the
-// plan `implementer reviewer tester`, whose reviewer's claim gets the review, which tells the
-// tester beside the architect, and whose tester's claim gets the landed.
+// (record.MergeForwardCovers). In the plan `implementer reviewer:a tester:a` key a's agent,
+// `…-reviewer`, ran the reviewer's step and runs the tester's, and a merge forward lands while the
+// issue is in testing, after the reviewer's step: the landed would tell the tester to go on with
+// its step at the new head, and the review asks the reviewer to approve that head or request
+// changes, with no completion. The review covers the landed, so the one claim of key a gets the
+// review alone, with Covers set to MergeForwardLanded, naming the head the merge left, and the
+// record of the pull request keeps that the review was asked (ReviewAsked), which holds the
+// merger's merge to the reviewer's approval. The review tells the architect alone what the
+// reviewer decided: the tester's step is key a's own, so a tell to the tester would go to the
+// agent's own topic, and the row marks that (OneAgent). The control is the plan `implementer
+// reviewer tester`, whose reviewer's claim gets the review, which tells the tester beside the
+// architect, and whose tester's claim gets the landed.
 func TestTheAgentOfAKeyIsAskedToReviewAMergeThatLandsWhileItTests(t *testing.T) {
 	t.Parallel()
 	keyA := seededClaim(t, claim.RoleReviewer)
@@ -301,16 +301,15 @@ func TestTheAgentOfAKeyIsAskedToReviewAMergeThatLandsWhileItTests(t *testing.T) 
 // names the role of its step now, the tester. That launch may run a fresh session, which holds no
 // earlier message, so it is asked the merge again (askAgainAtLaunch) and held by nothing
 // (holdSentWorker): a hold would have it wait for a merge that is its own to make. The ask sent
-// again carries the cover of the ask it re-sends (askAgain, askAgainCover; dispatch://INFRA-4382,
-// the architect's answer of 19:23Z): the claim works the held step, so its ask at launch 2 covers
-// the hold and says the step goes on at the head the merge leaves, as the first ask did. The
-// landing sends no landed to the agent that pushed the merge, so the held step is told once, by
-// that covering ask. The control is `implementer tester`, whose tester's launch 2 is held, and
-// asked nothing, and whose tester the landing tells. The rows of a claim that works no held step,
-// whose ask sent again carries no cover, are TestAReadyAsksAgainOnlyWhileTheMergeIsOwed's and
-// sentAgainAtLaunch2's. The control of the cover is askAgain with none, as the tree had it at
-// e1766dd0: the first row's ask at launch 2 then covers nothing, and the landing tells the held
-// step nothing.
+// again carries the cover of the ask it re-sends (askAgain, askAgainCover): the claim works the
+// held step, so its ask at launch 2 covers the hold and says the step goes on at the head the
+// merge leaves, as the first ask did. The landing sends no landed to the agent that pushed the
+// merge, so the held step is told once, by that covering ask. The control is `implementer tester`,
+// whose tester's launch 2 is held, and asked nothing, and whose tester the landing tells. The rows
+// of a claim that works no held step, whose ask sent again carries no cover, are
+// TestAReadyAsksAgainOnlyWhileTheMergeIsOwed's and sentAgainAtLaunch2's. The control of the cover
+// is askAgain sending the ask with no cover: the first row's ask at launch 2 then covers nothing,
+// and the landing tells the held step nothing.
 func TestAKeyedAgentAskedToMergeIsAskedAgainAtItsNextLaunchAndNeverHeld(t *testing.T) {
 	t.Parallel()
 	why := record.ConflictCheckNotGreen

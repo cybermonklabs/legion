@@ -14,8 +14,8 @@ import (
 // one way, so of two messages of one event whose recipients one claim holds, one is the covering
 // message, whichever of them its sender addresses first, and the claim gets that one alone
 // (workflow's addressMergeForward). A cover named both ways would leave the message the claim keeps
-// to the order the sender addressed the two in. The fault it holds off was planted once, the cover
-// map naming the hold as covering the ask too, and the test failed on it.
+// to the order the sender addressed the two in. The control is a cover map that names the hold as
+// covering the ask too, which fails this test.
 func TestEachMergeForwardCoverGoesOneWay(t *testing.T) {
 	t.Parallel()
 	for step, covered := range mergeForwardCovered {

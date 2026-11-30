@@ -1134,14 +1134,14 @@ func newOwnerWakeRig(t *testing.T) (wakeRig, claim.Token) {
 	return rig, owner
 }
 
-// R2 at the owner's own place: a step of the key owner is the owner's work, so a settlement on the
+// At the owner's own place, a step of the key owner is the owner's work, so a settlement on the
 // head of the issue's pull request wakes the owner's released claim, the issue's own architect,
 // with the settlement's task, as it wakes a released worker at a worker's step. That claim serves
 // no run here, as a child's architect started with no task serves none: an architect is told its
 // steps by notices, which no delivery of a run carries, and the owner is the issue's by rule
 // whatever run its claim served last. The woken owner is told no role message of the settlement
-// that woke it. The control is the wake as it was, which reads the worker of the open phase alone
-// (OpenRoleOf), names none at the owner's place and so wakes nobody.
+// that woke it. The control is a wake that reads the worker of the open phase alone (OpenRoleOf),
+// which names none at the owner's place and so wakes nobody.
 func TestASettlementWakesTheReleasedOwnerAtItsOwnStep(t *testing.T) {
 	t.Parallel()
 	rig, owner := newOwnerWakeRig(t)
@@ -1158,7 +1158,7 @@ func TestASettlementWakesTheReleasedOwnerAtItsOwnStep(t *testing.T) {
 	}
 }
 
-// R4 and R5 at the owner's own place: the backstop a release arms for the owner at its own step
+// At the owner's own place, the backstop a release arms for the owner at its own step
 // (internal/daemon's armBackstops) brings the owner back when it comes due, for a step that waits
 // on something no CI settlement reports, a deploy say. Once the first owner-step of the open run
 // is published (gone from the outbox) and none is queued, the backstop of the role architect wakes
@@ -1167,8 +1167,7 @@ func TestASettlementWakesTheReleasedOwnerAtItsOwnStep(t *testing.T) {
 // (tellOwner): exactly one owner-step of that run, its task the task the step's start told it,
 // line for line.
 //
-// The control is the fire as #5162 had it, which wakes the owner and tells it nothing: no
-// owner-step is queued.
+// The control is a fire that wakes the owner and tells it nothing: no owner-step is queued.
 func TestTheBackstopWakesTheReleasedOwnerAtItsOwnStep(t *testing.T) {
 	t.Parallel()
 	rig, owner := newOwnerWakeRig(t)

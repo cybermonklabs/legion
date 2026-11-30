@@ -22,11 +22,15 @@ func acceptingFirst(t *testing.T, pool *pgxpool.Pool, engine *Engine, words ...s
 }
 
 // assertStoppedAtTheAcceptance fails unless key's task a stopped at step 1, the acceptance that
-// failed, with one task-stopped notice of that step's role and phase.
+// failed, held task-stopped from accepting, with one task-stopped notice of that step's role and
+// phase.
 func assertStoppedAtTheAcceptance(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
-	if got := issueOf(t, pool, engine, key); got.Hold == nil || got.Hold.From != phase.Accepting {
-		t.Fatalf("%s after the fail stands in %s with hold %+v, want its task stopped at accepting", key, got.Phase, got.Hold)
+	if task := taskOf(t, pool, engine, key); task.State != record.TaskStopped || task.Place != stepPlace(1) {
+		t.Fatalf("task a of %s after the fail is %s at %+v, want it stopped at step 1", key, task.State, task.Place)
+	}
+	if got := issueOf(t, pool, engine, key); got.Hold == nil || got.Hold.Reason != record.HoldTaskStopped || got.Hold.From != phase.Accepting {
+		t.Fatalf("%s after the fail stands in %s with hold %+v, want it held task-stopped from accepting", key, got.Phase, got.Hold)
 	}
 	stopped := noticesOf(t, pool, key, "task-stopped")
 	if len(stopped) != 1 || stopped[0].Role != claim.RoleAcceptance || stopped[0].Phase != phase.Accepting {

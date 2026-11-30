@@ -142,16 +142,18 @@ func TestEveryEndOfAMergeForwardAskedOfTheOwnerGivesItsSlotItsOwnApp(t *testing.
 
 // A hold ends a merge forward asked of the owner and writes the owner's slot back to its own App,
 // but the pull request still holds the ask, so the hold's retry opens it again
-// (record.OwnersMergeForward): the owner's slot acts as the implementer once more, and the owner was
-// told of the ask before the hold. On `implementer:owner reviewer` at the reviewer's step, with the
-// ask open, the hold a failed reviewer's claim leaves and the architect's retry of it queue one
-// merge-forward ask of the owner's claim at the head of the record's ask. That ask's delivery has the
-// runtime write the slot for the implement App and tells the owner only once the slot holds it (the
-// daemon's ownerSlotActs); without it nothing writes the slot until its next refresh or launch.
+// (record.OwnersMergeForward): the owner's slot acts as the implementer once more, though the ask
+// reached the owner before the hold (record.MergeForward.Told). On `implementer:owner reviewer` at
+// the reviewer's step, with the ask open, the hold a failed reviewer's claim leaves and the
+// architect's retry of it queue one merge-forward ask of the owner's claim at the head of the
+// record's ask. That ask's delivery has the runtime write the slot for the implement App and tells
+// the owner only once the slot holds it (the daemon's ownerSlotActs); without it nothing writes the
+// slot until its next refresh or launch.
 //
 // The controls: on `implementer reviewer` the ask went to the implementer's own claim, whose slot no
-// hold writes, so the retry asks nothing again; and an ask of the owner at that head still queued at
-// the retry is the one that writes the slot and tells the owner, so none is queued behind it.
+// hold writes, so the retry asks nothing again; an ask of the owner at that head still queued at the
+// retry is the one that writes the slot and tells the owner, so none is queued behind it; and a
+// retry that asks nothing again of an ask that reached the owner fails the first row.
 //
 // The retry also starts the reviewer again, whose step the open ask holds, so in every case it
 // queues exactly one hold of the reviewer's claim (holdStartedWorker, the rule of every start of a
@@ -159,20 +161,20 @@ func TestEveryEndOfAMergeForwardAskedOfTheOwnerGivesItsSlotItsOwnApp(t *testing.
 // the test reads it apart from the asks.
 //
 // The ask asked again is the ask the record holds, built by the one builder both writers use: its
-// role is the role the record's ask was made as (record.MergeForward.Role), the role of the owner's
-// implementation step, which a step of a role the plan defines, `coder`, names in place of the
-// implementer.
+// role is the role the record's ask names (record.MergeForward.Role), so a record whose ask names
+// the role `coder` is asked again as `coder`, and one that names none as the implementer.
 func TestARetriedHoldAsksTheOwnerAgainForTheMergeForwardItsPullRequestHolds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		steps  []string
 		role   claim.Role
+		told   bool
 		queued bool
 		asked  int
 	}{
-		{name: "the owner's ask, told before the hold", steps: []string{"implementer:owner", "reviewer"}, asked: 1},
-		{name: "the owner's ask made as another role", steps: []string{"implementer:owner", "reviewer"}, role: "coder", asked: 1},
+		{name: "the owner's ask, told before the hold", steps: []string{"implementer:owner", "reviewer"}, told: true, asked: 1},
+		{name: "the owner's ask, its record naming the role coder", steps: []string{"implementer:owner", "reviewer"}, role: "coder", asked: 1},
 		{name: "control: the ask of a fresh implementer", steps: []string{"implementer", "reviewer"}},
 		{name: "control: the owner's ask still queued at the retry", steps: []string{"implementer:owner", "reviewer"}, queued: true},
 	} {
@@ -190,6 +192,14 @@ func TestARetriedHoldAsksTheOwnerAgainForTheMergeForwardItsPullRequestHolds(t *t
 					return err
 				})
 				want.Role = tc.role
+			}
+			if tc.told {
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return record.NewStore().MarkMergeForwardTold(t.Context(), tx, issue.Key, asked.Head, asked.Agent, record.OwnerTold{Launch: 1, Session: "ses"})
+				})
+				if told := recordedPR(t, pool, issue.Key).MergeForward; told == nil || told.Told == (record.OwnerTold{}) {
+					t.Fatalf("the ask of %s after its mark = %+v, want it told: this case proves nothing", issue.Key, told)
+				}
 			}
 			if tc.queued {
 				seedRecord(t, pool, func(tx pgx.Tx) error {

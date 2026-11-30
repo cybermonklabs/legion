@@ -39,15 +39,16 @@ func acceptanceVerdict(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, ve
 }
 
 // The fresh agent of acceptance ends its step by its verdict: its fail returns the work to the
-// task's step of the type implementation before it, whose agent is told the report, and its pass
-// is the step's sign-off, which starts the retro. The control is the accepting case as it was, no
-// completion moving an issue at accepting: the issue stays at accepting whatever the verdict. The
-// pass is the sign-off in its checks too: while an issue beneath is in the workflow it is refused
-// SIGNOFF_CHILD_IN_WORKFLOW naming that issue, the issue stays at accepting, and the refusal leaves
-// the report unspent, so the same report, applied once the issue beneath has left, starts the
-// retro. A fail at X followed by a push to Y gives the acceptance's next run a task that names the
-// commit its run before read, ` Last reviewed commit: X.`; the reviewed commit cleared between the
-// two runs fails that row.
+// task's step of the type implementation before it, whose agent is told the report, its summary in
+// its task, and its pass is the step's sign-off, which starts the retro. The control is an accepting
+// case where no completion moves an issue at accepting: the issue stays at accepting whatever the
+// verdict; and a task of the returned step that names no summary of the report handed to it fails
+// the first row. The pass is the sign-off in its checks too: while an issue beneath is in the
+// workflow it is refused SIGNOFF_CHILD_IN_WORKFLOW naming that issue, the issue stays at accepting,
+// and the refusal leaves the report unspent, so the same report, applied once the issue beneath has
+// left, starts the retro. A fail at X followed by a push to Y gives the acceptance's next run a task
+// that names the commit its run before read, ` Last reviewed commit: X.`; the reviewed commit
+// cleared between the two runs fails that row.
 func TestAFreshAgentOfAcceptanceEndsByItsVerdict(t *testing.T) {
 	t.Parallel()
 	t.Run("the fail returns the work to step 1", func(t *testing.T) {
@@ -59,8 +60,12 @@ func TestAFreshAgentOfAcceptanceEndsByItsVerdict(t *testing.T) {
 			t.Fatalf("the fresh agent's fail was refused: %+v", result.Refusal)
 		}
 		assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
-		if start := lastStartOf(t, pool, root.Key, claim.RoleImplementer); start.Phase != phase.Implementing {
+		start := lastStartOf(t, pool, root.Key, claim.RoleImplementer)
+		if start.Phase != phase.Implementing {
 			t.Fatalf("the implementer's start after the fail = %+v, want one in implementing", start)
+		}
+		if summary := "The rollback path is not in the change."; !strings.Contains(start.Task, summary) {
+			t.Fatalf("the implementer's task after the fail is %q, want it to hold the report %q", start.Task, summary)
 		}
 	})
 

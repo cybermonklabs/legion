@@ -22,8 +22,8 @@ import (
 // ended the step, the issue stands at the reviewer's step and the pass tells nothing. A step
 // whose run started within the bound is not told by the pass either: the start told it.
 //
-// The control: before the owner's silence was read, the pass read an architect's silence as a
-// phase worker's, which no worker of the place answers, and told nothing.
+// The control: workerSilent that reads an architect's silence as a phase worker's, which no worker
+// of the place answers, tells nothing.
 func TestAnOwnersStepNoTurnHeardIsToldAgainByThePeriodicPass(t *testing.T) {
 	t.Parallel()
 	started := func(t *testing.T) (*pgxpool.Pool, record.Notice) {
@@ -89,9 +89,9 @@ func TestAnOwnersStepNoTurnHeardIsToldAgainByThePeriodicPass(t *testing.T) {
 // child's key (record.OwnerStepNotice goes by OwnerClaim), and the child's architect's silence
 // tells it there, where the root architect's silence tells nothing of the child.
 //
-// The controls: before the catch-up told the step, a launch's ready queued the catch-up alone; and
-// a catch-up that names the issues in accepting alone, as before the owner's step of another role
-// (treeCatchUp), names no step of the owner's at step 1.
+// The controls: a launch's ready that queues the catch-up alone, telling no owed step after it; and
+// a catch-up that names the issues in accepting alone (treeCatchUp), which names no step of the
+// owner's at step 1.
 func TestAnOwnersCatchUpAndAChildsSilenceTellTheOwnersStepAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("the owner's launch", func(t *testing.T) {

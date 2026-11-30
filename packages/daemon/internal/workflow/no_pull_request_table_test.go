@@ -26,21 +26,23 @@ func todaysRetroEnds(t *testing.T, pool *pgxpool.Pool, engine *Engine, key strin
 
 // A run with no plan rows walks today's line, and its retro's end moves by the same decision a
 // run with plan rows does: whether the issue had a pull request record when its task's last step,
-// the default acceptance, passed (storeMergeDecision, retroDecision). A record absent then and put
-// during its retro gives done, with no merger and no production check, the known limit R5 keeps
-// for a record a rename collision removed; a record present then gives merging, as today. The
-// base's table test (table_test.go) differs only by the retro's two exits, rule 13's named
-// change. The control is the decision read from the record at the move (#5162's `HasPullRequest:
-// pr != nil`): the first row moves to merging.
+// the default acceptance, passed (storeMergeDecision, retroDecision). A record absent then gives
+// done, with no merger and no production check, also where a merged record is put during its
+// retro, as for a record a rename collision removed; a record present then gives merging. The
+// table of a run with no plan rows (todaysTable) holds the retro's two exits, one for each
+// decision. The control is the decision read from the record at the move (`HasPullRequest: pr !=
+// nil`), which takes the first row's merged record for the task's merge: the issue moves to
+// merging, or to done with the production check of that merge (testEngine's deployment checks in
+// production).
 func TestAWalkWithNoPlanRowsAndNoPullRequestRecordEndsAtItsRetro(t *testing.T) {
 	t.Parallel()
-	t.Run("no record when its last step passed, one put during its retro: done", func(t *testing.T) {
+	t.Run("no record when its last step passed, a merged one put during its retro: done", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Accepting)
 		dropPullRequest(t, pool, root.Key)
-		todaysRetroEnds(t, pool, engine, root.Key, func() { putPullRequest(t, pool, root.Key, record.PullRequestOpen) })
+		todaysRetroEnds(t, pool, engine, root.Key, func() { putPullRequest(t, pool, root.Key, record.PullRequestMerged) })
 		if got := issueAt(t, pool, root.Key); got != phase.Done {
 			t.Fatalf("%s after its retro stands in %s, want done", root.Key, got)
 		}
@@ -52,7 +54,7 @@ func TestAWalkWithNoPlanRowsAndNoPullRequestRecordEndsAtItsRetro(t *testing.T) {
 		}
 	})
 
-	t.Run("a record when its last step passed: merging, as today", func(t *testing.T) {
+	t.Run("a record when its last step passed: merging", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
 		engine := returnEngine()

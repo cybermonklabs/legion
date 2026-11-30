@@ -37,8 +37,8 @@ func seedOwnerAtLaunch(t *testing.T, pool *pgxpool.Pool, key, tree string, gener
 // queued, whose delivery tells it (record.Store.QueuedMergeForwardAsk). The merge-forward
 // messages the outbox holds after the ready are the ones it held before: none, or that queued ask
 // alone. The control: the ask of a fresh implementer, whose message no catch-up of the owner
-// names. A catch-up that names no ask, as QueueCatchUp's did before it asked untoldMergeForward,
-// fails the three cases that name it.
+// names. QueueCatchUp that never asks untoldMergeForward, so its catch-up names no ask, fails the
+// three cases that name it.
 func TestTheOwnersCatchUpNamesAnOpenAskOnlyWhereItsClaimWasNotToldIt(t *testing.T) {
 	t.Parallel()
 	owner := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))

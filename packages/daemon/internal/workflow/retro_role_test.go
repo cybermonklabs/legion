@@ -1,6 +1,8 @@
 package workflow
 
 import (
+	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -130,8 +132,8 @@ func TestALateReportOfTheRetroOfARoleOfTheDeploymentIsOfTheRetro(t *testing.T) {
 	rated := late
 	rated.PlanRating = &record.PlanRating{Rating: 4, Reason: "the steps fit the work"}
 	result := apply("late-rated", rated)
-	if result.Refusal == nil || result.Refusal.Code != "PLAN_RATING_UNEXPECTED" {
-		t.Fatalf("the coder's rated report after its retro = %+v, want PLAN_RATING_UNEXPECTED naming the retro it left", result.Refusal)
+	if want := intake.PlanRatingUnexpected(fmt.Sprintf("this completion of phase %s of %s", phase.Retro, root.Key)); !reflect.DeepEqual(result.Refusal, want) {
+		t.Fatalf("the coder's rated report after its retro = %+v, want %+v, naming the retro it left", result.Refusal, want)
 	}
 	if result := apply("late", late); result.Refusal != nil {
 		t.Fatalf("the coder's report after its retro = %+v, want it taken", result.Refusal)

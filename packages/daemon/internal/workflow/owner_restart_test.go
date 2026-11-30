@@ -88,7 +88,7 @@ func lastWorkerDied(t *testing.T, pool *pgxpool.Pool, key string) string {
 // session.
 //
 // The control is a child at a step its owner does not do: its architect's failure queues no start
-// and says the next phase start brings it back, as before.
+// and says the next phase start brings it back.
 func TestAChildsOwnArchitectThatFailsAtItsOwnStepIsStartedAgainAndToldTheStep(t *testing.T) {
 	t.Parallel()
 	t.Run("at the owner's step", func(t *testing.T) {
@@ -129,15 +129,16 @@ func TestAChildsOwnArchitectThatFailsAtItsOwnStepIsStartedAgainAndToldTheStep(t 
 }
 
 // The daemon starts a failed owner again at each failure at its own step, with no count of
-// restarts (R2): a child's own architect that fails four times at its `implementer:owner` step in
-// one run is started again four times, and each failure tells the architect above in a worker-died
+// restarts: a child's own architect that fails four times at its `implementer:owner` step in one
+// run is started again four times, and each failure tells the architect above in a worker-died
 // that says the daemon starts it again now; none goes to the controller. A second report while
 // the first start waits queues none beside it. A root's own architect that fails four times at its
 // own `implementer:owner` step is started again four times too, and each failure tells the
 // controller, the fourth as the first.
 //
-// The controls: restartFailedOwner with #5162's bound of three queues no start at the fourth
-// failure; claimFailed's notice-only branch for a tree's architect queues no restart of the root.
+// The controls: restartFailedOwner that counts the restarts of a run and starts no owner past the
+// third queues no start at the fourth failure; claimFailed's notice-only branch for a tree's
+// architect queues no restart of the root.
 func TestAnOwnerThatFailsAgainAtItsOwnStepIsStartedAgainEachTime(t *testing.T) {
 	t.Parallel()
 	const failures = 4
@@ -193,11 +194,9 @@ func TestAnOwnerThatFailsAgainAtItsOwnStepIsStartedAgainEachTime(t *testing.T) {
 // The operator's retry of a failed owner whose owner-step of the step's run is still queued —
 // held for the owner's slot, or for the claim the retry relaunches — queues no second one: the
 // queued notice tells the owner when it publishes, and a second would tell the same session the
-// same step again. The control is the retry where that notice is gone, which tells the step once
-// more (TestAnOwnerStepIsToldToTheOwnerFromEachStartPath's retry subtests).
-//
-// Before, the retry told the step whatever the outbox held (restart's tellOwner), so the owner
-// got the step twice.
+// same step again. The controls are the retry where that notice is gone, which tells the step once
+// more (TestAnOwnerStepIsToldToTheOwnerFromEachStartPath's retry subtests), and restart's tellOwner
+// that tells the step whatever the outbox holds, which queues a second owner-step here.
 func TestTheOperatorsRetryOfAnOwnerWhoseStepIsStillQueuedTellsNothingMore(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -226,9 +225,8 @@ func TestTheOperatorsRetryOfAnOwnerWhoseStepIsStillQueuedTellsNothingMore(t *tes
 // catch-up. Only an owner-step of the open run itself is the telling that a second would repeat
 // (record.Store.OwnerStepPending); an owner-step that names no run holds back nothing.
 //
-// Before, any owner-step of the issue still queued stopped both (the store's read of a pending
-// notice of the kind, NoticePending), so the owner of the open run was told nothing until the
-// stale row ran.
+// The control is OwnerStepPending read as any owner-step of the issue still queued, whatever run it
+// names, which tells the open run nothing in either row until the stale row runs.
 func TestAStaleOwnerStepOfAnotherRunHoldsBackNoTellingOfTheOpenRun(t *testing.T) {
 	t.Parallel()
 	stale := record.Notice{Kind: record.OwnerStepNotice, Role: claim.RoleImplementer, Phase: phase.Implementing,

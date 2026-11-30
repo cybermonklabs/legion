@@ -535,12 +535,12 @@ func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing
 // no label legion. A rollback of the release whose owner does a step of any role takes that label
 // off each issue it parks (docs/kubernetes.md, "Park each issue whose plan the release before
 // refuses"), so that an approval processed after the label came off does not admit the root again
-// under the release before, whose path this is, since this release leaves it as it was: that
-// release hands a parked root over on a person's approval only while it carries the label. A root
-// closed as done keeps its label, since Dispatch refuses a label edit on a closed issue, and its
-// approval hands nothing over either, since done is no parked status. Each row is the root
-// recorded as the rollback leaves it, its tree lingering: the approval queues no todo write and
-// leaves the root's record at its generation, phase and status.
+// under the release before, which runs this same path: it hands a parked root over on a person's
+// approval only while the root carries the label. A root closed as done keeps its label, since
+// Dispatch refuses a label edit on a closed issue, and its approval hands nothing over either,
+// since done is no parked status. Each row is the root recorded as the rollback leaves it, its tree
+// lingering: the approval queues no todo write and leaves the root's record at its generation,
+// phase and status.
 func TestAnApprovalOfAParkedRootWithoutItsLabelHandsNothingOver(t *testing.T) {
 	t.Parallel()
 	unlabelledRoot := lingeringRoot("backlog")
