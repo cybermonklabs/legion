@@ -3275,6 +3275,20 @@ its second Postgres.
 Standard runners on this public repository bill no money; the cost is runner concurrency and that
 wait.
 
+## The envoy module's own workspace
+
+packages/envoy has a go.work of its own (`use .`), so every go command run there, each of
+ci-job-envoy-go.yaml's legs and the issue pods' checks among them, selects the versions
+packages/envoy/go.mod alone selects. Those are the versions the Envoy binaries ship with: the
+server build sets GOWORK=off (.github/scripts/build-envoy-command.sh) and
+packages/envoy/docker/Dockerfile copies no go.work. In the root go.work the daemon's requirements
+raised 14 of the 78 modules ./cmd/dispatch links (k8s.io/client-go lifted
+github.com/gorilla/websocket past the version the pinned ygo fork's closing handshake works with,
+and with it golang.org/x/net, x/sys, grpc and others), so envoy's tests ran a build production
+does not run. packages/daemon still builds in the root go.work, which binds packages/envoy for
+it. An envoy test that fails at envoy's own versions is fixed by raising that module in
+packages/envoy/go.mod, never by a return to the root workspace.
+
 ## The envoy-infra module, its own workspace and its live tests
 
 The envoy-infra Pulumi plugin's module (packages/envoy/infra). It is not in the root go.work:
