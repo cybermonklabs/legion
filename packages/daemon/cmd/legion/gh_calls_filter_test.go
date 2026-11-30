@@ -63,11 +63,21 @@ func ghDebugStream() (stream, own string) {
 // ghFiltered is what ghDebugFilter passes on of stream, read in pieces of size bytes, and what it
 // counted.
 func ghFiltered(stream string, size int) (string, ghRequests) {
+	var chunks []string
+	for chunk := range slices.Chunk([]byte(stream), size) {
+		chunks = append(chunks, string(chunk))
+	}
+	return ghFilteredChunks(chunks...)
+}
+
+// ghFilteredChunks is what ghDebugFilter passes on of chunks, read one chunk a read, and what it
+// counted.
+func ghFilteredChunks(chunks ...string) (string, ghRequests) {
 	var out bytes.Buffer
 	record := &ghCallRecord{}
 	filter := &ghDebugFilter{ghPasser: ghPasser{out: &out}, state: ghRequestState{record: record}}
-	for chunk := range slices.Chunk([]byte(stream), size) {
-		filter.feed(chunk)
+	for _, chunk := range chunks {
+		filter.feed([]byte(chunk))
 	}
 	filter.finish()
 	return out.String(), record.gh
@@ -149,9 +159,9 @@ func TestGhDebugFilterPassesGhsOwnLinesThatOnlyHoldRequestText(t *testing.T) {
 }
 
 // An `at` line glued onto gh's own partial line leaves that line gh's: where the line is `error
-// connecting to <host>`, written in two pieces about a request's lines, and a git line GH_DEBUG
-// adds, it is read whole, and the git line and the `lookup` line GH_DEBUG adds after it are taken
-// out.
+// connecting to <host>`, written in two pieces about a request's lines, with or without a git line
+// GH_DEBUG adds between them, it is read whole, and the git line and the `lookup` line GH_DEBUG
+// adds after it are taken out.
 func TestGhDebugFilterReadsGhsOwnLineWholeAcrossARequestsLines(t *testing.T) {
 	t.Parallel()
 	request := "* Request to https://api.github.com/graphql\n* Request took 40ms\n"
@@ -171,36 +181,71 @@ func TestGhDebugFilterReadsGhsOwnLineWholeAcrossARequestsLines(t *testing.T) {
 	}
 }
 
-// Bytes of gh's own that a line's rules never read, a partial line's and those an `at` line is
-// glued after, end an error line's run as a line of gh's own does: the error line is gh's, and a
-// `took` line under a millisecond after them is a cache answer. While gh's own line is open with a
-// request's lines after it, a `* ` line starting its own line is the failed round trip's error
-// line, held and taken out with its `took` line, which then counts no cache answer.
+// A git line or a `lookup` line is GH_DEBUG's only where it starts a line: where gh's own partial
+// line was passed on in a read of its own, and the line's rest has such a shape and comes in the
+// next read, the rest is gh's and reaches the caller.
+func TestGhDebugFilterTakesOutAGitOrLookupLineOnlyAtALinesStart(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		chunks []string
+		out    string
+	}{
+		{[]string{"Downloading", "[git fetch]\n", " done\n"}, "Downloading[git fetch]\n done\n"},
+		{[]string{"error connecting to h\n", "x", "lookup h on 10.0.0.10:53: no such host\n"}, "error connecting to h\nxlookup h on 10.0.0.10:53: no such host\n"},
+	} {
+		if out, _ := ghFilteredChunks(tc.chunks...); out != tc.out {
+			t.Errorf("reads %q: the caller read %q, want gh's own bytes %q", tc.chunks, out, tc.out)
+		}
+	}
+}
+
+// A failed round trip's error line, a `* ` line read at a line's start while a request is open,
+// is held, through the request lines of other requests in flight, which httpretty writes between
+// it and its `took` line, and is taken out at the next `took` line, which then counts no cache
+// answer however short its time. A line of gh's own, or bytes of gh's own that a line's rules never
+// read (a partial line's, and those an `at` line is glued after), end the run: the error line is
+// gh's and passed on, and a `took` line under a millisecond after them is a cache answer. Of two
+// `* ` lines in a row, the first is gh's.
 func TestGhDebugFilterReadsAnErrorLineByTheBytesAroundIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, stream, out string
 		rest              map[string]int
-		cached            int
+		graphql, cached   int
 	}{
+		{
+			name: "an error line held through another request's lines",
+			stream: ghDebugAtLine + "* Request to https://api.github.com/repos/acme/widgets/issues/2\n" +
+				ghDebugAtLine + "* Request to https://api.github.com/graphql\n" +
+				"* \x1b[31mdial tcp 140.82.112.6:443: connect: connection refused\x1b[0m\n" +
+				ghDebugAtLine + "* Request to https://api.github.com/repos/acme/widgets/labels\n" +
+				"* Request took 400µs\n" + "gh: a line of its own\n" + "* Request took 300ms\n" + "* Request took 200µs\n",
+			out: "gh: a line of its own\n", rest: map[string]int{"issues/*": 1, "labels": 1}, graphql: 1, cached: 1,
+		},
+		{
+			name: "two `* ` lines, then a short `took`",
+			stream: ghDebugAtLine + "* Request to https://api.github.com/graphql\n" +
+				"* gh's own\n" + "* \x1b[31munexpected EOF\x1b[0m\n" + "* Request took 500µs\n",
+			out: "* gh's own\n", graphql: 1, cached: 0,
+		},
 		{
 			name: "an error line, then a partial line an `at` line is glued after",
 			stream: ghDebugAtLine + "* Request to https://api.github.com/graphql\n" + "* err\n" + "progress" + ghDebugAtLine +
 				"* Request to https://api.github.com/repos/acme/widgets/pulls/1\n" + "* Request took 500µs\n",
-			out: "* err\nprogress", rest: map[string]int{"pulls/*": 1}, cached: 1,
+			out: "* err\nprogress", rest: map[string]int{"pulls/*": 1}, graphql: 1, cached: 1,
 		},
 		{
 			name: "gh's own line open, then a request whose round trip failed",
 			stream: "abc" + ghDebugAtLine + "* Request to https://api.github.com/graphql\n" +
 				"* \x1b[31munexpected EOF\x1b[0m\n" + "* Request took 500µs\n" + "def\n",
-			out: "abcdef\n", cached: 0,
+			out: "abcdef\n", graphql: 1, cached: 0,
 		},
 	} {
-		for _, size := range []int{1, 7, len(tc.stream)} {
+		for _, size := range []int{1, 5, 7, len(tc.stream)} {
 			out, got := ghFiltered(tc.stream, size)
-			if out != tc.out || !maps.Equal(got.rest, tc.rest) || got.graphql != 1 || got.cached != tc.cached {
-				t.Errorf("%s, in reads of %d bytes: the caller read %q, and REST %v, GraphQL %d, cached %d were counted; want %q, REST %v, GraphQL 1, cached %d",
-					tc.name, size, out, got.rest, got.graphql, got.cached, tc.out, tc.rest, tc.cached)
+			if out != tc.out || !maps.Equal(got.rest, tc.rest) || got.graphql != tc.graphql || got.cached != tc.cached {
+				t.Errorf("%s, in reads of %d bytes: the caller read %q, and REST %v, GraphQL %d, cached %d were counted; want %q, REST %v, GraphQL %d, cached %d",
+					tc.name, size, out, got.rest, got.graphql, got.cached, tc.out, tc.rest, tc.graphql, tc.cached)
 			}
 		}
 	}
@@ -276,49 +321,6 @@ func TestGhRESTKeyNamesThePathAfterTheRepository(t *testing.T) {
 	} {
 		if got := ghRESTKey(path); got != want {
 			t.Errorf("ghRESTKey(%q) = %q, want %q", path, got, want)
-		}
-	}
-}
-
-// A failed round trip's error line is held through the request lines of other requests in flight,
-// which httpretty writes between it and its `took` line, and is taken out at the next `took`
-// line, a request that failed being no cache answer whatever its time. gh's own line after it is
-// passed on, and a request that took under a millisecond with no error line open is a cache
-// answer.
-func TestGhDebugFilterHoldsAnErrorLineThroughAnotherRequestsLines(t *testing.T) {
-	t.Parallel()
-	stream := strings.Join([]string{
-		ghDebugAtLine, "* Request to https://api.github.com/repos/acme/widgets/issues/2\n",
-		ghDebugAtLine, "* Request to https://api.github.com/graphql\n",
-		"* \x1b[31mdial tcp 140.82.112.6:443: connect: connection refused\x1b[0m\n",
-		ghDebugAtLine, "* Request to https://api.github.com/repos/acme/widgets/labels\n",
-		"* Request took 400µs\n",
-		"gh: a line of its own\n",
-		"* Request took 300ms\n",
-		"* Request took 200µs\n",
-	}, "")
-	for _, size := range []int{1, 5, len(stream)} {
-		out, got := ghFiltered(stream, size)
-		if out != "gh: a line of its own\n" {
-			t.Errorf("reads of %d bytes: the caller read %q, want gh's own line alone", size, out)
-		}
-		if want := map[string]int{"issues/*": 1, "labels": 1}; !maps.Equal(got.rest, want) || got.graphql != 1 || got.cached != 1 {
-			t.Errorf("reads of %d bytes: counted REST %v, GraphQL %d, cached %d; want REST %v, GraphQL 1, and cached 1, the 200µs one", size, got.rest, got.graphql, got.cached, want)
-		}
-	}
-}
-
-// Where two `* ` lines come while a request is open, the first is gh's own and passed on, the
-// second is the failed round trip's error line, and the `took` line after them closes a request
-// that failed, no cache answer however short its time.
-func TestGhDebugFilterCountsAFailureAfterTwoErrorLinesAsNoCacheAnswer(t *testing.T) {
-	t.Parallel()
-	stream := ghDebugAtLine + "* Request to https://api.github.com/graphql\n" +
-		"* gh's own\n" + "* \x1b[31munexpected EOF\x1b[0m\n" + "* Request took 500µs\n"
-	for _, size := range []int{1, 5, len(stream)} {
-		out, got := ghFiltered(stream, size)
-		if out != "* gh's own\n" || got.graphql != 1 || got.cached != 0 {
-			t.Errorf("reads of %d bytes: the caller read %q and GraphQL %d, cached %d were counted; want %q, GraphQL 1, cached 0", size, out, got.graphql, got.cached, "* gh's own\n")
 		}
 	}
 }

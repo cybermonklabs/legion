@@ -245,7 +245,6 @@ func (f *ghDebugFilter) feed(p []byte) {
 			keep := f.partialHold(buf)
 			if passed := buf[:len(buf)-keep]; len(passed) > 0 {
 				f.pass(passed)
-				f.ownStart(passed)
 				f.inLine = true
 			}
 			buf = buf[len(buf)-keep:]
@@ -255,11 +254,6 @@ func (f *ghDebugFilter) feed(p []byte) {
 		buf = buf[end+1:]
 	}
 	f.held = f.held[:copy(f.held, buf)]
-}
-
-// ownStart notes b, passed on, as more of gh's own open line.
-func (f *ghDebugFilter) ownStart(b []byte) {
-	f.begun = append(f.begun, b[:min(len(b), max(0, ghBegunMax-len(f.begun)))]...)
 }
 
 // finish passes on what is left at the end of the stream.
@@ -308,7 +302,6 @@ func (f *ghDebugFilter) line(seg []byte) {
 		// Another request's line leaves a held error line held.
 		if at > 0 {
 			f.pass(seg[:at])
-			f.ownStart(seg[:at])
 		}
 		return
 	case ghTookLine:
@@ -350,7 +343,7 @@ func (f *ghDebugFilter) flushErrorLine() {
 
 // pass passes on bytes of gh's own that read never sees as a line: a partial line's, and those an
 // `at` line follows on its line. They end an error line's run of request lines as an own line
-// does.
+// does, and are more of gh's own open line (begun).
 func (f *ghDebugFilter) pass(b []byte) {
 	if len(b) == 0 {
 		return
@@ -358,6 +351,7 @@ func (f *ghDebugFilter) pass(b []byte) {
 	f.flushErrorLine()
 	f.state.failing = false
 	f.write(b)
+	f.begun = append(f.begun, b[:min(len(b), max(0, ghBegunMax-len(f.begun)))]...)
 }
 
 // ghRequestCounter reads `gh api --verbose`'s standard output, the caller's own output, which it
