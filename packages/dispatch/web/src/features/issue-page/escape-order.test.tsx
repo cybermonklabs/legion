@@ -38,7 +38,7 @@ import { KEY } from "../decision-card/decision-fixture";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
 import { Margin } from "../margin/Margin";
 import { DESKTOP_WIDTH } from "../margin/margin-fixture";
-import { buildIssuePath, parseIssuePath } from "../refs/routes";
+import { buildDispatchReference, buildIssuePath, parseIssuePath } from "../refs/routes";
 import { DOCUMENT_OPEN_ATTRIBUTE, DOCUMENTS_LIST_ATTRIBUTE } from "./DocumentsList";
 import { artifact, issueDetails, SPEC_SLUG, specRef } from "./decisions-filter/decisions-fixtures";
 import { type IssuePresetPanels, useOutlineEditing } from "./IssuePresetPanels";
@@ -960,6 +960,61 @@ for (const opening of DOCUMENT_OPENINGS) {
     }
   });
 }
+// Part N's R4: a chip's document keeps the view the chip was followed under, not Conversation:
+// under the Spec view, pressing a chip in a requirement's row opens the document with Spec active,
+// Documents off and Filter drawn, and Escape returns to the Spec view with the focus on the chip.
+test("a chip followed under the Spec view opens its document with Spec active and Documents off", async () => {
+  restoreReads.push(
+    spyOn(api, "getIssueCoverage").mockResolvedValue({
+      gaps: [],
+      has_plan: true,
+      issue: KEY,
+      requirements: [
+        {
+          block_id: STATEMENT,
+          checks: 1,
+          gaps: [],
+          plan_tasks: 1,
+          ref: specRef(STATEMENT),
+          text: `The page draws the plan and cites ${buildDispatchReference({ key: KEY, kind: "artifact", slug: NOTES.slug })}.`,
+        },
+      ],
+      spec_artifact_id: "artifact-spec",
+    })
+  );
+  const user = userEvent.setup();
+  const view = drawPage(SPEC_VIEW);
+  try {
+    const row = await rowOf(view, "[data-spec-body]", STATEMENT_NODE);
+    const chip = await waitFor(() => {
+      const found = row.querySelector<HTMLElement>(NOTES_CHIP);
+      if (found === null) throw new Error("the requirement's row draws no chip of the notes");
+      return found;
+    });
+    await user.click(chip);
+    await waitFor(() => expect(address()).toBe(NOTES_ADDRESS));
+    await screen.findByRole("heading", { name: NOTES.name });
+    expectOn(PRESET_NAMES.spec, "Spec is not the active control beside the chip's document");
+    expect(
+      screen.getByRole("button", { name: PRESET_NAMES.documents }),
+      "Documents is active beside the chip's document"
+    ).toHaveAttribute("aria-pressed", "false");
+    expect(
+      document.querySelector(`[${WORDS_FILTER_ATTRIBUTE}]`),
+      "no Filter is drawn beside the chip's document"
+    ).not.toBeNull();
+    await focusOpenedDocument();
+    await escapeTo(user, SPEC_VIEW, "Escape does not return to the Spec view");
+    await waitFor(() =>
+      expect(
+        (document.activeElement as HTMLElement | null)?.matches(NOTES_CHIP),
+        "the focus is not on the chip"
+      ).toBe(true)
+    );
+  } finally {
+    view.unmount();
+  }
+});
 
 // Part N's R2: a document Documents' list opened goes back to the list, with the focus on its
 // row, and the list, which the row's document hands the address it was opened from, then goes

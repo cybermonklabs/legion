@@ -66,7 +66,17 @@ const DOCUMENTS = presetPath("CORE-1", "documents");
 
 /** The view row's version control for the slot's props. */
 function RowTools(props: SlotProps): ReactNode {
-  return useViewRowTools(props).toolbar ?? null;
+  const tools = useViewRowTools(props);
+  return (
+    <>
+      <output
+        data-active={tools.active ?? ""}
+        data-filterable={String(tools.onFilterChange !== undefined)}
+        data-testid="row-tools"
+      />
+      {tools.toolbar}
+    </>
+  );
 }
 
 /** The row's version control at the address the router holds, under the page's providers, as
@@ -85,6 +95,11 @@ function Page(): ReactNode {
       <aside {...{ [DETAILS_ATTRIBUTE]: "" }}>
         <Link to={NOTES_ADDRESS}>The notes, in Details</Link>
       </aside>
+      <div data-node-row="" data-row-key="r1">
+        <Link data-row-chip="" to={NOTES_ADDRESS}>
+          The notes, in a row
+        </Link>
+      </div>
     </ProvidersSlot>
   );
 }
@@ -152,5 +167,24 @@ test("the comparison toggle under a view and a version picked in an opened docum
     });
   } finally {
     fromList.unmount();
+  }
+});
+test("a chip's document keeps the pressed view's active control and filter rule", async () => {
+  const user = userEvent.setup();
+  for (const [from, active, filterable] of [
+    [SPEC_VIEW, "spec", "true"],
+    [presetPath("CORE-1", "dashboard"), "dashboard", "false"],
+    [presetPath("CORE-1", "threads"), "threads", "false"],
+  ] as const) {
+    const view = drawPage(from);
+    try {
+      await user.click(screen.getByRole("link", { name: "The notes, in a row" }));
+      await waitFor(() => expect(where().textContent).toBe(NOTES_ADDRESS));
+      const tools = screen.getByTestId("row-tools");
+      expect(tools.dataset.active, `active control from ${from}`).toBe(active);
+      expect(tools.dataset.filterable, `filterable from ${from}`).toBe(filterable);
+    } finally {
+      view.unmount();
+    }
   }
 });
