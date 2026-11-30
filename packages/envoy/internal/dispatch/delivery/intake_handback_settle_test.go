@@ -92,7 +92,7 @@ func callbackHandBackAsTheStopEnds(t *testing.T, heldPastTheStop bool) {
 		func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
 			entered.Do(func() { close(keying) })
 			<-letKeyingGo
-			return intakeKey(msg)
+			return intakeKey(msg, nil)
 		}, func(*intakeDelivery, intakeMessage) {})
 	holdClock := fakeIntakeClock()
 	durable.holdClock = holdClock
@@ -363,7 +363,7 @@ func TestAHandBackPendingWhenTheHoldIsLostNeverReachesTheStandbysDurable(t *test
 func TestAStopUnderAnEndedContextHoldsTheMessageWaitingBehindItsKey(t *testing.T) {
 	t.Parallel()
 	var started atomic.Int32
-	row := startStopRow(t, intakeKey, func(delivery *intakeDelivery, message intakeMessage) {
+	row := startStopRow(t, intakeKeyWithoutWindow, func(delivery *intakeDelivery, message intakeMessage) {
 		started.Add(1)
 		<-delivery.handling.Done()
 		delivery.handBack(message.msg)

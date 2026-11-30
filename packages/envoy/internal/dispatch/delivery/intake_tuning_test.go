@@ -25,7 +25,7 @@ import (
 func TestProductionsIntakeTuningIsTheShippedTimersAndNoHook(t *testing.T) {
 	t.Parallel()
 	tuning := newIntakeTuning()
-	held := newHeldDurable(tuning, nil, nil, deliveryConsumerConfig, intakeKey, func(*intakeDelivery, intakeMessage) {})
+	held := newHeldDurable(tuning, nil, nil, deliveryConsumerConfig, intakeKeyWithoutWindow, func(*intakeDelivery, intakeMessage) {})
 	for _, field := range []struct {
 		name      string
 		got, want any
