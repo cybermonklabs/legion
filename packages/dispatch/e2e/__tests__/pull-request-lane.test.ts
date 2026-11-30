@@ -28,7 +28,7 @@ import {
   stubProjectNames,
   tagged,
 } from "../configurations";
-import { laneArm, laneProjects } from "../reference-lane";
+import { laneArm, laneProjects, laneValue } from "../reference-lane";
 import { rowLimit } from "./bounded-subprocess";
 import { listing, projectArguments, retained } from "./playwright-listing";
 
@@ -49,7 +49,7 @@ const defaultSelection = retained(listing(import.meta.url, "e2e/playwright.confi
 const fullArm = laneArm("full");
 const pullRequestArm = laneArm("pull-request");
 const pullRequestProjects = laneProjects(pullRequestArm);
-const pullRequestGrep = pullRequestArm.match(/lane_grep="([^"]*)"/)?.[1].replaceAll("\\\\", "\\");
+const pullRequestGrep = laneValue(pullRequestArm, "lane_grep");
 const fullProjects = laneProjects(fullArm);
 const fullSelection = retained(
   listing(import.meta.url, "e2e/playwright.config.ts", {}, projectArguments(fullProjects))
@@ -61,9 +61,9 @@ test(
     expect(fullProjects.length).toBeGreaterThan(0);
     expect(pullRequestProjects).toEqual([...pullRequestLaneProjects]);
     expect(pullRequestGrep).toBe(`--grep=${tagged("pr").source}`);
-    expect(pullRequestArm).toContain('lane_files=""');
-    expect(fullArm).toContain('lane_grep=""');
-    expect(fullArm).toContain('lane_files=""');
+    expect(laneValue(pullRequestArm, "lane_files")).toBe("");
+    expect(laneValue(fullArm, "lane_grep")).toBe("");
+    expect(laneValue(fullArm, "lane_files")).toBe("");
     const key = (row: Pick<ListedRow, "project" | "file" | "title">) =>
       JSON.stringify([row.project, row.file, row.title]);
     const subset = rowsOfListing(await lane);
