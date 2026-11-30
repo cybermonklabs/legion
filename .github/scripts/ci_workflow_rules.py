@@ -22,7 +22,7 @@ binaries-fill rule over ci-caches.yaml, the workflow each BINARIES_FILLS entry n
 table, since what this module imports is the engine's names, never the data's, and the
 merge-group rule over the workflow directory, which it reads itself, as the ci-results rule reads
 ci-results.yaml there and the spec files of .dispatch/spec itself. Rule 26, the report rule,
-and the reader of a run: script's bash it reads go test commands with are ci_report_rule.py's.
+is ci_report_rule.py's.
 
 It sits beside that engine (and workflow_paths.py, the path model) in the repository it checks,
 and imports the engine's names for ci.yaml, ci-caches.yaml and the fill workflows rule 11 reads,

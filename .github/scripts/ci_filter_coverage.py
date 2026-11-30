@@ -4,8 +4,7 @@ tests read outside their packages. ci_workflow_rules.py, also beside it, holds t
 read none of that - what no if: condition of ci.yaml may say, what every job's `if:` must say, what
 the cache fill workflows must save for the entries ci.yaml restores, and that ci.yaml is the only
 workflow of this repository running on a merge group - and ci_report_rule.py the rule that a job
-running the results action makes its go test -json report with no -v but -json's own test2json,
-with the reader of bash it reads go test commands with; main() runs them all.
+running the results action runs go test only as a line of its list; main() runs them all.
 
 check-ci-filters.sh runs it from the repository root with this directory on PYTHONPATH, through
 `import ci_filter_coverage` rather than as a script, so ci_job_reads.py gets these very classes
@@ -4164,7 +4163,7 @@ def check() -> int:
     # Rule 27: what ci-results.yaml holds, and that each program check of .dispatch/spec names a
     # job of it that reports.
     rules.check_ci_results_workflow(problems)
-    # Rule 26: a job that runs the results action makes its go test -json report with no -v. Its
+    # Rule 26: a job that runs the results action runs go test only as a line of its list. Its
     # line says what it read of the jobs that run the action, zero included.
     report += ci_report_rule.check_report_steps(rules.directory_workflows(), problems)
     # Rule 20: a vet for another platform passes over no file a build tag would compile.

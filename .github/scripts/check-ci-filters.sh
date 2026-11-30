@@ -463,87 +463,15 @@
 #      and enters no key.
 #  26. a job of any workflow of .github/workflows that runs the action
 #      ./.github/actions/dispatch-results, which reads the job's `go test -json` report and writes
-#      one result for each check whose test ran, and that holds a `go test` command passing a -v of
-#      go test or a -test.v of its test binary (before -args, -v and -test.v; after -args or --args,
-#      -test.v alone; one dash or two, bare or with any value but test2json, false too), naming the
-#      file, the job, the step and the line; or a `go test` command whose flags it cannot read to
-#      the command's end - a line it cannot split into words, a word that bash or GitHub expands ($
-#      before a name, a parameter, {, ( or [, a backtick, a ${{ }} expression in any quotes or none
-#      and behind a backslash, a redirection's target among them), a glob or a brace expansion
-#      outside quotes whose words can start with a - (-[v], {./...,-v}), a subshell or a
-#      substitution, any of which can carry such a flag, a go or a test that is such a word or a
-#      substitution ("$GO" test, go "$verb", $(command -v go) test) where the program of its command
-#      can stand, and a -C directory that bash splits or that is a substitution - naming what it
-#      stopped at; or a `go test` command that xargs or GNU parallel runs, each of which puts words
-#      of its input after the command's own, words no reading of the line sees, or that runs after a
-#      word of its command this rule cannot read, a word bash fills in or a substitution, which can
-#      name the program that runs it, as xargs, or be an option's value ("$RUNNER" go test,
-#      $(command -v xargs) go test, timeout "$T" go test); or that holds no `go test -json` command
-#      in a run: script of its own, since the flags of a report made elsewhere, in a script or in
-#      another job, are flags this rule cannot read, and no run of the models command either: a
-#      run: script of its own that runs `python3 tests/models/models.py run` as the program of its
-#      command, with --report and its file or --report=<file> before the command's end, makes the
-#      job's report, since that command writes its go test -json lines itself, each Go check's
-#      from a go test -json of its own with no -v, a line the formal_models gate holds (the same
-#      command with no --report makes none, and is refused as a job with no report is). It reads
-#      go's -C in each spelling go takes off the command line (-C dir, --C dir, -C=dir, --C=dir,
-#      before test or after it), and a command
-#      to its end, a pipe, a list operator or the ) that closes it, since go test reads its flags
-#      after the package list too, and passes over each redirection and its target, a process or
-#      command substitution in its place to its ), whose words run apart from go test (go test -json
-#      ./... > >(tee r.json) passes) and are read for a go test of their own. It reads the script's
-#      lines as bash does: a quote runs on across a newline to where it closes, and one that never
-#      closes leaves the rest a line it cannot split; inside $'...' a backslash escapes a quote; a
-#      backslash and a newline join the lines with nothing between, outside a comment, which ends at
-#      its newline, and inside double quotes too; a here-document's lines are read each alone, to
-#      its end word, which loses its leading tabs only after <<-, and a << inside arithmetic opens
-#      none, nor does one inside $[...]; and a case arm's ) ends a command. Each text that a shell
-#      runs as commands of its own is read as a script of its own too, once however many texts
-#      hold it, and again only where it is shorter than the text it came from, so the reading ends:
-#      a quoted string that spans lines (a bash -c or sh -c body); the operand of a shell's -c in
-#      any spelling, past its option words, the values of -o, -O, --rcfile and --init-file, and
-#      redirections, before the -c or after it; su's, runuser's, script's and flock's -c, in a word
-#      of its program's letters too, and env's -S, each where it is an option of that program, and
-#      joined to its value or not as that program takes it, with the words env adds after -S's
-#      string; a here-string to a shell; the words after eval; parallel's command words, or its
-#      inputs where it has no command; and a backtick's body. grep's and jq's -c, and an -S or -c
-#      of a program flock or env runs, hand no shell a script, and a here-string to xargs or echo is
-#      their input. A go test in such a text that xargs or parallel runs is refused as one they
-#      run, since their input reaches the text as {}, % or "$@", and so is one whose command runs
-#      after a word the rule cannot read, as "$XARGS" or "$SHELL", which can name one of them or a
-#      shell; a backtick's body runs once, in the outer shell. A go test of a plain go and test
-#      counts wherever it
-#      stands. A word bash fills in where go or test stands counts where the program of its command
-#      can stand: past the words that open a command (if, then, do, !, coproc, function NAME, NAME
-#      (), a case's pattern), NAME=value words and redirections wherever they stand, and each
-#      program that runs the rest of its command (env, sudo, xargs, timeout, eval, setsid, flock and
-#      their kin) with the options and operands its manual gives it, the program standing either
-#      right after an option the rule does not know or one word later; and where a word it cannot
-#      read stands there before it. Elsewhere it is another program's argument: make -C "$dir"
-#      test, timeout 600 make -C "$dir" test, make -f "$mk" -C "$dir" test and echo go
-#      "$GOVERSION" pass, and so does a go or test that bash fills in after a program outside that
-#      list that runs its arguments (chroot, ssh, docker run), which the rule cannot read. A
-#      NAME=value word names no program, env's among them, and bash splits none that leads a
-#      command. The rule cannot read a go test that another program runs from a file or a value (a
-#      script, a Makefile, bash -c "$CMD", an alias), from its input (printf ... | parallel, the
-#      inputs of parallel :::: file) or from a one-line string handed to it any other way (ssh host
-#      '...', nix-shell --run '...'). One expanding word passes: one that
-#      bash fills in only inside double quotes, with no "$@", no ${ } that holds a quote, $ or @,
-#      and no ${{ }}, as the value of a go test flag that takes one, before -args (-run "$pattern",
-#      -run="$pattern"). bash neither splits that word nor matches it to file names, and go test
-#      gives the flag the word after it whatever it holds, so it is never a flag; for the same
-#      reason a -v that is such a value passes, and an -args that is one ends nothing. A $ that bash
-#      keeps, as in -run "^TestA$", fills in nothing, and a glob or a brace whose words keep a
-#      directory or a flag's = before it (./mod/*, -run=TestA*) can make no flag. It does not tie a
-#      command to the report path the action is given: a job whose report a script makes, beside a
-#      go test -json of its own that makes none, passes. go test -json runs the test binary with
-#      -test.v=test2json, and any other value replaces it, so a frame line carries no mark, a test
-#      can print a line that reads as its own pass, and the report cannot be told from one of `go
-#      test -json` by its content: the reader cannot refuse it, so the command that makes it must
-#      not pass such a flag. A -v after -args is a flag of the test's own, such as the log level of
-#      glog and klog, and passes. A -v in GOFLAGS (the variable, or go's own env file) reaches no
-#      test binary: under -json, go drops v and test.v from the flags it forwards from GOFLAGS
-#      (cmd/go/internal/test/testflag.go, go1.27.3), so the rule reads the command line alone.
+#      one result for each check whose test ran, and that runs go test other than as a line of
+#      ci_report_rule.py's REPORT_FORMS, whole and word for word: each line of its run: steps that
+#      holds the word go and after it the word test, but a comment, and is no line of that list,
+#      naming the file, the job, the step, the line and the list; or such a job none of whose lines
+#      is on the list. No line of the list passes a -v or -test.v: go test -json runs the test
+#      binary with -test.v=test2json, whose frame lines carry a mark, and any other value replaces
+#      it, so a test could print a line that reads as its own pass. The rule reads lines as text,
+#      not as bash, and does not look for a go test that a script hides. A job that does not run
+#      the action is not read.
 #  27. .github/workflows/ci-results.yaml, the workflow that runs the program checks of
 #      .dispatch/spec that name one of its jobs and writes each result to Dispatch through the
 #      secrets broker, when it is not as follows, naming the rule's letter, the file and the job or
