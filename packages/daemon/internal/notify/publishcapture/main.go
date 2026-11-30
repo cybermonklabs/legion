@@ -1,7 +1,8 @@
-// Command capture makes one publish of an owner-step notice to an Envoy listener through
+// Command publishcapture makes one publish of an owner-step notice to an Envoy listener through
 // notify.HTTPPublisher.Publish, the daemon's own client at the commit this program is built at, and
 // saves the listener's answer beside the request that publish sent, as one fixture of the publish
-// route's answers (../README.md says the layout, ../capture.sh how each answer is made).
+// route's answers (../testdata/publish/README.md says the layout, ../testdata/publish/capture.sh,
+// which builds and runs this program, how each answer is made).
 //
 // The request is recorded by an http.RoundTripper of this program's own, which Publish reaches as
 // http.DefaultTransport, so the bytes saved are the bytes Publish sent and the listener read. The

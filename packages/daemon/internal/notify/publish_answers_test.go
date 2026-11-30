@@ -84,7 +84,7 @@ var capturedAnswerRules = map[string]capturedAnswerRule{
 	"504-receipt-timeout": {status: 504, fields: map[string]any{"reason": ReasonReceiptTimeout}},
 }
 
-// capturedAnswer is one fixture as capture/main.go writes it.
+// capturedAnswer is one fixture as publishcapture/main.go writes it.
 type capturedAnswer struct {
 	Answer   string `json:"answer"`
 	Listener string `json:"listener"`

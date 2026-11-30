@@ -5,9 +5,10 @@
 # packages/envoy/cmd/listener at the commit it is given, with the nats-server that commit's
 # packages/envoy/go.mod requires, runs them on this machine, puts the role, the registry, the
 # stream and NATS in each state through the listener's own routes, the nats CLI and the NATS
-# servers' processes, and makes each request through the capture program (capture/), built at the
-# commit this script is checked out at, whose notify.HTTPPublisher.Publish sends the request and
-# whose own http.RoundTripper saves it beside the answer.
+# servers' processes, and makes each request through the capture program
+# (packages/daemon/internal/notify/publishcapture), built at the commit this script is checked out
+# at, whose notify.HTTPPublisher.Publish sends the request and whose own http.RoundTripper saves it
+# beside the answer.
 #
 #   capture.sh <listener commit> [<answer id>...]
 #
@@ -151,7 +152,7 @@ git -C "$repo" worktree add --quiet --detach --force "$work/listener" "$listener
 nats_server_version=$(cd "$work/listener/packages/envoy" && go list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2)
 (cd "$work" && GOBIN="$bin" go install "github.com/nats-io/nats-server/v2@$nats_server_version")
 (cd "$work" && GOBIN="$bin" go install github.com/nats-io/natscli/nats@v0.5.2)
-(cd "$repo/packages/daemon" && go build -o "$bin/capture" ./internal/notify/testdata/publish/capture)
+(cd "$repo/packages/daemon" && go build -o "$bin/capture" ./internal/notify/publishcapture)
 echo "capture.sh: built the listener, nats-server $nats_server_version, natscli v0.5.2 and the capture program"
 
 # --- NATS and the listener -----------------------------------------------------------------------
@@ -267,40 +268,51 @@ setup_publish() {
 		die "a setup publish was answered $(jq -c '.response' "$work/setup/setup.json")"
 }
 
-# The checks of an answer, each a jq filter over its fixture: the status, and the words of the
-# listener's body and headers that tell the answer from every other of its status.
-body='(.response.body | fromjson)'
-retry_after_1='(.response.headers["Retry-After"] == "1")'
-no_retry_after='(.response.headers["Retry-After"] == null)'
+# The checks of an answer, each a jq filter over its fixture: the rules of capturedAnswerRules in
+# ../../publish_answers_test.go, read as that test reads them, so no fixture this script calls
+# captured is one the test refuses. answer(status; Retry-After; members; error words) is the status;
+# the Retry-After header, "" for none; the members of the JSON body that name the answer, each
+# equal to its value, where null asks that the member be absent and `named` that it hold some
+# session; and the words the body's error holds. A change of a rule there is a change here.
+rules='def named: "\u0000named";
+def answer($status; $retry_after; $members; $error_has):
+	(.response.body | fromjson) as $body
+	| .response.status == $status
+	and (.response.headers["Retry-After"] // "") == $retry_after
+	and ($body | type) == "object"
+	and all($members | to_entries[]; .key as $member | .value as $want
+		| if $want == null then ($body | has($member) | not)
+		elif $want == named then ($body[$member] | type == "string" and . != "")
+		else $body[$member] == $want end)
+	and (($body.error | strings) // "" | contains($error_has));'
 declare -A checks=(
-	[503-starting]=".response.status == 503 and $body.error == \"service starting\" and $no_retry_after"
-	[401-unauthorized]=".response.status == 401 and $body.error == \"unauthorized\""
-	[503-identity-unchecked]=".response.status == 503 and $retry_after_1 and ($body.error | startswith(\"this identity token could not be checked\"))"
-	[421-host]=".response.status == 421 and ($body.error | contains(\"is not a host this listener serves\"))"
-	[413-body]=".response.status == 413 and ($body.error | startswith(\"body too large\"))"
-	[200-holder]=".response.status == 200 and $body.holder != \"\" and $body.holder_state == \"live\" and ($body.duplicate // false) == false"
-	[200-duplicate]=".response.status == 200 and $body.holder != \"\" and $body.holder_state == \"live\" and $body.duplicate == true"
-	[404-unclaimed]=".response.status == 404 and $body.reason == \"unclaimed\""
-	[404-lapsed-unresponsive]=".response.status == 404 and $body.reason == \"holder_lapsed\" and $body.holder_state == \"unresponsive\""
-	[404-lapsed-gone]=".response.status == 404 and $body.reason == \"holder_lapsed\" and $body.holder_state == \"gone\""
-	[403-capability]=".response.status == 403 and $body.reason == \"capability\" and $body.holder != \"\""
-	[403-publish-denied]=".response.status == 403 and ($body.error | startswith(\"envoy: the message bus denied the publish under this listener's own permissions\"))"
-	[413-forward-too-large]=".response.status == 413 and ($body.error | contains(\"max payload\"))"
-	[400-forward-refused]=".response.status == 400 and ($body.error | contains(\"notifications.agent.\"))"
-	[500-claim-unreadable]=".response.status == 500 and ($body.error | contains(\"malformed role claim\"))"
-	[503-bus-unanswered]=".response.status == 503 and $retry_after_1 and ($body.error | startswith(\"envoy: the message bus did not answer\")) and $body.code == null"
-	[503-maybe-stored-in-process]=".response.status == 503 and $retry_after_1 and $body.code == \"maybe_stored\" and ($body.error | startswith(\"envoy: an earlier attempt of this message is still being stored\"))"
-	[503-stored-copy-unreadable]=".response.status == 503 and $retry_after_1 and $body.code == null and ($body.error | startswith(\"envoy: the stream already knows this message's id, and no stored copy of it was read\"))"
-	[503-stored-copy-unreadable-maybe-stored]=".response.status == 503 and $retry_after_1 and $body.code == \"maybe_stored\" and ($body.error | startswith(\"envoy: the stream already knows this message's id, and no stored copy of it was read\"))"
-	[504-delivery-failed]=".response.status == 504 and $body.reason == \"delivery_failed\""
-	[504-receipt-timeout]=".response.status == 504 and $body.reason == \"receipt_timeout\""
+	[503-starting]='answer(503; ""; {error: "service starting"}; "")'
+	[401-unauthorized]='answer(401; ""; {error: "unauthorized"}; "")'
+	[503-identity-unchecked]='answer(503; "1"; {}; "this identity token could not be checked")'
+	[421-host]='answer(421; ""; {}; "is not a host this listener serves")'
+	[413-body]='answer(413; ""; {}; "body too large")'
+	[200-holder]='answer(200; ""; {holder: named, holder_state: "live", duplicate: null}; "")'
+	[200-duplicate]='answer(200; ""; {holder: named, holder_state: "live", duplicate: true}; "")'
+	[404-unclaimed]='answer(404; ""; {reason: "unclaimed"}; "")'
+	[404-lapsed-unresponsive]='answer(404; ""; {reason: "holder_lapsed", holder_state: "unresponsive", holder: named}; "")'
+	[404-lapsed-gone]='answer(404; ""; {reason: "holder_lapsed", holder_state: "gone", holder: named}; "")'
+	[403-capability]='answer(403; ""; {reason: "capability", holder: named}; "")'
+	[403-publish-denied]="answer(403; \"\"; {}; \"envoy: the message bus denied the publish under this listener's own permissions\")"
+	[413-forward-too-large]='answer(413; ""; {}; "max payload")'
+	[500-claim-unreadable]='answer(500; ""; {}; "malformed role claim")'
+	[503-bus-unanswered]='answer(503; "1"; {code: null}; "envoy: the message bus did not answer")'
+	[503-maybe-stored-in-process]='answer(503; "1"; {code: "maybe_stored"}; "envoy: an earlier attempt of this message is still being stored")'
+	[503-stored-copy-unreadable]="answer(503; \"1\"; {code: null}; \"envoy: the stream already knows this message's id, and no stored copy of it was read\")"
+	[503-stored-copy-unreadable-maybe-stored]="answer(503; \"1\"; {code: \"maybe_stored\"}; \"envoy: the stream already knows this message's id, and no stored copy of it was read\")"
+	[504-delivery-failed]='answer(504; ""; {reason: "delivery_failed"}; "")'
+	[504-receipt-timeout]='answer(504; ""; {reason: "receipt_timeout"}; "")'
 )
 
 mismatched=()
 
 # is_answer <id> is whether the fixture of id holds the answer id names.
 is_answer() {
-	[ -f "$out/$1.json" ] && jq -e "${checks[$1]}" "$out/$1.json" >/dev/null 2>&1
+	[ -f "$out/$1.json" ] && jq -e "$rules ${checks[$1]}" "$out/$1.json" >/dev/null 2>&1
 }
 
 # expect <id> records whether the fixture of id holds the answer id names.
@@ -480,13 +492,16 @@ stored_forward() {
 	jq -r '.seq' <<<"$stored"
 }
 
-# forward_refused makes 400-forward-refused: a live holder whose session id makes an invalid agent
-# subject (an empty token), which no route of the listener registers, so its session record and
-# its claim are copies of a real holder's, written with the nats CLI. nats.go refuses such a key
-# itself (its keyValid refuses ".."), so where nats kv put refuses it the record is published to
-# the key's subject with nats pub --jetstream, and the NATS server decides. Where the server takes
-# no such record, or the listener answers the publish with anything but the 400, the answer leaves
-# the list: no fixture is written, and the evidence stays in the logs (400-forward-refused.*).
+# forward_refused tries 400-forward-refused, which the list settled out (capturedAnswerRules holds
+# no such answer): a live holder whose session id makes an invalid agent subject (an empty token),
+# which no route of the listener registers, so its session record and its claim are copies of a
+# real holder's, written with the nats CLI. nats.go refuses such a key itself (its keyValid refuses
+# ".."), so where nats kv put refuses it the record is published to the key's subject with nats pub
+# --jetstream, and the NATS server decides. Where the server takes no such record, or the listener
+# answers the publish with anything but the 400, it stays settled: no fixture is written, and the
+# evidence stays in the logs (400-forward-refused.*). Where the listener answers the 400, the
+# fixture is written and the run fails, since the test refuses a fixture of no answer of its list:
+# the answer goes back in the list, and in the test's rules.
 forward_refused() {
 	local dotted=ses_capture..dotted now record held
 	now=$(($(date +%s) * 1000))
@@ -505,8 +520,10 @@ forward_refused() {
 	main_nats kv put envoy_roles "$(role INFRA-9007)" "$held" >"$logs/400-forward-refused.claim-put.log" 2>&1 ||
 		die "the claim naming $dotted was not written: $(cat "$logs/400-forward-refused.claim-put.log")"
 	capture 400-forward-refused "$main_url" -issue INFRA-9007 -row 114
-	if is_answer 400-forward-refused; then
-		expect 400-forward-refused
+	if jq -e '.response.status == 400 and ((.response.body | fromjson).error | contains("notifications.agent."))' \
+		"$out/400-forward-refused.json" >/dev/null 2>&1; then
+		echo "capture.sh: MISMATCH: 400-forward-refused answered $(jq -c '.response | {status, body}' "$out/400-forward-refused.json" | cut -c1-600), an answer capturedAnswerRules does not hold"
+		mismatched+=(400-forward-refused)
 	else
 		mv "$out/400-forward-refused.json" "$logs/400-forward-refused.json"
 		echo "capture.sh: SETTLED: 400-forward-refused leaves the list: the listener answered $(jq -c '.response | {status, body}' "$logs/400-forward-refused.json" | cut -c1-600)"
@@ -666,12 +683,16 @@ full_listener() {
 }
 
 # fill fills the listener's stream to its byte limit (ENVOY_STREAM_MAX_BYTES, which it refuses
-# past, keeping what it holds) with messages on a team topic, each size until one is refused.
+# past, keeping what it holds) with messages on a team topic, each size until one is refused. Each
+# body goes to the nats CLI on its standard input, since one argument of 256 KiB is past the bound
+# Linux puts on a single argument (MAX_ARG_STRLEN, 128 KiB), and the refusal that ends each size is
+# kept in logs/fill.log.
 fill() {
 	local size n
 	for size in 262144 16384 1024 64 1; do
 		for n in $(seq 1 200); do
-			full_nats pub --jetstream notifications.team.capturefill "$(head -c "$size" /dev/zero | tr '\0' x)" >/dev/null 2>&1 || break
+			head -c "$size" /dev/zero | tr '\0' x |
+				full_nats pub --jetstream --force-stdin --quiet notifications.team.capturefill >>"$logs/fill.log" 2>&1 || break
 		done
 	done
 	full_nats stream info ENVOY_NOTIFICATIONS --json | jq -c '{bytes: .state.bytes, max_bytes: .config.max_bytes}'
