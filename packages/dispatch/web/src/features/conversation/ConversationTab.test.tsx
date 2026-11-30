@@ -3025,6 +3025,8 @@ test("a Conversation turn links the `#q2` the question map of its message names"
     });
     expect(link.getAttribute("data-dispatch-ref")).toBe("dispatch://CORE-1/ask/ask-2");
     expect(link.getAttribute("href")).toBe("/issues/CORE-1/asks/ask-2");
+    // The link titles itself from the page's names read, which is sent a frame after it mounts.
+    await waitFor(() => expect(names).toHaveBeenCalledTimes(1));
     expect(getReferenceQuestions).toHaveBeenCalledWith("message", "message-1");
   } finally {
     view.unmount();

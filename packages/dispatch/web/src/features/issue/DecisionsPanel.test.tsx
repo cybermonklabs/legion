@@ -689,7 +689,10 @@ test("a decision's references are read from its own markdown, not from the words
     status: "in_progress",
     title: "The ninth issue",
   }));
-  const ask = spyOn(api, "getAsk").mockRejectedValue(new Error("the ask is not read here"));
+  // The link names the ask from the page's names read, which this row does not answer.
+  const names = spyOn(api, "getReferenceTargets").mockRejectedValue(
+    new Error("the ask's name is not read here")
+  );
   try {
     renderPanel();
     const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
@@ -703,8 +706,10 @@ test("a decision's references are read from its own markdown, not from the words
     expect(link.getAttribute("data-dispatch-ref")).toBe(`dispatch://CORE-1/ask/${askId}`);
     expect(link.getAttribute("href")).toBe(`/issues/CORE-1/asks/${askId}`);
     await waitFor(() => expect(summary).toHaveBeenCalledWith("CORE-9"));
+    // The names read is sent a frame after the link mounts, and is refused.
+    await waitFor(() => expect(names).toHaveBeenCalledTimes(1));
   } finally {
-    ask.mockRestore();
+    names.mockRestore();
     read.mockRestore();
     summary.mockRestore();
   }

@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { answerAskNames, askNameMember } from "../../__tests__/ask-names";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
 import { api } from "../../api/client";
@@ -97,7 +98,8 @@ const read: AskRead = {
   route_status_reason: null,
 };
 
-/** The ask `#q2` names in the reply, read by the reference the reply draws to title it. */
+/** The ask `#q2` names in the reply, which the page's names read names for the reference the
+ *  reply draws to title it. */
 const designAsk: Ask = {
   ...answeredAsk,
   answer: null,
@@ -111,7 +113,9 @@ test("an Inbox reply's `#q2` names the question of the document its comment is a
   // scopes the comment's text to that document (`refs.ScopeOf`), so `#q2` is that document's
   // question. A map built from the issue's ask list would have chosen the spec's `q2` instead.
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([specQuestionAsk]);
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue({ ...read, ask: designAsk, replies: [] });
+  const names = answerAskNames((ref) =>
+    ref === "dispatch://CORE-1/ask/ask-design" ? askNameMember(ref, designAsk.question) : undefined
+  );
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockResolvedValue({
     document: "artifact-design",
     questions: [
@@ -136,12 +140,14 @@ test("an Inbox reply's `#q2` names the question of the document its comment is a
         anchor.getAttribute("data-dispatch-ref")
       );
     await waitFor(() => expect(linked()).toEqual(["dispatch://CORE-1/ask/ask-design"]));
+    // The link titles itself from the page's names read, which is sent a frame after it mounts.
+    await waitFor(() => expect(names).toHaveBeenCalledTimes(1));
     expect(getReferenceQuestions).toHaveBeenCalledWith("comment", "comment-1");
     // One map: the page reads the server's, never the issue's whole ask list.
     expect(listIssueAsks).not.toHaveBeenCalled();
   } finally {
     view.unmount();
-    getAsk.mockRestore();
+    names.mockRestore();
     getReferenceQuestions.mockRestore();
     listIssueAsks.mockRestore();
   }

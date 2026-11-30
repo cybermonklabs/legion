@@ -143,6 +143,8 @@ test("a #id in a related ask's chosen label resolves against the ask's own quest
         document.querySelector('[data-dispatch-ref="dispatch://CORE-30/ask/ask-9"]')
       ).not.toBeNull()
     );
+    // The link titles itself from the page's names read, which is sent a frame after it mounts.
+    await waitFor(() => expect(names).toHaveBeenCalledTimes(1));
   } finally {
     view.unmount();
     getReferenceQuestions.mockRestore();
