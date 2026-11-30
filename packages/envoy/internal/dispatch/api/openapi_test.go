@@ -1109,7 +1109,7 @@ func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 // The fixtures of TestARawFieldRowIsToldToTheStructThatDeclaresItsField. rawFieldTwiceC reaches
 // rawFieldTwiceE twice, itself and through rawFieldTwiceD, so encoding/json writes its x once.
 // rawFieldShadowG declares an n that shadows rawFieldShadowF's with the same Go name, type, tag
-// and index, so nothing in the reflected field says which of the two it is.
+// and index, so the match cannot tell the two apart.
 type (
 	rawFieldTwiceE struct {
 		X json.RawMessage `json:"x"`

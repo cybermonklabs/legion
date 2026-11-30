@@ -779,10 +779,10 @@ func (e *openAPIEmitter) rawFieldKey(p jsonschema.InterceptPropParams) (bool, ra
 // A reflect.StructField names no struct of its own, so the field is matched by its json name, Go
 // name, type, tag and index against each field openAPIObjectFields walks, and each distinct key
 // that matches counts once: a struct carrier reaches twice by embedding yields its field twice
-// under one key, which encoding/json writes once. A field the carrier declares shadows one of the
+// under one key. A field the carrier declares shadows one of the
 // same name that a struct it embeds declares, and the reflector reaches both (interceptProp);
 // where the two also share their type, tag and index, the reflected field matches two keys, and
-// nothing tells which struct declares it. Where rows names neither key, the property takes no row
+// the match cannot tell which struct declares it. Where rows names neither key, the property takes no row
 // whichever it is; where rows names either, rawFieldMatch answers an error naming both, rather
 // than give one field the row of the other.
 func rawFieldMatch(carrier reflect.Type, name string, field reflect.StructField, rows map[rawFieldKeyOf]rawField) (rawFieldKeyOf, bool, error) {
