@@ -148,8 +148,8 @@ func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps
 // nothing, and the registration's own read, which is after that entry write and so after this
 // delete took the consumer, finds the consumer gone and creates it again itself.
 //
-// One budget covers the record read, the delete and the resume record it writes first, and the
-// record read and create that may follow them, as one budget covers a registration's whole pass.
+// One budget on the delivery's clock covers the record read, the delete and the resume record it
+// writes first, and the record read and create that may follow them.
 //
 // A listener whose NATS user may not manage session consumers deletes nothing while its refusal
 // episode stands (grantRefused): the delete would be refused, and the episode's one warning has

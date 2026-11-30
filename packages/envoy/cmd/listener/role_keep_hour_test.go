@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -70,12 +71,15 @@ const (
 // however long the row takes (heldSessionHarness says why). A row that needs a registration of
 // another age sets that clock back for it and moves it on again.
 //
-// No sweep runs on its own: a row makes each pass of the listeners' kept-lane sweeps itself
-// (sweep, sweepTogether), and a pass returns once every handover it started has ended, so what a
-// row reads after a pass is what the passes did, and nothing it reads moves after it. The handovers
-// the routes and the role lane start themselves (claim, kept, the role lane's keep, register) run
-// on goroutines of their own, as in the listener, and a row waits for them by the role's guards
-// (settle, awaitKeptHandoversIdle) or by what they write.
+// A row makes the passes of the listeners' kept-lane sweeps itself. The rig's own passes (sweep,
+// startPass, sweepTogether) are each the next pass of its listener's one loop (hourListener.sweep),
+// and no two passes on that state run at once. A row that needs a pass outside its listener's loop
+// (startKeptRoleSweep, sweepAgain, sweepOnce) uses a state of its own. A pass returns once every
+// handover it started has ended, so what a row reads after a pass is what the passes did, and
+// nothing it reads moves after it. The handovers the routes and the role lane start themselves
+// (claim, kept, the role lane's keep, register) run on goroutines of their own, as in the listener,
+// and a row waits for them by the role's guards (settle, awaitKeptHandoversIdle) or by what they
+// write.
 type hourRig struct {
 	t   *testing.T
 	uri string
@@ -103,6 +107,11 @@ type hourListener struct {
 	lane natsgo.MsgHandler
 	// clock is the fake clock cfg runs on (driveClock), nil while cfg runs on the real one.
 	clock *clocktest.Fake
+	// sweep is the state of the listener's one sweep loop (newKeptRoleSweep), which the rig's own
+	// passes (sweep, startPass, sweepTogether) carry on, as main.go's loop carries its own across
+	// its passes (startKeptRoleSweep): a pass after the first walks on from where the last completed
+	// pass left off (keptRoleSweep.from). No two passes on it run at once.
+	sweep *keptRoleSweep
 }
 
 func newHourRig(t *testing.T) *hourRig {
@@ -110,7 +119,7 @@ func newHourRig(t *testing.T) *hourRig {
 	rig := &hourRig{t: t, uri: testnats.URL(t), ctx: testwait.Context(t), sessionClock: clocktest.New(time.Now())}
 	for i := range rig.listeners {
 		harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t), session.WithSessionClock(rig.sessionClock.Now))
-		l := &hourListener{harness: harness, cfg: harness.config}
+		l := &hourListener{harness: harness, cfg: harness.config, sweep: newKeptRoleSweep()}
 		l.cfg.now = rig.now
 		l.route = harness.publishDeps(t)
 		l.route.delivery = &l.cfg
@@ -189,31 +198,38 @@ func (r *hourRig) holdClock(at time.Time) { r.setting.Store(&hourClock{held: tru
 // client is the first listener's connection, which the tests read the stream through.
 func (r *hourRig) client() *bus.Client { return r.listeners[0].harness.client }
 
+// hourSweepInterval is the interval of the sweep loop that
+// TestANewListenersFirstSweepPassEndsACopyWhoseHourEndedHoursBefore starts on this rig
+// (startKeptRoleSweep), where main.go's loop passes every roleWakeInterval: the loop's first pass
+// comes within one interval of its start (untilPhase), so that row waits at most that long for it.
+const hourSweepInterval = 200 * time.Millisecond
+
 // sweep makes one pass of each listener's sweep of the kept lanes, the first listener's and then
-// the second's, each as main.go's loop makes one (startKeptRoleSweep), and returns once each pass
-// has ended with every handover it started and the wake report behind it (sweepOnce). A pass
-// passes over a role whose guard is held on its listener (roleKeepGuards.tryHold) - by the row
-// itself, or by a handover a route or the role lane started - and nothing walks that lane after
-// it, so a row whose pass must walk a lane waits for such handovers first (settle).
+// the second's, each the next pass of that listener's loop (hourListener.sweep), as main.go's loop
+// makes one (startKeptRoleSweep), and returns once each pass has ended with every handover it
+// started and the wake report behind it (sweepPassEnded). A pass passes over a role whose guard is
+// held on its listener (roleKeepGuards.tryHold) - by the row itself, or by a handover a route or
+// the role lane started - and nothing walks that lane after it, so a row whose pass must walk a
+// lane waits for such handovers first (settle).
 func (r *hourRig) sweep() {
 	r.t.Helper()
 	for i, l := range r.listeners {
-		cfg := l.cfg
+		cfg, state := l.cfg, l.sweep
 		testwait.Returns(r.t, fmt.Sprintf("listener %d's pass of its kept-lane sweep, with every handover it started", i), func() {
-			sweepOnce(r.ctx, cfg)
+			sweepPassEnded(r.ctx, cfg, state)
 		})
 	}
 }
 
-// startPass starts one pass of listener i's kept-lane sweep (sweepOnce) on a goroutine of its own,
-// for a row that drives a pause the pass's handover waits on the listener's fake clock
-// (driveClock) while the pass runs, and returns the channel that receives nil once the pass has
-// ended with every handover it started.
+// startPass starts the next pass of listener i's kept-lane sweep (hourListener.sweep,
+// sweepPassEnded) on a goroutine of its own, for a row that drives a pause the pass's handover
+// waits on the listener's fake clock (driveClock) while the pass runs, and returns the channel that
+// receives nil once the pass has ended with every handover it started.
 func (r *hourRig) startPass(i int) <-chan error {
 	ended := make(chan error, 1)
-	cfg := r.listeners[i].cfg
+	cfg, state := r.listeners[i].cfg, r.listeners[i].sweep
 	go func() {
-		sweepOnce(r.ctx, cfg)
+		sweepPassEnded(r.ctx, cfg, state)
 		ended <- nil
 	}()
 	return ended
@@ -222,12 +238,13 @@ func (r *hourRig) startPass(i int) <-chan error {
 // sweepTogether makes one pass of each listener's kept-lane sweep at once, for a row about both
 // listeners walking one lane, and returns once both passes have ended with every handover each
 // started. Two walks of a lane at once race for its cursor, and the walk whose write loses ends as
-// one that found the lane busy: its handover waits bus.KeptRoleClaimWindow on its listener's clock
-// before it walks the lane again (handOverKeptRole). Both listeners run on fake clocks for that
-// (driveClocks): once a listener's handover has armed that wait (endedOrPaused), this moves its
-// clock past it, and the handover walks the lane again, as it would a minute later, from where the
-// other walk left it. A row that sweeps together walks one lane, so nothing else is armed on a
-// listener's clock while its one handover waits there.
+// one that found the lane busy: its handover waits bus.KeptRoleClaimWindow on the clock its
+// listener's bounds and pauses run on (cfg.clock) before it walks the lane again
+// (handOverKeptRole). Both listeners run on fake clocks for that (driveClocks): once a listener's
+// handover has armed that wait (endedOrPaused), this moves its fake past it, and the handover walks
+// the lane again, as it would a minute later, from where the other walk left it. A row that sweeps
+// together walks one lane, so nothing else is armed on a listener's fake while its one handover
+// waits there.
 func (r *hourRig) sweepTogether() {
 	r.t.Helper()
 	for i, l := range r.listeners {
@@ -1069,7 +1086,8 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		)
 		held := rig.keep(role, listenerCopy(role, sender, "a copy whose dead letter fails once"))
 		// The first publish of the dead letter fails, which earns the first listener's handover
-		// its retry pause (roleKeepDrainRetryPause) on that listener's clock, which the row moves.
+		// its retry pause (roleKeepDrainRetryPause) on the fake clock that listener's bounds and
+		// pauses run on (driveClock), which the row moves.
 		clk := rig.listeners[0].driveClock(t)
 		failed := make(chan struct{})
 		seam := failingOnce(role, func() { close(failed) })
@@ -1225,9 +1243,10 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			sender = "ses_hour_late_letter_sender"
 		)
 		held := rig.keep(role, listenerCopy(role, sender, "a copy whose dead letter fails until two hours on"))
-		// The first publish of the dead letter fails and moves the clock two hours on past the
-		// copy's store, and earns the first listener's handover its retry pause
-		// (roleKeepDrainRetryPause) on that listener's clock, which the row moves.
+		// The first publish of the dead letter fails and moves the rig's clock two hours on past
+		// the copy's store, and earns the first listener's handover its retry pause
+		// (roleKeepDrainRetryPause) on the fake clock that listener's bounds and pauses run on
+		// (driveClock), which the row moves.
 		clk := rig.listeners[0].driveClock(t)
 		failed := make(chan struct{})
 		seam := failingOnce(role, func() {
@@ -1518,8 +1537,9 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		}
 		// The first listener's walk takes the forward's claim over, and the first publish of its
 		// dead letter fails, which earns its handover the retry pause (roleKeepDrainRetryPause) on
-		// that listener's clock; the row moves the clock past it, and the handover's next walk
-		// takes the dead letter's claim over and sends it again.
+		// the fake clock that listener's bounds and pauses run on (driveClock); the row moves that
+		// fake past it, and the handover's next walk takes the dead letter's claim over and sends
+		// it again.
 		clk := rig.listeners[0].driveClock(t)
 		failed := make(chan struct{})
 		seam := failingOnce(role, func() { close(failed) })
@@ -1578,8 +1598,8 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			t.Fatalf("write the forward's claim: %v", err)
 		}
 		// The first publish of the dead letter fails, which earns the claim's handover on the
-		// second listener its retry pause (roleKeepDrainRetryPause) on that listener's clock,
-		// which the row moves.
+		// second listener its retry pause (roleKeepDrainRetryPause) on the fake clock that
+		// listener's bounds and pauses run on (driveClock), which the row moves.
 		clk := rig.listeners[1].driveClock(t)
 		failed := make(chan struct{})
 		seam := failingOnce(role, func() { close(failed) })
@@ -1635,10 +1655,11 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		}
 	})
 
-	// The rows above make each pass of the sweeps themselves (sweepOnce). This one runs the sweep's
-	// loop as main.go starts it (startKeptRoleSweep): one pool of slots across its passes, and a
-	// pass at each instant of its phase in each interval, read and waited for on the listener's
-	// clock, a fake the row moves (driveClock). The row moves the fake to each instant only once
+	// The rows above make each pass of the sweeps themselves (sweep, startPass, sweepTogether), on
+	// each listener's one loop state. This one runs the sweep's loop as main.go starts it
+	// (startKeptRoleSweep), and adds the loop's own timing: a pass at each instant of its phase in
+	// each interval, read and waited for on the fake clock its listener's bounds and pauses run on
+	// (driveClock), which the row moves. The row moves the fake to each instant only once
 	// the loop has armed it, and waits for that pass's effect before it moves on: the first pass,
 	// inside the copy's hour, walks the lane, leaves the copy on it and raises the role's wake
 	// report; the second, after the rig's clock has crossed the hour, drops the copy with its dead
@@ -1833,6 +1854,42 @@ func TestADeadLetterClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 	}
 }
 
+func TestAKeptConflictWithoutASenderReportsFailedDelivery(t *testing.T) {
+	t.Parallel()
+	const role, event, key = "conflicted-role", "evt_conflicted", "conflicted-key"
+	body, err := json.Marshal(contracts.Envelope{EventID: event, Topic: contracts.RoleTopicPrefix + role, DedupeKey: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := bus.StoredMessage{Sequence: 7, Data: body, Time: time.Unix(60, 0)}
+	cursor := bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: "key_conflict"}
+	var logs strings.Builder
+	counts := metrics.New()
+	cfg := listenerDeliveryHandlerConfig{
+		logger:            logging.NewWithWriter("test", &logs),
+		messagesDelivered: counts.NewCounter("test_messages_delivered", "test"),
+	}
+	cfg.roleKeptExpiredUnaccounted = counts.NewCounter(hourExpiredUnaccounted, "test")
+	verdict := judgeKeptRoleCopy(cfg, role, "", session.SessionEntry{}, stored,
+		keptCopyClaimOf(cursor, stored.Sequence), func() time.Time { return stored.Time.Add(time.Minute) }, nil)
+	if verdict.step != keptCopyEnd || verdict.report == nil {
+		t.Fatal("the copy has no sender: want an end with an operator-visible failure, not a silent drop")
+	}
+	verdict.report()
+	lines := linesIn(logs.String(), "listener dropped a conflicting kept role message with no sender", nil)
+	if len(lines) != 1 || lines[0]["level"] != "ERROR" || lines[0]["role"] != role ||
+		lines[0]["event_id"] != event || lines[0]["dedupe_key"] != key ||
+		lines[0]["sequence"] != float64(stored.Sequence) || lines[0]["reason"] != "key_conflict" {
+		t.Fatalf("want one ERROR identifying the dropped copy and reason: %s", logs.String())
+	}
+	if body := string(counts.Text("test_messages_delivered")); !strings.Contains(body, `test_messages_delivered{delivery_status="failed"} 1`+"\n") {
+		t.Fatalf("want one failed delivery: %s", body)
+	}
+	if body := string(counts.Text(hourExpiredUnaccounted)); !strings.Contains(body, hourExpiredUnaccounted+" 1\n") {
+		t.Fatalf("want one unaccounted kept copy ended by conflict: %s", body)
+	}
+}
+
 // TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt holds the line a dead letter names its
 // message by (keptCopyNamed), and that the letter keeps every other line it had. A Dispatch
 // frame's summary is the head of what its event carries, a post's body included, and the letter
@@ -1887,6 +1944,7 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 			"",
 			"Envoy kept the message at 2026-11-20T09:00:00Z. Envoy dropped the message at 2026-11-20T10:01:00Z.",
 			drop.explanation(),
+			"The key of the message is " + strings.TrimPrefix(item.DedupeKey, bus.PublishDedupePrefix) + ". " + deadLetterNewKey,
 		}
 		if len(lines) != len(want) {
 			t.Fatalf("the dead letter has %d lines, want %d:\n%s", len(lines), len(want), letter.Payload)
@@ -2400,12 +2458,12 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 		// the claim route weighs that renewal against the live window on it
 		// (roleOwnSessionVerdict, store.Registry.ClaimRenewedWithin), so the claim stays renewed
 		// however long the row takes. On the real clock the route would read the claim's renewal
-		// lapsed once five minutes had passed, and answer a grant or the grant guard's refusal
-		// rather than the 409 (INFRA-3149's R4; heldSessionHarness names the ruling). Every reader
-		// of the first listener's store this row reaches is given it: the claim route's reads of
-		// the claim and its renewal check (route.registry), the handovers the route starts
-		// (cfg.registry, wired again) and the row's own writes and reads (harness.registry). No
-		// other part of the first listener judges the claim.
+		// lapsed once five minutes had passed, which a run's deadline leaves room for, and answer a
+		// grant or the grant guard's refusal rather than the 409. Every reader of the first
+		// listener's store this row reaches is given it: the claim route's reads of the claim and
+		// its renewal check (route.registry), the handovers the route starts (cfg.registry, wired
+		// again) and the row's own writes and reads (harness.registry). No other part of the first
+		// listener judges the claim.
 		claims := clocktest.New(time.Now())
 		registry, err := store.Open(t.Context(), first.harness.client.Conn, store.WithReplicas(1), store.WithClock(claims.Now))
 		if err != nil {

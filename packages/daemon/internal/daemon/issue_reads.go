@@ -240,9 +240,7 @@ func issueRecord(ctx context.Context, pool *store.Pool, records record.Store, ke
 // climbs and then hands the head to the reads of its base, which follow it while GitHub goes on
 // answering `unknown` (followOnBase, followBase).
 // The reads that followed GitHub's merge state before the daemon stopped were held in memory, and
-// this is what goes on with them after a restart (dispatch://INFRA-4374 R4). GitHub's `unknown` is
-// the whole reason: no rule of classify.MergeStateReadOwed is read for it, and a read that answers
-// a state queues nothing.
+// this is what goes on with them after a restart. A computed merge state queues nothing.
 func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 	issues, err := w.issuesInWorkflow(ctx)
 	if err != nil {
@@ -339,10 +337,8 @@ func (w *workflowRuntime) handoffCompleted(issue string) {
 // wake takes every issue queued since the last one, in the order of their keys, and reads each once
 // (readIssuePullRequest). A read that fails is logged and nothing is queued again: the issue's next
 // handoff, and the daemon's next start, read it again. Unlike the start read, a read that finds
-// GitHub still computing the head's merge queues no ladder of its own: the merge-state reads a
-// handed-off issue is owed are the workflow's to ask for (the workflow's askMergeState, by
-// mergeStateOwed, which applies the gate classify.MergeStateReadOwed and the review round's own
-// wait).
+// GitHub still computing the head's merge queues no ladder of its own. The workflow
+// decides separately whether a head or base move or a review round needs a read.
 func (w *workflowRuntime) readHandedOff(ctx context.Context) {
 	for {
 		issues, ok := w.handedOff.take(ctx)

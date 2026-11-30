@@ -3,7 +3,7 @@ import type { IssueCollaboratorPerson } from "./dispatch-api.generated";
 import { ActorSchema, ExternalLinkSchema } from "./dispatch-api-core";
 import { referenceChangesFields } from "./dispatch-api-refs";
 import { ISSUE_COMPONENTS_MODES, type ISSUE_ROUTE_STATUSES } from "./dispatch-tools";
-import { LEGION_ROLES } from "./legion-roles";
+import { legionStepRole } from "./legion-claim-recovery";
 
 /**
  * The issue: the row, what resolves on each read of it, and the payloads of every `issue.*` and
@@ -109,7 +109,6 @@ export const issueFields = {
   number: z.number().int(),
   title: z.string(),
   status: z.string(),
-  /** The issue's own priority, null where it sets none. */
   priority: IssuePrioritySchema.nullable(),
   /** The priority the issue works at: its own `priority`, else that of the nearest issue above it
    *  on its parent chain that has one, in any project and within 32 links, else null. Dispatch
@@ -139,7 +138,6 @@ export const issueFields = {
   advances_revision: z.number().int().optional(),
   /** Lowercase email of the person who answers this issue's asks; null when unassigned. */
   assignee: z.string().nullable(),
-  /** The session or human working this issue, or null when nobody has claimed it. */
   claim: IssueClaimSchema.nullable(),
   components: IssueComponentsSchema,
   external_links: z.array(ExternalLinkSchema),
@@ -286,7 +284,6 @@ export const IssueEventPayloadSchema = z.object({
 export const issueClaimEventPayloadFields = {
   key: z.string(),
   status: z.string(),
-  /** The issue's `repo` and `resolved_repo`, as on every issue event. */
   repo: z.string().nullable(),
   resolved_repo: z.string().nullable(),
   claim: IssueClaimSchema.nullable(),
@@ -310,10 +307,11 @@ export const IssueReleasedEventPayloadSchema = z
 export type IssueReleasedEventPayload = z.output<typeof IssueReleasedEventPayloadSchema>;
 
 /** One pair of an issue's role holders as Dispatch stores it (`IssueRoleHolderRecord` of the
- *  route table, which `dispatch-api-owned.ts` holds this schema to): a Legion role, the session
- *  that holds it, and the time Dispatch first stored the pair. */
+ *  route table, which `dispatch-api-owned.ts` holds this schema to): a role of an issue's claim,
+ *  one of Legion's six or a role the deployment defines (`legionStepRole`), the session that holds
+ *  it, and the time Dispatch first stored the pair. */
 export const IssueRoleHolderRecordSchema = z
-  .strictObject({ role: z.enum(LEGION_ROLES), session: z.string(), recorded_at: z.iso.datetime() })
+  .strictObject({ role: legionStepRole, session: z.string(), recorded_at: z.iso.datetime() })
   .readonly();
 
 export type IssueRoleHolderRecord = z.output<typeof IssueRoleHolderRecordSchema>;
@@ -321,7 +319,8 @@ export type IssueRoleHolderRecord = z.output<typeof IssueRoleHolderRecordSchema>
 /**
  * `issue.role_holders_changed`: the Legion daemon's publication of an issue's role holders
  * (`PUT /api/v1/issues/{key}/role-holders`) changed the set. `holders` is the set it stored and
- * `previous_holders` the set it replaced, each in workflow order; the event's actor is the
+ * `previous_holders` the set it replaced, each in the route's order (Legion's six in workflow
+ * order, then each role the deployment defines by name); the event's actor is the
  * daemon's session and its `created_at` the time of the write, so the issue's log says which
  * session held each role at a past time. A publication that stores the set already stored appends
  * none, and the log holds no change made before the release that writes the event. Quiet: it

@@ -310,6 +310,13 @@ func TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting(t *testi
 	github := githubapptest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
 	// redeliver-webhooks opens the database that holds the GitHub rate limits every process obeys.
 	database := storetest.Open(t)
+	// The command raises the bucket to three copies, which the member leading the JetStream meta
+	// group when the raise lands places only on members whose JetStream statistics it holds. When
+	// StartCluster returned, its leader held every member's, while another member could still hold
+	// none of a peer's; a leader without a member's refused the raise in envoy-go job 141082697743,
+	// "no suitable peers for placement, peer offline". So the command runs once every member holds
+	// every member's (testnats.Cluster.AwaitStatistics), whichever of them leads.
+	cluster.AwaitStatistics(t)
 
 	var stdout, stderr bytes.Buffer
 	code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{

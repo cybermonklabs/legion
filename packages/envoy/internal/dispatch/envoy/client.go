@@ -79,12 +79,23 @@ var ErrNotFound = errors.New("envoy listener: session not found")
 // and every ErrUnavailable say nothing about who holds the role.
 var ErrNoRoleHolder = errors.New("envoy listener: no live session holds the role")
 
-// noRoleHolderError is an ErrNoRoleHolder carrying the listener's own reason as its text, so a
-// caller that records the failure records the words it recorded before.
-type noRoleHolderError struct{ reason string }
+// roleRefusalError preserves the listener's reason and classifies the refusal for errors.Is.
+type roleRefusalError struct {
+	kind   error
+	reason string
+}
 
-func (e noRoleHolderError) Error() string        { return e.reason }
-func (e noRoleHolderError) Is(target error) bool { return target == ErrNoRoleHolder }
+func (e roleRefusalError) Error() string        { return e.reason }
+func (e roleRefusalError) Is(target error) bool { return target == e.kind }
+
+// ErrRoleNotKept reports the listener's 404 to a send marked with a role (SendInput.Role) that
+// kept nothing (listenerwire.CodeRoleNotKept): the role's claim no longer named the send's target,
+// no session holds the role live and no Legion daemon took the message, and the send names no
+// source session, so a kept copy would have ended with no word to anyone. The listener raised the
+// role's wake report, so a released pod may claim the role again, and a send made again then
+// reaches it. Every such error matches it under errors.Is and reads as the listener's own reason,
+// which the delivery attempt records.
+var ErrRoleNotKept = errors.New("envoy listener: a send for a role no session holds live was not kept")
 
 // ErrRefilling reports a list read (Sessions, ListInterests) the listener refused because its
 // copy of the bucket cannot be served yet: it has not completed a read of the bucket, or has not
@@ -771,7 +782,7 @@ func (c *Client) lapsedRoleHolder(ctx context.Context, response *http.Response) 
 	}
 	err := listenerRefusal(response, refusal.Error)
 	if roleholder.IsNoHolderReason(string(refusal.Reason)) && !errors.Is(err, ErrUnavailable) {
-		return Session{}, noRoleHolderError{reason: err.Error()}
+		return Session{}, roleRefusalError{kind: ErrNoRoleHolder, reason: err.Error()}
 	}
 	return Session{}, err
 }
@@ -911,8 +922,9 @@ func (c *Client) RoleAgents(ctx context.Context, roleToken string) ([]listenerwi
 }
 
 // IssueAgents returns every session the Legion agent registry holds for an issue, by role in
-// workflow order (architect, planner, implementer, tester, reviewer, merger), then newest first;
-// none when it holds none. Any answer but a 200 is ErrUnavailable.
+// workflow order (architect, planner, implementer, tester, reviewer, merger), each role of the
+// deployment after them by name, then newest first; none when it holds none. Any answer but a 200
+// is ErrUnavailable.
 func (c *Client) IssueAgents(ctx context.Context, issueKey string) ([]listenerwire.LegionAgentAnswer, error) {
 	return c.legionAgents(ctx, "/v1/legion/agents", "?issue="+url.QueryEscape(issueKey))
 }
@@ -1121,8 +1133,9 @@ func sendTransportError(err error, requestWritten bool) error {
 // 408, so each is "ask again" rather than the listener's verdict on the request. Any other status
 // with a JSON reason is that reason alone, which a delivery records and a person reads verbatim
 // ("no live session <id>", "message is required", "unauthorized"). The reason is kept on the
-// unavailable error too, for the same reader. Any other status without one is ErrUnavailable
-// alone: the listener answered, and asking again repeats it.
+// unavailable error too, for the same reader. A send's 404 whose code says a marked send kept
+// nothing (listenerwire.CodeRoleNotKept) is ErrRoleNotKept, its text that same reason. Any other
+// status without one is ErrUnavailable alone: the listener answered, and asking again repeats it.
 func listenerResponseError(response *http.Response) error {
 	var body listenerwire.APIError
 	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
@@ -1130,6 +1143,9 @@ func listenerResponseError(response *http.Response) error {
 	}
 	if response.StatusCode == http.StatusServiceUnavailable && body.Code == listenerwire.CodeMaybeStored {
 		return unreachable(fmt.Errorf("%w: %w: listener returned %d: %s", ErrUnavailable, ErrStoreUnconfirmed, response.StatusCode, body.Error))
+	}
+	if response.StatusCode == http.StatusNotFound && body.Code == listenerwire.CodeRoleNotKept && body.Error != "" {
+		return roleRefusalError{kind: ErrRoleNotKept, reason: body.Error}
 	}
 	return listenerRefusal(response, body.Error)
 }

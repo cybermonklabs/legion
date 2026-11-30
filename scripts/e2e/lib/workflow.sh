@@ -939,7 +939,8 @@ clean_smoke_main() {
 # close_smoke_cleanup is a teardown's part for a run that stopped between clean_smoke_main making
 # its branch and the merge deleting it (a merge GitHub answered with a 504, a wait that timed out, an
 # interrupt): it closes each open pull request whose branch is exactly smoke_cleanup_branch, with a
-# comment naming the run, and deletes the branch. A run that never made the branch makes no gh call
+# comment naming the run, and deletes the branch. A fork's pull request on a branch of that name is
+# not the run's (isCrossRepository), and stays open. A run that never made the branch makes no gh call
 # here, and another run's proof/clean-main-<project> is never touched. It prints one line for each
 # pull request it closed or could not close, by URL, and for the branch, and returns 1 when the pull
 # request may still be open or the branch remains. Each gh call gets 60 s. Only the listing's stdout
@@ -947,8 +948,8 @@ clean_smoke_main() {
 close_smoke_cleanup() {
   local branch=$smoke_cleanup_branch prs number url out state refused=0
   [ -n "$branch" ] || return 0
-  if prs=$(timeout 60 gh -R "$repo" pr list --state open --limit 1000 --json number,url,headRefName \
-    --jq ".[] | select(.headRefName == \"$branch\") | \"\(.number) \(.url)\""); then
+  if prs=$(timeout 60 gh -R "$repo" pr list --state open --limit 1000 --json number,url,headRefName,isCrossRepository \
+    --jq ".[] | select(.isCrossRepository == false and .headRefName == \"$branch\") | \"\(.number) \(.url)\""); then
     while read -r number url; do
       [ -n "$number" ] || continue
       if out=$(timeout 60 gh -R "$repo" pr close "$number" \
@@ -982,12 +983,13 @@ close_smoke_cleanup() {
 
 # run_pull_requests prints the number of every open pull request on the smoke repository whose
 # branch is one of this run's issue branches, the daemon's `legion/<project>-*`, so a lane running
-# beside this one is untouched; clean_smoke_main's own is close_smoke_cleanup's. The limit is far
-# above the repository's open count: gh's default of 30 is a window of the newest, and this run's
-# own can sit outside it.
+# beside this one is untouched; clean_smoke_main's own is close_smoke_cleanup's. A fork's pull
+# request on a branch of such a name is not the run's (isCrossRepository), and is left out. The
+# limit is far above the repository's open count: gh's default of 30 is a window of the newest, and
+# this run's own can sit outside it.
 run_pull_requests() {
-  gh -R "$repo" pr list --state open --limit 1000 --json number,headRefName \
-    --jq "[.[] | select(.headRefName | startswith(\"legion/$project-\")) | .number] | .[]"
+  gh -R "$repo" pr list --state open --limit 1000 --json number,headRefName,isCrossRepository \
+    --jq "[.[] | select(.isCrossRepository == false and (.headRefName | startswith(\"legion/$project-\"))) | .number] | .[]"
 }
 # close_run_pull_requests closes each of them with its branch, printing one line per pull request
 # with gh's reason on anything short of a full close, and returns 1 when a pull request stays open
@@ -1041,7 +1043,8 @@ close_unpassed_run_pull_requests() {
 # the workspace stands on, pushed to `legion/<issue>@origin`, for the implementer's implementing
 # round and which a planner's, a tester's or a reviewer's record naming none leaves out; for retro
 # and the merger the commit the workspace stands on — emptied when the role's next phase starts,
-# and, on the implementer's row, the review round (its returns to implementing). The issue moves
+# and, on the implementer's row of an issue with no plan rows, the review rounds that requested
+# changes (an issue with plan rows counts them on its task). The issue moves
 # out of every phase but merging on that phase's completion, and out of merging on the daemon's
 # read of the merged pull request, so a checker reads the row right after the transition it
 # follows, before the role's next phase can empty it. A production check's look is no phase: its
@@ -1257,15 +1260,16 @@ assert_round_handoff() {
 # `legion state --json` shows it as `.issues[KEY].check` (repo, pullRequest, mergeCommit, openedAt,
 # role, looks, lookOpen, lastWake{kind, detail, at}, nextWakeAt, last) while it is open, and omits
 # it once it has closed. A look's report is that role's `handoff_complete` with `check_opened_at`
-# from its look task, a verdict and no commit. A `pending` before the last look ends the look and
-# suspends the role's claim with the issue's Sandbox, so the check stays open with `lookOpen`
-# false. That report carries `wake_at`, when the agent wants its next look, and the daemon starts
-# the next look then (`nextWakeAt`). Only that report starts a look before the bound: no deploy,
-# Dispatch notice or boot of the daemon's own wakes a check any more. A wake at or past the
-# check's bound starts no look of its own. The bound (`production_check_hours`) starts the last
-# look. Its `pending` closes the check as not_run and retires that role's claim (`issue_close`). Every
-# reader over daemon_state is a jq predicate, so a wait polls it as it polls issue_phase; the
-# readers over daemon.log parse each line on its own, since the log carries the daemon's stderr too.
+# and `look_id` from its look task, a verdict and no commit. A `pending` before the last look ends
+# the look and suspends the role's claim with the issue's Sandbox, so the check stays open with
+# `lookOpen` false. That report carries `wake_at`, when the agent wants its next look, and the
+# daemon starts the next look then (`nextWakeAt`). Only that report starts a look before the
+# bound: no deploy, Dispatch notice or boot of the daemon's own wakes a check any more. A wake at
+# or past the check's bound starts no look of its own. The bound (`production_check_hours`) starts
+# the last look. Its `pending` closes the check as not_run and retires that role's claim
+# (`issue_close`). Every reader over daemon_state is a jq predicate, so a wait polls it as it polls
+# issue_phase; the readers over daemon.log parse each line on its own, since the log carries the
+# daemon's stderr too.
 # check_open ISSUE: the issue's production check is open.
 check_open() { daemon_state | jq -e --arg issue "$1" '.issues[$issue].check != null' >/dev/null; }
 # check_opened_on ISSUE MERGE: the check is open on the merge commit MERGE, at its first look, still
@@ -1387,7 +1391,7 @@ worker_notices() {
   while IFS=$'\t' read -r f role; do
     jq -R -r --arg file "${f##*/}" --arg role "$role" '
       fromjson? | select(.customType == "envoy-message") | (.content | tostring)
-      | capture("summary: (?<summary>(phase-finished|worker-died|worker-stalled|worker-silent|worker-background-stalled|held|pr-blocked|pr-merged|pr-closed-unmerged|pull-request-missing|message-refused|design-approved|design-changes-requested|carried-gate-opened|child-closed|child-status|children-first|child-release-stalled|child-not-recorded|catch-up|checks-red|review-stuck|status-reasserted|session-lost|session-forgotten|session-store-fault|task-stopped|plan-not-taken|retro-held) on [^\\n]*)")
+      | capture("summary: (?<summary>(phase-finished|worker-died|worker-stalled|worker-silent|worker-background-stalled|held|pr-blocked|pr-merged|pr-closed-unmerged|pull-request-missing|message-refused|design-approved|design-changes-requested|carried-gate-opened|basis-ended|basis-changes-requested|resting-root|child-closed|child-status|children-first|awaiting-children|child-release-stalled|child-not-recorded|catch-up|checks-red|review-stuck|status-reasserted|volume-near-full|session-lost|session-forgotten|session-store-fault|provider-errors|claim-write-refused|task-stopped|plan-not-taken|retro-held|workspace-kept|workspace-taken|hook-prompt-undelivered|owner-step) on [^\\n]*)")
       | "\($file) \($role) \(.summary)"' "$f"
   done < <(worker_sessions "$1")
 }

@@ -32,6 +32,10 @@ const (
 	// dispatchToolsImage is frontDoorToolsImage: the envoy image at a digest of its own, as a
 	// consumer pins it, so the app's image moving leaves it where it is.
 	dispatchToolsImage = "example.invalid/envoy@sha256:99887766554433221100ffeeddccbbaa99887766554433221100ffeeddccbbaa"
+
+	dispatchTailnetClientID      = "example-dispatch-client-id"
+	dispatchTailnetAudience      = "example-dispatch-audience"
+	dispatchTailnetGoogleAccount = "example-dispatch@example-project.iam.gserviceaccount.com"
 )
 
 func dispatchArgs() *gcp.DispatchArgs {
@@ -51,6 +55,19 @@ func dispatchArgs() *gcp.DispatchArgs {
 		SignInClientSecret:  pulumi.String("example-client-secret"),
 		SignInDomain:        "example.com",
 	}
+}
+
+func dispatchTailnetIdentity() *gcp.TailnetIdentityArgs {
+	return &gcp.TailnetIdentityArgs{
+		ClientID: dispatchTailnetClientID, Audience: dispatchTailnetAudience, GoogleServiceAccount: dispatchTailnetGoogleAccount,
+	}
+}
+
+// useDispatchTailnetIdentity switches the front door from the key to the identity and returns the
+// identity for editing.
+func useDispatchTailnetIdentity(a *gcp.DispatchArgs) *gcp.TailnetIdentityArgs {
+	a.TailnetAuthKey, a.TailnetIdentity = nil, dispatchTailnetIdentity()
+	return a.TailnetIdentity
 }
 
 // setApp sets the four GitHub App inputs, which come together.
@@ -399,6 +416,11 @@ func TestDispatchHostnameTakesLabelsTheReservedLabelRuleTakes(t *testing.T) {
 }
 
 func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
+	// Each invalid identity replaces the key, so the test reaches the check for the field
+	// instead of the refusal for sending both credentials.
+	identity := func(edit func(*gcp.TailnetIdentityArgs)) func(*gcp.DispatchArgs) {
+		return func(a *gcp.DispatchArgs) { edit(useDispatchTailnetIdentity(a)) }
+	}
 	cases := []struct {
 		name string
 		// input is the core.InputError's Input: the input to correct, named as the schema names
@@ -425,6 +447,7 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 		{name: "an unpinned Cloud SQL proxy image", input: "cloudSqlProxyImage", edit: func(a *gcp.DispatchArgs) { a.CloudSqlProxyImage = "example.invalid/cloud-sql-proxy:latest" }, err: []string{"cloudSqlProxyImage", "@sha256:"}},
 		{name: "an unpinned front-door tools image", input: "frontDoorToolsImage", edit: func(a *gcp.DispatchArgs) { a.FrontDoorToolsImage = "example.invalid/envoy:latest" }, err: []string{"frontDoorToolsImage", "@sha256:"}},
 		{name: "no front-door tools image", input: "frontDoorToolsImage", edit: func(a *gcp.DispatchArgs) { a.FrontDoorToolsImage = "" }, err: []string{"frontDoorToolsImage", "pinned by digest"}},
+		{name: "an unpinned merge window image", input: "mergeWindowImage", edit: func(a *gcp.DispatchArgs) { a.MergeWindowImage = "example.invalid/envoy-merge-window:latest" }, err: []string{"mergeWindowImage", "@sha256:"}},
 		{name: "no region", input: "region", edit: func(a *gcp.DispatchArgs) { a.Region = "" }, err: []string{"region", "required"}},
 		{name: "no sign-in client ID", input: "signInClientId", edit: func(a *gcp.DispatchArgs) { a.SignInClientId = "" }, err: []string{"signInClientId", "required"}},
 		{name: "an invalid sign-in domain", input: "signInDomain", edit: func(a *gcp.DispatchArgs) { a.SignInDomain = "Example.COM" }, err: []string{"signInDomain", "lowercase DNS name"}},
@@ -435,6 +458,19 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 		{name: "a namespace longer than a DNS label", input: "namespace", edit: func(a *gcp.DispatchArgs) { a.Namespace = pulumi.StringRef(strings.Repeat("a", 64)) }, err: []string{"namespace", "DNS label"}},
 		{name: "an allowed namespace longer than a DNS label", input: "allowedNamespaces", edit: func(a *gcp.DispatchArgs) { a.AllowedNamespaces = []string{strings.Repeat("a", 64)} }, err: []string{"allowedNamespaces[0]", "DNS label"}},
 		{name: "no tailnet auth key", input: "tailnetAuthKey", edit: func(a *gcp.DispatchArgs) { a.TailnetAuthKey = nil }, err: []string{"tailnetAuthKey", "required"}},
+		{name: "both tailnet credentials", input: "tailnetIdentity", edit: func(a *gcp.DispatchArgs) { a.TailnetIdentity = dispatchTailnetIdentity() }, err: []string{"tailnetAuthKey", "tailnetIdentity", "cannot both be set"}},
+		{name: "empty tailnet client id", input: "tailnetIdentity.clientId", edit: identity(func(i *gcp.TailnetIdentityArgs) { i.ClientID = "" }), err: []string{"tailnetIdentity.clientId"}},
+		{name: "tailnet client id with space", input: "tailnetIdentity.clientId", edit: identity(func(i *gcp.TailnetIdentityArgs) { i.ClientID = "example client" }), err: []string{"tailnetIdentity.clientId"}},
+		{name: "tailnet client id with control character", input: "tailnetIdentity.clientId", edit: identity(func(i *gcp.TailnetIdentityArgs) { i.ClientID = "example\x00client" }), err: []string{"tailnetIdentity.clientId"}},
+		{name: "tailnet client id with question mark", input: "tailnetIdentity.clientId", edit: identity(func(i *gcp.TailnetIdentityArgs) { i.ClientID = "example?x" }), err: []string{"tailnetIdentity.clientId"}},
+		{name: "tailnet client id with ampersand", input: "tailnetIdentity.clientId", edit: identity(func(i *gcp.TailnetIdentityArgs) { i.ClientID = "example&x" }), err: []string{"tailnetIdentity.clientId"}},
+		{name: "empty tailnet audience", input: "tailnetIdentity.audience", edit: identity(func(i *gcp.TailnetIdentityArgs) { i.Audience = "" }), err: []string{"tailnetIdentity.audience"}},
+		{name: "tailnet audience with space", input: "tailnetIdentity.audience", edit: identity(func(i *gcp.TailnetIdentityArgs) { i.Audience = "example audience" }), err: []string{"tailnetIdentity.audience"}},
+		{name: "tailnet audience with control character", input: "tailnetIdentity.audience", edit: identity(func(i *gcp.TailnetIdentityArgs) { i.Audience = "example\x00audience" }), err: []string{"tailnetIdentity.audience"}},
+		{name: "tailnet Google account is a person's address", input: "tailnetIdentity.googleServiceAccount", edit: identity(func(i *gcp.TailnetIdentityArgs) { i.GoogleServiceAccount = "reader@example.com" }), err: []string{"tailnetIdentity.googleServiceAccount"}},
+		{name: "tailnet Google account is a Compute Engine default", input: "tailnetIdentity.googleServiceAccount", edit: identity(func(i *gcp.TailnetIdentityArgs) {
+			i.GoogleServiceAccount = "123456789012-compute@developer.gserviceaccount.com"
+		}), err: []string{"tailnetIdentity.googleServiceAccount"}},
 		{name: "no NATS URL", input: "natsUrl", edit: func(a *gcp.DispatchArgs) { a.NatsUrl = nil }, err: []string{"natsUrl", "required"}},
 		{name: "no NATS seed secret", input: "natsSeedSecret", edit: func(a *gcp.DispatchArgs) { a.NatsSeedSecret = nil }, err: []string{"natsSeedSecret", "required"}},
 		{name: "no sign-in client secret", input: "signInClientSecret", edit: func(a *gcp.DispatchArgs) { a.SignInClientSecret = nil }, err: []string{"signInClientSecret", "required"}},
@@ -505,6 +541,10 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 		{name: "a pprof port past 65535", input: "pprofPort", edit: func(a *gcp.DispatchArgs) { a.PprofPort = pulumi.IntRef(65536) }, err: []string{"pprofPort 65536", "1-65535"}},
 		{name: "a pprof port on envoy-dispatch's own port", input: "pprofPort", edit: func(a *gcp.DispatchArgs) { a.PprofPort = pulumi.IntRef(8766) }, err: []string{"pprofPort 8766", "envoy-dispatch"}},
 		{name: "a pprof port on cloud-sql-proxy's port", input: "pprofPort", edit: func(a *gcp.DispatchArgs) { a.PprofPort = pulumi.IntRef(5432) }, err: []string{"pprofPort 5432", "cloud-sql-proxy"}},
+		// Dispatch parses DISPATCH_API_V1_END with time.RFC3339 and refuses at boot what that
+		// refuses: a date with no time, and a time with no offset, which names no instant.
+		{name: "an apiV1End that is a date alone", input: "apiV1End", edit: func(a *gcp.DispatchArgs) { a.ApiV1End = "2027-01-01" }, err: []string{`apiV1End "2027-01-01"`, "is not an RFC 3339 time", "leave it unset for no end of /api/v1"}},
+		{name: "an apiV1End with no offset", input: "apiV1End", edit: func(a *gcp.DispatchArgs) { a.ApiV1End = "2027-01-01T00:00:00" }, err: []string{`apiV1End "2027-01-01T00:00:00"`, "is not an RFC 3339 time"}},
 		{name: "an empty priority class", input: "priorityClassName", edit: func(a *gcp.DispatchArgs) { a.PriorityClassName = pulumi.StringRef("") }, err: []string{"priorityClassName is empty", "leave it unset for no priority class"}},
 		{name: "a priority class that is no DNS subdomain", input: "priorityClassName", edit: func(a *gcp.DispatchArgs) { a.PriorityClassName = pulumi.StringRef("Example_Priority") }, err: []string{`priorityClassName "Example_Priority"`, "DNS subdomain"}},
 		{name: "a priority class with trailing whitespace", input: "priorityClassName", edit: func(a *gcp.DispatchArgs) { a.PriorityClassName = pulumi.StringRef("example-priority ") }, err: []string{`priorityClassName "example-priority "`, "DNS subdomain"}},
@@ -805,12 +845,19 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed as the hostname", "hostname", func(a *gcp.DispatchArgs) { a.Hostname = seed }},
 		{"a hostname split by a hyphen", "hostname", func(a *gcp.DispatchArgs) { a.Hostname = splitSeed(lower, "-") }},
 		{"a seed inside the tailnet DNS name", "tailnetDnsName", func(a *gcp.DispatchArgs) { a.TailnetDnsName = lower + ".ts.net" }},
+		{"a seed as the tailnet client id", "tailnetIdentity.clientId", func(a *gcp.DispatchArgs) { useDispatchTailnetIdentity(a).ClientID = seed }},
+		{"a seed as the tailnet audience", "tailnetIdentity.audience", func(a *gcp.DispatchArgs) { useDispatchTailnetIdentity(a).Audience = seed }},
+		{"a seed in the tailnet Google service account", "tailnetIdentity.googleServiceAccount", func(a *gcp.DispatchArgs) {
+			useDispatchTailnetIdentity(a).GoogleServiceAccount = lower + "@example-project.iam.gserviceaccount.com"
+		}},
 		{"a seed in a tag", "tags[0]", func(a *gcp.DispatchArgs) { a.Tags = []string{"tag:" + seed} }},
 		{"a lowercase seed in a tag", "tags[0]", func(a *gcp.DispatchArgs) { a.Tags = []string{"tag:" + lower} }},
 		{"a seed in the Envoy image", "envoyImage", func(a *gcp.DispatchArgs) { a.EnvoyImage = "example.invalid/" + seed + digest }},
 		{"a seed in the Tailscale image", "tailscaleImage", func(a *gcp.DispatchArgs) { a.TailscaleImage = "example.invalid/" + seed + digest }},
 		{"a seed in the Cloud SQL proxy image", "cloudSqlProxyImage", func(a *gcp.DispatchArgs) { a.CloudSqlProxyImage = "example.invalid/" + seed + digest }},
 		{"a seed in the front-door tools image", "frontDoorToolsImage", func(a *gcp.DispatchArgs) { a.FrontDoorToolsImage = "example.invalid/" + seed + digest }},
+		{"a seed in the merge window image", "mergeWindowImage", func(a *gcp.DispatchArgs) { a.MergeWindowImage = "example.invalid/" + seed + digest }},
+		{"a seed inside natsAudience", "natsAudience", func(a *gcp.DispatchArgs) { a.NatsAudience = "example-" + lower }},
 		{"a seed as the sign-in client ID", "signInClientId", func(a *gcp.DispatchArgs) { a.SignInClientId = seed }},
 		{"a seed inside the sign-in domain", "signInDomain", func(a *gcp.DispatchArgs) { a.SignInDomain = lower + ".example.com" }},
 		{"a seed inside a Workspace domain", "signInWorkspaceDomains[1]", func(a *gcp.DispatchArgs) {
@@ -845,6 +892,7 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed as the app ID", "appId", func(a *gcp.DispatchArgs) { a.AppId = seed }},
 		{"a seed as the app private key secret name", "appPrivateKeySecretName", func(a *gcp.DispatchArgs) { a.AppPrivateKeySecretName = lower }},
 		{"a seed as the app private key secret key", "appPrivateKeySecretKey", func(a *gcp.DispatchArgs) { a.AppPrivateKeySecretKey = seed }},
+		{"a lowercase seed inside apiV1End", "apiV1End", func(a *gcp.DispatchArgs) { a.ApiV1End = "2027-01-01T00:00:00Z" + lower }},
 		{"a seed as the verdict App id", "verdictAppId", func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef(seed) }},
 		{"a seed in the consumer-name setting", "consumerNames", func(a *gcp.DispatchArgs) { a.ConsumerNames = "fresh-" + seed }},
 		{"a seed in the Azure federation audience", "azureFederationAudience", func(a *gcp.DispatchArgs) {
@@ -1631,6 +1679,43 @@ func TestDispatchFrontDoorPodHostsTheTailscaleService(t *testing.T) {
 	require.Contains(t, advertiser, "flag_file=/var/lib/frontdoor/advertise-service\n", "the advertiser advertises only the node the gate's flag names")
 	require.Contains(t, advertiser, "service=svc:example-dispatch\n")
 	require.Contains(t, containers["cert-seed"]["args"].([]any)[0], "seeded the cached certificate")
+}
+
+// The identity replaces the auth-key Secret and its checksum, not the certificate publishing
+// permissions. The golden pins the whole pod, including the federation environment and the
+// projected volume. Only cert-publish, which calls the API server, mounts that volume. The
+// Deployment waits for the annotated ServiceAccount, so no pod starts before GKE maps it to the
+// Google account.
+func TestDispatchFrontDoorJoinsByTailnetIdentity(t *testing.T) {
+	args := dispatchArgs()
+	useDispatchTailnetIdentity(args)
+	m, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+
+	const frontDoor = "example-dispatch-tailnet"
+	require.NotContains(t, registrationNames(registrationsOf(m, "kubernetes:core/v1:Secret")), frontDoor+"-auth-key")
+	require.Empty(t, podChecksums(t, m, frontDoor))
+	account := m.Named(t, "kubernetes:core/v1:ServiceAccount", frontDoor).Inputs.Mappable()
+	require.Equal(t, map[string]any{"iam.gke.io/gcp-service-account": dispatchTailnetGoogleAccount},
+		account["metadata"].(map[string]any)["annotations"])
+	require.Contains(t, m.Named(t, "kubernetes:apps/v1:Deployment", frontDoor).RPC.GetDependencies(),
+		"urn:pulumi:s::p::"+dispatchType+"$kubernetes:core/v1:ServiceAccount::"+frontDoor)
+
+	pod := deploymentPodTemplate(t, m, frontDoor)["spec"].(map[string]any)
+	require.Equal(t, false, pod["automountServiceAccountToken"])
+	var tokenMounts []string
+	for name, container := range podProbes(t, m, frontDoor) {
+		mounts, _ := container["volumeMounts"].([]any)
+		for _, mount := range mounts {
+			if mount.(map[string]any)["name"] == "token" {
+				tokenMounts = append(tokenMounts, name)
+			}
+		}
+	}
+	require.Equal(t, []string{"cert-publish"}, tokenMounts)
+	require.Equal(t, []string{frontDoor + "-tls"}, registrationNames(registrationsOf(m, roleType)))
+	require.Equal(t, []string{frontDoor + "-tls"}, registrationNames(registrationsOf(m, roleBindingType)))
+	requirePodGolden(t, m, frontDoor, "dispatch-tailnet-identity-pod.golden")
 }
 
 // The front door writes one object, its TLS Secret, through a Role that names that Secret alone,

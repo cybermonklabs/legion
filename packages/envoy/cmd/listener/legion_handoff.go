@@ -286,7 +286,7 @@ func answerHandedOff(ctx context.Context, reader storedReader, record *requestRe
 		*item = handed.Envelope
 		return false, nil
 	}
-	held, err := storedCopy(ctx, handoffCopies{reader}, handed.subject, handed.Envelope, handed.ack.Sequence)
+	held, _, err := storedCopy(ctx, handoffCopies{reader}, handed.subject, handed.Envelope, handed.ack.Sequence)
 	if err != nil {
 		if handed.ack.Resent {
 			return false, mayBeOwnUnread{err}

@@ -13,6 +13,7 @@ import {
 import { typeFilterCount } from "./inbox-filter";
 import {
   backToList,
+  headControls,
   inboxList,
   inboxPane,
   readingView,
@@ -328,7 +329,7 @@ test("on a phone a thread is marked from its short row, and replied to and dismi
     );
     expect(written.reply_to).toBe(seeded.reply);
     const sent = nextDismiss(page);
-    await readingView(page)
+    await (await headControls(page))
       .locator(`[data-inbox-dismiss="${replyRowId(seeded.reply)}"]`)
       .click();
     expect((await sent).postDataJSON()).toMatchObject({ threads: [replyRowId(seeded.reply)] });

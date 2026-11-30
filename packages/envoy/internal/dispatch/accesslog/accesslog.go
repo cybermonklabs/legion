@@ -4,9 +4,11 @@
 // callers behind the requests it was serving. Handler wraps one route and logs, when the request
 // ends, the method, the route pattern (never a path's ids alone), the caller the authentication
 // layer resolved and the credential behind it, the Host the request was sent to, the address and
-// user agent it came from, the status, the time it took and the bytes of body it wrote. The Host
-// is how an operator sees which of the server's addresses each caller still uses before one is
-// retired. A request refused before any route read it writes the same line (Refused).
+// user agent it came from, the status, the time it took and the bytes of body it wrote, and how
+// much of that time went to the database, to waits for a pooled connection and to reads of the
+// listener's session list (Timing). The Host is how an operator sees which of the server's
+// addresses each caller still uses before one is retired. A request refused before any route read
+// it writes the same line (Refused).
 //
 // The line never carries a token, a cookie, a query string, a request body or a response body.
 // A search's line carries the keyed hash of the search in place of its query string (NoteSearch):
@@ -27,6 +29,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -87,8 +90,7 @@ type callerKey struct{}
 // copy.
 type recorder struct {
 	http.ResponseWriter
-	// mu guards kind, id, credential, searchKey and searchShape: Note and NoteSearch may run on
-	// another goroutine than the handler's while the handler is still writing.
+	// mu guards caller and search fields, which can be recorded from another goroutine.
 	mu   sync.Mutex
 	kind string
 	id   string
@@ -96,18 +98,72 @@ type recorder struct {
 	// names a session (which is text the caller wrote), so the line still says whose credential
 	// acted. Empty when the caller is that credential itself, a person, or the shared token.
 	credential string
-	// searchKey and searchShape are a search's keyed hash and the shape of the statement it chose
-	// (NoteSearch), empty on every other request.
-	searchKey   string
-	searchShape string
-	status      int
-	written     int64
+	// Search fields record the request hash, the primary statement and any fallback.
+	searchKey      string
+	searchShape    string
+	searchFallback string
+	status         int
+	written        int64
 	// request is the request's own context as net/http gave it, which net/http cancels when the
 	// connection stops reading or writing (MarkClosedByClient), and which no layer of Dispatch
 	// cancels.
 	request context.Context
 	// closedByClient is set by MarkClosedByClient, on the handler's goroutine as status is.
 	closedByClient bool
+	// timing is what the request spent waiting on others (TimingOf), added from any goroutine.
+	timing Timing
+}
+
+// Timing is what a request's line counts of the time the request spent waiting on others, so an
+// operator can split its elapsed_ms: its database statements, as db_ms and db_calls (the store's
+// pool tracer adds each statement's time from its send to its end, and how many it sent), its
+// waits for a pooled connection, as db_wait_ms (that tracer again), and its reads of the
+// listener's session list, as roster_wait_ms (api's readRouteRoster). They add through the
+// request's context (TimingOf), so work run on another context - the server's lifetime, a
+// background worker's, a context Detached masks - adds nothing to the line. Each add is atomic:
+// statements a request runs side by side each add their own time, so db_ms can pass elapsed_ms.
+// The time is the real clock's, whatever clock elapsed_ms is read on (HandlerOn), and each sum
+// is kept in nanoseconds and cut to milliseconds once, when the line is written.
+type Timing struct {
+	database   atomic.Int64
+	statements atomic.Int64
+	poolWait   atomic.Int64
+	rosterWait atomic.Int64
+}
+
+// TimingOf is the Timing of the request whose line ctx carries, or nil for a context that carries
+// none: one no request made, or one Detached masks. Every method of a nil *Timing does nothing, so
+// a caller adds to what it is given without asking first.
+func TimingOf(ctx context.Context) *Timing {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return nil
+	}
+	return &rec.timing
+}
+
+// AddDatabase adds one send to the database: spent, from its send to its end, and statements, how
+// many statements it sent (one for a statement sent on its own, a batch's count of queries).
+func (t *Timing) AddDatabase(spent time.Duration, statements int) {
+	if t == nil {
+		return
+	}
+	t.database.Add(int64(spent))
+	t.statements.Add(int64(statements))
+}
+
+// AddPoolWait adds one wait for a pooled connection.
+func (t *Timing) AddPoolWait(waited time.Duration) {
+	if t != nil {
+		t.poolWait.Add(int64(waited))
+	}
+}
+
+// AddRosterWait adds one read of the listener's session list.
+func (t *Timing) AddRosterWait(waited time.Duration) {
+	if t != nil {
+		t.rosterWait.Add(int64(waited))
+	}
 }
 
 func (rec *recorder) WriteHeader(status int) {
@@ -273,6 +329,28 @@ func NoteSearch(ctx context.Context, key, shape string) {
 	rec.mu.Unlock()
 }
 
+// SearchShape returns the primary statement's shape for a diagnostic log.
+func SearchShape(ctx context.Context) string {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return ""
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	return rec.searchShape
+}
+
+// NoteSearchFallback records a second statement without replacing the primary shape.
+func NoteSearchFallback(ctx context.Context, fallback string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.searchFallback = fallback
+	rec.mu.Unlock()
+}
+
 // MarkClosedByClient reports whether the client of the request that w answers closed it before
 // its answer, and when it did, gives the request's line StatusClientClosed in place of the status
 // the request is answered with, whether that status was written before the close or after it.
@@ -305,10 +383,36 @@ func MarkClosedByClient(w http.ResponseWriter) bool {
 	}
 }
 
+// closedByClientMessage is the one debug line ClosedByClient writes for a request its client
+// closed.
+const closedByClientMessage = "dispatch: request closed by its client"
+
+// ClosedByClient reports whether err failed the request w answers because the request's own
+// client closed it before the answer (a page that navigated away, a closed tab, a search the bar
+// replaced): err is context.Canceled and the client ended the request (MarkClosedByClient). When
+// it did, the request's line says StatusClientClosed and one debug line stands in for the warning
+// or error line a failure writes. The caller still answers the request as it answers any other
+// failure, so a client that only half-closed its side and still reads gets the error rather than
+// an empty 200 that would read as success (net/http ends the request's context on that half-close
+// too). Any other failure that reaches a request its client also ended, as a dependency's answer
+// can land together with the close, is that failure and reports false; so does a cancel the client
+// did not cause - a handler's own context, the server's lifetime - which leaves the request's
+// context live, and a writer that hides the request's (api.keyedAnswer). The debug line carries no
+// part of err: its chain carries whatever the request wrapped it in, the caller's own identity
+// among it, and the request line already names the route and the caller (CodeQL
+// go/clear-text-logging).
+func ClosedByClient(w http.ResponseWriter, err error) bool {
+	if !errors.Is(err, context.Canceled) || !MarkClosedByClient(w) {
+		return false
+	}
+	slog.Debug(closedByClientMessage)
+	return true
+}
+
 func (rec *recorder) write(route string, r *http.Request, address string, elapsed time.Duration, aborted bool) {
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
-	searchKey, searchShape := rec.searchKey, rec.searchShape
+	searchKey, searchShape, searchFallback := rec.searchKey, rec.searchShape, rec.searchFallback
 	rec.mu.Unlock()
 	status := rec.status
 	switch {
@@ -323,6 +427,10 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 			status = http.StatusInternalServerError
 		}
 	}
+	// The four timings come right after bytes and before every field a line may leave out, on
+	// every line: a production look reads status, elapsed_ms and bytes as one run of adjacent
+	// fields (packages/dispatch/e2e/acceptance/priorities-production.sh), so nothing goes between
+	// them.
 	attrs := []any{
 		"method", clip(r.Method),
 		"route", route,
@@ -336,6 +444,10 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 		"status", status,
 		"elapsed_ms", elapsed.Milliseconds(),
 		"bytes", rec.written,
+		"db_ms", time.Duration(rec.timing.database.Load()).Milliseconds(),
+		"db_calls", rec.timing.statements.Load(),
+		"db_wait_ms", time.Duration(rec.timing.poolWait.Load()).Milliseconds(),
+		"roster_wait_ms", time.Duration(rec.timing.rosterWait.Load()).Milliseconds(),
 	}
 	if credential != "" {
 		attrs = append(attrs, "credential", credential)
@@ -345,6 +457,9 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	}
 	if searchShape != "" {
 		attrs = append(attrs, "search_shape", searchShape)
+	}
+	if searchFallback != "" {
+		attrs = append(attrs, "search_fallback", searchFallback)
 	}
 	if aborted {
 		attrs = append(attrs, "aborted", true)

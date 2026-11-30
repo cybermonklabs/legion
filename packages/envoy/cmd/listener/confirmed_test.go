@@ -515,8 +515,8 @@ func TestPublishRouteDoesNotForwardARepeatKeyItsHolderConfirmed(t *testing.T) {
 	deps := harness.publishDeps(t)
 	// The route's own confirmation record, as main makes it but on the clock the row holds: the
 	// repeat must find the first send's confirmation inside the record's ten minutes, and on the
-	// real clock a row slowed past them would forward the repeat again, a real-clock read
-	// INFRA-3149's R4 does not allow (heldSessionHarness names the ruling).
+	// real clock a row slowed past them, which a run's deadline leaves room for, would forward the
+	// repeat again.
 	deps.confirmed = dedupe.NewWithClock(10*time.Minute, held.Now)
 	t.Cleanup(deps.confirmed.Stop)
 	body := `{"topic":"` + contracts.RoleTopicPrefix + role + `","message":"once","idempotency_key":"repeat-1"}`

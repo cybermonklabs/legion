@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -25,23 +27,22 @@ import (
 // (linkedPullRequestTerms). pull_request_heads holds that head for every pull request Dispatch
 // has seen an event for, in any repository and by any author — not the merged population
 // delivery_pull_requests keeps — and the issue Dispatch's own attribution picks for it
-// (attribution.go): the first issue its ranked sources name that resolves to the repository the
-// pull request is in, and only where the head branch is in that same repository, never a fork's
-// (headAttribution). A child's pull request is attributed to the child, so it answers for the
-// child's own checks alone and never for a check of an issue above it.
+// (attribution.go): of the first of its ranked sources that names an issue, the first issue that
+// resolves to the repository the pull request is in, nobody where that source names none, and
+// only where the head branch is in that same repository, never a fork's (headAttribution). A
+// child's pull request is attributed to the child, so it answers for the child's own checks alone
+// and never for a check of an issue above it.
 //
 // Three writers keep it: the `pull_request` envelope (intake.go, every action), the read-through
 // made for a commit that is no head Dispatch knows (ReadThroughCommitPulls) — by a recorded
 // result, and by a writer's read of an issue's results for a `before_merge` result's commit, at
-// most once every CommitPullReadStaleAfter — and the reconcile's five-minute pass (reconcile.go),
-// which takes every open row read longer ago than PullRequestHeadStaleAfter (every open row at
-// every pass of one process, as far as the batch reaches, and as PullRequestHeadStaleAfter says
-// with several) and every merged row the rule this build judges by has not judged yet — one
-// offer per rule version (AttributionRuleVersion, ListStalePullRequestHeads). A read-only
-// caller's read of an issue's results reads GitHub the same way and writes nothing: it passes
-// GitHub's answer to the rest of its own request alone (ReadCommitPulls, HeadAnswers), and each
-// of the five reads of these rows on the results path runs its one statement over the stored rows
-// with that request's answers laid on (headsStatement).
+// most once every CommitPullReadStaleAfter — and the reconcile's pass (reconcile.go), which reads
+// a row only while it is unread, and once per rule version (ListStalePullRequestHeads, which
+// states the pass's limits). UpsertPullRequestHead says which writes leave a row unread; no timer
+// does. A read-only caller's read of an issue's results reads GitHub the same way and writes
+// nothing: it passes GitHub's answer to the rest of its own request alone (ReadCommitPulls,
+// HeadAnswers), and each of the five reads of these rows on the results path runs its one
+// statement over the stored rows with that request's answers laid on (headsStatement).
 //
 // A write that moves a row from one issue to another, or gives an unattributed row an issue, or
 // takes one away, appends AttributionEventType on the issue the row left and on the issue it
@@ -78,55 +79,90 @@ type PullRequestHead struct {
 	// the base branch held this commit (UpsertPullRequestHead).
 	MergeCommitSHA string
 	MergedAt       *time.Time
+	// FromEvent is whether State is GitHub's copy of the pull request at one event (a
+	// `pull_request` envelope), as against its answer to a read of the pull request now. Two
+	// events in one second can arrive in either order, and EventAt, GitHub's updated_at, counts
+	// whole seconds, so it cannot order their copies: such a copy no newer than the row settles
+	// no state it disagrees with, and is no read of the pull request (headLaidRules). The zero
+	// value is a read's. A read stores the state it read, except that one saying a merged row is
+	// not merged stores nothing (headWriteKeepsMerge); and one in the row's own second whose head
+	// or state differs from the row's leaves the row unread, unless it says merged
+	// (headReadConflict).
+	FromEvent bool
 }
 
-// PullRequestHeadState is the state a `pull_request` event leaves the row in: a pull request
-// that merged is merged, whatever the action, one that closed without merging is closed, and
-// every other action leaves it open. The merge is tested first: GitHub normalises every action
-// of a pull request, so a `labeled` or `edited` event on an already merged one must not store
-// its row as open again and put it back in the reconcile's stale list.
-func PullRequestHeadState(action string, merged bool) string {
+// PullRequestHeadState is the state a row stores for a pull request from GitHub's own word for
+// it: state is GitHub's `state` of the pull request, open or closed, and merged whether it
+// merged. A pull request that merged is merged, one that is closed without merging is closed,
+// and any other is open. The merge is tested first because GitHub calls a merged pull request
+// closed. Every writer passes GitHub's state, never an event's action (envelopeHeadState): GitHub
+// sends a `pull_request` event with every action on a pull request already closed — a label, an
+// edit, a lock, the auto-merge and merge-queue removals a close sets off — and an action names a
+// state only for opened, reopened and closed, so a state read from the action stores a closed pull
+// request as open again and makes it a subject of its issue's checks (headsAttributedQuery).
+func PullRequestHeadState(state string, merged bool) string {
 	if merged {
 		return "merged"
 	}
-	if action != "closed" {
-		return "open"
+	if state == "closed" {
+		return "closed"
 	}
-	return "closed"
+	return "open"
+}
+
+// envelopeHeadState is the state a `pull_request` envelope's head write stores
+// (PullRequestHeadState), and whether the envelope says it: from the pull request's state the
+// listener copied from the webhook (contracts' githubPayload). An envelope with no state is one
+// a listener published before it copied the field, which the stream can still hold, or
+// redeliver, when this build starts. Its merge, and its action where that is opened, reopened
+// or closed, still say the state. Any other action says nothing of it, and the write stores
+// open, as every build before this one did, without stating it: recordPullRequestHead stamps
+// no read for it, which leaves the row unread (UpsertPullRequestHead), so the guess holds only
+// until the reconcile's next pass reads the row.
+func envelopeHeadState(payload map[string]string) (state string, stated bool) {
+	merged := payload["merged"] == "true"
+	if given := payload["state"]; given != "" || merged {
+		return PullRequestHeadState(given, merged), true
+	}
+	switch payload["action"] {
+	case "closed":
+		return "closed", true
+	case "opened", "reopened":
+		return "open", true
+	}
+	return "open", false
 }
 
 // ErrHeadNotStored marks a failure that left a pull request's head row unwritten and that
 // making the same attempt again may get past, as against a failure to attribute one: nothing
-// else in Dispatch repairs a head row that was never stored — the reconcile's passes read the
-// rows that exist (ListStalePullRequestHeads), so a row no write ever made is offered to
-// nothing. The `pull_request` envelope's handler tests for it and hands the envelope back for
-// redelivery rather than acking it (Intake.handlePullRequestEnvelope, Intake.deliver), up to
-// headWriteMaxDeliveries deliveries of it, since both of the statements behind the write are
-// `on conflict … do update` and a redelivery writes the same pair.
+// else in Dispatch repairs a head row that write did not reach — the reconcile's passes read only
+// the rows a write left unread (ListStalePullRequestHeads), so a row no write ever made is offered
+// to nothing, and a row the write did not reach keeps the head of the write before it until the
+// pull request's next event. The `pull_request` envelope's handler tests for it and hands the
+// envelope back for redelivery rather than acking it (Intake.handlePullRequestEnvelope,
+// Intake.deliver), up to headWriteMaxDeliveries deliveries of it, since both of the statements
+// behind the write are `on conflict … do update` and a redelivery writes the same pair.
 //
 // It marks every database failure on the way to that write and not the write alone, because
-// they all end the same way and a connection-level outage reaches the earlier ones first. The
-// envelope's path to the write is one read and the write: the attribution's own read of the
-// issues its candidates name (headAttribution, through resolveAttributionCandidates). The
+// they all end the same way and a connection-level outage reaches the earlier ones first.
+// recordPullRequestHead's path to the write is one read and the write: the attribution's own read
+// of the issues its candidates name (headAttribution, through resolveAttributionCandidates). The
 // canonical name of the repository is no read (refs.Renames.Canonical, over the pairs the boot
-// read). A head row lost because Postgres refused that read is as lost as one lost at the
-// insert, so recordPullRequestHead marks both (markHeadNotStored).
+// read). A head row lost because Postgres refused that read is as lost as one lost at the insert,
+// so recordPullRequestHead marks it (markHeadNotStored). Before it, for an `edited` envelope of a
+// merged pull request, handlePullRequestEnvelope writes the forget of the delivery row's inputs
+// (ForgetAttributionInputs), and marks its failure the same way, so the envelope is handed back
+// before any head write and the redelivery makes both.
 //
-// One failure of that path is deliberately left unmarked, because no redelivery mends it. A
-// read of GitHub the App refused is answered by the reconcile's own next pass, and handing
-// every rate-limited envelope back would spend the whole limit over again — the rate limit is
-// the only refusal of GitHub that comes back as an error at all, since attributeHead logs
-// every other one at Debug and writes an incomplete row.
+// A read of GitHub the App refused, a rate limit included, is no failure of that path at all:
+// recordPullRequestHead writes the row from the envelope alone, as an incomplete write, which
+// leaves it unread for the reconcile's own next pass (UpsertPullRequestHead). Handing a
+// rate-limited envelope back instead would spend the limit over again on every redelivery.
 var ErrHeadNotStored = errors.New("the pull request's head row was not stored")
 
-// markHeadNotStored marks err as ErrHeadNotStored unless it is the one failure that sentinel's
-// doc comment leaves unmarked: a rate limit (githubapp.AsRateLimit). Everything else the steps
-// before the head write answer is Postgres refusing a read, which is the fault the sentinel is
-// for.
+// markHeadNotStored marks err, a failure of Postgres on the way to the head write, as
+// ErrHeadNotStored.
 func markHeadNotStored(err error) error {
-	if _, limited := githubapp.AsRateLimit(err); limited {
-		return err
-	}
 	return fmt.Errorf("%w: %w", ErrHeadNotStored, err)
 }
 
@@ -139,23 +175,45 @@ func markHeadNotStored(err error) error {
 //
 // Only a write that read every attribution source may replace the row's issue
 // (AttributionComplete); an incomplete one leaves issue_key and attribution_source exactly as
-// they stand. Two writes are incomplete: one whose payload named no head repository, which
-// cannot tell a branch of this repository from a fork's and so attributes nobody, and one whose
-// commit-message read failed with anything but a rate limit (attributeHead). Either would
-// otherwise delete an attribution an earlier, fuller read made — on a merged row for good,
-// since the reconcile's merged arm takes a merged row only until the current rule has judged it
-// (ListStalePullRequestHeads) and a complete write judges it, so that issue's results at its
-// own merged head would stand at no basis for ever. An incomplete write never carries an issue of
-// its own, so keeping the stored pair costs it nothing. A write that did read every source and
-// found nobody is complete, and clears: GitHub's answer is the whole truth about the row.
+// they stand. Three writes are incomplete: one whose payload named no head repository, which
+// cannot tell a branch of this repository from a fork's and so attributes nobody; one whose
+// commit-message read failed, which for an envelope includes a rate limit (recordPullRequestHead)
+// and for the reconcile's refresh does not, since a rate limit stops its batch and writes nothing
+// (attributeHead); and an envelope whose body the listener cut, which attributes nothing
+// (recordPullRequestHead). Each saw less of the pull request than the read that stored the row's
+// issue may have, so it never replaces that issue, and the issue's results at its head keep their
+// basis until a full read decides. An incomplete write never carries an issue of its own, so
+// keeping the stored pair costs it nothing.
+// A write that did read every source and found nobody is complete, and clears: GitHub's answer is
+// the whole truth about the row.
 //
-// A write carrying no read time leaves the row's checked_at as it was: nulling it would hand a
-// row the reconcile has just read back to the next batch (ListStalePullRequestHeads orders the
-// never-read first), which is why an incomplete write is held off the attribution rather than
-// sent round again. attribution_rule is kept by the same test, and it is the other half of the
-// merged arm's bound: a write that did not read GitHub leaves the stored rule alone, so a
-// merged row an incomplete envelope wrote is still offered to the current rule, while a refresh
-// that did read GitHub ends that offer whether or not it could attribute the row. The rule
+// Every write replaces the row's read time with its own: checked_at becomes the time of the read
+// the write carries, and none where it carries none. A row with none is unread, and the reconcile
+// reads it at its next pass, an open row and a merged one alike, whatever its issue
+// (ListStalePullRequestHeads); no pass reads a row a read has stamped. This is the one list of
+// what leaves a row unread, and every other passage cites this function:
+//
+//   - a write that carries no read: an envelope or a read-through that did not read every
+//     attribution source (AttributionComplete above), and an envelope that does not say the
+//     pull request's state (envelopeHeadState);
+//   - an event's copy no newer than the row that says open where the row says closed, closed
+//     where it says open, or another head: two copies of one second delivered in the other
+//     order cannot be ordered (headLaidRules);
+//   - a read of GitHub in the row's own second whose head or state differs from the row's, unless
+//     it says merged: it may have been answered before the event the row holds (headReadConflict);
+//   - an issue write that adds or removes a link to the pull request's URL, which no GitHub event
+//     reports (LeaveLinkedHeadsUnread).
+//
+// The reconcile's refresh (RefreshPullRequestHead) stamps every other read it makes, one whose
+// commit messages could not be read included, which keeps such a row from coming back every pass.
+// An event's copy no newer than the row that agrees with its state and its head keeps the row's
+// read time, complete or not. Keeping an earlier read's time over a write that carried none
+// instead kept that read's issue, or a state an envelope only guessed, on the row for good, since
+// nothing offered it again. No write un-merges a merged row (headWriteKeepsMerge).
+//
+// attribution_rule follows checked_at, and it is the bound of the reconcile's rule arm: a
+// write carrying no read time leaves the stored rule alone, while a refresh that did read GitHub
+// ends the row's offer to the current rule whether or not it could attribute it. The rule
 // written is AttributionRuleVersion, bound here and carried in no field of PullRequestHead, so
 // every write stamps the rule this build judges by and no writer can leave a row claiming a
 // rule that never judged it. An insert writes it outright: a row this build has just made was
@@ -224,17 +282,7 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 	if err != nil {
 		return fmt.Errorf("%w: open the write of the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
 	}
-	// The rollback runs on a context of its own, not the caller's: the caller's is cancelled
-	// exactly when the rollback matters — a webhook consumer shutting down mid-write, a results
-	// read whose browser went away — and pgx answers a rollback on a cancelled context by
-	// destroying the connection instead of returning it to the pool, which leaves a backend on
-	// the database for as long as the process lives (api/duplicates.go makes the same argument
-	// for its own read). A commit that already ran absorbs this one (store.Pool's trackedTx).
-	defer func() {
-		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), headWriteRollback)
-		defer cancel()
-		_ = tx.Rollback(rollback)
-	}()
+	defer rollbackOnItsOwnContext(ctx, tx)
 	var left *string
 	if records {
 		if left, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
@@ -361,44 +409,165 @@ func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int
 	return issue, nil
 }
 
-// headWriteRollback bounds the rollback of that transaction, which runs on a context of its
-// own and so is bounded by nothing else. Two seconds is longer than the one statement each
-// rollback here can be undoing and far inside any caller's own patience.
-const headWriteRollback = 2 * time.Second
+// ownContextRollbackBound bounds a rollback rollbackOnItsOwnContext runs, which runs on a context
+// of its own and so is bounded by nothing else. A rollback discards what its transaction wrote
+// without undoing it statement by statement, and two seconds is far inside any caller's own
+// patience.
+const ownContextRollbackBound = 2 * time.Second
+
+// rollbackOnItsOwnContext rolls tx back on a context of its own, not the caller's: the caller's
+// is cancelled exactly when the rollback matters — a webhook consumer shutting down mid-write, a
+// results read whose browser went away — and pgx answers a rollback on a cancelled context by
+// destroying the connection instead of returning it to the pool, which leaves a backend on the
+// database for as long as the process lives (api/duplicates.go makes the same argument for its
+// own read). A commit that already ran absorbs this one (store.Pool's trackedTx).
+func rollbackOnItsOwnContext(ctx context.Context, tx pgx.Tx) {
+	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), ownContextRollbackBound)
+	defer cancel()
+	_ = tx.Rollback(rollback)
+}
 
 // headLaidColumns is the columns of a pull_request_heads row that the reads of the results path
 // read besides its key, (repo, number), in the order headLaidRules writes them.
 const headLaidColumns = `head_sha, base_ref, state, issue_key, event_at, checked_at, head_ref, merge_commit_sha, merged_at, attribution_rule`
 
+// headComparisons is how a caller of headLaidRules compares a write with the row it lands on, over
+// its own columns, given once: headColumn and stateColumn are the columns both sides hold the head
+// and the state in, never null, and merged is the state column's value for a merged pull request.
+// The writer compares its own columns (upsertHeadQuery); the read-only caller, which carries its
+// text columns by place, compares the codes it carries for the head and the state
+// (answeredHeadsRelation, headStateCode).
+type headComparisons struct {
+	headColumn, stateColumn, merged string
+}
+
 // headLaidRules is upsertHeadRow's rule for each of headLaidColumns, one expression a column, in
-// their order: stored is the row a write lands on and excluded the row it writes, as `on conflict
-// … do update` names them, and complete is the SQL that says whether the write read every
-// attribution source (PullRequestHead.AttributionComplete). The commit, the base branch and the
-// state are the write's; the issue is the write's only where it read every source; and a time the
-// write carries none of keeps the row's. upsertHeadRow's `do update set` runs them, and so does a
-// read-only caller's read as it lays each answer of its request on the stored row
-// (answeredHeadsRelation), so the two lay one answer one way.
-func headLaidRules(complete, hasMerge string) []string {
+// their order, and beside them the guard a write applies under: stored is the row a write lands on
+// and excluded the row it writes, as `on conflict … do update` names them, and complete is the SQL
+// that says whether the write read every attribution source (PullRequestHead.AttributionComplete).
+// The commit and the base branch are the write's; the issue is the write's only where it read
+// every source; the read time is the write's, none included, except where UpsertPullRequestHead's
+// list of unread rows says otherwise: an event's copy no newer than the row that agrees with it
+// keeps the row's, and a conflict the list names leaves none; and any other time the write carries
+// none of keeps the row's. The guard is the event-time guard (headWriteApplies) and the refusal of
+// an un-merge (headWriteKeepsMerge). upsertHeadRow's `do update set` runs the rules under the
+// guard, and so does a read-only caller's read as it lays each answer of its request on the stored
+// row (answeredHeadsRelation). Each builds them here from its own comparisons alone, compare, so
+// the two lay one answer one way.
+//
+// The state is the write's, except where it is an event's copy of the pull request: fromEvent is
+// the SQL that says so (PullRequestHead.FromEvent), and every write it does not say is one is a
+// read of GitHub (headReadConflict). It is empty for a caller whose every write is a read — the
+// read-only caller's, whose answers are reads, which carries the state by place and compares it
+// through state_code. An event's copy is the pull request as it stood at that
+// event, and its event time counts whole seconds, so a copy at the row's own event time, or one
+// that carries no time or lands on a row that holds none, may be older than the copy the row
+// holds. Such a copy no newer than the row that says open where the row says closed, or closed
+// where it says open, cannot be ordered against the row's: that write stores open with no read
+// time, and the reconcile reads the pull request at its next pass (ListStalePullRequestHeads) and
+// stores GitHub's state. Of the two, open is the state the reconcile reads, and only while a write
+// leaves the row unread: a closed row is never read again, so a stale copy that closed an open
+// pull request would take it out of its issue's checks for good, while one left open holds those
+// checks back only until that read. That read comes wherever such a write is made: the intakes
+// alone store an event's copy, and they are idle without the GitHub App client the reconcile
+// reads with (startIntakes, Reconcile.HasApp). A copy that says merged is no disagreement, since
+// a merge is final and so newer than any copy that says otherwise. A copy no newer than the row
+// that agrees with its state and its head is no read either, so it leaves the row's read time and
+// the rule that judged it, and a row such a conflict left due stays due however often the copy is
+// delivered again. One that names another head cannot be ordered against the row's head either:
+// two copies of one second delivered in the other order write the older head over the newer one,
+// since the event-time guard applies a copy of the row's own second (headWriteApplies). So it
+// leaves the row unread, and the next pass reads the head GitHub holds; stamped, the older head
+// would stand until the pull request's next event. A write that says a merged row is not merged
+// changes nothing at all (headWriteKeepsMerge), so these rules never meet a merged row with
+// another state.
+func headLaidRules(complete, hasMerge, fromEvent string, compare headComparisons) (rules []string, guard string) {
+	rowState, writeState := "stored."+compare.stateColumn, "excluded."+compare.stateColumn
+	headDiffers := "excluded." + compare.headColumn + " <> stored." + compare.headColumn
+	stateDiffers := writeState + " <> " + rowState
+	writeMerged := writeState + " = " + compare.merged
+	isRead := "true"
+	if fromEvent != "" {
+		isRead = "not " + fromEvent
+	}
+	readConflict := headReadConflict(isRead, writeMerged, headDiffers, stateDiffers)
+	guard = headWriteApplies + " and " + headWriteKeepsMerge(rowState+" = "+compare.merged, writeMerged)
+	state := "excluded.state"
+	checked := "case when " + readConflict + " then null else excluded.checked_at end"
+	rule := "case when excluded.checked_at is null then stored.attribution_rule else excluded.attribution_rule end"
+	if fromEvent != "" {
+		noNewer := "(" + fromEvent + " and not coalesce(excluded.event_at > stored.event_at, false))"
+		unordered := "(" + noNewer + " and " + stateDiffers + " and " + writeState + " <> " + compare.merged + ")"
+		state = "case when " + unordered + " then 'open' else excluded.state end"
+		moved := "(" + noNewer + " and " + headDiffers + ")"
+		checked = "case when " + unordered + " or " + moved + " or " + readConflict + " then null when " + noNewer + " then stored.checked_at else excluded.checked_at end"
+		rule = "case when " + noNewer + " or excluded.checked_at is null then stored.attribution_rule else excluded.attribution_rule end"
+	}
 	return []string{
-		"excluded.head_sha", "excluded.base_ref", "excluded.state",
+		"excluded.head_sha", "excluded.base_ref", state,
 		"case when " + complete + " then excluded.issue_key else stored.issue_key end",
 		"coalesce(excluded.event_at, stored.event_at)",
-		"coalesce(excluded.checked_at, stored.checked_at)",
+		checked,
 		"excluded.head_ref",
 		"case when " + hasMerge + " then excluded.merge_commit_sha else stored.merge_commit_sha end",
 		"coalesce(excluded.merged_at, stored.merged_at)",
-		"case when excluded.checked_at is null then stored.attribution_rule else excluded.attribution_rule end",
-	}
+		rule,
+	}, guard
+}
+
+// headReadConflict is the rule for a read of GitHub that lands in the row's own second, over stored
+// and excluded as headLaidRules names them. GitHub's updated_at counts whole seconds, a read's as an
+// event's, so such a read may have been answered before the event the row holds. Where its head or
+// its state differs from the row's, it leaves the row unread, so the next pass reads the pull
+// request again if the read left it open. A read that says merged is no conflict, since a merge is
+// final.
+//
+// A read that says closed over an open row stores closed, and no pass reads a closed row: a refresh
+// answered between a close and a reopen of one second leaves the row closed, out of its issue's
+// checks, until the pull request's next event (ListStalePullRequestHeads states it among the
+// limits). Storing open instead would read again, at every pass, a pull request GitHub keeps
+// answering closed in that second.
+//
+// isRead is the SQL that the write is a read; merged is the SQL that it says merged; headDiffers
+// and stateDiffers say whether its head and its state differ from the row's. headLaidRules builds
+// all four from its caller's comparisons, and is its one caller.
+func headReadConflict(isRead, merged, headDiffers, stateDiffers string) string {
+	return "(" + isRead + " and excluded.event_at = stored.event_at and not " + merged +
+		" and (" + headDiffers + " or " + stateDiffers + "))"
+}
+
+// headWriteKeepsMerge is the refusal of any write that says a merged row is not merged, which
+// headLaidRules puts in the guard of both upsertHeadRow and a read-only caller's laying, beside the
+// event-time guard (headWriteApplies); upsertHeadQuery says why. storedMerged and excludedMerged
+// say whether the row and the write say merged, which headLaidRules builds from its caller's
+// comparisons.
+func headWriteKeepsMerge(storedMerged, excludedMerged string) string {
+	return "not (" + storedMerged + " and not " + excludedMerged + ")"
 }
 
 // headWriteApplies is upsertHeadRow's event-time guard, over stored and excluded as headLaidRules
 // names them: a write applies unless it carries an event older than the one the row holds. A
-// read-only caller's read tests it as it lays an answer of its request on the stored row, and
+// write at the row's own event time applies, since GitHub's updated_at counts whole seconds and
+// two events of one second are both news; headLaidRules says what such a write's state settles.
+// A read-only caller's read tests it as it lays an answer of its request on the stored row, and
 // keeps the row as it stands where it is false (answeredHeadsRelation).
 const headWriteApplies = `(excluded.event_at is null or stored.event_at is null or excluded.event_at >= stored.event_at)`
 
+// upsertHeadRules and upsertHeadGuard are headLaidRules over the writer's own columns, for
+// upsertHeadQuery.
+var upsertHeadRules, upsertHeadGuard = headLaidRules("$13::boolean", "excluded.merge_commit_sha <> ''", "$17::boolean",
+	headComparisons{headColumn: "head_sha", stateColumn: "state", merged: "'merged'"})
+
 // upsertHeadQuery is upsertHeadRow's statement: its parameters are the head's columns in the
-// order of the insert, then $13 the attribution's completeness and $14 AttributionRuleVersion.
+// order of the insert, then $13 the attribution's completeness, $14 AttributionRuleVersion, $15
+// and $16 the merge commit and time, and $17 whether the state is an event's copy (FromEvent).
+//
+// Besides the event-time guard, it refuses any write that says a merged row is not merged. A merge
+// is final and every later event and read says merged, so such a write is from before the merge:
+// an event's copy at the merge's own second (a redelivered unmerged close, a label applied just
+// before the merge), or a read GitHub answered before it. None of its facts is the merged pull
+// request's: its head is not the final head, and it judged nothing, so a merged row an older rule
+// judged stays offered to the reconcile.
 var upsertHeadQuery = `
 	insert into pull_request_heads as stored (
 		repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
@@ -406,12 +575,12 @@ var upsertHeadQuery = `
 	)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $14, $15, $16)
 	on conflict (repo, number) do update set
-		(` + headLaidColumns + `) = (` + strings.Join(headLaidRules("$13::boolean", "excluded.merge_commit_sha <> ''"), ", ") + `),
+		(` + headLaidColumns + `) = (` + strings.Join(upsertHeadRules, ", ") + `),
 		attribution_source = case when $13::boolean
 			then excluded.attribution_source else stored.attribution_source end,
 		title = excluded.title,
 		url = excluded.url
-	where ` + headWriteApplies
+	where ` + upsertHeadGuard
 
 // upsertHeadRow is the head row's own statement (upsertHeadQuery), which UpsertPullRequestHead's
 // doc comment explains in full: it is here, on a refs.Execer — the pool, or a transaction already
@@ -419,10 +588,11 @@ var upsertHeadQuery = `
 // transaction where the merge's branch answer, the attribution's own events, or both go with
 // it.
 //
-// It answers whether the write applied: false where the event-time guard (headWriteApplies) left
-// the row exactly as it was, which is the one way this statement writes nothing and reports no
-// error. Only an applied write can have moved the row's attribution, so that is what
-// UpsertPullRequestHead tests before it appends an event.
+// It answers whether the write applied: false where the event-time guard (headWriteApplies), or
+// the refusal of a write that says a merged row is not merged (headWriteKeepsMerge), left the row
+// exactly as it was, which are the ways this statement writes nothing and reports no error. Only
+// an applied write can have moved the row's attribution, so that is what UpsertPullRequestHead
+// tests before it appends an event.
 //
 // The merge commit and the merge time are written only for a merged row, and a write that
 // carries neither keeps what the row holds: an envelope of the release before this one carries
@@ -438,7 +608,7 @@ func upsertHeadRow(ctx context.Context, db refs.Execer, head PullRequestHead) (b
 	tag, err := db.Exec(ctx, upsertHeadQuery,
 		head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
 		head.IssueKey, head.AttributionSource, head.Title, head.URL, head.EventAt, head.CheckedAt,
-		head.AttributionComplete, AttributionRuleVersion, mergeCommit, mergedAt,
+		head.AttributionComplete, AttributionRuleVersion, mergeCommit, mergedAt, head.FromEvent,
 	)
 	if err != nil {
 		return false, fmt.Errorf("%w: store the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
@@ -605,10 +775,15 @@ const storedHeadsRelation = `pull_request_heads (repo, number, ` + headLaidColum
 //   - laid_heads lays each kept pull request's answers on its stored row in turn, by upsertHeadRow's
 //     own rules: the row stored for the pull request under the canonical name its answers carry,
 //     read once by its key, and then, with no row stored, the answer as the insert writes it, and
-//     with a row, headLaidRules where the event-time guard holds (headWriteApplies) and the row as
-//     it stands where it does not, each column in one expression, so a step is one row made from
-//     the row before it. So two answers of one request for one pull request give what the upsert
-//     gives when it stores both in turn. Each row names the place of the answer it lays next
+//     with a row, headLaidRules where the writer's guard holds (headWriteApplies and
+//     headWriteKeepsMerge) and the row as it stands where it does not, each column in one
+//     expression, so a step is one row made from the row before it. So two answers of one request
+//     for one pull request give what the upsert gives when it stores both in turn. The guard and the
+//     rule for a read of the row's own second (headReadConflict) compare heads and states, which a
+//     step carries by place, so each row also carries head_code and state_code, the codes of its
+//     head and its state (HeadAnswers.Add): the stored row's from its own head, looked up once
+//     among the answers' heads, 0 where no answer names it, and from its state (storedStateCode).
+//     Each row names the place of the answer it lays next
 //     (next_place, 0 after the last). The rules carry each text column over and never read it, so
 //     a row holds in each text column the place of the answer whose value it is, or 0 for the
 //     stored row's (carried along beside it, as stored_head_sha and the like), and a step reads
@@ -648,15 +823,23 @@ func answeredHeadsRelation(first int, keeps string) string {
 	// laid row gives it to the read (laid): a text column by place, beside the stored row's value
 	// (stored, carried), and every other by value.
 	columns := strings.Split(headLaidColumns, ", ")
-	rules := headLaidRules("excluded.complete", "excluded.has_merge_commit")
+	rules, guard := headLaidRules("excluded.complete", "excluded.has_merge_commit", "", headComparisons{
+		headColumn: "head_code", stateColumn: "state_code", merged: strconv.Itoa(int(headStateCode("merged"))),
+	})
+	applies := "(" + guard + ")"
+	// lay is one column of a step's row: the answer's where no row is stored, rule where the guard
+	// holds, and the row's as it stands where it does not.
+	lay := func(column, rule string) string {
+		return fmt.Sprintf("case when not stored.found then excluded.%s when %s then %s else stored.%s end",
+			column, applies, rule, column)
+	}
 	started := make([]string, len(columns))
-	excluded := make([]string, len(columns), len(columns)+2)
+	excluded := make([]string, len(columns), len(columns)+4)
 	laying := make([]string, len(columns))
 	laid := make([]string, len(columns))
 	var storedNames, stored, carried []string
 	for index, column := range columns {
-		laying[index] = fmt.Sprintf("case when not stored.found then excluded.%s when %s then %s else stored.%s end",
-			column, headWriteApplies, rules[index], column)
+		laying[index] = lay(column, rules[index])
 		if arrayOf[column].kind == "text" {
 			started[index] = "0::bigint"
 			excluded[index] = "stored.next_place as " + column
@@ -672,7 +855,17 @@ func answeredHeadsRelation(first int, keeps string) string {
 		laid[index] = "laid." + column
 	}
 	excluded = append(excluded, arrayOf["complete"].at("stored.next_place")+" as complete",
-		arrayOf["has_merge_commit"].at("stored.next_place")+" as has_merge_commit")
+		arrayOf["has_merge_commit"].at("stored.next_place")+" as has_merge_commit",
+		arrayOf["head_code"].at("stored.next_place")+" as head_code",
+		arrayOf["state_code"].at("stored.next_place")+" as state_code")
+	startedCodes := "coalesce((select code.head_code from unnest(" + arrayOf["head_sha"].sql() + ", " +
+		arrayOf["head_code"].sql() + ") as code (head_sha, head_code) where code.head_sha = stored.head_sha limit 1), 0), " +
+		storedStateCode("stored.state")
+	// A code is laid by its column's rule, which for a read is the write's own value.
+	if rules[slices.Index(columns, "head_sha")] != "excluded.head_sha" || rules[slices.Index(columns, "state")] != "excluded.state" {
+		panic("answeredHeadsRelation: a read's head or state rule is no longer the write's own value, so head_code and state_code no longer follow it")
+	}
+	layingCodes := lay("head_code", "excluded.head_code") + ", " + lay("state_code", "excluded.state_code")
 	// unnest is the answers as rows, with only the columns names lists, and their places.
 	unnest := func(names ...string) string {
 		arrays := make([]string, len(names))
@@ -706,15 +899,17 @@ func answeredHeadsRelation(first int, keeps string) string {
 	` + keptPulls + `answer_places as materialized (
 		select array_agg(answer.next_place order by answer.place) as next_places from answered_heads answer
 	),
-	laid_heads (repo, number, next_place, found, ` + headLaidColumns + `, ` + strings.Join(storedNames, ", ") + `) as (
-		select answer.repo, answer.number, answer.place, stored.repo is not null, ` + strings.Join(started, ", ") + `,
+	laid_heads (repo, number, next_place, found, head_code, state_code, ` + headLaidColumns + `, ` + strings.Join(storedNames, ", ") + `) as (
+		select answer.repo, answer.number, answer.place, stored.repo is not null, ` + startedCodes + `,
+			` + strings.Join(started, ", ") + `,
 			` + strings.Join(stored, ", ") + `
 		from answered_heads answer
 		left join public.pull_request_heads stored on stored.repo = answer.repo and stored.number = answer.number
 		where answer.step = 1 and ` + kept + `
 		union all
 		select stored.repo, stored.number, (select places.next_places from answer_places places)[stored.next_place],
-			true, ` + strings.Join(laying, ",\n\t\t\t") + `,
+			true, ` + layingCodes + `,
+			` + strings.Join(laying, ",\n\t\t\t") + `,
 			` + strings.Join(carried, ", ") + `
 		from laid_heads stored
 		cross join lateral (select ` + strings.Join(excluded, ", ") + `) excluded
@@ -746,8 +941,10 @@ func answeredHeadsRelation(first int, keeps string) string {
 type HeadAnswers struct {
 	columns answerColumns
 	merges  []PullRequestHead
-	// last is the place in columns of the last answer held for each pull request (Add).
-	last map[pullRequestKey]int
+	// runs is each pull request's heldRun (Add).
+	runs map[pullRequestKey]heldRun
+	// headCodes is the code of each head the answers name, 1 for the first named (Add).
+	headCodes map[string]int32
 }
 
 // pullRequestKey is one pull request as pull_request_heads keys its row: the repository, as
@@ -755,6 +952,12 @@ type HeadAnswers struct {
 type pullRequestKey struct {
 	repo   string
 	number int
+}
+
+// heldRun is the last answer HeadAnswers holds for one pull request, by its place in the columns,
+// and how many answers the run of equal answers it ends holds, one to three (HeadAnswers.Add).
+type heldRun struct {
+	place, held int
 }
 
 // answerColumns is the answers column by column, in the order the request read them, as
@@ -765,7 +968,7 @@ type pullRequestKey struct {
 // (answerArray.present).
 type answerColumns struct {
 	repo, headSHA, baseRef, state, headRef, mergeCommit []string
-	number, attributionRule                             []int32
+	number, attributionRule, headCode, stateCode        []int32
 	issueKey, renamedFrom                               []*string
 	complete, hasMerge                                  []bool
 	eventAt, checkedAt, mergedAt                        moments
@@ -791,6 +994,27 @@ var answerArrays = [...]answerArray{
 	{"head_ref", "text", ""}, {"merge_commit_sha", "text", ""},
 	{"merged_at", "timestamptz", "has_merged_at"}, {"has_merged_at", "boolean", ""},
 	{"attribution_rule", "integer", ""}, {"has_merge_commit", "boolean", ""},
+	{"head_code", "integer", ""}, {"state_code", "integer", ""},
+}
+
+// headStates is each state a head row stores, its code its place plus one: the state codes
+// answeredHeadsRelation compares states by (state_code), as HeadAnswers.Add codes an answer's
+// state and storedStateCode a stored row's.
+var headStates = [...]string{"open", "closed", "merged"}
+
+// headStateCode is state's code (headStates), 0 for a state it does not name.
+func headStateCode(state string) int32 {
+	return int32(slices.Index(headStates[:], state) + 1)
+}
+
+// storedStateCode is the SQL of headStateCode over the state column, 0 for a state headStates does
+// not name, a missing row's null included.
+func storedStateCode(column string) string {
+	code := "case " + column
+	for index, state := range headStates {
+		code += fmt.Sprintf(" when '%s' then %d", state, index+1)
+	}
+	return code + " else 0 end"
 }
 
 // sql is the array as answeredHeadsRelation's terms read it: from the one row of its answers
@@ -815,14 +1039,22 @@ func (a answerArray) at(place string) string {
 // stores all the same (ReadThroughCommitPulls).
 //
 // A head equal in every column but checked_at to the last answer held for its pull request
-// (answerColumns.equalsButCheckedAt) replaces that answer rather than following it: the answer
-// held takes the head's checked_at, where the head carries one. A writer's upserts of the two
-// leave the row as one upsert of the answer so replaced does: the event-time guard lets the second
-// through on the event time it let the first through on, every other column it writes is the
-// same, and checked_at is the second's where it carries one (headLaidRules). So a run of equal
-// answers, which every result commit behind one pull request's head makes, is laid on as one, and
-// the cost of laying a request's answers grows with its distinct answers alone (plan D33). The
+// (answerColumns.equalsButCheckedAt) repeats it. A writer's upserts of such a run leave the row's
+// read time as the run's last answer leaves it, and its rule as AttributionRuleVersion where any
+// answer of the run carried a read time (headLaidRules). The event-time guard and the refusal of
+// an un-merge let each answer through, or refuse each, as they let the first; the first may meet a
+// row of its own second that it disagrees with, which leaves the row unread (headReadConflict);
+// every answer after it meets the first's own facts, so it disagrees with nothing, and its read
+// time is its own. So the run is held as at most three answers: the first; then one answer whose
+// read time each later repeat replaces, so it carries the last repeat's; and a third only where
+// that second answer carries a read time and a repeat carries none, so the read time that raised
+// the rule is not lost, after which each repeat replaces the third's. A run of equal answers,
+// which every result commit behind one pull request's head makes, is so laid on as at most three,
+// and the cost of laying a request's answers grows with its distinct answers alone (plan D33). The
 // merge of each head is kept all the same, as a writer's store of it writes its branch answer.
+// Each answer carries the code of its head, one code for each head the request's answers name, and
+// of its state (headStateCode), which answeredHeadsRelation compares where a step carries the head
+// and the state by place.
 func (a *HeadAnswers) Add(pulls CommitPulls) {
 	c := &a.columns
 	for _, head := range pulls.Heads {
@@ -838,16 +1070,25 @@ func (a *HeadAnswers) Add(pulls CommitPulls) {
 			renamedFrom = &under
 		}
 		pull := pullRequestKey{repo: head.Repo, number: head.Number}
-		if last, held := a.last[pull]; held && c.equalsButCheckedAt(last, head, renamedFrom) {
-			if head.CheckedAt != nil {
-				c.checkedAt.set(last, *head.CheckedAt)
+		run, known := a.runs[pull]
+		held := 1
+		if known && c.equalsButCheckedAt(run.place, head, renamedFrom) {
+			appends := run.held == 1 || (run.held == 2 && c.checkedAt.present[run.place] && head.CheckedAt == nil)
+			if !appends {
+				c.checkedAt.set(run.place, head.CheckedAt)
+				continue
 			}
-			continue
+			held = run.held + 1
 		}
-		if a.last == nil {
-			a.last = map[pullRequestKey]int{}
+		if a.runs == nil {
+			a.runs, a.headCodes = map[pullRequestKey]heldRun{}, map[string]int32{}
 		}
-		a.last[pull] = len(c.repo)
+		a.runs[pull] = heldRun{place: len(c.repo), held: held}
+		headCode, coded := a.headCodes[head.HeadSHA]
+		if !coded {
+			headCode = int32(len(a.headCodes) + 1)
+			a.headCodes[head.HeadSHA] = headCode
+		}
 		c.repo = append(c.repo, head.Repo)
 		c.number = append(c.number, int32(head.Number))
 		c.headSHA = append(c.headSHA, head.HeadSHA)
@@ -863,6 +1104,8 @@ func (a *HeadAnswers) Add(pulls CommitPulls) {
 		c.attributionRule = append(c.attributionRule, int32(AttributionRuleVersion))
 		c.hasMerge = append(c.hasMerge, head.MergeCommitSHA != "")
 		c.renamedFrom = append(c.renamedFrom, renamedFrom)
+		c.headCode = append(c.headCode, headCode)
+		c.stateCode = append(c.stateCode, headStateCode(head.State))
 	}
 }
 
@@ -911,9 +1154,12 @@ func (m *moments) add(moment *time.Time) {
 	m.times, m.present = append(m.times, held), append(m.present, moment != nil)
 }
 
-// set makes moment the time of the answer at place.
-func (m *moments) set(place int, moment time.Time) {
-	m.times[place], m.present[place] = moment, true
+// set makes moment the time of the answer at place, nil where the answer carries none.
+func (m *moments) set(place int, moment *time.Time) {
+	m.times[place], m.present[place] = time.Time{}, moment != nil
+	if moment != nil {
+		m.times[place] = *moment
+	}
 }
 
 // at is the time of the answer at place, and nil where it carries none.
@@ -937,6 +1183,7 @@ func (a HeadAnswers) args() []any {
 		c.repo, c.number, c.headSHA, c.baseRef, c.state, c.issueKey, c.complete, c.eventAt.times, c.checkedAt.times,
 		c.renamedFrom, c.eventAt.present, c.checkedAt.present,
 		c.headRef, c.mergeCommit, c.mergedAt.times, c.mergedAt.present, c.attributionRule, c.hasMerge,
+		c.headCode, c.stateCode,
 	}
 }
 
@@ -1060,10 +1307,11 @@ var newestPullRequestHeadRead = newHeadsStatement("", newestPullRequestHeadQuery
 
 // HeadStoredAt reports whether sha is the head of an open or merged pull request stored for
 // repoFull, whatever issue it is attributed to: whether Dispatch holds a pull request at that
-// commit that its own passes keep reading. It is a weaker question than HeadAttributedTo's and
-// it is asked for another purpose — the results read asks it before it reads GitHub for a commit,
-// since a commit such a row already heads is one the reconcile re-reads and a read from there
-// repairs nothing (api/results_comparison.go, comparisonReader.readThroughHead).
+// commit, a row the pull request's own events keep current and the reconcile reads whenever a
+// write leaves it unread. It is a weaker question than HeadAttributedTo's and it is asked for
+// another purpose — the results read asks it before it reads GitHub for a commit, since a read
+// from there repairs nothing about a commit such a row already heads
+// (api/results_comparison.go, comparisonReader.readThroughHead).
 //
 // A closed-unmerged row is counted for nothing, as HeadAttributedTo counts it for nothing: it
 // is no basis a result stands at, the reconcile keeps no such row in its passes
@@ -1125,44 +1373,67 @@ const headStoredAtAnswers = `lower(answer.repo) = lower($1) and answer.head_sha 
 // head is commit $2.
 const headsStoredAtCommit = `select repo, number from public.pull_request_heads where lower(repo) = lower($1) and head_sha = $2`
 
-// PullRequestHeadStaleAfter is how long an open pull request's row may go unread before the
-// reconcile reads it again.
-//
-// The bound is duty.LeasePeriod(ReconcileInterval), ReconcileInterval less a tenth of it: the
-// shortest wait the reconcile leaves after a pass, whose waits are drawn in
-// (ReconcileInterval - ReconcileInterval/10, ReconcileInterval] (duty.RunJittered,
-// duty.JitteredWithin). A row a pass reads is stamped (checked_at) no later than that pass ends.
-// With one process the next pass starts more than this bound after that end, so every pass
-// re-reads every open row the pass before it read, as far as the batch reaches. With several
-// processes serving one database the next pass can be another process's, starting less than this
-// bound after the read, and it leaves the row as fresh. The first pass that starts more than this
-// bound after the read reads it, and the deployment's passes come at most ReconcileInterval
-// apart, so two reads of an open row are at most about this bound plus ReconcileInterval apart,
-// nine and a half minutes, plus the passes' own run time. A bound of the whole ReconcileInterval
-// would leave such a row not yet due at one process's next pass whenever that pass's wait, with
-// the time the pass before ran on after the read, came to five minutes or less, which a quick pass
-// almost always does, and the row would wait for the pass after: about ten minutes between two
-// reads of it rather than five.
-var PullRequestHeadStaleAfter = duty.LeasePeriod(ReconcileInterval)
-
-// PullRequestHeadBatch is how many rows the reconcile reads again in one pass.
+// PullRequestHeadBatch is how many rows the reconcile reads in one pass.
 const PullRequestHeadBatch = 200
 
-// ListStalePullRequestHeads is at most limit rows for the reconcile to read again, the longest
-// unread first: every open row whose checked_at is older than PullRequestHeadStaleAfter (a row
-// never read first), every merged row credited to nobody that no read has reached, and every
-// merged row a rule older than this build's judged (AttributionRuleVersion).
+// ListStalePullRequestHeads is at most limit rows for the reconcile to read: every open or merged
+// row no read has reached since its last write, whatever its issue, and every open or merged row
+// a rule older than this build's judged (AttributionRuleVersion).
 //
-// A merged row is revisited at all because nothing else ever revisits one. An open row comes
-// round at every pass of one process, each starting at most five minutes after the one before it
-// ended, and as PullRequestHeadStaleAfter says with several; a merged row is written once more at
+// A row a read has stamped is read again only when a write leaves it unread (UpsertPullRequestHead
+// lists them) or a raised rule offers it, never on a timer. GitHub's `pull_request` events carry
+// each change GitHub makes to an open pull request — a push is `synchronize`, a close or a merge
+// `closed`, a reopen `reopened`, a new base branch `edited`, and a rename of its head branch
+// closes it — and the intake writes the row from each (recordPullRequestHead). A delivery the
+// listener failed is sent again by the redelivery sweep (redeliver) for as long as GitHub keeps
+// it, 72 hours, and the intake's durable keeps what reached the stream while no process consumed
+// it.
+//
+// This list is the one statement of the pass's limits; every other passage cites it. Each of these
+// reaches an open pull request's row only at the pull request's next event or its merge:
+//
+//   - a close or a merge whose delivery was lost, which leaves the row open and its issue's checks
+//     held back;
+//   - a delivery GitHub stopped keeping (72 hours), an envelope that aged out of the stream (72
+//     hours) before Dispatch consumed it, and a head write Postgres refused on every one of its
+//     headWriteMaxDeliveries deliveries (an outage of Postgres longer than about five minutes);
+//   - an issue's move to another repository, a link to a GitHub issue the pull request's body
+//     cites, and an issue created after the pull request named its key;
+//   - a refresh whose read of the commit messages failed: it stamps the row, so the commit
+//     messages wait for the next event;
+//   - a process that stops between an issue write's commit and its link mark, and a read whose
+//     attribution was made before a link committed and whose write lands after the mark;
+//   - GitHub's own retarget of a pull request whose base branch was deleted after its merge or
+//     renamed, which GitHub's documentation does not say sends `edited`;
+//   - a read in the row's own second that says closed over an open row, as a refresh answered
+//     between a close and a reopen of one second does: it stores the row closed, and no pass reads
+//     a closed row, so the row stays out of its issue's checks (headReadConflict).
+//
+// A lost `synchronize` heals in part: a result recorded at the new head reads GitHub through,
+// since no stored row heads that commit (HeadStoredAt). A read in the row's own second that
+// differs from an open row it leaves open, or from a closed row, leaves it unread, and the row is
+// read until a read agrees with it or closes it: twice more where the stale read moved the head,
+// once where it reopened a closed row. The pass
+// reads at most limit rows, in the order of their repository and number, so a burst of unread rows
+// larger than that, as the migration that left every open row unread makes, is read over several
+// passes.
+//
+// A merged row is revisited by nothing but this pass: a merged row is written once more at
 // most, by an envelope or a read-through, and a recorded result reads through only for a commit
-// no head Dispatch knows. So a merged row left credited to nobody stays that way, and every
-// `before_merge` result at that head stands at no basis for ever: a merge delivered by a
-// `pull_request` envelope naming no head repository is one such row (recordPullRequestHead
-// attributes nobody, since it cannot tell this repository's branch from a fork's), and so is
-// every pull request merged under an older attribution rule that credited nobody — a title
-// naming another repository's issue first was the whole of INFRA-1240.
+// no head Dispatch knows. So a merged row whose last write did not decide its issue stays as that
+// write left it: a merge delivered by a `pull_request` envelope naming no head repository, or
+// carrying a body the listener cut, is one such row (recordPullRequestHead attributes nothing
+// from either), and so is every pull request merged under an older attribution rule — a title
+// naming another repository's issue first was the whole of INFRA-1240. Such a row credited to
+// nobody leaves every `before_merge` result at its head standing at no basis for ever, and one
+// that kept the issue an earlier read credited keeps it for ever, though the pull request was
+// edited to name another before it merged.
+//
+// The unread term takes a row whatever its issue for that second kind. An incomplete write keeps
+// the row's issue and leaves the row unread (UpsertPullRequestHead), so `checked_at is null` is
+// exactly a row whose issue no read has decided since it last changed. Holding the merged term to
+// the rows credited to nobody, as it was before rule 10, left a merge whose cut or head-less
+// envelope kept an earlier read's issue out of every pass.
 //
 // The rule half of the arm takes a row an older rule credited too, which is R8 of INFRA-1522:
 // rule 2 ranks the head branch and the two links above the title and the body, so a child's
@@ -1170,46 +1441,50 @@ const PullRequestHeadBatch = 200
 // only a read that judges the row again moves it. Under rule 1 that half was held to the rows
 // credited to nobody, since nothing but the repository test could then pass a candidate over
 // and a credited row would have kept its issue; a change of the ranking is exactly the change
-// that can move one, so the rows already credited are read again with the rest.
+// that can move one, so the rows already credited are read again with the rest. It takes an open
+// row as well as a merged one, since no timer reads an open row a read has stamped. It leaves out
+// a row the unread term takes: that term answered every unread row whenever it left room under
+// limit, so the row would be read twice in one pass.
 //
-// The bound is one offer per rule version, and the read ends the offer whatever it concluded.
-// Only a reader of GitHub stamps attribution_rule and checked_at — the reconcile's own refresh
-// (RefreshPullRequestHead), MarkPullRequestHeadChecked for a row it could not read at all, the
-// read-through, and an envelope only when its payload was a complete read (UpsertPullRequestHead
-// keeps both where the write carries no read time). So a merged row is taken once per rule: the
-// refresh stamps it at AttributionRuleVersion whether or not GitHub's answer attributed it, and
-// it comes back only when a later build raises that constant, which is how a change to the
-// attribution reaches the merged rows already stored, and how a column a merged row gains is
-// filled: rule 6's refresh stores each merged row's merge commit and merge time from GitHub's
-// answer (headRow, upsertHeadRow). The `checked_at is null` half of the uncredited term keeps
-// that bound: without it every merged row credited to nobody would come back every pass for
-// ever.
+// The bound is one offer per write that left the row unread and one per rule version, and the
+// read ends the offer whatever it concluded, but for a read that itself leaves the row unread
+// (headReadConflict). Only a reader of GitHub stamps attribution_rule and checked_at — the
+// reconcile's own refresh (RefreshPullRequestHead), MarkPullRequestHeadChecked for a row it could
+// not read at all, the read-through, and an envelope only when its payload was a complete read
+// that said the state. So the refresh stamps a row at AttributionRuleVersion
+// whether or not GitHub's answer attributed it, or let it read every source, and the row comes
+// back only when a later write leaves it unread or a later build raises that constant, which is
+// how a change to the attribution reaches the rows already stored, and how a column a merged row
+// gains is filled: rule 6's refresh stores each merged row's merge commit and merge time from
+// GitHub's answer (headRow, upsertHeadRow). The `checked_at is null` of the unread term keeps
+// that bound: without it every row would come back every pass for ever.
 //
-// The arm is written as `(issue_key is null and checked_at is null) or attribution_rule < $3`
-// rather than the conjunction it is equal to — `(issue_key is null or attribution_rule < $3)
-// and (checked_at is null or attribution_rule < $3)` — because the two terms are what the two
-// partial indexes hold (pull_request_heads_merged_unread and pull_request_heads_merged_rule,
-// 20261111060005): written this way the planner takes a bitmap of each and ors them, and
-// written the other way it reads every row of the table. Both forms select the same rows.
+// Each term of each select below is a partial index: pull_request_heads_open_stale (checked_at)
+// where `state = 'open'`, pull_request_heads_merged_unread, which 20261128191029 rebuilds on
+// `state = 'merged' and checked_at is null`, and pull_request_heads_merged_rule, 20261111060005.
+// So each select is a bitmap of the indexes its own terms name and never a read of every row of
+// the table: the open rows are only the pull requests not yet merged or closed.
 //
 // The rule half is read in a pass of its own, bounded by RejudgedHeadsPerPass, and the rest of
-// limit goes to the rows a reader meets now: the open rows, whose head decides a live result,
-// and the merged rows no read ever reached. Raising the rule offers every merged row of the
+// limit goes to the rows a reader meets now, the rows a write left unread, whose read decides a
+// live result or ends an offer. Raising the rule offers every merged row of the
 // deployment once, which on a production-shaped table measured for INFRA-1522 is 12,000 rows,
 // about 12,000 GitHub reads and 2,400 an hour against an installation's 5,000 — half a
 // deployment's budget for five hours, for a backfill nothing live waits on. At 50 a pass, and at
 // most one pass in each 4.5-minute period of the reconcile's lease, it is about 600 to 670 an
-// hour and about a day, and a table of a few hundred merged rows is still a few passes. The two
-// reads are ordered the same way and the bound is applied to their sum, so a pass never reads
-// more rows than it did before.
-func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int, now time.Time) ([]PullRequestHead, error) {
+// hour and about a day, and a table of a few hundred merged rows is still a few passes. The bound
+// is applied to the sum of the two reads, so a pass never reads more rows than it did before. The
+// rule half offers every open row once as well, within the same bound and before any merged row:
+// an open row's head decides a live result and was stamped recently by its own events, so ordered
+// by its read time alone it would wait behind the whole merged backlog, about a day of passes.
+func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int) ([]PullRequestHead, error) {
 	heads, err := listStaleHeads(ctx, pool, `
 		select repo, number from pull_request_heads
-		where (state = 'open' and (checked_at is null or checked_at < $1))
-		   or (state = 'merged' and issue_key is null and checked_at is null)
-		order by checked_at nulls first, repo, number
-		limit $2
-	`, now.Add(-PullRequestHeadStaleAfter), limit)
+		where (state = 'open' and checked_at is null)
+		   or (state = 'merged' and checked_at is null)
+		order by repo, number
+		limit $1
+	`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1219,8 +1494,9 @@ func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int,
 	}
 	rejudged, err := listStaleHeads(ctx, pool, `
 		select repo, number from pull_request_heads
-		where state = 'merged' and attribution_rule < $1
-		order by checked_at nulls first, repo, number
+		where (state = 'open' and attribution_rule < $1 and checked_at is not null)
+		   or (state = 'merged' and attribution_rule < $1 and checked_at is not null)
+		order by state <> 'open', checked_at, repo, number
 		limit $2
 	`, AttributionRuleVersion, rejudge)
 	if err != nil {
@@ -1229,8 +1505,8 @@ func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int,
 	return append(heads, rejudged...), nil
 }
 
-// RejudgedHeadsPerPass is how many merged rows one reconcile pass offers under the rule-version
-// clause alone (ListStalePullRequestHeads). It bounds the one-off backfill a raised
+// RejudgedHeadsPerPass is how many rows one reconcile pass offers under the rule-version clause
+// alone (ListStalePullRequestHeads). It bounds the one-off backfill a raised
 // AttributionRuleVersion starts, which nothing live waits on, so the pass's own batch stays with
 // the rows a reader meets now.
 const RejudgedHeadsPerPass = 50
@@ -1273,6 +1549,56 @@ func MarkPullRequestHeadChecked(ctx context.Context, pool *store.Pool, repoFull 
 	return nil
 }
 
+// pullRequestLink is pullRequestURLPattern for Go, over a link lowercased: the first source of the
+// attribution compares a link with a pull request's URL lowercased (attributionCandidates).
+var pullRequestLink = regexp.MustCompile(pullRequestURLPattern)
+
+// LeaveLinkedHeadsUnread leaves unread the open or merged head row of each pull request whose own
+// URL is one of urls, the links an issue write added or removed (api's writeIssue). A link is the
+// first source of a pull request's attribution
+// (attributionCandidates), and no GitHub event reports one, while no pass reads a row a read has
+// stamped (ListStalePullRequestHeads): without this a link would reach the row only at the pull
+// request's next event. The next pass reads each such row once and judges it with the links as
+// they now stand.
+//
+// A URL is matched as the attribution matches it, without case, and under the canonical name of
+// its repository (refs.Renames.Canonical), which is the name every row is keyed by. A URL that is
+// no pull request's own URL names no row. A closed row is left as it is, since no pass reads one,
+// and so is a row already unread.
+//
+// The caller writes this after the issue write commits, not inside its transaction. That
+// transaction holds the issue's owner lock, and a head write that moves an attribution locks the
+// row first and the owners after it (UpsertPullRequestHead), so a row locked under the owner lock
+// could make each wait for the other. A process that stops between the commit and this write
+// loses the mark, and the link then reaches the row at the pull request's next event, as the
+// attribution inputs no write reaches do.
+func (a *Attributor) LeaveLinkedHeadsUnread(ctx context.Context, pool *store.Pool, urls []string) error {
+	repos := make([]string, 0, len(urls))
+	numbers := make([]int64, 0, len(urls))
+	for _, url := range urls {
+		part := pullRequestLink.FindStringSubmatch(strings.ToLower(url))
+		if part == nil || part[2] == "." || part[2] == ".." {
+			continue
+		}
+		// The pattern holds the number to nine digits, so it always parses.
+		number, _ := strconv.ParseInt(part[3], 10, 64)
+		repos = append(repos, a.canonical(part[1]+"/"+part[2]))
+		numbers = append(numbers, number)
+	}
+	if len(repos) == 0 {
+		return nil
+	}
+	if _, err := pool.Exec(ctx, `
+		update pull_request_heads h set checked_at = null
+		from unnest($1::text[], $2::bigint[]) as linked(repo, number)
+		where lower(h.repo) = lower(linked.repo) and h.number = linked.number
+			and h.state in ('open', 'merged') and h.checked_at is not null
+	`, repos, numbers); err != nil {
+		return fmt.Errorf("leave the heads of %d linked pull requests unread: %w", len(repos), err)
+	}
+	return nil
+}
+
 // headInOwnRepository reports whether a pull request's head branch lives in the repository the
 // pull request is in, which is what GitHub's `head.repo.full_name` names. A head outside it is a
 // fork's, and an answer that names no head repository at all — GitHub's null for a fork whose
@@ -1283,15 +1609,17 @@ func headInOwnRepository(repoFull, headRepo string) bool {
 }
 
 // headAttributionResult is one attribution attempt's answer: the issue it picked and the source
-// that named it ("none" when none did), the commit messages it read (nil when it read none,
-// which a merge that follows reuses rather than paging them again), whether the head is a
-// branch of the pull request's own repository, and whether the attempt read every source there
-// was. complete is the write's leave to replace a stored attribution: an attempt that could not
-// read a source it wanted — a payload that named no head repository, a commit read GitHub
-// refused — may add an attribution but never deletes one (UpsertPullRequestHead).
+// that named it ("none" when none did), whether any source it read names an issue Dispatch holds
+// (named, which ends the walk whether or not the issue is held), the commit messages it read (nil
+// when it read none, which a merge that follows reuses rather than paging them again), whether
+// the head is a branch of the pull request's own repository, and whether the attempt read every
+// source there was. complete is the write's leave to replace a stored attribution: an attempt
+// that could not read a source it wanted — a payload that named no head repository, a commit
+// read GitHub refused — may add an attribution but never deletes one (UpsertPullRequestHead).
 type headAttributionResult struct {
 	issueKey *string
 	source   string
+	named    bool
 	messages []string
 	ownHead  bool
 	complete bool
@@ -1299,32 +1627,33 @@ type headAttributionResult struct {
 
 // headAttribution resolves the issue a pull request belongs to from what GitHub said about it,
 // through the same ranked candidates every other attribution reads
-// (resolveAttributionCandidates): the first of them whose issue resolves to the repository the
-// pull request is in. It holds the head to that repository too.
+// (resolveAttributionCandidates): of the first source that names an issue, the first candidate
+// whose issue resolves to the repository the pull request is in (firstHeldCandidate). It holds
+// the head to that repository too.
 //
 // Both holdings are what keep the results read honest. A pull request's title, body and branch
 // are text any account that can open one writes, this row is written for any author and any
 // repository the App watches, and an attributed row is exactly what a `before_merge` result's
-// commit stands at (HeadAttributedTo), which is the reviewer's approval condition. So a
-// candidate whose issue resolves to another repository, or to none, is passed over for the next
-// one and a pull request no candidate of which resolves here attributes nobody; and neither
-// does a pull request whose head is not in this repository, since on a public repository anyone
-// may open one from a fork at any commit of their choosing — including an earlier one that
-// already carries a recorded pass — and title it after an issue, which would make that commit
-// a basis the recorded pass stands at again. Either way the row is still written, since the
-// reconcile and the head itself are wanted either way, but with no issue and the source "none".
+// commit stands at (HeadAttributedTo), which is the reviewer's approval condition. So a pull
+// request whose first source that names an issue names none that resolves here attributes
+// nobody, rather than an issue a weaker source mentions; and neither does a pull request whose
+// head is not in this repository, since on a public repository anyone may open one from a fork at
+// any commit of their choosing — including an earlier one that already carries a recorded pass —
+// and title it after an issue, which would make that commit a basis the recorded pass stands at
+// again. Either way the row is still written, since the reconcile and the head itself are wanted
+// either way, but with no issue and the source "none".
 //
 // The head is tested before any candidate is taken, since a fork's head attributes nobody
 // whatever the title names. This is the one place it is tested (headInOwnRepository), and the
-// answer rides back as ownHead, which is what tells attributeHead whether reading the commit
+// answer rides back as ownHead, which with named tells attributeHead whether reading the commit
 // messages could change anything, and as complete, since an answer naming no head repository at
 // all left a source unread and so may attribute nobody but delete nobody either.
 //
 // A log line is written per call, not per attribution, to logger, the caller's: the fork's head
-// names the first candidate it refused, and a pull request that passed candidates over names them
-// and the issue it settled on, if any. attributeHead calls this a second time, after reading the
-// commit messages, whenever the first call held no candidate, so on that path both calls log and
-// the second line names the candidates the commit messages added.
+// names the first candidate it refused, and a pull request that passed candidates of its first
+// source over names them and the issue it settled on, if any. attributeHead calls this a second
+// time, after reading the commit messages, only when the first call found no candidate at all,
+// so on that path a line names the candidates the commit messages added.
 func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, pool *store.Pool, facts attributionFacts, headRepo string) (headAttributionResult, error) {
 	attributed := headAttributionResult{
 		source:   string(sourceNone),
@@ -1335,13 +1664,15 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, p
 	if err != nil || len(candidates) == 0 {
 		return attributed, err
 	}
+	attributed.named = true
 	if !attributed.ownHead {
 		logger.Info("dispatch delivery: a pull request whose head is in another repository names an issue",
 			"repo", facts.Repo, "head_repo", headRepo, "issue", candidates[0].key, "source", string(candidates[0].source))
 		return attributed, nil
 	}
 	// passedOver is every candidate ranked above the one taken, and every candidate when none
-	// was held: the keys the log line below names.
+	// was held: the keys the log line below names. The candidates are the first source's alone
+	// (attributionCandidates), so a later source's are never named.
 	passedOver := candidates
 	if i := firstHeldCandidate(candidates); i >= 0 {
 		attributed.issueKey, attributed.source = &candidates[i].key, string(candidates[i].source)
@@ -1364,26 +1695,28 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, p
 
 // attributeHead is headAttribution plus the one source the caller's facts cannot carry: the
 // commit messages, rank 5, which are read — one GitHub call, or one per page of 100 commits —
-// only when no candidate the title, body, branch and links name is held to this repository, as
-// every source after the first is read only when the earlier ones name nobody the pull request
-// may keep (attribution.go). A pull request whose head is not this repository's is not read at
-// all: it attributes nobody whatever its commits say, which is headAttribution's own ownHead
-// and not a second test here.
+// only when the title, body, branch and links name no issue at all, as every source after the
+// first is read only when the earlier ones name no issue (attribution.go). An issue of another
+// repository among those four ends the walk with nobody credited, and no commit message is a
+// reason to look past it. A pull request whose head is not this repository's is not read at all:
+// it attributes nobody whatever its commits say, which is headAttribution's own ownHead and not a
+// second test here.
 //
 // A read the App refuses leaves the attribution weaker than it could be, so the answer is not
 // complete: the caller's write adds no issue, deletes none (UpsertPullRequestHead), and leaves
-// the row unstamped where the caller can, for the reconcile to read again. A rate limit is
-// returned rather than swallowed, so no caller persists a weaker attribution and then stamps
-// the row read. The read given up is noted on the attempt ctx carries (githubreads), which only
-// the reconcile's leased pass carries: the intakes and the results routes call this too, and
-// their contexts carry none, so the note changes nothing there.
+// the row unread where the caller carries no read time, for the reconcile to read again. A rate
+// limit is returned rather than swallowed: the reconcile's refresh stops its batch on it, and the
+// intake writes the envelope's row incomplete (recordPullRequestHead), so no caller persists a
+// weaker attribution and then stamps the row read. The read given up is noted on the attempt ctx
+// carries (githubreads), which only the reconcile's leased pass carries: the intakes and the
+// results routes call this too, and their contexts carry none, so the note changes nothing there.
 //
 // Its lines go to logger, the caller's: the intake passes its own (intakeTuning.log), so they
 // reach whoever reads that intake's lines; the readers below, which the reconcile and the results
 // routes call, pass slog.Default(), where those callers write.
 func (a *Attributor) attributeHead(ctx context.Context, logger *slog.Logger, pool *store.Pool, client *githubapp.Client, token func() (string, error), facts attributionFacts, headRepo string, number int) (headAttributionResult, error) {
 	attributed, err := a.headAttribution(ctx, logger, pool, facts, headRepo)
-	if err != nil || attributed.issueKey != nil || !attributed.ownHead {
+	if err != nil || attributed.named || !attributed.ownHead {
 		return attributed, err
 	}
 	owner, repo, err := refs.SplitGitHubRepo(facts.Repo)
@@ -1445,10 +1778,10 @@ func mergeCommitOf(payload pullRequestPayload) string {
 }
 
 // attributePayload attributes one pull request GitHub itself answered: the four facts its
-// payload carries, the head repository it names (headRepositoryOf) and, when no candidate those
-// four name is held to the repository the pull request is in, its commit messages, read with the
-// caller's installation token. The one place the two GitHub readers below build an attribution
-// from a payload, so a sixth source, or a sixth fact a payload carries, is added in one.
+// payload carries, the head repository it names (headRepositoryOf) and, when those four name no
+// issue at all, its commit messages, read with the caller's installation token. The one place the
+// two GitHub readers below build an attribution from a payload, so a sixth source, or a sixth fact
+// a payload carries, is added in one.
 func (a *Attributor) attributePayload(ctx context.Context, pool *store.Pool, client *githubapp.Client, token, repoFull string, payload pullRequestPayload) (headAttributionResult, error) {
 	return a.attributeHead(ctx, slog.Default(), pool, client, func() (string, error) { return token, nil },
 		attributionFacts{
@@ -1465,9 +1798,9 @@ func (a *Attributor) attributePayload(ctx context.Context, pool *store.Pool, cli
 // way, before any GitHub call, and comes back as that error, so the reconcile warns of the row on
 // the pass that stamps it and not on every pass; a rate limit comes back as the
 // *githubapp.RateLimitError, which stops the batch. The row is stamped even when the commit
-// messages could not be read: this pass is itself the retry, so the next one reads it again in
-// PullRequestHeadStaleAfter rather than holding the front of every batch, and that write, being
-// incomplete, leaves any attribution the row already carries standing.
+// messages could not be read, so it is not read again at every pass, and that write, being
+// incomplete, leaves any attribution the row already carries standing; the pull request's next
+// event reads the commit messages again where its attribution needs them.
 //
 // repoFull is the key ListStalePullRequestHeads read off the row, which may be a name the
 // repository has been renamed away from, and every step here but the stamp works on the
@@ -1554,9 +1887,9 @@ func (a *Attributor) ReadPullRequestHead(
 // ErrPullRequestNotFound instead). Both are GitHub's answer about the repository and not a read
 // that failed: no retry changes either until someone gives the App the repository, while a rate
 // limit, a 5xx and a transport failure are reads to make again. So the reconcile stamps the row
-// read rather than warning about it and leaving it at the front of every batch, and the results
-// route counts a pull request an issue links in such a repository for nothing, as it counts one
-// GitHub answers 404 for (api/results_linked.go, linkedRepositoryHolds).
+// read rather than warning about it and reading it again at every pass, and the results route
+// counts a pull request an issue links in such a repository for nothing, as it counts one GitHub
+// answers 404 for (api/results_linked.go, linkedRepositoryHolds).
 func RepositoryUnreadable(err error) bool {
 	return errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, githubapp.ErrRepositoryUnreadable)
 }
@@ -1633,12 +1966,11 @@ type CommitPulls struct {
 // exactly as the envelope writer attributes one. Attributing from fewer and calling it complete
 // would delete an attribution this read-through cannot make: the write carries the pull
 // request's own updated_at, so it lands on a row a `pull_request` event or the reconcile
-// attributed by its commit messages and would overwrite that issue with none — for a merged row
-// permanently, since the reconcile's merged arm takes a merged row only until the current rule
-// has judged it, and a complete write judges it.
-// A row whose commit messages could not be read is answered incomplete and unstamped instead: it
-// keeps the attribution the row holds (UpsertPullRequestHead), and the reconcile reads it again
-// rather than this read-through standing as the last word. A complete row is stamped read at now.
+// attributed by its commit messages and would overwrite that issue with none.
+// A row whose commit messages could not be read is answered incomplete and with no read time
+// instead: it keeps the attribution the row holds and leaves the row unread
+// (UpsertPullRequestHead), so the reconcile reads it again, a merged row included, rather than
+// this read-through standing as the last word. A complete row is stamped read at now.
 //
 // repoFull comes from outside — the repository the check's issue resolves to — so it is
 // canonicalised before anything is asked of GitHub (refs.Renames.Canonical), and no row is ever
@@ -1717,22 +2049,23 @@ func mergeLearnedOnBranch(answers HeadAnswers, repoFull, branch, sha string) boo
 //
 // The envelope carries the title, body, branch and head commit, which are four of the
 // attribution's five sources and outrank the fifth; the fifth, the commit messages, is read only
-// when no candidate those four name is held to the repository the pull request is in
-// (attributeHead), and a merge that follows reuses what was read rather than paging the same
-// commits again (completePullRequest). A read the App refuses attributes the row from the
-// envelope alone and makes the write an incomplete one, which deletes no attribution the row
-// already carries and leaves it unstamped; a rate limit is returned, as the reconcile's own
-// refresh returns it, so the caller does not persist a weaker attribution and then stamp the
-// row read.
+// when those four name no issue at all (attributeHead), and a merge that follows reuses what was
+// read rather than paging the same commits again (completePullRequest). A read the App refuses
+// attributes the row from the envelope alone and makes the write an incomplete one, which deletes
+// no attribution the row already carries and leaves the row unread (UpsertPullRequestHead), so the
+// reconcile's own read decides it, a merged row included (ListStalePullRequestHeads). A rate limit
+// is such a refusal too. The reconcile's refresh stops its batch on one; here the envelope is
+// acknowledged rather than handed back, since every redelivery would spend the limit over again,
+// and its write is not dropped, since a merged row would then keep the issue and the read time of
+// the read before it, and no pass would offer it again.
 //
 // The envelope also carries the head's own repository (`head_repo`), which the attribution
 // holds the head to. An envelope that does not name it — one a publisher older than this field
 // made — attributes nobody, since a head that cannot be shown to be this repository's is a
-// fork's as far as Dispatch knows. That write is incomplete too: it leaves the row unstamped, so
-// the reconcile's own read of GitHub, which always names the head repository, attributes the row
-// on its next pass, and it leaves any attribution an earlier, fuller read stored exactly where
-// it is rather than clearing it on the way through — on a merge, which nothing but that arm of
-// the reconcile ever revisits, clearing it would be for good.
+// fork's as far as Dispatch knows. That write is incomplete too: it leaves any attribution an
+// earlier, fuller read stored exactly where it is rather than clearing it on the way through, and
+// it leaves the row unread, so the reconcile's own read of GitHub, which always names the head
+// repository, decides the row on its next pass, a merged row included (ListStalePullRequestHeads).
 //
 // The envelope's own `repo` comes from outside — the topic a publisher built — so it is
 // canonicalised before anything is read or written (refs.Renames.Canonical), and no row is ever
@@ -1742,13 +2075,12 @@ func mergeLearnedOnBranch(answers HeadAnswers, repoFull, branch, sha string) boo
 //
 // The split, the attribution and the write can fail here, and each failure is marked, or left
 // bare, by what a redelivery of the envelope would do with it (markHeadNotStored,
-// ErrHeadNotStored). The attribution is a read of Postgres before any row is written, so its
-// failure loses the head row exactly as a refused insert does and is marked; the attribution's
-// own exception, a rate limit, is not. The split this function makes for itself is the one
-// failure it returns bare without asking markHeadNotStored at all: a name that is not
-// `owner/repo` is malformed in the envelope, so the next delivery of the same envelope carries
-// the same name and would fail on it again. The canonical name is no read at all
-// (refs.Renames.Canonical), so it cannot fail.
+// ErrHeadNotStored). The attribution's read of Postgres comes before the head row is written, so
+// its failure loses the head row exactly as a refused insert does and is marked. The split this
+// function makes for itself is the one failure it returns bare: a name that is not `owner/repo` is
+// malformed in the envelope, so the next delivery of the same envelope carries the same name and
+// would fail on it again. The canonical name is no read at all (refs.Renames.Canonical), so it
+// cannot fail.
 func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) ([]string, error) {
 	given := payload["repo"]
 	repoFull := in.attributor.canonical(given)
@@ -1756,31 +2088,54 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	if err != nil {
 		return nil, err
 	}
-	attributed, err := in.attributor.attributeHead(ctx, in.tuning.log, in.pool, in.github,
-		func() (string, error) { return in.github.RepositoryToken(ctx, owner, repo) },
-		attributionFacts{
-			Repo: repoFull, URL: payload["url"], Title: payload["title"], Body: payload["body"],
-			HeadRef: payload["head_ref"],
-		}, payload["head_repo"], number)
-	if err != nil {
-		return nil, markHeadNotStored(err)
+	// An envelope carries at most 2048 runes of the body and says so in body_truncated: a trailer
+	// or a key past the cut is not in it, and a mention before the cut would decide the issue, the
+	// row stamped read at this build's rule. So a cut body attributes nothing here: the write is
+	// incomplete, which adds no issue to a new row, takes none from a stored one and leaves the row
+	// unread whatever read stamped it before (UpsertPullRequestHead), and the reconcile's read of the
+	// whole pull request decides at its next pass, an open row and a merged one alike
+	// (ListStalePullRequestHeads, dispatch://INFRA-2181). The cost is that a pull request with a
+	// long body is credited at that pass rather than at its event, and that the pass reads each
+	// pull request a cut envelope reached since the pass before, one read however many envelopes
+	// there were. Reading the pull request here instead would spend a GitHub call on every such
+	// envelope, and a refused or rate-limited read would leave this same incomplete write.
+	attributed := headAttributionResult{source: string(sourceNone)}
+	if payload["body_truncated"] != "true" {
+		attributed, err = in.attributor.attributeHead(ctx, in.tuning.log, in.pool, in.github,
+			func() (string, error) { return in.github.RepositoryToken(ctx, owner, repo) },
+			attributionFacts{
+				Repo: repoFull, URL: payload["url"], Title: payload["title"], Body: payload["body"],
+				HeadRef: payload["head_ref"],
+			}, payload["head_repo"], number)
+		if limited, ok := githubapp.AsRateLimit(err); ok {
+			in.tuning.log.Warn("dispatch delivery: a pull request head is written without its commit messages: rate limit",
+				"repo", repoFull, "number", number, "error", limited)
+			attributed, err = headAttributionResult{source: string(sourceNone)}, nil
+		}
+		if err != nil {
+			return nil, markHeadNotStored(err)
+		}
 	}
 	// The envelope is itself a fresh read of the head, so the row is stamped read and the
 	// reconcile does not spend three GitHub calls re-reading what the event just delivered —
 	// unless the read was incomplete, because the commit messages were wanted and could not be
-	// had or the envelope named no head repository, which the next pass settles either way.
+	// had, the envelope named no head repository or its body was cut, which leaves the row unread
+	// for the next pass to settle, or the envelope does not say the state (envelopeHeadState),
+	// which leaves the row unread for the next pass too.
+	state, stated := envelopeHeadState(payload)
 	var checkedAt *time.Time
-	if attributed.complete {
+	if attributed.complete && stated {
 		now := time.Now()
 		checkedAt = &now
 	}
 	return attributed.messages, upsertHeadUnderCanonicalName(ctx, in.pool, in.events, PullRequestHead{
 		Repo: repoFull, Number: number, HeadSHA: payload["head_sha"], HeadRef: payload["head_ref"],
-		BaseRef: payload["base_ref"], State: PullRequestHeadState(payload["action"], payload["merged"] == "true"),
+		BaseRef: payload["base_ref"], State: state,
 		IssueKey: attributed.issueKey, AttributionSource: attributed.source,
 		AttributionComplete: attributed.complete, Title: payload["title"], URL: payload["url"],
 		EventAt: envelopeTime(payload["updated_at"]), CheckedAt: checkedAt,
 		MergeCommitSHA: payload["merge_commit_sha"], MergedAt: envelopeTime(payload["merged_at"]),
+		FromEvent: true,
 	}, given)
 }
 

@@ -179,9 +179,9 @@ runtime starts, which covers what arrived while the daemon was down, and a start
 GitHub's merge state `unknown` asks for the ladder below; once an agent's handoff has
 been recorded, the moment the daemon next decides on that pull request's state; in the merge-state
 ladder, five reads half a minute apart, which a review round whose approval waits on GitHub asks
-for, a push to the head of an issue in `implementing`, `testing`, `reviewing`, `accepting`, `retro`
-or `merging` asks for, and a push to the base asks for each issue standing in one of those phases
-but `implementing`; after a ladder whose five
+for, a push to the head of an issue in the workflow, from `admitted` through `merging`, asks for,
+and a push to the base asks for each such issue whose pull request is open on that base; after a
+ladder whose five
 reads all answered `unknown`, or a second read of a conflict whose five attempts answered no
 state, again and again with waits of one, two, four and eight minutes and then ten, until GitHub
 answers a state, the head moves or the pull request is no longer open, each
@@ -232,8 +232,9 @@ the next of them:
 
 Each fact the read applies carries an id built from what GitHub showed, never from the time, so
 one observation is applied once however many reads see it, and the webhook arriving after it
-changes nothing. These reads share the implement App's hourly limit with every pane's `gh`: a
-rate-limit answer ends the start's reads there, and each issue's next handoff reads it. The
+changes nothing. These reads share the implement App's hourly limit with the `gh` of each
+implementer's and merger's pane. A rate-limit answer ends the start's reads there, and each issue's
+next handoff reads it. The
 implementer's completion of implementing reads its branch's open pull request with the implement
 App too, and is refused `HANDOFF_NO_PULL_REQUEST` when there is none and the record holds none
 merged.
@@ -387,7 +388,8 @@ Dispatch read them, delete the files, then install every App from
 - **Agent Sandbox.** The daemon refuses to boot unless the CRD `sandboxes.agents.x-k8s.io` serves
   the version it speaks and the Deployment `agent-sandbox-system/agent-sandbox-controller` has an
   available replica. The refusal names every missing piece.
-- **gVisor.** Every pod runs with `runtimeClassName: gvisor`.
+- **gVisor.** Every pod runs with `runtimeClassName: gvisor`, except a microVM pod
+  (`runtime.kubernetes.sandbox.microvm`), which runs under the `microvm` RuntimeClass.
 - **Placement on the cluster's nodes.** Legion's pods share the cluster's general nodes: a pod
   selects the node labels and tolerates the taints you set under `runtime.kubernetes.scheduling`,
   with its priority class, and a microVM pod also its ComputeClass's label and toleration. The
@@ -770,10 +772,11 @@ What each part is for:
   its session, and the relaunched controller hears the new list.
   Under the tmux runtime, and under `legion controller start`, the next start of the controller
   takes it: its prompt, its subscriptions and the read of each entry's newest run at its start.
-  The loader refuses, naming the key, the entry's place in the list and the entry: an entry of
-  another shape; an `@` with no event, or an empty event; a name that is not one of GitHub's
-  trigger events, compared with case; an event an entry names twice; and one workflow in two
-  entries, the owner and the repository compared without case and the file with it.
+  The loader refuses an entry of the wrong shape, an `@` with no event, an empty event, an unrecognized event, a duplicate event, or the same workflow in two entries.
+  It compares event and workflow file names with case, and owner and repository names without case.
+  The refusal gives the key and the entry's place in the list.
+  It includes the entry itself only if its parts have the shapes above and it contains no token-shaped run.
+  A token-shaped run is 8 or more hex digits, or 10 or more letters or digits that contain a digit or span at least 16 bytes, ignoring case.
   `legion config check` prints the project's entries, each with its events, and prints no such
   line for a project that names none.
   A daemon that predates the key refuses it at boot, as it does any key it does not know.
@@ -845,7 +848,7 @@ What each part is for:
   approval, which the word `off` also means. A list naming one step twice, and any other word,
   is refused at load. There is no other way past the gate. `legion state --json` answers the
   resolved list at `settings.gates.design`, and the daemon publishes it onto the project's row in
-  Dispatch, which `GET /api/v1/projects` answers as
+  Dispatch, which `GET /api/v2/projects` (and the deprecated `GET /api/v1/projects`) answers as
   `gated_steps`.
 - **`instructions`** (optional) names a Markdown file of your standing rules (required checks,
   deploy and smoke commands, scope) that is appended to every agent's system prompt. It must hold no
@@ -933,6 +936,18 @@ What each part is for:
   store and its key, and have the database reachable from the pods, before the daemon boots.
 - **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
+- **`nats_daemon_service_token_file`** (optional) names the file of the daemon's own projected
+  ServiceAccount token, which its NATS connection presents in place of a seed, as user `service`,
+  to a hub whose connections the [Secrets Broker](/legion/broker/)'s NATS auth service admits.
+  Mount the token for the broker's `BROKER_NATS_K8S_AUDIENCE`, for at most 3600 seconds, and list
+  the daemon's account under a `daemon/-/*` entry of the broker's `BROKER_NATS_SERVICES`. The
+  daemon reads the file again at each connect. The key outranks the variable
+  `NATS_DAEMON_SERVICE_TOKEN_FILE`. Either one beside a setting of the daemon's own seed
+  (`nats_daemon_nkey_seed_file`, `NATS_DAEMON_NKEY_SEED_FILE`, `NATS_DAEMON_NKEY_SEED`) refuses
+  the start, naming both; the agents' seed stays allowed beside it. The daemon waits out a refusal
+  of the token
+  ([Configuration](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#configuration)
+  in docs/kubernetes.md).
 - **`runtime.kubernetes.agent_secrets`** (optional) enrolls every pod with the
   [Secrets Broker](/legion/broker/): `url` is the broker, and `token_file` is where the daemon's own
   projected ServiceAccount token for the broker's audience is mounted. The daemon logs in with that
@@ -1148,9 +1163,11 @@ What each part is for:
   `LEGION_STALL_RESUME_MS` (120000, after a resume, when the daemon answers that the claim owes
   work) and
   `LEGION_STALL_ARCHITECT_AFTER` (3: how many delivered reminders in a row change nothing before
-  the architect is told, and never fewer than 2). Each of the six millisecond values is a whole
-  number of 0 or more; a value that is not is ignored, the default stands, and the worker's log
-  carries one `warn` line naming the variable.
+  the architect is told, and never fewer than 2). A reminder goes out only while the daemon's
+  record holds work open for the worker's role, and none goes out when the daemon's answer cannot
+  be read: no variable changes that. Each of the six millisecond values is a whole number of 0 or
+  more; a value that is not is ignored, the default stands, and the worker's log carries one
+  `warn` line naming the variable.
 
 The loader refuses any key it does not know, naming it, and refuses `omp_invocation` and
 `omp_launch_prefix` under Kubernetes, since every pod runs the image's Oh My Pi.
@@ -1364,9 +1381,9 @@ with Go.
 
 ## Start the controller
 
-The controller runs in one of two places, as `controller` in `legion.yaml` says: on your own
-machine, in your terminal, which is the default (`controller: operator`), or in the cluster, as a
-pod the daemon launches and keeps running (`controller: daemon`).
+The controller runs in one of two places, as `controller` in `legion.yaml` says. By default
+(`controller: operator`), it runs in your terminal on your own machine. Under `controller: daemon`,
+it runs in a pod under Kubernetes or a pane in its own tmux window.
 
 ### In the cluster
 
@@ -1378,7 +1395,9 @@ same model access as the workers and a volume of its own, which its Sandbox owns
 dies, and resumes the same session, unless two launches of that session in a row end before it
 finishes another turn, or the session is older than `controller_session_max_age_hours` (72 by
 default) when the daemon relaunches it: then the daemon starts a fresh session instead. The
-daemon stops no live controller for its age. You start nothing, and
+daemon's retry of a failed or retired controller also starts a fresh session when a name of the
+recorded session is held for another claim, or for none. The daemon stops no live controller for
+its age. You start nothing, and
 `legion controller start` against this daemon is refused: one controller runs per project. Nobody
 types into the pod: reach the controller through Dispatch (a message to its session on the Agents
 page, a reply to an ask it opened, a mention) and read its session with
@@ -1392,7 +1411,11 @@ To hand the controller back to a person, set `controller: operator`, drop
 and restart the daemon: at boot it stops its own controller's claim and releases the pod, deleting
 the volume its Sandbox owned, and retires the claim with the session it recorded; you then start
 the controller on your machine as below.
-Switching to `controller: daemon` again starts a fresh controller, not the old session.
+Switching to `controller: daemon` again relaunches the retired claim after the keeper's first
+one-minute wait, on fresh budgets, in a pod with a new, empty volume: it resumes the session it
+recorded, which the session database keeps, unless that session is older than
+`controller_session_max_age_hours` or a name of it is held for another claim or for none, when it
+starts a fresh one (above).
 
 A daemon built before LEGION-592 cannot run against a database a `controller: daemon` daemon used:
 it lists the controller's claim as an issue keyed `""`, which every agent's plugin refuses. So to
@@ -1504,17 +1527,24 @@ Closing the terminal leaves the project without one, and the daemon logs
    **After the first upgrade to a release that counts the moves back by kind,** every issue starts
    at no counts: the migration fills none in from the past. An issue's counts add up to no more
    than its `pass`, which counts every move back, while its `rounds` counts review rounds alone,
-   a conflict round included. They can add up to less, for example where a move was made at a
-   conflicting head, which raises `pass` and no pair, or where the issue was already in flight at
-   the upgrade. A hook of `hooks:` counts from the first move back after the upgrade.
+   a conflict round included. They can add up to less, for example where a move was made while
+   the daemon's request to merge the base forward onto the current head was open and not withdrawn,
+   which raises `pass` and no pair, or where the issue was already in flight at the upgrade. A move
+   at a head that only conflicts with its base raises its pair as any other. A hook of `hooks:`
+   counts from the first move back after the upgrade.
 4. **Running agents carry on.** The restarted daemon re-adopts every running pod and its session. A
-   pod keeps the image it started with; every pod the daemon starts afterwards, for the next phase
-   or a resumed worker, runs the new one. At a release that moves the daemon API contract, the
-   daemon moves its own controller (`controller: daemon`) for you where it knows a plugin pair to
-   install: it relaunches the controller at once onto the release's plugins, and that relaunch
-   replaces the controller's pod when the pod runs another image. `legion config check` prints the
-   gap that leaves it relaunching none. To move a long-running agent over now, suspend and resume
-   its claim:
+   pod keeps the image it started with until it is replaced. A new image opens no update round and
+   replaces no issue pod: an issue pod on another image keeps working, and a launch into it keeps
+   it. The issue's next pod, made after the pod's idle release or after an update round opened for
+   another reason replaced it, runs the new image, and each agent comes back on it in its own
+   session. A release whose daemon can no longer serve an older pod raises the floor, and the round
+   that the floor opens replaces each pod below it (`docs/kubernetes.md` in the repository,
+   "Pinning a release that drops what a running pod still uses"). At a release that moves the
+   daemon API contract, the daemon moves its own controller (`controller: daemon`) for you where it
+   knows a plugin pair to install: it relaunches the controller at once onto the release's plugins,
+   and that relaunch replaces the controller's pod when the pod runs another image. `legion config
+   check` prints the gap that leaves it relaunching none. To install the release's plugins in a
+   long-running agent, suspend and resume its claim:
 
    ```sh
    legion claims list    --config legion.yaml --operator-token-file operator-token
@@ -1531,17 +1561,19 @@ Closing the terminal leaves the project without one, and the daemon logs
    began under its own deadlines. Until the stop lands the hold lives only in the daemon's memory,
    so before restarting
    the daemon wait until `legion claims list` shows the claim `suspended`, not merely
-   `suspensionHeld`. The resumed agent continues the same conversation in a new pod — and that
-   pod brings a disk of its own, so its workspace is provisioned afresh from the issue's branch
-   and anything the old pod held unpushed is gone. Let the agent push before you suspend it.
+   `suspensionHeld`. The resumed agent continues the same conversation. It comes back in the
+   issue's pod where that pod is still there, with the workspace as the issue's roles left it. Let
+   the agent push before you suspend it.
 
    **An operator's suspension holds until the operator resumes the agent.** The daemon keeps every
    role of an open issue live and idle between phases and while the root waits on a person. A child
    that left the workflow and is set back to `todo` gets its own architect and the agent of its
    first step back, on their kept sessions, at its next first phase start, and each other role at
    the start of its phase. A claim whose session supervise's `forgetSession` has dropped comes back
-   in a new session instead. The daemon suspends or ends claims only when an issue leaves the
-   workflow, when a claim moves to another tree, or for a production check after the issue is done.
+   in a new session instead. Claims end or suspend when issues leave the workflow, claims move to
+   another tree, or production checks run after issue completion. Project pauses, task stops, root
+   agent exits, idle releases and the controller's suspension also suspend claims. Boot
+   session-name conflicts and `fresh_session` also suspend claims.
    A phase start gives its task to that live claim. At boot the daemon
    resumes by rule a suspended worker that still owns its issue's phase and that the daemon itself suspended, but never an agent the
    operator or the project's controller suspended: a start for an agent either of them holds waits instead, until a resume lifts the hold. The operator's resume lifts either, and the controller's only its own. A notice for a root's

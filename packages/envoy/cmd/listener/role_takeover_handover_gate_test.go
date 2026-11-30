@@ -954,8 +954,7 @@ func (rig *gateRig) registerTitled(t *testing.T, token, sessionID, title string)
 // recorded its principal, and writes no handover record; the case fails where the warning names
 // another cause than the record has, or the claim hands anything over.
 func TestARegistrationThroughAListenerWhoseKnownSessionBucketIsNotOpenIsAdmittedWithAWarning(t *testing.T) {
-	// Not parallel: it resets knownBucketNotOpenWarnings, the one limiter of
-	// warnKnownBucketNotOpen's line for the whole listener, and counts the lines it lets through.
+	// Not parallel: it resets and backdates knownBucketNotOpenWarnings, the one package-level memory of when the listener last warned that the known-session bucket is not open, which every registration through such a listener reads and writes (warnKnownBucketNotOpen).
 	const line = "listener registered a session with no principal recorded"
 	rig := newGateRig(t)
 	// The routes weigh the line's minute on their clock (d.clk()), which the row moves a minute on

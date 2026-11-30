@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -29,6 +30,7 @@ func TestADeployRecordNamesItsWriter(t *testing.T) {
 }
 
 func TestALiveCheckCountsOnlyTheDeployOfTheProgramItNames(t *testing.T) {
+	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	rig := newAfterMergeRig(t)
 	restore := useTheNextReleasesManifest(t)
 	issue := rig.issue(t, "A named program", ":::check{#live when=\"after_merge\" subject=\"production\" program=\"worker\"}\nThe worker answers.\n:::\n")
@@ -70,6 +72,7 @@ func TestALiveCheckCountsOnlyTheDeployOfTheProgramItNames(t *testing.T) {
 }
 
 func TestAnUnnamedLiveCheckReadsTheOnlyProgram(t *testing.T) {
+	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	rig := newAfterMergeRig(t)
 	restore := useTheNextReleasesManifest(t)
 	issue := rig.issue(t, "One program", ":::check{#live when=\"after_merge\" subject=\"graph\"}\nThe graph answers.\n:::\n")
@@ -83,6 +86,7 @@ func TestAnUnnamedLiveCheckReadsTheOnlyProgram(t *testing.T) {
 }
 
 func TestARecordedDeployWakesEachOpenIssueThatHoldsALiveResult(t *testing.T) {
+	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	rig := newAfterMergeRig(t)
 	restore := useTheNextReleasesManifest(t)
 	var issues []string
@@ -130,7 +134,7 @@ func TestADeployWriteRefusesAProjectScopedTokenBeforeItsBody(t *testing.T) {
 	const token = "a-project-scoped-token-that-may-not-record-a-deploy"
 	rig.broker.Says(token, liveNamedToken(caller.jkt))
 	refused := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/deploys", token, map[string]any{"program": false}))
-	if refused.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, refused).Code != codeProjectScopeDeployment {
+	if refused.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, refused).Code != apicode.ProjectScopeDeployment.V1Name() {
 		t.Fatalf("project scope must precede invalid body parsing: %d %s", refused.Code, refused.Body)
 	}
 	var count int
@@ -156,6 +160,7 @@ func TestADeployRouteRefusesACommitGitHubSaysTheRepositoryDoesNotHold(t *testing
 }
 
 func TestADeployedCommitBeforeTheMergeCannotDecideALiveCheck(t *testing.T) {
+	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	rig := newAfterMergeRig(t)
 	restore := useTheNextReleasesManifest(t)
 	issue := rig.issue(t, "The deployed commit predates the merge", ":::check{#live when=\"after_merge\" subject=\"production\" program=\"worker\"}\nThe worker answers.\n:::\n")

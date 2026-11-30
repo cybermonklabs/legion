@@ -116,7 +116,6 @@ export const LEGION_PHASES = [...LEGION_WORKFLOW_PHASES, "unrecorded"] as const;
 
 export type LegionPhase = (typeof LEGION_PHASES)[number];
 
-/** `supervise.ClaimState` — where a claim is in its life, in the order a launch reaches them. */
 export const LEGION_CLAIM_STATES = [
   "queued",
   "launch_uncertain",
@@ -334,8 +333,6 @@ const legionClaimView = z.object({
    * notice once (`providerErrorRunReached` in `packages/daemon/internal/daemon/workflow.go` says to
    * whom), so this key is the only surface that shows the count before or after that notice. */
   providerErrorRun: z.number().int().positive().optional(),
-  /** The task the claim holds, reduced to what a reader of this body decides on and never
-   * carrying its text; absent for a claim holding none. */
   pendingTask: legionPendingTaskView.optional(),
   /** When the claim's agent last began a turn and last ended one, each absent until that happens
    * and both absent for a claim whose last turn ran before the daemon recorded them. A working
@@ -510,8 +507,12 @@ const legionMergeWaitView = z.object({
   toldState: legionMergeState.optional(),
 });
 
-/** `api.GateView` — the design gate; `approvedVersion` is null until a human approves one, and
- * the gate is open exactly when it equals `currentVersion`. A spec step that stands open on an
+/** `api.GateView` — the design gate; `approvedVersion` is null until a human approves one. With a
+ * Dispatch that sends no digest verdict the gate is open exactly when it equals `currentVersion`;
+ * with one that does, the gate can stand open with `approvedVersion` below `currentVersion`, where
+ * Dispatch reports that approval current for the current version (entry 20261128003114
+ * (hash-gate-verdict)), so a reader of whether the gate is open reads the step's `status` in
+ * `gatedSteps`, not these two numbers. A spec step that stands open on an
  * ancestor's approval (entry 20261125161152 (gate-basis)) holds the version its root registered there, which no person
  * approved: the step's entry in `gatedSteps` reads `open_on_basis` and names that approval, so a
  * reader that names a person's approval reads `gatedSteps`, not this. */
@@ -528,9 +529,13 @@ const legionDesignStep = z.enum(GATED_STEPS);
 
 /** `api.GatedStepBasis` — the ancestor's approval a step stands open on, or the ancestor's open
  * approval request it waits on (entry 20261125161152 (gate-basis)): the ancestor `issue`, its document's `artifactId`
- * and the `version` a person approved or is asked to approve; for an approval, `approver`, who
- * gave it as Dispatch names an actor (`user:<login>`), and `approvedAt`, Dispatch's time of it
- * where Dispatch gave one; for a request, its `askId`. */
+ * and a `version` of it. For an approval, `version` is the ancestor's latest version when the root
+ * registered, whose approval by a person Dispatch reported standing then: the version that person
+ * approved, or, with a Dispatch that sends a digest verdict, a later one Dispatch reported that
+ * approval current for (entry 20261128003114 (hash-gate-verdict)), so it names no version a person
+ * approved; `approver`, who gave the approval as Dispatch names an actor (`user:<login>`), and
+ * `approvedAt`, Dispatch's time of it where Dispatch gave one, ride beside it. For a request,
+ * `version` is the version the request asks a person to approve, beside its `askId`. */
 const legionGatedStepBasis = z.object({
   issue: issueKey,
   artifactId: nonEmptyString.optional(),
@@ -546,7 +551,10 @@ const legionGatedStepBasis = z.object({
  * `approvedVersion` is the version a person approved, null until one does. `status` is where the
  * step stands: `unregistered` (the deployment gates it and the issue holds no record of it, so it
  * holds the tree's work), `waiting` (registered, and no person has reviewed its current version),
- * `approved` (a person approved its current version, which lets the work past the step) or
+ * `approved` (a person's approval stands for its current version, which lets the work past the
+ * step: an approval of that version, or, with a Dispatch that sends a digest verdict, of an older
+ * version, its `approvedVersion` below `currentVersion`, that Dispatch reports current for it;
+ * entry 20261128003114 (hash-gate-verdict)) or
  * `changes_requested` (its reviewer asked for changes at its current version, with
  * `changesReason` the reason they gave; absent under every other status). Entry 20261125161152 (gate-basis) adds two
  * words and `basis` beside them: `open_on_basis`, a step its architect registered on a person's
@@ -556,7 +564,9 @@ const legionGatedStepBasis = z.object({
  * person's approval of that version opens, its `approvedVersion` being a person's approval of the
  * root's own earlier version, if any. `basis` is present under those two words alone. A daemon at
  * that contract serves a caller below it no `gatedSteps` on an issue any step of which reads either
- * word. */
+ * word. Each word is the standing the daemon last told the tree, so a step whose newer version
+ * owes Dispatch's digest keeps `approved` or `open_on_basis` until the digest settles it (entry
+ * 20261128003114 (hash-gate-verdict)). */
 const legionGatedStepView = z.object({
   step: legionDesignStep.optional(),
   artifactId: nonEmptyString.optional(),
@@ -2085,14 +2095,21 @@ export type LegionOwedRequestBody = z.output<typeof LegionOwedRequest>;
 /** `api.OwedResponse`, the body `POST /legion/v1/claims/owed` answers: whether the claim owes work
  * now, and what that work is called as a person reads it in a reminder — `the testing phase of
  * LEGION-208`, `the production check of LEGION-208`. The daemon reads it from the issue's record,
- * so a role whose phase has finished owes nothing whatever its process remembers, and a role
- * whose phase is open owes it. `work` is empty exactly when `owes` is false; a reminder renders
- * the phrase it is given and names no work of its own. `architect` is the architect claim that
- * owns the claim now, the end of the owner walk the daemon's own notices of the issue take: the
- * issue's own architect while its claim holds its role, else the nearest one above it that does,
- * else the tree root's. It is named for a phase worker whose issue the daemon records, owed or
- * not, and absent for an architect, the controller, a failed claim and an unrecorded issue; the
- * reminder's architect notice and the stall watch's notice go to it. */
+ * so a role whose phase has finished owes nothing whatever its process remembers. `owes` is true
+ * only while the record holds the work open for the claim's role, and only where the completion
+ * route would take the claim's completion of it (`owedBy`, `packages/daemon/internal/api/
+ * owed.go`). So a role whose completion stands owes nothing, and so does a planner, tester,
+ * reviewer or merger that a merge forward holds, and a claim behind its entry or serving no run
+ * of the issue's current generation. A reminder is sent only on `owes` true, and a read that
+ * fails sends none (`UNREAD_CHECK`, `packages/pi-shared/src/phase-reminder.ts`). `work` is empty
+ * exactly when `owes` is false; a reminder renders the phrase it is given and names no work of its
+ * own.
+ * `architect` is the architect claim that owns the claim now, the end of the owner walk the
+ * daemon's own notices of the issue take: the issue's own architect while its claim holds its
+ * role, else the nearest one above it that does, else the tree root's. It is named for a phase
+ * worker whose issue the daemon records, owed or not, and absent for an architect, the
+ * controller, a failed claim and an unrecorded issue; the reminder's architect notice and the
+ * stall watch's notice go to it. */
 export const LegionOwedResponse = z
   .object({
     owes: z.boolean(),
@@ -2425,7 +2442,6 @@ export const LegionOperatorClaimResponse = z.object({
   }),
   uncertainStreak: z.number().int().nonnegative(),
   pending: legionDeliveryView.optional(),
-  /** Who suspended the claim while it is suspended (`legionSuspendedBy`); absent otherwise. */
   suspendedBy: legionSuspendedBy.optional(),
   /** A suspension the claim's machine holds for the agent's turn to end; absent when none is. */
   suspensionHeld: z.literal(true).optional(),
@@ -2513,7 +2529,6 @@ export const LegionOperatorClaimsResponse = z.object({
   pod_update_rounds: legionPodUpdateRounds,
 });
 
-/** The credential grant body from `internal/api/credentials.go`. */
 export const LegionGrantResponse = z.object({
   grantId: nonEmptyString,
   expiresAt: timestamp.optional(),
@@ -2697,9 +2712,6 @@ export const LegionControllerGrantRequest = z.strictObject({
   secret: nonEmptyString,
 });
 
-/** The scale of a plan's rating and the most characters of its reason, defined once in
- * `legion-roles.ts` and re-exported here beside the request schema that holds a completion to
- * them. */
 export { LEGION_PLAN_RATING_LEAST, LEGION_PLAN_RATING_MOST, LEGION_PLAN_REASON_MAX };
 
 /** A plan rating's scale on `rating`, a number schema of the reader's: a whole number from
@@ -2726,7 +2738,6 @@ export function legionPlanReasonRules(
     .refine((text) => [...text].length <= LEGION_PLAN_REASON_MAX, { error: refusals.long });
 }
 
-/** `planReason`: why the retro rated the plan as it did (`legionPlanReasonRules`). */
 const legionPlanReason = legionPlanReasonRules(z.string(), {
   blank: "planReason says why",
   long: `planReason holds at most ${LEGION_PLAN_REASON_MAX} characters`,
@@ -2747,8 +2758,10 @@ export function legionPlanRatingLoneField(
 }
 
 /** `api.HandoffCompleteRequest`, the observation one worker reports to the workflow: a phase
- * completion, or a production check's look report when `checkOpenedAt` names that check. The
- * field alone selects the call, on any phase; absent it, the completion is a phase's.
+ * completion, a production check's look report when `checkOpenedAt` names that check, or the
+ * report of the retro Legion runs after an issue's close. `checkOpenedAt` alone selects a check
+ * report, on any phase; absent it, the completion is the retro's report when the caller's claim
+ * serves that retro, and a phase completion otherwise.
  * A file-backed phase (planning, implementing, testing, reviewing) ends with a handoff record on
  * the Dispatch issue, which the worker writes with `dispatch handoff-write` under its own session;
  * its completion names it, `handoffId` and `handoffVersion`, which the daemon reads back from
@@ -2763,9 +2776,10 @@ export function legionPlanRatingLoneField(
  * head is not that pushed `@-`; a record naming no head leaves the planner's, the tester's and
  * the reviewer's completion without one. Retro and every completion of a phase its
  * role does not work report the commit the workspace stands on instead, the merger's reports the
- * head the merger merged, and a check report carries neither commit nor record (the look pushed
- * nothing), so all three are optional here, and the daemon requires each where it applies.
- * A named check report with any of these phase fields is refused (`CHECK_PHASE_FIELDS_UNEXPECTED`).
+ * head the merger merged, and a check report or a report of the retro after a close carries
+ * neither commit nor record (nothing was pushed), so all three are optional here, and the daemon
+ * requires each where it applies. A named check report with any of these phase fields is refused
+ * (`CHECK_PHASE_FIELDS_UNEXPECTED`).
  * `verdict` is `pass`
  * or `fail` for the tester's completion, `pass`, `pending` or `fail` for a check report
  * (`CHECK_VERDICT_REQUIRED`), and the empty string for every other completion; it stays a string
@@ -2773,7 +2787,14 @@ export function legionPlanRatingLoneField(
  * checking agent asks to be woken for its next look, which a pending report on a look that is not
  * the check's last must name (`CHECK_WAKE_REQUIRED`) and which no other verdict and no phase
  * completion may carry (`CHECK_WAKE_UNEXPECTED`). It is a `LegionInstant`, not a `timestamp`:
- * the daemon's decode of it refuses a time with no seconds, and so does this. `planRating` and
+ * the daemon's decode of it refuses a time with no seconds, and so does this. `lookId` is the check
+ * report's alone too (entry 20261127185859 (report-gives-its-look-id)): the secret id of the look
+ * the report is of, which only that look's task gives the checking role, and from which the daemon
+ * takes the report's look, never from the turn the claim is in. After `CHECK_NOT_OPEN` and
+ * `CHECK_ROLE_MISMATCH`, the daemon refuses a report with no `lookId` (`CHECK_LOOK_ID_REQUIRED`)
+ * and one whose `lookId` is not the current look's (`CHECK_LOOK_NOT_OPEN`). A request without
+ * `checkOpenedAt` carries no `lookId`: the daemon refuses such a phase completion
+ * (`CHECK_LOOK_ID_UNEXPECTED`), and so does this. `planRating` and
  * `planReason` are the rating of the plan the issue ran (contract 168), which the completion that
  * ends the retro carries and no other completion does (`PLAN_RATING_UNEXPECTED`): a whole number
  * from 1 (the plan cost the work) to 5 (the plan fit the work), and why, the two together
@@ -2782,7 +2803,13 @@ export function legionPlanRatingLoneField(
  * task to return to, by its place in the issue's running task, 1 for its first: a whole number of
  * 1 or more (`INVALID_RETURN_TO`), carried only by a completion with the verdict `fail`
  * (`RETURN_TO_NEEDS_FAIL`, which the daemon also answers a production check's report that names
- * one, whatever its verdict). Which step the task then runs is the workflow's to decide. */
+ * one, whatever its verdict). Which step the task then runs is the workflow's to decide. The
+ * report of the retro after a close is a completion of a `done` issue with that rating and the
+ * summary alone: no verdict (`RETRO_VERDICT_UNEXPECTED`), no commit (`RETRO_COMMIT_UNEXPECTED`),
+ * no handoff record, no `wakeAt` and no `returnTo`. The daemon takes it from the retro's own
+ * agent while that retro is open (`RETRO_AGENT_MISMATCH`, `RETRO_NOT_OPEN`), and answers a
+ * completion of a `done` issue that names no check with `checkOpenedAt` from a session working
+ * no retro after its close `CHECK_LOOK_NOT_SERVED`. */
 export const LegionHandoffCompleteRequest = z
   .strictObject({
     grantId: nonEmptyString,
@@ -2792,6 +2819,7 @@ export const LegionHandoffCompleteRequest = z
     handoffId: nonEmptyString.optional(),
     handoffVersion: z.number().int().positive().optional(),
     checkOpenedAt: LegionInstant.optional(),
+    lookId: nonEmptyString.optional(),
     wakeAt: LegionInstant.optional(),
     planRating: legionPlanRatingScale(z.number()).optional(),
     planReason: legionPlanReason.optional(),
@@ -2813,7 +2841,10 @@ export const LegionHandoffCompleteRequest = z
     {
       message: "a report naming checkOpenedAt carries no commit, handoffId or handoffVersion",
     }
-  );
+  )
+  .refine((request) => request.lookId === undefined || request.checkOpenedAt !== undefined, {
+    message: "lookId is carried only by a report naming checkOpenedAt",
+  });
 
 /** `api.IssueStatusRequest`, the controller's explicit board-status write. */
 export const LegionIssueStatusRequest = z.strictObject({
@@ -2921,8 +2952,10 @@ export const LegionOperatorProjectP0BoundClearRequest = z.strictObject({
  * names `spec` and not `criteria`. A deployment that gates one step alone takes a request that
  * leaves it out, and one that gates several refuses it (`GATE_STEP_REQUIRED`). `basisArtifactId`,
  * `basisVersion` and `reason` name a basis (entry 20261125161152 (gate-basis)): the same step's document of an ancestor
- * on the issue's Dispatch `child_of` chain, the version of it a person approved or an open
- * approval request asks a person to approve, and the architect's reason, 1 to 1,000 characters
+ * on the issue's Dispatch `child_of` chain, at its latest version, where Dispatch reports a
+ * person's approval standing for it, whatever version the person approved (entry 20261128003114
+ * (hash-gate-verdict)), or where an open approval request asks a person to approve it, and the
+ * architect's reason, 1 to 1,000 characters
  * with no decision block, which the daemon posts on the issue. The three come together or not at
  * all (`BASIS_INCOMPLETE`), and the daemon checks the basis against what Dispatch shows before it
  * records anything, refusing one it cannot take with a code that names what Dispatch shows
@@ -3146,12 +3179,6 @@ const ISSUE_RECORD_READS = [
  * as any read is.
  */
 export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = {
-  // The record route's readers, `legion-phase-ops.ts`'s `read_record` and `handoff_complete`, ask
-  // it for an issue's record (dispatch://INFRA-2694), and the controller's `read_state` summary
-  // reads the project's admission line, its capability report and each issue's own fields.
-  // `daemon` and `daemon.project` stood here until the controller's boot check read the project
-  // from the health answer instead (`pi-legion/src/controller-session.ts`), and both are optional
-  // above.
   LegionStateResponse: [
     "issues",
     ...ISSUE_RECORD_READS.map((field) => `issues{}.${field}`),
@@ -3244,12 +3271,8 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "intakeGiveUps.consumers[].newestSeq",
     "consumers[].name",
   ],
-  // The same record read of one issue, by the same readers.
   LegionIssueRecordResponse: ISSUE_RECORD_READS,
-  // The controller's boot check compares the daemon's project with its own LEGION_PROJECT.
   LegionHealthResponse: ["project"],
-  // `legion-claim-core.ts` records every field of the claim the registration issued, and names
-  // `replaces` in the role claim.
   LegionRegisterResponse: [
     "claimToken",
     "tree",
@@ -3275,7 +3298,6 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "watchedWorkflows[].workflow",
     "watchedWorkflows[].events",
   ],
-  // Every write of the `legion` tool posts the grant id `mintClaimGrant` took.
   LegionGrantResponse: ["grantId"],
   // `daemon-client.ts` reads both fields of a refusal: the code is the refusal's stable name, which
   // its message carries and the record read decides by, and the sentence is what the role is

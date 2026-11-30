@@ -33,11 +33,17 @@ type takeoverWire struct {
 // takeoverReads is what a listener's connection sent between two marks: previous, the
 // stored-message reads of an agent subject from a sequence on, which only a takeover pass makes of
 // a previous holder's subject; records, the reads of a takeover record's newest message
-// (bus.Client.TakeoverRecords); consumers, the reads of a session consumer's info, the grant's
-// probe among them (bus.SessionConsumers.ProbeConsumerCalls); and all, every JetStream API request
-// of the account, some another connection's.
+// (bus.Client.TakeoverRecords); walks, the reads of the next kept copy of any role
+// (bus.KeptRoleSubject(">")), which only the sweep's walk sends; readBacks, the reads of the next
+// message of the kept prefix (bus.KeptTopicPrefix + ">"), which only the sweep's read back of its
+// walk start sends; heads, by role, the reads of the newest message on a role's kept lane or on its
+// drain cursor (readKeptLaneHead), which the sweep and every pass of a handover alike send;
+// consumers, the reads of a session consumer's info, the grant's probe among them
+// (bus.SessionConsumers.ProbeConsumerCalls); and all, every JetStream API request of the account,
+// some another connection's.
 type takeoverReads struct {
-	previous, records, consumers, all int
+	previous, records, walks, readBacks, consumers, all int
+	heads                                               map[string]int
 }
 
 func watchTakeoverWire(t *testing.T, url string) *takeoverWire {
@@ -75,7 +81,7 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 		w.t.Fatalf("publish the wire mark: %v", err)
 	}
 	what := "the wire mark " + w.mark + ", published after the requests the count is of"
-	var reads takeoverReads
+	reads := takeoverReads{heads: map[string]int{}}
 	for {
 		msg := testwait.Receive(w.t, what, w.messages)
 		if msg.Subject == w.mark {
@@ -102,6 +108,16 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 			reads.previous++
 		case strings.HasPrefix(read.Last, bus.TakeoverSubjectPrefix):
 			reads.records++
+		case read.Next == bus.KeptRoleSubject(">"):
+			reads.walks++
+		case read.Next == bus.KeptTopicPrefix+">":
+			reads.readBacks++
+		default:
+			for _, prefix := range []string{bus.KeptRoleSubjectPrefix, bus.KeptRoleCursorSubject("")} {
+				if role, found := strings.CutPrefix(read.Last, prefix); found {
+					reads.heads[role]++
+				}
+			}
 		}
 	}
 }

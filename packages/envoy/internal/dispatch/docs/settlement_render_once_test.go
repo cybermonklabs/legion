@@ -25,7 +25,7 @@ import (
 func TestSettlementVersionsARepairTheRoomAlreadyHolds(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n\n- Yes: Monday.\n- No: Later.\n:::\n\nContext before.\n")
 	service.settleRoom(artifactID, 0)
 	answer := answerBlockAsk(t, service, artifactID)
@@ -91,7 +91,7 @@ func TestSettlementVersionsARepairTheRoomAlreadyHolds(t *testing.T) {
 func TestSettlementVersionsTheTreeOfAStampThatMintedNothing(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before\n\n:::callout{#note kind=\"note\" title=\"\"}\nNoted.\n:::\n")
 	settleCurrentGeneration(t, service, artifactID)
 	// A paragraph without an id, and a pasted copy of the callout carrying the callout's own id.

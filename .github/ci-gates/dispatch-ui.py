@@ -15,7 +15,9 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     # what its two tsc programs list, so the changes job lists them into the filter's listed block
     # and check-ts-filters.sh holds the block to them (ci_ts_programs.py, LISTED).
     # why: .github/ci-notes/ci.md#dispatch_ui-the-script-whose-references-arm-lists-the-references-lanes-spec-files
-    (".github/scripts/dispatch-browser-shard-suite.sh", f"`packages/dispatch/e2e/reference-lane.ts#referencesLaneFiles` reads the spec files out of its `references)` arm, at the URL of `packages/dispatch/e2e/reference-lane.ts#LANE_SCRIPT`, for the reading walk test that {DISPATCH_UI_HARNESS} runs and the surface list test that {at('dispatch-ui', 'Test dispatch dashboard')} runs"),
+    (".github/scripts/dispatch-browser-shard-suite.sh",
+     f"`packages/dispatch/e2e/reference-lane.ts#laneArm` reads each lane's arm at `packages/dispatch/e2e/reference-lane.ts#LANE_SCRIPT` and `packages/dispatch/e2e/reference-lane.ts#laneValue` an arm's assignments; `packages/dispatch/e2e/reference-lane.ts#referencesLaneFiles` supplies the reference spec list to the reading walk test that {DISPATCH_UI_HARNESS} runs and the surface list test that {at('dispatch-ui', 'Test dispatch dashboard')} runs; "
+     f"packages/dispatch/e2e/__tests__/pull-request-lane.test.ts reads the full and pull-request arms through laneArm and laneValue for the containment check that {DISPATCH_UI_HARNESS} runs"),
     (".github/workflows/dispatch-browser.yaml",
      "`packages/dispatch/e2e/__tests__/shard-split.test.ts#shardLegs` reads the shard job's matrix out of it at a new URL, the leg count "
      f"that file's listings prove the split over, and {DISPATCH_UI_HARNESS} runs it"),
@@ -63,7 +65,8 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
                      "above import, and `packages/dispatch/e2e/read-token-live.ts#brokerCredential` imports "
                      "@legion/envoy-client/broker-credential, so this job's program holds envoy-client's sources "
                      "(check-ts-filters.sh measures it)")
-  + dispatch_api_types(DISPATCH_UI_TYPECHECK) + bun_job("dispatch-ui"))
+  + dispatch_api_types(DISPATCH_UI_TYPECHECK) + bun_job("dispatch-ui")
+  + bun_test_run("dispatch-ui", "Test dispatch dashboard"))
 GATE = with_reads(GATE, [
     Read('packages/envoy-client/test/**', "filter dispatch_ui held packages/envoy-client/test/** by hand before the filters were computed: it selected 10 file(s) no other read of this gate declares"),
 ])

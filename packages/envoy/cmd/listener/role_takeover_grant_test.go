@@ -7,7 +7,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,15 +47,7 @@ authorization {
 }
 `, strings.Join(denied, ", "))
 	server, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
-	as := func(user string) string {
-		parsed, err := url.Parse(uri)
-		if err != nil {
-			t.Fatalf("parse the server's URL %q: %v", uri, err)
-		}
-		parsed.User = url.UserPassword(user, user)
-		return parsed.String()
-	}
-	return server, as("listener"), as("dispatch")
+	return server, asUser(t, uri, "listener"), asUser(t, uri, "dispatch")
 }
 
 // answeredBy is a consumerGrantAnswer that answers with holds, for a test that builds a
@@ -68,25 +59,14 @@ func answeredBy(holds func(context.Context) bool) *consumerGrantAnswer {
 }
 
 // dispatchListener is a listener of the rig's deployment that connects as the grant hub's dispatch
-// user, on the row's clock and with the rig's takeover seams, its own bounds held on a clock of
-// its own that nothing moves (holdDeliveryBounds). Its takeover grant's answer is a session
+// user, on the row's clock and with the rig's takeover seams (depsOn), its own bounds held on a
+// clock of its own that nothing moves (holdDeliveryBounds). Its takeover grant's answer is a session
 // delivery of its own, on that user, as main.go wires it.
 func (rig *crashRig) dispatchListener(dispatchURL string) listenerDeliveryHandlerConfig {
 	rig.t.Helper()
-	client, err := bus.ConnectOwningStream([]string{dispatchURL}, bus.WithReplicas(1))
-	if err != nil {
-		rig.t.Fatalf("connect as the dispatch user: %v", err)
-	}
-	rig.t.Cleanup(client.Close)
-	cfg := newListenerDeliveryHarnessOn(rig.t, client).config
-	cfg.now = rig.clock.Now
-	cfg.takeoverFaults = rig.harness.config.takeoverFaults
-	delivery, err := connectSessionDelivery([]string{dispatchURL}, 0, client, cfg.logger)
-	if err != nil {
-		rig.t.Fatalf("open the dispatch user's session delivery: %v", err)
-	}
-	rig.t.Cleanup(delivery.close)
-	cfg.consumerGrant = answeredBy(delivery.holdsConsumerGrant)
+	cfg := *rig.depsOn(dispatchURL, rig.cfg().machineID).delivery
+	// Held after depsOn wired the forwarder, so the forward is built again on the held clock
+	// (holdDeliveryBounds) and the forwarder wired with it, as holdHarnessDeliveryBounds does.
 	holdDeliveryBounds(&cfg)
 	return wireTestRoleForwarder(rig.t, cfg)
 }

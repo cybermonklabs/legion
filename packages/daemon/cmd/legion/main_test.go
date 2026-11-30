@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -16,8 +17,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/testparallel"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
@@ -26,7 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/registry"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
-	"github.com/sjawhar/legion/daemon/internal/testparallel"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -78,11 +81,11 @@ const testJJWordBoundEnv = "LEGION_TEST_JJ_WORD_BOUND"
 const testJJArgMaxEnv = "LEGION_TEST_JJ_ARG_MAX"
 
 func TestMain(m *testing.M) {
-	// An operator's NATS nkey seed, or either seed's _FILE pointer, reaches no test here and no
-	// run of this binary as `legion`: a test that means to hand one over sets it itself. They are
-	// cleared before anything else, so the snapshot below records NATS_NKEY_SEED_FILE as absent
-	// (environment_test.go).
-	for _, name := range []string{"NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE", "NATS_DAEMON_NKEY_SEED", "NATS_DAEMON_NKEY_SEED_FILE"} {
+	// An operator's NATS nkey seed, either seed's _FILE pointer, or the daemon's service token's
+	// file (NATS_DAEMON_SERVICE_TOKEN_FILE) reaches no test here and no run of this binary as
+	// `legion`: a test that means to hand one over sets it itself. They are cleared before anything
+	// else, so the snapshot below records NATS_NKEY_SEED_FILE as absent (environment_test.go).
+	for _, name := range []string{"NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE", "NATS_DAEMON_NKEY_SEED", "NATS_DAEMON_NKEY_SEED_FILE", "NATS_DAEMON_SERVICE_TOKEN_FILE"} {
 		os.Unsetenv(name)
 	}
 	// No guard of this binary reads through the system's curl (leakguardtest.NoCurl); a run as
@@ -125,8 +128,31 @@ func TestMain(m *testing.M) {
 		// The environment these tests hand gh beside ghChildEnviron's allowlist
 		// (testGhChildEnviron); the legion binary has no such hook.
 		ghChildTestEnviron = testGhChildEnviron(os.Environ())
+		// How often a test's `legion gh` call writes its line while it runs, short enough that a
+		// test sees one mid-call. Only this test binary reads the variable; the legion binary's
+		// is ghCallReportEvery's own.
+		if every := os.Getenv(testGhCallReportEveryEnv); every != "" {
+			d, err := time.ParseDuration(every)
+			if err != nil || d <= 0 {
+				fmt.Fprintf(os.Stderr, "TestMain: %s is %q, which is no duration\n", testGhCallReportEveryEnv, every)
+				os.Exit(2)
+			}
+			ghCallReportEvery = d
+		}
+		// The one shim a test's `legion gh` writes its line on: the stand-in whose pid the test
+		// names (ghShimScript), and never a shim above the test itself, such as a role's in the
+		// pod a test runs in. The legion binary's is ghRoleShim.
+		ghIsShim = func(env map[string]string, pid int) bool { return env[testGhShimPIDEnv] == strconv.Itoa(pid) }
+		// A test's `legion gh` that can make no pipe to read gh's output through. Only this test
+		// binary reads the variable.
+		if os.Getenv(testGhNoPipeEnv) != "" {
+			ghPipe = func() (*os.File, *os.File, error) { return nil, nil, errors.New("no pipe, as the test asks") }
+		}
 		main()
 	}
+	// A test server's Close leaves alone the connections of every request this process sends on
+	// http.DefaultTransport (sharedTransport). A run as `legion`, above, keeps the default as it is.
+	http.DefaultTransport = sharedTransport{http.DefaultTransport}
 	// The package's default -parallel (cmdTestParallelism), set before testwait.BinaryDeadline
 	// below parses the command line, so a -parallel there still replaces it.
 	if err := flag.Set("test.parallel", strconv.Itoa(cmdTestParallelism)); err != nil {
@@ -212,6 +238,60 @@ func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
 	t.Parallel()
 	testparallel.Require(t, ".")
 }
+
+// A request on http.DefaultTransport keeps its connection when another server of this process
+// closes. These tests run legion's commands in this process, in parallel beside many test servers,
+// and some commands send on http.DefaultTransport: Dispatch clients made with no base transport
+// (dispatch.BearerTransport), githubrest's process-wide client and the broker trade of `legion
+// controller start` (cipherclient.HTTPClient). httptest.Server.Close also closes the idle
+// connections of http.DefaultTransport (net/http/httptest's Server.Close), and a request that is
+// about to reuse one of them then fails with "http: CloseIdleConnections called". That instant is
+// too short for a test to meet at will, so this test holds what the failure needs: after another
+// server's Close, the next request goes out on the connection the first one left open, not on a
+// new one. Each answer is a 204, which has no body, so the connection is idle again before the
+// request returns. TestMain's sharedTransport is what keeps the connection open.
+func TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var from []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		from = append(from, r.RemoteAddr)
+		mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	get := func() {
+		t.Helper()
+		response, err := http.DefaultClient.Get(server.URL)
+		if err != nil {
+			t.Fatalf("GET %s: %v", server.URL, err)
+		}
+		_ = response.Body.Close()
+	}
+
+	get()
+	// Another test's server, as that test ends.
+	httptest.NewServer(http.NotFoundHandler()).Close()
+	get()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(from) != 2 || from[0] != from[1] {
+		t.Fatalf("the two requests came from %v, want both from one connection: another server's Close closed the connection", from)
+	}
+}
+
+// sharedTransport is http.DefaultTransport in this package's tests (TestMain): the default
+// transport under a type whose one method is RoundTrip. httptest.Server.Close closes the idle
+// connections of http.DefaultTransport only when it has a CloseIdleConnections method
+// (net/http/httptest's Server.Close), so no test server's Close reaches a request on the default
+// transport (TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen). It is no
+// *http.Transport: code that reads http.DefaultTransport as one after TestMain sets it panics.
+// internal/workspace's bucketClient and k8s.io/apimachinery's util/net read it so in a package
+// variable's initializer, which Go runs before TestMain. cloud.google.com/go/auth reads it so
+// when it loads a GDCH or an X.509 workload credential, which no test here does.
+type sharedTransport struct{ http.RoundTripper }
 
 // runWithoutTheOperatorsJJConfig runs the package's tests with a jj configuration directory of
 // their own, and a directory for the one `legion` the command-line tests build (legionBuild), and
@@ -1537,6 +1617,76 @@ func TestConfigCheckReadsTheDaemonNATSSeedAsBootDoes(t *testing.T) {
 	}
 }
 
+// `legion config check` reads the daemon's own service token as boot does: with
+// nats_daemon_service_token_file, or NATS_DAEMON_SERVICE_TOKEN_FILE in its place, its OK line names
+// the account the token names (`nats-daemon-service-account=`), beside the pane seed's user, which
+// the pane seed's settings still give beside the token; with nats_daemon_nkey_seed_file beside the
+// key, it refuses naming both settings, in boot's words, whatever either file holds. The token,
+// written as the kubelet writes a projected token (whole, by a rename), is never printed, nor any
+// seed.
+func TestConfigCheckNamesTheAccountOfTheDaemonsServiceToken(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (legionState, workflowConfig, t.Setenv).
+	legionState(t)
+	paneSeed, paneUser := testnkeys.User(t)
+	daemonSeed := testnkeys.UserSeed(t)
+	const account = "system:serviceaccount:legion-example:legion-daemon"
+	token := testnkeys.ServiceToken(account, time.Now().Add(time.Hour))
+	for _, tc := range []struct {
+		name string
+		// extra is the legion.yaml lines beside workflowConfig's; variable, whether
+		// NATS_DAEMON_SERVICE_TOKEN_FILE names the token's file; refusal, what the check writes to
+		// stderr after its name, "" for the OK line.
+		extra    string
+		variable bool
+		refusal  string
+	}{
+		{name: "the key", extra: "nats_daemon_service_token_file: ./nats-token\n"},
+		{name: "the variable", variable: true},
+		{name: "the key beside nats_daemon_nkey_seed_file",
+			extra:   "nats_daemon_service_token_file: ./nats-token\nnats_daemon_nkey_seed_file: ./nats-daemon-seed\n",
+			refusal: "nats_daemon_service_token_file and nats_daemon_nkey_seed_file are both set; the daemon's own NATS connection presents one credential, so set one\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config, marker := workflowConfig(t, 13370, tc.extra)
+			dir := filepath.Dir(config)
+			tokenPath := filepath.Join(dir, "nats-token")
+			if err := os.WriteFile(tokenPath+".next", []byte(token+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(tokenPath+".next", tokenPath); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "nats-daemon-seed"), []byte(daemonSeed+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("NATS_NKEY_SEED", paneSeed)
+			if tc.variable {
+				t.Setenv("NATS_DAEMON_SERVICE_TOKEN_FILE", tokenPath)
+			}
+
+			var out, errb bytes.Buffer
+			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+
+			printed := out.String() + errb.String()
+			for name, credential := range map[string]string{"the service token": token, "the pane seed": paneSeed, "the daemon seed": daemonSeed} {
+				if strings.Contains(printed, credential) {
+					t.Fatalf("the check printed %s: stdout %q stderr %q", name, out.String(), errb.String())
+				}
+			}
+			if tc.refusal == "" {
+				if want := "Config OK: project=DEMO design-gate-steps=spec nats-nkey-user=" + paneUser + " nats-daemon-service-account=" + account + "\n" + demoProjectLines + tmuxCapabilityGaps + tmuxPauseUnavailable; code != 0 || out.String() != want || errb.Len() != 0 {
+					t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
+				}
+			} else if want := "legion config check: " + tc.refusal; code != 1 || out.Len() != 0 || !strings.HasPrefix(errb.String(), want) {
+				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 1 and stderr starting %q", code, out.String(), errb.String(), want)
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Fatalf("the private_key_command ran (marker stat: %v)", err)
+			}
+		})
+	}
+}
+
 // Under runtime: kubernetes, `legion config check` also makes boot's refusals of the runtime: an operator
 // pod that collides with Legion's own (a mount at Legion's launcher token projection, refused naming both
 // paths), and a kubeconfig that cannot be read — with no App key command run.
@@ -2003,7 +2153,7 @@ func TestStopPrintsTheLoadersRefusalWithoutURLUserinfo(t *testing.T) {
 			var out, errb bytes.Buffer
 			code := run(context.Background(), []string{"legion", "stop", "--config", config}, &out, &errb)
 			if want := "legion stop: unknown key at line "; code != 1 || !strings.HasPrefix(errb.String(), want) ||
-				!strings.HasSuffix(errb.String(), ", whose name has no key's shape (lower-case letters, digits and _, from a letter, 40 at most, with no run of 8 hex digits and no run of 10 letters and digits that holds a digit)\n") {
+				!strings.HasSuffix(errb.String(), ", whose name has no key's shape (lower-case letters, digits and _, from a letter, 40 at most, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits)\n") {
 				t.Fatalf("legion stop = %d, stderr %q, want 1 and the unknown key named by its line", code, errb.String())
 			}
 			for i := 0; i+10 <= len(credential); i++ {

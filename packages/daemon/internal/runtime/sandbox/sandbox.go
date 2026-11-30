@@ -115,7 +115,7 @@ type Runtime struct {
 	launchBound             time.Duration
 	terminationGrace        time.Duration
 	probeInterval           time.Duration
-	adoptTimeout            time.Duration
+	slowCommandTimeout      time.Duration
 	tokens                  ProvisionTokens
 	gitHubCredential        runtime.GitHubCredential
 	controllerCredential    runtime.ControllerCredential
@@ -160,6 +160,9 @@ type Runtime struct {
 	// leakCheck is Options.LeakCheckSetting: the deployment's shared public leak check, whose
 	// install and checker every role is told where it is configured (mainEnvironment).
 	leakCheck leakguard.Setting
+	// contracts is Options.Contracts: the contract each pod this runtime makes records, and the
+	// floor and first floor a pod's record is read against (floorDrift).
+	contracts Contracts
 	// volumeTrim is Options.VolumeTrim: the cache trimmer settings an issue pod's launcher is
 	// handed on the answer to its hello (LauncherResolver), nil for a deployment that runs none.
 	volumeTrim *shimwire.LauncherVolumeTrim
@@ -335,6 +338,8 @@ func checkSupervision(opts Options) error {
 		return refuse("no connection directory")
 	case opts.CacheRepositories == nil:
 		return refuse("no repository set for the repository caches")
+	case opts.Contracts.Daemon <= 0 || opts.Contracts.FirstFloor <= 0 || opts.Contracts.Floor < opts.Contracts.FirstFloor:
+		return refuse("contracts %+v: the daemon's contract and the first floor must be positive, and the floor no lower than the first floor", opts.Contracts)
 	}
 	if err := opts.RepositoryCache.check(opts.Pod); err != nil {
 		return refuse("%v", err)
@@ -391,8 +396,8 @@ func configureProber(opts Options) (*Runtime, error) {
 	// built by hand from reaching a launch at all).
 	case !opts.SessionStore.InDatabase():
 		return refuse("no session store that keeps sessions in a database (runtime.kubernetes.session_store): an issue pod's disk is deleted with the pod, so no session can live on it")
-	case opts.BootTimeout <= 0 || opts.TerminationGrace <= 0 || opts.ProbeInterval <= 0 || opts.AdoptTimeout <= 0:
-		return refuse("the boot timeout, termination grace, probe interval, and adoption timeout must be positive")
+	case opts.BootTimeout <= 0 || opts.TerminationGrace <= 0 || opts.ProbeInterval <= 0 || opts.SlowCommandTimeout <= 0:
+		return refuse("the boot timeout, termination grace, probe interval, and slow command timeout must be positive")
 	case opts.RegistrationIntervals <= 0:
 		return refuse("the registration deadline intervals %d is not positive", opts.RegistrationIntervals)
 	case opts.BusyBackoff <= 0:
@@ -496,8 +501,9 @@ func configureProber(opts Options) (*Runtime, error) {
 		bootTimeout: opts.BootTimeout, keptVolumeBound: keptVolumeAttachWait, clock: clock.Real(), helloBindBound: apiTimeout, registrationIntervals: opts.RegistrationIntervals,
 		busyBackoff: opts.BusyBackoff, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace),
-		probeInterval: opts.ProbeInterval, adoptTimeout: opts.AdoptTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup),
-		testPostgres: opts.TestPostgres, leakCheck: opts.LeakCheckSetting, roundPodEnds: opts.RoundPodEnds, launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook,
+		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup),
+		testPostgres: opts.TestPostgres, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
+		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook,
 		memoryGuard: opts.MemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
 		tokens: opts.Tokens, gitHubCredential: opts.GitHubCredential, controllerCredential: opts.ControllerCredential,
 		gitHubDirs: opts.GitHubDirs,
@@ -874,15 +880,14 @@ func terminal(p *corev1.Pod) bool {
 // imageDrift is the image a container of p — a role's or an init container — runs that is not
 // image, the one this runtime launches every container with (r.image), and whether there is one.
 // A pod is built whole from one image, so one container's drift is the pod's: it was launched by
-// another release of the daemon, and its agents call this daemon as that release — for a route it
-// no longer serves, a variable it no longer sets — until the pod is replaced. A launch into an
-// issue pod on another image keeps it (relaunch): such a pod is replaced by its update round,
-// once every role in it has answered the update message, no turn runs and no claim's activity
-// report holds it (internal/daemon's roundEnd.holding), or at the round's bound (PodDrift,
-// ReplacePod). The controller's pod, which no round covers, is replaced by the next launch into it,
-// an installing one included (roundCovers, podImageDrift), and the repository cache's own pod,
-// which holds no worker, by its next sweep (reconcileCachePod). ReconcileOrphans warns of each one
-// it finds. A nil pod holds no drift: it is replaced for being absent.
+// another release of the daemon, and its agents call this daemon as that release. An issue pod on
+// another image keeps working, however old, until its idle release (the image is drift that
+// drains, runtime.DriftImage), and a launch into it keeps it (relaunch); a release whose daemon
+// can no longer serve such a pod raises the floor, and the round that the floor kind opens
+// replaces it (floorDrift). The controller's pod, which no round covers, is replaced by the next
+// launch into it, an installing one included (roundCovers, podImageDrift), and the repository
+// cache's own pod, which holds no worker, by its next sweep (reconcileCachePod). ReconcileOrphans
+// warns of each one it finds. A nil pod holds no drift: it is replaced for being absent.
 func imageDrift(p *corev1.Pod, image string) (string, bool) {
 	if p == nil {
 		return "", false
@@ -1075,10 +1080,14 @@ func (r *Runtime) setMode(ctx context.Context, s *sandbox, mode string) error {
 
 // Release is a claim-scoped operation: it ends at most the recorded role process and forgets the
 // claim from this runtime. It never suspends or deletes an issue Sandbox, even when this runtime
-// sees no sibling role: the issue's Sandbox and its Secrets — and with the Sandbox the pod and the
-// disk that pod owns — are the tree cleanup's alone (CleanupTree), which runs once every stored claim of the tree has retired. The project
-// controller's Sandbox belongs to the controller's claim and nothing else, so releasing that claim
-// deletes it (releaseControllerSandbox).
+// sees no sibling role: the issue's Sandbox, Secrets, pod and that pod's disk go by the tree cleanup
+// (CleanupTree, once every claim of the tree retired), the issue's close and release (SuspendIssue;
+// ReleaseIssue keeps a Sandbox owning a kept volume) and the orphan sweep. An update round's
+// replacement (ReplacePod, ReplaceIssuePod) takes the pod, and with it the disk the pod owns, and
+// keeps the Sandbox, Suspended, with its Secrets and a kept volume (replaceRoundPod). A launch that
+// replaces a pod does the same and then runs that Sandbox again, deleting it only to replace it
+// for another disk shape or a volume reset (replaceSupersededSandbox). The project controller's
+// Sandbox is its claim's alone, so releasing that claim deletes it (releaseControllerSandbox).
 func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 	if err := k.Validate(); err != nil {
 		return fmt.Errorf("sandbox runtime: release: %w", err)
@@ -1164,7 +1173,7 @@ func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id 
 	if err != nil {
 		return fmt.Errorf("adopt %s's working copy: %w", loc.Claim, err)
 	}
-	if err := conn.AdoptWorkingCopy(ctx, id, r.adoptTimeout); err != nil {
+	if err := conn.AdoptWorkingCopy(ctx, id, r.slowCommandTimeout); err != nil {
 		return fmt.Errorf("adopt %s's working copy for %s <%s>: %w", loc.Claim, id.Name, id.Email, err)
 	}
 	return nil
@@ -1173,16 +1182,17 @@ func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id 
 var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 
 // WorkspaceWork has role's shim read whether the issue workspace every role of the issue shares
-// holds work that no branch or tag on origin holds, over that claim's connection. The role named
-// must be one whose process runs in the issue's own running pod (runningRoleConn), since its shim
-// reads the workspace it already works in, so a claim with no locator, one whose pod is not the
-// recorded one, and one with no connection are each a refusal rather than an answer of no work.
+// holds work that no branch or tag on origin holds, over that claim's connection, within
+// Options.SlowCommandTimeout. The role named must be one whose process runs in the issue's own
+// running pod (runningRoleConn), since its shim reads the workspace it already works in, so a claim
+// with no locator, one whose pod is not the recorded one, and one with no connection are each a
+// refusal rather than an answer of no work.
 func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, role claim.Role) (runtime.WorkspaceWork, error) {
 	conn, token, err := r.runningRoleConn(ctx, issue, role)
 	if err != nil {
 		return runtime.WorkspaceWork{}, err
 	}
-	work, err := conn.WorkspaceWork(ctx, issue, runtime.WorkspaceWorkTimeout)
+	work, err := conn.WorkspaceWork(ctx, issue, r.slowCommandTimeout)
 	if err != nil {
 		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace over %s: %w", issue, token, err)
 	}
@@ -1242,8 +1252,9 @@ func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) 
 // ReconcileOrphans deletes the project's Sandboxes nothing owns, once older than grace. An issue
 // Sandbox is owned by its tree's lifecycle: it is an orphan once its tree's cleanup confirmed or
 // when it has no lifecycle, which a launch whose create reached the API after its tree's cleanup
-// listed it can leave. A Sandbox of a tree whose lifecycle is open or releasing is its cleanup's
-// alone (CleanupTree), whatever claims are known: a launch passes its claim's lifecycle check
+// listed it can leave. The orphan sweep deletes none of the Sandboxes of a tree whose lifecycle is
+// open or releasing (CleanupTree, the issue's close or release and a replacing launch,
+// replaceSupersededSandbox, do), whatever claims are known: a launch passes its claim's lifecycle check
 // before it creates a Sandbox, so what this runtime launches is never swept. The project
 // controller's Sandbox is owned by the controller's claim: it is an orphan once that claim is
 // retired or gone. known is every claim the daemon has not retired, a suspended one included
@@ -1268,8 +1279,9 @@ func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) 
 // Each Sandbox whose pod runs an image other than the runtime's (imageDrift), or as a
 // ServiceAccount other than the configured one (accountDrift), is warned of, named with both
 // images or both accounts, at the boot reconciliation and at every sweep until the pod is
-// replaced — its update round's replacement for the image, and for the account that same round's
-// where a round covers the pod, a relaunch of one of its roles where none does (warnPodDrift,
+// replaced — an issue pod for the image at its idle release or by a round another drift or the
+// floor opens (an image alone opens none), and for the account by its update round; the
+// controller's pod, which no round covers, by its next launch that installs no plugin (warnPodDrift,
 // roundCovers): a release whose daemon stops serving a route, or stops setting a variable, that
 // the previous image's agents call or read leaves such a pod's agents calling this daemon as the
 // older release, and a pod created under an account the configuration has since moved off leaves
@@ -1321,8 +1333,12 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 // podKind.serviceAccount: the controller's own account for the controller's pod where one is
 // named), and the recorded leak-check manifest differing from the configured one
 // (leakCheckDrift). Each kind of drift is one warning of its own, naming the Sandbox and the held
-// and current values, as ReconcileOrphans says, so a pod holding several is named once for each. A
-// Sandbox whose labels name no kind (podKindOf) is held to no account, since there is none its
+// and current values, as ReconcileOrphans says, so a pod holding several is named once for each,
+// at every orphan sweep. Each warning says what ends that drift for the pod's kind (podKindOf): an
+// issue pod keeps its image and its leak check until its idle release, unless the floor rises
+// above it (floorDrift), and is replaced for its account by the update round that kind opens; the
+// controller's pod, which no round covers, is replaced by its next launch that installs no plugin.
+// A Sandbox whose labels name no kind (podKindOf) is held to no account, since there is none its
 // kind takes; the sweep names it instead. A same-named pod u does not own is an earlier Sandbox's,
 // on its way out, and is nothing of u's to warn about. No cache Sandbox is ever warned of, for the
 // account as for the image: ReconcileOrphans passes over it before the call, since its own sweep
@@ -1332,8 +1348,14 @@ func (r *Runtime) warnPodDrift(u *unstructured.Unstructured) {
 	if !ownedBy(pod, u.GetUID()) {
 		return
 	}
+	kind, err := podKindOf(u.GetLabels())
+	covered := err == nil && roundCovers(kind)
+	keeps := "its next launch that installs no plugin replaces the pod"
+	if covered {
+		keeps = "the pod keeps it until its idle release, unless the floor rises above the pod's contract"
+	}
 	if other, drifted := imageDrift(pod, r.image); drifted {
-		r.log.Warn(fmt.Sprintf("sandbox runtime: %s runs image %s, the configured image is %s; its agents call this daemon as the older release until its update round replaces the pod", u.GetName(), other, r.image),
+		r.log.Warn(fmt.Sprintf("sandbox runtime: %s runs image %s, the configured image is %s; its agents call this daemon as the older release, and %s", u.GetName(), other, r.image, keeps),
 			"sandbox", u.GetName(), "pod", pod.UID)
 	}
 	if kind, err := podKindOf(u.GetLabels()); err == nil {
@@ -1350,8 +1372,8 @@ func (r *Runtime) warnPodDrift(u *unstructured.Unstructured) {
 		if current == "" {
 			current = "none"
 		}
-		r.log.Warn(fmt.Sprintf("sandbox runtime: %s runs leak check manifest %s, the configured manifest is %s; its agents keep the held check until its update round replaces the pod",
-			u.GetName(), held, current), "sandbox", u.GetName(), "pod", pod.UID)
+		r.log.Warn(fmt.Sprintf("sandbox runtime: %s runs leak check manifest %s, the configured manifest is %s; its agents keep the held check, and %s",
+			u.GetName(), held, current, keeps), "sandbox", u.GetName(), "pod", pod.UID)
 	}
 }
 

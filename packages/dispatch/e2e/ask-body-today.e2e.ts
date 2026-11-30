@@ -158,7 +158,16 @@ const SURFACES: readonly Surface[] = [
       await expect(row).toBeVisible();
       await expect(ask(row, seed.asks.byOption.id)).toHaveCount(0);
       await expect(row.locator(BODY)).toHaveCount(0);
-      await selectRow(page, seed.asks.byOption.id);
+      // The row's age, as `selectRow` clicks it. The view then draws in place of the list, under
+      // the pointer the click left, and a reference link it draws there - its head's owner link,
+      // or a reference in the card's words - starts its hover card, whose prefetch is a read the
+      // row's own script caused, not the view. So the pointer moves off right after the click,
+      // here rather than in `selectRow`, which rows that read no traffic share. Below 1280 px,
+      // (0, 0) is in the left padding of the top bar, which draws no reference link (`app.tsx`)
+      // and stays at the top of the window: the open view fills the window and scrolls in a box
+      // of its own (`useInboxFillsViewport`), so no scroll puts a link there.
+      await row.locator("time").first().click();
+      await page.mouse.move(0, 0);
       return ask(readingView(page), seed.asks.byOption.id);
     },
   },
@@ -962,6 +971,14 @@ test("each surface sends main's reads and no other", async ({ context }) => {
       const text = `/api/v1/artifacts/${data.decisionsDocumentId}/text`;
       expect(reads).not.toContain(text);
       await button(card, "Change").click();
+      // The click leaves the pointer on Change. `fill` then focuses the box by script, and the
+      // browser scrolls the page under the pointer to show the box. A reference link that comes to
+      // rest under the pointer starts its hover card, and the card's prefetch reads the issue's
+      // summary: the row's own script causes that read, not the surface. A person reaches the box
+      // with a wheel, a key or the pointer, so the row moves the pointer off the card first. In
+      // this wide window, (0, 0) is in the padding of the navigation column, which sticks to the
+      // top of the window (the `sticky top-0` column in `app.tsx`), so no scroll puts a link there.
+      await page.mouse.move(0, 0);
       await card.getByRole("textbox", { name: "Your change" }).fill(CHANGE);
       await expectLoadSettled(traffic);
       expect(getPaths(traffic)).toEqual(reads);

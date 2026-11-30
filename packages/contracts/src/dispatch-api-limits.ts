@@ -82,6 +82,17 @@ export const PRIORITY_ID_MAX = 200;
 export const PROJECT_NAME_MAX = 80;
 
 /**
+ * The most bytes of a request's JSON body Dispatch reads, on every route but the three whose body
+ * has a limit of its own (a handoff write and the two markdown round trips). The server reads a
+ * body through a `MaxBytesReader` of this many bytes before it decodes it, and answers one past it
+ * `413 REQUEST_TOO_LARGE`, whatever it holds; `GET /api/v1/limits` answers it as `request_bytes`.
+ * Generated into Go as `contracts.JSONRequestMaxBytes`, which is the server's
+ * `maxJSONRequestBytes`. The dashboard holds a write of a priority's text within it: the write
+ * names only as many of the texts it may go over as its body has room for.
+ */
+export const JSON_REQUEST_MAX_BYTES = 1 << 20;
+
+/**
  * The most bytes of markdown one document may hold, counted in UTF-8 as the server counts a body:
  * what one upload of a markdown document may send, and what a write may grow a stored document's
  * rendering to. An upload past it is `413 CAP_EXCEEDED` with MARKDOWN_DOCUMENT_TOO_LARGE, up to the
@@ -238,6 +249,27 @@ export const KNOWN_SESSIONS_MAX = 100;
 export const REFERENCE_TARGETS_MAX = 256;
 
 /**
+ * The most handoff ids one `GET /api/v1/issues/{key}/handoffs/bodies` names in `ids`; past it the
+ * server answers `400 INVALID_QUERY`. It is the most entries the issue page's history asks for
+ * in one request: the entries within one screen of the view on its first load, and the next ones
+ * as the reader scrolls. Generated into Go as `contracts.HandoffBodiesMaxIDs`, which the route
+ * enforces, and the page's loader reads it, so the server's refusal and the page's batches are
+ * one number.
+ */
+export const HANDOFF_BODIES_MAX_IDS = 20;
+
+/**
+ * The most bytes the entries of one `GET /api/v1/issues/{key}/handoffs/bodies` answer come to.
+ * The route adds each entry's size as it is sent to a count: its body as a JSON string, each `<`,
+ * `>` and `&` written as six bytes by Dispatch's encoder, and its `field_trees` where it carries
+ * them. It answers no entry that would take the count past this, and names that id and every id
+ * after it in `left`, for a later request. The first id asked is always answered, so a body made
+ * mostly of escaped characters is the one answer that can pass it. Generated into Go as
+ * `contracts.HandoffBodiesMaxBytes`, which the route enforces.
+ */
+export const HANDOFF_BODIES_MAX_BYTES = 1_048_576;
+
+/**
  * The request header that names one write's intent: the same on every retry of that write, and
  * different for every new press. Dispatch accepts it, optionally, on every `POST` and `PATCH`
  * route (`PUT` and `DELETE` are idempotent already): a repeat with the same key and the same
@@ -364,11 +396,12 @@ export const DISPATCH_APPROVE_ONLY_TOKEN = "APPROVE_ONLY_TOKEN";
 /**
  * The code of the `403` for a request by a read-only token that carries a cut (the broker's
  * `as_of`: the past time the token reads at) to a read that holds no past answer: `GET /ws/live`,
- * and each read route that does not answer `as_of` except `GET /api/v1/whoami`. A route that
- * answers `as_of` answers such a token as of its cut, whatever `as_of` the request sends, and
- * `GET /api/v1/whoami` names the cut. Dispatch refuses the request before the route's handler
- * runs, and names the cut, rather than answer it with the present. On a route outside the read
- * class the same token is refused `DISPATCH_READ_ONLY_TOKEN`.
+ * and each read route that does not answer `as_of` except `GET /api/v1/whoami` and `GET
+ * /api/v2/me`. A route that answers `as_of` answers such a token as of its cut, whatever `as_of`
+ * the request sends, and `GET /api/v1/whoami` and `GET /api/v2/me` name the cut. No `/api/v2`
+ * route answers `as_of`. Dispatch refuses the request before the route's handler runs, and names
+ * the cut, rather than answer it with the present. On a route outside the read class the same
+ * token is refused `DISPATCH_READ_ONLY_TOKEN`.
  */
 export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";
 
@@ -398,6 +431,13 @@ export const SPEC_CHECK_OBSERVED_START = 500;
  *  `contracts.SpecCheckObservedEnd`. */
 export const SPEC_CHECK_OBSERVED_END =
   SPEC_CHECK_OBSERVED_MAX - SPEC_CHECK_OBSERVED_START - [...SPEC_CHECK_OBSERVED_CUT_NOTE].length;
+
+/**
+ * The one bound of a CI job's `dispatch result --project`, from the call's start: the command
+ * ends every call it makes within it, answered or not (`ResultBound` in packages/envoy-client's
+ * dispatch-commands/job-result.ts). Generated into Go as `contracts.SpecCheckResultBound`.
+ */
+export const SPEC_CHECK_RESULT_BOUND_MS = 60_000;
 
 /** The codes of a repeat Dispatch gives no copy of its first answer for: `409 KEY_COMMITTED`, a
  *  write that landed, or a replayed 2xx reading `ANSWER_NOT_KEPT`. A client treats a write's as
@@ -501,9 +541,9 @@ export const IDEMPOTENCY_LEASE_MS = 60 * 1000;
  * as `contracts.DeliveryDuplicateWindow`, which `bus/stream.go` uses for both the stream's
  * duplicate window and its retention.
  *
- * It also bounds webhook redelivery dedupe: a GitHub, Slack or Ghost Wispr envelope is stored
- * under a MsgId of its delivery id, and GitHub redelivers deliveries up to three days old, so a
- * window shorter than that lets a GitHub redelivery be stored, and handed to a host, twice.
+ * It also bounds webhook redelivery dedupe: a GitHub or Slack envelope is stored under a MsgId
+ * of its delivery id, and GitHub redelivers deliveries up to three days old, so a window shorter
+ * than that lets a GitHub redelivery be stored, and handed to a host, twice.
  *
  * This window bounds a *delivery* retry, not a repeated *write*: a write's `Idempotency-Key`
  * (`IDEMPOTENCY_KEY_HEADER`) is recognised for `IDEMPOTENCY_KEY_TTL_MS`, however late within
@@ -599,12 +639,11 @@ export const POSSIBLY_DELIVERED_CAUSES: readonly string[] = [
   KEPT_FORWARD_UNCONFIRMED_CAUSE,
 ];
 
-/** `SearchResponse.degraded`'s one value today: meaning search could not run for this request (no
- * embedder configured, the query's own embedding timed out, or the model service answered an
- * error) and search fell back to keyword-only ranking. Generated into Go as
- * `contracts.SearchDegradedEmbedderUnavailable` so the string Dispatch writes and the string
- * `search-answer.ts` compares against cannot drift apart. */
+/** `SearchResponse.degraded` when search could not obtain a query embedding. */
 export const SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE = "embedder_unavailable";
+
+/** `SearchResponse.degraded` when the meaning statement timed out and keyword search found hits. */
+export const SEARCH_DEGRADED_MEANING_TIMEOUT = "meaning_timeout";
 
 /** The operator forms `GET /api/v1/search` reads in the words a person wrote: a `"phrase"` in
  *  quotes, the `OR` between two words, and a `-word` the search leaves out. Each is generated
@@ -725,7 +764,11 @@ export function parseAsOfAbsent(header: string | null | undefined): string[] {
  * `DOCUMENT_SCHEMA_CLOSE_REASON`, before any sync, so a browser editor never receives a tree it
  * would normalize and write back. It is in the private 4000-4999 range beside Hocuspocus's own 4401
  * and 4403, and the dashboard reads it as the document's repair state, never as a dropped
- * connection to retry. Generated into Go as `contracts.DocumentSchemaCloseCode`.
+ * connection to retry: it drops its copy of the document and reads the document again before it
+ * connects again. The websocket also closes with this code, with the reason "the document was
+ * rebuilt after this page loaded it", a read-write browser whose update hands back the history a
+ * rebuild of the document replaced, which needs that same fresh copy; a change to how the
+ * dashboard reads this code keeps that. Generated into Go as `contracts.DocumentSchemaCloseCode`.
  */
 export const DOCUMENT_SCHEMA_CLOSE_CODE = 4409;
 
