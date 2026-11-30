@@ -9,7 +9,7 @@ import {
   getArtifact,
   getArtifactText,
 } from "./api";
-import { nextFrames } from "./frames";
+import { nextFrames, settledScrollTop } from "./frames";
 import { gotoIssue, phase } from "./issue-page";
 import {
   DESKTOP,
@@ -596,5 +596,55 @@ test("a press on the words under a decision's heading puts the caret at the end 
     await expect
       .poll(() => caretInNode(page), { message: "Escape left the caret in the decision" })
       .toBe(false);
+  });
+});
+
+// R1 and R8: a press on the words of the Spec view's rows keeps the page where it stands also on
+// the view opened at the address of a block, as a followed link to a statement or to a node the
+// view keeps opens it: the editor the press opens draws the addressed block's document, and
+// nothing that document does on its first draw moves the page the press left in place. Read on
+// a statement and on the row the address keeps, at 1440 px with the mouse and at 390 px with a
+// finger, each pressed once the page has stopped moving.
+// SLOW(>=2s): an issue seeded with a spec, a plan and a comment, one load of the Spec view read
+// once it has gone quiet, and two presses, each read once the page has stopped moving.
+test("a press on the Spec view opened at a block's address keeps the page where it stands @phone", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  const phone = testInfo.project.name === "iphone";
+  await phase(browser, seedPresses, async (page, seeded) => {
+    await page.setViewportSize(phone ? PHONE : DESKTOP);
+    const load = watchApiRequests(page);
+    await gotoIssue(page, `${presetPath(seeded.key, "spec")}#b-${CALLOUT.block}`);
+    await expectOpeningLanded(page);
+    await expectLoadSettled(load);
+    const statement = page.locator(
+      `[data-spec-statement][data-node-id="${seeded.pressed.statement}"]`
+    );
+    const kept = page.locator(`[data-spec-other][data-node-id="${seeded.pressed.callout}"]`);
+    await expect(kept, "the Spec view keeps no row for the block its address names").toHaveCount(1);
+    for (const [row, pressed, what] of [
+      [statement, PRESSED.statement, "statement"],
+      [kept, CALLOUT.note, "kept row"],
+    ] as const) {
+      await focusThePage(page);
+      const at = await wordPoint(page, row, pressed, what);
+      const before = await settledScrollTop(page);
+      await pressAt(page, at, phone);
+      await expect
+        .poll(() => caretWord(page, "selection"), {
+          message: `a press ${pressed.at} characters into "${pressed.word}" of the ${what} put the caret elsewhere`,
+        })
+        .toEqual({ offset: pressed.at, word: pressed.word });
+      const moved = (await settledScrollTop(page)) - before;
+      expect(
+        Math.abs(moved),
+        `a press on the ${what}'s words, on the Spec view opened at a block's address, moves the page ${moved} px`
+      ).toBeLessThanOrEqual(1);
+      await page.keyboard.press("Escape");
+      await expect
+        .poll(() => caretInNode(page), { message: `Escape left the caret in the ${what}` })
+        .toBe(false);
+    }
   });
 });
