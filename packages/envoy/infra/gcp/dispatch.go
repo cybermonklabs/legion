@@ -713,15 +713,18 @@ type DispatchArgs struct {
 	ChatTokenSecret pulumi.StringInput `pulumi:"chatTokenSecret,optional" provider:"secret"`
 
 	// LegionStateTokens are the read-only bearers Dispatch's Legion state intake presents to the
-	// Legion daemon of each project it reads (dispatch://INFRA-6740), each the project's key and the
-	// Secret Manager secret's resource path (projects/<project>/secrets/<id>) whose value is the
-	// bearer that daemon's state_token_file holds. All are mounted through one SecretProviderClass,
-	// <hostname>-legion-state-tokens, as the files of /var/run/secrets/legion-state-tokens named by
-	// the project keys, the directory DISPATCH_LEGION_STATE_TOKEN_DIR names, each under a grant of
-	// its own (<hostname>-legion-state-token-<key>-accessor) the app's Deployment waits for.
-	// Dispatch reads a project's file at each whole read, so a new version needs no restart. A key
-	// that is no Dispatch project key, a key named twice and an entry with no secret are refused.
-	// Unset renders nothing, and the intake's reads present no credential.
+	// Legion daemon of each project it reads (daemon API contract entry 20261130025255), each the
+	// project's key and the Secret Manager secret's resource path (projects/<project>/secrets/<id>)
+	// whose value is the bearer that daemon's state_token_file holds. All are mounted through one
+	// SecretProviderClass, <hostname>-legion-state-tokens, as the files of
+	// /var/run/secrets/legion-state-tokens named by the project keys, the directory
+	// DISPATCH_LEGION_STATE_TOKEN_DIR names, each under a grant of its own
+	// (<hostname>-legion-state-token-<key>-accessor) the app's Deployment waits for. The CSI driver
+	// writes the files when a pod starts, and the cluster turns on no Secret Manager rotation, so a
+	// new version reaches Dispatch only when its pods restart: after a rotation, restart the
+	// project's daemon and then Dispatch. A key that is no Dispatch project key, a key named twice
+	// and an entry with no secret are refused. Unset renders nothing, and the intake's reads present
+	// no credential.
 	LegionStateTokens []DispatchLegionStateTokenArgs `pulumi:"legionStateTokens,optional"`
 
 	// The embedder's endpoint takes exactly one credential. AzureEmbedKeySecret is the key form:

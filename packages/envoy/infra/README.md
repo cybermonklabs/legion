@@ -1999,7 +1999,10 @@ entry is mounted through the one SecretProviderClass `<hostname>-legion-state-to
 volume, read-only at `/var/run/secrets/legion-state-tokens`, as the file named by its project key,
 the directory `DISPATCH_LEGION_STATE_TOKEN_DIR` names, each under a grant of its own
 (`<hostname>-legion-state-token-<key>-accessor`, the key in lower case) the app Deployment waits
-for. Dispatch reads a project's file at each whole read, so a new token version needs no restart.
+for. The CSI driver writes the files when a pod starts, and the component's cluster turns on no
+Secret Manager rotation, so a new token version reaches Dispatch only when its pods restart: after
+a rotation, restart the project's daemon, which reads `state_token_file` at boot, and then roll the
+Dispatch app Deployment. Between the two restarts, Dispatch's whole reads of that daemon answer 403.
 The component refuses a key that is no Dispatch project key, a key named twice and an entry with
 no secret. Unset, nothing of it renders, and the intake's reads present no credential.
 

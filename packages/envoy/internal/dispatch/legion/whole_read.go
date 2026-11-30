@@ -198,11 +198,12 @@ func fetchWhole(ctx context.Context, setting Settings, tokenDir string, started 
 const StateTokenDirVariable = "DISPATCH_LEGION_STATE_TOKEN_DIR"
 
 // stateToken is the read-only bearer a whole read of project's daemon presents: the trimmed
-// contents of the file of project's key in dir, read at each read so a rotation needs no restart.
-// It is "" for no directory and for a directory that holds no file for the project, and the read
-// then presents nothing, which a daemon from before dispatch://INFRA-6740 still answers. A file that
-// cannot be read, or holds nothing, is an error naming the setting and the project, never the
-// file's contents.
+// contents of the file of project's key in dir, read at each read. A Secret Manager mount that is
+// not rotated in place, as the envoy-infra component's is not, holds the version of its pod's
+// start, so a rotation needs a Dispatch restart. It is "" for no directory and for a directory
+// that holds no file for the project, and the read then presents nothing, which a daemon from
+// before daemon API contract entry 20261130025255 still answers. A file that cannot be read, or
+// holds nothing, is an error naming the setting and the project, never the file's contents.
 func stateToken(dir, project string) (string, error) {
 	if dir == "" {
 		return "", nil

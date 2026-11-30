@@ -2965,6 +2965,7 @@ Roll it out in this order:
 2. **The Dispatch release, with `legionStateTokens`.**
    The `envoy-infra` Dispatch component's `legionStateTokens` mounts each project's token as the file of its key under `/var/run/secrets/legion-state-tokens`, the directory `DISPATCH_LEGION_STATE_TOKEN_DIR` names, and the intake's whole read presents it.
    A daemon of an earlier release ignores the header, so this release reads it as before.
+   The mount is written when a Dispatch pod starts, and the component's cluster turns on no Secret Manager rotation, so after a later rotation of a token restart that project's daemon and then Dispatch; between the two restarts, Dispatch's reads of that daemon answer the 403.
 
 3. **The daemon release, with the worker image built from it.**
    Pin the daemon's image and `runtime.kubernetes.image` to this release together: the image probe refuses a worker image whose `pi-legion` declares another daemon API contract, and the worker image's own claude-envoy is the plugin a Claude Code role runs.

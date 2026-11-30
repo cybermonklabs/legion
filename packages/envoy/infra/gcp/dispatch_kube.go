@@ -1044,8 +1044,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if tokens, ok := secrets.byVolume(dispatchLegionStateTokensVolume); ok {
 		// The Legion state intake's read-only bearers, one file per project key in the directory
 		// DISPATCH_LEGION_STATE_TOKEN_DIR names, whose class and volume are named from its entry in
-		// secrets (dispatch://INFRA-6740). Dispatch reads a project's file at each whole read of
-		// its daemon, so a rotation needs no restart, and the pods wait for every token's grant.
+		// secrets (daemon API contract entry 20261130025255). The CSI driver writes the files when a
+		// pod starts and the cluster turns on no Secret Manager rotation, so a rotation reaches
+		// Dispatch only when its pods restart. The pods wait for every token's grant.
 		appEnv = append(appEnv, valueEnv("DISPATCH_LEGION_STATE_TOKEN_DIR", dispatchLegionStateTokenDir))
 		appMounts = append(appMounts, corev1.VolumeMountArgs{Name: pulumi.String(tokens.volume), MountPath: pulumi.String(dispatchLegionStateTokenDir), ReadOnly: pulumi.Bool(true)})
 		appVolumes = append(appVolumes, tokens.csiVolume(s))
