@@ -1029,3 +1029,93 @@ func TestTheV2CreateOfAProjectAnswersTheItemItsListPages(t *testing.T) {
 		t.Errorf("POST /api/v2/projects answers 201 the members %v, without default_assignee, the default the create stored", created)
 	}
 }
+
+// TestTheIssueBodiesDescribeTheDueDateAsANullableDay holds both committed OpenAPI documents to
+// describing due_date on the create and PATCH request bodies of v1 and v2 as the openAPIDay
+// fragment beside null (never {}), and on Issue and IssueSummary as a nullable string listed in
+// required.
+func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
+	t.Parallel()
+	const dayPattern = "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
+		var document map[string]any
+		if err := json.Unmarshal(committedOpenAPIOf(t, version), &document); err != nil {
+			t.Fatalf("read the committed /api/v%d document: %v", version, err)
+		}
+		resolve := func(schema map[string]any) map[string]any {
+			for {
+				ref, ok := schema["$ref"].(string)
+				if !ok {
+					return schema
+				}
+				schema = openAPIAt(document, "components", "schemas", strings.TrimPrefix(ref, openAPISchemaPrefix))
+			}
+		}
+		prefix := versionPrefix(version)
+		for _, op := range []struct {
+			path   string
+			method string
+		}{
+			{path: prefix + "/issues", method: "post"},
+			{path: prefix + "/issues/{key}", method: "patch"},
+		} {
+			bodySchema := resolve(openAPIAt(document, "paths", op.path, op.method, "requestBody", "content", "application/json", "schema"))
+			dueDate := openAPIAt(bodySchema, "properties", "due_date")
+			if dueDate == nil {
+				t.Errorf("%s %s requestBody has no due_date property", strings.ToUpper(op.method), op.path)
+				continue
+			}
+			anyOf, ok := dueDate["anyOf"].([]any)
+			if !ok || len(anyOf) != 2 {
+				t.Errorf("%s %s due_date = %v, want anyOf of the openAPIDay fragment and null (never {})", strings.ToUpper(op.method), op.path, dueDate)
+				continue
+			}
+			foundDay, foundNull := false, false
+			for _, arm := range anyOf {
+				m, _ := arm.(map[string]any)
+				if m["type"] == "null" {
+					foundNull = true
+				}
+				if m["type"] == "string" && m["format"] == "date" && m["pattern"] == dayPattern {
+					foundDay = true
+				}
+			}
+			if !foundDay || !foundNull {
+				t.Errorf("%s %s due_date anyOf = %v, want string(format=date,pattern=%s) and null", strings.ToUpper(op.method), op.path, anyOf, dayPattern)
+			}
+		}
+
+		for _, name := range []string{"Issue", "IssueSummary"} {
+			schema := openAPIAt(document, "components", "schemas", name)
+			if schema == nil {
+				t.Errorf("components.schemas has no %s", name)
+				continue
+			}
+			dueDate := openAPIAt(schema, "properties", "due_date")
+			if dueDate == nil {
+				t.Errorf("components.schemas.%s has no due_date property", name)
+				continue
+			}
+			types, _ := dueDate["type"].([]any)
+			gotTypes := make([]string, 0, len(types))
+			for _, entry := range types {
+				if s, ok := entry.(string); ok {
+					gotTypes = append(gotTypes, s)
+				}
+			}
+			if !slices.Contains(gotTypes, "string") || !slices.Contains(gotTypes, "null") {
+				t.Errorf("components.schemas.%s.properties.due_date = %v, want nullable string", name, dueDate)
+			}
+			req, _ := schema["required"].([]any)
+			required := make([]string, 0, len(req))
+			for _, entry := range req {
+				if s, ok := entry.(string); ok {
+					required = append(required, s)
+				}
+			}
+			if !slices.Contains(required, "due_date") {
+				t.Errorf("components.schemas.%s.required does not list due_date: %v", name, required)
+			}
+		}
+	})
+}

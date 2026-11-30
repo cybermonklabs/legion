@@ -1005,7 +1005,11 @@ type Issue struct {
 	// ResolvedRepo is the repository the issue targets, resolved on read: its own Repo, else its
 	// nearest ancestor's in its own project, else its project's default repository
 	// (Project.DefaultRepo), else nil.
-	ResolvedRepo      *string    `json:"resolved_repo"`
+	ResolvedRepo *string `json:"resolved_repo"`
+	// DueDate is the optional calendar day the issue is due, formatted as YYYY-MM-DD, or nil when
+	// no day is set. It is always written, null included, so a client can tell a Dispatch server
+	// that predates due dates by the member's absence.
+	DueDate           *string    `json:"due_date"`
 	CreatedBy         *Actor     `json:"created_by"`
 	CreatedAt         time.Time  `json:"created_at"`
 	UpdatedAt         time.Time  `json:"updated_at"`
@@ -1116,6 +1120,8 @@ type IssueSummary struct {
 	// Repo and ResolvedRepo are Issue's.
 	Repo         *string `json:"repo"`
 	ResolvedRepo *string `json:"resolved_repo"`
+	// DueDate is Issue's.
+	DueDate *string `json:"due_date"`
 	IssueRouteReach
 	CreatedBy         *Actor        `json:"created_by"`
 	CreatedAt         time.Time     `json:"created_at"`

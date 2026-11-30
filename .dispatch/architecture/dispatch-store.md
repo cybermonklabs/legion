@@ -86,3 +86,6 @@ Some reads at a cut also read other tables as they are now, outside these lists.
 The shadows read `schema_migrations`, and some statements name `public.events`, `public.asks`, `public.comments` or `public.messages` to read their present rows (`asof.AsksWordingUnknownStatement`, `store.TextVersions`).
 `asof.AbsentFields` holds, by route, the members that an answer at a cut can leave out, each with its reason.
 Eleven migrations, each one marked `-- pgmigrate:non-transactional` `CREATE INDEX CONCURRENTLY IF NOT EXISTS` on `events` with a `select 0` census, give the shadows' reads their indexes (`20261120004315`, `20261120004316`, `20261120004317` and `20261120140001` to `20261120140008`), and `internal/dispatch/store/README.md` names the read of each.
+
+Migration `20261130120828_issues_due_date` adds nullable `issues.due_date date` with no default and no check (catalog-only `ALTER TABLE`, `select 0` census), leaving earlier builds able to read and write the schema unchanged.
+`issuesShadow` (`asof/shadows_issues.go`) answers `(s.payload->>'due_date')::date as due_date` in the table's column order; payloads written before the field existed lack the key and read as null, with no `asof.AbsentFields` entry.

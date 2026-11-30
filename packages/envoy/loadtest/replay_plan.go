@@ -831,7 +831,7 @@ type rpAsk struct {
 }
 
 // replayPatchFields are the issue fields an issue.updated is re-sent with when they changed.
-var replayPatchFields = []string{"title", "status", "labels", "priority", "route", "assignee", "parent", "blocked_by", "repo", "external_links"}
+var replayPatchFields = []string{"title", "status", "labels", "priority", "route", "assignee", "parent", "blocked_by", "repo", "due_date", "external_links"}
 
 // --- writes ----------------------------------------------------------------------------------------
 

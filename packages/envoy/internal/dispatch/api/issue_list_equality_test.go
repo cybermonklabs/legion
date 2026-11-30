@@ -97,7 +97,7 @@ const mainIssueSummaryHead = `
 	       count(a.id) filter (where i.closed_at is null),
 	       i.tasks_done, i.tasks_total, progress.children_done, progress.children_total,
 	       comp.owner_key, comp.mode, comp.reason, comp.ids, comp.unknown,
-	       i.repo, repo.resolved, repo.too_deep, i.closed_at
+	       i.repo, repo.resolved, repo.too_deep, to_char(i.due_date, 'YYYY-MM-DD'), i.closed_at
 	from issues i`
 
 const mainIssueSummaryTail = `
@@ -220,11 +220,12 @@ func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 }
 
 // The four listing statements as main wrote them at f04675be, before dispatch://INFRA-5609 changed
-// them: the unpaged text (listIssuesQuery), the paged one (listIssuesPageQuery) and the pinned
-// forms of both (listPinnedIssuesQuery, listPinnedIssuesPageQuery), each the package's own text at
-// that commit byte for byte (sha256 96127ada…, b2ad7487…, c2956baa… and 9736e54c…), frozen in
-// testdata so no change to the package moves them. They take the arguments today's texts take:
-// $1 to $17, the pinned forms' login at $18, and the paged texts' page after them.
+// them, with the due_date column (to_char(i.due_date, 'YYYY-MM-DD')) added for INFRA-5517: the
+// unpaged text (listIssuesQuery), the paged one (listIssuesPageQuery) and the pinned forms of both
+// (listPinnedIssuesQuery, listPinnedIssuesPageQuery), each frozen in testdata (sha256 3dce88c5…,
+// 50a3f711…, 673efc9c… and ce6b5578…) so no change to the package moves them. They take the
+// arguments today's texts take: $1 to $17, the pinned forms' login at $18, and the paged texts'
+// page after them.
 //
 //go:embed testdata/listing-main-f04675be-unpaged.sql
 var mainF04675beListing string
