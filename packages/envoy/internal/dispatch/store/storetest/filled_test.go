@@ -132,9 +132,9 @@ func TestAFillThatLeavesASessionOpenFailsItsTemplateNamingTheKeyAndTheSession(t 
 // statement's connection, and pgxpool counts a connection given back closed as acquired while it
 // destroys it on a goroutine of its own, so a check that read pgxpool's count would fail this row.
 // Or it took a connection out with store.Pool.Dedicated, used it and closed it: pgxpool's Hijack
-// runs no release tracer, so the count leaves out a hijacked connection the Fill closed, and the
-// record of closed connections takes its backend, so noSessionLeftOpen waits for it to end rather
-// than take it for a session left open.
+// runs no release tracer, so the hijacked connection stays in the count; split leaves it out
+// because it is closed, and the record of closed connections takes its backend, so noSessionLeftOpen
+// waits for it to end rather than take it for a session left open.
 func TestAFillFailsItsTemplateForTheConnectionsItStillHoldsNotThoseItsPoolsAreStillClosing(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
