@@ -93,12 +93,22 @@
 #                          runs natively, which a runtime class would be refused on
 #   GATING_CLASS           (optional) the compute class a run is judged on; a run on any other class
 #                          is a record, and with it unset no run is judged
-#   SERVER_CPU SERVER_MEMORY           the server container's request and limit, such as 9 and 21Gi
-#   PG_CPU PG_MEMORY       Postgres's request and limit; a database's share is not a served one's,
-#                          and the run prints it
-#   POD_CPU                the whole pod's CPU request: the driver gets what the server and Postgres
-#                          leave, and a pod that asks for the machine's CPUs keeps other pods off it
-#   DRIVER_MEMORY SCRATCH  the driver's memory and the size of the volume the run writes
+#   SERVER_CPU SERVER_MEMORY           the server container's request and limit, 9 and 21Gi unless set:
+#                          the size of the deployment this judges, which the bench measures under
+#                          (dispatch://INFRA-2916/comment/180fdedf-0472-4d35-97e0-a31ef62b9532)
+#   PG_CPU PG_MEMORY       Postgres's request and limit, 6 and 12Gi unless set; a database's share is
+#                          not a served one's, and the run prints it
+#   POD_CPU                the whole pod's CPU request, 19 unless set: the driver gets what the
+#                          server and Postgres leave, 4
+#   DRIVER_MEMORY SCRATCH  the driver's memory and the size of the volume the run writes, 8Gi and
+#                          32Gi unless set
+# Those sizes are each container's measured peak with a margin (dispatch://INFRA-898/comment/fdb3f43c-6487-453a-958b-bd5e021e30dc):
+# over the 116 tab pods of 2026-11-24 to 2026-11-30, both rates, Cloud Monitoring's
+# kubernetes.io/container metrics (memory: all of it, page cache too, at its one-minute maximum;
+# CPU: the one-minute rate) and kubectl top's 15-second means gave Postgres 3.05 CPUs and 8.8 GiB,
+# the driver 4.01 CPUs (its limit) and 6.5 GiB, the checkout 0.53 CPU and 271 MiB, and the scratch
+# volume 13.5 GiB. The pod no longer asks for the machine's CPUs, so another pod can share its node;
+# its own containers keep their requests equal to their limits.
 # One attempt takes at most two hours (the pod's deadline), four in mode k14, whose load holds two
 # more projects at INFRA's size and whose catch-up is the longer for them, and three in modes tab
 # and k22; the render writes the deadlines from the mode, the Job's being three attempts', and the
@@ -107,7 +117,7 @@
 # Example:
 #   export COMMIT=<pushed sha> BASE=$(git merge-base <pushed sha> origin/main) MODE=k14 SCALE=1 TEN_TIMES=0 JOB_NAME=<prefix> OWNER=<owner> BRANCH=<branch>
 #   export OMP_SESSION=<id> OMP_SESSION_TITLE=<title> LABEL_DOMAIN=<domain>
-#   export COMPUTE_CLASS=<class> GATING_CLASS=<class> SERVER_CPU=<n> SERVER_MEMORY=<n>Gi PG_CPU=<n> PG_MEMORY=<n>Gi POD_CPU=<n> DRIVER_MEMORY=<n>Gi SCRATCH=<n>Gi COST_USD=<price>
+#   export COMPUTE_CLASS=<class> GATING_CLASS=<class> COST_USD=<price>   (and any size above to set it otherwise)
 #   python3 render-job.py < job.yaml > "$TMPDIR/job.yaml"
 #   kubectl -n builds create --dry-run=server -f "$TMPDIR/job.yaml" && kubectl -n builds create -f "$TMPDIR/job.yaml"
 apiVersion: batch/v1
@@ -206,8 +216,8 @@ spec:
           esac
           echo "MARK checkout $(git rev-parse HEAD)"
         resources:
-          requests: {cpu: "1", memory: 2Gi, ephemeral-storage: 2Gi}
-          limits: {cpu: "1", memory: 2Gi, ephemeral-storage: 2Gi}
+          requests: {cpu: "500m", memory: 512Mi, ephemeral-storage: 1Gi}
+          limits: {cpu: "500m", memory: 512Mi, ephemeral-storage: 1Gi}
       containers:
       # The server, at the size of the deployment this judges, and nothing else in it.
       - name: server

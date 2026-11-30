@@ -4,13 +4,14 @@
     python3 render-job.py < job.yaml > "$TMPDIR/job.yaml"
 
 Each ${NAME} of job.yaml is the variable NAME. job.yaml's header names them and says what each
-means. A variable it marks optional drops the line that names it when it is unset or empty; every
-other variable is required, and the render refuses when one is missing. The render also computes
-what follows from the mode and the sizes: the driver container's CPU (the pod's CPU less the
-server's and Postgres's), one attempt's deadline (two hours, four in mode k14, three in modes tab and k22) and the Job's (three
-attempts'), and the CPU-hours and memory GiB-hours of the Job's cost annotations at one attempt's
-length. It names no compute class, runtime class, machine size, issue or session: the deployment
-and the run that render the Job choose them.
+means. A variable it marks optional drops the line that names it when it is unset or empty; a size
+(SIZES) left unset takes its measured value; every other variable is required, and the render
+refuses when one is missing. The render also computes what follows from the mode and the sizes: the
+driver container's CPU (the pod's CPU less the server's and Postgres's), one attempt's deadline (two
+hours, four in mode k14, three in modes tab and k22) and the Job's (three attempts'), and the
+CPU-hours and memory GiB-hours of the Job's cost annotations at one attempt's length. It names no
+compute class, runtime class, machine size, issue or session: the deployment and the run that render
+the Job choose them.
 """
 import os
 import re
@@ -18,9 +19,18 @@ import sys
 
 REQUIRED = (
     "COMMIT", "BASE", "MODE", "SCALE", "TEN_TIMES", "JOB_NAME", "OWNER", "BRANCH", "OMP_SESSION", "OMP_SESSION_TITLE",
-    "LABEL_DOMAIN", "COMPUTE_CLASS", "SERVER_CPU", "SERVER_MEMORY", "PG_CPU", "PG_MEMORY", "POD_CPU", "DRIVER_MEMORY",
-    "SCRATCH", "COST_USD",
+    "LABEL_DOMAIN", "COMPUTE_CLASS", "COST_USD",
 )
+# Each container's size where the run sets none: the server's is the deployment's this judges, and
+# the rest are each container's measured peak with a margin, Postgres's 3.05 CPUs and 8.8 GiB, the
+# driver's 4.01 CPUs (its limit, so it keeps it) and 6.5 GiB, and the volume's 13.5 GiB over the
+# tab runs of 2026-11-24 to 2026-11-30 (job.yaml's header;
+# dispatch://INFRA-898/comment/fdb3f43c-6487-453a-958b-bd5e021e30dc). POD_CPU is the server's 9, Postgres's
+# 6 and the driver's 4.
+SIZES = {
+    "SERVER_CPU": "9", "SERVER_MEMORY": "21Gi", "PG_CPU": "6", "PG_MEMORY": "12Gi", "POD_CPU": "19",
+    "DRIVER_MEMORY": "8Gi", "SCRATCH": "32Gi",
+}
 OPTIONAL = ("RUNTIME_CLASS", "GATING_CLASS", "PAINT_RUNS", "CATCHUP", "SPLIT", "FRESH_PROFILE", "BOTH_WAYS")
 # tab builds the web app and drives Chromium through the paint's cases and the recompute beside the
 # measurement; k22 loads and catches up two databases of the one-project fixture, one at the base
@@ -43,6 +53,7 @@ def gib(name, value):
 
 def main():
     values = {name: os.environ.get(name, "") for name in REQUIRED + OPTIONAL}
+    values.update({name: os.environ.get(name) or size for name, size in SIZES.items()})
     missing = [name for name in REQUIRED if not values[name]]
     if missing:
         sys.exit("render-job.py: set " + ", ".join(missing))
