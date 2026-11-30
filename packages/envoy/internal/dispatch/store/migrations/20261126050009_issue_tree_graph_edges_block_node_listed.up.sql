@@ -2,7 +2,7 @@
 --
 -- `graph_edges` restated so that its tuple arm tests a pointer's target through
 -- block_node_listed, which 20261125150000_issue_tree_block_node_listed creates with the signature
--- and the body of block_ref_listed (dispatch://INFRA-1253/spec#b-r-block-type-supertag). Every
+-- and the body of block_ref_listed. Every
 -- other arm is 20261126050008's: the arm over the block_refs rows that name no node keeps
 -- block_ref_listed, since only that row tests a target past the store's address bound. Until a
 -- boot step restates block_node_listed and block_pointer_targets to read a block's type from its

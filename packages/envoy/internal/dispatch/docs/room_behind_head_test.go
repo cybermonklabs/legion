@@ -2208,7 +2208,7 @@ func TestARoomIsReloadedOnceAKeystrokeLandsOnAHistoryACompactionFolded(t *testin
 		t.Fatalf("begin the transaction that holds the document's lock: %v", err)
 	}
 	defer holder.Rollback(ctx)
-	if err := lockDocumentRoom(ctx, holder, artifactID); err != nil {
+	if err := lockDocumentRoom(ctx, holder, roomID(artifactID)); err != nil {
 		t.Fatalf("hold the document's lock: %v", err)
 	}
 	typeOver(t, alice, "before", "first keystroke")

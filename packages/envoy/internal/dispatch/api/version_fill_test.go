@@ -300,9 +300,9 @@ func TestVersionRecordDigestFillsAfterCommit(t *testing.T) {
 			if got, want := versionFillDigest(t, database, spec, number), contentHash(stored); got != want {
 				t.Errorf("artifact_version_text_sha256 answers %s for version %d before the fill, want the stored markdown's %s", got, number, want)
 			}
-			if read := artifactDigestApproval(t, handler, spec).Approval; read == nil || read.DigestOwed == nil || !*read.DigestOwed || read.CurrentSHA256 != nil {
-				t.Errorf("GET /api/v1/artifacts/%s answers %s while version %d's fill is held, want digest_owed true and current_sha256 null, not the stored markdown's %s", spec, valueWords(read), number, contentHash(stored))
-			}
+			// While the fill is held, GET /api/v1/artifacts/{id} answers digest_owed: true and an
+			// explicit current_sha256: null member on its approval (never omitted).
+			requireApprovalDigestOwedWithNullCurrent(t, handler, spec, number, contentHash(stored))
 			if early := versionFillEvents(published, issue.Key)["artifact.version"]; early > 0 {
 				t.Errorf("artifact.version published locally while its row still owes its digest: version %d of %s, %d events of %s before the fill, want none", number, refKeyOf(t, database, spec), early, issue.Key)
 			}
@@ -336,7 +336,7 @@ func TestVersionRecordDigestFillsAfterCommit(t *testing.T) {
 			latest := renderAtVersionNewest(t, database, spec)
 			current := versionFillDigest(t, database, spec, latest)
 			if read := artifactDigestApproval(t, handler, spec).Approval; read == nil || read.LatestVersion != latest || read.DigestOwed == nil || *read.DigestOwed || read.CurrentSHA256 == nil || *read.CurrentSHA256 != current {
-				t.Errorf("GET /api/v1/artifacts/%s answers %+v after the fill, want digest_owed false and current_sha256 %s of latest version %d", spec, read, current, latest)
+				t.Errorf("GET /api/v1/artifacts/%s answers %s after the fill, want digest_owed false and current_sha256 %s of latest version %d", spec, valueWords(read), current, latest)
 			}
 			events := map[string]int{}
 			for _, event := range publishedSince(published) {

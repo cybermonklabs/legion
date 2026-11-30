@@ -69,7 +69,7 @@ func TestAnAppendsAskBlockAuthorIsReadBackInItsOwnTransaction(t *testing.T) {
 	var recorded map[string]model.Actor
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		tx, _ := txFromContext(ctx)
-		if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
+		if err := lockDocumentRoom(ctx, tx, roomID(artifactID)); err != nil {
 			return err
 		}
 		if _, _, err := service.persistence.AppendRoomUpdatesTx(ctx, tx, artifactID, nil, []BrowserUpdate{
@@ -107,7 +107,7 @@ func TestAnAppendsPendingAuthorIsReadBackInItsOwnTransaction(t *testing.T) {
 	var owed map[string]model.Actor
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		tx, _ := txFromContext(ctx)
-		if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
+		if err := lockDocumentRoom(ctx, tx, roomID(artifactID)); err != nil {
 			return err
 		}
 		if _, _, err := service.persistence.AppendRoomUpdatesTx(ctx, tx, artifactID, nil, []BrowserUpdate{

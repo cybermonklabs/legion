@@ -15,7 +15,10 @@
 # c-target, a comment citing notes-md#b-q-moved, and one prose citation of a block no version
 # holds, dispatch://<main>/artifact/verification-md#b-c-nowhere. On a third issue it writes one
 # comment, citing notes-md#b-q-moved alone, so its closure reaches the Verification document only
-# through the move appended below.
+# through the move appended below. On a fourth issue it writes one comment, citing c-target alone,
+# so its closure reads that one citation: the second issue's closure keeps one row for the
+# Verification document, which its citation of notes-md#b-q-moved reaches too once that move is
+# appended.
 #
 # Through that server it records what each resolver answers for the citation of c-target: the
 # reference read (GET /api/v1/references?to=, blockReferenceNode in api/references.go), the same
@@ -49,7 +52,9 @@
 # reads the citation again four ways: each resolver reaches the block at its new address, the far
 # end of the one moved_to tuple that records the move (no second row for it), or the closure the
 # document holding it, and answers the text captured before the upgrade; the backlink read answers
-# the same links. Each of the five pointers is a tuple of the store after the move, of the
+# the same links. The fourth issue's closure, whose one citation is of c-target, holds one link to
+# the Verification document, whose fragment of the main issue's tree holds the block, and none to
+# that tree. Each of the five pointers is a tuple of the store after the move, of the
 # pointer's own kind (mentions, asked_on, anchored_in, result_of), from its owner to the node's new
 # home, and each projection column names that home. Last `census --store --verbose` again, after
 # the wait for every document's block index: the dangling line and `n` read as before the move,
@@ -316,6 +321,15 @@ corpus_issue "$section" "The issue whose closure reads the moved question alone"
 readonly third="$corpus_key"
 corpus_comment agent "$section" "$third" "The moved question is dispatch://$main/artifact/notes-md#b-q-moved."
 readonly third_comment="$corpus_item"
+# The fourth issue's one citation is of c-target. The second issue's closure keeps one row for
+# verification.md, with its lowest via (refs.Closure's oneRowPerNode), and from the append below
+# its citation of notes-md#b-q-moved reaches that document too, so only this issue's closure reads
+# what the citation of c-target alone reaches.
+printf 'An issue whose one comment cites c-target.\n' >"$work/alone-spec.md"
+corpus_issue "$section" "The issue whose closure reads the citation of c-target alone" "$work/alone-spec.md"
+readonly alone="$corpus_key"
+corpus_comment agent "$section" "$alone" "The check that moves is dispatch://$main/artifact/verification-md#b-c-target."
+readonly alone_comment="$corpus_item"
 corpus_wait_settled "$section"
 query "$section" "read the node ids of the cited blocks" \
   "select (select ref_key from artifacts where id = '$verification') || ' ' || (select ref_key from artifacts where id = '$notes')"
@@ -326,6 +340,7 @@ readonly target_address="dispatch://$main/artifact/verification-md#b-c-target"
 readonly moved_address="dispatch://$main/artifact/notes-md#b-q-moved"
 pass "$section" "wrote $main (verification.md $verification at version $pinned_version, notes.md $notes, the ask $ask, the anchored comment $anchored, the result $result) and $other (the citation $cite_comment)"
 pass "$section" "wrote $third, whose one comment $third_comment cites $moved_address, and $other's planted citation $planted_comment of $planted_node"
+pass "$section" "wrote $alone, whose one comment $alone_comment cites $target_address"
 # The owners of the refs and block_refs rows of the citations of c-target, as the earlier release
 # wrote them: each pointer read after this one reads these rows by their owner, wherever they
 # point.
@@ -526,6 +541,21 @@ for leg in reference pinned block_links closure; do
     fail "$section" "the $leg resolver answers the text captured before the upgrade" "it answers $moved, captured $captured"
   pass "$section" "the $leg resolver reaches c-target at $new_node ($reach) with the text captured before the upgrade"
 done
+# The citation of c-target alone after the move: the closure of the fourth issue, whose one
+# citation it is, holds no link to the main issue's tree, tree_artifact as issue_trees names it, and
+# one to verification.md, the document whose fragment of that tree holds the block, by the id its
+# upload answered.
+tree_send GET "/api/v1/issues/$alone/references"
+tree_want 200 "$section" "read the reference closure of $alone"
+alone_links="$(jq -c '[.links[] | {kind: .node.kind, id: .node.id, ref: .node.ref, name, via}]' "$work/body")" ||
+  fail "$section" "read the reference closure of $alone" "its links do not read: $(body)"
+jq -e --arg t "$tree_artifact" 'all(.[]; .id != $t)' <<<"$alone_links" >/dev/null ||
+  fail "$section" "the closure of $alone, whose one citation is $target_address, never reaches the tree $tree_artifact of $main" \
+    "it answers $(jq -c --arg t "$tree_artifact" '[.[] | select(.id == $t)]' <<<"$alone_links")"
+jq -e --arg d "$verification" '[.[] | select(.kind == "artifact" and .id == $d)] | length == 1' <<<"$alone_links" >/dev/null ||
+  fail "$section" "the closure of $alone, whose one citation is $target_address, reaches the Verification document $verification" \
+    "it answers $alone_links"
+pass "$section" "the closure of $alone, whose one citation is $target_address, reaches the Verification document $verification and never the tree $tree_artifact: $alone_links"
 [[ "$(jq -c '.backlinks.kinds' "$work/resolved.moved")" == "$(jq -c '.backlinks.kinds' "$work/resolved.captured")" ]] ||
   fail "$section" "the backlink read of $target_address answers the links it answered before the upgrade" \
     "it answers $(jq -c '.backlinks' "$work/resolved.moved"), captured $(jq -c '.backlinks' "$work/resolved.captured")"

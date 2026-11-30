@@ -175,7 +175,7 @@ func (s *server) specOpenQuestions(
 	var owed []model.OwedDocument
 	questions := []issueAskRow{}
 	batch := &pgx.Batch{}
-	queueOwedDocuments(batch, key, &owed)
+	queueOwedDocuments(batch, key, func(document model.OwedDocument, _ string) { owed = append(owed, document) })
 	batch.Queue(`
 		select `+askReadColumns+` `+askReadFrom+`
 		where a.issue_key = $1 and `+refs.AsksOfDocumentSQL("a", "$2::uuid")+`

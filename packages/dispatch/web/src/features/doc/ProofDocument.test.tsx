@@ -1130,7 +1130,7 @@ test("the block reference gutter filters the margin and focuses its block", asyn
 
 /** The issue CORE-1's tree artifact, as the artifact read answers it on a converted issue: the
  *  issue's room, of kind `tree`, whose own fragment holds the nodes written into the issue rather
- *  than into a document (`createIssueTree` in api/artifacts.go). */
+ *  than into a document (`PlanIssueTree` in internal/dispatch/docs/issue_room_plan.go). */
 const treeArtifact: Artifact = {
   ...spec,
   fragment: "prosemirror",

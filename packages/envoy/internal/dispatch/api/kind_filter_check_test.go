@@ -501,8 +501,8 @@ func TestTheTreeReadFiltersByNodeKind(t *testing.T) {
 	}
 	for what, comment := range map[string]string{"the post": post, "the agent's reply": reply, "the comment C": commentC} {
 		if _, held := kindNodes[kindFilterAddress(graphstore.KindComment, comment)]; !held {
-			t.Errorf("%s answers no %s %s, which the read with no view answers (parent %s)", label, what, kindFilterAddress(graphstore.KindComment, comment),
-				kindFilterParentOf(wholeNodes[kindFilterAddress(graphstore.KindComment, comment)].Parent))
+			t.Errorf("%s answers no %s %s (parent %s), want it answered; the read with no view answers it: %t", label, what, kindFilterAddress(graphstore.KindComment, comment),
+				kindFilterCommentParent(commentsOnTextListed(t, handler, key)[comment], wholeNodes, agentOnR1, r1), wholeNodes[kindFilterAddress(graphstore.KindComment, comment)].ID == comment)
 		}
 	}
 	if node, held := kindNodes[kindFilterAddress(graphstore.KindComment, agentOnR1)]; !held || node.Role != treeRoleContext || node.Parent == nil || node.Parent.ID != r1 {
@@ -609,8 +609,8 @@ func TestTheTreeReadFiltersByNodeKind(t *testing.T) {
 	}
 	for _, comment := range carried[:issueTreeCommentPageSize] {
 		if !onFirst[comment.ID] {
-			t.Errorf("the first page of %s answers no comment %s, written %s, which is one of the %d newest comments it carries",
-				label, comment.ID, written(comment.ID), issueTreeCommentPageSize)
+			t.Errorf("the first page of %s answers no comment %s (parent %s), written %s, which is one of the %d newest comments it carries",
+				label, comment.ID, kindFilterCommentParent(comment, wholeNodes, agentOnR1, r1), written(comment.ID), issueTreeCommentPageSize)
 		}
 	}
 	onLater := map[string]bool{}
@@ -628,8 +628,8 @@ func TestTheTreeReadFiltersByNodeKind(t *testing.T) {
 	}
 	for _, comment := range carried[issueTreeCommentPageSize:] {
 		if !onLater[comment.ID] {
-			t.Errorf("the reads of %s with its comments_before answer no comment %s, written %s, which it carries older than its %d newest",
-				label, comment.ID, written(comment.ID), issueTreeCommentPageSize)
+			t.Errorf("the reads of %s with its comments_before answer no comment %s (parent %s), written %s, which it carries older than its %d newest",
+				label, comment.ID, kindFilterCommentParent(comment, wholeNodes, agentOnR1, r1), written(comment.ID), issueTreeCommentPageSize)
 		}
 	}
 
@@ -822,5 +822,28 @@ func TestTheTreeReadFiltersByNodeKind(t *testing.T) {
 	alone, _ := kindFilterUnion(kindFilterPages(t, handler, key, kindFilterQuery("ask")))
 	if block, held := alone[askBlock]; held {
 		t.Errorf("kind=ask of %s answers the declined ask's block %s as %q (parent %s), which stands above no ask: an ask block matches no kind by itself", key, askBlock, block.Role, kindFilterParentOf(block.Parent))
+	}
+}
+
+// kindFilterCommentParent is a comment's parent as a failure prints it: the parent the read with
+// no view answered for it where that read carried it, and else the parent its comment row names,
+// so a fault that drops a comment from every comment page still prints its parent.
+func kindFilterCommentParent(comment model.Comment, whole map[string]model.IssueTreeNode, onR1, r1 string) string {
+	if node, held := whole[kindFilterAddress(graphstore.KindComment, comment.ID)]; held && node.Parent != nil {
+		return kindFilterParentOf(node.Parent)
+	}
+	switch {
+	case comment.Answers != nil && *comment.Answers != "":
+		return kindFilterAddress(graphstore.KindComment, *comment.Answers)
+	case comment.ReplyTo != nil && *comment.ReplyTo != "":
+		return kindFilterAddress(graphstore.KindComment, *comment.ReplyTo)
+	case comment.AskID != nil && *comment.AskID != "":
+		return kindFilterAddress(graphstore.KindAsk, *comment.AskID)
+	case comment.ID == onR1:
+		return kindFilterAddress(refs.BlockNodeKind, r1)
+	case comment.IssueKey != nil && *comment.IssueKey != "":
+		return kindFilterAddress(graphstore.KindIssue, *comment.IssueKey)
+	default:
+		return "none"
 	}
 }

@@ -13,10 +13,10 @@ import (
 
 // An issue's tree artifact (R5 of the issue-tree spec, D3 and D14 of its plan) is created in its
 // caller's transaction as an artifacts row of kind tree, with a slug of its own among the issue's
-// documents (nextArtifactSlug), its node and that node's part_of to the issue written before the
-// row that names it, the issue's one issue_trees row, and its version 1, empty, with that
-// version's node (number, created_at, part_of the tree), which the create queues on its ledger
-// (planConvertedIssueRoom) and its commit runs after the row; a second tree of the same issue is
+// documents (docs.IssueRoomSlug), its node and that node's part_of to the issue written before the
+// row that names it (docs.PlanIssueTree), the issue's one issue_trees row, and its version 1, empty,
+// with that version's node (number, created_at, part_of the tree), which the create queues on its
+// ledger (seedBornRoom) and its commit runs after the row; a second tree of the same issue is
 // refused by that row's key.
 func TestAnIssuesTreeArtifactTakesItsSlugItsNodeAndItsIssueTreesRow(t *testing.T) {
 	ctx := context.Background()
@@ -32,19 +32,19 @@ func TestAnIssuesTreeArtifactTakesItsSlugItsNodeAndItsIssueTreesRow(t *testing.T
 			t.Fatalf("begin: %v", err)
 		}
 		defer tx.Rollback(ctx)
-		s := &server{deps: deps}
 		var id string
 		if err := tx.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&id); err != nil {
 			t.Fatalf("draw the tree's id: %v", err)
 		}
-		slug, err := s.nextArtifactSlug(ctx, tx, artifactTarget{IssueKey: &key}, issueTreeName)
+		slug, err := docs.IssueRoomSlug(ctx, tx, key, docs.IssueTreeName)
 		if err != nil {
 			t.Fatalf("take the tree's slug: %v", err)
 		}
-		written := issueTreeWrite(slug, key, "TREE", alice, time.Now().UTC())
-		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-			return s.createIssueTree(b, written, id, slug, key, "TREE", alice)
-		}); err != nil {
+		tree, err := docs.PlanIssueTree(id, slug, key, "TREE", alice, time.Now().UTC())
+		if err != nil {
+			t.Fatalf("plan the tree: %v", err)
+		}
+		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error { tree.Queue(b); return nil }); err != nil {
 			return "", err
 		}
 		joined, ledger := deps.Docs.Join(ctx, tx)
@@ -62,7 +62,7 @@ func TestAnIssuesTreeArtifactTakesItsSlugItsNodeAndItsIssueTreesRow(t *testing.T
 		// What the two node writes stated is appended after them in the same write phase, as the
 		// create queues it; the ledger's commit runs that phase and commits tx.
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
-			graphstore.QueueCaused(b, graphstore.Joined(written, versionNode), graphstore.NoEvent)
+			graphstore.QueueCaused(b, graphstore.Joined(tree.Written, versionNode), graphstore.NoEvent)
 			return nil
 		}); err != nil {
 			t.Fatalf("queue what the tree's node writes stated: %v", err)
@@ -81,8 +81,8 @@ func TestAnIssuesTreeArtifactTakesItsSlugItsNodeAndItsIssueTreesRow(t *testing.T
 		where a.id = $1`, id).Scan(&kind, &slug, &refKey, &nodeKind, &nodeAddress, &held); err != nil {
 		t.Fatalf("read the tree artifact: %v", err)
 	}
-	if kind != "tree" || slug != issueTreeName || held != id {
-		t.Errorf("the tree artifact is of kind %q with slug %q and the issue's tree is %s, want kind tree, slug %q and %s", kind, slug, held, issueTreeName, id)
+	if kind != "tree" || slug != docs.IssueTreeName || held != id {
+		t.Errorf("the tree artifact is of kind %q with slug %q and the issue's tree is %s, want kind tree, slug %q and %s", kind, slug, held, docs.IssueTreeName, id)
 	}
 	if nodeKind != graphstore.KindArtifact || nodeAddress != refKey {
 		t.Errorf("the tree artifact names the node %s %s, want %s %s", nodeKind, nodeAddress, graphstore.KindArtifact, refKey)

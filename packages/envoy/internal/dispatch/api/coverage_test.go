@@ -240,7 +240,7 @@ func TestApprovalRequestSaysWhenTheSpecMarksNoRequirements(t *testing.T) {
 }
 
 // coverageReadFirstStatement is words of the coverage read's first statement alone: the read of
-// the issue's spec and of whether it has a plan, which opens the batch issueCoverageOverTuplesAndOwedGaps
+// the issue's spec and of whether it has a plan, which opens the batch issueCoverage
 // sends first.
 const coverageReadFirstStatement = "from artifacts a where a.issue_key = $1 and a.is_primary), '')"
 

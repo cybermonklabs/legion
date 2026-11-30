@@ -204,7 +204,7 @@ func (r headRig) requireAsWalk(class, key string, logins ...string) {
 func (r headRig) compare(class, key, view, login string) (bool, int, int) {
 	r.t.Helper()
 	for attempt := 1; ; attempt++ {
-		before := r.seq()
+		before, clocked := r.seq(), twoCutsClock(r.t, r)
 		_, marked := r.mark(key)
 		headStatus, head, sent := r.read(key, view, login)
 		if marked {
@@ -228,7 +228,7 @@ func (r headRig) compare(class, key, view, login string) (bool, int, int) {
 		if headStatus != walkStatus {
 			r.t.Errorf("after the %s write, as %s with view %q: the head read of %s answers the answer as status %d %s, the walk as status %d %s",
 				class, login, view, key, headStatus, cut(head), walkStatus, cut(walk))
-		} else if node, got, want, differ := treeDifference(head, walk); differ {
+		} else if node, got, want, differ := r.treeDifferenceWithin(head, walk, clocked); differ {
 			r.t.Errorf("after the %s write, as %s with view %q: the head read of %s answers %s as %s, the walk as %s", class, login, view, key, node, got, want)
 		}
 		var answered struct {
@@ -604,6 +604,7 @@ func requireHeadProjectionStates(t *testing.T, observe func(r headRig, class, ke
 	}
 	r := newHeadRig(t, handler, database, counter, key)
 	r.served, r.observe = served, observe
+	installConversationHeadLog(t, database)
 	r.requireMarked(key)
 	r.after("issue create", key)
 
@@ -653,12 +654,15 @@ func requireHeadProjectionStates(t *testing.T, observe func(r headRig, class, ke
 			questioned, caughtUp, err, answeredBefore)
 	}
 	r.after("decisions step's catch-up of the answer", key)
+	logged := conversationHeadLogged(t, database)
 	personComment(t, handler, database, key, "A person's comment on the head projection.")
 	r.after("comment", key)
+	logged = requireConversationHeadsInTheirTransaction(t, database, "comment", logged)
 	created(t, "a comment anchored in the spec", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{
 		"body": "On this paragraph.", "anchor": map[string]any{"artifact": "spec", "quote": "An opening paragraph"},
 	}, "alice"))
 	r.after("anchored comment", key)
+	logged = requireConversationHeadsInTheirTransaction(t, database, "anchored comment", logged)
 	created(t, "a message", sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/messages", map[string]any{"body": "Noted.", "actor": sessionActor()}))
 	r.after("message", key)
 	agentComment := decodeBody[struct {
@@ -667,10 +671,12 @@ func requireHeadProjectionStates(t *testing.T, observe func(r headRig, class, ke
 		"body": "Round report: the index builds first.", "actor": map[string]string{"kind": "session", "id": "019a1c0b-3333-7000-8000-000000000003"},
 	}, "agent-token")))
 	r.after("agent comment", key)
+	logged = requireConversationHeadsInTheirTransaction(t, database, "agent comment", logged)
 	created(t, "a person's reply in the agent's thread", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{
 		"body": "Why does it build first?", "reply_to": agentComment.ID,
 	}, "alice"))
 	r.after("reply in an agent's thread", key)
+	requireConversationHeadsInTheirTransaction(t, database, "reply in an agent's thread", logged)
 
 	reasoning := reasoningRig{t: t, handler: handler, database: database, issue: key}
 	lens := reasoning.invoke(spec, "trade-off", "alice", map[string]any{
@@ -834,6 +840,7 @@ func requireHeadProjectionStates(t *testing.T, observe func(r headRig, class, ke
 	if _, marked := r.mark(key); marked {
 		t.Errorf("the mark of %s stands after a write of the release before", key)
 	}
+	r.requireCensus("release before's tuple beside the fill")
 	r.refill(key)
 	r.requireAsWalk("refill after the fill and the write of the release before", key)
 
@@ -866,6 +873,7 @@ func requireHeadProjectionStates(t *testing.T, observe func(r headRig, class, ke
 	if _, marked := r.mark(key); !marked {
 		t.Errorf("%s holds no mark after the fill that waited for a write of the release before", key)
 	}
+	r.requireCensus("release before's tuple the fill waited for")
 	r.refill(key)
 	r.requireAsWalk("fill after a write of the release before", key)
 
@@ -876,8 +884,10 @@ func requireHeadProjectionStates(t *testing.T, observe func(r headRig, class, ke
 	// first commits (markedWritesWait); both complete and the mark is gone.
 	unmarkHead(t, database, key)
 	r.twoReleaseBeforeWrites("unmarked", key, paragraphNode, requirementNode, false)
+	r.requireCensus("release before's two tuples (unmarked)")
 	r.refill(key)
 	r.twoReleaseBeforeWrites("marked", key, paragraphNode, requirementNode, markedWritesWait)
+	r.requireCensus("release before's two tuples (marked)")
 	r.refill(key)
 	r.requireAsWalk("refill after two writes of the release before", key)
 
@@ -913,6 +923,7 @@ func requireHeadProjectionStates(t *testing.T, observe func(r headRig, class, ke
 			t.Errorf("a write of the release before holding the row of %s for share, beside the owner lock's holder: %v", key, err)
 		}
 	}
+	r.requireCensus("release before's part_of beside the owner lock's holder")
 	r.refill(key)
 	r.requireAsWalk("refill after the write beside the owner lock's holder", key)
 
@@ -920,4 +931,196 @@ func requireHeadProjectionStates(t *testing.T, observe func(r headRig, class, ke
 	corpus := seedTreeReadCorpus(t, inProcessReadCostServer(handler), database, deps)
 	r.requireMarked(corpus.treeIssue)
 	r.after("read-cost corpus", corpus.treeIssue, readCostWriter, readCostReader)
+}
+
+// treeDifferenceWithin is treeDifference of a pair of reads, the head read's answer and the walk's,
+// which both began after the database's clock read clocked. A cursor is held by what it names: the
+// node, the seq and the documents' digest of the two cursors are held alike (sameCursorAs), and the
+// time each names (its cut's, treePosition) stands inside the pair's reads, at or after clocked and
+// at or before the clock read once both have answered. Else it answers "the time its cursor names",
+// each read's time and the two clocks. Every other member is held byte for byte (treeDifference).
+// An answer that holds no cursor, or one that names no cut, names no time.
+func (r headRig) treeDifferenceWithin(head, walk []byte, clocked time.Time) (node, got, want string, differ bool) {
+	r.t.Helper()
+	named := make([]*time.Time, 2)
+	for index, body := range [][]byte{head, walk} {
+		var read struct {
+			Cursor *string `json:"cursor"`
+		}
+		if json.Unmarshal(body, &read) != nil || read.Cursor == nil {
+			continue
+		}
+		if position, parsed := parseTreeCursor(*read.Cursor); parsed && position.cut.ReadSeq != 0 {
+			named[index] = &position.cut.At
+		}
+	}
+	if named[0] == nil && named[1] == nil {
+		return treeDifference(head, walk)
+	}
+	ended := twoCutsClock(r.t, r)
+	words := func(at *time.Time) string {
+		if at == nil {
+			return "no time"
+		}
+		return at.UTC().Format(time.RFC3339Nano)
+	}
+	for _, at := range named {
+		if at != nil && (at.Before(clocked) || at.After(ended)) {
+			return "the time its cursor names", words(named[0]), words(named[1]) + ", want each between the database's clock " +
+				clocked.UTC().Format(time.RFC3339Nano) + " before the two reads and " + ended.UTC().Format(time.RFC3339Nano) + " after them", true
+		}
+	}
+	r.t.Logf("the head read's cursor names the time %s and the walk's %s, each between the database's clock %s before the two reads and %s after them",
+		words(named[0]), words(named[1]), clocked.UTC().Format(time.RFC3339Nano), ended.UTC().Format(time.RFC3339Nano))
+	return treeDifference(head, walk)
+}
+
+// conversationHeadLogStatements add to a test's database conversation_head_log, one row for each
+// row a statement writes of comments, comment_blocks or comment_block_texts, and of issue_head_nodes
+// of the kinds of a comment and of a block of one: the table, the operation, the writing transaction
+// (txid_current()) and the node whose head row the row is or is a part of - a comment by its id, a
+// block of one by its node id, `comment/<comment>#<block>` (graphstore.KindCommentBlock) - which the
+// trigger of each table logs inside the statement that writes the row. Once a write commits, nothing
+// in the rows says which transaction wrote a head row; the log does.
+const conversationHeadLogStatements = `
+	create table conversation_head_log (
+		seq bigserial primary key,
+		written text not null,
+		op text not null,
+		xact bigint not null default txid_current(),
+		node_kind text not null,
+		node_address text not null
+	);
+	create function conversation_head_log() returns trigger language plpgsql as $$
+	declare
+		held record;
+	begin
+		if tg_op = 'DELETE' then
+			held := old;
+		else
+			held := new;
+		end if;
+		if tg_table_name = 'issue_head_nodes' then
+			insert into conversation_head_log (written, op, node_kind, node_address)
+			values (tg_table_name, tg_op, held.node_kind, held.node_address);
+		elsif tg_table_name = 'comments' then
+			insert into conversation_head_log (written, op, node_kind, node_address)
+			values (tg_table_name, tg_op, '` + graphstore.KindComment + `', held.id::text);
+		else
+			insert into conversation_head_log (written, op, node_kind, node_address)
+			values (tg_table_name, tg_op, '` + graphstore.KindCommentBlock + `', '` + graphstore.KindComment + `/' || held.comment_id::text || '#' || held.block_id);
+		end if;
+		return null;
+	end $$;
+	create trigger conversation_head_log after insert or update or delete on comments
+		for each row execute function conversation_head_log();
+	create trigger conversation_head_log after insert or update or delete on comment_blocks
+		for each row execute function conversation_head_log();
+	create trigger conversation_head_log after insert or update or delete on comment_block_texts
+		for each row execute function conversation_head_log();
+	create trigger conversation_head_log_written after insert or update on issue_head_nodes
+		for each row when (new.node_kind in ('` + graphstore.KindComment + `', '` + graphstore.KindCommentBlock + `'))
+		execute function conversation_head_log();
+	create trigger conversation_head_log_taken after delete on issue_head_nodes
+		for each row when (old.node_kind in ('` + graphstore.KindComment + `', '` + graphstore.KindCommentBlock + `'))
+		execute function conversation_head_log();`
+
+// installConversationHeadLog adds the log of the writes of a comment's rows and of their head rows
+// (conversationHeadLogStatements) to the database of the test.
+func installConversationHeadLog(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), conversationHeadLogStatements); err != nil {
+		t.Fatalf("add the log of the transactions that write a comment's rows and its head rows: %v", err)
+	}
+}
+
+// conversationHeadLogged is the seq of the newest row of conversation_head_log, 0 for none: what a
+// write logs stands after it.
+func conversationHeadLogged(t *testing.T, database *store.Store) int64 {
+	t.Helper()
+	var seq int64
+	if err := database.Pool.QueryRow(context.Background(), `select coalesce(max(seq), 0) from conversation_head_log`).Scan(&seq); err != nil {
+		t.Fatalf("read the log of the writes of a comment's rows: %v", err)
+	}
+	return seq
+}
+
+// requireConversationHeadsInTheirTransaction holds the write of class, whose rows
+// conversation_head_log holds after logged, the newest seq it held before the write, to the rule
+// that a writer of a comment's row, of its blocks' rows or of their texts writes the head rows of
+// what it writes in its own transaction: for each comment the write inserted, each transaction that
+// wrote the comment's row, a row of one of its blocks or a text of one wrote the head row of that
+// node, the comment's or the block's, too. Else the test prints `the <class> write wrote the <table>
+// row of <node> in transaction <xact>, which wrote no head row of it`, with the transactions that
+// wrote its head rows. The write inserts a comment, and writes a block of each comment it inserted
+// and a text of one, else the test prints what it did not log. It answers the newest seq the log
+// holds after the write.
+func requireConversationHeadsInTheirTransaction(t *testing.T, database *store.Store, class string, logged int64) int64 {
+	t.Helper()
+	type written struct {
+		seq, xact                int64
+		table, op, kind, address string
+	}
+	rows, err := database.Pool.Query(context.Background(), `
+		select seq, xact, written, op, node_kind, node_address from conversation_head_log where seq > $1 order by seq`, logged)
+	if err != nil {
+		t.Fatalf("read the log of the %s write: %v", class, err)
+	}
+	log, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (written, error) {
+		var entry written
+		err := row.Scan(&entry.seq, &entry.xact, &entry.table, &entry.op, &entry.kind, &entry.address)
+		return entry, err
+	})
+	if err != nil {
+		t.Fatalf("read the log of the %s write: %v", class, err)
+	}
+	newest := logged
+	inserted, comments := map[string]bool{}, []string{}
+	heads := map[string]map[int64]bool{}
+	for _, entry := range log {
+		newest = max(newest, entry.seq)
+		switch {
+		case entry.table == "comments" && entry.op == "INSERT" && !inserted[entry.address]:
+			inserted[entry.address] = true
+			comments = append(comments, entry.address)
+		case entry.table == "issue_head_nodes":
+			node := entry.kind + " " + entry.address
+			if heads[node] == nil {
+				heads[node] = map[int64]bool{}
+			}
+			heads[node][entry.xact] = true
+		}
+	}
+	if len(comments) == 0 {
+		t.Errorf("the %s write inserted no comment row: the log after seq %d holds %d rows", class, logged, len(log))
+	}
+	held, apart := map[string]map[string]int{}, map[string]int{}
+	for _, entry := range log {
+		comment := entry.address
+		if entry.kind == graphstore.KindCommentBlock {
+			_, comment, _, _ = refs.ParseItemBlockNode(entry.address)
+		}
+		if entry.table == "issue_head_nodes" || !inserted[comment] {
+			continue
+		}
+		if held[comment] == nil {
+			held[comment] = map[string]int{}
+		}
+		held[comment][entry.table]++
+		if node := entry.kind + " " + entry.address; !heads[node][entry.xact] {
+			apart[comment]++
+			t.Errorf("the %s write wrote the %s row of %s in transaction %d, which wrote no head row of it: its head rows were written in transaction(s) %v",
+				class, entry.table, node, entry.xact, heads[node])
+		}
+	}
+	for _, comment := range comments {
+		for _, table := range []string{"comment_blocks", "comment_block_texts"} {
+			if held[comment][table] == 0 {
+				t.Errorf("the %s write inserted comment %s and wrote no %s row of it, so no head row of its blocks is held to its transaction", class, comment, table)
+			}
+		}
+		t.Logf("the %s write wrote comment %s's row %d time(s), %d row(s) of its blocks and %d of their texts, %d of them in a transaction that wrote no head row of that node",
+			class, comment, held[comment]["comments"], held[comment]["comment_blocks"], held[comment]["comment_block_texts"], apart[comment])
+	}
+	return newest
 }

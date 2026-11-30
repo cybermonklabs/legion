@@ -479,25 +479,27 @@ func placesUnderAuthorOnly(kind, toKind, toID string) bool {
 // is refused with ErrLensKindKept whatever hangs under it. It touches no part_of tuple, and
 // refuses to move one: a node moves to another parent through cybermonklabs/legion#4180's `/parent`.
 //
-// It reads first (planRetarget), taking the node's row before it reads the pointers the node
+// It reads first (PlanRetarget), taking the node's row before it reads the pointers the node
 // holds, and then writes the two tuples that read answers in one Write.
 func Retarget(ctx context.Context, tx pgx.Tx, pointer Tuple, toKind, toID string) error {
-	moved, err := planRetarget(ctx, tx, pointer, toKind, toID)
+	moved, err := PlanRetarget(ctx, tx, pointer, toKind, toID)
 	if err != nil || len(moved) == 0 {
 		return err
 	}
 	return Write(ctx, tx, nil, moved)
 }
 
-// planRetarget is the read phase of Retarget, which writes nothing: it first takes the node's
+// PlanRetarget is the read phase of Retarget, which writes nothing: it first takes the node's
 // graph_nodes row `for no key update`, the one node row a retarget takes, so two retargets of one
 // node's pointers queue there and the second reads what the first moved, and then reads the
 // pointers the node holds. A node that does not hold pointer is ErrPointerNotHeld, and a move to
 // the far end it holds already answers no tuple. Otherwise it answers the retraction of the old
 // far end and the assertion of the new one, in that order, for the write that moves it. That both
 // far ends exist, are not gone and may be seen by the caller is the route's to check before it
-// calls this (pointerRules).
-func planRetarget(ctx context.Context, tx pgx.Tx, pointer Tuple, toKind, toID string) ([]Tuple, error) {
+// calls this (pointerRules). A writer that writes the move in a batch beside other statements of
+// its own (api's writeReasoningPointer) queues the tuples it answers as Retarget's Write does:
+// QueueWrite, then the head rows of what they name (QueueHeads, HeadsOf).
+func PlanRetarget(ctx context.Context, tx pgx.Tx, pointer Tuple, toKind, toID string) ([]Tuple, error) {
 	if pointer.Kind == TuplePartOf {
 		return nil, errors.New("a part_of tuple is the node's place, which its parent route moves: it is never retargeted")
 	}

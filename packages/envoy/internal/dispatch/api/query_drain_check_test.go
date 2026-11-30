@@ -123,7 +123,7 @@ func requireDigestAfterVersion(t *testing.T, database *store.Store, what, artifa
 
 // approvalStandStatement reads the newest review of the document $1 and what a gate compares of
 // it, as docs' newestReviewStand reads them for the fill's verdict (readDigestVerdict).
-const approvalStandStatement = `select ` + docs.ReviewReadColumns + `, ` + docs.ReviewStandColumns + `
+var approvalStandStatement = `select ` + docs.ReviewReadColumns + `, ` + docs.ReviewStandColumns + `
 	from artifact_reviews` + docs.ReviewStandJoin + `
 	where artifact_reviews.artifact_id = $1
 	order by ` + model.ReviewOrder + ` limit 1`
@@ -357,5 +357,28 @@ func requireTheTickRepairsALostFill(t *testing.T, handler http.Handler, database
 	}
 	if answer := testwait.Receive(t, "the unchanged upload's answer", done); answer.Code != http.StatusCreated {
 		t.Errorf("the unchanged upload of %s answered %d %s, want 201", refKeyOf(t, database, spec), answer.Code, answer.Body.String())
+	}
+}
+
+// requireApprovalDigestOwedWithNullCurrent fails unless GET /api/v1/artifacts/{spec} answers an
+// approval JSON object whose digest_owed is true and whose current_sha256 member is explicitly
+// present as JSON null (never omitted, which decoding into *string cannot tell from null).
+func requireApprovalDigestOwedWithNullCurrent(t *testing.T, handler http.Handler, spec string, number int, storedDigest string) {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+spec, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read artifact %s: status=%d body=%s", spec, response.Code, response.Body.String())
+	}
+	var envelope struct {
+		Approval map[string]json.RawMessage `json:"approval"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode artifact %s approval: %v (body=%s)", spec, err, response.Body.String())
+	}
+	owedRaw, hasOwed := envelope.Approval["digest_owed"]
+	currentRaw, hasCurrent := envelope.Approval["current_sha256"]
+	if !hasOwed || string(owedRaw) != "true" || !hasCurrent || string(currentRaw) != "null" {
+		t.Errorf("GET /api/v1/artifacts/%s answers %s while version %d's fill is held, want digest_owed true and explicit current_sha256 null (present=%t raw=%s), not absent and not the stored markdown's %s",
+			spec, valueWords(envelope.Approval), number, hasCurrent, string(currentRaw), storedDigest)
 	}
 }

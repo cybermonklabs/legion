@@ -167,7 +167,7 @@ func (pair readPair) typeIntoTheRoomBehindTheHead(t *testing.T, text string) (la
 	var once sync.Once
 	release := func() { once.Do(func() { _ = locked.Rollback(ctx) }) }
 	testcleanup.Add(t, release)
-	if err := lockDocumentRoom(ctx, locked, pair.artifactID); err != nil {
+	if err := lockDocumentRoom(ctx, locked, roomID(pair.artifactID)); err != nil {
 		t.Fatalf("hold the document's lock: %v", err)
 	}
 	if err := browserStyleWrite(pair.reader, pair.artifactID, appendBlocks(t, text+"\n"), make(chan struct{})); err != nil {

@@ -599,12 +599,12 @@ func (f *acceptedFixture) settleOwed(t *testing.T) {
 	}
 }
 
-// requireTwinListsRequirement fails t unless the coverage read over the tuples of issueKey, which
-// takes its requirements by the walk of the issue's tree (issueCoverageOverTuples), lists the
+// requireTwinListsRequirement fails t unless the coverage read of issueKey, which takes its
+// requirements by the walk of the issue's tree (issueCoverage), lists the
 // requirement id: the walk from the issue reaches it.
 func requireTwinListsRequirement(t *testing.T, deps Deps, database *store.Store, issueKey, id string) {
 	t.Helper()
-	coverage, err := directServer(deps).issueCoverageOverTuples(context.Background(), database.Pool, model.Actor{Kind: "user", ID: "alice"}, issueKey, nil)
+	coverage, _, err := directServer(deps).issueCoverage(context.Background(), database.Pool, model.Actor{Kind: "user", ID: "alice"}, issueKey, nil)
 	if err != nil {
 		t.Fatalf("read the coverage of %s over the tuples: %v", issueKey, err)
 	}

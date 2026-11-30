@@ -121,7 +121,7 @@ func newNodeWriterRig(t *testing.T) *nodeWriterRig {
 		handler: handler, database: database, served: served, issue: issue.Key,
 		spec:         readDecisionDocument(t, database, issue.Key, "spec"),
 		verification: readDecisionDocument(t, database, issue.Key, model.ArtifactSlugVerification),
-		tree:         readDecisionDocument(t, database, issue.Key, issueTreeName),
+		tree:         readDecisionDocument(t, database, issue.Key, docs.IssueTreeName),
 		constraint:   constraint.Address,
 		architect:    nodeWriterAs{name: "the architect", session: "ses-architect-core"},
 		worker:       nodeWriterAs{name: "the worker", session: "ses-implementer-core"},
@@ -596,4 +596,116 @@ func TestOnlyAPersonOrAnArchitectWritesASpecNode(t *testing.T) {
 		t.Errorf("the verification answer at version 1 holds %s with the negative_control %q, want %q, the control version 1 agreed: it answers the person's later weakening",
 			c1, checkControlOf(agreed.Nodes[held].Text), nodeWriterStrongControl)
 	}
+
+	// R28's writer check comes before R32's, which shows on DELETE alone (requireDeleteOrder); and
+	// it holds every document of the issue, its plan among them (requirePlanHeld).
+	rig.requireDeleteOrder(t)
+	rig.requirePlanHeld(t)
+}
+
+// requireDeleteOrder holds the order of R28's writer check and R32's refusal on DELETE
+// /api/v1/issues/{key}/nodes/{id}, where one write meets both rules: the delete of the criterion
+// k1, a node R28 judges, whose subtree holds d1, the decision alice decided, which R32 keeps from
+// every caller whose credential holds no person scope (the person moved d1 under k1 earlier in the
+// test). On PATCH no move meets both, since R28 judges the moved node as a requirement, a criterion
+// or a check and R32 only a moved person's decision (moveNode), so the order cannot show there.
+// First the architect, whom R28 lets write k1, sends the delete: it answers R32's 409
+// ANSWERED_ASK_KEPT and stores nothing, so the write meets R32. Then the worker, whom R28 refuses
+// k1, sends it: it answers R28's 403 DOCUMENT_WRITER_NOT_ARCHITECT, not R32's code, and stores
+// nothing, else the test prints `<route> let worker <session> write <node>` with the answer, the
+// code it wants and the counts. Each delete carries the If-Match of k1's placement_seq and the
+// expected_count a person's dry run answers.
+func (rig *nodeWriterRig) requireDeleteOrder(t *testing.T) {
+	t.Helper()
+	criterion, decision := rig.spec.address("k1"), rig.spec.address("d1")
+	if held, _ := placementOf(t, rig.database, refs.BlockNodeKind, decision); held.ToKind != refs.BlockNodeKind || held.ToID != criterion {
+		t.Fatalf("alice's decision %s stands under %s %s, want under the criterion %s, so that the delete of %s meets both R28 and R32",
+			decision, held.ToKind, held.ToID, criterion, criterion)
+	}
+	deleteOf := func(as nodeWriterAs) nodeWrite {
+		return nodeWrite{
+			route: "DELETE /api/v1/issues/{key}/nodes/{id}", node: "criterion " + criterion + ", whose subtree holds the decision " + decision + " alice decided",
+			send: func(t *testing.T) *httptest.ResponseRecorder {
+				count := deletedCount(t, "the person's dry run of the delete of "+criterion,
+					deleteNodeAs(personCaller(t, rig.handler, "alice"), rig.issue, criterion, true, -1, ""))
+				_, tag := placementOf(t, rig.database, refs.BlockNodeKind, criterion)
+				return deleteNodeAs(rig.caller(t, as), rig.issue, criterion, false, count, tag)
+			},
+		}
+	}
+	rig.requireRefused(t, rig.architect, deleteOf(rig.architect), http.StatusConflict, codeAnsweredAskKept)
+	write := deleteOf(rig.worker)
+	before := rig.counts(t)
+	response := write.send(t)
+	rig.quiet(t)
+	after := rig.counts(t)
+	var refusal refusalAnswer
+	_ = json.Unmarshal(response.Body.Bytes(), &refusal)
+	if response.Code != http.StatusForbidden || refusal.Code != specWriterRefusalCode || after != before {
+		t.Errorf("%s let worker %s write %s: status=%d body=%s, want R28's %d %s, whose check comes before R32's %d %s; tuples %d -> %d, versions %d -> %d, events %d -> %d",
+			write.route, rig.worker.session, write.node, response.Code, clippedBody(response),
+			http.StatusForbidden, specWriterRefusalCode, http.StatusConflict, codeAnsweredAskKept,
+			before.tuples, after.tuples, before.versions, after.versions, before.events, after.events)
+		return
+	}
+	t.Logf("%s refuses worker %s its write of %s with R28's code, before R32's: %s", write.route, rig.worker.session, write.node, refusal.Error)
+}
+
+// requirePlanHeld holds R28's writer check to every document of the issue that it does not hold
+// whole, the plan among them: the plan is a fragment of the issue's room, and the issue's spec and
+// Verification queries take each requirement and check node its blocks write. The worker's upload
+// of plan.md holding a requirement, which would create the plan, is refused 403
+// DOCUMENT_WRITER_NOT_ARCHITECT and stores nothing; its upload of the plan with a paragraph alone is
+// taken; its upload of a new version holding a requirement, and its edit of the plan adding a check,
+// are each refused the same; each refusal leaves the store's graph_tuples and the issue's
+// artifact_versions and events as it found them, else the test prints `<route> let the worker write
+// <node>` with the answer and the counts. The architect's edit of the plan adding a check, and the
+// person's upload of the plan holding a requirement, are each taken, else the test prints `<route>
+// refused <writer> its write of <node>`.
+func (rig *nodeWriterRig) requirePlanHeld(t *testing.T) {
+	t.Helper()
+	const uploadRoute, editRoute = "POST /api/v1/issues/{key}/artifacts", "POST /api/v1/artifacts/{id}/edits"
+	owner := "/api/v1/issues/" + rig.issue
+	requirement := func(id, words string) string {
+		return ":::requirement{#" + id + " serves=\"dispatch://CORE-1/spec#b-k1\"}\n" + words + "\n:::\n"
+	}
+	upload := func(as nodeWriterAs, node, content string) nodeWrite {
+		return nodeWrite{route: uploadRoute, node: node, send: func(t *testing.T) *httptest.ResponseRecorder {
+			return rig.send(t, as, http.MethodPost, owner+"/artifacts", map[string]any{
+				"name": "plan.md", "content": content, "precondition": uploadBaseNamed(t, rig.handler, owner+"/artifacts", "plan.md"),
+			})
+		}}
+	}
+	var plan string
+	edit := func(as nodeWriterAs, node, markdown string) nodeWrite {
+		return nodeWrite{route: editRoute, node: node, send: func(t *testing.T) *httptest.ResponseRecorder {
+			return rig.send(t, as, http.MethodPost, "/api/v1/artifacts/"+plan+"/edits", map[string]any{"ops": []map[string]any{{
+				"op": "insert", "after": "end", "markdown": markdown,
+			}}})
+		}}
+	}
+	taken := func(as nodeWriterAs, write nodeWrite, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		response := write.send(t)
+		rig.quiet(t)
+		if response.Code != status {
+			t.Errorf("%s refused %s its write of %s: status=%d body=%s", write.route, as.name, write.node, response.Code, clippedBody(response))
+		}
+		return response
+	}
+
+	rig.requireRefused(t, rig.worker, upload(rig.worker, "requirement rw of a new plan.md",
+		requirement("rw", "The worker's plan holds a rule.")), http.StatusForbidden, specWriterRefusalCode)
+	created := taken(rig.worker, upload(rig.worker, "a paragraph of a new plan.md", "The worker's plan.\n"), http.StatusCreated)
+	if plan = decodeBody[uploadedArtifact](t, created).Artifact.ID; plan == "" {
+		t.Fatalf("the worker's upload of plan.md answers no artifact: body=%s", clippedBody(created))
+	}
+	rig.requireRefused(t, rig.worker, upload(rig.worker, "requirement rw of plan.md's new version",
+		"The worker's plan.\n\n"+requirement("rw", "The worker's plan holds a rule.")), http.StatusForbidden, specWriterRefusalCode)
+	rig.requireRefused(t, rig.worker, edit(rig.worker, "check cw of plan.md",
+		nodeWriterCheckBlock("cw", "r1", nodeWriterStrongControl, "The worker's plan checks a rule.")), http.StatusForbidden, specWriterRefusalCode)
+	taken(rig.architect, edit(rig.architect, "check ca of plan.md",
+		nodeWriterCheckBlock("ca", "r1", nodeWriterStrongControl, "The architect's plan checks a rule.")), http.StatusOK)
+	taken(rig.person, upload(rig.person, "requirement rp of plan.md's new version",
+		"The person's plan.\n\n"+requirement("rp", "The person's plan holds a rule.")), http.StatusCreated)
 }

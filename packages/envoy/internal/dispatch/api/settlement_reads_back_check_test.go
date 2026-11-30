@@ -349,7 +349,7 @@ func settlementReadsBackConversion(t *testing.T, logged *logBuffer, documentServ
 	if _, err := documentService.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil); err != nil {
 		t.Fatalf("run the block-index tick over what the version's write left owed: %v", err)
 	}
-	if err := docs.NewIssueRoomStep(documentService, database, nil).Tick(ctx); err != nil {
+	if err := docs.NewIssueRoomStep(documentService, database, nil, nil).Tick(ctx); err != nil {
 		t.Fatalf("run the issue room step: %v", err)
 	}
 

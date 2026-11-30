@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  `skill://legion-worker/references/results.md` now tells a worker carrying an earlier pass to a
+  new head to also pass `--negative-control` carrying the earlier pass's `negative_control` from
+  `dispatch results --issue <issue> --json`, matching the `400 NEGATIVE_CONTROL_REQUIRED` refusal
+  on `before_merge` passes. `skill://legion-architect/references/decomposition.md` now notes that a
+  child that is a view on its ancestor's spec holds no `requirement` block of its own (writing one
+  is refused `REQUIREMENT_BELONGS_TO_ANCESTOR`) and points at the view definition in
+  `skill://legion-architect/references/design-gate.md`.
+time: 2026-11-29T19:00:02Z
+custom:
+    Issue: INFRA-1253

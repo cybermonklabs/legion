@@ -14,7 +14,7 @@
 # approvals. A second person, bob, signs in through the same server, so that this head's half reads
 # as a reader the block is hidden from and writes nothing through the API. It stops that server,
 # boots this head over the same database with the hold of R6's step, waits for the backfill, and
-# from then on writes nothing through the API.
+# writes nothing through the API until its last section.
 #
 # Before it stops the earlier release it reads what that release stored: each artifact_versions row
 # with a markdown body, with the digest of its bytes, and each standing approval (the newest review
@@ -51,6 +51,16 @@
 # block texts gives #author-only must be the whole block the corpus wrote, its opening fence, its
 # paragraph and its closing fence, and the bytes left out are that text's.
 #
+# Then, through this head's API, it writes a parent whose spec holds a requirement and under it a
+# child born converted whose spec holds its memo callout and a criterion: the child is a view of
+# the parent (R23), so the record of its spec query takes the memo alone. Once version 1 of the
+# child's spec holds its record's digest, it reads GET /api/v1/issues/{child}/tree?view=spec&v=1,
+# the view_of it answers and the nodes it answers as the query's, and the digest
+# GET /api/v1/artifacts/{spec}/versions/1 answers. It closes the parent, reads the child's tree at
+# the head answering no view, and reads the version again: the same view_of, the same nodes and the
+# same digest, the one its version_renders row records. A read that answers the criterion or no
+# view_of fails, naming the version and the sha256 of both answers.
+#
 # Inputs: DATABASE_URL (infra_1253_upgrade on this machine), DISPATCH_TOKEN (e2e-token), PROJECT
 # (CORE), DEV_SIGNIN_LOGIN (alice), BASELINE_SHA or BASELINE_BINARY, and `envoy-dispatch` on PATH,
 # built stamped with this head's commit.
@@ -85,7 +95,7 @@ USAGE
 . "$(dirname "${BASH_SOURCE[0]}")/seed-corpus.sh"
 
 require_env DATABASE_URL DISPATCH_TOKEN PROJECT DEV_SIGNIN_LOGIN
-require_commands base64 cmp curl date grep jq psql tr
+require_commands base64 cmp curl date grep jq psql sha256sum tr
 readonly driver=version-render-boundary.sh
 # shellcheck disable=SC2153 # PROJECT is the caller's input, checked by name above
 project="$PROJECT"
@@ -484,4 +494,72 @@ while read -r id number; do
   pass "$section" "version $number of $id renders for $hidden_from as stored, with the block written author-only absent"
 done <<<"$held"
 
-printf 'PASS: %s complete 8 sections\n' "$driver"
+# --- view: a view's version answers the record it was written with after its ancestor closes -------
+
+section=view
+# Written through this head's API once every read of the corpus above has run: a parent whose spec
+# holds a requirement, and under it a child born converted whose spec holds its memo and a
+# criterion, a view of the parent (R23) whose spec query takes the memo alone while it is one.
+printf ':::requirement{#r-view}\nThe parent states the work its view does.\n:::\n' >"$work/view-parent.md"
+corpus_issue "$section" "The parent of a view" "$work/view-parent.md"
+readonly view_parent="$corpus_key"
+printf ':::callout{#memo}\nThe view builds what its parent states.\n:::\n\n:::criterion{#k-view}\nI want the version of the view kept.\n:::\n' \
+  >"$work/view-child.md"
+corpus_issue "$section" "A view of the parent" "$work/view-child.md" "$view_parent"
+readonly view_child="$corpus_key" view_spec="$corpus_spec"
+tree_read agent "$view_child"
+tree_want 200 "$section" "read the tree of $view_child"
+tree_field "$section" "read the tree of $view_child" '.view_of // "none"'
+[[ "$tree_value" == "$view_parent" ]] ||
+  fail "$section" "$view_child is a view of $view_parent" "its tree read answers view_of $tree_value"
+pass "$section" "$view_child is a view of $view_parent"
+# Version 1 of the view's spec holds its record's digest once the fill after the create's COMMIT
+# has run.
+for ((waited = 0; ; waited++)); do
+  with_vars "$section" "read the version_renders row of version 1 of $view_spec" "
+    select coalesce((select coalesce(record_sha256, 'none') || ' ' || digest_owed from version_renders
+                     where artifact_id = :'spec'::uuid and number = 1), 'no row')" spec="$view_spec"
+  [[ ! "$answer" =~ ^[0-9a-f]{64}\ f ]] || break
+  ((waited < 60)) ||
+    fail "$section" "version 1 of the spec of $view_child holds its record's digest" "its version_renders row reads '$answer' after ${waited} s"
+  sleep 1
+done
+readonly view_row_digest="${answer%% *}"
+# version_render_boundary_view_read WHEN: the spec query of the view at version 1, as
+# GET /api/v1/issues/{child}/tree?view=spec&v=1 answers it - its view_of and the address and type
+# of each node it answers as the query's - in view_read, and the sha256 of that answer in
+# view_read_sha; and the digest GET /api/v1/artifacts/{spec}/versions/1 answers, in view_digest.
+version_render_boundary_view_read() {
+  tree_read agent "$view_child" spec 1
+  tree_want 200 "$section" "read version 1 of the spec of $view_child $1"
+  view_read="$(jq -cS '{view_of, query: [.nodes[] | select(.role == "query") | "\(.kind):\(.id) \(.supertag)"]}' "$work/body")" ||
+    fail "$section" "read version 1 of the spec of $view_child $1" "no tree read: $(body)"
+  view_read_sha="$(printf '%s' "$view_read" | sha256sum | cut -d' ' -f1)"
+  tree_send GET "/api/v1/artifacts/$view_spec/versions/1"
+  tree_want 200 "$section" "read the digest of version 1 of $view_spec $1"
+  tree_field "$section" "read the digest of version 1 of $view_spec $1" .digest
+  view_digest="$tree_value"
+}
+version_render_boundary_view_read "while $view_parent is open"
+readonly view_before="$view_read" view_before_sha="$view_read_sha" view_before_digest="$view_digest"
+jq -e --arg p "$view_parent" '.view_of == $p and (.query | length) == 1 and (.query[0] | endswith(" callout"))' \
+  <<<"$view_before" >/dev/null ||
+  fail "$section" "version 1 of the spec of $view_child, a view of $view_parent, answers its memo alone" "it answers $view_before"
+[[ "$view_before_digest" == "$view_row_digest" ]] ||
+  fail "$section" "version 1 of $view_spec answers the digest its row records" "it answers $view_before_digest, and its row records $view_row_digest"
+pass "$section" "version 1 of the spec of $view_child answers view_of $view_parent and its memo alone, digest $view_before_digest"
+tree_send PATCH "/api/v1/issues/$view_parent" "$(jq -cn --argjson a "$(tree_actor)" '{status: "done", actor: $a}')"
+tree_want 200 "$section" "close $view_parent"
+tree_read agent "$view_child"
+tree_want 200 "$section" "read the tree of $view_child once $view_parent is done"
+tree_field "$section" "read the tree of $view_child once $view_parent is done" '.view_of // "none"'
+[[ "$tree_value" == none ]] ||
+  fail "$section" "$view_child is no view once $view_parent is done" "its tree read answers view_of $tree_value at the head"
+pass "$section" "$view_child is no view at the head once $view_parent is done"
+version_render_boundary_view_read "once $view_parent is done"
+[[ "$view_read" == "$view_before" && "$view_digest" == "$view_before_digest" ]] ||
+  fail "$section" "version 1 of the spec of $view_child answers the record it was written with once $view_parent is done" \
+    "it answers $view_read (sha256 $view_read_sha) and the digest $view_digest, and while $view_parent was open $view_before (sha256 $view_before_sha) and the digest $view_before_digest"
+pass "$section" "version 1 of the spec of $view_child answers the record it was written with once $view_parent is done: $view_read (sha256 $view_read_sha), digest $view_digest"
+
+printf 'PASS: %s complete 9 sections\n' "$driver"

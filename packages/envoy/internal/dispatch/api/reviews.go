@@ -89,7 +89,7 @@ func (s *server) loadReviews(ctx context.Context, q queryer, artifactID string) 
 // for a document that is no query node of a converted issue it reads no digest, so the approval
 // read of an upload, a project's document or an unconverted issue's costs what it always cost.
 // scanLatestReviews reads its rows.
-const latestReviewsStatement = `
+var latestReviewsStatement = `
 		select ` + docs.ReviewReadColumns + `, ` + docs.ReviewStandColumns + `
 		from artifact_reviews` + docs.ReviewStandJoin + `
 		where artifact_reviews.id in (

@@ -166,22 +166,22 @@ func StaleSQL(kindExpr, idExpr string) string {
 		       where stale_row.ref_key = split_part(stale_foot.id, '#', 1)) is distinct from stale_lens.recorded)`
 }
 
-// staleOfKindSQL is StaleSQL over a node whose kind is the SQL kindExpr rather than a literal: run
+// StaleOfKindSQL is StaleSQL over a node whose kind is the SQL kindExpr rather than a literal: run
 // only where that kind, as the graph addresses it, is a standing kind, and false for every other
 // node without reading anything. The planner charges the walk to every row even so, so a
 // predicate over a column that can hold no standing kind binds none of it (NodeKinds).
-func staleOfKindSQL(kindExpr, idExpr string) string {
+func StaleOfKindSQL(kindExpr, idExpr string) string {
 	return `(case when ` + graphstore.AddressKindSQL(kindExpr, idExpr) + ` in (` + store.QuoteLiterals(standingKinds) + `)
 		then ` + StaleSQL(kindExpr, idExpr) + ` else false end)`
 }
 
 // GoneOrStaleRow is whether the `graph_nodes` row a read holds aliased alias is one every read
-// answers as gone: its state is gone, or it is a stale node of a standing kind (staleOfKindSQL,
+// answers as gone: its state is gone, or it is a stale node of a standing kind (StaleOfKindSQL,
 // which reads nothing for a row of any other kind). The predicate of a gone row a reader may see
 // binds it (VisibleGoneRow), and so does a write's test of whether it writes on a gone node (api's
 // storedGone).
 func GoneOrStaleRow(alias string) string {
-	return `(` + alias + `.state = '` + graphstore.StateGone + `' or ` + staleOfKindSQL(alias+`.kind`, alias+`.id`) + `)`
+	return `(` + alias + `.state = '` + graphstore.StateGone + `' or ` + StaleOfKindSQL(alias+`.kind`, alias+`.id`) + `)`
 }
 
 // notStaleOfLiteralKind is StaleSQL negated, over the node of kind whose id address names, for a

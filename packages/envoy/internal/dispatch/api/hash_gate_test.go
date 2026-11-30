@@ -5,22 +5,25 @@ package api
 //ci:reads packages/contracts/fixtures/hash-gate/* TestHashGateEmitsDigestAndDropsSyntheticCarries
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -320,9 +323,6 @@ func (r *hashGateRig) requireWireFixtures(t *testing.T, number int) {
 		t.Fatalf("version %d has artifact.version %v and %d artifact.digest events; want one of each", number, version, len(digests))
 	}
 	compareHashGateFixture(t, "artifact-version.json", read, map[string]any{"type": "artifact.version", "payload": version.payload}, bind)
-	filled := maps.Clone(version.payload)
-	filled["digest_owed"] = false
-	compareHashGateFixture(t, "artifact-version-filled.json", read, map[string]any{"type": "artifact.version", "payload": filled}, bind)
 	compareHashGateFixture(t, "artifact-digest.json", read, map[string]any{"type": "artifact.digest", "payload": digests[0].payload}, bind)
 }
 
@@ -796,6 +796,160 @@ func TestHashGateEmitsDigestAndDropsSyntheticCarries(t *testing.T) {
 			*read.Approval.Version != number || read.Approval.DigestOwed == nil || *read.Approval.DigestOwed {
 			t.Errorf("GET /api/v1/artifacts/%s answers %s after the plan review of %s, want approved at version %d with digest_owed false: the approval the plan review recorded stands",
 				plan, approvalText(read), ref, number)
+		}
+	})
+	t.Run("the issue read's gate reads Approves at the latest version and never the owed state", func(t *testing.T) {
+		defer rig.service.HoldFills(nil)
+		publishDesignGates(t, rig.handler, rig.issue.Key, []issueDesignGate{{Step: model.GatedStepSpec, ArtifactID: rig.spec}})
+		approved := reviewDocument(t, rig.handler, rig.spec, "alice", "approved", "")
+		hold := versionFillPause(t, rig.service, rig.issue.Key)
+		done := versionFillEdit(t, rig.handler, rig.spec, "An urgent ask comes third.", "An urgent ask comes fourth.")
+		testwait.Receive(t, "the fill of the edit's version", hold.held)
+		number := newestVersionOf(t, rig.database, rig.spec)
+		ref := fmt.Sprintf("%s@v%d", refKeyOf(t, rig.database, rig.spec), number)
+		if row := versionFillRowOf(t, rig.database, rig.spec, number); !row.owed || row.digest != nil {
+			t.Fatalf("version %d of the spec holds digest_owed %t and record %s while its fill is held, want it owed", number, row.owed, valueOrNone(row.digest))
+		}
+		// The artifact read answers approved on the newest version whose digest is known while
+		// this version owes its digest; the issue read's gate loads versions without digests and
+		// judges Approves at the latest version from the review's pin and the digest
+		// artifact_version_text_sha256 answers for that version, so it answers stale and omits
+		// digest_owed.
+		rig.requireOwedRead(t, "the issue read's gate while a digest is owed", number, "approved")
+		latestDigest := versionDigestOf(t, rig.database, rig.spec, number)
+		wantApproved := docs.ApprovalStand{
+			Query: true, Pin: approved.ContentSHA256, Current: &latestDigest, Latest: number,
+		}.Approves(approved.Version, number)
+		if wantApproved {
+			t.Fatalf("ApprovalStand.Approves at latest version %d of %s (pin %s, digest %s) answered true while its digest is owed, want false: this case proves nothing",
+				number, ref, valueOrNone(approved.ContentSHA256), latestDigest)
+		}
+		wantState := "stale"
+		response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+rig.issue.Key, nil, "alice")
+		succeeded(t, "read issue "+rig.issue.Key+" while its spec owes its digest", response)
+		read := decodeBody[struct {
+			DesignGates []issueDesignGate `json:"design_gates"`
+			Artifacts   []struct {
+				ID       string         `json:"id"`
+				Approval map[string]any `json:"approval"`
+			} `json:"artifacts"`
+		}](t, response)
+		gate := slices.IndexFunc(read.DesignGates, func(gate issueDesignGate) bool { return gate.Step == model.GatedStepSpec })
+		if gate < 0 || read.DesignGates[gate].ArtifactID != rig.spec {
+			t.Fatalf("the design gates of %s read %+v, want step %s on %s", rig.issue.Key, read.DesignGates, model.GatedStepSpec, rig.spec)
+		}
+		held := slices.IndexFunc(read.Artifacts, func(artifact struct {
+			ID       string         `json:"id"`
+			Approval map[string]any `json:"approval"`
+		}) bool {
+			return artifact.ID == rig.spec
+		})
+		if held < 0 || read.Artifacts[held].Approval == nil {
+			t.Fatalf("GET /api/v1/issues/%s answers no approval for %s while its digest is owed", rig.issue.Key, ref)
+		}
+		approval := read.Artifacts[held].Approval
+		if state, _ := approval["state"].(string); state != wantState {
+			t.Errorf("GET /api/v1/issues/%s (design gate %s) answers %s approval %v (state %q) while its digest is owed, want %q as ApprovalStand.Approves gives at latest version %d (pin %s, digest %s), never the owed state",
+				rig.issue.Key, model.GatedStepSpec, ref, approval, state, wantState, number, valueOrNone(approved.ContentSHA256), latestDigest)
+		}
+		if value, present := approval["digest_owed"]; present {
+			t.Errorf("GET /api/v1/issues/%s (design gate %s) carries approval.digest_owed %v for %s while its digest is owed, want it absent: the issue read reads no digest",
+				rig.issue.Key, model.GatedStepSpec, value, ref)
+		}
+		hold.release()
+		if edited := testwait.Receive(t, "the edit's answer", done); edited.Code != http.StatusOK {
+			t.Fatalf("the held edit answered %d: %s", edited.Code, edited.Body.String())
+		}
+		rig.requireDigestEvent(t, "the issue read's gate while a digest is owed", rig.spec, number, approved, false)
+	})
+	t.Run("an approval ask's answer fills an owed digest before it records", func(t *testing.T) {
+		defer rig.service.HoldFills(nil)
+		prior := reviewDocument(t, rig.handler, rig.spec, "alice", "approved", "")
+		hold := versionFillPause(t, rig.service, rig.issue.Key)
+		done := versionFillEdit(t, rig.handler, rig.spec, "An urgent ask comes fourth.", "An urgent ask comes fifth.")
+		testwait.Receive(t, "the fill of the edit's version", hold.held)
+		number := newestVersionOf(t, rig.database, rig.spec)
+		ref := fmt.Sprintf("%s@v%d", refKeyOf(t, rig.database, rig.spec), number)
+		markdown := rig.markdownDigest(t, rig.spec, number)
+		if row := versionFillRowOf(t, rig.database, rig.spec, number); !row.owed || row.digest != nil {
+			t.Fatalf("version %d of the spec holds digest_owed %t and record %s while its fill is held, want it owed", number, row.owed, valueOrNone(row.digest))
+		}
+		requested := sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+rig.spec+"/approval-requests", map[string]any{"actor": sessionActor()})
+		request := decodeBody[struct {
+			Ask *carriedAsk `json:"ask"`
+		}](t, requested)
+		if (requested.Code != http.StatusCreated && requested.Code != http.StatusOK) || request.Ask == nil {
+			t.Fatalf("open an approval ask for %s while its digest is owed: status=%d body=%s", ref, requested.Code, requested.Body.String())
+		}
+		if request.Ask.Approval.Version != number {
+			t.Fatalf("the approval ask %s names version %d of %s, want %d", request.Ask.ID, request.Ask.Approval.Version, ref, number)
+		}
+		if row := versionFillRowOf(t, rig.database, rig.spec, number); !row.owed || row.digest != nil {
+			t.Fatalf("version %d of the spec holds digest_owed %t and record %s before the ask is answered, want it still owed", number, row.owed, valueOrNone(row.digest))
+		}
+		approvedBefore, _, _ := rig.counts(t, rig.spec)
+		answered := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+request.Ask.ID+"/answer",
+			map[string]any{"selected": []string{docs.ApprovalOptionApprove}, "expected_edited_at": nil}, "alice")
+		if answered.Code != http.StatusOK {
+			t.Fatalf("answer the approval ask %s of %s while its digest is owed: status=%d body=%s", request.Ask.ID, ref, answered.Code, answered.Body.String())
+		}
+		// Read the fill row before releasing the edit's fill, so a fault that skipped filling in
+		// the answer route still shows digest_owed true and record none here.
+		beforeRelease := versionFillRowOf(t, rig.database, rig.spec, number)
+		review := rig.newestApproval(t, rig.spec)
+		approvals := rig.eventsOf(t, "artifact.approved", rig.spec)
+		hold.release()
+		if edited := testwait.Receive(t, "the edit's answer", done); edited.Code != http.StatusOK {
+			t.Fatalf("the held edit answered %d: %s", edited.Code, edited.Body.String())
+		}
+		// Build the spec query's record independently from the tree rather than trusting the
+		// stored digest, and compare the review's pin and the fill row with that built digest.
+		built, err := docs.ReadQueryRecord(context.Background(), rig.database.Pool, rig.issue.Key, graphstore.QuerySpec, refs.TreeCut{})
+		if err != nil {
+			t.Fatalf("build the spec record of %s: %v", ref, err)
+		}
+		record := built.Digest
+		if want := contentHash(string(built.Record)); record != want {
+			t.Fatalf("the spec record of %s answers digest %s, want the sha256 of its bytes %s", ref, record, want)
+		}
+		if record == markdown {
+			t.Fatalf("the built spec record of %s digests to its stored markdown's sha256 %s, want distinct digests: this case proves nothing", ref, record)
+		}
+		if beforeRelease.owed || beforeRelease.digest == nil || *beforeRelease.digest != record {
+			t.Errorf("version %d of the spec holds digest_owed %t and record %s after the approval ask %s was answered, want the answer route to have filled it to %s",
+				number, beforeRelease.owed, valueOrNone(beforeRelease.digest), request.Ask.ID, record)
+		}
+		switch {
+		case review.Version != number:
+			t.Errorf("the review recorded by approval ask %s names version %d, want %d", request.Ask.ID, review.Version, number)
+		case review.AskID == nil || *review.AskID != request.Ask.ID:
+			t.Errorf("the review of %s names ask_id %s, want %s", ref, valueOrNone(review.AskID), request.Ask.ID)
+		case review.ContentSHA256 == nil || *review.ContentSHA256 == markdown:
+			t.Errorf("the approval ask %s's answer of %s pinned the markdown digest while its digest was owed: the review pins %s, want the record's digest %s",
+				request.Ask.ID, ref, valueOrNone(review.ContentSHA256), record)
+		case *review.ContentSHA256 != record:
+			t.Errorf("the approval ask %s's answer of %s pins %s, want the record's digest %s",
+				request.Ask.ID, ref, *review.ContentSHA256, record)
+		}
+		if len(approvals) != approvedBefore+1 {
+			t.Errorf("answering approval ask %s left %d artifact.approved events, want one beyond the %d before it (%s)",
+				request.Ask.ID, len(approvals), approvedBefore, ref)
+		}
+		version, digests := rig.versionEventOf(t, rig.spec, number)
+		if version == nil || len(digests) != 1 || len(approvals) != approvedBefore+1 {
+			t.Fatalf("version %d holds artifact.version %v, %d digests and %d new approvals; want one of each",
+				number, version, len(digests), len(approvals)-approvedBefore)
+		}
+		if approval := approvals[len(approvals)-1]; version.id >= digests[0].id || digests[0].id >= approval.id {
+			t.Errorf("version %d event order after approval ask %s: artifact.version %d, artifact.digest %d, artifact.approved %d; want strictly increasing",
+				number, request.Ask.ID, version.id, digests[0].id, approval.id)
+		}
+		rig.requireDigestEvent(t, "an approval ask's answer fills an owed digest before it records", rig.spec, number, prior, false)
+		read := rig.approvalOf(t, rig.spec)
+		if read.Approval == nil || read.Approval.State != "approved" || read.Approval.DigestOwed == nil || *read.Approval.DigestOwed ||
+			read.Approval.CurrentSHA256 == nil || *read.Approval.CurrentSHA256 != record {
+			t.Errorf("GET /api/v1/artifacts/%s answers %s after answering approval ask %s of %s, want approved with digest_owed false and current_sha256 %s",
+				rig.spec, approvalText(read), request.Ask.ID, ref, record)
 		}
 	})
 }

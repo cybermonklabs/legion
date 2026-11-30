@@ -41,9 +41,9 @@ import (
 // 2's, one at 8, and this build's at 9 - reads every answer from the server, as this build does,
 // so to this guard the fleet is one build however many commits and schema versions it serves:
 // the issue tree's version 9 does not reopen the roll window with a process at 8 or 7, and a
-// later release, at the version dispatch://INFRA-5571 sets next, which still holds this guard,
-// reads a process of this release as one of its own fleet rather than as a reader of block
-// attributes, and writes them back into nobody's documents.
+// later release at the next schema version, which still holds this guard, reads a process of this
+// release as one of its own fleet rather than as a reader of block attributes, and writes them
+// back into nobody's documents.
 //
 // The rule reads the schema numbers, never the commits among themselves, for two reasons. This
 // process writes documents before it registers - main restores the decided wordings, repairs the

@@ -324,8 +324,8 @@ func TestRule2MarksWhatRule1IndexedAndClearsOnlyItsOwnMarks(t *testing.T) {
 // build of rule 1 leaves of it: no node of version 2, and the row's stated_version and stated_rule
 // as the pass of rule 2 left them, since a build of rule 1 writes neither. The build of rule 2 then
 // writes version 3 through the same path, before any tick of its own reads version 2's event.
-// Version 2 must hold its node once that write commits, and still after the next tick and drain of
-// rule 2.
+// Version 2 must hold its node once that write commits, written by that write's own transaction
+// (read before any tick), and still after the next tick and drain of rule 2.
 func TestAVersionWrittenAfterABuildOfRule1IndexedItsOwnWritesThatVersionsNode(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -372,9 +372,30 @@ func TestAVersionWrittenAfterABuildOfRule1IndexedItsOwnWritesThatVersionsNode(t 
 		t.Fatalf("version %d of %s still holds its node (%t, %v) after the build of rule 1 left it: this test proves nothing", ruleOne, slug, stands, err)
 	}
 
-	writeNextVersionAsThisBuild(t, two, document, nestedSpec(slug)+"\nA paragraph the build of rule 1 adds.\n\nA paragraph the build of rule 2 adds.\n")
+	next, _ := writeNextVersionAsThisBuild(t, two, document, nestedSpec(slug)+"\nA paragraph the build of rule 1 adds.\n\nA paragraph the build of rule 2 adds.\n")
 	requirePresentVersionNode(t, database, refKey, ruleOne, "once the build of rule 2 wrote the next version, in that write's own transaction")
+	requireVersionNodeWrittenBy(t, database, refKey, ruleOne, document, next)
 	awaitedBlockIndexTick(t, two)
 	drainBlockIndex(t, two, "after the tick")
 	requirePresentVersionNode(t, database, refKey, ruleOne, "after the next tick and drain of the build of rule 2")
+}
+
+// requireVersionNodeWrittenBy fails the test unless the transaction that wrote version by of
+// document wrote the node of version number of the document refKey addresses: the node's
+// graph_nodes row holds the xmin of that version's artifact_versions row. The caller reads it
+// before any later transaction can write either row, such as a tick of the block index.
+func requireVersionNodeWrittenBy(t *testing.T, database *store.Store, refKey string, number int, document string, by int) {
+	t.Helper()
+	address := graphstore.VersionID(refKey, number)
+	var node, version string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select coalesce((select xmin::text from graph_nodes where kind = $1 and id = $2), 'none'),
+		       coalesce((select xmin::text from artifact_versions where artifact_id = $3 and number = $4), 'none')
+	`, graphstore.KindVersion, address, document, by).Scan(&node, &version); err != nil {
+		t.Fatalf("read the transactions that wrote the node of version %d (%s) and version %d of %s: %v", number, address, by, document, err)
+	}
+	if node != version || node == "none" {
+		t.Errorf("the node of version %d (%s) was written by transaction %s and version %d of %s by transaction %s, want one transaction: the node was not written in the write of version %d",
+			number, address, node, by, document, version, by)
+	}
 }

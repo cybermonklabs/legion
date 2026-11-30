@@ -9,8 +9,9 @@
 -- holds them, one row per issue that one of them reaches, and docs.ViewOf is its one reader:
 --
 --   converted    how the issue was converted: born, which POST /api/v1/issues writes in the
---                transaction that creates an issue born converted (api's createIssueTree), or
---                t19b, which the conversion writes; null for an issue no conversion reached.
+--                transaction that creates an issue born converted (api's bornRoom.queue, through
+--                docs.QueueBornConverted), or t19b, which the conversion writes; null for an issue
+--                no conversion reached.
 --   view_marked  the conversion's view mark, set where the child it converts holds no requirement
 --                node of its own, and so only on a row the conversion wrote.
 --   own_spec_at  the own-spec mark: the time a requirement first reached the issue while it was no

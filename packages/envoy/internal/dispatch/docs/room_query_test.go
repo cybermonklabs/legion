@@ -326,7 +326,7 @@ func TestAFlushIsNeverSentUnderTheDocumentsAdvisoryLock(t *testing.T) {
 	if _, locked, err := readRoomQueryMembers(ctx, tx, pair.artifactID, true); err != nil || locked {
 		t.Fatalf("before the lock, the members' read says locked %t, %v; want unlocked", locked, err)
 	}
-	if err := lockDocumentRoom(ctx, tx, pair.artifactID); err != nil {
+	if err := lockDocumentRoom(ctx, tx, roomID(pair.artifactID)); err != nil {
 		t.Fatalf("take the document's advisory lock: %v", err)
 	}
 	if _, locked, err := readRoomQueryMembers(ctx, tx, pair.artifactID, true); err != nil || !locked {

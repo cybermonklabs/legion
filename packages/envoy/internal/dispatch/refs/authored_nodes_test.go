@@ -438,9 +438,9 @@ func TestARetargetOverAStaleStoreMovesNoAuthoredNode(t *testing.T) {
 	documents.requireUnder(t, tx, "plan#c", "spec#r1")
 }
 
-// A requirement's From: line is the last line opening with "From:" outside a code span (R3 and R22
-// of the issue-tree spec, fromLine): words quoting the label in code name no source, a fenced code
-// block is code too, and a label inside a word is no label.
+// A requirement's From: line is the last line opening with "From:" outside a code context (R3 and
+// R22 of the issue-tree spec, requirementFromLine): words quoting the label in code name no source,
+// a fenced or an indented code block is code too, and a label inside a word is no label.
 func TestTheFromLineIsTheLastOneOutsideACodeSpan(t *testing.T) {
 	for _, test := range []struct{ name, body, line string }{
 		{"a From: line", ":::requirement{#r1}\nIt is sized.\nFrom: dispatch://WIND-1/comment/c1\n:::", "From: dispatch://WIND-1/comment/c1"},
@@ -453,9 +453,10 @@ func TestTheFromLineIsTheLastOneOutsideACodeSpan(t *testing.T) {
 		{"a backtick no run closes", "It costs `5.\nFrom: c1", "From: c1"},
 		{"an escaped backtick opens no span", "It reads \\`From: c1", "From: c1"},
 		{"a label inside a word", "WhereFrom: c2", ""},
+		{"a From: in an indented code block, after a backtick its paragraph does not close", "It costs `5.\n\nFrom: c1 and `x`\n\n    From: c2", "From: c1 and `x`"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			start, end, written := fromLine(test.body)
+			start, end, written := requirementFromLine(test.body, 0, len(test.body), text.CodeRanges(test.body))
 			got := ""
 			if written {
 				got = test.body[start:end]

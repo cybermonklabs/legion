@@ -144,7 +144,7 @@ func forgetCompactionCandidate(ctx context.Context, pool *pgxpool.Pool, room str
 		return false, fmt.Errorf("begin forget the document's compaction entry: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := lockDocumentRoom(ctx, tx, room); err != nil {
+	if err := lockDocumentRoom(ctx, tx, roomID(room)); err != nil {
 		return false, err
 	}
 	result, err := tx.Exec(ctx, `

@@ -655,7 +655,7 @@ var indexPasses = map[string]string{
 	// The digest fill's no-longer-needed close states the request's resolution from the open ask
 	// row and the standing approval the fill just read, under its own ask.resolved. It reads no
 	// side of a projection to mend the other.
-	"docs/version_render.go#closeSatisfiedApprovalRequests": "the open approval requests of the document whose digest the fill settled, and the standing approval verdict the fill read",
+	"docs/digest_fill.go#closeSatisfiedApprovalRequests": "the open approval requests of the document whose digest the fill settled, and the standing approval verdict the fill read",
 	// A settlement states each copy among a document's ask blocks as a claim on its source, once
 	// its version is indexed: the copies its own reconciliation read off the document, and the
 	// rows of the version it indexed, which name each copy's block node. It retracts the
@@ -759,7 +759,7 @@ var indexPasses = map[string]string{
 	"docs/daemon_thread_step.go#queueDaemonThreadMoves": "the blocks that stand under a message of a daemon thread, each with the seq of its part_of, read again under its issue's owner lock",
 	// R6's conversion states the issue's tree, query nodes and moves from the rooms it read under
 	// their locks and the rows those rooms' blocks held, in one transaction an issue.
-	"docs/issue_conversion.go#writeTree":           "the issue the conversion converts and the tree it draws",
+	"docs/issue_conversion.go#writeRoomArtifact":   "the issue the conversion converts and the artifact of its room it plans, the tree it draws or the decisions query it creates",
 	"docs/issue_conversion.go#writeQueries":        "the issue's converted documents and whether it holds a decisions query",
 	"docs/issue_conversion.go#writeDecisionsQuery": "the issue the conversion converts and the decisions query it creates",
 	"docs/issue_conversion.go#writeMoves":          "each moved block's old and new address, and the authored_by, kept_by and kept_text_sum tuples its old node states, else the authors of the first version that held it",
@@ -859,8 +859,7 @@ var indexPasses = map[string]string{
 	// written the same way, from the issue its create makes, before the row naming it.
 	"docs/mutation.go#WriteVersionNode":            "the version its write queued and what the version's node takes of its document's row",
 	"api/artifact_removal.go#removedDocumentNodes": "the document the removal takes, the nodes the store holds of it and its versions, and the part_of tuples into its node",
-	"api/artifacts.go#createIssueTree":             "the issue its caller names and the slugs its documents hold",
-	"api/issue_create.go#createDecisionsQuery":     "the issue its caller creates and the slugs its documents hold",
+	"docs/issue_room_plan.go#Queue":                "the issue its caller names or creates and the slugs its documents hold",
 	// The seed's comments: their nodes, their author's person node and each comment's
 	// authored_by tuple, all drawn from the plan before any row is written (commentStoreWrite).
 	"cmd/dispatch-seed/write_items.go#writeComments": "the seed's own plan",
@@ -921,10 +920,11 @@ var indexPasses = map[string]string{
 	// the documents the pass covers, less the version its own writer writes the node of, each
 	// row's own content and its document's row, so it mends no projection from the store either.
 	"graphcensus/census_versions.go#Queue": "the artifact_versions rows of the documents the draining pass covers that no version node stands for, and their documents' rows, read in the pass's read phase (PlanMissingVersionNodes)",
-	// The backfill of the waits a process of the release before wrote: each issue_links row naming
-	// no node, its own content, read again under its issue's row, and that issue's own row, whose
-	// node the object pass wrote first.
-	"graphcensus/census_issues.go#writeIssueLinkBatch": "each pre-store issue_links row's own content and its issue's row",
+	// The backfill of the waits a process of the release before wrote or deleted: each issue_links
+	// row naming no node, its own content, read again under its issue's row, and that issue's own
+	// row, whose node the object pass wrote first; and the needs that issue's node states now, found
+	// by an anti-join since the row names no tuple, of which it retracts only one whose row is gone.
+	"graphcensus/census_issues.go#writeIssueLinkBatch": "each pre-store issue_links row's own content and its issue's row, read again under that row, and the needs its issue's node states",
 	// The backfill of the comments' anchor blocks (T17b of the issue-tree plan): each comments
 	// row's own anchor, read again under its owner row, and the anchored_in its node states now,
 	// found by an anti-join since the row names no tuple: the tuple is the marker, as a version's

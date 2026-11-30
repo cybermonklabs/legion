@@ -1,6 +1,6 @@
 # Hash-gate wire fixtures
 
-These examples are the Dispatch-to-daemon contract for INFRA-1253 and INFRA-6065. Placeholder UUIDs and SHA-256 values stand for real values. Each JSON file shows the event `type` and `payload`, or the artifact response body, without the surrounding notification envelope.
+These examples are the Dispatch-to-daemon hash-gate contract. Placeholder UUIDs and SHA-256 values stand for real values. Each JSON file shows the event `type` and `payload`, or the artifact response body, without the surrounding notification envelope.
 
 - `artifact.json`: approval of version 1 stands at latest version 2 because the current record digest matches the approved digest; no digest is owed.
 - `artifact-owed.json`: approval of version 1 is pending at latest version 2. Its approved content digest is available, but `current_sha256` is null and `digest_owed` is true until the fill.

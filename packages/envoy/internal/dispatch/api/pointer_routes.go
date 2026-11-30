@@ -210,7 +210,8 @@ func (s *server) writePointer(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := writeReasoningPointer(ctx, tx, write); err != nil {
+	marked, err := writeReasoningPointer(ctx, tx, write)
+	if err != nil {
 		refusal, _ := refusalNamed(err, namedEnd{storedEnd: nodeEnd.stored(), address: node.Ref},
 			namedEnd{storedEnd: toEnd, address: to.Ref})
 		s.writeHandlerError(w, refusal)
@@ -219,6 +220,9 @@ func (s *server) writePointer(w http.ResponseWriter, r *http.Request) {
 	if err := tx.Commit(ctx); err != nil {
 		s.writeHandlerError(w, err)
 		return
+	}
+	if marked {
+		s.publish(ctx, s.deps.Docs.DrainOwedQueries(ctx, key)...)
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }

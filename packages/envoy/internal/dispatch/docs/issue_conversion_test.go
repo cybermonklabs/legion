@@ -477,7 +477,7 @@ func TestTheIssueRoomStepConvertsOnlyWhileEveryLiveProcessListsTheIssueRoom(t *t
 		exec(`drop trigger reject_join on document_rooms`)
 		tick(step)
 		requireUnconverted(t, database, failed)
-		tick(NewIssueRoomStep(step.service, database, step.logger))
+		tick(NewIssueRoomStep(step.service, database, step.logger, nil))
 		treeOfIssue(t, database, failed.key)
 	})
 
@@ -510,7 +510,7 @@ func TestTheIssueRoomStepConvertsOnlyWhileEveryLiveProcessListsTheIssueRoom(t *t
 	t.Run("concurrent steps take one lock", func(t *testing.T) {
 		ctx, database, issue, _, step, tick, logged := issueRoomStepFixture(t)
 		first, second := issue(1), issue(2)
-		other := NewIssueRoomStep(step.service, database, step.logger)
+		other := NewIssueRoomStep(step.service, database, step.logger, nil)
 		inside, release, finished := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 		step.gate = func(ctx context.Context, tx pgx.Tx) error {
 			if len(logged.Lines("converted an issue")) == 0 {
@@ -557,7 +557,7 @@ func issueRoomStepFixture(t *testing.T) (context.Context, *store.Store, func(int
 	database := storetest.Open(t)
 	service := newTestServiceOn(t, database)
 	logged := new(logtest.Buffer)
-	step := NewIssueRoomStep(service, database, slog.New(slog.NewTextHandler(logged, nil)))
+	step := NewIssueRoomStep(service, database, slog.New(slog.NewTextHandler(logged, nil)), nil)
 	issue := func(n int) unconvertedIssue {
 		t.Helper()
 		return createUnconvertedIssue(t, database, service, n, "", "The spec.\n", "Its verification.\n", "Its plan.\n")

@@ -73,8 +73,11 @@ Extend the issue's own primary document in place as the specification (never a s
 artifact), written as `skill://dispatch-writing-specs` says ("The outline" and "Rules for the
 text"), before anything else: the daemon runs this child's steps from its
 release under an open root gate, so the agent of its first step may already be reading it. Mark
-each requirement of that spec as a `requirement` block, and write the child's Verification
-document (`verification.md`) with it: one `check` block per thing that must be proved, each with
+each requirement of that spec as a `requirement` block unless this child is a view on its
+ancestor's spec — a view holds no `requirement` block of its own (writing one is refused
+`REQUIREMENT_BELONGS_TO_ANCESTOR`), and each of its checks `serves` that ancestor's spec instead
+(`skill://legion-architect/references/design-gate.md`, "The armed gate") — and write the child's
+Verification document (`verification.md`) with it: one `check` block per thing that must be proved, each with
 `serves`, `surface`, `run`, `when` and `negative_control`, since a reviewer step approves only on
 this issue's own checks, your acceptance reads them, and the retro sends the issue back for one
 with no pass standing. A check carrying `ci_check` is CI's and takes no `run`

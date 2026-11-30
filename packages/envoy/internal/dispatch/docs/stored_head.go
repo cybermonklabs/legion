@@ -44,7 +44,7 @@ func (s *Service) flushOtherRooms(ctx context.Context, tx Queryer, artifactID st
 	if err != nil {
 		return err
 	}
-	_, _, err = s.roomQueries.ask(ctx, tx, room, roomQueryFlush)
+	_, _, err = s.roomQueries.ask(ctx, tx, string(room), roomQueryFlush)
 	return err
 }
 

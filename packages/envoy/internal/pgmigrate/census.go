@@ -78,7 +78,7 @@ const CensusStatementTimeout = time.Minute
 func censusSettings() []setting {
 	return withTextSettings(
 		setting{"statement_timeout", strconv.FormatInt(CensusStatementTimeout.Milliseconds(), 10) + "ms"},
-		setting{"lock_timeout", lockTimeoutSetting},
+		setting{"lock_timeout", LockTimeoutSetting},
 	)
 }
 
@@ -567,7 +567,7 @@ func migrationLockTimeouts(sql string) []string {
 			return
 		}
 		if !set && !defaulted {
-			settings = append(settings, lockTimeoutSetting)
+			settings = append(settings, LockTimeoutSetting)
 			defaulted = true
 		}
 	}
@@ -584,7 +584,7 @@ func migrationLockTimeouts(sql string) []string {
 	})
 	end()
 	if len(settings) == 0 {
-		return []string{lockTimeoutSetting}
+		return []string{LockTimeoutSetting}
 	}
 	return settings
 }

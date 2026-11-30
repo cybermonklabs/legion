@@ -464,7 +464,7 @@ var (
 // number alone names one issue of each project (searchOwnIssueKeys), and their ids are their
 // keys, so ordering them by id is ordering them by project key.
 //
-// The page also names the block a hit matched (hit.block_id, #2679). A meaning leg matched one
+// The page also names the block a hit matched (hit.block_id). A meaning leg matched one
 // window of an owner's blocks, and that window covers a run of them (r.covers); the document
 // keyword arm matched nodes of the document's blocks, and carries the best of them as its covers
 // (searchDocumentKeywordLeg). The block named is the covered block whose own text ranks highest

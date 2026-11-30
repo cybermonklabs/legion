@@ -313,7 +313,7 @@ func (r headRig) requireEveryPageAsWalk(class, key string) {
 	for _, login := range []string{"alice", "bob"} {
 		for _, view := range append([]string{""}, issueTreeViews...) {
 			for attempt := 1; ; attempt++ {
-				before := r.seq()
+				before, clocked := r.seq(), twoCutsClock(r.t, r)
 				head := r.pages(key, view, login)
 				var walk []headPage
 				r.withoutMark(r.t, key, true, func() (int, []byte) {
@@ -338,7 +338,7 @@ func (r headRig) requireEveryPageAsWalk(class, key string) {
 					if head[index].status != walk[index].status {
 						r.t.Errorf("after the %s write, as %s with view %q, page %d: the head read of %s answers the answer as status %d %s, the walk as status %d %s",
 							class, login, view, index+1, key, head[index].status, cut(head[index].body), walk[index].status, cut(walk[index].body))
-					} else if node, got, want, differ := treeDifference(head[index].body, walk[index].body); differ {
+					} else if node, got, want, differ := r.treeDifferenceWithin(head[index].body, walk[index].body, clocked); differ {
 						r.t.Errorf("after the %s write, as %s with view %q, page %d: the head read of %s answers %s as %s, the walk as %s",
 							class, login, view, index+1, key, node, got, want)
 					}

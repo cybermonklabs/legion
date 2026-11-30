@@ -350,6 +350,7 @@ func TestApprovalCoversTheDigestOfOneQuerysRecord(t *testing.T) {
 		{"the migration set runs no statement against artifact_reviews", digestStepMigrations},
 		{"an approval given before the move reads approved after it by the carry, and only a review after the cutover compares a digest", digestStepCarriedAcrossTheMove},
 		{"a person's answer carries a markdown approval before the move and only preserves the digest after it", digestStepAnswerCarryAcrossTheMove},
+		{"a constrained_by pointer write out of a requirement writes a spec version and stales its approval", digestStepConstrainedByPointer},
 		// Last: it runs graphcensus.Backfill over the whole database.
 		{"the request's query version holds its definition, and the backfill's version of a later query holds none", digestStepDefinitionNodes},
 	} {
@@ -502,7 +503,7 @@ func digestStepRelations(t *testing.T, rig *digestRig) {
 
 	// The retarget: c2's serves leaves r1 for r2, and no word, value, node or place moves.
 	approveStanding(t, rig, rig.issue.Key, model.GatedStepCriteria, verification.id, "the retarget")
-	walked := rig.walk(t, rig.issue.Key)
+	walked, snapBefore := rig.walk(t, rig.issue.Key), snapshotQueryRecords(t, rig.database, before, spec)
 	rig.stateDrained(t, rig.issue.Key, blockTuple(c2, "serves", refs.BlockNodeKind, r2, true), blockTuple(c2, "serves", refs.BlockNodeKind, r1, false))
 	requireWalkKept(t, "the retarget of c2's serves", walked, rig.walk(t, rig.issue.Key), nil)
 	retargeted := rig.record(t, rig.issue.Key, graphstore.QueryVerification)
@@ -512,9 +513,11 @@ func digestStepRelations(t *testing.T, rig *digestRig) {
 	if !slices.Equal(walkAddresses(retargeted.Nodes), walkAddresses(before.Nodes)) {
 		t.Errorf("the retarget moves the verification query's nodes from %v to %v, want them where they stood", walkAddresses(before.Nodes), walkAddresses(retargeted.Nodes))
 	}
-	if after := rig.record(t, rig.issue.Key, graphstore.QuerySpec); after.Digest != spec.Digest {
-		t.Errorf("the retarget of c2 moves the spec digest from %s to %s", spec.Digest, after.Digest)
+	specAfter := rig.record(t, rig.issue.Key, graphstore.QuerySpec)
+	if specAfter.Digest != spec.Digest {
+		t.Errorf("the retarget of c2 moves the spec digest from %s to %s", spec.Digest, specAfter.Digest)
 	}
+	requireRetargetUnchanged(t, "the retarget of c2's serves", snapBefore, snapshotQueryRecords(t, rig.database, retargeted, specAfter), blockAddress(c2), "serves")
 	requireStale(t, rig, rig.issue.Key, model.GatedStepCriteria, model.AskApprovalDocument{ArtifactID: verification.id}, "the retarget of c2's serves")
 	requireGate(t, rig, rig.issue.Key, model.GatedStepSpec, model.AskApprovalDocument{ArtifactID: rig.spec.id}, true, "the retarget of c2's serves, which moves no node of the spec query")
 
@@ -1270,12 +1273,33 @@ func digestStepGate(t *testing.T, rig *digestRig) {
 	}
 
 	// The fill and the carry of a pass repin a carried review on its row of artifact_review_carries,
-	// which every comparison reads where it holds a digest.
+	// which every comparison reads where it holds a digest while the review's own content_sha256
+	// stays the stored markdown's sha256.
 	if _, err := rig.database.Pool.Exec(ctx, `
 		insert into artifact_review_carries (review_id, carried_from_version, record_sha256) values ($1::uuid, 1, $2)`, approved.ID, record); err != nil {
 		t.Fatalf("repin the review %s on its row of artifact_review_carries: %v", approved.ID, err)
 	}
-	requireGate(t, rig, issue.Key, model.GatedStepSpec, second, true, "version 2, whose review's carry row holds the record's digest")
+	requireGate(t, rig, issue.Key, model.GatedStepSpec, second, true,
+		fmt.Sprintf("version 2 of %s, whose review's carry row holds record_sha256 %s", spec.refKey, record))
+
+	// With that row set to another digest, every gate compares the carry row's record_sha256 with
+	// the current query's digest rather than its version's own digest, and refuses the approval
+	// while the review's own content_sha256 stays the markdown's sha256.
+	moved := strings.Repeat("c", 64)
+	if _, err := rig.database.Pool.Exec(ctx, `
+		update artifact_review_carries set record_sha256 = $2 where review_id = $1::uuid`, approved.ID, moved); err != nil {
+		t.Fatalf("set the carry row of %s to %s: %v", approved.ID, moved, err)
+	}
+	var reviewPinStored *string
+	if err := rig.database.Pool.QueryRow(ctx, `select content_sha256 from artifact_reviews where id = $1::uuid`, approved.ID).Scan(&reviewPinStored); err != nil {
+		t.Fatalf("read content_sha256 of review %s: %v", approved.ID, err)
+	}
+	if reviewPinStored == nil || *reviewPinStored != stored {
+		t.Errorf("the review %s of %s holds content_sha256 %s after updating its carry row, want the stored markdown's sha256 %s",
+			approved.ID, spec.refKey, valueOrNone(reviewPinStored), stored)
+	}
+	requireGate(t, rig, issue.Key, model.GatedStepSpec, second, false,
+		fmt.Sprintf("version 2 of %s, whose review's carry row holds record_sha256 %s", spec.refKey, moved))
 }
 
 // digestVerifiedIssue creates an issue born converted with a spec of one requirement r1 and a
@@ -1817,4 +1841,66 @@ func digestStepDefinitionNodes(t *testing.T, rig *digestRig) {
 		t.Errorf("the query version %s, which the backfill wrote for a version written before its document was a query, holds definition_version %s, want none (a %s node)",
 			graphstore.VersionID(refKey, written), valueOrNone(held), supertag)
 	}
+}
+
+// digestStepConstrainedByPointer holds every pointer write out of a requirement (append, retarget
+// and retract of constrained_by through POST /api/v1/issues/{key}/nodes/{id}/pointers) to writing a
+// new spec version whose digest moved and staling the standing approval (R14).
+func digestStepConstrainedByPointer(t *testing.T, rig *digestRig) {
+	issue := createDigestIssue(t, rig.handler, rig.database, "CORE", "A requirement constrained by a pointer",
+		":::requirement{#r1}\nThe list answers in one second.\n:::\n", false)
+	spec := readDecisionDocument(t, rig.database, issue.Key, "spec")
+	r1 := spec.address("r1")
+	publishDesignGates(t, rig.handler, issue.Key, []issueDesignGate{{Step: model.GatedStepSpec, ArtifactID: spec.id}})
+
+	writeConstraint := func(standard, reference string) string {
+		t.Helper()
+		resp := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/constraints",
+			map[string]any{"standard": standard, "reference": reference}, "alice")
+		if resp.Code != http.StatusCreated {
+			t.Fatalf("write constraint %q on %s: status=%d body=%s", standard, issue.Key, resp.Code, resp.Body.String())
+		}
+		return decodeBody[constraintRead](t, resp).Address
+	}
+	first := writeConstraint("RFC 9110", "section 9.2.2")
+	second := writeConstraint("RFC 9111", "section 4")
+	initialDigest := rig.record(t, issue.Key, graphstore.QuerySpec).Digest
+
+	writeAndCheck := func(what string, body map[string]any, wantDigest string) {
+		t.Helper()
+		approveStanding(t, rig, issue.Key, model.GatedStepSpec, spec.id, what)
+		versionBefore := newestVersionOf(t, rig.database, spec.id)
+		digestBefore := rig.record(t, issue.Key, graphstore.QuerySpec).Digest
+
+		resp := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+nodePath(r1, "pointers"), body, "alice")
+		if resp.Code != http.StatusOK {
+			t.Fatalf("%s on %s: status=%d body=%s", what, r1, resp.Code, resp.Body.String())
+		}
+		versionAfter := newestVersionOf(t, rig.database, spec.id)
+		if versionAfter != versionBefore+1 {
+			t.Errorf("%s on requirement %s left %s at version %d, want version %d", what, r1, spec.refKey, versionAfter, versionBefore+1)
+		}
+		awaitDigestsFilled(t, rig.database, spec.id)
+		digestAfter := rig.record(t, issue.Key, graphstore.QuerySpec).Digest
+		if digestAfter == digestBefore {
+			t.Errorf("%s on requirement %s left the spec digest at %s, want it moved", what, r1, digestBefore)
+		}
+		if wantDigest != "" && digestAfter != wantDigest {
+			t.Errorf("%s on requirement %s left the spec digest at %s, want %s", what, r1, digestAfter, wantDigest)
+		}
+		if stored := versionDigestOf(t, rig.database, spec.id, versionAfter); stored != digestAfter {
+			t.Errorf("version %d of %s after %s records digest %s, want %s", versionAfter, spec.refKey, what, stored, digestAfter)
+		}
+		requireStale(t, rig, issue.Key, model.GatedStepSpec, model.AskApprovalDocument{ArtifactID: spec.id}, what+" on requirement "+r1)
+	}
+
+	writeAndCheck("appending constrained_by", map[string]any{
+		"kind": graphstore.TupleConstrainedBy, "action": pointerAppend, "to": first,
+	}, "")
+	writeAndCheck("retargeting constrained_by", map[string]any{
+		"kind": graphstore.TupleConstrainedBy, "action": pointerRetarget, "from": first, "to": second,
+	}, "")
+	writeAndCheck("retracting constrained_by", map[string]any{
+		"kind": graphstore.TupleConstrainedBy, "action": pointerRetract, "to": second,
+	}, initialDigest)
 }

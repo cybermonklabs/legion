@@ -158,9 +158,10 @@ func requireNoEventTuples(t *testing.T, database *store.Store, what, kind, id st
 // requireDeleteTuplesAtNoEvent fails unless each tuple the delete wrote out of the node kind and id
 // - past the sequence after, up to through, the newest the store held at the start of the query
 // drain after it (heldVersions) - stands at graphstore.NoEvent, as the node routes write their
-// tuples, or under one of versions, the artifact.version events of the versions the delete wrote,
-// which cause what each version's index pass states of a block it removed; and unless one of them,
-// a tuple of the delete's own write, stands at graphstore.NoEvent.
+// tuples, or is a fact that a document version's own index pass writes under one of versions
+// (stating the removed block gone, or retracting a link kind that pass owns); every other tuple
+// out of the block — every retraction the delete's own write appends — must stand at
+// graphstore.NoEvent, and at least one must be written there.
 func requireDeleteTuplesAtNoEvent(t *testing.T, database *store.Store, what, name, kind, id string, after, through int64, versions []int64) {
 	t.Helper()
 	type written struct {
@@ -182,18 +183,30 @@ func requireDeleteTuplesAtNoEvent(t *testing.T, database *store.Store, what, nam
 	if err != nil {
 		t.Fatalf("read the tuples %s wrote out of %s %s: %v", what, name, id, err)
 	}
+	passKinds, err := refs.BlockRefKinds(context.Background(), database.Pool)
+	if err != nil {
+		t.Fatalf("read block ref kinds for %s: %v", what, err)
+	}
+	passKinds = append(passKinds, graphstore.TupleDecidedBy, refs.TupleFromAsk, refs.TupleShaped, graphstore.TupleConstrainedBy, graphstore.TupleCopiedFrom)
+	versionPassTuple := func(tuple written) bool {
+		if tuple.kind == graphstore.AttributeState && tuple.toKind == graphstore.KindValue && tuple.toID == graphstore.StateGone && tuple.asserted {
+			return true
+		}
+		return !tuple.asserted && slices.Contains(passKinds, tuple.kind)
+	}
 	sentinel := 0
 	var evented []string
 	for _, tuple := range tuples {
 		switch {
 		case tuple.event == graphstore.NoEvent:
 			sentinel++
-		case !slices.Contains(versions, tuple.event):
+		case slices.Contains(versions, tuple.event) && versionPassTuple(tuple):
+		default:
 			evented = append(evented, fmt.Sprintf("%s to %s %s (asserted %t) at the event %d", tuple.kind, tuple.toKind, tuple.toID, tuple.asserted, tuple.event))
 		}
 	}
 	if sentinel == 0 || len(evented) > 0 {
-		t.Errorf("%s wrote %d tuples out of %s %s, %d of them at graphstore.NoEvent, and these under an event that is no artifact.version %v of a version it wrote: %v; want the node tuples written at graphstore.NoEvent",
+		t.Errorf("%s wrote %d tuples out of %s %s, %d of them at graphstore.NoEvent, and these node tuples under an event (not a document version's state/link pass under %v): %v; want every node tuple written at graphstore.NoEvent",
 			what, len(tuples), name, id, sentinel, versions, evented)
 	}
 }

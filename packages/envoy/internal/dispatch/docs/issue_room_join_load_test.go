@@ -240,3 +240,127 @@ func TestAnIssueRoomLoadedAfterAJoinOnAnAdmissionsEarlierReadHoldsTheJoinedDocum
 		})
 	}
 }
+
+// A join's commit closes the room it joined a document into even where its caller goes away right
+// after the commit: the transaction is durable, so the close is owed whatever the caller's context
+// says (closeJoinedRooms). The race is TestAJoinsCommitClosesAnIssueRoomLoadedAcrossIt's - the
+// settlement's warm-up load of the room is held right after it read the layout from before the
+// join, while the join commits, and a close the settlement reserves is held while the writer
+// writes - and the caller's context ends once the join's document_rooms row is durable, while the
+// commit waits for that load. Were that wait to end with the caller's context, the commit would
+// find no room to close (ygo answers none for a room still loading), the load would publish the
+// room over the layout without the joined document, its settlement would reserve the room's close
+// (errRoomLayoutMoved), and the writer's next write would be refused (errRoomReloading).
+func TestAJoinsCommitClosesItsRoomAfterItsCallerGoesAway(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	service, _ := newTestServiceInstance(t, database)
+	room := createIssueRoom(t, database, 1)
+	if service.srv.GetDoc(room.tree) != nil {
+		t.Fatal("the issue room is resident before any load")
+	}
+
+	loading, letLoad := make(chan struct{}), make(chan struct{})
+	var loadHeld atomic.Bool
+	service.admissionRendered = func(loaded string) {
+		if loaded != room.tree || loadHeld.Swap(true) {
+			return
+		}
+		close(loading)
+		<-letLoad
+	}
+	reserved, letClose := make(chan struct{}), make(chan struct{})
+	var reservedOnce sync.Once
+	service.afterRoomCloseReserved = func(closing string) {
+		if closing != room.tree {
+			return
+		}
+		reservedOnce.Do(func() { close(reserved) })
+		<-letClose
+	}
+	releaseLoad := sync.OnceFunc(func() { close(letLoad) })
+	releaseClose := sync.OnceFunc(func() { close(letClose) })
+	testcleanup.Add(t, releaseLoad)
+	testcleanup.Add(t, releaseClose)
+
+	state := service.lockState(room.tree)
+	generation := state.roomGeneration
+	service.unlockState(room.tree, state)
+	settled := make(chan struct{})
+	go func() {
+		defer close(settled)
+		service.settleRoom(room.tree, generation)
+	}()
+	select {
+	case <-loading:
+	case <-time.After(roomWait(t)):
+		t.Fatal("the settlement's warm-up never loaded the issue room")
+	}
+
+	joined, ledger := seedJoinedDocument(t, service, room, "notes", "Joined words.\n")
+	caller, leave := context.WithCancel(ctx)
+	defer leave()
+	committed := make(chan error, 1)
+	go func() { committed <- ledger.Commit(caller) }()
+	// The caller goes away once the join is durable, a moment after, so the commit has read its own
+	// answer, while the commit waits for the load.
+	for deadline := time.Now().Add(roomWait(t)); ; time.Sleep(5 * time.Millisecond) {
+		var durable bool
+		if err := database.Pool.QueryRow(ctx,
+			`select exists (select 1 from document_rooms where artifact_id = $1::uuid)`, joined).Scan(&durable); err != nil {
+			t.Fatalf("read whether the join committed: %v", err)
+		}
+		if durable {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the join's commit never made its document_rooms row durable")
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	leave()
+	var commitErr error
+	answered := false
+	select {
+	case commitErr = <-committed:
+		answered = true
+	case <-time.After(200 * time.Millisecond):
+	}
+	releaseLoad()
+	if !answered {
+		select {
+		case commitErr = <-committed:
+		case <-reserved:
+			// A close reserved before the commit answered is one the commit waits out
+			// (awaitReservedClose), so it is let go here and the commit's answer awaited.
+			releaseClose()
+			select {
+			case commitErr = <-committed:
+			case <-time.After(roomWait(t)):
+				t.Fatal("the join's commit did not answer once the close reserved on its room returned")
+			}
+		case <-time.After(roomWait(t)):
+			t.Fatal("the join's commit never answered")
+		}
+	}
+	if commitErr != nil {
+		t.Fatalf("commit the join: %v", commitErr)
+	}
+
+	select {
+	case <-reserved:
+	case <-settled:
+	case <-time.After(roomWait(t)):
+		t.Fatal("the settlement neither reserved a close nor ended")
+	}
+	_, writeErr := joinedReplaceText(service, joined, "Joined words, written again.\n", model.Actor{Kind: "user", ID: "alice"})
+	releaseClose()
+	select {
+	case <-settled:
+	case <-time.After(roomWait(t)):
+		t.Fatal("the settlement did not end once its reserved close was let go")
+	}
+	if writeErr != nil {
+		t.Fatalf("the writer's next write after a join whose caller went away right after its commit: %v", writeErr)
+	}
+}

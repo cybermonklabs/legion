@@ -5967,7 +5967,7 @@ func (s *Service) recordActor(t *testing.T, room string, actor model.Actor) {
 		t.Fatalf("begin recording %s: %v", actor.ID, err)
 	}
 	defer tx.Rollback(ctx)
-	if err := lockDocumentRoom(ctx, tx, room); err != nil {
+	if err := lockDocumentRoom(ctx, tx, roomID(room)); err != nil {
 		t.Fatalf("lock the document to record %s: %v", actor.ID, err)
 	}
 	if err := upsertPendingAuthors(ctx, tx, room, pendingAuthorsAt(map[string]model.Actor{actorKey(actor): actor}, 0)); err != nil {

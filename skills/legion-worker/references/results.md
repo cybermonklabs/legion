@@ -31,7 +31,7 @@ The pull request body's `Checks` lines are in `skill://legion-worker/references/
   A pass and a fail at one required head read not known until one of them is retracted.
   Results at a head that is not required do not decide the check.
   After a push, record each `before_merge` check with no `ci_check` again at the new head.
-  Run it again only when the change since its pass can affect what it drives; otherwise record its earlier pass at the new head with `--observed 'carried from <old sha>: <why the change cannot affect it>'`.
+  Run it again only when the change since its pass can affect what it drives; otherwise record its earlier pass at the new head with `--observed 'carried from <old sha>: <why the change cannot affect it>'` and `--negative-control` carrying the earlier pass's `negative_control` from `dispatch results --issue <issue> --json`.
 
 - An `after_merge` result counts only at a commit on the branch the issue's pull request merged into, or on the default branch.
   That commit must also be the merge of the work on that branch, or have it in its history.
@@ -45,7 +45,7 @@ The pull request body's `Checks` lines are in `skill://legion-worker/references/
 - The tester tries to break the changed surface (wrong and boundary inputs, the second and the concurrent run, the party it must refuse) and writes a failing test for each way it breaks that no existing test catches.
   Lint, types and the unit and integration suites are CI's: read them on GitHub at the head, rerun no lane as evidence, and wait for none.
 
-- On a new head, the tester reruns each check the change since the head it last tested can reach (for a merge of the base, `skill://legion-worker/references/conflicts-and-rewrites.md#reading-a-merge-of-the-base`) and records each other check with no `ci_check` at the new head unrun, its `--observed` naming the earlier pass and why the merge misses it.
+- On a new head, the tester reruns each check the change since the head it last tested can reach (for a merge of the base, `skill://legion-worker/references/conflicts-and-rewrites.md#reading-a-merge-of-the-base`) and records each other check with no `ci_check` at the new head unrun, its `--observed` naming the earlier pass and why the merge misses it and its `--negative-control` carrying the earlier pass's `negative_control` from `dispatch results --issue <issue> --json`.
 
 ## Never waiting on CI
 

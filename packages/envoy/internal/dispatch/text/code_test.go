@@ -88,3 +88,23 @@ func TestCodeRangesTellABlockFromASpan(t *testing.T) {
 		t.Errorf("CodeRanges(%q) tells blocks %v, want the fenced and the indented block alone", body, got)
 	}
 }
+
+// InCode places every byte of a body where inCode places it, over the ranges CodeRanges answers:
+// inside each span and block, and outside them, their ends included.
+func TestInCodeAnswersAsInCode(t *testing.T) {
+	body := "`a` and `b`\n\n```\nfenced `x`\n```\n\n    indented `y`\n\nlast `z`"
+	ranges, exported := codeRanges(body), CodeRanges(body)
+	inside := 0
+	for offset := 0; offset <= len(body); offset++ {
+		want := inCode(ranges, offset)
+		if got := InCode(exported, offset); got != want {
+			t.Errorf("InCode(CodeRanges(%q), %d) = %t, want %t as inCode answers", body, offset, got, want)
+		}
+		if want {
+			inside++
+		}
+	}
+	if inside == 0 || inside == len(body)+1 {
+		t.Errorf("inCode places %d of the %d offsets of %q in code, want some in and some out", inside, len(body)+1, body)
+	}
+}

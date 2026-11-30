@@ -262,7 +262,10 @@ type nodeMoveRequest struct {
 
 // moveNode makes the move in one transaction, joined to the document service, and answers the
 // answer, the events its version appended, and each issue whose queries its batch marked owed, which
-// the caller drains after the COMMIT.
+// the caller drains after the COMMIT. It finds the node, refuses what it may refuse before the
+// owner locks (refuseMoveBeforeLocks), takes the locks and reads the move under them, refuses what
+// it may refuse only under them (refuseMoveUnderLocks), places the node among its new siblings and
+// writes the move.
 func (s *server) moveNode(ctx context.Context, move nodeMoveRequest) (nodeMoved, []*model.Event, []string, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -283,76 +286,9 @@ func (s *server) moveNode(ctx context.Context, move nodeMoveRequest) (nodeMoved,
 	if err := readBlockType(ctx, tx, &moved); err != nil {
 		return nodeMoved{}, nil, nil, err
 	}
-	// An ask, a comment and a message move with nothing: R7 answers this once {id} is found under
-	// {key}, before every other rule, whoever the caller is.
-	if slices.Contains(unmovableKinds, moved.kind) {
-		return nodeMoved{}, nil, nil, errorf(http.StatusBadRequest, codeNodeNotMovable,
-			"the %s %s does not move: its part_of follows its own row - an ask's the document that holds its block, a comment's and a message's what each answers or the node its anchor is on - so a move would leave a difference no pass clears, and the next restore would undo it; an ask moves with the block that holds it",
-			moved.word(), moved.named)
-	}
-	// A decision that holds a from_ask stands under the ask it settles, whatever a move would
-	// store (R2): R7 answers it 400 NODE_NOT_MOVABLE at the same point, whoever the caller is, so
-	// an agent's move of a person's such decision is this and not R32's 409. The refusal names the
-	// ask where the caller may read it (refs.DecisionFromAsk), and in the same words names none
-	// where the caller may not, or where no ask resolves.
-	if moved.kind == refs.BlockNodeKind && moved.typ == refs.DecisionSupertag {
-		ask, holds, err := refs.DecisionFromAsk(ctx, tx, move.who, moved.id)
-		if err != nil {
-			return nodeMoved{}, nil, nil, err
-		}
-		if holds {
-			held := "a from_ask"
-			if ask != "" {
-				held += ", " + ask
-			}
-			return nodeMoved{}, nil, nil, errorf(http.StatusBadRequest, codeNodeNotMovable,
-				"the %s %s does not move: it holds %s, so it stands under the ask it settles and its place follows that from_ask - a move would leave it where the next index pass undoes it; to move it, change or remove its from_ask through a write of its document's text",
-				moved.word(), moved.named, held)
-		}
-	}
-	// R7 reads the constraint rule next, before every other rule: a constraint stands only under an
-	// issue node, so one moved under any other parent is refused before the body, the If-Match and
-	// the writer are read, and a constraint moved under a document's node is 400, never 409.
-	var named *moveNode
-	if move.parent != nil && *move.parent != "" {
-		parent, err := findMoveParent(ctx, tx, move.who, *move.parent)
-		if err != nil {
-			return nodeMoved{}, nil, nil, err
-		}
-		if moved.kind == graphstore.KindConstraint && parent.kind != graphstore.KindIssue {
-			if err := readBlockType(ctx, tx, &parent); err != nil {
-				return nodeMoved{}, nil, nil, err
-			}
-			return nodeMoved{}, nil, nil, errorf(http.StatusBadRequest, codeInvalidPointer,
-				"the constraint %s may not stand under %s, a %s: a constraint stands only under an issue node, the issue whose constraints list it, and under any other node it would stand under no issue",
-				moved.named, parent.named, parent.word())
-		}
-		named = &parent
-	}
-	if move.shape != nil {
-		return nodeMoved{}, nil, nil, move.shape
-	}
-	if len(move.tags) == 0 {
-		return nodeMoved{}, nil, nil, errorf(http.StatusPreconditionRequired, codePreconditionRequired,
-			"a move states the placement it read: send If-Match with the placement_seq of %s as a quoted entity tag, as the tree read answers it",
-			moved.named)
-	}
-	// A body that names a parent moves the node under the node read above (the shape refuses an
-	// empty one); a body that names none keeps the node's parent, read here for it alone, since
-	// readMove reads the node's placement again under the owner locks.
-	var parent moveNode
-	if named != nil {
-		parent = *named
-	} else {
-		current, seq, err := currentPlacement(ctx, tx, moved)
-		if err != nil {
-			return nodeMoved{}, nil, nil, err
-		}
-		if seq == nil {
-			return nodeMoved{}, nil, nil, errorf(http.StatusBadRequest, codeMoveInput,
-				"the %s %s stands under no node, so a move that keeps its parent has none to keep: name parent", moved.word(), moved.named)
-		}
-		parent = current
+	parent, err := refuseMoveBeforeLocks(ctx, tx, move, moved)
+	if err != nil {
+		return nodeMoved{}, nil, nil, err
 	}
 	read, err := lockNodeRouteOwners(ctx, tx, move.key, func(q queryer) (moveRead, []string, error) {
 		read, err := readMove(ctx, q, moved, parent)
@@ -365,43 +301,11 @@ func (s *server) moveNode(ctx context.Context, move nodeMoveRequest) (nodeMoved,
 	if err != nil {
 		return nodeMoved{}, nil, nil, err
 	}
-	// R28: only a person or an architect of the issue moves a requirement, a criterion or a check.
-	// The check reads the issue's chain under the owner locks, as every writer check does
-	// (refuseSpecWriterOfNode), so no write of the issue's role holders, labels or parent commits
-	// between it and the move.
-	if err := refuseSpecWriterOfNode(ctx, tx, specWriter{actor: move.writer, person: move.person}, move.key, storedEnd{kind: moved.stored, id: moved.id}, moved.named); err != nil {
-		return nodeMoved{}, nil, nil, err
-	}
-	// R32: an agent moves no person's decision: the :::ask block node of an answered ask, or a
-	// decision a person decided.
-	if !move.person {
-		if err := refusePersonDecisionMove(ctx, tx, moved); err != nil {
-			return nodeMoved{}, nil, nil, err
-		}
-	}
-	if !matchesPlacement(move.tags, read.placementSeq) {
-		return nodeMoved{}, nil, nil, errorf(http.StatusPreconditionFailed, codePreconditionFailed,
-			"the %s %s stands at placement_seq %s, which no If-Match tag names: its parent has changed since it was read, so nothing was moved; read the tree and move it again",
-			moved.word(), moved.named, placementWords(read.placementSeq))
-	}
-	// A reparent can take a child out of the route's tree while the request waits for its locks.
-	// Recheck that scope under the locks before changing its placement.
-	if moved.kind == graphstore.KindIssue && moved.id != move.key {
-		below, err := issueNodeBelow(ctx, tx, move.who, moved.id, move.key)
-		if err != nil {
-			return nodeMoved{}, nil, nil, err
-		}
-		if !below {
-			return nodeMoved{}, nil, nil, nodeNotFound(move.key, move.id)
-		}
-	}
 	// The part_of a move writes names the parent as a tuple names its far end (farEndOf): a finding
 	// as lens_block, as the reasoning routes and every read of an edge into a finding name it.
 	reparents := read.parentKind != parent.kind || read.parentID != parent.id
-	if reparents {
-		if err := refuseMoveParent(ctx, tx, move.key, moved, parent, read); err != nil {
-			return nodeMoved{}, nil, nil, err
-		}
+	if err := refuseMoveUnderLocks(ctx, tx, move, moved, parent, read, reparents); err != nil {
+		return nodeMoved{}, nil, nil, err
 	}
 	placed, err := placeAmongSiblings(ctx, tx, move, moved, parent)
 	if err != nil {
@@ -453,6 +357,121 @@ func (s *server) moveNode(ctx context.Context, move nodeMoveRequest) (nodeMoved,
 		answer.PlacementSeq = *placement
 	}
 	return answer, published, takenMarks(marks, marked), nil
+}
+
+// refuseMoveBeforeLocks is every refusal of the move that comes before the owner locks, in R7's
+// order, and the parent the move puts moved under: the node the body names, or where it names
+// none the parent moved stands under now.
+func refuseMoveBeforeLocks(ctx context.Context, tx pgx.Tx, move nodeMoveRequest, moved moveNode) (moveNode, error) {
+	// An ask, a comment and a message move with nothing: R7 answers this once {id} is found under
+	// {key}, before every other rule, whoever the caller is.
+	if slices.Contains(unmovableKinds, moved.kind) {
+		return moveNode{}, errorf(http.StatusBadRequest, codeNodeNotMovable,
+			"the %s %s does not move: its part_of follows its own row - an ask's the document that holds its block, a comment's and a message's what each answers or the node its anchor is on - so a move would leave a difference no pass clears, and the next restore would undo it; an ask moves with the block that holds it",
+			moved.word(), moved.named)
+	}
+	// A decision that holds a from_ask stands under the ask it settles, whatever a move would
+	// store (R2): R7 answers it 400 NODE_NOT_MOVABLE at the same point, whoever the caller is, so
+	// an agent's move of a person's such decision is this and not R32's 409. The refusal names the
+	// ask where the caller may read it (refs.DecisionFromAsk), and in the same words names none
+	// where the caller may not, or where no ask resolves.
+	if moved.kind == refs.BlockNodeKind && moved.typ == refs.DecisionSupertag {
+		ask, holds, err := refs.DecisionFromAsk(ctx, tx, move.who, moved.id)
+		if err != nil {
+			return moveNode{}, err
+		}
+		if holds {
+			held := "a from_ask"
+			if ask != "" {
+				held += ", " + ask
+			}
+			return moveNode{}, errorf(http.StatusBadRequest, codeNodeNotMovable,
+				"the %s %s does not move: it holds %s, so it stands under the ask it settles and its place follows that from_ask - a move would leave it where the next index pass undoes it; to move it, change or remove its from_ask through a write of its document's text",
+				moved.word(), moved.named, held)
+		}
+	}
+	// R7 reads the constraint rule next, before every other rule: a constraint stands only under an
+	// issue node, so one moved under any other parent is refused before the body, the If-Match and
+	// the writer are read, and a constraint moved under a document's node is 400, never 409.
+	var named *moveNode
+	if move.parent != nil && *move.parent != "" {
+		parent, err := findMoveParent(ctx, tx, move.who, *move.parent)
+		if err != nil {
+			return moveNode{}, err
+		}
+		if moved.kind == graphstore.KindConstraint && parent.kind != graphstore.KindIssue {
+			if err := readBlockType(ctx, tx, &parent); err != nil {
+				return moveNode{}, err
+			}
+			return moveNode{}, errorf(http.StatusBadRequest, codeInvalidPointer,
+				"the constraint %s may not stand under %s, a %s: a constraint stands only under an issue node, the issue whose constraints list it, and under any other node it would stand under no issue",
+				moved.named, parent.named, parent.word())
+		}
+		named = &parent
+	}
+	if move.shape != nil {
+		return moveNode{}, move.shape
+	}
+	if len(move.tags) == 0 {
+		return moveNode{}, errorf(http.StatusPreconditionRequired, codePreconditionRequired,
+			"a move states the placement it read: send If-Match with the placement_seq of %s as a quoted entity tag, as the tree read answers it",
+			moved.named)
+	}
+	// A body that names a parent moves the node under the node read above (the shape refuses an
+	// empty one); a body that names none keeps the node's parent, read here for it alone, since
+	// readMove reads the node's placement again under the owner locks.
+	if named != nil {
+		return *named, nil
+	}
+	current, seq, err := currentPlacement(ctx, tx, moved)
+	if err != nil {
+		return moveNode{}, err
+	}
+	if seq == nil {
+		return moveNode{}, errorf(http.StatusBadRequest, codeMoveInput,
+			"the %s %s stands under no node, so a move that keeps its parent has none to keep: name parent", moved.word(), moved.named)
+	}
+	return current, nil
+}
+
+// refuseMoveUnderLocks is every refusal of the move that reads what the owner locks hold still,
+// in R7's order, over read, the move as readMove read it under those locks; reparents says the
+// move takes moved to another parent than read's.
+func refuseMoveUnderLocks(ctx context.Context, tx pgx.Tx, move nodeMoveRequest, moved, parent moveNode, read moveRead, reparents bool) error {
+	// R28: only a person or an architect of the issue moves a requirement, a criterion or a check.
+	// The check reads the issue's chain under the owner locks, as every writer check does
+	// (refuseSpecWriterOfNode), so no write of the issue's role holders, labels or parent commits
+	// between it and the move.
+	if err := refuseSpecWriterOfNode(ctx, tx, specWriter{actor: move.writer, person: move.person}, move.key, storedEnd{kind: moved.stored, id: moved.id}, moved.named); err != nil {
+		return err
+	}
+	// R32: an agent moves no person's decision: the :::ask block node of an answered ask, or a
+	// decision a person decided.
+	if !move.person {
+		if err := refusePersonDecisionMove(ctx, tx, moved); err != nil {
+			return err
+		}
+	}
+	if !matchesPlacement(move.tags, read.placementSeq) {
+		return errorf(http.StatusPreconditionFailed, codePreconditionFailed,
+			"the %s %s stands at placement_seq %s, which no If-Match tag names: its parent has changed since it was read, so nothing was moved; read the tree and move it again",
+			moved.word(), moved.named, placementWords(read.placementSeq))
+	}
+	// A reparent can take a child out of the route's tree while the request waits for its locks.
+	// Recheck that scope under the locks before changing its placement.
+	if moved.kind == graphstore.KindIssue && moved.id != move.key {
+		below, err := issueNodeBelow(ctx, tx, move.who, moved.id, move.key)
+		if err != nil {
+			return err
+		}
+		if !below {
+			return nodeNotFound(move.key, move.id)
+		}
+	}
+	if reparents {
+		return refuseMoveParent(ctx, tx, move.key, moved, parent, read)
+	}
+	return nil
 }
 
 // kindWord is a node's kind as a refusal names it: a finding for a lens's block, the kind itself
