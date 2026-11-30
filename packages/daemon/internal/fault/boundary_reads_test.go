@@ -37,10 +37,16 @@ var boundaryChecks = []struct {
 	name   string
 	read   func(*types.Info, ast.Node) []boundaryRead
 	exempt func(*types.Info, []ast.Node, boundaryRead) bool
+	http   bool
 }{
 	{name: "PostgreSQL", read: postgresReads},
 	{name: "/proc", read: procReads, exempt: exemptProcRead},
 	{name: "provider", read: providerReads},
+	{name: "Dispatch", read: httpReads, http: true},
+	{name: "GitHub", read: httpReads, http: true},
+	{name: "broker", read: httpReads, http: true},
+	{name: "bucket", read: httpReads, http: true},
+	{name: "daemon API", read: httpReads, http: true},
 }
 
 // TestNoCodeOutsideABoundaryPolicyReadsItsCodes checks every daemon package in
@@ -130,6 +136,26 @@ func plantedSQLStateText(err error) string {
 }
 `, []string{"PostgreSQL: fault.SQLState", "PostgreSQL: fault.SQLState"})
 	})
+	for _, row := range []struct{ slug, boundary string }{
+		{"dispatch", "Dispatch"}, {"github", "GitHub"}, {"broker", "broker"},
+		{"bucket", "bucket"}, {"daemon", "daemon API"},
+	} {
+		t.Run("planted "+row.boundary, func(t *testing.T) {
+			checkPlantedBoundaryReads(t, fset, imports, "internal/supervise/planted_http_"+row.slug+".go", `package supervise
+import (
+  h "net/http"
+  outage "github.com/sjawhar/envoy/httpoutage"
+)
+func classified(r *h.Response) bool {
+  _ = r.StatusCode
+  _ = h.StatusOK
+  switch r.StatusCode { case h.StatusNotFound: return true }
+  return r.StatusCode / 100 != 2 || outage.Is(r.StatusCode)
+}
+`, []string{row.boundary + ": http.Response.StatusCode", row.boundary + ": http.StatusNotFound",
+				row.boundary + ": http.Response.StatusCode", row.boundary + ": httpoutage.Is"})
+		})
+	}
 
 	cmd := exec.Command("go", "list", "-f", "{{.ImportPath}}\t{{.Dir}}", "../../...")
 	out, err := cmd.Output()
@@ -314,11 +340,15 @@ func readBoundaryCodes(fset *token.FileSet, root string, pkg *testtypes.Package)
 			boundaryRead
 		}
 		var sites []site
+		httpOwner := httpBoundary(pkg.Types.Path(), filepath.Base(fset.Position(f.Pos()).Filename))
 		ast.PreorderStack(f, nil, func(n ast.Node, stack []ast.Node) bool {
 			if x, ok := n.(ast.Expr); ok && writes[x] {
 				return true // still visit the expression's operands
 			}
 			for _, check := range boundaryChecks {
+				if check.http && check.name != httpOwner {
+					continue
+				}
 				for _, r := range check.read(pkg.Info, n) {
 					if check.exempt != nil && check.exempt(pkg.Info, stack, r) {
 						continue
