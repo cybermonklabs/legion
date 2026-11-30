@@ -121,36 +121,10 @@ export async function drawEveryItem(waiting: Locator, seed: DashboardSeed): Prom
   await expect(itemsOf(waiting)).toHaveCount(seed.items.length);
 }
 
-/** What the page counts as a control the keyboard reaches, as `components/focus-place.ts`'s
- *  `FOCUSABLE` does: a link, a disclosure's summary, a form control that is not disabled, each
- *  left in the Tab order, or anything given a Tab stop of its own. */
-const FOCUSABLE = [
-  'a[href]:not([tabindex="-1"])',
-  'details > summary:first-of-type:not([tabindex="-1"])',
-  ...["button", "textarea", "input", "select"].map(
-    (tag) => `${tag}:not(:disabled):not([tabindex="-1"])`
-  ),
-  '[tabindex]:not([tabindex="-1"])',
-].join(", ");
-
-/** Whether the focus is on the first control the keyboard reaches in the item `testId`. */
-function focusOnFirstControl(page: Page, testId: string): Promise<boolean> {
-  return page.evaluate(
-    ([id, focusable]) => {
-      const item = document.querySelector(`[data-testid="${id}"]`);
-      const first = [...(item?.querySelectorAll(focusable) ?? [])].find(
-        (control) => control.closest("[hidden]") === null
-      );
-      return first !== undefined && document.activeElement === first;
-    },
-    [testId, FOCUSABLE] as const
-  );
-}
-
 /** The row of an answer by keyboard on either page, once the page has drawn `waiting`, its list
  *  of what waits, over `seed`: the newest question answered by keyboard, its words typed in its
- *  answer box and then Ctrl+Enter, leaves the list, and the focus is on the first control of the
- *  other question's item. */
+ *  answer box and then Ctrl+Enter, leaves the list, and the focus is on the other question's
+ *  item itself. */
 export async function expectAnswerHandsFocusOn(
   page: Page,
   waiting: Locator,
@@ -166,10 +140,10 @@ export async function expectAnswerHandsFocusOn(
   await page.keyboard.press("Control+Enter");
   await expect(itemOf(waiting, newer), "the answered question stays in the list").toHaveCount(0);
   await expect
-    .poll(() => focusOnFirstControl(page, testIdOf(older)), {
-      message: "the focus is not on the first control of the other question's item",
+    .poll(() => page.evaluate(() => document.activeElement?.getAttribute("data-testid") ?? null), {
+      message: "the focus is not on the other question's item",
     })
-    .toBe(true);
+    .toBe(testIdOf(older));
 }
 
 /** The tiles that wait on the asks, coverage and results reads, each with the line it says while

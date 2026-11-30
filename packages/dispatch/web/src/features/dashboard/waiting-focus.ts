@@ -7,15 +7,16 @@ import {
   useRef,
 } from "react";
 
-import { firstFocusableIn, focusLost } from "../../components/focus-place";
+import { focusLost } from "../../components/focus-place";
 import { WAITING_ITEM } from "../issue-page/waiting";
 
 /**
  * Where the focus goes when the item of Dashboard's list of what waits that holds it leaves the
  * list: the reader's Answer, Decline or Hand on succeeded, the ask is read again
- * (`invalidateOwnerReads`), and its item is no longer drawn. The focus goes to the first control
- * of the item that now stands at its place; where no item stands there, to the first control of
- * the item before it; to that item itself where it has no control; and to the list's heading,
+ * (`invalidateOwnerReads`), and its item is no longer drawn. The focus goes to the item that now
+ * stands at its place, the item itself and no control inside it: a question's first control is its
+ * Hand to select, which a letter or an arrow key on it, closed, changes, and so hands the question
+ * on. Where no item stands there, the focus goes to the item before it, and to the list's heading,
  * which takes the focus and is no Tab stop, where the list draws no item. The item past the fifth
  * that the list then draws in the fifth's place is the item at the place, so it takes the focus,
  * and an item that arrives above in the same read moves the place with it.
@@ -53,10 +54,10 @@ function disabledNow(element: Element): boolean {
   return element.matches(":disabled") || element.closest("fieldset[disabled]") !== null;
 }
 
-/** Hands the focus `held` noted on, and answers the element it focused: to the item after the
- *  last item that stood before the one that left and is drawn still, else to that item itself, or
- *  to the first item where none such stands; an item drawn since, above or below, takes no place
- *  of the one that left. */
+/** Hands the focus `held` noted on, and answers the element it focused: the item after the last
+ *  item that stood before the one that left and is drawn still, or the first item where none such
+ *  stands, else the item before that place, else `heading`; an item drawn since, above or below,
+ *  takes no place of the one that left. */
 function handOn(held: Held, heading: HTMLElement | null): HTMLElement | null {
   const items = itemsOf(held.list);
   const at = new Map(items.map((item, index) => [item.dataset.testid, index]));
@@ -68,10 +69,9 @@ function handOn(held: Held, heading: HTMLElement | null): HTMLElement | null {
       break;
     }
   }
-  const target = items[place] ?? items[place - 1];
-  const control = target === undefined ? heading : (firstFocusableIn(target, () => true) ?? target);
-  control?.focus();
-  return control;
+  const target = items[place] ?? items[place - 1] ?? heading;
+  target?.focus();
+  return target;
 }
 
 /** The handlers the list puts on its root, which every focus inside it bubbles to, and the
@@ -82,7 +82,7 @@ export function useWaitingFocus(heading: RefObject<HTMLElement | null>): {
   readonly onFocus: (event: FocusEvent<HTMLElement>) => void;
 } {
   const held = useRef<Held | undefined>(undefined);
-  // The control the last hand-on focused, until the same commit's passive effects have run.
+  // The element the last hand-on focused, until the same commit's passive effects have run.
   const handed = useRef<HTMLElement | undefined>(undefined);
   const onFocus = useCallback((event: FocusEvent<HTMLElement>) => {
     const list = event.currentTarget;
@@ -157,8 +157,8 @@ export function useWaitingFocus(heading: RefObject<HTMLElement | null>): {
     }
     held.current = undefined;
     // A focus made here, after React has written the commit's changes, reaches `onFocus`, which
-    // notes the control the hand-on focused and its item before this effect returns: a second act
-    // on that control, with no focus between, hands the focus on again.
+    // notes the item the hand-on focused before this effect returns: that item's own leaving, with
+    // no focus between, hands the focus on again.
     if (lost) handed.current = handOn(now, heading.current) ?? undefined;
   });
   // A part that leaves with the item can give the focus away again in its own passive cleanup,
@@ -169,9 +169,9 @@ export function useWaitingFocus(heading: RefObject<HTMLElement | null>): {
   // Dashboard renders for. A focus the hand-on made and lost so is made again; a focus on any
   // element stays where it is.
   useEffect(() => {
-    const control = handed.current;
+    const target = handed.current;
     handed.current = undefined;
-    if (control?.isConnected === true && focusLost()) control.focus();
+    if (target?.isConnected === true && focusLost()) target.focus();
   });
   return { onBlur, onFocus };
 }

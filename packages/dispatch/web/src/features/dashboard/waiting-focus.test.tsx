@@ -16,7 +16,6 @@ import type {
   IssueDetails,
   LegionIssueResponse,
 } from "../../api/types";
-import { firstFocusableIn } from "../../components/focus-place";
 import { ASK_DECLINE_WORDS, ASK_FORM_WORDS, ASK_HAND_ON_WORDS } from "../ask-body/ask-body-words";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { FocusedNodeProvider } from "../issue-page/focused-node";
@@ -225,11 +224,34 @@ async function expectGone(id: string): Promise<void> {
   await waitFor(() => expect(screen.queryByTestId(`dashboard-item-question-${id}`)).toBeNull());
 }
 
-/** The first control the keyboard reaches in `element`, as the page counts them. */
-function firstControl(element: Element): HTMLElement {
-  const control = firstFocusableIn(element, () => true);
-  if (control === undefined) throw new Error("the item draws no control");
-  return control;
+/**
+ * Makes a focused closed `<select>` take the keys Chromium steps it by on Linux and Windows,
+ * which neither happy-dom nor user-event does: ArrowDown picks the next option, and a letter the
+ * next option whose words start with it, each with `input` and `change` in the key's own task, as
+ * the page hears them from the reader. Returns what removes it.
+ */
+function emulateClosedSelectKeys(): () => void {
+  const step = (event: KeyboardEvent) => {
+    const select = event.target;
+    if (!(select instanceof HTMLSelectElement) || select.multiple || event.defaultPrevented) return;
+    const options = [...select.options].filter((option) => !option.disabled);
+    const after = options.filter((option) => option.index > select.selectedIndex);
+    const letter = event.key.length === 1 ? event.key.toLowerCase() : undefined;
+    const next =
+      event.key === "ArrowDown"
+        ? after[0]
+        : letter === undefined
+          ? undefined
+          : [...after, ...options].find((option) =>
+              option.text.trim().toLowerCase().startsWith(letter)
+            );
+    if (next === undefined || next.selected) return;
+    next.selected = true;
+    select.dispatchEvent(new Event("input", { bubbles: true }));
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  document.addEventListener("keydown", step);
+  return () => document.removeEventListener("keydown", step);
 }
 
 function answerBox(element: HTMLElement): HTMLTextAreaElement {
@@ -284,7 +306,7 @@ async function settled(client: QueryClient): Promise<void> {
 }
 
 for (const [page, where] of PAGES) {
-  test(`a keyboard Answer that takes its item away puts the focus on the first control of the item after it, ${where}`, async () => {
+  test(`a keyboard Answer that takes its item away puts the focus on the item after it, ${where}`, async () => {
     const store = questions(3);
     serveWrites(store);
     const { client, user, view } = draw(store, page);
@@ -292,17 +314,14 @@ for (const [page, where] of PAGES) {
       await expectDrawn(["q-2", "q-1", "q-0"]);
       await answerByKeyboard(user, item("q-1"));
       await expectGone("q-1");
-      expect(
-        document.activeElement,
-        "the focus is not on the first control of the item after it"
-      ).toBe(firstControl(item("q-0")));
+      expect(document.activeElement, "the focus is not on the item after it").toBe(item("q-0"));
       await settled(client);
     } finally {
       view.unmount();
     }
   });
 
-  test(`a keyboard Answer on the last item puts the focus on the first control of the item before it, ${where}`, async () => {
+  test(`a keyboard Answer on the last item puts the focus on the item before it, ${where}`, async () => {
     const store = questions(3);
     serveWrites(store);
     const { client, user, view } = draw(store, page);
@@ -310,10 +329,7 @@ for (const [page, where] of PAGES) {
       await expectDrawn(["q-2", "q-1", "q-0"]);
       await answerByKeyboard(user, item("q-0"));
       await expectGone("q-0");
-      expect(
-        document.activeElement,
-        "the focus is not on the first control of the item before it"
-      ).toBe(firstControl(item("q-1")));
+      expect(document.activeElement, "the focus is not on the item before it").toBe(item("q-1"));
       await settled(client);
     } finally {
       view.unmount();
@@ -337,7 +353,7 @@ for (const [page, where] of PAGES) {
     }
   });
 
-  test(`a keyboard Answer on the fifth of seven items puts the focus on the sixth, drawn in its place, ${where}`, async () => {
+  test(`a keyboard Answer on the fifth of seven items puts the focus on the sixth item, drawn in its place, ${where}`, async () => {
     const store = questions(7);
     serveWrites(store);
     const { client, user, view } = draw(store, page);
@@ -347,15 +363,15 @@ for (const [page, where] of PAGES) {
       await expectDrawn(["q-6", "q-5", "q-4", "q-3", "q-1"]);
       expect(
         document.activeElement,
-        "the focus is not on the first control of the sixth item, drawn in the fifth's place"
-      ).toBe(firstControl(item("q-1")));
+        "the focus is not on the sixth item, drawn in the fifth's place"
+      ).toBe(item("q-1"));
       await settled(client);
     } finally {
       view.unmount();
     }
   });
 
-  test(`Decline to answer through its dialog, by keyboard, puts the focus on the first control of the item after it, ${where}`, async () => {
+  test(`Decline to answer through its dialog, by keyboard, puts the focus on the item after it, ${where}`, async () => {
     const store = questions(3);
     serveWrites(store);
     const { client, user, view } = draw(store, page);
@@ -366,10 +382,7 @@ for (const [page, where] of PAGES) {
       await tabTo(user, within(dialog).getByRole("button", { name: ASK_DECLINE_WORDS.decline }));
       await user.keyboard("{Enter}");
       await expectGone("q-1");
-      expect(
-        document.activeElement,
-        "the focus is not on the first control of the item after it"
-      ).toBe(firstControl(item("q-0")));
+      expect(document.activeElement, "the focus is not on the item after it").toBe(item("q-0"));
       await settled(client);
     } finally {
       stopFocusFixup();
@@ -377,7 +390,7 @@ for (const [page, where] of PAGES) {
     }
   });
 
-  test(`Hand on through its picker, by keyboard, puts the focus on the first control of the item after it, ${where}`, async () => {
+  test(`Hand on through its picker, by keyboard, puts the focus on the item after it, ${where}`, async () => {
     const store = questions(3);
     serveWrites(store);
     const { client, user, view } = draw(store, page);
@@ -385,17 +398,14 @@ for (const [page, where] of PAGES) {
       await expectDrawn(["q-2", "q-1", "q-0"]);
       await handOnByKeyboard(user, item("q-1"));
       await expectGone("q-1");
-      expect(
-        document.activeElement,
-        "the focus is not on the first control of the item after it"
-      ).toBe(firstControl(item("q-0")));
+      expect(document.activeElement, "the focus is not on the item after it").toBe(item("q-0"));
       await settled(client);
     } finally {
       view.unmount();
     }
   });
 
-  test(`an Answer by the pointer puts the focus on the first control of the item after it, ${where}`, async () => {
+  test(`an Answer by the pointer puts the focus on the item after it, ${where}`, async () => {
     const store = questions(3);
     serveWrites(store);
     const { client, user, view } = draw(store, page);
@@ -406,10 +416,7 @@ for (const [page, where] of PAGES) {
       await user.keyboard("Newest first.");
       await user.click(within(answered).getByRole("button", { name: ASK_FORM_WORDS.answer }));
       await expectGone("q-1");
-      expect(
-        document.activeElement,
-        "the focus is not on the first control of the item after it"
-      ).toBe(firstControl(item("q-0")));
+      expect(document.activeElement, "the focus is not on the item after it").toBe(item("q-0"));
       await settled(client);
     } finally {
       view.unmount();
@@ -512,9 +519,6 @@ for (const [page, where] of PAGES) {
       await expectDrawn(["q-2", "q-1", "q-0"]);
       const other = answerBox(item("q-0"));
       await user.click(other);
-      expect(other, "the other item's first control is its answer box").not.toBe(
-        firstControl(item("q-0"))
-      );
       // Another party answers the question, and the asks are read again.
       store.asks = store.asks.filter((ask) => ask.id !== "q-1");
       act(() => {
@@ -528,7 +532,7 @@ for (const [page, where] of PAGES) {
     }
   });
 
-  test(`a second act, a Hand on made at once on the picker the focus was handed to, also hands the focus on, ${where}`, async () => {
+  test(`an item the focus was handed to that then leaves hands the focus on again, ${where}`, async () => {
     const store = questions(3);
     serveWrites(store);
     const { client, user, view } = draw(store, page);
@@ -536,23 +540,20 @@ for (const [page, where] of PAGES) {
       await expectDrawn(["q-2", "q-1", "q-0"]);
       await answerByKeyboard(user, item("q-1"));
       await expectGone("q-1");
-      const picker = within(item("q-0")).getByRole("combobox", {
-        name: ASK_HAND_ON_WORDS.hand_to,
+      expect(document.activeElement, "the first Answer did not hand the focus on").toBe(
+        item("q-0")
+      );
+      // Another party answers the question whose item holds the focus, and the asks are read
+      // again: nothing moves the focus between the two removals.
+      store.asks = store.asks.filter((ask) => ask.id !== "q-0");
+      act(() => {
+        void client.invalidateQueries({ queryKey: ["asks", KEY] });
       });
-      expect(
-        picker,
-        "the control the focus is handed to is not the next item's picker, whose act this case makes"
-      ).toBe(firstControl(item("q-0")));
-      expect(document.activeElement, "the first Answer did not hand the focus on").toBe(picker);
-      // The reader hands that question on at once, on the picker that holds the focus: nothing
-      // moves the focus between the two acts.
-      await waitFor(() => expect(within(picker).getByRole("option", { name: "bob" })).toBeTruthy());
-      await user.selectOptions(picker, "bob");
       await expectGone("q-0");
       expect(
         document.activeElement,
-        "the focus is not on the first control of the item before the second item's place"
-      ).toBe(firstControl(item("q-2")));
+        "the focus is not on the item before the second item's place"
+      ).toBe(item("q-2"));
       await settled(client);
     } finally {
       view.unmount();
@@ -590,7 +591,7 @@ for (const [page, where] of PAGES) {
     }
   });
 
-  test(`an Answer by keyboard whose item leaves while the window is away puts the focus on the first control of the item after it, ${where}`, async () => {
+  test(`an Answer by keyboard whose item leaves while the window is away puts the focus on the item after it, ${where}`, async () => {
     const store = questions(3);
     serveWrites(store);
     const { client, user, view } = draw(store, page);
@@ -613,10 +614,7 @@ for (const [page, where] of PAGES) {
       // The Answer lands, and the asks read again take its item away.
       write.resolve();
       await expectGone("q-1");
-      expect(
-        document.activeElement,
-        "the focus is not on the first control of the item after it"
-      ).toBe(firstControl(item("q-0")));
+      expect(document.activeElement, "the focus is not on the item after it").toBe(item("q-0"));
       await settled(client);
     } finally {
       write.resolve();
@@ -624,7 +622,7 @@ for (const [page, where] of PAGES) {
     }
   });
 
-  test(`an Answer by keyboard whose read brings a new item above it puts the focus on the first control of the item now in its place, ${where}`, async () => {
+  test(`an Answer by keyboard whose read brings a new item above it puts the focus on the item now in its place, ${where}`, async () => {
     const store = questions(3);
     serveWrites(store);
     const { client, user, view } = draw(store, page);
@@ -637,10 +635,39 @@ for (const [page, where] of PAGES) {
       await expectDrawn(["q-new", "q-2", "q-0"]);
       expect(
         document.activeElement,
-        "the focus is not on the first control of the item now in the answered item's place"
-      ).toBe(firstControl(item("q-0")));
+        "the focus is not on the item now in the answered item's place"
+      ).toBe(item("q-0"));
       await settled(client);
     } finally {
+      view.unmount();
+    }
+  });
+
+  test(`a letter key and an arrow key, pressed after a keyboard answer has handed the focus on, hand no question on and send no write, ${where}`, async () => {
+    const store = questions(3);
+    serveWrites(store);
+    const { client, user, view } = draw(store, page);
+    const stopSelectKeys = emulateClosedSelectKeys();
+    try {
+      await expectDrawn(["q-2", "q-1", "q-0"]);
+      await answerByKeyboard(user, item("q-1"));
+      await expectGone("q-1");
+      // Every read is in, the people a Hand to select reads once it takes the focus among them,
+      // so a key that reached a select would have someone to hand its question to.
+      await settled(client);
+      await user.keyboard("b");
+      await user.keyboard("{ArrowDown}");
+      await settled(client);
+      expect(api.handAskTo, "a key handed a question on").not.toHaveBeenCalled();
+      expect(api.declineAsk, "a key declined a question").not.toHaveBeenCalled();
+      expect(api.answerAsk, "a key sent an answer").toHaveBeenCalledTimes(1);
+      await expectDrawn(["q-2", "q-0"]);
+      expect(
+        store.asks.find((ask) => ask.id === "q-0")?.waiting_on_person,
+        "the question no longer waits on the reader"
+      ).toBe(READER);
+    } finally {
+      stopSelectKeys();
       view.unmount();
     }
   });
