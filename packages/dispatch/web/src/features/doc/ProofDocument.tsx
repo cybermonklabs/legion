@@ -93,6 +93,19 @@ import { readLineText, useSpecMarks } from "./spec-marks";
 import type { AskBlockHost } from "./typed-block-drawing";
 import { VersionView } from "./VersionView";
 
+/**
+ * The mark the drawn document carries once its editor has built every one of its blocks, which
+ * the `<article>` below stamps.
+ *
+ * The build draws the document a batch of blocks at a time
+ * (`@legion/proof-editor`'s `progressive-build.ts`), so a document already holding blocks says
+ * nothing about a block it has not reached yet. A reader of the drawn document that has to tell
+ * a block this document does not hold from one the build is still on its way to - the Inbox's
+ * column, which falls back where the block it was opened at is not there
+ * (`inbox/PaneDocument.tsx`) - waits for this mark before it decides.
+ */
+export const DOCUMENT_DRAWN_ATTRIBUTE = "data-document-drawn";
+
 /** The one block of `root` whose id starts with `prefix`, or undefined where none does or two
  *  or more do (`uniquePrefixMatch`). The editor's own rendered blocks are the answer, the same
  *  `[data-block-id]` elements `focusBlock` looks a whole id up in, so a block link written short
@@ -732,17 +745,25 @@ export function ProofDocument({
       setLoadError(error instanceof Error ? error.message : String(error));
     };
     const teardown = () => {
+      const tornDown = editor;
       disposeEditorBindings?.();
-      editor?.destroy();
+      tornDown?.destroy();
       document?.destroy();
-      if (editorRef.current === editor) {
+      if (editorRef.current === tornDown) {
         editorRef.current = undefined;
       }
       if (connectionRef.current === document) {
         connectionRef.current = undefined;
       }
-      setEditorHandle((current) => (current === editor ? undefined : current));
-      if (editor !== undefined) onEditorHandleRef.current?.(undefined);
+      // Clear the drawn mark alongside destroying the editor so a sibling or parent effect
+      // reading the DOM before React commits `setEditorHandle(undefined)` does not read a
+      // torn-down document as completely drawn.
+      if (tornDown !== undefined) {
+        parent.closest(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`)?.removeAttribute(DOCUMENT_DRAWN_ATTRIBUTE);
+      }
+      // Capture `tornDown` before clearing `editor` below, since React invokes the updater later.
+      setEditorHandle((current) => (current === tornDown ? undefined : current));
+      if (tornDown !== undefined) onEditorHandleRef.current?.(undefined);
       disposeEditorBindings = undefined;
       editor = undefined;
       document = undefined;
@@ -1284,6 +1305,9 @@ export function ProofDocument({
       <article
         aria-label="Document"
         className="dispatch-doc relative"
+        // `DOCUMENT_DRAWN_ATTRIBUTE`, written out because a JSX attribute cannot be named by a
+        // constant: the document holds every one of its blocks from here, and not before.
+        data-document-drawn={editorHandle !== undefined || undefined}
         data-read-only={isClosed || schemaReadOnly}
         hidden={version !== undefined || admissionHidesEditor}
         onClick={followReference}
