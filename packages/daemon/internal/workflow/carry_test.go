@@ -46,7 +46,7 @@ func seedPastReview(t *testing.T, at phase.Phase, status string) *pgxpool.Pool {
 	if accepted {
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			_, err := store.RecordVerdictTx(t.Context(), tx, store.Verdict{Repository: ghrepo.MustParse("sjawhar/legion"), Number: 42, Head: headOne,
-				Task: defaultTask, Step: acceptanceStep, Verdict: store.VerdictApprove, Session: string(architectClaim),
+				Issue: "LEGION-208", Task: defaultTask, Step: acceptanceStep, Verdict: store.VerdictApprove, Session: string(architectClaim),
 				RecordedAt: time.Date(2026, 9, 22, 23, 30, 0, 0, time.UTC)})
 			return err
 		})

@@ -8,9 +8,10 @@
 // approval. A person is an account of type User with write access to the repository.
 //
 // On a head a Legion issue owns, the verdict follows the checks of the task and the steps of its
-// plan (Steps), as R4 states them: the head concludes success only when each check of the task
-// reads yes at that head, whatever steps the plan names, and every review step's agent approved
-// that head, so every testing step passed there too. Each is read at the head alone, so a step's
+// plan (Steps): the head concludes success only when each check of the task reads yes at that
+// head, whatever steps the plan names, and every review step's agent approved that head, so every
+// testing step passed there too. A review step's verdict is of the run that gave it: a new run of
+// the issue has none until its own steps give them. Each is read at the head alone, so a step's
 // pass at an earlier commit counts at no later head; the daemon reads no diff and no maker of a
 // commit. No approval of anyone's is a verdict on such a head.
 //

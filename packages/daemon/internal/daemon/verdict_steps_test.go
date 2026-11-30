@@ -62,7 +62,7 @@ func seedStepAgentOf(t *testing.T, pool *store.Pool, task string, place int, age
 func seedStepVerdict(t *testing.T, pool *store.Pool, task string, place int, head string, word store.VerdictWord, agent claim.Token) {
 	t.Helper()
 	inStore(t, pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := store.RecordVerdictTx(ctx, tx, store.Verdict{Repository: widgets, Number: 86, Head: head, Task: task,
+		_, err := store.RecordVerdictTx(ctx, tx, store.Verdict{Repository: widgets, Number: 86, Head: head, Issue: "CAPTURE-1", Task: task,
 			Step: place, Verdict: word, Session: string(agent), RecordedAt: time.Date(2026, 11, 21, 6, 0, 0, 0, time.UTC)})
 		return err
 	})
@@ -258,4 +258,82 @@ func TestLegionVerdictPersonsLateRefusalTurnsSuccessToFailure(t *testing.T) {
 		t.Fatalf("the refusal's write = %+v, want a PATCH of run %d with the verdict token", last, run.ID)
 	}
 	testwait.Eventually(t, "the refusal's write to be recorded", func() bool { return len(verdictWrites(t, rig.pool, "code")) == 2 })
+}
+
+// A new generation of an issue's run reviews its work again: the clear of its generation, the
+// re-admission of its tree here (workflow's ClearTreeGeneration), takes its review steps' verdicts
+// with the round's decision, so an approve the last run gave at H passes H in no later run.
+// CAPTURE-1 stands in retro with each check yes at H and both review steps' approves there, so H
+// holds success. Its tree is re-admitted, and the next check state at H, which asks for the write
+// there, turns that success to failure: no review step of the new run has approved H.
+func TestAReadmittedIssuesStepVerdictsPassNoHead(t *testing.T) {
+	t.Parallel()
+	reviewer, architect := captureToken(t, claim.RoleReviewer), captureToken(t, claim.RoleArchitect)
+	rig := newStepsVerdictRig(t, func(t *testing.T, pool *store.Pool) {
+		seedCapture(t, pool, phase.Retro, "retro", record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer, Claim: reviewer})
+		seedStepAgentOf(t, pool, planwords.DefaultTask, captureReviewerStep, reviewer)
+		seedStepAgentOf(t, pool, planwords.DefaultTask, captureAcceptanceStep, architect)
+		seedStepVerdict(t, pool, planwords.DefaultTask, captureReviewerStep, "code", store.VerdictApprove, reviewer)
+		seedStepVerdict(t, pool, planwords.DefaultTask, captureAcceptanceStep, "code", store.VerdictApprove, architect)
+	})
+	rig.apply(t, checkStateAt("code", "k1", verdict.StateYes, 1))
+	rig.apply(t, checkStateAt("code", "k2", verdict.StateYes, 2))
+	rig.written(t)
+	run := rig.soleRun(t, "code", "success")
+	// The re-admission as admit's readmit writes it: the root's next generation at admitted, then
+	// the clear of its tree's last one.
+	inStore(t, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		issue, err := records.Issue(ctx, tx, "CAPTURE-1")
+		if err != nil {
+			return err
+		}
+		issue.Generation++
+		issue.Phase, issue.Status = phase.Admitted, "todo"
+		if err := records.PutIssue(ctx, tx, *issue); err != nil {
+			return err
+		}
+		return rig.w.engine.ClearTreeGeneration(ctx, tx, "CAPTURE-1", time.Now().UTC())
+	})
+	rig.apply(t, checkStateAt("code", "k1", verdict.StateYes, 3))
+	rig.written(t)
+	if runs := rig.github.legionRuns("code"); len(runs) != 1 || runs[0].ID != run.ID || runs[0].Conclusion != "failure" {
+		t.Fatalf("legion-verdict runs on code after the re-admission = %+v, want run %d alone, turned to failure: the last run's approves pass no head of the new one", runs, run.ID)
+	}
+}
+
+// A reviewer's completion names the commit it reviewed, and the round's decision is recorded at
+// that commit, but the completion asks for the write of legion-verdict only where that commit is the
+// head the record holds for the pull request: a verdict on any other commit decides no head the pull
+// request stands at, and a write there would put legion-verdict on a commit of no pull request's,
+// the base's tip among them. CAPTURE-1's pull request stands at code. Its reviewer's changes at
+// another commit sends the work back and asks for no write and writes nothing on that commit; the
+// control is the same changes at code, which asks for the write on code and writes failure there.
+func TestAReviewersCompletionWritesLegionVerdictOnlyAtThePullRequestsHead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, commit string
+		writes       bool
+	}{
+		{name: "a commit the pull request does not stand at", commit: "base-tip"},
+		{name: "the head the pull request stands at", commit: "code", writes: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newStepsVerdictRig(t, reviewingOnTheDefaultSteps)
+			rig.apply(t, reviewerApproves(t, "changes", tc.commit))
+			rig.written(t)
+			if got, _ := capturePhase(t, rig.pool); got != phase.Implementing {
+				t.Fatalf("after the reviewer's changes CAPTURE-1 is in %s, want implementing", got)
+			}
+			if asked := slices.Contains(rig.asked(), "write "+tc.commit); asked != tc.writes {
+				t.Fatalf("the completion asked for %v, want a write on %s: %t", rig.asked(), tc.commit, tc.writes)
+			}
+			if !tc.writes {
+				rig.nothingWrittenOn(t, tc.commit)
+				return
+			}
+			rig.soleRun(t, tc.commit, "failure")
+		})
+	}
 }

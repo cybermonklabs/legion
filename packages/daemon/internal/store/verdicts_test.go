@@ -425,14 +425,24 @@ func TestTheVerdictTableWritesRefuseAnIncompleteRow(t *testing.T) {
 			v.Head = ""
 			return RecordVerdictTx(ctx, tx, v)
 		}, "head"},
-		{"a step verdict that names its task and no step", func(tx pgx.Tx) (int64, error) {
+		{"a step verdict that names its issue and task and no step", func(tx pgx.Tx) (int64, error) {
 			v := verdict
-			v.Task = "default"
+			v.Issue, v.Task = "LEGION-1", "default"
 			return RecordVerdictTx(ctx, tx, v)
 		}, "step"},
+		{"a step verdict that names its task and step and no issue", func(tx pgx.Tx) (int64, error) {
+			v := verdict
+			v.Task, v.Step = "default", 4
+			return RecordVerdictTx(ctx, tx, v)
+		}, "issue"},
 		{"a verdict that names a step and no task", func(tx pgx.Tx) (int64, error) {
 			v := verdict
 			v.Step = 4
+			return RecordVerdictTx(ctx, tx, v)
+		}, "step"},
+		{"a verdict that names an issue and no task", func(tx pgx.Tx) (int64, error) {
+			v := verdict
+			v.Issue = "LEGION-1"
 			return RecordVerdictTx(ctx, tx, v)
 		}, "step"},
 		{"a write of no repository", func(tx pgx.Tx) (int64, error) {
@@ -484,13 +494,13 @@ func TestTheVerdictTableWritesRefuseAnIncompleteRow(t *testing.T) {
 	}
 }
 
-// Each review step of a Legion issue's task gives its own verdict at a head (spec R5), and the
-// writer reads the newest verdict of each step at the head it decides (StepVerdictTx): the newest
-// row of that step at that head, whatever another step, another head or the side reviewer's verdict
-// says, and none for a step that gave none there. The read of the side reviewer's verdict at a head
+// Each review step of a Legion issue's task gives its own verdict at a head, and the writer reads
+// the newest verdict of each step at the head it decides (StepVerdictTx): the newest row of that
+// step at that head, whatever another step, another head or the side reviewer's verdict says, and
+// none for a step that gave none there. The read of the side reviewer's verdict at a head
 // (VerdictTx) reads only rows of no step (task is null), so a step verdict written after it at the
-// same head is not read as the side reviewer's; and a row written with neither column, as the
-// release before this one writes the side reviewer's, reads as the side reviewer's.
+// same head is not read as the side reviewer's; and a row written with none of the step's columns,
+// as the release before this one writes the side reviewer's, reads as the side reviewer's.
 func TestEachReviewStepsVerdictIsReadByItsStep(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -498,7 +508,11 @@ func TestEachReviewStepsVerdictIsReadByItsStep(t *testing.T) {
 	widgets := ghrepo.MustParse("acme/widgets")
 	at := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
 	given := func(head, task string, step int, word VerdictWord, session string) Verdict {
-		return Verdict{Repository: widgets, Number: 42, Head: head, Task: task, Step: step, Verdict: word, Session: session, RecordedAt: at}
+		v := Verdict{Repository: widgets, Number: 42, Head: head, Task: task, Step: step, Verdict: word, Session: session, RecordedAt: at}
+		if task != "" {
+			v.Issue = "LEGION-1"
+		}
+		return v
 	}
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, v := range []Verdict{
@@ -531,7 +545,7 @@ func TestEachReviewStepsVerdictIsReadByItsStep(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if found != (tc.want != "") || v.Verdict != tc.want || v.Session != tc.session || found && (v.Task != "default" || v.Step != tc.step) {
+			if found != (tc.want != "") || v.Verdict != tc.want || v.Session != tc.session || found && (v.Issue != "LEGION-1" || v.Task != "default" || v.Step != tc.step) {
 				t.Errorf("the verdict of step %d at %s = %+v (found %v), want %q by %q", tc.step, tc.head, v, found, tc.want, tc.session)
 			}
 		}
@@ -539,7 +553,7 @@ func TestEachReviewStepsVerdictIsReadByItsStep(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if !found || side.Session != "ses-side" || side.Task != "" || side.Step != 0 {
+		if !found || side.Session != "ses-side" || side.Issue != "" || side.Task != "" || side.Step != 0 {
 			t.Errorf("the side reviewer's verdict at h1 = %+v (found %v), want its own, of no step, beneath the step verdicts written after it", side, found)
 		}
 		if side, found, err := VerdictTx(ctx, tx, widgets, 42, "h2"); err != nil || found {

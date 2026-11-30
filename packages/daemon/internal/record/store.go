@@ -1999,10 +1999,10 @@ func (s *Postgres) ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Toke
 }
 
 // ClearGeneration empties one issue's generation-scoped facts: a merged or closed pull request,
-// the counters of one still open, its design gates, what its holders took of the approved design
-// and its recorded handoffs, once forget has been run over the decisions kept on it and the
-// changes requests queued on it (forgetKept), and answers the issues whose gates it emptied
-// (clearGates): issue itself where it held a gate, else none.
+// the counters of one still open, the verdicts its review steps gave, its design gates, what its
+// holders took of the approved design and its recorded handoffs, once forget has been run over the
+// decisions kept on it and the changes requests queued on it (forgetKept), and answers the issues
+// whose gates it emptied (clearGates): issue itself where it held a gate, else none.
 func (s *Postgres) ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue, forget KeptForget) ([]string, error) {
 	describe := fmt.Sprintf("clear the generation of %s", issue.Key)
 	if err := s.forgetKept(ctx, tx, issue.Tree, issue.Key, forget, describe); err != nil {
@@ -2224,6 +2224,14 @@ func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, where, key, d
 		"update phases set handoff_commit = '', handoff_record = '', handoff_version = 0, rounds = 0, conflict_rounds = 0, " +
 			"backward_moves = '{}'::jsonb, cap_told = 0, verdict = '', summary = '', decision = null, reviewed_head = '', " +
 			"entry_task = '', entry_awaiting = null, entry_given_task = '', entry_given_entry = 0, entry_given_generation = 0, step_task = '', step_place = 0 where " + where,
+		// The verdicts the last run's review steps gave go with its round's decision: each is that
+		// run's judgement of a head (store.Verdict, keyed by the issue it is of), and the writer of
+		// legion-verdict reads a step's verdict at whatever head the pull request stands at, so one
+		// kept would pass a head the new run's steps never judged. A member of a re-admitted tree
+		// keeps its own generation while its root takes a new one, so the run is the clear's to end,
+		// not a generation number's. A row of no issue, the side reviewer's on a head no Legion issue
+		// owns, is no run's and stays.
+		"delete from verdicts where " + where,
 		// What each holder took of the approved design goes with the gate it was taken from: the
 		// next generation registers its gate again, and its work starts from what that gate
 		// approves, which its first working phase takes as its baseline (workflow's Engine.enter),

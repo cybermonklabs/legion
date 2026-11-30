@@ -109,11 +109,14 @@ type Verdict struct {
 	Repository ghrepo.Repository
 	Number     int
 	Head       string
-	// Task and Step are the review step of a Legion issue's task whose agent gave the verdict: the
-	// task's id and the step's place in it, from 1 (workflow's StepID keys a step's record by the
-	// same two; migration 20261130095357_verdict_step). A Legion issue's step verdict names both,
-	// and the side reviewer's verdict on a head no Legion issue owns names neither: "" and 0,
-	// stored as null, which is what the read of a side reviewer's verdict filters on (VerdictTx).
+	// Issue, Task and Step are the review step of a Legion issue's task whose agent gave the
+	// verdict: the issue's key, the task's id and the step's place in it, from 1 (workflow's StepID
+	// keys a step's record by the last two; migration 20261130095357_verdict_step). A Legion issue's
+	// step verdict names all three, and the side reviewer's verdict on a head no Legion issue owns
+	// names none: "", "" and 0, stored as null, which is what the read of a side reviewer's verdict
+	// filters on (VerdictTx). The clear of an issue's generation deletes its step verdicts by Issue
+	// (record's clearGeneration), so a step verdict stands only in the run that gave it.
+	Issue   string
 	Task    string
 	Step    int
 	Verdict VerdictWord
@@ -355,8 +358,8 @@ func SideReviewerTx(ctx context.Context, tx pgx.Tx, repository ghrepo.Repository
 }
 
 // RecordVerdictTx records a session's verdict on a pull request at a head and answers the row's
-// id. A Legion issue's step verdict names the step it is of, and the side reviewer's names none,
-// or the write refuses it.
+// id. A Legion issue's step verdict names its issue and the step it is of, and the side reviewer's
+// names neither, or the write refuses it.
 func RecordVerdictTx(ctx context.Context, tx pgx.Tx, v Verdict) (int64, error) {
 	what := fmt.Sprintf("the verdict on %s#%d at %s", v.Repository, v.Number, v.Head)
 	if err := validPullRequestRow(what, v.Repository, v.Number, v.Head, v.RecordedAt); err != nil {
@@ -368,29 +371,29 @@ func RecordVerdictTx(ctx context.Context, tx pgx.Tx, v Verdict) (int64, error) {
 	if v.Session == "" {
 		return 0, fmt.Errorf("%s needs the session that gave it", what)
 	}
-	if v.Task == "" && v.Step != 0 || v.Task != "" && v.Step < 1 {
-		return 0, fmt.Errorf("%s names the step %q/%d: a Legion issue's step verdict names the task and the step, from 1, of its review step, and the side reviewer's verdict names no step",
-			what, v.Task, v.Step)
+	if v.Task == "" && (v.Issue != "" || v.Step != 0) || v.Task != "" && (v.Issue == "" || v.Step < 1) {
+		return 0, fmt.Errorf("%s names the step %q/%q/%d: a Legion issue's step verdict names the issue, the task and the step, from 1, of its review step, and the side reviewer's verdict names no step",
+			what, v.Issue, v.Task, v.Step)
 	}
-	var task, step any
+	var issue, task, step any
 	if v.Task != "" {
-		task, step = v.Task, v.Step
+		issue, task, step = v.Issue, v.Task, v.Step
 	}
-	return insertID(ctx, tx, what, `insert into verdicts (repository, number, head, task, step, verdict, session, recorded_at)
-		values ($1, $2, $3, $4, $5, $6, $7, $8) returning id`,
-		v.Repository.String(), v.Number, v.Head, task, step, string(v.Verdict), v.Session, v.RecordedAt)
+	return insertID(ctx, tx, what, `insert into verdicts (repository, number, head, issue, task, step, verdict, session, recorded_at)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id`,
+		v.Repository.String(), v.Number, v.Head, issue, task, step, string(v.Verdict), v.Session, v.RecordedAt)
 }
 
 // verdictColumns are the columns scanVerdict reads, in its order: a row of no step, the side
-// reviewer's, reads its task and step as "" and 0.
-const verdictColumns = `id, repository, number, head, coalesce(task, ''), coalesce(step, 0), verdict, session, recorded_at`
+// reviewer's, reads its issue, task and step as "", "" and 0.
+const verdictColumns = `id, repository, number, head, coalesce(issue, ''), coalesce(task, ''), coalesce(step, 0), verdict, session, recorded_at`
 
 // scanVerdict reads the row the query answers (verdictColumns), and whether it answers one; what
 // names the verdict in a failure.
 func scanVerdict(row pgx.Row, what string) (Verdict, bool, error) {
 	var v Verdict
 	var stored, word string
-	err := row.Scan(&v.ID, &stored, &v.Number, &v.Head, &v.Task, &v.Step, &word, &v.Session, &v.RecordedAt)
+	err := row.Scan(&v.ID, &stored, &v.Number, &v.Head, &v.Issue, &v.Task, &v.Step, &word, &v.Session, &v.RecordedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Verdict{}, false, nil
 	}

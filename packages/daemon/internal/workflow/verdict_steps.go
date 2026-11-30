@@ -17,15 +17,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The verdicts of an issue's review steps (spec R4, R5). Each step of the type review
-// (plan.TypeReview) - in this release the reviewer's and the owner's acceptance
-// (plan.BuiltinRoles) - gives its verdict at a head: the reviewer with its completion of
-// reviewing, the owner with its sign_off (approve) or its request_backward_move out of accepting
-// (changes), and the agent of a step that has passed with review_verdict at a head the pull
-// request moved to after it (reviewVerdict). The daemon takes each only from the claim the step's
-// record names (stepCallerRefusal, stepOfAgent) and records it as that step's verdict at that head
-// (store.Verdict, keyed by the step's task and place), which the writer of legion-verdict reads
-// (VerdictSteps, and the daemon's legionInputs).
+// The verdicts of an issue's review steps. Each step of the type review (plan.TypeReview) - the
+// reviewer's and the owner's acceptance among Legion's own roles (plan.BuiltinRoles) - gives its
+// verdict at a head: the reviewer with its completion of reviewing, the owner with its sign_off
+// (approve) or its request_backward_move out of accepting (changes), and the agent of a step that
+// has passed with review_verdict at a head the pull request moved to after it (reviewVerdict). The
+// daemon takes each only from the claim the step's record names (stepCallerRefusal, stepOfAgent)
+// and records it as that step's verdict at that head (store.Verdict, keyed by the issue and the
+// step's task and place), which the writer of legion-verdict reads (VerdictSteps, and the daemon's
+// legionInputs). The clear of the issue's generation deletes them with the round's decision, so a
+// later run of the issue reviews its work again (record's clearGeneration).
 
 // VerdictStep is one step of the task a Legion issue's run walks, as the writer of legion-verdict
 // reads it (the daemon's legionInputs): its place, which keys a review step's verdict
@@ -241,6 +242,6 @@ func (e *Engine) recordVerdict(ctx context.Context, tx pgx.Tx, issue string, pr 
 		return err
 	}
 	_, err = store.RecordVerdictTx(ctx, tx, store.Verdict{Repository: repository, Number: pr.Number, Head: commit,
-		Task: place.Task, Step: place.Place, Verdict: store.VerdictWord(word), Session: string(by), RecordedAt: e.now()})
+		Issue: issue, Task: place.Task, Step: place.Place, Verdict: store.VerdictWord(word), Session: string(by), RecordedAt: e.now()})
 	return err
 }

@@ -11,7 +11,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // A clear of a generation is handed the forget it runs over the decisions kept on the issues it
@@ -287,5 +289,63 @@ func TestTheClearsSelectOfChangesRequestsNamesTheRowsChangesRequestAccepts(t *te
 	if !maps.Equal(named, accepted) {
 		t.Fatalf("the clear's select names the rows %v and ChangesRequest accepts %v of the %d queued, "+
 			"want the same rows: one rule says which rows hold a changes request", named, accepted, queued)
+	}
+}
+
+// A clear of a generation ends the run its review steps' verdicts are of (store.Verdict): the clear
+// of one issue deletes that issue's step verdicts, and the clear of a tree those of every issue of
+// it, a member among them, which keeps its own generation while its root takes a new one. The step
+// verdicts of another tree's issue, and the side reviewer's verdict, which is of no issue, stand.
+func TestAClearDeletesTheStepVerdictsOfTheIssuesItClears(t *testing.T) {
+	ctx := context.Background()
+	records := NewStore()
+	st := migratedStore(t)
+	at := time.Date(2026, 11, 30, 18, 0, 0, 0, time.UTC)
+	const root, child, other = "LEGION-320", "LEGION-321", "LEGION-322"
+	parent := root
+	issues := []Issue{
+		{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION",
+			Title: "Root", Phase: phase.Reviewing, Generation: 2, Status: "in_progress", Rank: "U"},
+		{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION",
+			Title: "Child", Parent: &parent, Phase: phase.Accepting, Generation: 1, Status: "in_progress", Rank: "V"},
+		{Key: other, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: other, Project: "LEGION",
+			Title: "Another tree", Phase: phase.Reviewing, Generation: 1, Status: "in_progress", Rank: "W"},
+	}
+	widgets := ghrepo.MustParse("acme/widgets")
+	inTx(t, st, func(tx pgx.Tx) {
+		for i, issue := range issues {
+			must(t, records.PutIssue(ctx, tx, issue))
+			_, err := store.RecordVerdictTx(ctx, tx, store.Verdict{Repository: widgets, Number: 50 + i, Head: "head", Issue: issue.Key,
+				Task: "default", Step: 4, Verdict: store.VerdictApprove, Session: "reviewer", RecordedAt: at})
+			must(t, err)
+		}
+		_, err := store.RecordVerdictTx(ctx, tx, store.Verdict{Repository: widgets, Number: 90, Head: "head", Verdict: store.VerdictApprove,
+			Session: "ses-side", RecordedAt: at})
+		must(t, err)
+	})
+	standing := func() []string {
+		t.Helper()
+		var of []string
+		inTx(t, st, func(tx pgx.Tx) {
+			rows, err := tx.Query(ctx, `select coalesce(issue, 'no issue') from verdicts order by id`)
+			must(t, err)
+			of, err = pgx.CollectRows(rows, pgx.RowTo[string])
+			must(t, err)
+		})
+		return of
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		_, err := records.ClearGeneration(ctx, tx, issues[1], forgetNothing)
+		must(t, err)
+	})
+	if got, want := standing(), []string{root, other, "no issue"}; !slices.Equal(got, want) {
+		t.Fatalf("the verdicts after the clear of %s are of %v, want %v: the child's alone go", child, got, want)
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		_, err := records.ClearTreeGeneration(ctx, tx, root, forgetNothing)
+		must(t, err)
+	})
+	if got, want := standing(), []string{other, "no issue"}; !slices.Equal(got, want) {
+		t.Fatalf("the verdicts after the clear of tree %s are of %v, want %v: another tree's and the side reviewer's stand", root, got, want)
 	}
 }

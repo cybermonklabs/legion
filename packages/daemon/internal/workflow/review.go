@@ -1380,14 +1380,19 @@ func toldFinding(r round) record.StuckTold {
 //
 // The switch also names the head whose verdict a fact can change, which has legion-verdict written
 // before any read (Config.WriteVerdict, askVerdictWrite): the reviewer's verdict, at the commit its
-// completion of reviewing names, and a review step's verdict past review, at the commit it names
-// (reviewVerdict). A webhook's review of a verdict repository's head asks for that write in the
-// daemon's own handler of the facts a verdict reads, which runs before this engine (the daemon's
-// verdictFacts). Two more facts ask for it in their own handlers, and owe no read, since nothing
-// GitHub answers waits on them: the owner's acceptance, at the head it names (recordAcceptance),
-// and a check state at the head the pull request stands at (checkState). A push writes nothing on
-// the head it makes: a check run belongs to one commit, so the new head has no legion-verdict until
-// every step's pass names it (spec R4).
+// completion of reviewing names where that commit is the head the record holds, and a review
+// step's verdict past review, at the commit it names, which the workflow holds to that head
+// (reviewVerdict). A completion's commit is the code its reviewer read, and the round's decision at
+// a commit the record has not reached stands once the pull request arrives there, so the round and
+// the step's verdict take any commit; but a verdict decides only the head the pull request stands
+// at, and a write at another commit would put legion-verdict on a commit no pull request of the
+// issue stands at, the base's tip among them. A webhook's review of a verdict repository's head
+// asks for that write in the daemon's own handler of the facts a verdict reads, which runs before
+// this engine (the daemon's verdictFacts). Two more facts ask for it in their own handlers, and owe
+// no read, since nothing GitHub answers waits on them: the owner's acceptance, at the head it names
+// (recordAcceptance), and a check state at the head the pull request stands at (checkState). A push
+// writes nothing on the head it makes: a check run belongs to one commit, so the new head has no
+// legion-verdict until every step's pass names it.
 //
 // It reads the pull request's row alone (pullRequestRow, pullRequestRowByBranch): it writes
 // nothing of the record and reads none of what it remembers of its settled heads.
@@ -1426,7 +1431,9 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 		if fact.Verdict != "" {
 			verdict = fact.Commit
 		}
-		pr, err = e.store.PullRequestRow(ctx, tx, fact.Issue)
+		if pr, err = e.store.PullRequestRow(ctx, tx, fact.Issue); pr != nil && pr.HeadSHA != verdict {
+			verdict = ""
+		}
 	case intake.ReviewVerdict:
 		// The verdict past review is the verdict of the head it names (reviewVerdict). It moves no
 		// phase and changes nothing GitHub answers, so it owes no read.
