@@ -157,12 +157,19 @@ func backendAlive(t *testing.T, observer *pgx.Conn, pid int32) bool {
 // backendStart is the backend pid's backend_start, as a refusal prints it.
 func backendStart(t *testing.T, observer *pgx.Conn, pid int32) string {
 	t.Helper()
-	var started time.Time
+	return sessionOf(t, observer, pid).start.UTC().Format(time.RFC3339)
+}
+
+// sessionOf is the backend pid's session as the hold records one: its pid and its backend_start,
+// read from pg_stat_activity.
+func sessionOf(t *testing.T, observer *pgx.Conn, pid int32) sessionID {
+	t.Helper()
+	session := sessionID{pid: pid}
 	if err := observer.QueryRow(context.Background(), `select backend_start from pg_stat_activity where pid = $1`,
-		pid).Scan(&started); err != nil {
+		pid).Scan(&session.start); err != nil {
 		t.Fatalf("read backend %d's start: %v", pid, err)
 	}
-	return started.UTC().Format(time.RFC3339)
+	return session
 }
 
 // terminateBackend ends the backend pid through pg_terminate_backend and waits for it to have
@@ -456,11 +463,13 @@ func TestACheckWaitsOutItsOwnEarlierSession(t *testing.T) {
 	testwait.Eventually(t, "the earlier session to wait on the key", func() bool {
 		return waitsOnLock(t, observer, serverPID(earlier))
 	})
-	// The earlier session stands for the hold's own session the server has yet to end: the hold
-	// records its server pid as the one it took the key on, and its own session ends.
+	// The earlier session stands for a session of the hold's own the server has yet to end: the
+	// hold records its server pid and backend_start as a session it dialled, and its own session
+	// ends.
+	earlierSession := sessionOf(t, observer, serverPID(earlier))
 	hold.mu.Lock()
 	_ = hold.conn.Close(context.Background())
-	hold.serverPID = serverPID(earlier)
+	hold.own = append(hold.own, earlierSession)
 	hold.mu.Unlock()
 	if err := testwait.Receive(t, "the earlier session to take the key", waited); err != nil {
 		t.Fatalf("the earlier session's wait for the key: %v", err)
@@ -488,6 +497,89 @@ func TestACheckWaitsOutItsOwnEarlierSession(t *testing.T) {
 	if got := keyHolder(t, observer, "LEGION"); got != outcome.ServerPID || got != hold.ServerPID() {
 		t.Errorf("the key is held by backend %d, want the hold's new session %d", got, outcome.ServerPID)
 	}
+}
+
+func TestACheckTellsItsOwnSessionByItsPidAndItsStart(t *testing.T) {
+	t.Parallel()
+	t.Run("a holder with the recorded pid and another backend_start is another daemon's", func(t *testing.T) {
+		t.Parallel()
+		st := emptyStore(t)
+		observer := otherSession(t, st, "legion store test observer")
+		hold := takeHeld(t, st, "LEGION", holderOptions())
+		terminateBackend(t, observer, hold.ServerPID())
+		const foreignName = "legion store test foreign session"
+		foreign := otherSession(t, st, foreignName)
+		if !tryKey(t, foreign, "LEGION") {
+			t.Fatal("the foreign session did not take the key the hold's ended session let go")
+		}
+		// The server gave the foreign session a pid the hold recorded, for a session of its own that
+		// started an hour earlier and has ended, and that took the key last.
+		taken := sessionOf(t, observer, serverPID(foreign))
+		hold.mu.Lock()
+		hold.own = []sessionID{{pid: taken.pid, start: taken.start.Add(-time.Hour)}}
+		hold.serverPID = taken.pid
+		hold.mu.Unlock()
+
+		_, err := check(t, hold)
+		if !errors.Is(err, ErrProjectLost) {
+			t.Fatalf("the check answered %v, want ErrProjectLost", err)
+		}
+		if !strings.Contains(err.Error(), foreignName) {
+			t.Errorf("the loss does not name the foreign session %q: %s", foreignName, err)
+		}
+		var lost *ProjectLostError
+		if !errors.As(err, &lost) || lost.Holder.ServerPID != taken.pid || lost.Holder.ApplicationName != foreignName {
+			t.Errorf("the loss names %+v, want the foreign session %d %q", lost, taken.pid, foreignName)
+		}
+	})
+	t.Run("a session the hold dialled and recorded, whose take answer it never read, is its own", func(t *testing.T) {
+		t.Parallel()
+		st := emptyStore(t)
+		observer := otherSession(t, st, "legion store test observer")
+		hold := takeHeld(t, st, "LEGION", holderOptions())
+		terminateBackend(t, observer, hold.ServerPID())
+		// The hold dials and records a session, and the key is taken on it outside take, as a take
+		// whose answer is lost takes it: the hold's conn and serverPID stay its ended session's.
+		dialling, cancel := context.WithTimeout(context.Background(), checkBound)
+		defer cancel()
+		hold.mu.Lock()
+		dialled, err := hold.dial(dialling)
+		hold.mu.Unlock()
+		if err != nil {
+			t.Fatalf("dial a session of the hold: %v", err)
+		}
+		t.Cleanup(func() {
+			ctx, cancel := testwait.TeardownContext(t)
+			defer cancel()
+			_ = dialled.Close(ctx)
+		})
+		if !tryKey(t, dialled, "LEGION") {
+			t.Fatal("the dialled session did not take the key the hold's ended session let go")
+		}
+
+		outcome, err := check(t, hold)
+		if err != nil {
+			t.Fatalf("the check while the dialled session holds the key answered %v, want no error", err)
+		}
+		if outcome.State != ProjectCheckOwnEarlierSession || outcome.ServerPID != serverPID(dialled) {
+			t.Fatalf("the check answered %+v, want a wait for the dialled session %d", outcome, serverPID(dialled))
+		}
+
+		pid := serverPID(dialled)
+		closing, cancelClose := context.WithTimeout(context.Background(), checkBound)
+		defer cancelClose()
+		if err := dialled.Close(closing); err != nil {
+			t.Fatalf("end the dialled session: %v", err)
+		}
+		testwait.Eventually(t, "the dialled session's backend to end", func() bool { return !backendAlive(t, observer, pid) })
+		outcome, err = check(t, hold)
+		if err != nil {
+			t.Fatalf("the check once the dialled session ended answered %v", err)
+		}
+		if outcome.State != ProjectCheckTakenAgain {
+			t.Fatalf("the check once the dialled session ended answered %+v, want the key taken again", outcome)
+		}
+	})
 }
 
 func TestACheckThatFindsItsProjectTakenNamesTheNewHolder(t *testing.T) {

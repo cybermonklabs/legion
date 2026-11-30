@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -82,6 +83,14 @@ type ProjectLockOptions struct {
 // advisory lock outlives the transaction it was taken in, and PostgreSQL takes it, frees it and
 // sets the session's name and idle bound in a read-only transaction. Its methods are safe for
 // concurrent use: mu guards the session.
+//
+// The hold tells its own sessions from another daemon's by each session's server pid and
+// backend_start, which it reads right after each dial, before any take runs on that session
+// (dial), and keeps until a read of pg_stat_activity shows that session ended (own). A check whose
+// take is refused by a holder whose pid and backend_start the hold recorded waits for the server to
+// end that session; any other holder is another daemon's (Check). A pid alone does not tell them
+// apart: the server gives a pid again to a later session, and a take whose answer is lost leaves a
+// session whose pid the hold never read.
 type ProjectLock struct {
 	project       string
 	pid           int
@@ -98,22 +107,29 @@ type ProjectLock struct {
 	conn *pgx.Conn
 	// key is the project's key, as the server hashed it at the take.
 	key int64
-	// serverPID is the backend pid of the last session that took the key. A check that finds the
-	// key held by that backend waits for the server to end it rather than reading it as another
-	// daemon's (Check).
+	// serverPID is the backend pid of the last session that took the key, which ServerPID, a
+	// check's outcome and the logs give. It decides nothing: a check tells the hold's own sessions
+	// by own.
 	serverPID int32
+	// own is the server pid and backend_start of each session the hold dialled that no read of
+	// pg_stat_activity has yet shown ended: each dial records its session's before any take runs on
+	// it, and drops those pg_stat_activity no longer shows (dial). A check whose take is refused by
+	// one of them waits for the server to end it rather than reading it as another daemon's
+	// (Check).
+	own []sessionID
 	// boot is the daemon_boot row the session's name gives, 0 until NameBoot.
 	boot     int64
 	released bool
 }
 
 // TakeProject takes project's hold: it dials a session of its own from the pool's parsed
-// configuration, named for the holder, takes the project's key on it and keeps the session's
-// backend pid. On a server of PostgreSQL 14 or later the session carries options.IdleBound as its
-// idle_session_timeout; on an older server, or one whose version it cannot read, it sets none and
-// logs one warning that names the version as the server gave it. A key another session holds is
-// refused with a *ProjectHeldError (ErrProjectHeld) naming that session, and the dialled session
-// is closed. Every other failure, the dial's included, is returned as it is.
+// configuration, named for the holder, records the session's server pid and backend_start (dial),
+// takes the project's key on it and keeps the session's backend pid. On a server of PostgreSQL 14
+// or later the session carries options.IdleBound as its idle_session_timeout; on an older server,
+// or one whose version it cannot read, it sets none and logs one warning that names the version as
+// the server gave it. A key another session holds is refused with a *ProjectHeldError
+// (ErrProjectHeld) naming that session, and the dialled session is closed. Every other failure, the
+// dial's included, is returned as it is.
 func (s *Store) TakeProject(ctx context.Context, project string, options ProjectLockOptions) (*ProjectLock, error) {
 	if project == "" {
 		return nil, errors.New("store: take a project's hold: no project named")
@@ -192,10 +208,10 @@ const (
 	// ProjectCheckTakenAgain is a key the check took again on a new session, after the hold had
 	// lost its own.
 	ProjectCheckTakenAgain
-	// ProjectCheckOwnEarlierSession is a key held by the session the hold took it on before, which
-	// the server has yet to end; the next check tries again. The server ends that session at the
-	// latest at its idle bound, or at idle_in_transaction_session_timeout where it waits inside a
-	// transaction.
+	// ProjectCheckOwnEarlierSession is a key held by a session the hold dialled before, one whose
+	// server pid and backend_start it recorded, which the server has yet to end; the next check
+	// tries again. The server ends that session at the latest at its idle bound, or at
+	// idle_in_transaction_session_timeout where it waits inside a transaction.
 	ProjectCheckOwnEarlierSession
 	// ProjectCheckNotTaken is a hold with no session that holds the key, whose dial or take failed
 	// or did not answer within the check's bound; the next check tries again.
@@ -220,12 +236,15 @@ type ProjectCheckOutcome struct {
 // Check asks the hold's session, under ctx, which the caller bounds, whether pg_locks shows the
 // key granted to that session. A session that gives no answer within the bound, or answers that it
 // does not hold the key, is lost: the check closes it, dials a new one and takes the key again
-// (ProjectCheckTakenAgain). A take refused by the session the hold took the key on before is
-// waited for (ProjectCheckOwnEarlierSession), and a dial or a take that fails is left to the next
-// check (ProjectCheckNotTaken); a check that begins with no session goes straight to the dial. A
-// take refused by any other session is answered as a *ProjectLostError (ErrProjectLost) naming
-// that session, with an outcome whose State is zero and whose Loss says why the check read its
-// session as lost. A check after Release answers an error and does nothing.
+// (ProjectCheckTakenAgain). A take refused by a session the hold dialled before, one whose server
+// pid and backend_start it recorded (own), is waited for (ProjectCheckOwnEarlierSession), and a
+// dial or a take that fails is left to the next check (ProjectCheckNotTaken); a check that begins
+// with no session goes straight to the dial. A take refused by any other session, one with a pid
+// the hold recorded and another backend_start included, is answered as a *ProjectLostError
+// (ErrProjectLost) naming that session, with an outcome whose State is zero and whose Loss says why
+// the check read its session as lost. A pid alone does not tell the two apart: the server gives a
+// pid again to a later session, and a take whose answer is lost leaves a session whose pid the hold
+// never read. A check after Release answers an error and does nothing.
 func (h *ProjectLock) Check(ctx context.Context) (ProjectCheckOutcome, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -255,7 +274,7 @@ func (h *ProjectLock) Check(ctx context.Context) (ProjectCheckOutcome, error) {
 	switch {
 	case !errors.As(err, &refused):
 		return ProjectCheckOutcome{State: ProjectCheckNotTaken, Loss: loss, NotTaken: err}, nil
-	case refused.Holder.ServerPID == h.serverPID:
+	case h.owns(sessionID{pid: refused.Holder.ServerPID, start: refused.Holder.ServerStarted}):
 		return ProjectCheckOutcome{State: ProjectCheckOwnEarlierSession, ServerPID: refused.Holder.ServerPID, Loss: loss}, nil
 	default:
 		return ProjectCheckOutcome{Loss: loss}, &ProjectLostError{Project: h.project, Holder: refused.Holder}
@@ -270,6 +289,11 @@ func (h *ProjectLock) holdsKey(ctx context.Context, tx pgx.Tx) (bool, error) {
 		return false, fmt.Errorf("read whether the session holds project %s's key: %w", h.project, err)
 	}
 	return held, nil
+}
+
+// owns reports whether session is one the hold dialled and recorded (own).
+func (h *ProjectLock) owns(session sessionID) bool {
+	return slices.ContainsFunc(h.own, session.is)
 }
 
 // Release lets the project go: it runs pg_advisory_unlock on the hold's session, which frees the
@@ -328,18 +352,29 @@ type heldSession struct {
 	idleBound bool
 }
 
-// take dials a session for the hold under ctx, named for the holder (name), and takes the
-// project's key on it, with the idle bound on a server that has one (idleBoundSupported). A key
-// another session holds is answered as a *ProjectHeldError naming that session. A key whose
-// holder has ended by the time the take reads it is tried again, up to holderReads tries in all,
-// each in a transaction of its own, since a transaction reads pg_stat_activity once. Every session
-// that did not take the key is closed.
+// sessionID names one server session: its backend pid and its backend_start, as pg_stat_activity
+// shows them. The server gives a pid again to a later session, so a pid alone names no one session.
+type sessionID struct {
+	pid   int32
+	start time.Time
+}
+
+// is reports whether id and other name the same session: the same pid, and backend_starts that are
+// the same moment.
+func (id sessionID) is(other sessionID) bool {
+	return id.pid == other.pid && id.start.Equal(other.start)
+}
+
+// take dials a session for the hold under ctx (dial), which records the session's server pid and
+// backend_start before any take runs on it, and takes the project's key on it, with the idle bound
+// on a server that has one (idleBoundSupported). A key another session holds is answered as a
+// *ProjectHeldError naming that session. A key whose holder has ended by the time the take reads
+// it is tried again, up to holderReads tries in all, each in a transaction of its own, since a
+// transaction reads pg_stat_activity once. Every session that did not take the key is closed.
 func (h *ProjectLock) take(ctx context.Context) (heldSession, error) {
-	config := h.config.Copy()
-	config.RuntimeParams["application_name"] = h.name()
-	conn, err := pgx.ConnectConfig(ctx, config)
+	conn, err := h.dial(ctx)
 	if err != nil {
-		return heldSession{}, fmt.Errorf("store: dial a session for project %s's hold: %w", h.project, err)
+		return heldSession{}, err
 	}
 	taken := heldSession{conn: conn, version: h.serverVersion(conn)}
 	idle := ""
@@ -366,6 +401,63 @@ func (h *ProjectLock) take(ctx context.Context) (heldSession, error) {
 	}
 	_ = conn.Close(ctx)
 	return heldSession{}, fmt.Errorf("store: project %s's key was held at each of %d takes, and its holder had ended by each read of it", h.project, holderReads)
+}
+
+// dial dials a session for the hold under ctx, named for the holder (name), and records its server
+// pid and backend_start in own before any take runs on it, so a check tells that session as the
+// hold's own even where the answer to a take on it is lost (readSessions). A read that fails
+// closes the session, and the dial fails with its error.
+func (h *ProjectLock) dial(ctx context.Context) (*pgx.Conn, error) {
+	config := h.config.Copy()
+	config.RuntimeParams["application_name"] = h.name()
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		return nil, fmt.Errorf("store: dial a session for project %s's hold: %w", h.project, err)
+	}
+	own, err := ReadOnly(ctx, conn, "read the server session of project "+h.project+"'s hold", h.readSessions)
+	if err != nil {
+		_ = conn.Close(ctx)
+		return nil, err
+	}
+	h.own = own
+	return conn, nil
+}
+
+// readSessions reads, in tx on a session the hold has just dialled, the hold's sessions as they
+// now stand: each recorded one that pg_stat_activity still shows with the same pid and
+// backend_start, then tx's own session. Every other recorded session has ended, so own keeps only
+// sessions still alive. A session of another role shows no backend_start, and is none of the
+// hold's, whose sessions all run as the pool's role.
+func (h *ProjectLock) readSessions(ctx context.Context, tx pgx.Tx) ([]sessionID, error) {
+	var dialled sessionID
+	if err := tx.QueryRow(ctx, `select pid, backend_start from pg_stat_activity where pid = pg_backend_pid()`).
+		Scan(&dialled.pid, &dialled.start); err != nil {
+		return nil, fmt.Errorf("read the server pid and backend_start of project %s's hold session: %w", h.project, err)
+	}
+	pids := make([]int32, len(h.own))
+	for i, id := range h.own {
+		pids[i] = id.pid
+	}
+	rows, err := tx.Query(ctx, `select pid, backend_start from pg_stat_activity
+		where pid = any($1::int4[]) and backend_start is not null`, pids)
+	if err != nil {
+		return nil, fmt.Errorf("read which sessions of project %s's hold are still alive: %w", h.project, err)
+	}
+	alive, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (sessionID, error) {
+		var id sessionID
+		err := row.Scan(&id.pid, &id.start)
+		return id, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read which sessions of project %s's hold are still alive: %w", h.project, err)
+	}
+	own := make([]sessionID, 0, len(h.own)+1)
+	for _, id := range h.own {
+		if slices.ContainsFunc(alive, id.is) {
+			own = append(own, id)
+		}
+	}
+	return append(own, dialled), nil
 }
 
 // takeRead is what one try of a take read: the key, whether the session took it, its backend
