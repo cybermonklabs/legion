@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import type { CaseKind, CaseRow } from "./build-corpus";
 import {
   answeredTime,
+  approvalTargetVersion,
   CannotRunError,
   type Corpus,
   cutTime,
@@ -784,7 +785,10 @@ async function drawCaseOf(
                 row,
                 issue,
                 documentId: first?.artifactId ?? null,
-                documentVersion: first?.requestedVersion ?? null,
+                documentVersion:
+                  row.kind === "approval" && first !== null
+                    ? approvalTargetVersion(first)
+                    : (first?.requestedVersion ?? null),
               },
               rule.options
             ),

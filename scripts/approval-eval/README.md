@@ -40,7 +40,7 @@ Those answers stay in ordinary issue history, explicitly marked as agent acts, b
 `snapshot.json`, `counts.json` and the build summary report dropped agent answers by kind.
 The draw separates whole issues into fit, report and anchor slices after the cut and a training set before it.
 Questions with owner words remain drawable when no option was selected or fewer than two were offered. A question with neither a selected option nor words is excluded and counted. Each slice reports the counts of word-labelled questions with no selected option, fewer than two offered options, and either condition.
-The never-decide classification cache is keyed on the definition's bytes.
+The never-decide classification cache is keyed on the definition's bytes and the document facts. Approval classification uses the active target version (or the original requested version for legacy rows); raw `requestedVersion` fields and anchor descriptors retain the reviewer's recorded handoff version.
 The reserve has ended, so no command needs `APPROVAL_EVAL_RESERVE`.
 
 `DISPATCH_URL` and `DISPATCH_TOKEN_FILE` configure read-only evidence collection.
