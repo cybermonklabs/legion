@@ -66,13 +66,8 @@ func refuseThreadPageAtCut(w http.ResponseWriter, r *http.Request) bool {
 func (s *server) issueAtTheCut(ctx context.Context, read *issueDetail, trees bool) error {
 	leaveOut(ctx, "/design_gates", "/"+model.ReferencedByCountKey)
 	leaveOut(ctx, "/pull_request")
-	leaveOutRouteReach(ctx, read.Route, "")
-	if issueClaimSession(read.Claim) != "" {
-		leaveOut(ctx, "/holder_state", "/last_seen", "/takeable_at")
-	}
-	if read.Components.Mode == "explicit" {
-		leaveOut(ctx, "/components/ids", "/components/unknown")
-	}
+	leaveOutIssueReach(ctx, read.Issue, "")
+	leaveOutComponentMembers(ctx, read.Components, "")
 	tasks, err := s.tasksAtTheCut(ctx, []string{read.Key})
 	if err != nil {
 		return err
@@ -94,12 +89,74 @@ func (s *server) issueAtTheCut(ctx context.Context, read *issueDetail, trees boo
 	return err
 }
 
+// issueV2AtTheCut completes GET /api/v2/issues/{key}'s answer at the cut ctx carries, as
+// issueAtTheCut completes GET /api/v1/issues/{key}'s, of the members the request's include names
+// (wants): it leaves out design_gates and referenced_by_count, which the read does not read at a
+// cut (readIssueParts), and of reach what the route roster gives now (leaveOutIssueReach), and
+// the members of an explicit component attachment (leaveOutComponentMembers). progress.tasks
+// follows decision 9 (tasksAtTheCut). The documents of artifacts, which the answer holds at
+// /artifacts, leave out the documents of an approval request whose newest event at the cut holds
+// none (approvalsAtTheCut), and the open asks what the records at the cut do not give of them
+// (asksV2AtTheCut). trees is whether the answer carries display trees. A request at no cut leaves
+// out nothing.
+func (s *server) issueV2AtTheCut(ctx context.Context, answer *issueReadV2, artifacts []model.Artifact, wants func(string) bool, trees bool) error {
+	if _, atCut := asof.CutFrom(ctx); !atCut {
+		return nil
+	}
+	if wants("design_gates") {
+		leaveOut(ctx, "/design_gates")
+	}
+	if wants("referenced_by_count") {
+		leaveOut(ctx, "/"+model.ReferencedByCountKey)
+	}
+	if wants("reach") {
+		leaveOutIssueReach(ctx, answer.Issue, "/reach")
+	}
+	leaveOutComponentMembers(ctx, answer.Issue.Components, "")
+	if answer.Progress != nil {
+		tasks, err := s.tasksAtTheCut(ctx, []string{answer.Key})
+		if err != nil {
+			return err
+		}
+		if counted, ok := tasks[answer.Key]; ok {
+			answer.Progress.Tasks = counted
+		}
+	}
+	approvalsAtTheCut(ctx, artifacts, "/artifacts")
+	if answer.OpenAsks == nil {
+		return nil
+	}
+	return s.asksV2AtTheCut(ctx, *answer.OpenAsks, elementsOf("/open_asks"), false, trees)
+}
+
+// leaveOutIssueReach names what an issue read at a cut leaves out of the issue's reach, which the
+// read holds at place ("" on /api/v1, at the top of the read, and /reach on /api/v2): the route
+// roster keeps no past state, so an issue with a route leaves out the route's reach
+// (leaveOutRouteReach), and one a session holds leaves out the holder's liveness. Each is null
+// without a route and without a session holder at any time.
+func leaveOutIssueReach(ctx context.Context, issue model.Issue, place string) {
+	leaveOutRouteReach(ctx, issue.Route, place)
+	if issueClaimSession(issue.Claim) != "" {
+		leaveOut(ctx, place+"/holder_state", place+"/last_seen", place+"/takeable_at")
+	}
+}
+
+// leaveOutComponentMembers names what an issue's answer at a cut leaves out of its component
+// attachment, components, at place: the members of an explicit attachment, its own or one it
+// inherits, which the present component model splits (reason M). An attachment of another mode
+// holds no member at any time.
+func leaveOutComponentMembers(ctx context.Context, components model.IssueComponents, place string) {
+	if components.Mode == "explicit" {
+		leaveOut(ctx, place+"/components/ids", place+"/components/unknown")
+	}
+}
+
 // issueSummariesAtTheCut completes the listing at the cut ctx carries, each issue at the place
-// that prefix and its index name in the answer ("" for an unpaged answer, "/issues" for a paged
-// one). The listing does not read the route roster: an issue with a route leaves out the route's
-// reach, which is null at any time for an issue with none. An issue with an explicit component
-// attachment leaves out its members, which the present component model splits. Progress follows
-// decision 9 (tasksAtTheCut).
+// that prefix and its index name in the answer ("" for /api/v1's unpaged answer, "/issues" for its
+// paged one, and "/items" for /api/v2's page). The listing does not read the route roster: an
+// issue with a route leaves out the route's reach, which is null at any time for an issue with
+// none. An issue with an explicit component attachment leaves out its members, which the present
+// component model splits (leaveOutComponentMembers). Progress follows decision 9 (tasksAtTheCut).
 func (s *server) issueSummariesAtTheCut(ctx context.Context, issues []model.IssueSummary, prefix string) error {
 	keys := make([]string, len(issues))
 	for index := range issues {
@@ -116,9 +173,7 @@ func (s *server) issueSummariesAtTheCut(ctx context.Context, issues []model.Issu
 			issues[index].Progress.Tasks = counted
 		}
 		leaveOutRouteReach(ctx, issues[index].Route, at)
-		if issues[index].Components.Mode == "explicit" {
-			leaveOut(ctx, at+"/components/ids", at+"/components/unknown")
-		}
+		leaveOutComponentMembers(ctx, issues[index].Components, at)
 	}
 	return nil
 }

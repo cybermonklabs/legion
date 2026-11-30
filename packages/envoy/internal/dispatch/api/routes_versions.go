@@ -38,9 +38,8 @@ import (
 
 // routeVersions is which versions of the API serve a routeRow. Its zero value is both. A route
 // only /api/v1 serves is no routeRow: it is a route file's declaration, which names its successor
-// unless testdata/v1-awaiting-v2-routes.txt holds it (a route a merge on main added after
-// /api/v2's freeze, which names none until its /api/v2 route lands), and the frozen list
-// testdata/v1-only-routes.txt holds it (TestAV1OnlyRowOutsideTheFrozenListFails).
+// (routes() refuses one that names none), and the frozen list testdata/v1-only-routes.txt holds it
+// (TestAV1OnlyRowOutsideTheFrozenListFails).
 type routeVersions int
 
 const (
@@ -68,8 +67,8 @@ func versionPrefix(version apiVersion) string {
 // Section (a) predates the
 // rows main added after c8a44f97, #4103's near-copy rows and the later routes listed in
 // testdata/v1-only-routes.txt, and the map's later section "Rows other work added before the
-// server change merged" names the route for some of them. A post-freeze row, which
-// testdata/v1-awaiting-v2-routes.txt lists, names no successor until its /api/v2 route lands.
+// server change merged" names the route for some of them. A row a merge on main added after
+// /api/v2's freeze names the /api/v2 route added for it later (R3 of dispatch://INFRA-6278/spec).
 //
 // A `{name}` in Query, and on the right of a Path binding, is filled from the v1 request: its path
 // value of that name, or, where the v1 pattern holds no such wildcard, its query value of that
@@ -514,11 +513,13 @@ type apiRoute struct {
 	// header names (linkSuccessor): a route file's Successor, the /api/v2 mount of a routeRow served
 	// in both versions, a test hook's /api/v2/_test path. Zero on every /api/v2 route.
 	Successor successor
-	// ResultsScope is true on the routes a results token may call, the route files whose
-	// declaration states it (routeDecl.ResultsScope), and on no other: no routeRow states it, so
-	// a results token is refused on every /api/v2 route. The limited-token gate reads it
-	// (refuseLimitedToken), so such a token is refused on every other route of both versions
-	// before the route does anything.
+	// ResultsScope is true on the routes a results token may call: the /api/v1 route files whose
+	// declaration states it (routeDecl.ResultsScope) and the /api/v2 route each of them has as its
+	// Successor, which applyResultsPolicy stamps as the table is built (results_policy.go), and no
+	// other. The limited-token gate reads it (refuseLimitedToken), so such a token is refused on
+	// every other route of both versions before the route does anything, and register wraps a
+	// /api/v2 row that states it in the check that holds every other credential off it
+	// (gateResultsScope).
 	ResultsScope bool
 	// ApproveOnly is true on the /api/v1 routes the approve list names (approveList) and on
 	// the /api/v2 route each of them has as its Successor, and on no other: the limited-token gate

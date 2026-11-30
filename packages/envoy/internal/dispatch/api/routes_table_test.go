@@ -486,6 +486,67 @@ func TestTheInboxRouteDescriptionStatesTheRule(t *testing.T) {
 	}
 }
 
+// TestTheV2AskSortSaysItOrdersByTheResolvedPriority: the sort=priority clause of GET /api/v2/asks's
+// description says the order is the priority each ask's issue resolves to, in every state, in the
+// words of GET /api/v1/inbox's description, whose order it is (R9 of dispatch://INFRA-6278/spec),
+// and no longer says the issue's own priority. This is a test of its own for the reason
+// TestTheInboxRouteDescriptionStatesTheRule gives.
+func TestTheV2AskSortSaysItOrdersByTheResolvedPriority(t *testing.T) {
+	t.Parallel()
+	descriptions := map[string]string{}
+	for _, route := range (&server{}).routes() {
+		descriptions[route.Method+" "+route.Pattern] = route.Description
+	}
+	const resolved = "the priority the ask's issue resolves to (its own, else that of the nearest issue above it that has one; none last)"
+	if inbox := descriptions["GET /api/v1/inbox"]; !strings.Contains(inbox, resolved) {
+		t.Fatalf("GET /api/v1/inbox does not say %q, the words GET /api/v2/asks's sort takes: %s", resolved, inbox)
+	}
+	description, mounted := descriptions["GET /api/v2/asks"]
+	if !mounted {
+		t.Fatal("the table mounts no GET /api/v2/asks")
+	}
+	_, clause, found := strings.Cut(description, "sort=priority (")
+	clause, _, _ = strings.Cut(clause, " or created_at")
+	if !found {
+		t.Fatalf("GET /api/v2/asks names no sort=priority: %s", description)
+	}
+	for _, says := range []string{resolved, "in every state"} {
+		if !strings.Contains(clause, says) {
+			t.Errorf("GET /api/v2/asks's sort=priority clause does not say %q: %s", says, clause)
+		}
+	}
+	if stale := "the issue's priority, unset last"; strings.Contains(description, stale) {
+		t.Errorf("GET /api/v2/asks says %q, the issue's own priority, which sort=priority no longer orders by: %s", stale, description)
+	}
+}
+
+// TestTheV2MeDescriptionSaysWhenOriginsIsAbsent: GET /api/v2/me's description says what its
+// origins member holds - the server's origins as GET /auth/whoami names them, the canonical origin
+// first, then each served and each former address - and that the member is absent where the server
+// is configured with neither DISPATCH_SERVED_ORIGINS nor DISPATCH_FORMER_ORIGINS, which is why the
+// /api/v2 document marks it optional (R10 of dispatch://INFRA-6278/spec). This is a test of its own
+// for the reason TestTheInboxRouteDescriptionStatesTheRule gives.
+func TestTheV2MeDescriptionSaysWhenOriginsIsAbsent(t *testing.T) {
+	t.Parallel()
+	descriptions := map[string]string{}
+	for _, route := range (&server{}).routes() {
+		descriptions[route.Method+" "+route.Pattern] = route.Description
+	}
+	description, mounted := descriptions["GET /api/v2/me"]
+	if !mounted {
+		t.Fatal("the table mounts no GET /api/v2/me")
+	}
+	for _, says := range []string{
+		"origins is the origins this Dispatch answers at and reads dashboard links of, as GET /auth/whoami names them",
+		"the canonical origin (DISPATCH_SERVER_URL), then each served address (DISPATCH_SERVED_ORIGINS) and each former address (DISPATCH_FORMER_ORIGINS)",
+		"absent where the server is configured with neither DISPATCH_SERVED_ORIGINS nor DISPATCH_FORMER_ORIGINS",
+	} {
+		if !strings.Contains(description, says) {
+			t.Errorf("GET /api/v2/me does not say %q: %s", says, description)
+		}
+	}
+}
+
 // TestEveryIDRouteIsNamed: every route whose pattern carries {id} or {block_id} says in its ID
 // what that id names — a kind whose prefix is resolved into it and the 404 that route answers for
 // an id it does not hold, or a reason it resolves none — and no route whose pattern carries no id

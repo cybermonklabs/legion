@@ -178,6 +178,9 @@ func TestV2Retries(t *testing.T) {
 		{"an ask's follower by any caller", "/asks/{id}/followers/{session_id}", func(t *testing.T) (tourRequest, tourCaller) {
 			return tourRequest{Path: map[string]string{"id": tour.ask(t, tour.issue(t)), "session_id": tourSession}, As: alice}, bob
 		}},
+		{"a comment thread's follower by any caller", "/comments/{id}/followers/{session_id}", func(t *testing.T) (tourRequest, tourCaller) {
+			return tourRequest{Path: map[string]string{"id": tour.comment(t, tour.issue(t)), "session_id": tourSession}, As: alice}, bob
+		}},
 		{"an architecture source by any caller", "/projects/{key}/architecture-sources/{owner}/{repo}", func(t *testing.T) (tourRequest, tourCaller) {
 			owner, name, _ := strings.Cut(tour.architectureRepo(t), "/")
 			return tourRequest{

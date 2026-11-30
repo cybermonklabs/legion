@@ -22,7 +22,7 @@ func init() {
 		"/artifacts/{id}/events", "/artifacts/{id}/reviews", "/artifacts/{id}/subscribers", "/artifacts/{id}/versions/{number}",
 		"/block-links", "/broadcasts", "/broadcasts/{id}", "/credential-requests", "/credential-grants", "/deploys", "/machine-logins",
 		"/handoffs/{id}", "/issues", "/issues/{key}/collaborators", "/issues/{key}/coverage",
-		"/issues/{key}/decisions", "/issues/{key}/references", "/issues/{key}/steps",
+		"/issues/{key}/decisions", "/issues/{key}/handoffs/bodies", "/issues/{key}/references", "/issues/{key}/steps",
 		"/me/agent-tokens", "/me/answers", "/near-copy-checks/{id}", "/priorities", "/projects/{key}/architecture",
 		"/projects/{key}/architecture-sources", "/projects/{key}/legion/board", "/projects/{key}/legion/daemon",
 		"/projects/{key}/plans", "/reference-targets", "/settings/delivery", "/settings/new-issue", "/users",
@@ -35,6 +35,7 @@ func init() {
 	copyRead("/artifacts/{id}/changes", "/artifacts/{id}/changes", "/artifacts/$notes/changes?version_from=1&version_to=2")
 	copyRead("/artifacts/{id}/comments", "/artifacts/{id}/comments", "")
 	copyRead("/artifacts/{id}/references", "/artifacts/{id}/references", "/artifacts/$spec/references?direction=out")
+	copyRead("/artifacts/{id}/spec-form", "/artifacts/{id}/spec-form", "/artifacts/$notes/spec-form?version=1")
 	copyRead("/block-schema", "/schema/blocks", "/block-schema")
 	copyRead("/ci-reconcile-passes", "/ci-reconcile/passes", "/ci-reconcile-passes")
 	copyRead("/comments/{id}", "/comments/{id}", "/comments/$comment?include=blocks")
@@ -69,6 +70,8 @@ func init() {
 	copyRead("/search-coverage", "/search/coverage", "/search-coverage")
 	copyRead("/projects/{key}/issues", "/issues", "/projects/$project/issues")
 	copyRead("/projects/{key}/near-copy-checks", "/near-copy-checks", "/projects/$project/near-copy-checks")
+	copyRead("/projects/{key}/spec-check-results", "/projects/{key}/results",
+		"/projects/$project/spec-check-results?commit=0123456789abcdef0123456789abcdef01234567")
 	copyRead("/references", "/references", "/references?to=$issueRef&after=0")
 	copyRead("/related-check-stats", "/related-checks", "/related-check-stats")
 	copyRead("/search-results", "/search/results", "/search-results?q=drive")

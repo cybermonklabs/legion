@@ -15,7 +15,6 @@ import (
 	"net/url"
 	"regexp"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -114,10 +113,11 @@ type Deps struct {
 	// request writes is read as the reference its page names.
 	Origins text.Origins
 	Docs    docs.API
-	// WhoamiOrigins is the server's origins as GET /api/v1/whoami names them: the router's one
-	// origin table's list (routes: hostOrigins.origins), the list GET /auth/whoami names, so the
-	// dispatch command reads the list the page reads and the API keeps no copy of the settings it
-	// is built from. nil, where neither list is set or no router built the API, names none.
+	// WhoamiOrigins is the server's origins as GET /api/v1/whoami and GET /api/v2/me name them: the
+	// router's one origin table's list (routes: hostOrigins.origins), the list GET /auth/whoami
+	// names, so the dispatch command reads the list the page reads and the API keeps no copy of the
+	// settings it is built from. nil, where neither list is set or no router built the API, names
+	// none.
 	WhoamiOrigins []string
 	// Embedder embeds a search request's query for meaning search (LEGION-549), and its Identity
 	// is the only one search compares queries with (INFRA-393); nil means Dispatch has no
@@ -301,8 +301,8 @@ type DepsInput struct {
 	// former address keeps its target. Which address a request is answered at is the router's.
 	ServedOrigins []string
 	FormerOrigins []string
-	// WhoamiOrigins is the router's list of the origins GET /api/v1/whoami names; see
-	// Deps.WhoamiOrigins.
+	// WhoamiOrigins is the router's list of the origins GET /api/v1/whoami and GET /api/v2/me name;
+	// see Deps.WhoamiOrigins.
 	WhoamiOrigins []string
 	EnvoyURL      string
 	// EnvoyToken is the bearer the listener client sends (cmd/dispatch: ENVOY_TOKEN); empty sends
@@ -518,6 +518,10 @@ type server struct {
 	// answers (approveOnlyRefusalFor), built by register from the rows' approve stamps before any
 	// route's handler is.
 	approveRefusal string
+	// resultsRefusal is the message of every 403 RESULTS_ONLY_TOKEN the results route check
+	// answers (resultsOnlyRefusalFor), built by register from the rows' results stamps, both
+	// versions', before any route's handler is.
+	resultsRefusal string
 	// lifetime bounds every live socket and the loops that serve them: it is the process's own
 	// context, cancelled when the server is shutting down, so a deploy closes each live socket
 	// with 1012, ending every subscription it carries, and http.Server.Shutdown is not held for
@@ -841,9 +845,11 @@ type RouteMux interface {
 // token 403 READ_ONLY_TOKEN before anything else it does. A read-only token that carries a cut is
 // answered as of its cut on every row of kind answers, and GET /api/v1/whoami and GET /api/v2/me
 // name its cut; every other read and GET /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED (asOfGate).
-// Every route whose declaration does not state ResultsScope (routeDecl.ResultsScope), every
-// /api/v2 route among them, answers a results token 403 RESULTS_ONLY_TOKEN the same way
-// (refuseLimitedToken).
+// Every route the results list does not name (apiRoute.ResultsScope: a /api/v1 route file's
+// routeDecl.ResultsScope and the /api/v2 route it names as its successor, results_policy.go),
+// GET /ws/live among them, answers a results token 403 RESULTS_ONLY_TOKEN the same way
+// (refuseLimitedToken), and the /api/v2 route it does name answers every other credential 403
+// RESULTS_SCOPE_REQUIRED before its body is read (gateResultsScope).
 //
 // The server holds the delivery hub (LEGION-690), which starts its goroutines on the first
 // subscription and runs them until lifetime ends, and mounts GET /ws/live beside the document
@@ -1035,8 +1041,10 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		panic("api.Register: the route table's read class does not class every GET route exactly once with its as_of kind: " + strings.Join(refused, "; "))
 	}
 	// The approve list was compiled into the rows as routes built them (applyApprovePolicy), which
-	// refused a table it does not map onto; the refusal's wording is read from those rows.
+	// refused a table it does not map onto; the refusal's wording is read from those rows. The
+	// results list was compiled the same way (applyResultsPolicy, results_policy.go).
 	s.approveRefusal = approveOnlyRefusalFor(routes)
+	s.resultsRefusal = resultsOnlyRefusalFor(routes)
 	for _, version := range []apiVersion{apiV1, apiV2} {
 		going, err := buildGoingCatalogue(routes, version)
 		if err != nil {
@@ -1138,6 +1146,11 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// decoded, and put back as the bytes the keyed layer fingerprints (decode_v2.go).
 		handler = s.readV2Body(decoder, handler)
 	}
+	// Inside the project check and outside the decoder, so a credential that may write no result
+	// is refused before the body is read and before the keyed layer, and a results token of
+	// another project's path has already been refused 403 PROJECT_SCOPE (results_policy.go). Every
+	// row but a /api/v2 row the results list names is returned unwrapped.
+	handler = s.gateResultsScope(route, handler)
 	if route.Method != http.MethodGet {
 		// Outside the keyed layer and the upload's spool, so a write to another project's
 		// object, into another session's own rows, or by a machine's credential that names no
@@ -1164,6 +1177,10 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	handler = s.resolveIDPrefixes(route, handler)
 	handler = s.refuseUnstorableParameters(route.Pattern, handler)
 	if decoder != nil {
+		// Just behind the decoder's query layer, so a request at a cut whose decoded query names
+		// an element the row refuses at a cut is answered 400 AS_OF_NOT_SERVED before any lookup
+		// (refuseCutElements).
+		handler = refuseCutElements(route, decoder, handler)
 		// Just inside the route's scope gate, so a query key the route does not declare is
 		// refused 400 QUERY_KEY_UNKNOWN before any lookup or write (R4).
 		handler = s.readV2Query(decoder, handler)
@@ -1935,7 +1952,7 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // (refuseMissingScope): RFC 6750 Section 3.1 has the challenge name the scope a request needs,
 // and no scope makes such a route the token's to call. Their codes are the contract a client
 // reads, and the results and approve refusals' messages are the routes each list names, in words
-// (resultsOnlyRefusal, and server.approveRefusal, which names both versions' routes).
+// (server.resultsRefusal and server.approveRefusal, which each name both versions' routes).
 func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	read := route.Read.Writes == readWritesNothing
 	// The socket passes the zero route (liveSocketHandler); every row states a pattern.
@@ -1950,7 +1967,7 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 	return func(w http.ResponseWriter, r *http.Request) {
 		r = s.resolvePersonalToken(r)
 		if !route.ResultsScope && resultsOnlyRequest(r) {
-			writeError(w, r, apicode.ResultsOnlyToken, resultsOnlyRefusal())
+			writeError(w, r, apicode.ResultsOnlyToken, s.resultsRefusal)
 			return
 		}
 		if !route.ApproveOnly && approveOnlyRequest(r) {
@@ -1982,34 +1999,6 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 func resultsOnlyRequest(r *http.Request) bool {
 	credential := resolvedCredential(r.Context())
 	return credential != nil && credential.ResultsOnly
-}
-
-// resultsOnlyRefusal is the message of every 403 RESULTS_ONLY_TOKEN refuseLimitedToken answers:
-// the routes that state ResultsScope, in words, in the order routes() mounts them (by pattern and
-// then method). It is built once, at its first refusal, from the declarations themselves, which
-// are all in routeRegistry before any request: so it names every such route a running Dispatch
-// declares, and no other. Only a route file states ResultsScope, so every route it names is a
-// /api/v1 route, and no /api/v2 route serves a results token.
-var resultsOnlyRefusal = sync.OnceValue(func() string {
-	return "this request's credential is a results token, which may call only the routes Dispatch's results list names (" +
-		strings.Join(declaredRouteNames(func(route routeDecl) bool { return route.ResultsScope }), ", ") + "): nothing ran"
-})
-
-// declaredRouteNames is "<method> <pattern>" of every declared route that states, by pattern and
-// then method (byPatternThenMethod).
-func declaredRouteNames(states func(routeDecl) bool) []string {
-	var listed []routeDecl
-	for _, route := range routeRegistry {
-		if states(route) {
-			listed = append(listed, route)
-		}
-	}
-	slices.SortFunc(listed, byPatternThenMethod)
-	names := make([]string, len(listed))
-	for index, route := range listed {
-		names[index] = route.Method + " " + route.Pattern
-	}
-	return names
 }
 
 // readOnlyRefusal is the message of every 403 READ_ONLY_TOKEN refuseLimitedToken answers: one
@@ -2069,16 +2058,20 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 // A caller whose credential carries a cut (model.Credential.Cut) reads at that cut, whatever
 // as_of it sends, so the layer reads no as_of for it: on a row that answers as_of it runs next
 // under the token's cut (serveAtCut), as it runs next under an as_of below, and on every other
-// row it runs next as it is. The limited-token gate has already refused such a caller every row
-// but whoami, GET /api/v2/me and the rows that answer as_of. The caller is already resolved: only
-// a broker-issued token carries a cut, and decideBrokerToken resolves it before the limited-token
-// gate.
+// row it runs next as it is. On a row of kind answers whose query the decoder reads
+// (apiRoute.decoded), it takes each pair that names as_of out of the request's query first, a
+// pair that does not decode among them, so the decoder reads no as_of of that request, as /api/v1
+// reads none. The limited-token gate has already refused such a caller every row but whoami, GET
+// /api/v2/me and the rows that answer as_of. The caller is already resolved: only a broker-issued
+// token carries a cut, and decideBrokerToken resolves it before the limited-token gate.
 //
-// A row whose query the decoder reads (apiRoute.decoded: a /api/v2 row outside the INFRA-979
-// tree) declares its query keys, and as_of is none of them: /api/v2 stands at main's freeze,
-// which answered no read at a past time (dispatch://INFRA-4071/spec R2). So the layer reads no
-// as_of of such a row's query, and the decoder refuses one 400 QUERY_KEY_UNKNOWN as it refuses
-// every key the row does not declare (R4). For every other caller on every other row:
+// A row whose query the decoder reads and that does not answer as_of declares its query keys, and
+// as_of is none of them, so the layer reads no as_of of such a row's query, and the decoder
+// refuses one 400 QUERY_KEY_UNKNOWN as it refuses every key the row does not declare (R4). A row
+// of kind answers whose query the decoder reads declares as_of (R7 of dispatch://INFRA-6278/spec),
+// and the layer reads it as below before the decoder, which would refuse an as_of sent twice, or a
+// query whose as_of pair does not decode, 400 INVALID_QUERY; the decoder then reads the as_of that
+// is left, a cut this layer has read. For every other caller on every other row:
 //
 //   - A request sends as_of when a pair of its query names as_of: the pair's key, as sent or
 //     decoded, is as_of. That holds for a pair that url.ParseQuery cannot decode, which it and
@@ -2114,14 +2107,21 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 	notServed := asOfParameter + ": " + name + " holds no history; it answers the present only"
 	return func(w http.ResponseWriter, r *http.Request) {
 		if credential := readOnlyCredential(r.Context()); credential != nil && !credential.Cut.IsZero() {
-			if answers {
-				serveAtCut(w, r, name, asof.CutAt(credential.Cut), next)
+			if !answers {
+				next(w, r)
 				return
 			}
-			next(w, r)
+			if queryDecoded && queryNamesAsOf(r.URL.RawQuery) {
+				kept := r.WithContext(r.Context())
+				stripped := *r.URL
+				stripped.RawQuery = queryWithoutAsOf(r.URL.RawQuery)
+				kept.URL = &stripped
+				r = kept
+			}
+			serveAtCut(w, r, name, asof.CutAt(credential.Cut), next)
 			return
 		}
-		if queryDecoded {
+		if queryDecoded && !answers {
 			next(w, r)
 			return
 		}
@@ -2199,6 +2199,64 @@ func queryNamesAsOf(raw string) bool {
 		}
 	}
 	return false
+}
+
+// queryWithoutAsOf is raw, a raw query, with each pair that names as_of taken out, as
+// queryNamesAsOf reads a pair: a pair whose key, or one of whose parts between its semicolons, names
+// as_of goes whole. Every other pair stays as it was sent.
+func queryWithoutAsOf(raw string) string {
+	var kept []string
+	for pair := range strings.SplitSeq(raw, "&") {
+		if !queryNamesAsOf(pair) {
+			kept = append(kept, pair)
+		}
+	}
+	return strings.Join(kept, "&")
+}
+
+// refuseCutElements is the layer just behind the decoder's query layer (readV2Query) on a row of
+// kind answers whose read class refuses elements of its query at a cut (readEntry.Refuses): a
+// request at a cut, from as_of or from a read-only token's cut (asOfGate), whose decoded query,
+// its defaults applied, holds one of them is answered 400 AS_OF_NOT_SERVED naming the element, and
+// next does not run. A request at no cut, and every request to every other row, runs next. Its
+// message is the same for a cut of either source, so a token's cut reads as its as_of does.
+func refuseCutElements(route apiRoute, decoder *v2Decoder, next http.HandlerFunc) http.HandlerFunc {
+	if route.Read.AsOf != asOfAnswers || len(route.Read.Refuses) == 0 {
+		return next
+	}
+	elements, err := compileCutElements(decoder.query, route.Read.Refuses)
+	if err != nil {
+		// readClassRefusals refuses such a table before register mounts it: this is a test's
+		// made-up row.
+		panic(fmt.Sprintf("%s %s: %v", route.Method, route.Pattern, err))
+	}
+	name := route.Method + " " + route.Pattern
+	return func(w http.ResponseWriter, r *http.Request) {
+		decoded, read := decodedV2(r)
+		if _, atCut := asof.CutFrom(r.Context()); atCut && read {
+			for _, element := range elements {
+				if element.holds(decoded) {
+					writeError(w, r, apicode.AsOfNotServed, asOfParameter+": at a cut "+name+" does not answer a query that names "+
+						element.text+": the records at the cut do not give its answer")
+					return
+				}
+			}
+		}
+		next(w, r)
+	}
+}
+
+// refuseACutNotReadYet answers a request at a cut 400 AS_OF_NOT_SERVED and reports true, on a
+// /api/v2 row of kind answers whose handler does not read the records at the cut yet, where the
+// /api/v1 rows it answers for do (asOfNotReadYet, the row's AtACut): the handler calls it first, so
+// it never answers the present under Dispatch-As-Of. At no cut it does nothing and reports false.
+func refuseACutNotReadYet(w http.ResponseWriter, r *http.Request) bool {
+	if _, atCut := asof.CutFrom(r.Context()); !atCut {
+		return false
+	}
+	writeError(w, r, apicode.AsOfNotServed, asOfParameter+": "+routeName(r.Context())+
+		" does not read the records at a cut yet; the /api/v1 routes it answers for answer that cut")
+	return true
 }
 
 // actingPerson answers the person a request acts for, on a route gateRouteScopes has already

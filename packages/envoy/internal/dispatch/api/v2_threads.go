@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -143,15 +144,18 @@ var v2HandoffList = listBounds{}
 // commentReadV2Query is GET /api/v2/comments/{id}'s query.
 type commentReadV2Query struct {
 	Include []string `query:"include,comma" enum:"blocks"`
+	// AsOf is the cut the route answers as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // commentReadV2 is GET /api/v2/comments/{id}'s answer (the route map's J4): the comment's own
 // fields at top level, as GET /api/v1/comments/{id} answers them under comment, its replies beside
 // them, and its blocks with include=blocks, which GET /api/v1/comments/{id}/blocks answered. It is
-// a type of its own (dispatch://INFRA-4071/spec R3).
+// a type of its own (dispatch://INFRA-4071/spec R3), each comment as a /api/v2 read answers one
+// (commentV2).
 type commentReadV2 struct {
-	shapedComment
-	Replies []shapedComment `json:"replies"`
+	commentV2
+	Replies []commentV2 `json:"replies"`
 	// Blocks are the comment's current blocks, with include=blocks.
 	Blocks *model.ItemBlocks `json:"blocks,omitempty"`
 }
@@ -174,25 +178,30 @@ type issueCommentsV2Query struct {
 	pageQuery
 	// Artifact keeps the comments anchored in one document of the issue.
 	Artifact string `query:"artifact"`
+	// AsOf is the cut the route answers as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // messageReadV2Query is GET /api/v2/messages/{id}'s query.
 type messageReadV2Query struct {
 	Include []string `query:"include,comma" enum:"blocks"`
+	// AsOf is the cut the route answers as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // messageThreadV2 is one conversation as /api/v2 reads of messages answer it (the route
 // map's J4): the root message's own fields at top level, with its delivery attempts, and every
-// message replying to it beside them. GET /api/v1's messageRead nests the root under message; this
-// is a type of its own (dispatch://INFRA-4071/spec R3).
+// message replying to it beside them, each as a /api/v2 read answers a message (messageV2). GET
+// /api/v1's messageRead nests the root under message; this is a type of its own
+// (dispatch://INFRA-4071/spec R3).
 type messageThreadV2 struct {
-	shapedMessage
-	Replies []shapedMessage `json:"replies"`
+	messageV2
+	Replies []messageV2 `json:"replies"`
 }
 
-// messageThreadOf is read as /api/v2 answers a conversation.
+// messageThreadOf is read, whose trees its reader has resolved, as /api/v2 answers a conversation.
 func messageThreadOf(read messageRead) messageThreadV2 {
-	return messageThreadV2{shapedMessage: read.Message, Replies: read.Replies}
+	return messageThreadV2{messageV2: newMessageV2(read.Message), Replies: newMessagesV2(read.Replies)}
 }
 
 // messageReadV2 is GET /api/v2/messages/{id}'s answer: the conversation, with the blocks of the
@@ -213,6 +222,8 @@ type postCorrectionsV2Query struct {
 	// the field (R5).
 	After  *string `query:"after"`
 	Before *string `query:"before"`
+	// AsOf is the cut the routes answer as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // postCorrectionV2 is one item of a post's corrections: a body an edit or a delete replaced
@@ -248,6 +259,8 @@ type messageRepliesV2Query struct {
 // issueMessagesV2Query is GET /api/v2/issues/{key}/messages's query: one page.
 type issueMessagesV2Query struct {
 	pageQuery
+	// AsOf is the cut the route answers as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // agentMessagesV2Query is GET /api/v2/agents/{session_id}/messages's query.
@@ -360,7 +373,9 @@ func requireBearerCaller(w http.ResponseWriter, r *http.Request, refusal apicode
 }
 
 // getCommentV2 answers GET /api/v2/comments/{id}: the comment and its replies, as GET
-// /api/v1/comments/{id} reads them (readCommentThread), and its blocks with include=blocks.
+// /api/v1/comments/{id} reads them (readCommentThread), and its blocks with include=blocks. At a
+// cut it reads them as they stood then, the comment's members at the top of the answer, and
+// include=blocks is refused before it runs (refuseCutElements).
 func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -369,12 +384,12 @@ func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireCommentV2(w, r, id) {
 		return
 	}
-	read, err := s.readCommentThread(r.Context(), s.requestReader(r), id, wantsDisplayTrees(r))
+	read, err := s.readCommentThread(r.Context(), s.requestReader(r), id, "", wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer := commentReadV2{shapedComment: read.Comment, Replies: read.Replies}
+	answer := commentReadV2{commentV2: newCommentV2(read.Comment), Replies: newCommentsV2(read.Replies)}
 	if slices.Contains(v2Query[commentReadV2Query](r).Include, "blocks") {
 		blocks, err := s.itemBlocks(r.Context(), s.requestReader(r), refs.ItemComment, id)
 		if err != nil {
@@ -646,7 +661,10 @@ func (s *server) issueCommentsV2ETag(key, artifactFilter string, basis commentLi
 // validator of its own and kept under the /api/v2 route's own key (commentListV2Route), so a v1
 // read and a v2 read of one issue's comments each answer their own version's body. The validator's
 // own statement says whether the issue is there (readCommentListBasis), as an issue's event log
-// reads it (listIssueEventsV2), and only the page it answers is hydrated.
+// reads it (listIssueEventsV2), and only the page it answers is hydrated. At a cut, as /api/v1's
+// list at a cut, it reads no validator, whose counters keep no history, and nothing kept, which
+// holds present answers under keys that name no cut: the issue's row at the cut says whether it is
+// there (requireIssueV2), and the page is read every time (answerCommentPageV2).
 func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -655,6 +673,12 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[issueCommentsV2Query](r)
 	artifact := strings.TrimSpace(query.Artifact)
 	owner := issueOwner(key)
+	if _, atCut := asof.CutFrom(r.Context()); atCut {
+		if s.requireIssueV2(w, r, key) {
+			s.answerCommentPageV2(w, r, owner, artifact, query.pageQuery, listAnswerKey{}, false)
+		}
+		return
+	}
 	basis, err := s.readCommentListBasis(r.Context(), owner)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -664,8 +688,7 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
 		return
 	}
-	trees := wantsDisplayTrees(r)
-	etag := s.issueCommentsV2ETag(key, artifact, basis, query.pageQuery, trees)
+	etag := s.issueCommentsV2ETag(key, artifact, basis, query.pageQuery, wantsDisplayTrees(r))
 	if answerNotModified(w, r, etag) {
 		return
 	}
@@ -673,22 +696,42 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	if s.listAnswers.answer(w, kept) {
 		return
 	}
+	s.answerCommentPageV2(w, r, owner, artifact, query.pageQuery, kept, basis.ownerHeld)
+}
+
+// answerCommentPageV2 answers one page of owner's comments, as both /api/v2 comment lists answer
+// it: the page commentPageV2 reads, encoded and, at the present, written and kept under kept, the
+// key the route's validator gave it (writeListAnswer, which keeps nothing where ownerHeld is
+// false). At a cut each comment leaves out what the records at the cut do not give of it
+// (commentsAtTheCut), and the page goes out under an ETag over the cut and its own bytes, kept
+// under no key (writePastListAnswer), as /api/v1's lists at a cut go out (answerCommentList).
+func (s *server) answerCommentPageV2(w http.ResponseWriter, r *http.Request, owner owner, artifactFilter string, query pageQuery,
+	kept listAnswerKey, ownerHeld bool) {
+	trees := wantsDisplayTrees(r)
 	// The answer is kept and handed to every reader whose request names this owner and ETag
 	// (listAnswers), so it is read as everyReader, as /api/v1's comment list is (answerCommentList).
-	listed, err := s.commentPageV2(r.Context(), everyReader, owner, artifact, query.pageQuery)
+	listed, err := s.commentPageV2(r.Context(), everyReader, owner, artifactFilter, query)
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if _, err := s.commentsAtTheCut(r.Context(), listed.Items, elementsOf("/items"), trees); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	reader := s.readDisplayTrees(r.Context(), trees)
 	reads := shapedComments(listed.Items, reader)
 	reader.resolve()
-	encoded, err := encodeListAnswer(newPage(reads, listed.Total, query.pageQuery))
+	encoded, err := encodeListAnswer(newPage(newCommentsV2(reads), listed.Total, query))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeListAnswer(w, kept, encoded, basis.ownerHeld)
+	if cut, atCut := asof.CutFrom(r.Context()); atCut {
+		s.writePastListAnswer(w, r, cut, encoded, trees)
+		return
+	}
+	s.writeListAnswer(w, kept, encoded, ownerHeld)
 }
 
 // commentPageV2 is the page query asks for of owner's comments, oldest first, artifactFilter
@@ -721,7 +764,9 @@ func (s *server) createIssueCommentV2(w http.ResponseWriter, r *http.Request) {
 
 // getMessageV2 answers GET /api/v2/messages/{id}: the conversation the message belongs to, under
 // the read rule of GET /api/v1/messages/{id} (readableThreadAs) with the session the decoded query
-// names, and the blocks of the message the path names with include=blocks.
+// names, and the blocks of the message the path names with include=blocks. At a cut it reads the
+// conversation as it stood then and leaves out what messagesAtTheCut names, the root's members at
+// the top of the answer, and include=blocks is refused before it runs (refuseCutElements).
 func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -734,6 +779,7 @@ func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	messagesAtTheCut(r.Context(), []messageRead{read}, func(int) string { return "" }, "", wantsDisplayTrees(r))
 	answer := messageReadV2{messageThreadV2: messageThreadOf(read)}
 	if slices.Contains(v2Query[messageReadV2Query](r).Include, "blocks") {
 		blocks, err := s.itemBlocks(r.Context(), s.requestReader(r), refs.ItemMessage, id)
@@ -891,7 +937,8 @@ func (s *server) replyMessageV2(w http.ResponseWriter, r *http.Request) {
 
 // listIssueMessagesV2 answers GET /api/v2/issues/{key}/messages: one page of the threads GET
 // /api/v1/issues/{key}/messages lists, the roots read by the statement both versions run
-// (issueRootMessages) and only the page's threads hydrated.
+// (issueRootMessages) and only the page's threads hydrated. At a cut each thread leaves out what
+// messagesAtTheCut names, its root's members at the top of its item.
 func (s *server) listIssueMessagesV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -907,11 +954,13 @@ func (s *server) listIssueMessagesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	listed := pageOf(roots, query)
-	reads, err := s.hydrateMessageThreads(r.Context(), s.requestReader(r), listed.Items, wantsDisplayTrees(r))
+	trees := wantsDisplayTrees(r)
+	reads, err := s.hydrateMessageThreads(r.Context(), s.requestReader(r), listed.Items, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	messagesAtTheCut(r.Context(), reads, elementsOf("/items"), "", trees)
 	items := make([]messageThreadV2, len(reads))
 	for index, read := range reads {
 		items[index] = messageThreadOf(read)

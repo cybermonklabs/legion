@@ -26,6 +26,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -336,22 +337,20 @@ var resolvedShapeExceptions = map[string]struct {
 		reason: "its priority is the facet label (P0 to P3) of the pull request's issue, which reads the priority the issue resolves to, so it carries priority_from alone",
 		fields: []string{"priority_from"},
 	},
-	// The ask rows of /api/v2, which read their issue's own priority by a statement of their own
-	// (askV2Rows, askV2Columns) rather than the open asks' read that resolves it.
-	"AskV2":      v2AskOwnPriority,
-	"AskWriteV2": v2AskOwnPriority,
-	"AskWriteV2WithWriteAdviceOrSuggestionsOnlyAdvice": v2AskOwnPriority,
+	// The answer of a /api/v2 ask write, which R9 of dispatch://INFRA-6278/spec leaves as it was.
+	"AskWriteV2": v2AskWriteOwnPriority,
+	"AskWriteV2WithWriteAdviceOrSuggestionsOnlyAdvice": v2AskWriteOwnPriority,
 }
 
-// v2AskOwnPriority holds a /api/v2 ask row to its issue's own priority alone: R2 of
-// dispatch://INFRA-4071/spec carries a member main added to a /api/v1 row after /api/v2's freeze
-// to /api/v2 only where the two versions share the handler and its types, and the /api/v2 ask
-// rows share neither with GET /api/v1/inbox, whose rows carry the resolved priority.
-var v2AskOwnPriority = struct {
+// v2AskWriteOwnPriority holds the answer of a /api/v2 ask write (askWriteV2) to its issue's own
+// priority alone: R9 of dispatch://INFRA-6278/spec carries resolved_priority and priority_from to
+// every /api/v2 read whose answer holds an ask (askV2) and leaves the answer of an ask write as it
+// was, so the write's read-back makes no priority walk (writtenAskRowsV2).
+var v2AskWriteOwnPriority = struct {
 	reason string
 	fields []string
 }{
-	reason: "a /api/v2 ask row reads its issue's own priority by a statement of its own (askV2Columns), which the resolved priority main added after /api/v2's freeze does not reach (R2 of dispatch://INFRA-4071/spec)",
+	reason: "the answer of a /api/v2 ask write (askWriteV2) carries its issue's own priority alone: R9 of dispatch://INFRA-6278/spec leaves it as it was, and its read-back makes no priority walk (writtenAskRowsV2)",
 	fields: []string{},
 }
 
@@ -625,8 +624,13 @@ func TestTheListsPriorityFilterMatchesTheResolvedPriority(t *testing.T) {
 // dismissal with priority P0 reach its thread and not Nc's; the restore with priority P0 restores
 // its thread; the replies route's row of its thread, the open asks of a session, the Legion board's
 // card, the architecture tree's issue and the delivery timeline's row each carry resolved_priority 0
-// and priority_from M0; and the delivery facet counts its pull request under P0. Each reader is its
-// own subtest, so a reader left on the own priority, or on the root's, fails by name.
+// and priority_from M0; and the delivery facet counts its pull request under P0. Each /api/v2 read
+// whose answer holds an ask (R9 of dispatch://INFRA-6278/spec) carries, on an ask on X, whose own
+// priority is none under Q at P1, resolved_priority 1 and priority_from Q, as GET /api/v1/asks/open
+// gives that ask, and on a project document's ask both null; and GET /api/v2/asks orders the asks
+// on M0c, X, M2c and Nc by the priority each resolves to under sort=priority, and the reverse under
+// sort=-priority, open and answered. Each reader is its own subtest, so a reader left on the own
+// priority, or on the root's, fails by name.
 func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testing.T) {
 	t.Parallel()
 	// seeded is a server of its own with the seed in ACME and OTHER.
@@ -639,17 +643,70 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 	m0c := func(seed resolvedSeed) resolvedWant {
 		return resolvedWant{key: seed.m0c, resolved: new(0), from: seed.m0}
 	}
-	// asked opens an ask from session on each issue of keys, in that order.
-	asked := func(t *testing.T, handler http.Handler, seed resolvedSeed, session string, keys ...string) {
+	// asked opens an ask from session on each issue of keys, in that order, and answers their ids.
+	asked := func(t *testing.T, handler http.Handler, seed resolvedSeed, session string, keys ...string) []string {
 		t.Helper()
-		for _, key := range keys {
+		ids := make([]string, len(keys))
+		for index, key := range keys {
 			response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/asks", map[string]any{
 				"question": "Is " + seed.issueNames[key] + " ready?", "actor": map[string]any{"kind": "session", "id": session},
 			})
 			if response.Code != http.StatusCreated {
 				t.Fatalf("open an ask on %s: status=%d body=%s", seed.name(key), response.Code, response.Body.String())
 			}
+			ids[index] = decodeBody[model.Ask](t, response).ID
 		}
+		return ids
+	}
+	// v2AskRows are the ask rows alice's GET of target answers: under member of the body, or the
+	// body itself where member is "", the read of one ask.
+	v2AskRows := func(t *testing.T, handler http.Handler, target, member string) []map[string]json.RawMessage {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
+		}
+		body := decodeBody[map[string]json.RawMessage](t, response)
+		if member == "" {
+			return []map[string]json.RawMessage{body}
+		}
+		var rows []map[string]json.RawMessage
+		if err := json.Unmarshal(body[member], &rows); err != nil {
+			t.Fatalf("GET %s holds no ask rows under %s: %v; body=%s", target, member, err, response.Body.String())
+		}
+		return rows
+	}
+	// v2AskID is the id of an ask row.
+	v2AskID := func(t *testing.T, row map[string]json.RawMessage) string {
+		t.Helper()
+		var id string
+		if err := json.Unmarshal(row["id"], &id); err != nil {
+			t.Fatalf("an ask row with no id: %v", err)
+		}
+		return id
+	}
+	// v2AskPriorities are the priority members of the row of rows whose id is id. A row that leaves
+	// out resolved_priority or priority_from fails, since every row writes both, null included.
+	v2AskPriorities := func(t *testing.T, reader string, rows []map[string]json.RawMessage, id string) (own, resolved *int, from *string) {
+		t.Helper()
+		for _, row := range rows {
+			if v2AskID(t, row) != id {
+				continue
+			}
+			for member, into := range map[string]any{"priority": &own, "resolved_priority": &resolved, "priority_from": &from} {
+				raw, written := row[member]
+				if !written {
+					t.Errorf("%s: the ask %s leaves out %s, which every ask row writes, null included", reader, id, member)
+					continue
+				}
+				if err := json.Unmarshal(raw, into); err != nil {
+					t.Fatalf("%s: the ask %s's %s is %s: %v", reader, id, member, raw, err)
+				}
+			}
+			return own, resolved, from
+		}
+		t.Fatalf("%s holds no ask %s", reader, id)
+		return nil, nil, nil
 	}
 	// threads is one unread Reply thread on each issue of keys, which a session replied in.
 	threads := func(t *testing.T, handler http.Handler, keys ...string) []string {
@@ -766,6 +823,107 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 		if at := slices.Index(order, seed.m0c); at < 0 || at > slices.Index(order, seed.b) {
 			t.Errorf("GET /api/v1/asks/open orders %v, want the ask on %s, at P0 from M0, before the ask on %s, at P1", order, seed.name(seed.m0c), seed.name(seed.b))
 		}
+	})
+
+	t.Run("the /api/v2 reads of an ask on X carry P1 from Q as GET /api/v1/asks/open does, and of a project document's ask none", func(t *testing.T) {
+		handler, database, seed := seeded(t)
+		const session = "session-asks-on-v2"
+		onX := asked(t, handler, seed, session, seed.x)[0]
+		document := createProjectDocument(t, handler, "ACME", "Runbook", "# Runbook\n")
+		seed.issueNames[document.ID] = "the project document " + document.Slug
+		created := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{
+			"question": "Is the runbook ready?", "actor": map[string]any{"kind": "session", "id": session},
+		})
+		requireTaken(t, "open an ask on the project document", created, http.StatusCreated)
+		onDocument := decodeBody[model.Ask](t, created).ID
+		// The decisions read's open questions are the issue's open asks whose block is in its spec,
+		// so the ask on X is put in a block of X's spec, as the settlement of a question block
+		// writes it.
+		spec := readResolved(t, handler, seed.x).PrimaryArtifactID
+		if _, err := database.Pool.Exec(context.Background(), `
+			update asks set block_id = 'ask-1', block_artifact_id = $2 where id = $1
+		`, onX, spec); err != nil {
+			t.Fatalf("put the ask on X in a block of X's spec: %v", err)
+		}
+
+		response := sessionRequest(t, handler, http.MethodGet, "/api/v1/asks/open?author_session="+session, nil)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET /api/v1/asks/open: status=%d body=%s", response.Code, response.Body.String())
+		}
+		v1 := map[string]resolvedWant{}
+		for _, ask := range decodeBody[openAsksResponse](t, response).Asks {
+			want := resolvedWant{key: document.ID, own: ask.Priority, resolved: ask.ResolvedPriority}
+			if ask.Owner.Issue != nil {
+				want.key = ask.Owner.Issue.Key
+			}
+			if ask.PriorityFrom != nil {
+				want.from = *ask.PriorityFrom
+			}
+			v1[ask.ID] = want
+		}
+		for id, want := range map[string]resolvedWant{onX: seed.want(t, seed.x), onDocument: {key: document.ID}} {
+			given, listed := v1[id]
+			if !listed {
+				t.Fatalf("GET /api/v1/asks/open lists no ask %s of %s", id, seed.name(want.key))
+			}
+			seed.requireResolvedAs(t, "GET /api/v1/asks/open", want, given.own, given.resolved, &given.from)
+		}
+
+		list := "/api/v2/asks?state=open&author_session=" + session
+		for _, read := range []struct {
+			ask, reader, target, member string
+		}{
+			{onX, "GET /api/v2/asks?state=open", list, "items"},
+			{onX, "GET /api/v2/asks/{id}", "/api/v2/asks/" + onX, ""},
+			{onX, "GET /api/v2/issues/{key}/asks", "/api/v2/issues/" + seed.x + "/asks", "items"},
+			{onX, "GET /api/v2/issues/{key}?include=open_asks", "/api/v2/issues/" + seed.x + "?include=open_asks", "open_asks"},
+			{onX, "GET /api/v2/issues/{key}/decisions?include=open_questions", "/api/v2/issues/" + seed.x + "/decisions?include=open_questions", "open_questions"},
+			{onDocument, "GET /api/v2/asks?state=open", list, "items"},
+			{onDocument, "GET /api/v2/asks/{id}", "/api/v2/asks/" + onDocument, ""},
+			{onDocument, "GET /api/v2/artifacts/{id}/asks", "/api/v2/artifacts/" + document.ID + "/asks", "items"},
+		} {
+			own, resolved, from := v2AskPriorities(t, read.reader, v2AskRows(t, handler, read.target, read.member), read.ask)
+			seed.requireResolvedAs(t, read.reader+", beside GET /api/v1/asks/open", v1[read.ask], own, resolved, from)
+		}
+	})
+
+	t.Run("GET /api/v2/asks orders by the resolved priority under sort=priority and the reverse under sort=-priority, open and answered", func(t *testing.T) {
+		handler, _, seed := seeded(t)
+		const session = "session-sorts-on-v2"
+		// M0c, X and M2c have no priority of their own and take P0 from M0, P1 from Q and P2 from M2,
+		// and Nc resolves none. The asks are opened in that order, so an order by each issue's own
+		// priority, none on all four, falls to the latest activity and lists them newest first under
+		// sort=priority and oldest first under sort=-priority, each the reverse of the order below.
+		keys := []string{seed.m0c, seed.x, seed.m2c, seed.nc}
+		ids := asked(t, handler, seed, session, keys...)
+		names := map[string]string{}
+		resolvedOrder := make([]string, len(ids))
+		for index, id := range ids {
+			names[id] = seed.name(keys[index])
+			resolvedOrder[index] = names[id]
+		}
+		reversed := slices.Clone(resolvedOrder)
+		slices.Reverse(reversed)
+		requireOrder := func(t *testing.T, state string) {
+			t.Helper()
+			for sort, want := range map[string][]string{"priority": resolvedOrder, "-priority": reversed} {
+				target := "/api/v2/asks?state=" + state + "&sort=" + sort + "&author_session=" + session
+				got := []string{}
+				for _, row := range v2AskRows(t, handler, target, "items") {
+					got = append(got, names[v2AskID(t, row)])
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("GET %s orders the asks on %v, want %v: P0 from M0, P1 from Q, P2 from M2, then none, reversed after a -", target, got, want)
+				}
+			}
+		}
+		requireOrder(t, "open")
+		for _, id := range ids {
+			requireTaken(t, "answer the ask on "+names[id], dispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+id+"/state", map[string]any{
+				"state": "answered", "text": "Yes.", "expected_edited_at": nil,
+			}, "alice"), http.StatusOK)
+		}
+		requireOrder(t, "answered")
 	})
 
 	t.Run("the Legion board's card of M0c", func(t *testing.T) {

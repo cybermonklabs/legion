@@ -2771,6 +2771,15 @@ type ThreadFollowerEventPayload struct {
 	By        Actor  `json:"by"`
 }
 
+// ThreadFollower is a session a comment thread's later replies reach by the thread itself, as PUT
+// /api/v2/comments/{id}/followers/{session_id} answers it: the session, and since when the thread
+// reaches it - the follow it recorded, or else the first comment it wrote in the thread after the
+// choice it recorded last, or ever where it recorded none.
+type ThreadFollower struct {
+	SessionID string    `json:"session_id"`
+	Since     time.Time `json:"since"`
+}
+
 // AskLastReply is the newest comment in an ask's thread, carried on inbox rows and on the issue
 // detail's open asks so a human can see who spoke last. Its Turn decides an ordinary ask's
 // WaitingOn; a moved approval request and one handed back after this reply override it.

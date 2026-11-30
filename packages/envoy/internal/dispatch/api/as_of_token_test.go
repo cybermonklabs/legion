@@ -1,7 +1,7 @@
 // as_of_token_test.go holds Dispatch to the cut a read-only token carries (model.Credential.Cut,
-// decision 6 of INFRA-4620's plan). A row of kind answers answers such a token as of its cut,
-// whatever as_of the request sends, and names that cut in Dispatch-As-Of. GET /api/v1/whoami
-// answers it and names the cut. Every other read and GET /ws/live answer it 403
+// decision 6 of INFRA-4620's plan). A row of kind answers, of either version, answers such a token
+// as of its cut, whatever as_of the request sends, and names that cut in Dispatch-As-Of. GET
+// /api/v1/whoami answers it and names the cut. Every other read and GET /ws/live answer it 403
 // AS_OF_TOKEN_NOT_SERVED naming the cut, and never read its as_of. Every row outside the read
 // class answers it 403 READ_ONLY_TOKEN, as it answers every read-only token.
 package api
@@ -9,7 +9,6 @@ package api
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -90,10 +89,15 @@ func databaseClock(t *testing.T, rig *brokerTokenRig) time.Time {
 // on a row of kind answers, and a token that carries a cut never has it read.
 const malformedAsOf = "yesterday"
 
-// TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends reads every route of kind answers, taken
-// from the routes' declarations (declaredReads), with a read-only token cut at the cut. The world
-// is the t-routes harness's (seedAsOfWorld), written again after the cut (writeAfterTheCut), and
-// each read is the harness's read of that route (asOfEqualityRows). For each read, the read-only
+// TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends reads every route of kind answers, of both
+// versions, taken from the mounted routes' declarations (declaredClass), with a read-only token cut
+// at the cut. The world is the t-routes harness's (seedAsOfWorld), written again after the cut
+// (writeAfterTheCut). Each read of a /api/v1 route is the harness's read of that route
+// (asOfEqualityRows), and each read of a /api/v2 route is the harness's read of that route and the
+// read of each /api/v1 row that names it as its successor, at the /api/v2 target the /api/v1
+// answer at the cut links (its Link header, linkSuccessor). A link whose target the route refuses
+// 400 at the present too names the route and no read of it, and adds none: the /api/v1 searches
+// link GET /api/v2/search-results, whose q their link does not carry. For each read, the read-only
 // token that holds person and no cut, sent as_of at the cut, gives the answer the cut token must
 // give: 200 naming the cut in Dispatch-As-Of, or 404 for what the world holds only after the cut.
 // The cut token, the same token but for its cut, sends the read four times: with no as_of, with an
@@ -102,7 +106,9 @@ const malformedAsOf = "yesterday"
 // which a token with no cut is refused 400. Each answer must be that answer: the same status, the
 // same Dispatch-As-Of and Dispatch-As-Of-Absent, and the same body but for took_ms. A token whose
 // cut lost to its as_of, whose as_of was read at all, or that was answered the present, answers
-// otherwise.
+// otherwise. A /api/v2 route whose row says its handler reads no record at a cut yet
+// (asOfNotReadYet) is held to answer the as_of 400 AS_OF_NOT_SERVED, and the token alike. The
+// routes read are held to the plan's table (thePlansAnswersRows).
 func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
 	t.Parallel()
 	rig := newAsOfRig(t)
@@ -125,26 +131,56 @@ func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
 	reference := callers[held]
 	t.Logf("the cut is %s; the token's as_of is none, %s, %s and %q", cut, earlier, later, malformedAsOf)
 
-	rows := map[string]asOfRow{}
+	reads := map[string][]asOfRead{}
 	for _, row := range asOfEqualityRows {
-		rows[row.route] = row
-	}
-	answers := 0
-	reads := declaredReads()
-	for _, name := range slices.Sorted(maps.Keys(reads)) {
-		if reads[name].AsOf != asOfAnswers {
+		reads[row.route] = append(reads[row.route], row.reads(world)...)
+		next, v1 := declared(row.route).Successor, strings.HasPrefix(row.route, http.MethodGet+" "+versionPrefix(apiV1)+"/")
+		if !v1 {
 			continue
 		}
-		answers++
-		row, held := rows[name]
-		if !held {
+		successor := next.Method + " " + versionPrefix(apiV2) + next.Pattern
+		for _, read := range row.reads(world) {
+			linked := successorTarget(rig.read(t, reference, withAsOf(t, read.target, cut), false).header)
+			if linked == "" {
+				t.Errorf("%s, read at %s as of the cut, links no /api/v2 target of %s", row.route, read.target, successor)
+				continue
+			}
+			if present := rig.read(t, reference, linked, false); present.status == http.StatusBadRequest {
+				continue
+			}
+			if !slices.ContainsFunc(reads[successor], func(listed asOfRead) bool { return listed.target == linked }) {
+				reads[successor] = append(reads[successor], asOfRead{target: linked, removed: read.removed, missing: read.missing})
+			}
+		}
+	}
+	walked := map[string]bool{}
+	for _, route := range readOnlyTable() {
+		name := route.Method + " " + route.Pattern
+		entry := declaredClass(route)
+		if route.Method != http.MethodGet || entry.AsOf != asOfAnswers {
+			continue
+		}
+		walked[name] = true
+		if len(reads[name]) == 0 {
 			t.Errorf("%s answers as_of, and the harness holds no read of it", name)
 			continue
 		}
 		t.Run(name, func(t *testing.T) {
-			for _, read := range row.reads(world) {
+			for _, read := range reads[name] {
 				want := rig.read(t, reference, withAsOf(t, read.target, cut), false)
-				if problem := answeredAsOfTheCut(read, want, cut); problem != "" {
+				problem := answeredAsOfTheCut(read, want, cut)
+				if entry.AtACut == asOfNotReadYet {
+					// The row says its handler reads no record at a cut yet: every request at a cut
+					// is refused, and the token's is refused alike (refuseACutNotReadYet).
+					problem = ""
+					var refusal refusalAnswer
+					if err := json.Unmarshal(want.body, &refusal); err != nil || want.status != http.StatusBadRequest ||
+						refusal.Code != contracts.DispatchAsOfNotServed {
+						problem = fmt.Sprintf("answered %d %s, want 400 %s: its row says it reads no record at a cut yet",
+							want.status, abbreviateAnswer(want.body), contracts.DispatchAsOfNotServed)
+					}
+				}
+				if problem != "" {
 					t.Fatalf("%s as %s, %s with as_of at the cut: %s", name, reference.name, read.target, problem)
 				}
 				for _, sent := range []struct{ name, target string }{
@@ -161,9 +197,23 @@ func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
 			}
 		})
 	}
-	if answers == 0 {
-		t.Fatal("no route's declaration states kind asOfAnswers, so the token was sent to none")
+	for _, name := range thePlansAnswersRows {
+		if !walked[name] {
+			t.Errorf("the plan's table says %s answers as_of, and its declaration's kind is not asOfAnswers, so the cut token was not sent to it", name)
+		}
 	}
+}
+
+// successorTarget is the /api/v2 target that header, a /api/v1 answer's, links as the route that
+// answers it (linkSuccessor): the path and query of its first Link value, and "" for none, or for
+// the link that names /api/v2 alone, which an answer that resolved no value carries.
+func successorTarget(header http.Header) string {
+	link := header.Get("Link")
+	target, _, found := strings.Cut(strings.TrimPrefix(link, "<"), ">")
+	if !found || !strings.HasPrefix(target, versionPrefix(apiV2)+"/") {
+		return ""
+	}
+	return target
 }
 
 // answeredAsOfTheCut says how want, a read with as_of at cut, fails to be an answer a cut token
@@ -222,20 +272,23 @@ func cutTokenAnswerDifference(want, got asOfAnswer) string {
 // time (yesterday). A token with no cut is refused each of the last two 400 INVALID_AS_OF on a
 // row of kind answers. On every pass:
 //
-//   - a row of kind answers runs its handler, replaced by a recorder, once under the token's cut,
-//     and its answer names that cut in Dispatch-As-Of;
+//   - a row of kind answers, of either version, runs its handler, replaced by a recorder, once
+//     under the token's cut, and its answer names that cut in Dispatch-As-Of: a /api/v2 row the
+//     decoder reads gets no as_of of the request, which the gate took out, and a row whose bare
+//     form answers a cut 400 is sent a form that answers (cutProbeQueries);
 //   - GET /api/v1/whoami runs its own handler once, with no cut on the context, and answers 200
 //     naming the token's cut, and so does its /api/v2 successor GET /api/v2/me on the pass with
-//     no as_of; on a pass with as_of, GET /api/v2/me, whose query the decoder reads and declares no
-//     as_of since /api/v2 stands at main's freeze (dispatch://INFRA-4071/spec R2), answers 400
-//     QUERY_KEY_UNKNOWN, and its handler does not run;
+//     no as_of; on a pass with as_of, GET /api/v2/me, whose query the decoder reads and which
+//     declares no as_of, answers 400 QUERY_KEY_UNKNOWN, and its handler does not run;
 //   - every other read answers 403 AS_OF_TOKEN_NOT_SERVED naming the cut and the row, and never
 //     a 400, and its handler does not run;
 //   - every row outside the read class, every write among them, answers 403 READ_ONLY_TOKEN, and
 //     its handler does not run.
 //
 // A row is counted once its assertions have run, and the count is held to the rows the
-// registered server mounts, so a walk that skipped a row fails.
+// registered server mounts, so a walk that skipped a row fails; and each row of the plan's table
+// (thePlansAnswersRows) is held to have been answered at the token's cut, or refused by its own
+// scopes.
 func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
@@ -259,6 +312,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 				query = "?" + url.Values{asOfParameter: {pass.asOf}}.Encode()
 			}
 			walked, answered, refused, readOnly, scopes, undeclared := 0, 0, 0, 0, 0, 0
+			atTheCut := map[string]bool{}
 			for _, route := range table {
 				name := route.Method + " " + route.Pattern
 				entry := declaredClass(route)
@@ -279,7 +333,14 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 						own(w, r)
 					}
 				}
-				request := caller.presenting(t, route.Method, readOnlyProbePath(route.Pattern)+query, token, json.RawMessage(routeProbeBody(route)))
+				target := readOnlyProbePath(route.Pattern) + query
+				switch form := cutProbeQueries[name]; {
+				case form != "" && query != "":
+					target += "&" + form
+				case form != "":
+					target += "?" + form
+				}
+				request := caller.presenting(t, route.Method, target, token, json.RawMessage(routeProbeBody(route)))
 				request.Header.Set(contracts.IdempotencyKeyHeader, readOnlyProbeKey)
 				response := httptest.NewRecorder()
 				rig.served.routeHandler(route).ServeHTTP(response, request)
@@ -305,6 +366,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 							name, len(recorder.runs), response.Code, strings.TrimSpace(response.Body.String()), readWalkScopeCode, missingScope)
 					}
 					scopes++
+					atTheCut[name] = true
 				case entry.AsOf == asOfAnswers:
 					if response.Code != http.StatusNoContent || !slices.Equal(recorder.runs, []string{cut.String()}) {
 						t.Errorf("%s answers as_of, and answered %d %s with its handler's runs seeing the cuts %q, want one run under the token's cut %s",
@@ -314,6 +376,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 						t.Errorf("%s answers as_of, and its %s header is %q, want the token's cut %s", name, contracts.DispatchAsOfHeader, named, cut)
 					}
 					answered++
+					atTheCut[name] = true
 				case name == asOfCallerV2Row && pass.asOf != "":
 					unknownKey := apicode.QueryKeyUnknown.Name()
 					if refusal := gateRefusalOf(response); len(recorder.runs) != 0 || response.Code != http.StatusBadRequest || refusal.Code != unknownKey {
@@ -347,6 +410,11 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 			}
 			t.Logf("walked the table's %d rows (test hooks in): %d answered at the token's cut %s or named it, %d refused %s, %d refused %s, %d refused by their scopes, %d refused as_of as a key they do not declare",
 				walked, answered, cut, refused, contracts.DispatchAsOfTokenNotServed, readOnly, contracts.DispatchReadOnlyToken, scopes, undeclared)
+			for _, name := range thePlansAnswersRows {
+				if !atTheCut[name] {
+					t.Errorf("the plan's table says %s answers as_of, and the cut token was not answered at its cut there", name)
+				}
+			}
 		})
 	}
 }

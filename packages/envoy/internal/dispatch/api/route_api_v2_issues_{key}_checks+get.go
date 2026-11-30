@@ -7,7 +7,11 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/checks", Auth: authAny, Versions: onlyV2,
-		Read: declaredRead("GET /api/v1/issues/{key}/results"),
+		Read: answersAtACut(declaredRead("GET /api/v1/issues/{key}/results"), "At a cut the route reads the checks of the Verification document's newest version "+
+			"at the cut, with the results and the retractions recorded by then, paged by limit and offset as now. "+
+			"It reads nothing from GitHub and writes nothing, so it leaves out what each check is compared with and whether a pass of it stands, "+
+			"where each result's commit stands, and what CI said of a check CI proves, and it derives no result from CI. "+
+			"An issue made after the cut is 404 ISSUE_NOT_FOUND.", "at"),
 		Description: "The checks of the issue's Verification document in document order, each with its attributes, " +
 			"serves (the references of the statements its " +
 			"block's serves attribute names, each as the block writes it, in the block's order; absent where the block " +

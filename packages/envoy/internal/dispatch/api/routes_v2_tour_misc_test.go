@@ -296,13 +296,18 @@ func TestTheV2SearchNarrowsToTheProjectsAndTheWindowItNames(t *testing.T) {
 	for _, project := range []string{"SEVA", "SEVB", "SEVC"} {
 		keys = append(keys, createInteractionIssue(t, handler, project, "Zebraquill "+project, "Body text.").Key)
 	}
-	search := func(query url.Values) searchResultsV2 {
+	// Each hit is read as the model's, whose fields the hit's /api/v2 shape carries.
+	type searched struct {
+		page[model.SearchResult]
+		Filters searchFiltersV2 `json:"filters"`
+	}
+	search := func(query url.Values) searched {
 		t.Helper()
 		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/search-results?"+query.Encode(), nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("search %v: %d %s", query, response.Code, response.Body.String())
 		}
-		return decodeBody[searchResultsV2](t, response)
+		return decodeBody[searched](t, response)
 	}
 	two := search(url.Values{"q": {"zebraquill"}, "project": {"SEVA", "SEVB"}})
 	if got := searchedIssues(two.Items); !slices.Equal(got, keys[:2]) || !slices.Equal(two.Filters.Project, []string{"SEVA", "SEVB"}) {

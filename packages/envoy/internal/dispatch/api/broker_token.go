@@ -158,7 +158,10 @@ var legionStatusScopes = []string{model.ScopeLegionStatus}
 // is marked results-only with the run (model.Credential.ResultsOnly, model.Credential.CI) and
 // holds no OAuth scope, its project rides on model.Actor.Project as a named token's does, and
 // refuseLimitedToken answers it 403 RESULTS_ONLY_TOKEN on every route that does not state
-// ResultsScope (routeDecl.ResultsScope), ahead of everything else the route does.
+// ResultsScope, which is every route of both versions but the /api/v1 route whose file states it
+// and the /api/v2 route that file names as its successor (results_policy.go), ahead of everything
+// else the route does. On that /api/v2 route, every other credential is answered 403
+// RESULTS_SCOPE_REQUIRED before the body is read (gateResultsScope).
 //
 // Each refusal is its own code, and none of them repeats the token the caller presented:
 //

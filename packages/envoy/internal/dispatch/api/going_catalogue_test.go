@@ -6,9 +6,11 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -283,6 +285,66 @@ func TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument(t *testing.
 	}
 }
 
+// goingExamplesResolvingTheDocument are the actions whose published example names a document by
+// its issue, which the caller resolves to the document's id before it calls the action
+// (GoingCaller.Do: an argument naming a document is the caller's to resolve to the id a row's path
+// takes), so as published neither fills a row, and each fills one once an artifact stands for the
+// issue.
+var goingExamplesResolvingTheDocument = []string{"dispatch_request_approval", "dispatch_plan_approve"}
+
+// TestEveryGoingActionsExampleFillsARowOfItsVersion is R12 of dispatch://INFRA-6278/spec over every
+// action of both catalogues: the example each action publishes is a call its own version's caller
+// sends, its schema and the one-of rule accepting it (checkGoingArguments, checkGoingOneOf) and a
+// row of that version filling from it (chooseGoingRoute). The actions of
+// goingExamplesResolvingTheDocument are held to their own rule, so the list fails when either
+// example changes. The test names each action that fails.
+func TestEveryGoingActionsExampleFillsARowOfItsVersion(t *testing.T) {
+	t.Parallel()
+	const session, document = "session-going-example", "01234567-0000-4000-8000-0000000000d0"
+	routes := (&server{}).routes()
+	for _, version := range []apiVersion{apiV1, apiV2} {
+		t.Run(versionPrefix(version), func(t *testing.T) {
+			catalogue, err := buildGoingCatalogue(routes, version)
+			if err != nil {
+				t.Fatalf("build the catalogue: %v", err)
+			}
+			var failed []string
+			for _, name := range goingExamplesResolvingTheDocument {
+				if _, held := catalogue.Lookup(name); !held {
+					failed = append(failed, name+": no action of the catalogue, and goingExamplesResolvingTheDocument names it")
+				}
+			}
+			for _, action := range catalogue.Actions() {
+				var example map[string]any
+				if err := json.Unmarshal(action.Example, &example); err != nil {
+					failed = append(failed, fmt.Sprintf("%s: its example %s is no JSON object: %v", action.Action, action.Example, err))
+					continue
+				}
+				if refusal := cmp.Or(checkGoingArguments(action.Request, example), checkGoingOneOf(action.Action, example)); refusal != "" {
+					failed = append(failed, fmt.Sprintf("%s: its example %s is refused: %s", action.Action, action.Example, refusal))
+					continue
+				}
+				_, _, filled := chooseGoingRoute(action, example, session)
+				if !slices.Contains(goingExamplesResolvingTheDocument, action.Action) {
+					if !filled {
+						failed = append(failed, fmt.Sprintf("%s: its example %s fills no row: %s", action.Action, action.Example, goingNoRouteReason(action)))
+					}
+					continue
+				}
+				resolved := maps.Clone(example)
+				resolved["artifact"] = document
+				if _, _, resolvedFills := chooseGoingRoute(action, resolved, session); filled || !resolvedFills {
+					failed = append(failed, fmt.Sprintf("%s: its example %s fills a row as published %v, and once an artifact stands for its issue %v; want false, then true",
+						action.Action, action.Example, filled, resolvedFills))
+				}
+			}
+			if len(failed) > 0 {
+				t.Errorf("the examples of these actions are not calls a row of %s takes:\n%s", versionPrefix(version), strings.Join(failed, "\n"))
+			}
+		})
+	}
+}
+
 // countingDoer is an HTTP client that records what it was asked to send, so a test can prove
 // nothing was sent at all.
 type countingDoer struct {
@@ -426,21 +488,32 @@ func TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testin
 		}
 	})
 
+	// The one-of rule holds on both catalogues: a follow and an unfollow naming an ask or a comment
+	// take its version's row, and one naming both or neither is refused on /api/v2 with the reason
+	// /api/v1 gives, with no request sent.
 	t.Run("a follow and an unfollow name an ask or a comment, and one naming both or neither is refused with no request", func(t *testing.T) {
 		const ask, comment = "01234567-0000-4000-8000-000000000001", "01234567-0000-4000-8000-000000000002"
-		for _, row := range []struct{ action, argument, id, method, path string }{
-			{"dispatch_follow", "ask", ask, http.MethodPut, "/api/v1/asks/" + ask + "/followers/sess-7"},
-			{"dispatch_unfollow", "ask", ask, http.MethodDelete, "/api/v1/asks/" + ask + "/followers/sess-7"},
-			{"dispatch_follow", "comment", comment, http.MethodPut, "/api/v1/comments/" + comment + "/followers/sess-7"},
-			{"dispatch_unfollow", "comment", comment, http.MethodDelete, "/api/v1/comments/" + comment + "/followers/sess-7"},
-		} {
-			doer := &countingDoer{}
-			caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Session: "sess-7", Doer: doer}
-			if _, err := caller.Do(context.Background(), row.action, map[string]any{row.argument: row.id}); err != nil {
-				t.Fatalf("%s an %s: %v", row.action, row.argument, err)
-			}
-			if sent := doer.requests[0]; sent.Method != row.method || sent.URL.Path != row.path {
-				t.Fatalf("%s an %s was sent as %s %s, want %s %s", row.action, row.argument, sent.Method, sent.URL.Path, row.method, row.path)
+		v2Catalogue, err := buildGoingCatalogue((&server{}).routes(), apiV2)
+		if err != nil {
+			t.Fatalf("build the /api/v2 catalogue: %v", err)
+		}
+		catalogues := map[apiVersion]GoingCatalogue{apiV1: catalogue, apiV2: v2Catalogue}
+		for _, version := range []apiVersion{apiV1, apiV2} {
+			prefix := versionPrefix(version)
+			for _, row := range []struct{ action, argument, id, method, path string }{
+				{"dispatch_follow", "ask", ask, http.MethodPut, prefix + "/asks/" + ask + "/followers/sess-7"},
+				{"dispatch_unfollow", "ask", ask, http.MethodDelete, prefix + "/asks/" + ask + "/followers/sess-7"},
+				{"dispatch_follow", "comment", comment, http.MethodPut, prefix + "/comments/" + comment + "/followers/sess-7"},
+				{"dispatch_unfollow", "comment", comment, http.MethodDelete, prefix + "/comments/" + comment + "/followers/sess-7"},
+			} {
+				doer := &countingDoer{}
+				caller := GoingCaller{Catalogue: catalogues[version], BaseURL: "https://dispatch.invalid", Session: "sess-7", Doer: doer}
+				if _, err := caller.Do(context.Background(), row.action, map[string]any{row.argument: row.id}); err != nil {
+					t.Fatalf("%s: %s an %s: %v", prefix, row.action, row.argument, err)
+				}
+				if sent := doer.requests[0]; sent.Method != row.method || sent.URL.Path != row.path {
+					t.Fatalf("%s: %s an %s was sent as %s %s, want %s %s", prefix, row.action, row.argument, sent.Method, sent.URL.Path, row.method, row.path)
+				}
 			}
 		}
 		for _, action := range []string{"dispatch_follow", "dispatch_unfollow"} {
@@ -448,15 +521,22 @@ func TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testin
 				"both":    {"ask": ask, "comment": comment},
 				"neither": {},
 			} {
-				doer := &countingDoer{}
-				caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Session: "sess-7", Doer: doer}
-				_, err := caller.Do(context.Background(), action, arguments)
-				var refused GoingArgumentError
-				if !errors.As(err, &refused) || !strings.Contains(refused.Reason, "exactly one of ask and comment") {
-					t.Fatalf("%s naming %s answered %v, want the exactly-one refusal", action, name, err)
+				reasons := map[apiVersion]string{}
+				for _, version := range []apiVersion{apiV1, apiV2} {
+					doer := &countingDoer{}
+					caller := GoingCaller{Catalogue: catalogues[version], BaseURL: "https://dispatch.invalid", Session: "sess-7", Doer: doer}
+					_, err := caller.Do(context.Background(), action, arguments)
+					var refused GoingArgumentError
+					if !errors.As(err, &refused) || !strings.Contains(refused.Reason, "exactly one of ask and comment") {
+						t.Fatalf("%s: %s naming %s answered %v, want the exactly-one refusal", versionPrefix(version), action, name, err)
+					}
+					if len(doer.requests) != 0 {
+						t.Fatalf("%s: %s naming %s sent %d request(s)", versionPrefix(version), action, name, len(doer.requests))
+					}
+					reasons[version] = refused.Reason
 				}
-				if len(doer.requests) != 0 {
-					t.Fatalf("%s naming %s sent %d request(s)", action, name, len(doer.requests))
+				if reasons[apiV2] != reasons[apiV1] {
+					t.Fatalf("%s naming %s is refused on /api/v2 %q, and on /api/v1 %q", action, name, reasons[apiV2], reasons[apiV1])
 				}
 			}
 		}
@@ -583,11 +663,10 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 }
 
 // TestTheV2GoingTableIsTheSuccessorsOfTheV1Table: each tool's /api/v2 rows are the routes that
-// answer its /api/v1 rows under /api/v2 (each v1 row's Successor), no more and no fewer; a /api/v1
-// row that names no Successor has
-// no /api/v2 route to answer it and must be on the awaiting list (testdata/v1-awaiting-v2-routes.txt);
-// the /api/v2 catalogue builds on the served table, and a /api/v2 row naming a route of /api/v1, or
-// fixing a body member the tool takes as an argument, fails the build.
+// answer its /api/v1 rows under /api/v2 (each v1 row's Successor), no more and no fewer, and a
+// /api/v1 row of a tool that names no Successor fails it; the /api/v2 catalogue builds on the
+// served table, and a /api/v2 row naming a route of /api/v1, or fixing a body member the tool takes
+// as an argument, fails the build.
 func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 	// Not parallel: its subtests add a tool's rows to goingToolRoutesV2, the table every server of
 	// the package reads at Register.
@@ -602,7 +681,6 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 			successors[name] = row.Successor.Method + " /api/v2" + row.Successor.Pattern
 		}
 	}
-	awaiting := readAwaitingV2Routes(t)
 	if len(goingToolRoutesV2) != len(goingToolRoutes) {
 		t.Fatalf("the /api/v2 table names %d tools, the /api/v1 table %d", len(goingToolRoutesV2), len(goingToolRoutes))
 	}
@@ -615,9 +693,7 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 			}
 			next, named := successors[name]
 			if !named {
-				if !slices.Contains(awaiting, name) {
-					t.Errorf("%s: %s names no Successor and is not on %s", tool, name, v1AwaitingV2List)
-				}
+				t.Errorf("%s: %s names no Successor, so no /api/v2 route answers it", tool, name)
 				continue
 			}
 			if !slices.Contains(want, next) {
@@ -687,15 +763,17 @@ func (d *handlerDoer) Do(request *http.Request) (*http.Response, error) {
 }
 
 // TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2: the /api/v2 catalogue's claim action,
-// both its rows, its follow and unfollow of an ask, and the ask resolve with its fixed state, performed by
-// GoingCaller against /api/v2 of a running server, each send the row's method to the path its
-// arguments fill, are answered the status the route answers, and send no body member their route
-// does not declare: the argument that picks the row stays out, and the state is the row's own.
+// both its rows, its follow and unfollow of an ask and of a comment thread, and the ask resolve with
+// its fixed state, performed by GoingCaller against /api/v2 of a running server, each send the row's
+// method to the path its arguments fill, are answered the status the route answers, and send no
+// body member their route does not declare: the argument that picks the row stays out, and the
+// state is the row's own.
 func TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
 	issue := tour.issue(t)
 	ask := tour.ask(t, issue)
+	comment := tour.comment(t, issue)
 	doer := &handlerDoer{handler: tour.handler, login: "alice"}
 	caller := GoingCaller{Catalogue: tour.served.goingV2, BaseURL: "https://dispatch.invalid", Session: tourRecipient, Doer: doer}
 	for _, call := range []struct {
@@ -711,6 +789,10 @@ func TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2(t *testing.T) {
 			"/api/v2/asks/" + ask + "/followers/" + tourRecipient, http.StatusOK},
 		{"dispatch_unfollow", map[string]any{"ask": ask}, "DELETE /api/v2/asks/{id}/followers/{session_id}",
 			"/api/v2/asks/" + ask + "/followers/" + tourRecipient, http.StatusNoContent},
+		{"dispatch_follow", map[string]any{"comment": comment}, "PUT /api/v2/comments/{id}/followers/{session_id}",
+			"/api/v2/comments/" + comment + "/followers/" + tourRecipient, http.StatusOK},
+		{"dispatch_unfollow", map[string]any{"comment": comment}, "DELETE /api/v2/comments/{id}/followers/{session_id}",
+			"/api/v2/comments/" + comment + "/followers/" + tourRecipient, http.StatusNoContent},
 		{"dispatch_resolve_ask", map[string]any{"ask": ask, "kind": "retracted", "reason": "The tour has its answer elsewhere."},
 			"PUT /api/v2/asks/{id}/state", "/api/v2/asks/" + ask + "/state", http.StatusOK},
 	} {

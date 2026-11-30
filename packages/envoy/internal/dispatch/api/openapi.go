@@ -15,6 +15,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -558,10 +559,28 @@ func openAPIStructOf(t reflect.Type) reflect.Type {
 // of the row it embeds - shapedAsk declares `options` in front of the model.Ask it embeds - and
 // the reflector walks the embedded struct's fields into the object beside the shadowing one, so
 // both reach this with the same json name. JSON Schema 2020-12 §6.5.3 says the entries of
-// required are unique, and the first of the two keeps the place the emitter gave it.
+// required are unique, and the first of the two keeps the place the emitter gave it. In the
+// /api/v2 document the field the marshaller writes under that name decides both whether it is
+// required and what its property says (openAPIShadowed), so a /api/v2 shape that shadows a member
+// of a model type it embeds with a pointer or a slice it may leave out makes that member optional
+// on /api/v2 alone: a member an answer at a cut can leave out (asof.AbsentFields). The /api/v1
+// document keeps the reading it was published with.
 func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 	if !p.Processed {
 		return nil
+	}
+	if e.version == apiV2 {
+		if parent := openAPIStructOf(p.ParentSchema.ReflectType); parent != nil {
+			if written, shadowed := openAPIShadowed(parent, p.Name, p.Field); shadowed {
+				// A name both fields require keeps the place in required the first of them gives it.
+				if written != nil && !e.requestBodies[parent] && !openAPIOmitsEmpty(p.Field.Tag.Get("json")) &&
+					!openAPIOmitsEmpty(written.Tag.Get("json")) && !openAPIThroughPointer(parent, *written) &&
+					!slices.Contains(p.ParentSchema.Required, p.Name) {
+					p.ParentSchema.Required = append(p.ParentSchema.Required, p.Name)
+				}
+				return jsonschema.ErrSkipProperty
+			}
+		}
 	}
 	if named, key := e.rawFieldKey(p); named {
 		e.rawFieldsSeen[key] = true
@@ -626,6 +645,64 @@ func openAPIThroughPointer(parent reflect.Type, field reflect.StructField) bool 
 		holder = embedded
 	}
 	return false
+}
+
+// openAPIShadowed reports whether parent's object writes another field than field under the json
+// name name, as encoding/json picks the one field it writes for a name: of the fields that carry
+// it, through embedded structs with no json name of their own, the shallowest, and of several at
+// that depth the one that is tagged. written is that field, nil where two at that depth leave the
+// name to none.
+func openAPIShadowed(parent reflect.Type, name string, field reflect.StructField) (*reflect.StructField, bool) {
+	type candidate struct {
+		field  reflect.StructField
+		depth  int
+		tagged bool
+	}
+	var candidates []candidate
+	var walk func(structure reflect.Type, depth int, seen map[reflect.Type]bool)
+	walk = func(structure reflect.Type, depth int, seen map[reflect.Type]bool) {
+		if seen[structure] {
+			return
+		}
+		seen = maps.Clone(seen)
+		seen[structure] = true
+		for index := range structure.NumField() {
+			member := structure.Field(index)
+			tag := member.Tag.Get("json")
+			if tag == "-" {
+				continue
+			}
+			tagName, _, _ := strings.Cut(tag, ",")
+			embedded := member.Type
+			if embedded.Kind() == reflect.Pointer {
+				embedded = embedded.Elem()
+			}
+			if member.Anonymous && tagName == "" && embedded.Kind() == reflect.Struct {
+				walk(embedded, depth+1, seen)
+				continue
+			}
+			if !member.IsExported() || cmp.Or(tagName, member.Name) != name {
+				continue
+			}
+			candidates = append(candidates, candidate{field: member, depth: depth, tagged: tagName != ""})
+		}
+	}
+	walk(parent, 0, map[reflect.Type]bool{})
+	if len(candidates) == 0 {
+		return nil, false
+	}
+	shallowest := slices.MinFunc(candidates, func(left, right candidate) int { return left.depth - right.depth }).depth
+	candidates = slices.DeleteFunc(candidates, func(rival candidate) bool { return rival.depth != shallowest })
+	if tagged := slices.DeleteFunc(slices.Clone(candidates), func(rival candidate) bool { return !rival.tagged }); len(tagged) > 0 {
+		candidates = tagged
+	}
+	if len(candidates) != 1 {
+		return nil, true
+	}
+	written := candidates[0].field
+	same := written.Name == field.Name && written.Type == field.Type && written.Tag == field.Tag &&
+		written.Offset == field.Offset && slices.Equal(written.Index, field.Index)
+	return &written, !same
 }
 
 // closeObject closes the schema of every struct the /api/v2 document answers: it declares
@@ -987,9 +1064,12 @@ var callerCodes = []apicode.Code{
 //     INVALID_OFFSET where the query pages), the parameter check's (NUL_CHARACTER, INVALID_UTF8,
 //     refuseUnstorableParameters), and the server's own fault (INTERNAL);
 //   - a route outside the read class: READ_ONLY_TOKEN; a read that holds no history
-//     (asOfNoHistory), which refuses a token that carries a cut: AS_OF_TOKEN_NOT_SERVED; a route
-//     that does not state ResultsScope, which is every /api/v2 route: RESULTS_ONLY_TOKEN; a route
-//     the approve list does not name whole: APPROVE_ONLY_TOKEN;
+//     (asOfNoHistory), which refuses a token that carries a cut: AS_OF_TOKEN_NOT_SERVED; a read
+//     that answers at a cut (asOfAnswers): the as_of gate's INVALID_AS_OF and the cut's
+//     AS_OF_NOT_SERVED (refuseCutElements, refuseACutNotReadYet), the search's
+//     AS_OF_SEARCH_NOT_FILLED being a refusal its row declares; a route
+//     that does not state ResultsScope, which is every /api/v2 route but the one the results list
+//     names: RESULTS_ONLY_TOKEN; a route the approve list does not name whole: APPROVE_ONLY_TOKEN;
 //   - a route that is not public, and one whose scope gate or authority gate resolves the caller:
 //     every code that resolution answers (callerCodes);
 //   - a route that needs a scope, or a value of whose request needs one: OAUTH_SCOPE_REQUIRED;
@@ -1028,14 +1108,18 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 		codes = append(codes, apicode.ApproveOnlyToken)
 	}
 	// The limited-token gate answers a results token on every route that does not state
-	// ResultsScope (refuseLimitedToken), which no /api/v2 row does.
+	// ResultsScope (refuseLimitedToken), which is every row but the /api/v1 route the results list
+	// names and its /api/v2 successor (results_policy.go).
 	if !route.ResultsScope {
 		codes = append(codes, apicode.ResultsOnlyToken)
 	}
-	if route.Read.Writes != readWritesNothing {
+	switch {
+	case route.Read.Writes != readWritesNothing:
 		codes = append(codes, apicode.ReadOnlyToken)
-	} else if route.Read.AsOf == asOfNoHistory {
+	case route.Read.AsOf == asOfNoHistory:
 		codes = append(codes, apicode.AsOfTokenNotServed)
+	case route.Read.AsOf == asOfAnswers:
+		codes = append(codes, apicode.InvalidAsOf, apicode.AsOfNotServed)
 	}
 	gated := len(route.OAuthScopes) > 0 || len(route.Authorities) > 0
 	if route.Auth != authPublic || gated {

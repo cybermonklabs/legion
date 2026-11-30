@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -53,22 +54,27 @@ func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 }
 
 // checksAtTheCut completes checks, the checks of a read of the results at the cut ctx carries,
-// each at /checks/<index> of the answer with the results that the read loaded. A read at a cut
-// makes no GitHub read, so the answer leaves out what the present read takes from GitHub (reason
-// H): of each check, what it compared its results with, why it compared them with nothing, and
-// whether a pass of it stands; of a check that CI proves, what CI's run said (ci), and the result
-// that the present read derives from that run, which the read at a cut does not make; and of each
-// result, where its commit stands and the currency that older clients print. Of each result of a
-// check that the present read compares with the program's current deploy (readsTheLiveDeploy), it
-// leaves out not_counted, which the present read writes from that deploy now (markNotCounted).
-// It also leaves out, for reason E, each check's version and digest, which no record gives at
-// the cut (checkBlocksAtTheCut), and whether the words of the check moved after each result,
-// which compares them.
-func checksAtTheCut(ctx context.Context, checks []model.CheckBlock) {
-	at := elementsOf("/checks")
+// each with the results that the read loaded, which the answer lists at the array at names:
+// /checks on GET /api/v1/issues/{key}/results, and /items on GET /api/v2/issues/{key}/checks,
+// whose page they are. A read at a cut makes no GitHub read, so the answer leaves out what the
+// present read takes from GitHub (reason H): of each check, what it compared its results with,
+// why it compared them with nothing, and whether a pass of it stands; of a check that CI proves,
+// what CI's run said (ci), and the result that the present read derives from that run, which the
+// read at a cut does not make; and of each result, where its commit stands and the currency that
+// older clients print. Of each result of a check that the present read compares with the
+// program's current deploy (readsTheLiveDeploy), it leaves out not_counted, which the present read
+// writes from that deploy now (markNotCounted). It also leaves out, for reason E, each check's
+// version and digest, which no record gives at the cut (checkBlocksAtTheCut), and whether the
+// words of the check moved after each result, which compares them. A request at no cut leaves out
+// nothing.
+func checksAtTheCut(ctx context.Context, checks []model.CheckBlock, at string) {
+	if _, atCut := asof.CutFrom(ctx); !atCut {
+		return
+	}
+	checkAt := elementsOf(at)
 	for index := range checks {
 		check := &checks[index]
-		place := at(index)
+		place := checkAt(index)
 		leaveOut(ctx, place+"/version", place+"/sha256")
 		leaveOut(ctx, place+"/compared_with", place+"/compared_nothing", place+"/pass_stands")
 		if validCICheck(*check, len(check.Results) > 0) {

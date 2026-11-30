@@ -110,11 +110,15 @@ type tourUpload struct {
 }
 
 // tourMissing is one path value that names a stored object, with a value no object has, and the
-// code its route answers that value with.
+// code its route answers that value with. As, where it is set, is the credential that probe is
+// sent under in place of the step's own: the one route whose step needs it is the write of a spec
+// check result, which a results token of another project's path is refused 403 PROJECT_SCOPE,
+// never a 404, so its missing project is sent as a person.
 type tourMissing struct {
 	Param string
 	Value string
 	Code  apicode.Code
+	As    tourCaller
 }
 
 // tourCaller is the credential a step's request carries: a person signed in at a browser
@@ -260,7 +264,7 @@ func TestV2RouteTour(t *testing.T) {
 				var before map[string]string
 				if write {
 					awaitBackgroundWrites(t, tour.served)
-					before = databaseFingerprint(t, tour.database)
+					before = writtenTables(t, tour)
 				}
 				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
 				response := tour.send(t, route, request, "")
@@ -271,7 +275,7 @@ func TestV2RouteTour(t *testing.T) {
 				}
 				if write {
 					awaitBackgroundWrites(t, tour.served)
-					assertUnchanged(t, step.name()+" with an undeclared key", before, databaseFingerprint(t, tour.database))
+					assertUnchanged(t, step.name()+" with an undeclared key", before, writtenTables(t, tour))
 				}
 			})
 		}
@@ -321,6 +325,9 @@ func TestV2RouteTour(t *testing.T) {
 					}
 					request.Path = maps.Clone(request.Path)
 					request.Path[missing.Param] = missing.Value
+					if (missing.As != tourCaller{}) {
+						request.As = missing.As
+					}
 					response := tour.send(t, route, request, "")
 					if code, _ := refusalOf(t, response); response.Code != http.StatusNotFound || code != missing.Code.Name() {
 						t.Fatalf("naming {%s} %q: answered %d %s, want 404 %s", missing.Param, missing.Value,
@@ -388,6 +395,18 @@ func TestV2RouteTour(t *testing.T) {
 			})
 		}
 	})
+}
+
+// writtenTables is the tour database's fingerprint without the DPoP replay store: a step whose
+// credential is a broker-issued token presents a proof with every request, and the verifier spends
+// that proof by recording it, whatever the route then answers (store.NewDPoPProofs). That row is
+// the credential's, not the route's write, so a subtest that holds a refused request to writing
+// nothing leaves it out.
+func writtenTables(t *testing.T, tour *routeTour) map[string]string {
+	t.Helper()
+	fingerprint := databaseFingerprint(t, tour.database)
+	delete(fingerprint, "dpop_proofs")
+	return fingerprint
 }
 
 // stepRoute is the mounted route step calls, looked up as the tests of the tour look one up

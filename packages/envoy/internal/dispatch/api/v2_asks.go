@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -72,8 +73,10 @@ var (
 
 // askRowText is what a description of a route answering asks says of the row it answers.
 const askRowText = "The ask's own fields at top level, ref (its dispatch:// address, " +
-	"\"\" for an ask no address names); include=thread adds its thread and include=mark (the person scope) the " +
-	"caller's mark on it."
+	"\"\" for an ask no address names), the priority its issue resolves to (resolved_priority: its own, else " +
+	"that of the nearest issue above it that has one) and the key of the issue that comes from (priority_from, " +
+	"null where it is the issue's own), those two always present and null on a project document's ask, which " +
+	"has no issue; include=thread adds its thread and include=mark (the person scope) the caller's mark on it."
 
 func v2AskIDs() *idRoute { return &idRoute{Kind: "ask", NotFound: apicode.AskNotFound} }
 
@@ -111,13 +114,51 @@ type askWriteV2 struct {
 }
 
 // askV2 is the ask row of /api/v2's reads (the route map's J4 and J24): the ask as a write
-// answers it (askWriteV2) and the members include= adds.
+// answers it (askWriteV2), the priority its issue resolves to, and the members include= adds.
+// Its wording, its anchor and its approval are the read's own (v2_cut_members.go), so a read at a
+// cut can leave out what the records at the cut do not give of them (asof.AbsentFields), and a
+// write's answer (askWriteV2) keeps its own (dispatch://INFRA-6278/spec R9).
 type askV2 struct {
 	askWriteV2
-	// Thread is the ask's thread, with include=thread.
-	Thread *askThread `json:"thread,omitempty"`
+	// ResolvedPriority and PriorityFrom are the ask's issue's (model.Issue's), null on a project
+	// document's ask, which has no issue. A write's answer (askWriteV2) carries neither
+	// (dispatch://INFRA-6278/spec R9).
+	ResolvedPriority *int    `json:"resolved_priority"`
+	PriorityFrom     *string `json:"priority_from"`
+	// Question, Options, Multiple and Urgency are the ask's wording, which a cut leaves out where a
+	// restore changed it with no event (holdWording sets each).
+	Question *string `json:"question,omitempty"`
+	*AskOptionsV2
+	Multiple *bool   `json:"multiple,omitempty"`
+	Urgency  *string `json:"urgency,omitempty"`
+	// Anchor is the ask's anchor, null for none, and Approval what an approval ask names.
+	Anchor   *anchorV2      `json:"anchor"`
+	Approval *askApprovalV2 `json:"approval,omitempty"`
+	// Thread is the ask's thread, with include=thread: thread as read, answered once the request's
+	// reader has resolved its trees (answerThreadsV2).
+	Thread *askThreadV2 `json:"thread,omitempty"`
+	thread *askThread
 	// Mark is the caller's mark on the ask, with include=mark.
 	Mark *askMarkV2 `json:"mark,omitempty"`
+}
+
+// holdWording sets the members of the row that are the read's own from its ask, once its shape is
+// taken (shapedAsk.shape): the options are the shaped ones, whose trees the request's reader
+// resolves into them.
+func (row *askV2) holdWording() {
+	question, multiple, urgency := row.Ask.Question, row.Ask.Multiple, row.Ask.Urgency
+	row.Question, row.Multiple, row.Urgency = &question, &multiple, &urgency
+	row.AskOptionsV2 = &AskOptionsV2{Options: row.shapedAsk.Options}
+	row.Anchor = newAnchorV2(row.Ask.Anchor)
+	row.Approval = newAskApprovalV2(row.Ask.Approval)
+}
+
+// answerThreadsV2 answers the thread each row read (askV2.thread), once the request's reader has
+// resolved its trees.
+func answerThreadsV2(rows []askV2) {
+	for index := range rows {
+		rows[index].Thread = newAskThreadV2(rows[index].thread)
+	}
 }
 
 // askMarkV2 is the caller's own mark on an ask, as a mark of the caller's reads (the route map's
@@ -146,8 +187,11 @@ type askListV2Query struct {
 	To   *time.Time `query:"to"`
 	// Include adds thread, which renders each listed row whole (renders), and mark.
 	Include []string `query:"include,comma" enum:"thread,mark" renders:"thread"`
-	// Sort is priority (the Inbox's order) or created_at.
+	// Sort is priority (the Inbox's order: the priority each ask's issue resolves to first, in
+	// every state) or created_at.
 	Sort querySort `query:"sort" enum:"priority,created_at" default:"priority"`
+	// AsOf is the cut the route answers as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // askListV2 is the body GET /api/v2/asks answers.
@@ -163,6 +207,8 @@ type askListV2 struct {
 // askReadV2Query is GET /api/v2/asks/{id}'s query.
 type askReadV2Query struct {
 	Include []string `query:"include,comma" enum:"thread,mark"`
+	// AsOf is the cut the route answers as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // issueAsksV2Query is GET /api/v2/issues/{key}/asks's query.
@@ -171,6 +217,8 @@ type issueAsksV2Query struct {
 	State string `query:"state" enum:"all,open,answered,resolved" default:"all"`
 	// Include adds thread, which renders each listed row whole (renders), and mark.
 	Include []string `query:"include,comma" enum:"thread,mark" renders:"thread"`
+	// AsOf is the cut the routes answer as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // editAskV2Input is PATCH /api/v2/asks/{id}'s body: a reword, editAskInput's fields, or a hand-on,
@@ -231,6 +279,9 @@ type askV2Read struct {
 	order      string
 	// markOf is the login whose snooze each row carries (include=mark), "" for none.
 	markOf string
+	// writeBack says the statement is a write's read-back (writtenAskRowsV2), whose answer
+	// (askWriteV2) drops the resolved priority, so it makes no priority walk and reads none.
+	writeBack bool
 }
 
 // argument binds value and answers its placeholder.
@@ -258,17 +309,38 @@ const askV2Columns = `, i.key, i.title, i.assignee, i.priority, ar.project_key, 
 
 // askV2Rows reads the rows read lists, in its order, one page of them where page is given and
 // every one where it is nil. A row is the ask as askReadColumns reads it with what askV2Columns
-// adds, and the caller's snooze where read carries a mark; completeAsksV2 fills in the rest.
+// adds, the priority its issue resolves to, and the caller's snooze where read carries a mark;
+// completeAsksV2 fills in the rest.
+//
+// The resolved priority is listInbox's: `subjects` is the issues of every ask read's clause
+// selects, not only the page's, so the walk (refs.IssuePriorityTerms) climbs once for the
+// statement, and an order by the resolved priority (askListOrder) reads it on every row it sorts.
+// The clause is the read's own, askStateCondition's literal state in it, so the open asks' partial
+// index stays eligible inside `subjects` too. Every condition of a clause reads the ask, its
+// issue, its document and their project alone (askedOfPersonJoins). A write's read-back
+// (writeBack) makes no walk and reads both null, since its answer drops them.
 func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page *pageQuery) ([]askV2, error) {
 	read.arguments = slices.Clone(read.arguments)
+	walk, priority, priorityJoin := ``, `null::int, null::text`, ``
+	if !read.writeBack {
+		walk = `with recursive subjects as (
+			select distinct i.key
+			from asks a` + askedOfPersonJoins + `
+			where ` + read.clause() + ` and i.key is not null
+		), ` + refs.IssuePriorityTerms + `
+		`
+		priority = refs.IssuePriorityColumns
+		priorityJoin = `
+		` + refs.IssuePriorityJoin
+	}
 	snooze, snoozeJoin := `null::timestamptz`, ``
 	if read.markOf != "" {
 		snooze = `sn.snoozed_until`
 		snoozeJoin = `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = ` + read.argument(read.markOf)
 	}
-	statement := `select ` + askReadColumns + askV2Columns + `, ` + snooze + `
-		` + askReadFrom + snoozeJoin + `
+	statement := walk + `select ` + askReadColumns + askV2Columns + `, ` + priority + `, ` + snooze + `
+		` + askReadFrom + priorityJoin + snoozeJoin + `
 		where ` + read.clause() + `
 		order by ` + read.order
 	if page != nil {
@@ -285,7 +357,7 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 		var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName *string
 		var snoozedUntil *time.Time
 		ask, reply, err := scanAskRead(rows, &issueKey, &issueTitle, &issueAssignee, &row.Priority,
-			&documentProject, &documentSlug, &documentName, &snoozedUntil)
+			&documentProject, &documentSlug, &documentName, &row.ResolvedPriority, &row.PriorityFrom, &snoozedUntil)
 		if err != nil {
 			return nil, err
 		}
@@ -314,8 +386,10 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 // completeAsksV2 fills in what every row of rows a read of asks lists carries beyond its read
 // (askV2Rows): its identity event, its backlink count and its part ids (prepareAsksV2), its address
 // and its trees (finishAsksV2), its anchor's block position on the read of one ask (single) alone,
-// and the thread where include asks for it, read with the rows' texts through one reader, so the
-// texts are one query and one store.
+// at no cut, and the thread where include asks for it, read with the rows' texts through one
+// reader, so the texts are one query and one store. At a cut each loader reads what the records at
+// the cut give, and the read names what they do not give once the rows are complete
+// (asksV2AtTheCut).
 func (s *server) completeAsksV2(ctx context.Context, r *http.Request, rows []askV2, thread, single bool) error {
 	who := s.requestReader(r)
 	if err := s.prepareAsksV2(ctx, who, rows, single); err != nil {
@@ -340,13 +414,14 @@ func (s *server) completeAsksV2(ctx context.Context, r *http.Request, rows []ask
 		for index := range rows {
 			read := threads[rows[index].ID]
 			read.Answers = askAnswerReads(answers[rows[index].ID], reader)
-			rows[index].Thread = &read
+			rows[index].thread = &read
 		}
 	}
 	if err := finishAsksV2(rows, reader); err != nil {
 		return err
 	}
 	reader.resolve()
+	answerThreadsV2(rows)
 	return nil
 }
 
@@ -374,12 +449,14 @@ func (s *server) completeWrittenAskV2(ctx context.Context, r *http.Request, rows
 
 // prepareAsksV2 fills in the identity event, the inbound backlink count and the part ids a
 // list of asks batches (loadAskDetails), and the anchor's block position on the read of one ask
-// (single).
+// (single), which a read at a cut does not read: the block's place is the live document's, which
+// the read at the cut leaves out where it can be one (asksV2AtTheCut), as GET /api/v1/asks/{id}
+// at a cut reads no document for it (anchorAtTheCut).
 func (s *server) prepareAsksV2(ctx context.Context, who model.Actor, rows []askV2, single bool) error {
 	if err := loadAskDetails(ctx, s.deps.Store.Pool, who, askV2Pointers(rows)); err != nil {
 		return err
 	}
-	if single {
+	if _, atCut := asof.CutFrom(ctx); single && !atCut {
 		return s.anchorAsksV2(ctx, rows)
 	}
 	return nil
@@ -397,7 +474,7 @@ func askV2Pointers(rows []askV2) []*model.Ask {
 // anchorAsksV2 fills in each row's anchor block position (anchorBlock).
 func (s *server) anchorAsksV2(ctx context.Context, rows []askV2) error {
 	for index := range rows {
-		position, err := s.anchorBlock(ctx, rows[index].Anchor)
+		position, err := s.anchorBlock(ctx, rows[index].Ask.Anchor)
 		if err != nil {
 			return err
 		}
@@ -420,6 +497,7 @@ func finishAsksV2(rows []askV2, reader *displayTreeReader) error {
 		// The row's shape is taken once the ask is final: loadAskDetails has just written the
 		// part ids of its options and of its answer into the row these fields stand in front of.
 		row.shape(reader)
+		row.holdWording()
 	}
 	return nil
 }
@@ -437,10 +515,10 @@ func askV2Ref(row askV2) string {
 	return refs.AskRef(ref)
 }
 
-// askV2ByID is the ask id names as askV2Rows reads it on q, with the mark of markOf where it names
-// one, or 404 ASK_NOT_FOUND.
-func (s *server) askV2ByID(ctx context.Context, q queryer, id, markOf string) ([]askV2, error) {
-	read := askV2Read{order: "a.id", markOf: markOf}
+// askV2ByID is the ask id names as askV2Rows reads it on q under read, whose mark and write-back
+// it keeps, or 404 ASK_NOT_FOUND.
+func (s *server) askV2ByID(ctx context.Context, q queryer, id string, read askV2Read) ([]askV2, error) {
+	read.order = "a.id"
 	read.where("a.id = " + read.argument(id))
 	rows, err := s.askV2Rows(ctx, q, read, nil)
 	if err != nil {
@@ -457,25 +535,31 @@ func askNotFoundV2(id string) *apiError {
 	return &apiError{code: apicode.AskNotFound, message: "no ask has the id " + id}
 }
 
-// readAskV2 reads the ask id names as GET /api/v2/asks/{id} answers it, with include's members.
+// readAskV2 reads the ask id names as GET /api/v2/asks/{id} answers it, with include's members:
+// at a cut, the ask at its newest state event at or before the cut, its members at the top of the
+// answer and its thread at /thread, each leaving out what the records at the cut do not give
+// (asksV2AtTheCut).
 func (s *server) readAskV2(ctx context.Context, r *http.Request, id string, include askV2Include) (askV2, error) {
-	rows, err := s.askV2ByID(ctx, s.deps.Store.Pool, id, include.markOf)
+	rows, err := s.askV2ByID(ctx, s.deps.Store.Pool, id, askV2Read{markOf: include.markOf})
 	if err != nil {
 		return askV2{}, err
 	}
 	if err := s.completeAsksV2(ctx, r, rows, include.thread, true); err != nil {
 		return askV2{}, err
 	}
+	if err := s.asksV2AtTheCut(ctx, rows, func(int) string { return "" }, true, wantsDisplayTrees(r)); err != nil {
+		return askV2{}, err
+	}
 	return rows[0], nil
 }
 
 // writtenAskRowsV2 reads on q what the answer of a write of the ask id names reads from the
-// tables: its row (askV2ByID) and what a list of asks batches beside it (loadAskDetails),
-// its inbound backlink count as who counts it, for completeWrittenAskV2 to complete. A write of
-// the ask reads them on its own transaction before it commits (writtenAskV2), so a read that
-// fails rolls the write back.
+// tables: its row (askV2ByID, as a write-back that makes no priority walk) and what a list of asks
+// batches beside it (loadAskDetails), its inbound backlink count as who counts it, for
+// completeWrittenAskV2 to complete. A write of the ask reads them on its own transaction before it
+// commits (writtenAskV2), so a read that fails rolls the write back.
 func (s *server) writtenAskRowsV2(ctx context.Context, q queryer, who model.Actor, id string) ([]askV2, error) {
-	rows, err := s.askV2ByID(ctx, q, id, "")
+	rows, err := s.askV2ByID(ctx, q, id, askV2Read{writeBack: true})
 	if err != nil {
 		return nil, err
 	}
@@ -562,9 +646,10 @@ func (s *server) requireIssueV2(w http.ResponseWriter, r *http.Request, key stri
 }
 
 // askListOrder is the ORDER BY of a sort of GET /api/v2/asks. priority is the Inbox's order
-// (listInbox): the issue's priority, unset last, then whose turn it is, a person's before an
-// agent's ('human' sorts after 'agent', so descending), then the latest activity, newest first;
-// a sort descending after a - reverses every key of it.
+// (listInbox), in every state: the priority the ask's issue resolves to (refs.IssuePriorityResolved,
+// over askV2Rows' walk), none last, then whose turn it is, a person's before an agent's ('human'
+// sorts after 'agent', so descending), then the latest activity, newest first; a sort descending
+// after a - reverses every key of it.
 func askListOrder(sort querySort) string {
 	switch {
 	case sort.Field == "created_at" && sort.Descending:
@@ -572,9 +657,9 @@ func askListOrder(sort querySort) string {
 	case sort.Field == "created_at":
 		return "a.created_at asc, a.id asc"
 	case sort.Descending:
-		return "i.priority desc nulls first, waiting_on asc, coalesce(lr.created_at, a.created_at) asc, a.id asc"
+		return refs.IssuePriorityResolved + " desc nulls first, waiting_on asc, coalesce(lr.created_at, a.created_at) asc, a.id asc"
 	}
-	return "i.priority asc nulls last, waiting_on desc, coalesce(lr.created_at, a.created_at) desc, a.id desc"
+	return refs.IssuePriorityResolved + " asc nulls last, waiting_on desc, coalesce(lr.created_at, a.created_at) desc, a.id desc"
 }
 
 // askStateCondition is the condition of an ask list's state, the state written in as a literal so
@@ -614,6 +699,12 @@ func askSource(source string) (kind, id string, err error) {
 // them and the counts beside it, read in one snapshot; with a source, the question map of that
 // source's document, one row per question block, paged in memory, since one document's questions
 // are few.
+//
+// At a cut it reads the open asks as GET /api/v1/asks/open and the Inbox read them at the cut
+// (the elements a cut refuses are refused before it runs, refuseCutElements): its as_of is the
+// cut, a waiting_on keeps only the asks whose person the records at the cut give, as the Inbox's
+// ?assignee= does (listInbox), and each row leaves out what the records at the cut do not give of
+// it and of its thread (asksV2AtTheCut).
 func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
@@ -621,6 +712,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[askListV2Query](r)
+	cut, atCut := asof.CutFrom(r.Context())
 	include, ok := s.askIncludeOf(w, r, query.Include)
 	if !ok {
 		return
@@ -675,6 +767,13 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		}
 		read.where(askedOfPersonExpression + " = " + read.argument(login))
 	}
+	// At a cut an ask with no person may rest on a project default that the records at the cut do
+	// not give (askFieldsAtTheCut): its person is unknown, neither the filter's person nor nobody,
+	// so it is in no waiting_on answer, waiting_on=none included, as it is in no ?assignee= answer of
+	// the Inbox at a cut.
+	if atCut && (query.WaitingOn.None || query.WaitingOn.Value != "") {
+		read.where(askedOfPersonExpression + " is not null")
+	}
 	if query.AuthorSession != "" {
 		read.where("a.author->>'kind' = 'session' and a.author->>'id' = " + read.argument(query.AuthorSession))
 	}
@@ -689,7 +788,11 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	var rows []askV2
 	var asOf time.Time
 	err = pgx.BeginTxFunc(r.Context(), s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(r.Context(), `select statement_timestamp()`).Scan(&asOf); err != nil {
+		// At a cut the answer stands at the cut, as GET /api/v1/asks/open's does: its as_of is the
+		// cut.
+		if atCut {
+			asOf = cut.Time()
+		} else if err := tx.QueryRow(r.Context(), `select statement_timestamp()`).Scan(&asOf); err != nil {
 			return fmt.Errorf("read the asks' snapshot time: %w", err)
 		}
 		if questions != nil {
@@ -718,6 +821,10 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	}
 	answer.AsOf = timestampValue(asOf)
 	if questions == nil {
+		if err := s.asksV2AtTheCut(r.Context(), rows, elementsOf("/items"), false, wantsDisplayTrees(r)); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		answer.page = newPage(rows, answer.Count, query.pageQuery)
 		WriteJSON(w, http.StatusOK, answer)
 		return
@@ -750,7 +857,9 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// getAskV2 answers GET /api/v2/asks/{id}: the one ask, its thread with include=thread.
+// getAskV2 answers GET /api/v2/asks/{id}: the one ask, its thread with include=thread. At a cut
+// it reads them as GET /api/v1/asks/{id} reads them at the cut (readAskV2); an ask made after the
+// cut is 404 ASK_NOT_FOUND.
 func (s *server) getAskV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -986,7 +1095,9 @@ func (s *server) unfollowAskV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // listIssueAsksV2 answers GET /api/v2/issues/{key}/asks: an issue's asks, oldest first, one page
-// of them.
+// of them. At a cut it lists the asks GET /api/v1/issues/{key}/asks lists at the cut, an issue made
+// after the cut being 404 ISSUE_NOT_FOUND (requireIssueV2), and each row leaves out what the
+// records at the cut do not give of it and of its thread (asksV2AtTheCut).
 func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -1017,6 +1128,10 @@ func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.completeAsksV2(r.Context(), r, rows, include.thread, false); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := s.asksV2AtTheCut(r.Context(), rows, elementsOf("/items"), false, wantsDisplayTrees(r)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

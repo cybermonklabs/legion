@@ -15,8 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// handoffBodies is what GET /api/v1/issues/{key}/handoffs/bodies answers: the bodies of the
-// handoffs it answered, and the ids it left for a later request.
+// handoffBodies is what GET /api/v1/issues/{key}/handoffs/bodies and GET
+// /api/v2/issues/{key}/handoffs/bodies answer: the bodies of the handoffs it answered, and the ids
+// it left for a later request.
 type handoffBodies struct {
 	// Bodies holds one entry for each id answered, in the order asked.
 	Bodies []handoffBody `json:"bodies"`
@@ -28,7 +29,7 @@ type handoffBodies struct {
 // handoffBody is one id the answer answered: the handoff's body, the exact text written, or null
 // for an id that is no handoff of the issue the path names. For a caller that asked for the
 // trees, FieldTrees is the tree of each text the body's card draws, as handoffRead carries them,
-// and nil where they would take the answer past its limit (getHandoffBodies).
+// and nil where they would take the answer past its limit (serveHandoffBodies).
 type handoffBody struct {
 	ID         string                       `json:"id"`
 	Body       *string                      `json:"body"`
@@ -37,7 +38,35 @@ type handoffBody struct {
 
 // getHandoffBodies is GET /api/v1/issues/{key}/handoffs/bodies?ids=<id>,<id>: the bodies of up to
 // contracts.HandoffBodiesMaxIDs handoffs of one issue in one answer, so the issue page reads the
-// bodies of the entries in view in one request rather than one GET /api/v1/handoffs/{id} each.
+// bodies of the entries in view in one request rather than one GET /api/v1/handoffs/{id} each
+// (serveHandoffBodies). The ids are held to their rules before anything is read, and a key that
+// names no issue is 404 NOT_FOUND, as GET /api/v1/issues/{key} answers it.
+func (s *server) getHandoffBodies(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	s.serveHandoffBodies(w, r, r.PathValue("key"), r.URL.Query()["ids"])
+}
+
+// getHandoffBodiesV2 is GET /api/v2/issues/{key}/handoffs/bodies: the answer GET
+// /api/v1/issues/{key}/handoffs/bodies gives for the same ids (serveHandoffBodies), of the decoded
+// query's ids, once the issue is held to exist: a key that names no issue is 404 ISSUE_NOT_FOUND
+// whatever the ids hold, as every /api/v2 path that names no stored object answers.
+func (s *server) getHandoffBodiesV2(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	key := r.PathValue("key")
+	if !s.requireIssueV2(w, r, key) {
+		return
+	}
+	// The decoder reads ids as one value, "" where the query leaves it out, which
+	// parseHandoffBodyIDs refuses as it refuses /api/v1's absent ids.
+	s.serveHandoffBodies(w, r, key, []string{v2Query[handoffBodiesQuery](r).IDs})
+}
+
+// serveHandoffBodies answers the bodies of the handoffs ids names of the issue key names, ids the
+// values of the request's one `ids`, which both versions' routes read.
 //
 // The answer adds each entry's size as it is sent to a count: its body as a JSON string as
 // WriteJSON's encoder writes it, HTML escaping included, and its trees where it carries them. It
@@ -50,16 +79,13 @@ type handoffBody struct {
 // names no issue is 404 NOT_FOUND, as GET /api/v1/issues/{key} answers it. The route writes
 // nothing: the trees are read where they stand (shapeBuilt), since they are values inside a
 // stored text, which no writer stores a tree of.
-func (s *server) getHandoffBodies(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
-	ids, err := parseHandoffBodyIDs(r.URL.Query()["ids"])
+func (s *server) serveHandoffBodies(w http.ResponseWriter, r *http.Request, key string, values []string) {
+	ids, err := parseHandoffBodyIDs(values)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	stored, err := s.readHandoffBodies(r.Context(), r.PathValue("key"), ids)
+	stored, err := s.readHandoffBodies(r.Context(), key, ids)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

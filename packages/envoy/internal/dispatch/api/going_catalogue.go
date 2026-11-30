@@ -389,19 +389,30 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 		Method: http.MethodPut, Pattern: "/api/v2/comments/{id}/state",
 		Path: map[string]string{"id": "comment"}, Body: map[string]any{"state": "resolved"},
 	}},
-	// A follow and an unfollow of an ask, the successors of their /api/v1 ask rows. Their /api/v1
-	// comment thread rows await their /api/v2 routes (testdata/v1-awaiting-v2-routes.txt), so a
-	// call at /api/v2 that names a comment fills no row here.
-	"dispatch_follow": {{
-		Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/followers/{session_id}",
-		Path:      map[string]string{"id": "ask", "session_id": goingCallerSession},
-		Relations: []string{"followed_by"},
-	}},
-	"dispatch_unfollow": {{
-		Method: http.MethodDelete, Pattern: "/api/v2/asks/{id}/followers/{session_id}",
-		Path:      map[string]string{"id": "ask", "session_id": goingCallerSession},
-		Relations: []string{"followed_by"},
-	}},
+	// A follow and an unfollow each name an ask or a comment (goingOneOfArguments), and each row is
+	// the successor of its /api/v1 row, in the /api/v1 order: the ask's, then the comment thread's.
+	"dispatch_follow": {
+		{
+			Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/followers/{session_id}",
+			Path:      map[string]string{"id": "ask", "session_id": goingCallerSession},
+			Relations: []string{"followed_by"},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/api/v2/comments/{id}/followers/{session_id}",
+			Path: map[string]string{"id": "comment", "session_id": goingCallerSession},
+		},
+	},
+	"dispatch_unfollow": {
+		{
+			Method: http.MethodDelete, Pattern: "/api/v2/asks/{id}/followers/{session_id}",
+			Path:      map[string]string{"id": "ask", "session_id": goingCallerSession},
+			Relations: []string{"followed_by"},
+		},
+		{
+			Method: http.MethodDelete, Pattern: "/api/v2/comments/{id}/followers/{session_id}",
+			Path: map[string]string{"id": "comment", "session_id": goingCallerSession},
+		},
+	},
 	"dispatch_comment": {
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/comments",

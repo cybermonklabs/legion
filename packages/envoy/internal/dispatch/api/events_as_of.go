@@ -38,7 +38,8 @@ func (s *server) newestEventIDAtTheCut(ctx context.Context) (int64, error) {
 }
 
 // eventPageAtTheCut names what a page of an event log at the cut ctx carries leaves out of
-// events, the events of the answer at /0, /1 and on (decision 5):
+// events, the events of the answer at the array prefix names (/api/v1's "", whose answer is the
+// array, and /api/v2's /items), at prefix/0, prefix/1 and on (decision 5):
 //   - of each ask event, referenced_by_count: the reference graph gives it now, and keeps no
 //     history (reason G). A read at a cut reads no count (queueAskDetails);
 //   - of each event of an ask, the revision of its parts, the id of each option and the id of the
@@ -53,12 +54,12 @@ func (s *server) newestEventIDAtTheCut(ctx context.Context) (int64, error) {
 //
 // It reads each such payload again for what it names, at a cut only. A request at no cut leaves
 // out nothing.
-func eventPageAtTheCut(ctx context.Context, events []model.Event) error {
+func eventPageAtTheCut(ctx context.Context, events []model.Event, prefix string) error {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut {
 		return nil
 	}
-	at := elementsOf("")
+	at := elementsOf(prefix)
 	for index := range events {
 		kind := events[index].Type
 		_, carriesBody := postBodyEventKinds[kind]

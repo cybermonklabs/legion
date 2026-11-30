@@ -204,11 +204,9 @@ var (
 // route: two changes that add different routes touch no file in common.
 // routeDecl is a /api/v1 route as /api/v2 began, or one another pull request merged into main
 // before /api/v2 merged, each naming the /api/v2 route that answers it (Successor) but a test
-// hook, whose successor is its own /api/v2/_test path (testHookRoutes), and a route a merge on
-// main added after /api/v2's freeze, which testdata/v1-awaiting-v2-routes.txt holds: it names
-// none until its /api/v2 route lands (Successor). Add a route as a routeRow in a row file
-// route_api_v2_<path>+<method>.go holding one declareRow, never as a routeDecl file (but a test
-// hook, which is one) and never as a mux.HandleFunc line (routes()).
+// hook, whose successor is its own /api/v2/_test path (testHookRoutes). Add a route as a routeRow
+// in a row file route_api_v2_<path>+<method>.go holding one declareRow, never as a routeDecl file
+// (but a test hook, which is one) and never as a mux.HandleFunc line (routes()).
 type routeDecl struct {
 	Method      string
 	Pattern     string
@@ -221,13 +219,11 @@ type routeDecl struct {
 	// Successor is the /api/v2 route that answers this /api/v1 route, or that a client moves to
 	// where this route is deleted when /api/v1 ends (successorIs, deletedFor): its Link header
 	// names it (linkSuccessor), and the map tests hold every /api/v1 route to one. Every route
-	// file but two kinds states one: a test hook's successor is its own /api/v2/_test path
-	// (testHookRoutes), and a route a merge on main added after /api/v2's freeze names none until
-	// its /api/v2 route lands, which testdata/v1-awaiting-v2-routes.txt holds it to, and its Link
-	// names GET /api/v2. A route added here is served at /api/v1 alone, but a test hook, which is
-	// served at its /api/v1 path and at its /api/v2/_test path (testHookRoutes): a route added for
-	// both versions is a routeRow in a row file route_api_v2_<path>+<method>.go holding one
-	// declareRow (routes()).
+	// file but a test hook's states one, and routes() refuses one that states neither a route nor
+	// a deletion; a test hook's successor is its own /api/v2/_test path (testHookRoutes). A route
+	// added here is served at /api/v1 alone, but a test hook, which is served at its /api/v1 path
+	// and at its /api/v2/_test path (testHookRoutes): a route added for both versions is a routeRow
+	// in a row file route_api_v2_<path>+<method>.go holding one declareRow (routes()).
 	Successor successor
 
 	// TestHook is a route mounted only with Deps.TestHooksEnabled: a hook a test arms or reads,
@@ -283,7 +279,8 @@ type routeDecl struct {
 	// caller must hold, and no person holds that one. The routes such a credential may call are
 	// the GET routes whose declarations class them as reads (Read), which its own gate reads
 	// (refuseLimitedToken). The scope `results` a results token holds is never one of these
-	// either: the routes that token may call are the routes that state ResultsScope, which the
+	// either: the routes that token may call are the /api/v1 routes that state ResultsScope and
+	// the /api/v2 route each of them names as its Successor (results_policy.go), which the
 	// same gate reads.
 	//
 	// A route that takes an id written short needs no scope of its own for it: the prefix layer
@@ -314,8 +311,11 @@ type routeDecl struct {
 
 	// ResultsScope is a route a results token may call: a token the secrets broker minted from a
 	// result entry for one CI run, which holds the scope results alone and names a person, one
-	// project and the run (model.Credential.ResultsOnly). Every route that does not state
-	// ResultsScope, and GET /ws/live beside them, answers such a token 403 RESULTS_ONLY_TOKEN
+	// project and the run (model.Credential.ResultsOnly). Only a /api/v1 route file states it, and
+	// the table stamps it on that route and on its /api/v2 successor as it is built
+	// (applyResultsPolicy), so one statement decides both versions and the build refuses a row
+	// that states it and has no /api/v2 successor. Every route that is not stamped, and GET
+	// /ws/live beside them, answers such a token 403 RESULTS_ONLY_TOKEN
 	// before anything else the route does (refuseLimitedToken), so a route added later stays
 	// closed to it until its file states it. It is no value of OAuthScopes: a scope there is one
 	// the caller must hold, and no person holds results, so ResultsScope says what a credential
@@ -402,10 +402,12 @@ func declaredRoute(name string) (routeDecl, bool) {
 // GET that writes (readWritesState) stating no WriteNote to name what it writes, a GET route
 // stating no as_of kind (AsOf) or one that is no kind at all, asOfCaller on a route but GET
 // /api/v1/whoami and GET /api/v2/me (asOfCallerRows), a route of kind answers stating no AtACut,
-// a route of another kind stating one, and a route that is not a GET stating any of it, which
-// would open a write to a credential minted only to read. register refuses to mount a table this
-// names anything for, so a GET route added later is served to no read-only credential and
-// answers no as_of until someone has read its handler and classed it.
+// a route of another kind stating one, elements refused at a cut (Refuses) on a route that is not
+// of kind answers or whose query the decoder does not read, or an element its query does not take,
+// and a route that is not a GET stating any of it, which would open a write to a credential minted
+// only to read. register refuses to mount a table this names anything for, so a GET route added
+// later is served to no read-only credential and answers no as_of until someone has read its
+// handler and classed it.
 //
 // A route's class is a field of its own declaration - a route file's routeDecl.Read, or a GET
 // routeRow's Read in its row file - so it cannot name a route that is not there.
@@ -414,7 +416,7 @@ func readClassRefusals(routes []apiRoute) []string {
 	for _, route := range routes {
 		name, entry := route.Method+" "+route.Pattern, route.Read
 		if route.Method != http.MethodGet {
-			if entry != (readEntry{}) {
+			if !entry.unset() {
 				refused = append(refused, name+": a route that is not a GET states a read class, and a write is no read")
 			}
 			continue
@@ -443,6 +445,21 @@ func readClassRefusals(routes []apiRoute) []string {
 			refused = append(refused, name+": a route of kind asOfAnswers whose read class has no AtACut saying what it answers at a cut")
 		case entry.AsOf != asOfAnswers && entry.AtACut != "":
 			refused = append(refused, name+": its read class has an AtACut, and the route is not of kind asOfAnswers")
+		}
+		switch {
+		case len(entry.Refuses) == 0:
+		case entry.AsOf != asOfAnswers:
+			refused = append(refused, name+": its read class refuses elements of its query at a cut (Refuses), and the route is not of kind asOfAnswers")
+		case !route.decoded():
+			refused = append(refused, name+": its read class refuses elements of its query at a cut (Refuses), and the decoder does not read its query, so no layer would refuse them")
+		default:
+			schema, err := compileV2Query(route.Query)
+			if err == nil {
+				_, err = compileCutElements(schema, entry.Refuses)
+			}
+			if err != nil {
+				refused = append(refused, name+": its read class refuses at a cut what its query does not take (Refuses): "+err.Error())
+			}
 		}
 	}
 	sort.Strings(refused)
@@ -537,33 +554,55 @@ func threadPageDescription(entries, filters string) string {
 // is decoded and gated at neither; one that answers for /api/v1 routes which keep
 // their own answer at /api/v1 is served at /api/v2 alone (Versions: onlyV2). register mounts what
 // this answers and refuses a table whose facts it cannot decide (undecidableWrites,
-// shapelessRoutes, undecidedIDRoutes, undecodableRoutes, readClassRefusals). It refuses an approve
-// list that does not map onto the table itself (applyApprovePolicy), by panic as it builds the
-// table, with each fault, which names its kind and its route.
+// shapelessRoutes, undecidedIDRoutes, undecodableRoutes, readClassRefusals). It refuses, itself,
+// by panic as it builds the table, a route file other than a test hook's that names neither the
+// /api/v2 route that answers it nor its deletion (routeDecl.Successor), a /api/v2 GET row whose
+// as_of kind, or whose refusal of an element at a cut, differs from what the /api/v1 route files
+// give it (applyAsOfPolicy), and an approve list that does not map onto the table
+// (applyApprovePolicy), with each fault, which names its kind and its route.
 func (s *server) routes() []apiRoute {
 	replays := s.keyedReplays()
 	declared := slices.SortedFunc(slices.Values(routeRegistry), byPatternThenMethod)
 	var routes []apiRoute
+	var successorless []string
 	for _, declaration := range declared {
 		switch {
 		case !declaration.TestHook:
+			if declaration.Successor.Method == "" {
+				successorless = append(successorless, declaration.Method+" "+declaration.Pattern)
+			}
 			routes = append(routes, v1Route(s, declaration, replays))
 		case s.deps.TestHooksEnabled:
 			routes = append(routes, testHookRoutes(s, declaration)...)
 		}
 	}
+	// Every answer of a /api/v1 route links the /api/v2 route that answers for it (linkSuccessor),
+	// so a route file that names none is no route the table can serve.
+	if len(successorless) > 0 {
+		panic("api: the route table holds /api/v1 routes that name neither the /api/v2 route that answers them nor their deletion (routeDecl.Successor: successorIs, deletedFor): " + strings.Join(successorless, ", "))
+	}
 	for _, row := range s.routeRows() {
 		routes = append(routes, mountRow(row)...)
 	}
+	// Each /api/v2 GET row's kind, and the elements of its query it refuses at a cut, are held to
+	// what the /api/v1 route files give it (applyAsOfPolicy), once, here, in place of a blanket rule
+	// for /api/v2: a row set back to asOfNoHistory, or one refusing an element a /api/v1 row of kind
+	// answers names, is no table this serves. The policy reads the routes' read classes, so it holds
+	// a table whose reads are classed: register refuses every other with the class's own refusal
+	// (readClassRefusals), which names the route whose class is wrong rather than its successor.
+	if len(readClassRefusals(routes)) == 0 {
+		if faults := applyAsOfPolicy(routes, declared); len(faults) > 0 {
+			panic("api: the /api/v2 reads at a past time differ from what the /api/v1 rows give them: " + strings.Join(faults, "; "))
+		}
+	}
 	// What each route's read class says of as_of (asOfDescription), on every route whose query the
-	// as_of gate reads.
-	// A route whose query the decoder reads (apiRoute.decoded)
-	// declares no as_of and answers one 400 QUERY_KEY_UNKNOWN (asOfGate), so its description says
-	// nothing of as_of. It is written here, once each route carries its class, so the route
-	// index, the OpenAPI document and each client generated from it carry it, and the
+	// as_of gate reads and on every row of kind answers. Every other route whose query the decoder
+	// reads (apiRoute.decoded) declares no as_of and answers one 400 QUERY_KEY_UNKNOWN (asOfGate), so
+	// its description says nothing of as_of. It is written here, once each route carries its class,
+	// so the route index, the OpenAPI document and each client generated from it carry it, and the
 	// declarations keep their own text: each route is this table's copy.
 	for index, route := range routes {
-		if !route.decoded() {
+		if !route.decoded() || route.Read.AsOf == asOfAnswers {
 			routes[index].Description += asOfDescription(route.Method+" "+route.Pattern, route.Read)
 		}
 	}
@@ -571,6 +610,11 @@ func (s *server) routes() []apiRoute {
 	// (approve_policy.go).
 	if faults := applyApprovePolicy(routes, approveList(declared)); len(faults) > 0 {
 		panic("api: the route table's approve list is an invalid mapping: " + strings.Join(faults, "; "))
+	}
+	// The results token's admission is compiled the same way, from the one statement each
+	// /api/v1 route file makes, onto that route and its /api/v2 successor (results_policy.go).
+	if faults := applyResultsPolicy(routes, resultsList(declared)); len(faults) > 0 {
+		panic("api: the route table's results list is an invalid mapping: " + strings.Join(faults, "; "))
 	}
 	return routes
 }
@@ -596,7 +640,7 @@ func patternThenMethod(leftPattern, leftMethod, rightPattern, rightMethod string
 
 // byPatternThenMethod is the one order (patternThenMethod) for the declarations. routes() sorts
 // what it mounts with it, and so does the results refusal, whose message promises the order
-// routes() mounts them in (resultsOnlyRefusal).
+// routes() mounts them in (resultsOnlyRefusalFor).
 func byPatternThenMethod(left, right routeDecl) int {
 	return patternThenMethod(left.Pattern, left.Method, right.Pattern, right.Method)
 }

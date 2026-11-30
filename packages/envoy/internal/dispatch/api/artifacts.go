@@ -69,7 +69,7 @@ func (s *server) listArtifacts(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	reads := artifactReads(artifacts, reader)
 	reader.resolve()
-	approvalsAtTheCut(r.Context(), artifacts)
+	approvalsAtTheCut(r.Context(), artifacts, "")
 	WriteJSON(w, http.StatusOK, reads)
 }
 
@@ -1252,7 +1252,7 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 // artifactTextBody is what the text routes answer, with the blocks for a request that asked
 // for them with ?blocks=true (documentText).
 func (s *server) artifactTextBody(r *http.Request, artifactID string) (artifactText, error) {
-	return s.documentText(r.Context(), artifactID, r.URL.Query().Get("blocks") == "true")
+	return s.documentText(r.Context(), artifactID, r.URL.Query().Get("blocks") == "true", "")
 }
 
 // documentText is a document's markdown and token, with its blocks beside them where withBlocks
@@ -1264,16 +1264,17 @@ func (s *server) artifactTextBody(r *http.Request, artifactID string) (artifactT
 // one rendering of one tree (docs.TextWithTokenAndBlocks), so a write by another session cannot
 // leave a listing's byte ranges indexing markdown they were not computed over; nil blocks for a
 // read that asked for none, which pays for none of that rendering. At a cut they come from the
-// document's newest version then, and the live document is not read (artifactTextAtTheCut). The
-// version is read once the markdown is rendered, by that markdown: no database read holds a
+// document's newest version then, and the live document is not read (artifactTextAtTheCut), which
+// names what it leaves out by place, the document's place in the answer ("" for the text routes).
+// The version is read once the markdown is rendered, by that markdown: no database read holds a
 // room's tree, so the version cannot come from the tree's read, and a version another session
 // writes between the two stores other text, so it is not named over this one.
-func (s *server) documentText(ctx context.Context, artifactID string, withBlocks bool) (artifactText, error) {
+func (s *server) documentText(ctx context.Context, artifactID string, withBlocks bool, place string) (artifactText, error) {
 	var text artifactText
 	_, atCut := asof.CutFrom(ctx)
 	switch {
 	case atCut:
-		markdown, token, blocks, err := s.artifactTextAtTheCut(ctx, artifactID, withBlocks)
+		markdown, token, blocks, err := s.artifactTextAtTheCut(ctx, artifactID, withBlocks, place)
 		if err != nil {
 			return artifactText{}, err
 		}
@@ -1323,7 +1324,7 @@ func (s *server) getArtifactBlocks(w http.ResponseWriter, r *http.Request) {
 	// At a cut the blocks are those of the document's newest version then, and the live document
 	// is not read (artifactBlocksAtTheCut).
 	if _, atCut := asof.CutFrom(r.Context()); atCut {
-		blocks, err := s.artifactBlocksAtTheCut(r.Context(), artifact.ID)
+		blocks, err := s.artifactBlocksAtTheCut(r.Context(), artifact.ID, "")
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -2147,7 +2148,7 @@ func (s *server) writeArtifactList(w http.ResponseWriter, r *http.Request, query
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	reads := artifactReads(artifacts, reader)
 	reader.resolve()
-	approvalsAtTheCut(r.Context(), artifacts)
+	approvalsAtTheCut(r.Context(), artifacts, "")
 	WriteJSON(w, http.StatusOK, reads)
 }
 

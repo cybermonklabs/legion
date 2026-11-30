@@ -1468,9 +1468,18 @@ const searchMeaningCommentJoinedProjection = `meaning_comment as (
 // no embedder answered, and the three meaning shapes name meaningStatementFor's three statements.
 // A search at a cut names the same two keyword shapes for the keyword statement at the cut
 // (searchAsOfQuery), and meaning-as-of for searchAsOfMeaningQuery, the one meaning statement it
-// runs in place of meaningStatementFor's three. A broadened second run names its shape followed
-// by searchShapeBroadened, which a search at a cut never runs, and a query of stop words alone,
-// which runs no statement, names searchShapeNone.
+// runs in place of meaningStatementFor's three. A search of GET /api/v2/search-results that names
+// several projects names its shape followed by searchShapeSeveral, one that names the end of its
+// window by searchShapeUntil, and one of both by both, so each statement only /api/v2 runs names
+// a shape of its own: keyword-several, keyword-until and keyword-several-until for keywordSeveral,
+// keywordUntil and keywordSeveralUntil, the same after keyword-degraded, meaning-scoped-several
+// for meaningSeveral and meaning-joined-several for meaningSeveralJoined
+// (meaningStatementForSeveral), and meaning-joined-until for meaningJoinedUntil and
+// meaning-joined-several-until for meaningSeveralJoinedUntil, the end being a filter
+// (statementShape); the keyword read a meaning timeout falls back to is named on search_fallback
+// the same way (runMeaningSearchWithFallback). A broadened second run names its shape followed by
+// searchShapeBroadened, which a search at a cut never runs, and a query of stop words alone,
+// which runs no statement, names searchShapeNone, whatever projects and window it names.
 const (
 	searchShapeKeyword         = "keyword"
 	searchShapeKeywordDegraded = "keyword-degraded"
@@ -1479,6 +1488,8 @@ const (
 	searchShapeMeaningJoined   = "meaning-joined"
 	searchShapeMeaningAsOf     = "meaning-as-of"
 	searchShapeNone            = "none"
+	searchShapeSeveral         = "-several"
+	searchShapeUntil           = "-until"
 	searchShapeBroadened       = "+broadened"
 )
 
@@ -1492,11 +1503,15 @@ const searchRequestKeyHex = 16
 // number_project, status, author, updated_since in RFC 3339 UTC with nanoseconds or "", kinds
 // (the normalized kind set), limit, offset, keywords_only, trees, and as_of, the cut of a search
 // at a past time (searchParameters.versions) in RFC 3339 UTC with nanoseconds or "" for a search
-// of the present. Two requests that differ in any of them carry two keys, and one request sent
-// again carries one, so the log counts repeats of a search without holding its text. The caller
-// is not in it: the line names the caller already, and a key that callers share counts the
-// repeats across them. The key is the server's own and is written nowhere, so neither the hash
-// of a guessed query nor any other hash a reader can make matches it.
+// of the present. A search of GET /api/v2/search-results that names several projects or the end
+// of its window, which no /api/v1 search names, has two more members: projects as
+// searchParametersV2 keeps them, each once in the order asked ([] for a search of one project,
+// which project names, or of every project), and until in RFC 3339 UTC with nanoseconds or "".
+// Two requests that differ in any of them carry two keys, and one request sent again carries one,
+// so the log counts repeats of a search without holding its text.
+// The caller is not in it: the line names the caller already, and a key that callers share counts
+// the repeats across them. The key is the server's own and is written nowhere, so neither the
+// hash of a guessed query nor any other hash a reader can make matches it.
 func (s *server) searchRequestKey(parameters searchParameters) string {
 	since := ""
 	if parameters.since != nil {
@@ -1506,22 +1521,55 @@ func (s *server) searchRequestKey(parameters searchParameters) string {
 	if parameters.versions != nil {
 		asOf = parameters.versions.Cut.UTC().Format(time.RFC3339Nano)
 	}
-	// Strings, integers and booleans, which json.Marshal always encodes.
-	normalized, _ := json.Marshal([]any{parameters.text, parameters.project, parameters.numberProject,
+	// Room for the two members a search of several projects or of a window's end adds, so
+	// appending them takes no second array.
+	members := append(make([]any, 0, 14), parameters.text, parameters.project, parameters.numberProject,
 		parameters.status, parameters.author, since, parameters.kinds, parameters.limit,
-		parameters.offset, parameters.keywordsOnly, parameters.trees, asOf})
+		parameters.offset, parameters.keywordsOnly, parameters.trees, asOf)
+	if len(parameters.projects) > 0 || parameters.until != nil {
+		projects := parameters.projects
+		if projects == nil {
+			projects = []string{}
+		}
+		until := ""
+		if parameters.until != nil {
+			until = parameters.until.UTC().Format(time.RFC3339Nano)
+		}
+		members = append(members, projects, until)
+	}
+	// Strings, integers, booleans and a list of strings, which json.Marshal always encodes.
+	normalized, _ := json.Marshal(members)
 	mac := hmac.New(sha256.New, s.searchLogKey)
 	mac.Write(normalized)
 	return hex.EncodeToString(mac.Sum(nil)[:searchRequestKeyHex/2])
 }
 
-// noteShape names shape on the search's request line beside its key (accesslog.NoteSearch),
-// followed by searchShapeBroadened on the second, broadened run. A search with no key - the
-// answerer's own (goingSearch), whose context is another request's - names nothing.
+// statementShape is shape, the name of the statement this search chose, followed by
+// searchShapeSeveral for a search of several projects and searchShapeUntil for one naming the end
+// of its window, so that it names the form of that statement only GET /api/v2/search-results
+// runs. searchShapeNone, which names no statement, takes neither.
+func (p searchParameters) statementShape(shape string) string {
+	if shape == searchShapeNone {
+		return shape
+	}
+	if p.projectScope() == searchSeveralProjects {
+		shape += searchShapeSeveral
+	}
+	if p.until != nil {
+		shape += searchShapeUntil
+	}
+	return shape
+}
+
+// noteShape names shape on the search's request line beside its key (accesslog.NoteSearch), as
+// statementShape spells it, followed by searchShapeBroadened on the second, broadened run. A
+// search with no key - the answerer's own (goingSearch), whose context is another request's -
+// names nothing.
 func (p searchParameters) noteShape(ctx context.Context, shape string) {
 	if p.logKey == "" {
 		return
 	}
+	shape = p.statementShape(shape)
 	if len(p.broaden) > 0 {
 		shape += searchShapeBroadened
 	}
@@ -1603,30 +1651,12 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	parameters := searchParameters{text: searchText, project: project, numberProject: numberProject,
 		status: status, author: author, since: since, kinds: kinds, limit: limit, offset: offset,
 		keywordsOnly: keywordsOnly, trees: wantsDisplayTrees(r), reading: &reading, who: who}
-	// At a cut the search reads the keyword table at the cut, which the fill must have reached
-	// (decision 7). The reach is read with no cut on the context: the fill's row and the open
-	// transactions decide whether the cut can be answered, and are no content of it. A search at a
-	// cut does not broaden, so the answer leaves query.broadened out (D2). Only this version's
-	// route reads at a cut: GET /api/v2/search-results holds no history (its row's Read), so no cut
-	// reaches its handler.
-	if cut, atCut := asof.CutFrom(r.Context()); atCut {
-		versions, err := s.deps.Store.TextVersionsAt(asof.WithoutCut(r.Context()), cut.Time())
-		var notReached *store.TextVersionsNotReachedError
-		switch {
-		case errors.As(err, &notReached):
-			writeSearchNotFilled(w, r, cut, notReached)
-			return
-		case err != nil:
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		parameters.versions = &versions
-		leaveOut(r.Context(), "/query/broadened")
+	// At a cut the search reads the keyword table at the cut, and the key is made once the cut is
+	// read (readSearchCut).
+	if !s.readSearchCut(w, r, &parameters) {
+		return
 	}
-	// The key is made once the cut is read, since the cut is a member of the request it hashes
-	// (searchRequestKey): a search at a cut and the same search of the present are two searches.
-	parameters.logKey = s.searchRequestKey(parameters)
-	response, err := s.searchAnswer(r, parameters)
+	response, err := s.searchAnswer(r, parameters, "/results")
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1653,11 +1683,12 @@ func searchTextProblem(searchText string) *apiError {
 }
 
 // searchAnswer is what both versions of the search route answer for parameters, once each has
-// read its own query into them.
+// read its own query into them and the cut of the request (readSearchCut).
 // Each version writes it in its own shape, with the filters it narrowed by as
-// that version names them. A statement its bound ended (errSearchTimedOut) is answered 503
-// SEARCH_TIMEOUT in both.
-func (s *server) searchAnswer(r *http.Request, parameters searchParameters) (model.SearchResponse, error) {
+// that version names them, its results at the array hits names (/results on /api/v1, /items on
+// /api/v2), where a search at a cut names what it leaves out of them (searchAsksAtTheCut). A
+// statement its bound ended (errSearchTimedOut) is answered 503 SEARCH_TIMEOUT in both.
+func (s *server) searchAnswer(r *http.Request, parameters searchParameters, hits string) (model.SearchResponse, error) {
 	response, err := s.runSearch(r.Context(), parameters)
 	// A statement its bound ended found nothing, and a later search, or a narrower one, may
 	// answer: 503, naming the bound, so a caller tells it from a failure and does not send the
@@ -1669,7 +1700,7 @@ func (s *server) searchAnswer(r *http.Request, parameters searchParameters) (mod
 	if err != nil {
 		return model.SearchResponse{}, err
 	}
-	if err := s.searchAsksAtTheCut(r.Context(), response.Results, parameters.trees); err != nil {
+	if err := s.searchAsksAtTheCut(r.Context(), response.Results, hits, parameters.trees); err != nil {
 		return model.SearchResponse{}, err
 	}
 	// What search made of the words, for a caller that shows a person what it did with them;
@@ -1821,7 +1852,9 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 		return model.SearchResponse{}, err
 	}
 	if parameters.logKey != "" {
-		accesslog.NoteSearchFallback(ctx, searchShapeKeyword)
+		// The keyword read below runs the keyword statement of this search's form, which
+		// search_fallback names as search_shape would (statementShape).
+		accesslog.NoteSearchFallback(ctx, parameters.statementShape(searchShapeKeyword))
 	}
 	response, fallbackErr := s.runKeywordSearch(fallbackCtx, parameters, bound)
 	if fallbackErr != nil && fallbackCtx.Err() == nil && !searchStatementEnded(fallbackErr) {
@@ -2078,7 +2111,7 @@ func meaningStatementFor(statements *searchStatements, project string, filled, f
 // /api/v2/search-results), chosen as a search of one project chooses: the shape reading each
 // candidate row's own column once the fill has labelled the corpus and the request narrows by
 // none of q's filters, and the joined shape otherwise, each the kind set's own (searchStatements).
-// Its shapes are the one-project shapes' names (noteShape).
+// Its shapes are the one-project shapes' names, which noteShape follows with searchShapeSeveral.
 func meaningStatementForSeveral(statements *searchStatements, filled, filtered bool) (statement, shape string) {
 	if filled && !filtered {
 		return statements.meaningSeveral, searchShapeMeaningScoped

@@ -265,12 +265,12 @@ func TestWhoamiNamesTheServedAndFormerAddresses(t *testing.T) {
 	}
 }
 
-// TestTheAPIWhoamiMatchesAuthWhoamiThroughTheRouter (R10, D14): BuildAppContext hands the router's
-// one origin table's list (hostOrigins.origins) to api.DepsInput.WhoamiOrigins, so GET
-// /api/v1/whoami names the exact origins GET /auth/whoami names at every Host on both its user and
-// its agent forms:
+// TestTheAPIWhoamiMatchesAuthWhoamiThroughTheRouter (R10, D14; R10 of dispatch://INFRA-6278/spec):
+// BuildAppContext hands the router's one origin table's list (hostOrigins.origins) to
+// api.DepsInput.WhoamiOrigins, so GET /api/v1/whoami and GET /api/v2/me name the exact origins GET
+// /auth/whoami names at every Host on both their user and their agent forms:
 //   - with both lists set, canonical, served, former at the canonical, a served and a former Host;
-//   - with neither list, no "origins" key on either form.
+//   - with neither list, no "origins" key on either form of either route.
 func TestTheAPIWhoamiMatchesAuthWhoamiThroughTheRouter(t *testing.T) {
 	t.Parallel()
 	const agentKey = "dispatch-router-whoami-origins-fixture"
@@ -319,10 +319,12 @@ func TestTheAPIWhoamiMatchesAuthWhoamiThroughTheRouter(t *testing.T) {
 		if !authPresent || !slices.Equal(authOrigins, every) {
 			t.Errorf("GET /auth/whoami at Host %s = %v (present=%v), want %v", host, authOrigins, authPresent, every)
 		}
-		for _, kind := range []string{"user", "agent"} {
-			got, present := ask(both, "/api/v1/whoami", host, kind)
-			if !present || !slices.Equal(got, authOrigins) {
-				t.Errorf("%s GET /api/v1/whoami at Host %s = %v (present=%v), want GET /auth/whoami's %v", kind, host, got, present, authOrigins)
+		for _, path := range []string{"/api/v1/whoami", "/api/v2/me"} {
+			for _, kind := range []string{"user", "agent"} {
+				got, present := ask(both, path, host, kind)
+				if !present || !slices.Equal(got, authOrigins) {
+					t.Errorf("%s GET %s at Host %s = %v (present=%v), want GET /auth/whoami's %v", kind, path, host, got, present, authOrigins)
+				}
 			}
 		}
 	}
@@ -333,9 +335,11 @@ func TestTheAPIWhoamiMatchesAuthWhoamiThroughTheRouter(t *testing.T) {
 	if got, present := ask(none, "/auth/whoami", "a.example.test", "user"); present {
 		t.Errorf("GET /auth/whoami with neither list carried origins=%v, want omitted", got)
 	}
-	for _, kind := range []string{"user", "agent"} {
-		if got, present := ask(none, "/api/v1/whoami", "a.example.test", kind); present {
-			t.Errorf("%s GET /api/v1/whoami with neither list carried origins=%v, want omitted", kind, got)
+	for _, path := range []string{"/api/v1/whoami", "/api/v2/me"} {
+		for _, kind := range []string{"user", "agent"} {
+			if got, present := ask(none, path, "a.example.test", kind); present {
+				t.Errorf("%s GET %s with neither list carried origins=%v, want omitted", kind, path, got)
+			}
 		}
 	}
 }

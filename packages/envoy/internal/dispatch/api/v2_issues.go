@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -225,6 +226,9 @@ type issueListV2Query struct {
 	// Ref keeps the issues an issue reference names (issueRefKeys), which GET
 	// /api/v1/issues/resolve answered the one key of.
 	Ref *string `query:"ref"`
+	// AsOf is the cut the route answers as of (asOfQuery, asOfGate). It is declared here and not on
+	// issueFiltersV2, which GET /api/v2/projects/{key}/issues shares and which holds no history.
+	AsOf string `query:"as_of"`
 }
 
 // projectIssuesV2Query is GET /api/v2/projects/{key}/issues's query.
@@ -235,6 +239,8 @@ type projectIssuesV2Query struct {
 // issueReadV2Query is GET /api/v2/issues/{key}'s query.
 type issueReadV2Query struct {
 	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion"`
+	// AsOf is the cut the route answers as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // issueReadV2 is GET /api/v2/issues/{key}'s answer (the route map's J3): the issue's own fields
@@ -244,6 +250,9 @@ type issueReadV2Query struct {
 // change (dispatch://INFRA-4071/spec R3).
 type issueReadV2 struct {
 	model.Issue
+	// Components is the issue's component attachment as /api/v2 answers it, whose lists a cut
+	// leaves out where the present component model alone gives them (componentsV2).
+	Components componentsV2 `json:"components"`
 	// Blocks is the keys of the issues whose blocked_by names this one, sorted, [] when none, with
 	// include=blocks: the issue_links rows blocked_by reads, read by their target
 	// (issueBlocksStatement). It comes before the lists below, so a reader that keeps only the start
@@ -278,10 +287,11 @@ type issueReadV2 struct {
 
 // issueReachV2 is what the Envoy listener says of an issue (include=reach): where its route reaches
 // now, and what state the session holding its claim is in, each member null where there is none
-// or the listener did not answer.
+// or the listener did not answer. Each is carried by an embedded pointer, so a cut, which reads no
+// listener, leaves them out.
 type issueReachV2 struct {
-	model.IssueRouteReach
-	model.IssueClaimLiveness
+	*model.IssueRouteReach
+	*model.IssueClaimLiveness
 }
 
 // patchIssueV2Input is PATCH /api/v2/issues/{key}'s body: updateIssueInput's members, and the
@@ -523,16 +533,34 @@ type issueChecksV2Query struct {
 	pageQuery
 	// At compares every check with this one commit.
 	At string `query:"at"`
+	// AsOf is the cut the route answers as of (asOfQuery, asOfGate).
+	AsOf string `query:"as_of"`
 }
 
 // checkV2 is one check as GET /api/v2/issues/{key}/checks answers it: model.CheckBlock, its
 // compared_nothing naming which of the kinds of nothing stopped a check that compared with
 // nothing because there was nothing to compare with (R10 of dispatch://INFRA-4071/spec), where
 // /api/v1 names one reason for both. It is a type of its own, so no /api/v1 shape's tags change
-// (R3).
+// (R3). Its version, its digest, what it is compared with and whether a pass stands are its own
+// (newCheckV2), so a cut, which reads no GitHub and no undated block index, leaves them out; what
+// it is compared with is never nil at the present (comparison.bases).
 type checkV2 struct {
 	model.CheckBlock
-	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed"`
+	ComparedNothing string                 `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed"`
+	Version         *int                   `json:"version,omitempty"`
+	SHA256          *string                `json:"sha256,omitempty"`
+	ComparedWith    []model.CheckBasis     `json:"compared_with,omitzero"`
+	PassStands      *model.CheckPassStands `json:"pass_stands,omitempty"`
+}
+
+// newCheckV2 is check as GET /api/v2/issues/{key}/checks answers it, compared with nothing for
+// comparedNothing.
+func newCheckV2(check model.CheckBlock, comparedNothing string) checkV2 {
+	version, digest, passStands := check.Version, check.SHA256, check.PassStands
+	return checkV2{
+		CheckBlock: check, ComparedNothing: comparedNothing, Version: &version, SHA256: &digest,
+		ComparedWith: check.ComparedWith, PassStands: &passStands,
+	}
 }
 
 // issueChecksV2 is GET /api/v2/issues/{key}/checks's answer: the envelope of checks, the issue and
@@ -568,7 +596,9 @@ type retractResultStateInput struct {
 
 // listIssuesV2 answers GET /api/v2/issues: the listing GET /api/v1/issues reads (readIssueListing),
 // across the projects named, or every project, and the issues an issue reference names where ref=
-// gives one.
+// gives one. At a cut it lists them as GET /api/v1/issues lists them at the cut (answerIssueListV2),
+// and ref= resolves a reference by the external links the issues held at the cut, as GET
+// /api/v1/issues/resolve does (issueRefKeys).
 func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -607,7 +637,11 @@ func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 // answerIssueListV2 answers one page of the issues of projects - every project where it names
 // none - that filters keep, and of keys alone where keys is not nil (ref=), through the statement
 // /api/v1 runs with the filters of /api/v2 (issueListFiltersV2). The caller has already been held
-// to a credential that resolves.
+// to a credential that resolves. At a cut, which only GET /api/v2/issues answers, the request
+// names neither pinned nor route_status, which a cut refuses before the handler runs
+// (refuseCutElements), so the statement is the paged text written for a cut, as GET
+// /api/v1/issues runs for a page at a cut, and each row leaves out what the records at the cut do
+// not give of it (readIssueListing, issueSummariesAtTheCut).
 func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, projects, keys []string, filters issueFiltersV2) {
 	login := ""
 	if filters.Pinned {
@@ -659,8 +693,11 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	}
 	// SQL cuts the page only when no route_status filter runs after the read, as on /api/v1.
 	inSQL := routeStatus == ""
+	_, atCut := asof.CutFrom(r.Context())
 	listQuery := listIssuesV2Query
 	switch {
+	case atCut:
+		listQuery = listIssuesV2PageQueryAtCut
 	case filters.Pinned && inSQL:
 		listQuery = listPinnedIssuesV2PageQuery
 	case filters.Pinned:
@@ -671,15 +708,15 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	if inSQL {
 		arguments = append(arguments, filters.Limit, filters.Offset)
 	}
-	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus)
+	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus, "/items")
 	if !ok {
 		return
 	}
 	if inSQL {
-		WriteJSON(w, http.StatusOK, newPage(issues, total, filters.pageQuery))
+		WriteJSON(w, http.StatusOK, newPage(newIssueSummariesV2(issues), total, filters.pageQuery))
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(issues, filters.pageQuery))
+	WriteJSON(w, http.StatusOK, pageOf(newIssueSummariesV2(issues), filters.pageQuery))
 }
 
 // createIssueV2 answers POST /api/v2/issues: the create POST /api/v1/issues makes
@@ -693,7 +730,10 @@ func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {
 
 // getIssueV2 answers GET /api/v2/issues/{key}: the issue's row and artifacts, read as GET
 // /api/v1/issues/{key} reads them (readIssueParts), and each member include= names, read only
-// where it names it.
+// where it names it. At a cut it reads them as that route reads them at the cut, an issue made
+// after the cut being 404 ISSUE_NOT_FOUND, with no route roster read for reach, and leaves out
+// what the records at the cut do not give (issueV2AtTheCut); include=legion is refused before the
+// handler runs (refuseCutElements).
 func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -713,12 +753,12 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	artifacts, err := s.artifactRowsV2(r.Context(), r, parts.artifacts, artifactV2Include{})
+	artifacts, err := s.artifactRowsV2(r.Context(), r, parts.artifacts, artifactV2Include{}, elementsOf("/artifacts"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer := issueReadV2{Issue: parts.issue, Artifacts: artifacts}
+	answer := issueReadV2{Issue: parts.issue, Components: newComponentsV2(parts.issue.Components), Artifacts: artifacts}
 	if wants("blocks") {
 		answer.Blocks = &parts.blocks
 	}
@@ -745,14 +785,16 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		}
 		answer.OpenAsks = &asks
 	}
+	_, atCut := asof.CutFrom(r.Context())
 	if wants("reach") {
 		// One roster read serves both, as GET /api/v1/issues/{key} reads it, and an issue with
-		// neither a route nor a session's claim costs no listener call.
-		reach := issueReachV2{}
-		if parts.issue.Route != nil || issueClaimSession(parts.issue.Claim) != "" {
+		// neither a route nor a session's claim costs no listener call. At a cut the read reads no
+		// roster, which keeps no past state (issueV2AtTheCut).
+		reach := issueReachV2{IssueRouteReach: &model.IssueRouteReach{}, IssueClaimLiveness: &model.IssueClaimLiveness{}}
+		if !atCut && (parts.issue.Route != nil || issueClaimSession(parts.issue.Claim) != "") {
 			roster := s.routeRosterOrUnknown(r.Context())
-			reach.IssueRouteReach = roster.reach(parts.issue.Route)
-			reach.IssueClaimLiveness = roster.claimLiveness(parts.issue.Claim, time.Now())
+			*reach.IssueRouteReach = roster.reach(parts.issue.Route)
+			*reach.IssueClaimLiveness = roster.claimLiveness(parts.issue.Claim, time.Now())
 		}
 		answer.Reach = &reach
 	}
@@ -764,10 +806,15 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		}
 		answer.Legion = &state
 	}
+	trees := wantsDisplayTrees(r)
 	if parts.issue.Components.Mode == "none" {
-		reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+		reader := s.readDisplayTrees(r.Context(), trees)
 		reader.textOf(&answer.ComponentsReasonTree, parts.issue.Components.Reason)
 		reader.resolve()
+	}
+	if err := s.issueV2AtTheCut(r.Context(), &answer, parts.artifacts, wants, trees); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }
@@ -1053,7 +1100,11 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 // listIssueChecksV2 answers GET /api/v2/issues/{key}/checks: one page of the checks GET
 // /api/v1/issues/{key}/results reads (readIssueChecks), each check that compared with nothing for
 // want of anything to compare with naming which of the cases stopped it
-// (comparedNothingV2), and no result answering /api/v1's compatibility currency.
+// (comparedNothingV2), and no result answering /api/v1's compatibility currency. At a cut it reads
+// them as that route reads them at the cut, an issue made after the cut being 404 ISSUE_NOT_FOUND
+// (requireIssueV2): a check compares nothing then, so none names a reason, and each check of the
+// page leaves out what the read at the cut does not give of it (checksAtTheCut). at is refused at
+// a cut before the handler runs (refuseCutElements).
 func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -1076,12 +1127,15 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 	// Each check's tree is filled in the row the read registered it in, so the rows are copied
 	// into the page's shape only once it is.
 	trees.resolve()
-	checks := make([]checkV2, len(read.Checks))
-	for index, check := range read.Checks {
-		checks[index] = checkV2{CheckBlock: check, ComparedNothing: comparedNothingV2(r.Context(), reader, check)}
+	listed := pageOf(read.Checks, query.pageQuery)
+	checksAtTheCut(r.Context(), listed.Items, "/items")
+	checks := make([]checkV2, len(listed.Items))
+	for index, check := range listed.Items {
+		checks[index] = newCheckV2(check, comparedNothingV2(r.Context(), reader, check))
 	}
 	WriteJSON(w, http.StatusOK, issueChecksV2{
-		page: pageOf(checks, query.pageQuery), Issue: read.Issue, VerificationArtifactID: read.VerificationArtifactID,
+		page:  page[checkV2]{Items: checks, Total: listed.Total, Limit: listed.Limit, Offset: listed.Offset},
+		Issue: read.Issue, VerificationArtifactID: read.VerificationArtifactID,
 	})
 }
 

@@ -736,7 +736,11 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if _, atCut := asof.CutFrom(r.Context()); !atCut {
+	// At a cut the answer leaves out what the read at the cut does not give of each check, at its
+	// place among the answer's checks (checksAtTheCut).
+	if _, atCut := asof.CutFrom(r.Context()); atCut {
+		checksAtTheCut(r.Context(), body.Checks, "/checks")
+	} else {
 		answerCompatibilityCurrency(body.Checks, at)
 	}
 	trees.resolve()
@@ -751,7 +755,8 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 // request's own reader of the checks' trees, nil for a caller that asked for none (checkBlocksIn);
 // the caller resolves it. At a cut it reads the checks of the Verification document's version
 // then (checkBlocksAtTheCut), reads nothing from GitHub, derives nothing and compares nothing,
-// and answers a nil reader (results_as_of.go).
+// and answers a nil reader (results_as_of.go); the caller names what its answer leaves out of the
+// checks, at their place in that answer (checksAtTheCut).
 func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees *displayTreeReader) (issueCheckResults, *comparisonReader, error) {
 	artifact, held, err := s.verificationDocument(ctx, s.deps.Store.Pool, issueKey, "")
 	if err != nil {
@@ -811,9 +816,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 			trees.text(&checks[index].Results[result].ObservedTree, checks[index].Results[result].Observed)
 		}
 	}
-	if atCut {
-		checksAtTheCut(ctx, checks)
-	} else {
+	if !atCut {
 		for index := range checks {
 			reader.answer(ctx, &checks[index])
 		}

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,6 +48,21 @@ var tourRefusals = map[string][]tourRefusal{
 	"GET /api/v2/nodes": {
 		{Name: "a project that is no project key", Change: refusalQuery("project", "lower"), Code: apicode.InvalidProject},
 	},
+	"GET /api/v2/issues/{key}/handoffs/bodies": {
+		// ids is one value: refusalQuery would add a second, which the decoder refuses INVALID_QUERY.
+		{Name: "an id that is no uuid", Change: func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+			request.Query = withQueryValue(nil, "ids", request.Query.Get("ids")+",not-a-uuid")
+			return request
+		}, Code: apicode.HandoffIDInput},
+	},
+	"PUT /api/v2/comments/{id}/followers/{session_id}": {
+		{Name: "a reply in an ask's thread", Change: refusalAskThreadComment, Code: apicode.AskThread},
+		{Name: "a credential without the person scope acting on another session", Change: refusalFollowOfAnotherSession, Code: apicode.FollowerForbidden},
+	},
+	"DELETE /api/v2/comments/{id}/followers/{session_id}": {
+		{Name: "a reply in an ask's thread", Change: refusalAskThreadComment, Code: apicode.AskThread},
+		{Name: "a credential without the person scope acting on another session", Change: refusalFollowOfAnotherSession, Code: apicode.FollowerForbidden},
+	},
 	"GET /api/v2/agents/{session_id}/answers": {
 		{Name: "a session_id that is no session id", Change: refusalPath("session_id", "no session"), Code: apicode.InvalidSessionID},
 	},
@@ -56,6 +72,20 @@ var tourRefusals = map[string][]tourRefusal{
 	"GET /api/v2/artifacts/{id}/versions/{number}": {
 		{Name: "the blocks of a version holding an element a newer build wrote", Change: refusalStoredVersion(tourNewerContentVersion), Code: apicode.DocNewerContent},
 		{Name: "the blocks of a version outside the schema", Change: refusalStoredVersion(tourMarkdownRefused), Code: apicode.DocSchema},
+	},
+	"GET /api/v2/artifacts/{id}/spec-form": {
+		// version is one value, as the step sends it: refusalQuery would add a second, which the
+		// decoder refuses INVALID_QUERY.
+		{Name: "a version the document does not have", Change: func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+			request.Query = withQueryValue(nil, "version", "999")
+			return request
+		}, Code: apicode.VersionNotFound},
+		{Name: "a file, which holds no text of The Spec", Change: func(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+			t.Helper()
+			request.Path = maps.Clone(request.Path)
+			request.Path["id"] = tour.agentFile(t, "session-tour-files-"+uuid.NewString()[:8]).ID
+			return request
+		}, Code: apicode.NotDocument},
 	},
 	"GET /api/v2/known-sessions": {
 		{Name: "an id that is no session id", Change: refusalQuery("id", "no session"), Code: apicode.InvalidQuery},
@@ -80,6 +110,11 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 	"PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": {
 		{Name: "a blank branch", Change: refusalBody("branch", "  "), Code: apicode.SourceInput},
+	},
+	"POST /api/v2/projects/{key}/spec-check-results": {
+		{Name: "a check the spec files at the run's commit do not hold", Change: refusalBody("check", "no-such-check"), Code: apicode.CheckNotInFiles},
+		{Name: "a credential that is no results token", Change: refusalResultsOfAPerson, Code: apicode.ResultsScopeRequired},
+		{Name: "a read of GitHub that did not answer", Change: refusalResultsRunThatGitHubDoesNotAnswer, Code: apicode.GitHubUnreadable},
 	},
 	"POST /api/v2/session-groups": {
 		{Name: "a blank name", Change: refusalBody("name", "  "), Code: apicode.SessionGroupInput},
@@ -231,6 +266,9 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 					request := step.Setup(t, tour)
 					request.Path = maps.Clone(request.Path)
 					request.Path[missing.Param] = missing.Value
+					if (missing.As != tourCaller{}) {
+						request.As = missing.As
+					}
 					contract.holdRefusal(t, route, tour, request, missing.Code)
 				})
 			}
@@ -259,12 +297,17 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 	}
 }
 
-// holdRefusal sends request to route and holds its answer: answered code at its status, a code
-// the operation lists at that status in x-refusal-codes, and a body that holds to the response
-// the operation declares at that status, or to its default response where it declares none.
+// holdRefusal sends request to route and holds its answer (holdRefusalAnswer).
 func (contract *tourContract) holdRefusal(t *testing.T, route apiRoute, tour *routeTour, request tourRequest, want apicode.Code) {
 	t.Helper()
-	response := tour.send(t, route, request, "")
+	contract.holdRefusalAnswer(t, route, tour.send(t, route, request, ""), want)
+}
+
+// holdRefusalAnswer holds response, an answer of route: answered code at its status, a code the
+// operation lists at that status in x-refusal-codes, and a body that holds to the response the
+// operation declares at that status, or to its default response where it declares none.
+func (contract *tourContract) holdRefusalAnswer(t *testing.T, route apiRoute, response *httptest.ResponseRecorder, want apicode.Code) {
+	t.Helper()
 	code, _ := refusalOf(t, response)
 	if code != want.Name() || response.Code != want.Status() {
 		t.Fatalf("answered %d %s, want %d %s", response.Code, response.Body.String(), want.Status(), want.Name())
@@ -310,6 +353,23 @@ func refusalQuery(name, value string) func(*testing.T, *routeTour, tourRequest) 
 		request.Query = withQueryValue(request.Query, name, value)
 		return request
 	}
+}
+
+// refusalAskThreadComment points a comment thread follower write at a reply in an ask's thread,
+// which is the ask's to follow (409 ASK_THREAD).
+func refusalAskThreadComment(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	request.Path = maps.Clone(request.Path)
+	request.Path["id"] = tour.askThreadComment(t, tour.issue(t))
+	return request
+}
+
+// refusalFollowOfAnotherSession sends a follower write under the shared agent token, which holds no
+// person scope, acting as another session than the one its path names (403 FOLLOWER_FORBIDDEN).
+func refusalFollowOfAnotherSession(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+	request.As = tourBearer("agent-token")
+	request.Body = map[string]any{"actor": map[string]any{"kind": "session", "id": "session-tour-another-" + uuid.NewString()[:8]}}
+	return request
 }
 
 // withoutDeliverySettings deletes the deployment's delivery settings for the length of the

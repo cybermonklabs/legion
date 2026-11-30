@@ -9,7 +9,13 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/asks", Auth: authAny, Versions: onlyV2,
-		Read: readNoHistory, // Reads ask rows, optional source mapping and caller marks.
+		// Reads ask rows, optional source mapping and caller marks.
+		Read: answersAtACut(readNoHistory, "At a cut the route lists the asks open at the cut, on an issue open then or on a project document, "+
+			"each at its newest state event at or before the cut, under the same filters, order and pages as now. "+
+			"waiting_on matches the person each ask waited on at the cut by the same three steps, and an ask whose person is a project "+
+			"default that the records at the cut do not give matches no waiting_on, none included. "+
+			"include=thread gives each thread as it stood at the cut. The answer's as_of is the cut.",
+			"include=mark", "project twice", "source", "state=all", "state=answered", "state=resolved", "to"),
 		Description: "The asks of every project, filtered; with no filter, every open ask of every project the caller reads, " +
 			"whoever it waits on. state=open (the default; an open ask on an open issue or a project document), answered, " +
 			"resolved or all. project=<key>, repeatable, keeps those projects' asks. waiting_on=me (the person scope) or " +
@@ -23,9 +29,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"declares with the ask settlement made for it, question_block_id naming the block a #id in the source's text " +
 			"names, of every state where no state is given; the document's id is beside the page as document, a source on " +
 			"no document is 404 NOT_FOUND and a prefix two sources carry 409 ID_AMBIGUOUS (any other source is 400 " +
-			"INVALID_QUERY). " + askRowText + " sort=priority (the default: the issue's priority, unset last, then whose " +
-			"turn it is, the person's before the agent's, then the latest activity, newest first) or created_at (oldest " +
-			"first), each reversed after a -. " + includedPageLimitText(v2AskList, askListV2Query{}) + " {items, total, limit, offset, count, " +
+			"INVALID_QUERY). " + askRowText + " sort=priority (the default, in every state: by the priority the ask's " +
+			"issue resolves to (its own, else that of the nearest issue above it that has one; none last), then by whose " +
+			"turn it is (the person's before the agent's), then by the latest activity, newest first) or created_at " +
+			"(oldest first), each reversed after a -. " + includedPageLimitText(v2AskList, askListV2Query{}) + " {items, total, limit, offset, count, " +
 			"waiting_on_human, waiting_on_agent, as_of}: count the rows the filters keep, as total does (under source=, " +
 			"one per question block, so an ask two blocks hold counts twice), waiting_on_human and waiting_on_agent " +
 			"count the rows among " +
