@@ -3746,6 +3746,44 @@ test("a drag over an unfocused statement's words gives it the focus and moves no
   }
 });
 
+// A row the address keeps that takes a caret takes a press on its words as a statement does: the
+// focus the press gives it does not place it by the page's rule, which puts a row taller than the
+// screen at its top, so a drag that selects its words moves no page.
+test("a drag over an unfocused kept row's words gives it the focus and moves no page", async () => {
+  const user = userEvent.setup();
+  const kept = node({ id: "spec#b-note", text: "The page keeps the note.", type: "callout" });
+  const page = layOutPage((element) =>
+    element.dataset.nodeId === kept.id && element.hasAttribute("data-spec-other")
+      ? new DOMRect(0, -200, 600, 3 * window.innerHeight)
+      : undefined
+  );
+  const { read, view } = drawBody(issueTree([statement("r1"), kept]), [], { named: [kept.id] });
+  try {
+    const first = rowOf(view, "spec#b-r1");
+    const row = rowOf(view, kept.id);
+    expect(row).toHaveAttribute("data-editable");
+    const words = within(row).getByText("The page keeps the note.");
+    act(() => first.focus());
+    expect(row).not.toHaveFocus();
+
+    await user.pointer([
+      { keys: "[MouseLeft>]", offset: 0, target: words },
+      { offset: 8, target: words },
+      { keys: "[/MouseLeft]", target: words },
+    ]);
+    await waitFor(() => expect(row.className).toContain(pageFocusedRow));
+    expect(row).toHaveFocus();
+    expect(window.getSelection()?.toString()).toBe("The page");
+    page.resize(row);
+    page.resize(document.body);
+    expect(page.scrolledBy(), "the press placed the kept row").toEqual([]);
+  } finally {
+    view.unmount();
+    read.mockRestore();
+    page.restore();
+  }
+});
+
 // A key or a press holds the item it leaves the focus in where it stands while the page grows
 // (`holdWhereItStands`), and does not bring it on screen again by the page's rule, which puts an
 // item taller than the screen at its top. A decision cell is as tall as its whole run of

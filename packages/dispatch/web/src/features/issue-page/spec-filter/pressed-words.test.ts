@@ -628,6 +628,86 @@ test("a count past the end of the block's text puts the caret at its end, though
   }
 });
 
+/** Draws `html` as a block of a row's editor, its atoms `contenteditable="false"` as the editor
+ *  draws them, and answers where the press `at` puts the caret in it (`placeAt`), as `[the text
+ *  of the node it lands in, or the node's tag, offset]`. */
+function placedIn(html: string, at: CaretAt): readonly [string, number] {
+  const block = document.createElement("div");
+  block.contentEditable = "true";
+  block.innerHTML = html;
+  document.body.append(block);
+  try {
+    const [node, offset] = placeAt(block, at);
+    return [node instanceof Text ? node.data : (node as Element).localName, offset];
+  } finally {
+    block.remove();
+  }
+}
+
+// A heading ends its line as a paragraph does: a press past the end of a heading that ends with
+// an atom or a reference, a paragraph after it, counts to the heading's end and goes past at most
+// the atom, and not into the paragraph's text. A callout's row can open with a heading.
+test("a press past the end of a heading that ends with an atom or a reference stays in that heading", () => {
+  const atAtom = pressAt(`<h3>Title ${HTML_ATOM}</h3><p>Body words</p>`, paragraphEnd);
+  expect(atAtom).toEqual({
+    x: 1,
+    y: 2,
+    offset: "Title ".length,
+    word: ["Title ", "Body", " words", 0],
+    after: "atoms",
+  });
+  const editorAtom = '<span contenteditable="false" data-type="html">&lt;name&gt;</span>';
+  expect(placedIn(`<h3>Title ${editorAtom}</h3><p>Body words</p>`, atAtom)).toEqual(["h3", 2]);
+  const atReference = pressAt(`<h3>Read ${REFERENCE}</h3><p>Body words</p>`, paragraphEnd);
+  expect(atReference).toEqual({
+    x: 1,
+    y: 2,
+    offset: `Read ${CITED}`.length,
+    word: ["Read ", `${CITED}Body`, " words", CITED.length],
+  });
+  expect(atReference.after).toBeUndefined();
+});
+
+// The block's end, where a count past its text lands, is past the atoms that end it: a letter
+// typed at a press on a decision's section goes after the heading's footnote reference or inline
+// HTML, and not between the heading's last word and its atom.
+test("a count past the end of the block's text puts the caret after the atoms that end the block", () => {
+  const section = "We chose Postgres for storage.";
+  for (const [drawn, held] of [
+    [
+      '<sup data-row-written="" data-type="footnote_reference">1</sup>',
+      '<sup contenteditable="false" data-type="footnote_reference">1</sup>',
+    ],
+    [HTML_ATOM, '<span contenteditable="false" data-type="html">&lt;name&gt;</span>'],
+  ] as const) {
+    const at = pressIn(`<h2>Use Postgres${drawn}</h2><p>${section}</p>`, section, 12);
+    expect(at.offset).toBe("Use Postgres".length + 12);
+    expect(placedIn(`<h2>Use Postgres${held}</h2>`, at), drawn).toEqual(["h2", 2]);
+  }
+});
+
+// A drawn diagram puts a summary for the disclosure that holds its source in the row's words, and
+// one that failed puts a line that says why, neither of which the editor holds as its text: the
+// editor draws its own `contenteditable="false"`. A press after a diagram counts neither, so it
+// lands in the word pressed, and not 14 characters later, past the block's end.
+test("a press after a drawn or a failed diagram counts none of the words the view adds to it", () => {
+  const source =
+    '<details class="dispatch-mermaid-source"><summary>Mermaid source</summary><pre><code>graph TD</code></pre></details>';
+  const drawn = `<figure class="dispatch-mermaid"><div class="dispatch-mermaid-preview"></div>${source}</figure>`;
+  const failed = `<figure class="dispatch-mermaid"><p role="status">Parse error on line 1</p>${source}</figure>`;
+  const after = "See above.";
+  for (const figure of [drawn, failed]) {
+    const at = pressIn(`<p>Intro</p>${figure}<p>${after}</p>`, after, 1);
+    expect(at.offset, figure).toBe("Intro".length + "graph TD".length + 2);
+    expect(at.word, figure).toEqual(["TD\n", "See", " above.", 1]);
+    const editorBlock =
+      '<div class="proof-code-block"><div class="proof-mermaid-preview" contenteditable="false"></div>' +
+      '<div class="proof-mermaid-status" contenteditable="false"></div><details class="proof-mermaid-source">' +
+      '<summary contenteditable="false">Mermaid source</summary><pre><code>graph TD</code></pre></details></div>';
+    expect(placedIn(`<p>Intro</p>${editorBlock}<p>${after}</p>`, at), figure).toEqual([after, 1]);
+  }
+});
+
 // A row's code block and its table scroll sideways, and each takes a tab stop for the keys that
 // scroll it (`RowText.tsx`'s `useOutOfTabOrder`), but their words are the row's text: a press on
 // them is a press on the row's words. A link in them is a link still.
