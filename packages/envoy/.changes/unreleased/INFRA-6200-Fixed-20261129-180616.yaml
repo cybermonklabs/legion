@@ -9,10 +9,11 @@ body: |-
 
   What a caller's request may spend is now bounded: a transaction taken under the API's write
   limit - a write's, or a read's whose handler opens one there - waits at most 15 seconds from
-  its request's arrival for one of the serving server's 48 write slots, and a caller's write is
-  answered `503` no later than 45 seconds after its request arrived, also while it waits for an
-  owner's lock before its document work, and then changes nothing; either refusal is a `503`, so
-  a caller is refused with time left in its `dispatch` call's minute to retry rather than left
+  its request's arrival for one of the serving server's 48 write slots, and a caller's write
+  still waiting for an owner's lock or its project's document lock before its document work, or
+  still doing that work, 45 seconds after its request arrived is ended then and answered `503`,
+  and the transaction it waited or worked in commits nothing; either refusal is a `503`, so a
+  caller is refused with time left in its `dispatch` call's minute to retry rather than left
   unanswered.
   At most 48 of the shared pool's 64 connections carry those transactions at once, and only
   those hold one of the 48: a transaction opened on the pool directly holds none, and neither
@@ -26,10 +27,10 @@ body: |-
   caller's input; the credential relay routes (`approve`, `deny`, `machine-lookup`) answer them
   too, since a body they could not read is now `400 REQUEST_BODY_UNREADABLE`, not the
   `413 REQUEST_TOO_LARGE` they answered every failed read. A call whose own context ended, or
-  whose wait for an owner's lock or document work its 45 s bound ended, is answered
-  `503 DOC_SERVICE_UNAVAILABLE` rather than `500`, and where a bound of the server's own ended
-  it - the shutdown, a keyed run's limit, the 45 s bound - one `WARN` line,
-  `dispatch: API call ended by a bound of the server's`, names the
+  whose wait for an owner's lock or its project's document lock, or whose document work, its
+  45 s bound ended, is answered `503 DOC_SERVICE_UNAVAILABLE` rather than `500`, and where a
+  bound of the server's own ended it - the shutdown, a keyed run's limit, the 45 s bound - one
+  `WARN` line, `dispatch: API call ended by a bound of the server's`, names the
   bound. A read whose own deadline ends its wait for a slot first, such as an issue's references
   read, still answers that deadline's refusal (`503 REFERENCES_TIMEOUT`). The web page ends a
   write Dispatch refused `503 BODY_TOO_SLOW`, since the same send over the same link meets the

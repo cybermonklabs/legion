@@ -330,7 +330,7 @@ func (s *server) recordRestoredAsksTx(ctx context.Context, ledger *docs.Ledger, 
 // The sweep's transaction ends no later than docs.WriteRequestBound after it begins
 // (sweepClosedIssueAsksTx, issueAskWriteBound), whatever ctx allows. On an unkeyed close ctx is
 // the request's context with its cancellation taken off, which has no Done, so neither the store's
-// owner lock nor Join alone puts a bound on it (store.WithOwnerLockDeadline, docs'
+// owner lock nor Join alone puts a bound on it (store.CallerWriteDeadline, docs'
 // boundCallerWrite), and a transaction waiting for the issue's owner lock or a document's lock
 // would hold its connection and its slot of the write limit (apiWriteLimit) for as long as the
 // holder kept it. ctx keeps its request's mark (docs.WithCallerRequest), so with the deadline's

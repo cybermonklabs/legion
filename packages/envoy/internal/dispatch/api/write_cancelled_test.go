@@ -86,6 +86,28 @@ func editRequest(t *testing.T, artifactID string) *http.Request {
 	return request
 }
 
+// editRoute is the route editRequest is sent to.
+const editRoute = "POST /api/v1/artifacts/{id}/edits"
+
+// editRouteServed is a mux serving served's edit route alone, its handler wrapped by wrap, so a
+// test serves the edit on a request context it marks itself where routeContext would mark it
+// begun now.
+func editRouteServed(t *testing.T, served *server, wrap func(http.HandlerFunc) http.HandlerFunc) *http.ServeMux {
+	t.Helper()
+	edits := http.NewServeMux()
+	mounted := false
+	for _, route := range served.routes() {
+		if route.Method+" "+route.Pattern == editRoute {
+			mounted = true
+			edits.HandleFunc(editRoute, wrap(route.Handler))
+		}
+	}
+	if !mounted {
+		t.Fatalf("the server serves no %s", editRoute)
+	}
+	return edits
+}
+
 // serveWhileCancelled serves request on a context the caller ends: it starts the request, waits
 // for waiting to report it held up, ends its context - which is what net/http does to a request
 // whose client closed its connection, and the `dispatch` command closes its own at the
@@ -251,29 +273,17 @@ func TestAWriteTheWholeWriteBoundEndsWhileItsRequestIsLiveIsDocServiceUnavailabl
 	_, artifactID := seedCancelledWriteIssue(t, handler, served)
 	before := databaseFingerprint(t, database)
 
-	const editRoute = "POST /api/v1/artifacts/{id}/edits"
-	pastTheBound := http.NewServeMux()
-	mounted := false
-	for _, route := range served.routes() {
-		if route.Method+" "+route.Pattern == editRoute {
-			mounted = true
-			pastTheBound.HandleFunc(editRoute, func(w http.ResponseWriter, r *http.Request) {
-				marked := docs.CallerRequestSinceForTest(store.WithTransactionTracking(r.Context()), docs.WriteRequestBound)
-				compressAnswers(route.Handler)(w, r.WithContext(marked))
-			})
+	pastTheBound := editRouteServed(t, served, func(handler http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			marked := docs.CallerRequestSinceForTest(store.WithTransactionTracking(r.Context()), docs.WriteRequestBound)
+			compressAnswers(handler)(w, r.WithContext(marked))
 		}
-	}
-	if !mounted {
-		t.Fatalf("the server serves no %s", editRoute)
-	}
+	})
 	logged := captureLog(t)
 	request, endRequest := context.WithCancel(context.Background())
 	defer endRequest()
 	response := httptest.NewRecorder()
 	pastTheBound.ServeHTTP(response, editRequest(t, artifactID).WithContext(request))
-	if request.Err() != nil {
-		t.Fatalf("the request ended (%v): the refusal must be the server's own bound", request.Err())
-	}
 	requireDocServiceUnavailable(t, "a write whose request had spent the whole-write bound", response)
 	if warned := boundEndedLines(logged); len(warned) != 1 || !strings.Contains(warned[0], fmt.Sprintf(" bound=%q", callWriteBound)) {
 		t.Fatalf("logged %q for a write the whole-write bound ended, want one WARN line naming %q", warned, callWriteBound)
@@ -288,7 +298,7 @@ func TestAWriteTheWholeWriteBoundEndsWhileItsRequestIsLiveIsDocServiceUnavailabl
 // service (requireOpenOwnerStatus, store.LockOwnerAndRead), held here by another writer of the
 // issue. The store waits for a caller's read-phase owner locks no later than its write-request
 // bound, from the same start as the bound Join puts on its document work
-// (store.WithOwnerLockDeadline, which docs.CallerRequestSinceForTest marks as
+// (store.WithCallerWriteDeadline, which docs.CallerRequestSinceForTest marks as
 // docs.WithCallerRequest does), so the edit is answered when that bound passes, not when the other
 // writer lets the lock go. Its transaction, which had written nothing that took effect, rolls
 // back, and the caller's retry applies the edit exactly once.
@@ -296,10 +306,11 @@ func TestAWriteTheWholeWriteBoundEndsWhileItsRequestIsLiveIsDocServiceUnavailabl
 // The proof is the order of events and not how long the answer took: the answer comes while the
 // lock is still held, which a wait that ended with the lock alone could not give. The request is
 // marked as begun the bound less a few seconds ago, so it queues on the lock with that much of the
-// bound still ahead; its answer comes no earlier than the bound, a lower bound alone, and the
-// request's own context, which the test never ends, is still live after it. It runs beside the
-// package's other tests: it reads no line of the shared logger, and load only moves its answer
-// later, which a lower bound allows.
+// bound still ahead; its answer comes no earlier than the bound, a lower bound alone. It runs
+// beside the package's other tests: it reads no line of the shared logger, and load moves its
+// answer later, which a lower bound allows, as long as the edit still reaches the lock in the time
+// left of the bound when it is marked (left, below); an edit that reaches the lock after that is
+// answered before it waits, and the test fails.
 func TestAWriteThatWaitsOnItsOwnersLockIsAnsweredAtTheWriteRequestBound(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
@@ -308,18 +319,7 @@ func TestAWriteThatWaitsOnItsOwnersLockIsAnsweredAtTheWriteRequestBound(t *testi
 
 	// The edit route's handler inside compressAnswers, on the request's context as the test marks
 	// it, where routeContext would mark it begun now.
-	const editRoute = "POST /api/v1/artifacts/{id}/edits"
-	edits := http.NewServeMux()
-	mounted := false
-	for _, route := range served.routes() {
-		if route.Method+" "+route.Pattern == editRoute {
-			mounted = true
-			edits.HandleFunc(editRoute, compressAnswers(route.Handler))
-		}
-	}
-	if !mounted {
-		t.Fatalf("the server serves no %s", editRoute)
-	}
+	edits := editRouteServed(t, served, compressAnswers)
 
 	holder, err := database.Pool.Begin(context.Background())
 	if err != nil {
@@ -353,9 +353,6 @@ func TestAWriteThatWaitsOnItsOwnersLockIsAnsweredAtTheWriteRequestBound(t *testi
 	requireDocServiceUnavailable(t, "a write that waited on its owner's lock past its write-request bound", response)
 	if since < left {
 		t.Fatalf("the edit was answered %s after its request was marked, before the %s of its write-request bound left then: something other than that bound ended its wait", since, left)
-	}
-	if request.Err() != nil {
-		t.Fatalf("the request ended (%v): the refusal must be the server's own bound", request.Err())
 	}
 	if err := holder.Rollback(context.Background()); err != nil {
 		t.Fatalf("let go of the issue's owner lock: %v", err)

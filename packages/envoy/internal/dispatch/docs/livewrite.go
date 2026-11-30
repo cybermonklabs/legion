@@ -1093,7 +1093,8 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 // the request has run, which is what a bound on waiting means (api's writeLimiter.take). It
 // bounds the WAITS alone: once the write holds what it waited for, this
 // bound is done with it, so no apply and no commit is cut short by this; what bounds its document
-// work, and the owner locks its write waits for before that work, is WriteRequestBound (below).
+// work, and the owner locks and the project documents' lock its write waits for before that work,
+// is WriteRequestBound (below).
 //
 // A write the server makes of its own is not bounded here: a settlement's publish, a repair, a
 // backfill, and the continuation a handler detaches from its request
@@ -1105,27 +1106,25 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 // than WriteRequestBound after it begins (api's sweepClosedIssueAsksTx).
 const WriteWaitBound = 15 * time.Second
 
-// callerRequestKey carries, on a caller's request context, when that request began.
-type callerRequestKey struct{}
-
 // WithCallerRequest marks ctx as the context of an HTTP caller's request, beginning now, so that
 // the waits a write of that request makes share one bound of the server's own (WriteWaitBound),
-// and its owner locks and document operations another (WriteRequestBound), each measured from that
-// one start (markCallerRequest). The API marks every request it serves: each row of its route
-// table in the one place every row passes through (api's routeContext), and the websockets with
-// their transaction tracking (api's trackTransactions).
+// and its owner locks, its project documents' lock and its document operations another
+// (WriteRequestBound), each measured from that one start (markCallerRequest). The API marks every
+// request it serves: each row of its route table in the one place every row passes through (api's
+// routeContext), and the websockets with their transaction tracking (api's trackTransactions).
 func WithCallerRequest(ctx context.Context) context.Context {
 	return markCallerRequest(ctx, time.Now())
 }
 
-// markCallerRequest marks ctx as the context of a caller's request that began at began: the mark
-// its waits' bound and Join's are measured from (callerRequestKey), and the deadline its read-phase
-// owner locks wait until (store.WithOwnerLockDeadline), began plus WriteRequestBound, so the
-// store's bound on those locks and Join's on the document operations after them end at one
-// instant, and WriteRequestBoundPassed reads either end as the call's.
+// markCallerRequest marks ctx as the context of a caller's request that began at began, with the
+// one mark each bound of its write is measured from: the deadline by which that write must be
+// answered, began plus WriteRequestBound (store.WithCallerWriteDeadline). The store's read-phase
+// owner locks wait until that deadline, and boundWriteRequest puts it on the project documents'
+// lock (LockProjectArtifacts) and on Join's document operations, so each ends at one instant and
+// WriteRequestBoundPassed reads any of those ends as the call's; BoundWriteWait's shorter bound
+// is taken from the same mark (callerWriteDeadline).
 func markCallerRequest(ctx context.Context, began time.Time) context.Context {
-	marked := context.WithValue(ctx, callerRequestKey{}, began)
-	return store.WithOwnerLockDeadline(marked, began.Add(WriteRequestBound))
+	return store.WithCallerWriteDeadline(ctx, began.Add(WriteRequestBound))
 }
 
 // BoundWriteWait is ctx with the server's bound on what a caller's write may spend waiting at the
@@ -1138,8 +1137,9 @@ func BoundWriteWait(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 // WriteRequestBound is how long, from a caller's request's arrival, its write may wait for the
-// owner locks it takes before its document work and run that work - their waits and their work
-// together - before they are ended and the request is answered 503.
+// owner locks and the project documents' lock it takes before its document work and run that
+// work - their waits and their work together - before they are ended and the request is answered
+// 503.
 //
 // The wait bound above answers a write the server has no free write slot for. It does not answer
 // a write the server admitted and cannot finish in time: under a burst of 320 concurrent writes,
@@ -1150,14 +1150,15 @@ func BoundWriteWait(ctx context.Context) (context.Context, context.CancelFunc) {
 //
 // It ends the document work and not one wait alone: Service.Join puts it on the context the
 // write's document operations run on, so it ends their statements, the locks they wait for and
-// their waits. It ends the owner locks the write waits for before Join too, taken from the same
-// start: WithCallerRequest marks the request with the deadline the store's read-phase owner locks
-// wait until (store.WithOwnerLockDeadline, store's lockOwnersAt), so a write queued behind another
-// writer of its owner is answered at the bound, not when that writer lets the lock go, and its
-// transaction, which has written nothing that took effect, rolls back. It does not end the write
-// phase or the commit, which run on the context the caller passes to Ledger.Commit: on most routes
-// the request's own, which carries no such deadline and ends when its client goes. The read the
-// ledger makes of that context immediately before the
+// their waits. It ends the locks the write waits for before that work too, taken from the same
+// start: the store's read-phase owner locks wait until the deadline WithCallerRequest marks the
+// request with (store.WithCallerWriteDeadline, store's lockOwnersAt), and the project documents'
+// lock waits under it (LockProjectArtifacts), so a write queued behind another writer of its owner
+// or of its project's documents is answered at the bound, not when that writer lets the lock go,
+// and its transaction, which has written nothing that took effect, rolls back. It does not end the
+// write phase or the commit, which run on the context the caller passes to Ledger.Commit: on most
+// routes the request's own, which carries no such deadline and ends when its client goes. The
+// read the ledger makes of that context immediately before the
 // commit (commitConsuming) refuses, rather than commits, a write whose commit context has ended -
 // on most routes, one whose client has gone. What nothing cuts is the publish after that commit,
 // which takes no context at all (Ledger.publish), so a write that reached its commit is answered
@@ -1167,9 +1168,10 @@ const WriteRequestBound = 45 * time.Second
 
 // boundWriteRequest is ctx with WriteRequestBound on a caller's document operations, taken from
 // when the request began, and every other caller's context as it is. Service.Join puts it on the
-// context a request's document operations run with, which is the one door they come through; the
-// owner locks the write takes before Join meet the same deadline at the store's one door for them
-// (markCallerRequest, store.WithOwnerLockDeadline).
+// context a request's document operations run with, which is the one door they come through, and
+// LockProjectArtifacts on its wait for the project documents' lock; the owner locks the write
+// takes before Join meet the same deadline at the store's one door for them (markCallerRequest,
+// store.CallerWriteDeadline).
 func boundWriteRequest(ctx context.Context) (context.Context, context.CancelFunc) {
 	return boundCallerWrite(ctx, WriteRequestBound)
 }
@@ -1186,18 +1188,21 @@ func boundCallerWrite(ctx context.Context, bound time.Duration) (context.Context
 	return context.WithDeadline(ctx, deadline)
 }
 
-// callerWriteDeadline is the deadline boundCallerWrite puts on ctx for bound, and false for a
-// context it leaves as it is.
+// callerWriteDeadline is the deadline boundCallerWrite puts on ctx for bound, from when the
+// caller's request began, and false for a context it leaves as it is (store.CallerWriteDeadline).
+// The mark is that start plus WriteRequestBound (markCallerRequest), so bound's deadline is the
+// mark's moved by bound's difference from WriteRequestBound.
 func callerWriteDeadline(ctx context.Context, bound time.Duration) (time.Time, bool) {
-	began, marked := ctx.Value(callerRequestKey{}).(time.Time)
-	return began.Add(bound), marked && ctx.Done() != nil
+	deadline, bounded := store.CallerWriteDeadline(ctx)
+	return deadline.Add(bound - WriteRequestBound), bounded
 }
 
 // WriteRequestBoundPassed reports whether a call running on ctx has spent its write-request bound
-// (WriteRequestBound, from its request's start), which Join puts on its document operations and the
-// store on the owner locks its write waits for before them (markCallerRequest): an operation or a
-// lock of that call that the bound ended was ended by the server's own bound, which the API answers
-// 503 (api's writeHandlerError). A context neither puts a bound on has none to spend.
+// (WriteRequestBound, from its request's start), which Join puts on its document operations,
+// LockProjectArtifacts on its wait for the project documents' lock and the store on the owner
+// locks its write waits for (markCallerRequest): an operation or a lock of that call that the
+// bound ended was ended by the server's own bound, which the API answers 503 (api's
+// writeHandlerError). A context none of them puts a bound on has none to spend.
 func WriteRequestBoundPassed(ctx context.Context) bool {
 	deadline, bounded := callerWriteDeadline(ctx, WriteRequestBound)
 	return bounded && !time.Now().Before(deadline)

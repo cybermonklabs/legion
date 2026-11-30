@@ -239,8 +239,9 @@ func (s *server) idleBound() time.Duration {
 //
 // The ceiling is not docs.WriteRequestBound's 45 s, though a write whose body is still arriving
 // then has no time left for what that bound ends from its request's start whatever its body did:
-// the owner locks it waits for before its work (store.WithOwnerLockDeadline) and its document work
-// (docs' Service.Join). That holds for a write that takes an owner's lock or joins a document and
+// the owner locks and the project documents' lock it waits for before its work
+// (store.WithCallerWriteDeadline, docs.LockProjectArtifacts) and its document work (docs'
+// Service.Join). That holds for a write that takes an owner's lock or joins a document and
 // for nothing else: a direct message does neither and meets no such bound, and under a 45 s
 // ceiling its body - 64 bytes sent a byte every 800 ms, never silent past 0.8 s - would be cut at
 // 45 s and refused BODY_TOO_SLOW.
