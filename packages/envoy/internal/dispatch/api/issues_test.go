@@ -12,11 +12,13 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -1223,6 +1225,384 @@ func TestIssuePatchExternalLinkTakenByAnotherIssue(t *testing.T) {
 	}
 	if links := decodeBody[model.Issue](t, unchanged).ExternalLinks; len(links) != 0 {
 		t.Fatalf("%s external links = %#v, want none after the refused link", second.Key, links)
+	}
+}
+
+// A patch that names one URL twice is refused 409 EXTERNAL_LINK_TAKEN naming the URL and the
+// issue itself, as the second insert of the URL would be: the links' owners are read once before
+// the first write (refuseTakenExternalLinks), and the request's own repeat is refused there, in
+// the request's order, with nothing written.
+func TestIssuePatchExternalLinksNamingAURLTwiceIsRefusedNamingTheIssue(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		"key": "CORE", "name": "Core",
+	}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
+	}
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "CORE", "title": "Twice"}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create the issue: status=%d body=%s", created.Code, created.Body.String())
+	}
+	issue := decodeBody[model.Issue](t, created)
+	repeated := "https://github.com/owner/repo/pull/8"
+	answer := sessionRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
+		"external_links": []map[string]string{
+			{"url": "https://github.com/owner/repo/pull/7"}, {"url": repeated}, {"url": repeated},
+		},
+		"actor": sessionActor(),
+	})
+	if answer.Code != http.StatusConflict {
+		t.Fatalf("a URL named twice: status=%d body=%s, want 409", answer.Code, answer.Body.String())
+	}
+	want := repeated + " is already linked from " + issue.Key
+	if code, text := refusalOf(t, answer); code != "EXTERNAL_LINK_TAKEN" || text != want {
+		t.Fatalf("a URL named twice answered %s %q, want EXTERNAL_LINK_TAKEN %q", code, text, want)
+	}
+	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice")
+	if links := decodeBody[model.Issue](t, read).ExternalLinks; len(links) != 0 {
+		t.Fatalf("%s external links = %#v, want none after the refused patch", issue.Key, links)
+	}
+}
+
+// A URL another issue takes after the patch read the links' owners and before its insert is the
+// unique index's refusal (issue_external_links_url), answered 409 EXTERNAL_LINK_TAKEN naming the
+// URL, with none of the patch's links written. The other issue's insert is held uncommitted while
+// the patch reads the owners, so the read does not see it and the patch's insert waits on it; its
+// commit is the race.
+func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		"key": "CORE", "name": "Core",
+	}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
+	}
+	create := func(title string) model.Issue {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "CORE", "title": title}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create %q: status=%d body=%s", title, response.Code, response.Body.String())
+		}
+		return decodeBody[model.Issue](t, response)
+	}
+	first := create("First")
+	second := create("Second")
+	raced := "https://github.com/owner/repo/pull/9"
+	ctx := context.Background()
+	other, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the other issue's link: %v", err)
+	}
+	t.Cleanup(func() { _ = other.Rollback(context.Background()) })
+	if _, err := other.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, first.Key, raced); err != nil {
+		t.Fatalf("link %s to %s uncommitted: %v", raced, first.Key, err)
+	}
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answered <- sessionRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+second.Key, map[string]any{
+			"external_links": []map[string]string{{"url": "https://github.com/owner/repo/pull/10"}, {"url": raced}},
+			"actor":          sessionActor(),
+		})
+	}()
+	waitForLockWait(t, database, "%insert into issue_external_links%")
+	if err := other.Commit(ctx); err != nil {
+		t.Fatalf("commit the other issue's link: %v", err)
+	}
+	answer := awaitResponse(t, answered)
+	if answer.Code != http.StatusConflict {
+		t.Fatalf("a URL taken while the patch ran: status=%d body=%s, want 409", answer.Code, answer.Body.String())
+	}
+	// The message names the URL the unique index refused, read from the violation's detail
+	// (takenExternalLink), not every URL the patch named.
+	want := raced + " is already linked from another issue"
+	if code, text := refusalOf(t, answer); code != "EXTERNAL_LINK_TAKEN" || text != want {
+		t.Fatalf("a URL taken while the patch ran answered %s %q, want EXTERNAL_LINK_TAKEN %q", code, text, want)
+	}
+	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+second.Key, nil, "alice")
+	if links := decodeBody[model.Issue](t, read).ExternalLinks; len(links) != 0 {
+		t.Fatalf("%s external links = %#v, want none after the refused patch", second.Key, links)
+	}
+}
+
+// A patch setting twenty external links reads their owners in one statement before its first
+// write, so the read holds no transaction id (refuseTakenExternalLinks), reads no link by its URL
+// on either side of that write, and writes the links in one statement, the batch that carries the
+// delete of the links the issue held and the insert of every link it names (writeExternalLinks).
+// A read or a write per link after the first write is twenty statements more in the transaction's
+// xid window, which this test fails on; so does a patch that reads the owners a link at a time,
+// or not before that write.
+func TestIssuePatchExternalLinksReadTheirOwnersBeforeTheFirstWrite(t *testing.T) {
+	// Not parallel: the xid rig's Measure refuses a test that runs beside another test of the
+	// process (a parallel one fails before it measures).
+	tracer := storetest.NewXidTracer()
+	handler, database, _ := newTestServer(t, testServerOptions{tracer: tracer})
+	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		"key": "CORE", "name": "Core",
+	}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
+	}
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "CORE", "title": "Twenty links"}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create the issue: status=%d body=%s", created.Code, created.Body.String())
+	}
+	issue := decodeBody[model.Issue](t, created)
+	links := make([]map[string]string, 20)
+	for index := range links {
+		links[index] = map[string]string{"url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", index+1)}
+	}
+	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r.WithContext(storetest.MarkXid(r.Context())))
+	})
+	var answer *httptest.ResponseRecorder
+	report := tracer.Measure(t, database.Pool, func() {
+		answer = dispatchRequest(t, marked, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"external_links": links}, "alice")
+	})
+	if answer.Code != http.StatusOK {
+		t.Fatalf("set twenty external links: status=%d body=%s, want 200", answer.Code, answer.Body.String())
+	}
+	if patched := decodeBody[model.Issue](t, answer); len(patched.ExternalLinks) != len(links) {
+		t.Fatalf("the patched issue holds %d external links, want %d", len(patched.ExternalLinks), len(links))
+	}
+
+	var transactions []storetest.XidTransaction
+	for _, window := range report.Windows {
+		transactions = append(transactions, window.Transaction)
+	}
+	transactions = append(transactions, report.Unsighted...)
+	var appending []storetest.XidTransaction
+	for _, transaction := range transactions {
+		if slices.ContainsFunc(transaction.Statements, func(statement storetest.XidStatement) bool {
+			return strings.Contains(statement.SQL, "insert into events")
+		}) {
+			appending = append(appending, transaction)
+		}
+	}
+	if len(appending) != 1 {
+		t.Fatalf("the patch committed %d transactions appending an event, want 1", len(appending))
+	}
+	statements := make([]string, len(appending[0].Statements))
+	for index, statement := range appending[0].Statements {
+		statements[index] = strings.Join(strings.Fields(statement.SQL), " ")
+	}
+	first := slices.IndexFunc(statements, xidTakingStatement.MatchString)
+	var listing strings.Builder
+	for index, sql := range statements {
+		listing.WriteString("\n  ")
+		if index == first {
+			listing.WriteString("-> ")
+		}
+		if len(sql) > 160 {
+			sql = sql[:160] + "…"
+		}
+		listing.WriteString(sql)
+	}
+	if first < 0 {
+		t.Fatalf("the event's transaction ran no write:%s", listing.String())
+	}
+	// Every read of issue_external_links by URL over the whole transaction: the owners read alone,
+	// before the first write, and no read of one link on either side of it.
+	var byURL []int
+	for index, sql := range statements {
+		if strings.Contains(sql, "issue_external_links where url") {
+			byURL = append(byURL, index)
+		}
+	}
+	switch {
+	case len(byURL) != 1:
+		t.Errorf("the transaction read issue_external_links by URL in statements %v, want one, the owners read:%s", byURL, listing.String())
+	case byURL[0] >= first:
+		t.Errorf("the transaction read the links' owners in statement %d, not before its first write in statement %d:%s", byURL[0], first, listing.String())
+	case !strings.Contains(statements[byURL[0]], "issue_external_links where url = any"):
+		t.Errorf("statement %d reads issue_external_links by one URL, want the read of every URL's owner (url = any):%s", byURL[0], listing.String())
+	}
+	var linkWrites []string
+	for _, sql := range statements[first:] {
+		if strings.Contains(sql, "delete from issue_external_links") || strings.Contains(sql, "insert into issue_external_links") {
+			linkWrites = append(linkWrites, sql)
+		}
+	}
+	if len(linkWrites) != 1 || !strings.Contains(linkWrites[0], "delete from issue_external_links") ||
+		!strings.Contains(linkWrites[0], "insert into issue_external_links") {
+		t.Errorf("the write phase wrote issue_external_links in %d statements, want 1 carrying its delete and its insert:%s", len(linkWrites), listing.String())
+	}
+}
+
+// A patch naming a URL another issue holds and a component the project's model does not hold is
+// answered 409 EXTERNAL_LINK_TAKEN, not the components' 400 COMPONENTS_INPUT: the links' owners
+// are read before the patch's first write (refuseTakenExternalLinks), and the components in its
+// write phase (writeIssueComponents). The patched issue keeps the link and the component it held
+// and its sequence, so nothing of the refused patch was written.
+func TestIssuePatchExternalLinkTakenIsRefusedBeforeAnUnknownComponent(t *testing.T) {
+	t.Parallel()
+	handler, _ := newComponentTreeServer(t)
+	create := func(title string) model.Issue {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "CORE", "title": title}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create %q: status=%d body=%s", title, response.Code, response.Body.String())
+		}
+		return decodeBody[model.Issue](t, response)
+	}
+	holder := create("Holder")
+	patched := create("Patched")
+	held := "https://github.com/owner/repo/pull/11"
+	kept := "https://github.com/owner/repo/pull/12"
+	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+holder.Key, map[string]any{
+		"external_links": []map[string]string{{"url": held}},
+	}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("link %s to %s: status=%d body=%s", held, holder.Key, response.Code, response.Body.String())
+	}
+	before := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+patched.Key, map[string]any{
+		"external_links": []map[string]string{{"url": kept}},
+		"components":     map[string]any{"mode": "explicit", "ids": []string{"daemon"}},
+	}, "alice")
+	if before.Code != http.StatusOK {
+		t.Fatalf("give %s its link and component: status=%d body=%s", patched.Key, before.Code, before.Body.String())
+	}
+	original := decodeBody[model.Issue](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+patched.Key, nil, "alice"))
+
+	answer := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+patched.Key, map[string]any{
+		"external_links": []map[string]string{{"url": held}},
+		"components":     map[string]any{"mode": "explicit", "ids": []string{"nope"}},
+	}, "alice")
+	want := held + " is already linked from " + holder.Key
+	if code, text := refusalOf(t, answer); answer.Code != http.StatusConflict || code != "EXTERNAL_LINK_TAKEN" || text != want {
+		t.Fatalf("a taken link beside an unknown component answered %d %s %q, want 409 EXTERNAL_LINK_TAKEN %q", answer.Code, code, text, want)
+	}
+	after := decodeBody[model.Issue](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+patched.Key, nil, "alice"))
+	if !reflect.DeepEqual(after.ExternalLinks, original.ExternalLinks) || len(after.ExternalLinks) != 1 || after.ExternalLinks[0].URL != kept {
+		t.Errorf("%s external links = %#v after the refused patch, want the one it held, %s", patched.Key, after.ExternalLinks, kept)
+	}
+	if after.Components.Mode != "explicit" || !slices.Equal(after.Components.IDs, []string{"daemon"}) {
+		t.Errorf("%s components = %+v after the refused patch, want explicit [daemon]", patched.Key, after.Components)
+	}
+	if after.LastSeq != original.LastSeq {
+		t.Errorf("%s last_seq = %d after the refused patch, want %d", patched.Key, after.LastSeq, original.LastSeq)
+	}
+}
+
+// A patch's links are refused at the first of them, in the request's order, that it cannot
+// write (refuseTakenExternalLinks): a URL that is no absolute HTTP(S) URL ahead of one another
+// issue holds is 400 INVALID_URL, and the same two links the other way round are 409
+// EXTERNAL_LINK_TAKEN naming the issue that holds the URL. Neither writes anything: the patched
+// issue keeps no link and its sequence, and the holder keeps its link.
+func TestIssuePatchExternalLinksAreRefusedAtTheFirstBadLinkInRequestOrder(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		"key": "CORE", "name": "Core",
+	}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
+	}
+	create := func(title string) model.Issue {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "CORE", "title": title}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create %q: status=%d body=%s", title, response.Code, response.Body.String())
+		}
+		return decodeBody[model.Issue](t, response)
+	}
+	holder := create("Holder")
+	patched := create("Patched")
+	held := "https://github.com/owner/repo/pull/13"
+	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+holder.Key, map[string]any{
+		"external_links": []map[string]string{{"url": held}},
+	}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("link %s to %s: status=%d body=%s", held, holder.Key, response.Code, response.Body.String())
+	}
+	sequence := readTestIssue(t, handler, patched.Key).LastSeq
+	for _, row := range []struct {
+		name       string
+		urls       []string
+		status     int
+		code, text string
+	}{
+		{"the invalid link first", []string{"not a url", held}, http.StatusBadRequest, "INVALID_URL", "external link URL must be an absolute HTTP(S) URL"},
+		{"the held link first", []string{held, "not a url"}, http.StatusConflict, "EXTERNAL_LINK_TAKEN", held + " is already linked from " + holder.Key},
+	} {
+		links := make([]map[string]string, len(row.urls))
+		for index, address := range row.urls {
+			links[index] = map[string]string{"url": address}
+		}
+		answer := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+patched.Key, map[string]any{"external_links": links}, "alice")
+		if code, text := refusalOf(t, answer); answer.Code != row.status || code != row.code || text != row.text {
+			t.Errorf("%s: answered %d %s %q, want %d %s %q", row.name, answer.Code, code, text, row.status, row.code, row.text)
+		}
+		if after := readTestIssue(t, handler, patched.Key); len(after.ExternalLinks) != 0 || after.LastSeq != sequence {
+			t.Errorf("%s: %s holds links %#v at last_seq %d, want none at %d", row.name, patched.Key, after.ExternalLinks, after.LastSeq, sequence)
+		}
+		if links := readTestIssue(t, handler, holder.Key).ExternalLinks; len(links) != 1 || links[0].URL != held {
+			t.Errorf("%s: %s holds links %#v, want %s alone", row.name, holder.Key, links, held)
+		}
+	}
+}
+
+// Two patches of two issues that name the same new URLs in opposite orders, run at once, are
+// answered one 200 and one 409 EXTERNAL_LINK_TAKEN, and never 500. Neither read of the links'
+// owners sees the other's uncommitted links, so both reach their inserts; an insert that takes
+// the URLs in the order the request gave them could hold one URL the other waits for while it
+// waits for one the other holds, which Postgres ends by killing one of them (40P01), a valid
+// patch answered 500. Every round names fresh URLs, since only a URL not yet linked is one two
+// inserts wait on each other for.
+func TestIssuePatchesNamingTheSameNewLinksInOppositeOrdersNeverDeadlock(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		"key": "CORE", "name": "Core",
+	}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
+	}
+	create := func(title string) model.Issue {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "CORE", "title": title}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create %q: status=%d body=%s", title, response.Code, response.Body.String())
+		}
+		return decodeBody[model.Issue](t, response)
+	}
+	keys := []string{create("First").Key, create("Second").Key}
+	const rounds, size = 40, 16
+	for round := range rounds {
+		links := make([]map[string]string, size)
+		for index := range links {
+			links[index] = map[string]string{"url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", round*size+index+1)}
+		}
+		reversed := slices.Clone(links)
+		slices.Reverse(reversed)
+		requests := []*http.Request{
+			newDispatchRequest(t, http.MethodPatch, "/api/v1/issues/"+keys[0], map[string]any{"external_links": links}, "alice"),
+			newDispatchRequest(t, http.MethodPatch, "/api/v1/issues/"+keys[1], map[string]any{"external_links": reversed}, "alice"),
+		}
+		answers := make([]*httptest.ResponseRecorder, len(requests))
+		start := make(chan struct{})
+		var patches sync.WaitGroup
+		for index, request := range requests {
+			answers[index] = httptest.NewRecorder()
+			patches.Go(func() {
+				<-start
+				handler.ServeHTTP(answers[index], request)
+			})
+		}
+		close(start)
+		patches.Wait()
+		landed := 0
+		for index, answer := range answers {
+			switch answer.Code {
+			case http.StatusOK:
+				landed++
+			case http.StatusConflict:
+				if code, _ := refusalOf(t, answer); code != "EXTERNAL_LINK_TAKEN" {
+					t.Fatalf("round %d: the patch of %s answered 409 %s, want EXTERNAL_LINK_TAKEN: %s", round, keys[index], code, answer.Body.String())
+				}
+			default:
+				t.Fatalf("round %d: the patch of %s beside one naming the same new links in the opposite order answered %d, want 200 or 409: %s",
+					round, keys[index], answer.Code, answer.Body.String())
+			}
+		}
+		if landed != 1 {
+			t.Fatalf("round %d: %d of the two patches naming the same new links landed, want 1", round, landed)
+		}
 	}
 }
 

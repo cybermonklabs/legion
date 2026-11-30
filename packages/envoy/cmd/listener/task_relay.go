@@ -418,7 +418,7 @@ func (r *taskRelay) relayKey(key string) {
 	if !held || !r.relays.owned.Load() {
 		return
 	}
-	claim, err := roleLaneClaims{r.registry}.RoleClaim(r.ctx, key)
+	claim, err := roleLaneClaims{r.registry, r.relays.cfg.clk()}.RoleClaim(r.ctx, key)
 	if err != nil {
 		if r.ctx.Err() != nil {
 			return
@@ -562,7 +562,7 @@ func (c taskCache) BeginRead(read kvwatch.Read) {
 		clear(r.records)
 		clear(r.relayed)
 	}
-	r.epoch = legiontasks.Epoch(read.Created)
+	r.epoch = legiontasks.Epoch(read.Stream)
 	r.reading = true
 	r.seen = map[string]struct{}{}
 }

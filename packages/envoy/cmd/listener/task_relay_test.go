@@ -615,7 +615,7 @@ func TestTaskRelayKeepsWhatItRelayedOnlyOfAKeyItHolds(t *testing.T) {
 		}
 		cache.CompleteRead(read)
 	}
-	readBucket(kvwatch.Read{Epoch: 1, Created: time.Unix(1, 0)}, kept, gone)
+	readBucket(kvwatch.Read{Epoch: 1, Stream: time.Unix(1, 0)}, kept, gone)
 	firstEpoch := relay.epoch
 	for _, key := range []string{kept, gone} {
 		relay.relayedTo(key, taskRelayed{session: "ses_task_kept", epoch: firstEpoch, revision: relay.records[key].revision})
@@ -625,7 +625,7 @@ func TestTaskRelayKeepsWhatItRelayedOnlyOfAKeyItHolds(t *testing.T) {
 	}
 
 	// The bucket is deleted and created again, holding kept alone.
-	readBucket(kvwatch.Read{Epoch: 2, Recreated: true, Created: time.Unix(2, 0)}, kept)
+	readBucket(kvwatch.Read{Epoch: 2, Recreated: true, Stream: time.Unix(2, 0)}, kept)
 	if sent, ok := relay.relayed[gone]; ok {
 		t.Fatalf("the relay keeps %+v as relayed of %s, which the bucket created again does not hold", sent, gone)
 	}
