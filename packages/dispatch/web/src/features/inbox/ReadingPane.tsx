@@ -189,20 +189,20 @@ function ApprovalThread({ ask }: { ask: InboxRow }): ReactNode {
   return <AskThread ask={ask} onOrderChange={setOrder} order={order} thread={thread} />;
 }
 
-/** Whether the version drawn in `content` carries blocks marked as changed. The marks are drawn
+/** How many blocks of the version drawn in `content` are marked as changed. The marks are drawn
  *  into the editor after the headless engine warms, and `changeMarksAgainst` marks nothing for
- *  an engine that never warmed or refused the baseline, so "Next change" is offered for what is
- *  drawn rather than for a baseline that merely loaded. The column keeps one watch on the frame
- *  it draws into: another question replaces the blocks under it, which is a change like any
- *  other and is read the same way. */
-function useMarkedBlocks(content: RefObject<HTMLDivElement | null>): boolean {
-  const [marked, setMarked] = useState(false);
+ *  an engine that never warmed or refused the baseline, so "Next change" is offered, and the
+ *  marking line counts, what is drawn rather than a baseline that merely loaded. The column keeps
+ *  one watch on the frame it draws into: another question replaces the blocks under it, which is
+ *  a change like any other and is read the same way. */
+function useMarkedBlocks(content: RefObject<HTMLDivElement | null>): number {
+  const [marked, setMarked] = useState(0);
   useEffect(() => {
     const drawn = content.current;
     if (drawn === null) {
       return;
     }
-    const read = () => setMarked(drawn.querySelector(`.${CHANGED_BLOCK_CLASS}`) !== null);
+    const read = () => setMarked(drawn.querySelectorAll(`.${CHANGED_BLOCK_CLASS}`).length);
     read();
     // A decoration lands either as a class on a block already drawn or with the blocks the
     // editor draws when it mounts, so both are watched.
@@ -216,6 +216,21 @@ function useMarkedBlocks(content: RefObject<HTMLDivElement | null>): boolean {
     return () => watching.disconnect();
   }, [content]);
   return marked;
+}
+
+/** The line over an approval's document that says what is marked in it (dispatch://INFRA-6758;
+ *  the design's Part 2, 9.6 row 3): how many blocks changed since the version a person last
+ *  approved, and who approved it, or that nothing is marked because no earlier version was. */
+function MarkingLine({ approval, marked }: { approval: AskApproval; marked: number }): ReactNode {
+  const agentText = useAgentText();
+  const { approved } = approval;
+  return (
+    <p className={`mb-2 text-xs ${textMutedOnSurface}`} data-approval-marking="">
+      {approved === undefined
+        ? `No change is marked: no earlier version of ${approval.name} was approved`
+        : `${marked} ${marked === 1 ? "change" : "changes"} since v${approved.version}, which ${agentText.label(approved.by)} approved`}
+    </p>
+  );
 }
 
 /** An approval request: the document's latest version - the version Approve approves - with
@@ -391,6 +406,7 @@ function ApprovalBody({
     return (
       <>
         {question}
+        {opening ? null : <MarkingLine approval={approval} marked={marked} />}
         {opening ? (
           <LoadingSkeleton label={`Opening ${approval.name}`} />
         ) : (
@@ -430,7 +446,7 @@ function ApprovalBody({
           key={ask.id}
           onAnswered={onAnswered}
           onAssignWrite={onAssignWrite}
-          onNextChange={marked ? nextChange : undefined}
+          onNextChange={marked > 0 ? nextChange : undefined}
           onSkipToAnswer={undefined}
           onSnoozeLive={onSnoozeLive}
           sectionBlockId={undefined}
