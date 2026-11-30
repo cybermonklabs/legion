@@ -50,6 +50,14 @@ const (
 	// FailClosedAfter's bound, and a new bucket's first key reaches a listener at most 2 seconds
 	// after Dispatch creates the bucket.
 	ProbeEvery = 2 * time.Second
+	// ReconcileEvery is the period of Dispatch's reconcile of the bucket with its tables
+	// (internal/dispatch/access, ReconcilePrivateBucketEvery), which runs at Dispatch's start and
+	// then this often until it stops. A bucket the hub lost comes back within it: the reconcile
+	// creates it again, with each closing or private project's key and limited-members, and, once
+	// this Dispatch process has seen the bucket, empty when the tables hold neither. A listener that
+	// held a key of the lost bucket fails closed until then (cmd/listener/private_projects.go), and
+	// serves again once its next open, at most ProbeEvery later, has read the new bucket whole.
+	ReconcileEvery = 15 * time.Second
 	// WriteTimeout bounds each call Dispatch makes on the bucket (internal/dispatch/access): its
 	// create, a read of a key, and a put or a delete of one. Dispatch makes them holding the
 	// bucket's advisory lock, inside the transaction of the access write that fails when they

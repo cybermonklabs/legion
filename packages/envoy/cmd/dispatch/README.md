@@ -4192,13 +4192,17 @@ An access write that reaches a closing or private project, names a limited membe
 It writes each closing or private project's key it reaches even when the value does not change, the end of a switch to private among them, and `limited-members` only when its value changes.
 Any other write reads and writes nothing of the bucket and needs no bus, so a deployment with no closing or private project and no limited member writes no bucket and has none.
 Dispatch creates the bucket, at `ENVOY_NATS_REPLICAS` copies, before its first key write.
+A switch to public whose key delete finds no bucket creates it, empty, only when this server process has seen the bucket since it started, and otherwise creates nothing.
 A write that needs the bucket while the hub refuses it, does not answer within 5 seconds, or the server's bus is not connected is answered `503 PRIVATE_BUCKET_UNAVAILABLE`, and one whose value is larger than the hub's max payload `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, naming both sizes.
 A switch to private's closing state refuses a Slack channel that another closing or private project lists, `409 SLACK_CHANNEL_SHARED`.
 A switch to public deletes the project's key only after its commit, and a write that did not commit after it wrote the bucket writes back what the committed tables hold, retrying in the background until it succeeds or the process stops.
 Every write takes one Postgres advisory lock and computes each value from the tables under it, so two processes, two builds of a rolling update among them, never leave a value that misses either's commit.
 
-At its start, once its bus connects, the server makes the bucket equal to its tables while the rest of the start goes on.
-A reconcile the bucket does not take is logged at ERROR, naming each project and limited member it did not write, and the next write of a key or the next start repairs it.
+At its start, once its bus connects, the server makes the bucket equal to its tables while the rest of the start goes on, and then again every 15 seconds until it stops.
+A run on a bucket that already equals the tables writes nothing.
+A run that finds no bucket creates it with each closing or private project's key and `limited-members`; with none of them, it creates the bucket, empty, only when this process has seen the bucket since it started.
+So a bucket the hub lost comes back within 15 seconds, and each listener that held one of its keys, and failed closed meanwhile, serves again.
+A run the bucket does not take is logged at ERROR, naming each project and limited member it did not write, once for each run of failures, and the first run that succeeds after one is logged at INFO.
 With `DISPATCH_NATS_DISABLED=1` no listener reads a bus of the process, so no write writes the bucket (`access.NoBucket`), and the start logs `dispatch: NATS disabled, so no access write writes the bucket envoy_private_projects` once.
 
 ### Pre-deploy census
