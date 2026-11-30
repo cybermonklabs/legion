@@ -724,8 +724,8 @@ job and rides in it, which is what keeps one job list and not two
 (dispatch://INFRA-1443). The shard job's head says what each option is for and why the
 digest is a literal.
 
-The browser step's budget, its `timeout-minutes: 45`, rests on two measured readings: the other
-three clock files, and the five rows of `issue-page-change-time.e2e.ts` in run 46286641886
+The browser step's budget, its `timeout-minutes: 34`, rests on two measured readings: the other
+three clock files, and the five rows of `issue-page-change-time.e2e.ts` in run 46405817593
 (below). The first is the full-lane run of the head that sharded this suite, 42316487530,
 together with
 run 46228685494 (job 141240872468), where `chromium-alone` first ran the base measurement row of
@@ -744,40 +744,28 @@ of the other three clock files stays 116 s.
 
 `issue-page-change-time.e2e.ts` now holds five rows covering the gate paths, refusals, request
 and write-key checks, and the slowed legs, each seeding an issue at the largest issue's shape
-(26 s, from the 22.1 to 26.1 s seed on the shard legs of run 46218375989). Run 46286641886 (job
-141429818094) is the first full-lane run that carries the five rows, and it replaces the estimate
-of 1,135 s this paragraph held. That run's step was cut at its own 24 minutes with the fifth row
-still running, so three of the five rows are read from it whole and two are read from what they
-had done when their own limit or the step's cut them, their trace naming the part each had
-finished. Their time is 2,216 s:
+(26 s, from the 22.1 to 26.1 s seed on the shard legs of run 46218375989). Run 46405817593 (job
+141815786061, the pull request's head 6f7206e1) is the first run that ran all five rows whole,
+every gate passing, and its list reporter gives their time, 1,620 s:
 
   row                                                                       s
-  1. moves by key and menu + two move keys (gate, 1440 and 390)           360
-  2. new rows, unplaced changes, Delete, placing and statement Indents    590
-  3. refusals: 412 (two ends) and 409 DELETE_COUNT_MOVED (1440 and 390)   216
-  4. slowed legs: moves by key and menu + two move keys (2x and 4x)       400
-  5. slowed legs: new rows, unplaced changes and Delete (2x and 4x)       650
-  the five rows                                                         2,216
+  1. moves by key and menu + two move keys (gate, 1440 and 390)           306
+  2. new rows, unplaced changes, Delete, placing and statement Indents    384
+  3. refusals: 412 (two ends) and 409 DELETE_COUNT_MOVED (1440 and 390)   162
+  4. slowed legs: moves by key and menu + two move keys (2x and 4x)       360
+  5. slowed legs: new rows, unplaced changes and Delete (2x and 4x)       408
+  the five rows                                                         1,620
 
-Row 1 is whole: it ran its ten changes at both widths and ended on the gate its fourth printed,
-Move down by key, at 356 s, 360 s with its teardown. Row 3 is its measured 156 s for the five
-412 refusals at both widths, which ended on the first of that row's gates, plus the 409 half it
-did not reach, ten runs at the 5 s per 409 run this paragraph measured before and two landings.
-Row 2 was cut by its own 360 s limit: its trace holds the whole 1440 px half of the suite at
-275 s after a 25 s part A, with two runs of the 390 px half done, so the row is 25 + 275 + 270 +
-20 for the statement Indents. Rows 4 and 5 are rows 1 and 2 with the slowed legs' 13 per cent
-(the 2.3 to 2.6 s of a slowed quiet+move cycle); row 4 was cut by its own limit before its first
-spread and row 5 never reached its first, so neither contradicts it. Every row's seconds are the
-work of this base, where no row of the outline is memoized and each press renders every drawn
-row; the head whose base memoizes them takes most of it back, and these figures are read again
-there.
+Every row's seconds are the work of this base, and they are read again when the rows' work
+changes, as every measured figure of this file is.
 
-So `chromium-alone`'s leg is 116 + 2,216 = 2,332 s, the maximum of the three, and
-2,332 x 1.15 = 2,681.8 s -> 45 min (`timeout-minutes: 45`). Each row sets its own
-`test.setTimeout`, 540, 900, 480, 720 and 960 s, half again the seconds above: the worst of the
-five, row 4 hanging to its 720 s beside the other four's seconds, is 2,536 s, under the step's
-2,700, so a row that hangs is still cut by its own limit, which names it, before the step's
-budget cuts the run.
+So `chromium-alone`'s leg is 116 + 1,620 = 1,736 s, the maximum of the three, and
+1,736 x 1.15 = 1,996.4 s -> 34 min (`timeout-minutes: 34`). Each row sets its own
+`test.setTimeout`, 460, 580, 250, 540 and 620 s, half again the seconds above rounded up to the
+next 10 s: the worst of the five, row 5 hanging to its 620 s beside the other four's seconds and
+the other three clock files' 116 s, is 1,736 - 408 + 620 = 1,948 s, under the step's 2,040, so a
+row that hangs is still cut by its own limit, which names it, before the step's budget cuts the
+run.
 
 The job budget, the alone job's `timeout-minutes`, is the rule's arithmetic, read on sha256:ba003193 and not on the
 digest this file pins, for the reason the shard job's head gives, which also says why a
@@ -832,8 +820,8 @@ image, and the 6-minute budget cancelled it 3 s into its checkout. The download 
 same budget and second attempt as there, and the pull is counted at that 355 s. The job's
 budget is the browser step's budget, the two download attempts' 120 s each, and the steps
 without a budget at 137 - 5 - 45 + 355 = 442 s. At the browser step's 180 s that was 862 s,
-14 min 22 s, rounded up to 15 minutes. At its 2,700 s since run 46286641886 measured the five
-rows of issue-page-change-time.e2e.ts (above), it is 3,382 s, 56 min 22 s, rounded up to the 57
+14 min 22 s, rounded up to 15 minutes. At its 2,040 s since run 46405817593 measured the five
+rows of issue-page-change-time.e2e.ts (above), it is 2,722 s, 45 min 22 s, rounded up to the 46
 minutes of the alone job's `timeout-minutes`, whose 38 s left over hold the new step that places the binaries
 (.github/ci-notes/dispatch-browser.md#what-the-shard-job-places-and-what-its-budget-leaves-for-it).
 The browser step's own budget still fires first.
@@ -914,11 +902,11 @@ beside the stack's own run directory: a file
 this step wrote into the checkout would leave it dirty afterwards. The blob report
 goes beside the list reporter's output, so a green run reports what it ran too.
 
-The step's budget, `timeout-minutes: 45`, is the 45 minutes the job's head derives: the 116 s
+The step's budget, `timeout-minutes: 34`, is the 34 minutes the job's head derives: the 116 s
 measured maximum of `chromium-alone`'s other three clock files (run 42316487530; 44 s beside the
-96 s base row in run 46228685494's 140 s step) plus the 2,216 s of
-`issue-page-change-time.e2e.ts`'s five rows, which run 46286641886 measured in place of the
-estimate the head held. The containerised reading taken on sha256:ba003193 does not move it:
+96 s base row in run 46228685494's 140 s step) plus the 1,620 s of
+`issue-page-change-time.e2e.ts`'s five rows, which run 46405817593 measured whole. The
+containerised reading taken on sha256:ba003193 does not move it:
 the most this step took over the nine legs the job's head lists is 69 s, well under
 webkit-alone's 141 s there, so the measured maxima the rule reads are still the sharded head's.
 
