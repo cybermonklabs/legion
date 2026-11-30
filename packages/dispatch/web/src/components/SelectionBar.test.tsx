@@ -1119,8 +1119,10 @@ const PLACED_KEYS = Array.from({ length: 20 }, (_, index) => `CORE-${index + 1}`
  *  of its own after its mark, as an Inbox row does (`DismissControl`). With `selectAll`, the bar
  *  offers **Select all** after its count, as the project List's offers **Select all N matching**
  *  while fewer rows are marked than match (`countAction`). `head` is the list's sticky head, as
- *  the List names its table's. Its `returnFocus` ends at the list's own stop where the hand-off
- *  moves nothing, as the Inbox's does. */
+ *  the List names its table's. `to` names the row the page's press hands the reader on to, the
+ *  target its `land` is given (`MarkedPlace`'s `land`), as the Inbox names R8's row. Its
+ *  `returnFocus` ends at the list's own stop where the hand-off moves nothing, as the Inbox's
+ *  does. */
 function PlacedList({
   cards = false,
   count,
@@ -1134,6 +1136,7 @@ function PlacedList({
   leaving = [],
   listed,
   selectAll = false,
+  to,
   undrawn = [],
 }: {
   cards?: boolean;
@@ -1150,6 +1153,7 @@ function PlacedList({
   leaving?: readonly string[];
   listed: readonly string[];
   selectAll?: boolean;
+  to?: string;
   undrawn?: readonly string[];
 }): ReactNode {
   const list = useRef<HTMLUListElement>(null);
@@ -1178,7 +1182,9 @@ function PlacedList({
                     Group
                   </li>
                 ) : null,
-                <li data-row={key} key={key}>
+                // The row a press hands the reader on to takes the focus itself, as an Inbox row
+                // does: it is a focus stop of its own.
+                <li data-row={key} key={key} tabIndex={key === to ? -1 : undefined}>
                   <input aria-label={`Select ${key}`} type="checkbox" />
                   {dismissals ? <button aria-label={`Dismiss ${key}`} type="button" /> : null}
                   {cards ? <article aria-label={`Card of ${key}`} /> : null}
@@ -1192,7 +1198,15 @@ function PlacedList({
         foot={foot}
         label="Selected rows"
         marked={tickedRows}
-        returnFocus={() => (landAtPlace.land() ? null : focusListStop(list.current))}
+        returnFocus={() =>
+          landAtPlace.land(
+            to === undefined
+              ? undefined
+              : () => list.current?.querySelector<HTMLElement>(`[data-row="${to}"]`) ?? null
+          )
+            ? null
+            : focusListStop(list.current)
+        }
       >
         <button type="button">Dismiss</button>
       </SelectionBar>
@@ -1209,6 +1223,148 @@ function without(keys: readonly string[], ...taken: string[]): string[] {
 function focusedName(): string | null {
   return document.activeElement?.getAttribute("aria-label") ?? null;
 }
+
+// INFRA-2160, round 22 (the architect's condition (1) of 2026-11-26 14:20Z), ported by INFRA-4948's
+// R4: where the page names the row its press hands the reader on to (`land`'s `to`, R8's row in
+// the Inbox) and the list has not drawn it yet, the focus waits on the list's own stop, with no
+// scroll: not on the body, not on the mark of the row marked last, which is still drawn here, and
+// with no scroll to the place. The list draws that row a frame later, and the landing gives it the
+// focus then, shown whole at its nearest edge, which here, 400 to 500 px down a 768 px window,
+// scrolls nothing.
+test("a landing on a row the list draws a frame later holds the focus on the list's own stop with no scroll, and gives that row the focus once it is drawn", async () => {
+  const laidOut = layRowsOut("[data-row]", 9);
+  const view = render(
+    <PlacedList count={1} last="CORE-13" listed={PLACED_KEYS} to="CORE-14" undrawn={["CORE-14"]} />
+  );
+  const moves = watchMoves();
+  const scroll = spyOn(window, "scrollBy").mockImplementation(() => {});
+  try {
+    pressInBar("Dismiss");
+    const from = moves.focused.length;
+    view.rerender(
+      <PlacedList
+        count={0}
+        last="CORE-13"
+        listed={PLACED_KEYS}
+        to="CORE-14"
+        undrawn={["CORE-14"]}
+      />
+    );
+    expect(screen.getByRole("list", { name: "Rows" })).toHaveFocus();
+    await nextFrame();
+    view.rerender(<PlacedList count={0} last="CORE-13" listed={PLACED_KEYS} to="CORE-14" />);
+    const landing = document.querySelector<HTMLElement>('[data-row="CORE-14"]');
+    expect(landing).not.toBeNull();
+    expect(landing).toHaveFocus();
+    // The stop, then the row, each with no scroll of the engine's own; and no scroll of the page's.
+    expect(
+      moves.focused
+        .slice(from)
+        .map(({ options, target }) => [
+          target.dataset.row ?? target.getAttribute("aria-label"),
+          options?.preventScroll,
+        ])
+    ).toEqual([
+      ["Rows", true],
+      ["CORE-14", true],
+    ]);
+    expect<readonly unknown[]>(scroll.mock.calls).toEqual([]);
+    expect(moves.scrolled).toEqual([]);
+  } finally {
+    scroll.mockRestore();
+    moves.restore();
+    view.unmount();
+    laidOut();
+  }
+});
+
+// The park is the hand-off's own move of the focus, so the landing still comes after it, from the
+// mark the park put the focus on. Here the press moves the row marked last, as the Inbox's Snooze
+// moves an ask into an open Later band, rather than taking it away, so that mark is still drawn
+// once the press's rows have gone, and the target the page names (`land`'s `to`, R8's row of the
+// Inbox) takes the focus then.
+test("a landing on the page's named target, with the focus parked on the row marked last, which the press then moves, is made on that target once the rows have gone", () => {
+  const laidOut = layRowsOut("[data-row]", 9);
+  const view = render(
+    <PlacedList
+      count={2}
+      last="CORE-13"
+      leaving={["CORE-12", "CORE-13"]}
+      listed={PLACED_KEYS}
+      to="CORE-14"
+    />
+  );
+  let answered: () => void = () => undefined;
+  try {
+    pressInBar("Dismiss");
+    answered = holdHandOff();
+    view.rerender(
+      <PlacedList
+        count={0}
+        last="CORE-13"
+        leaving={["CORE-12", "CORE-13"]}
+        listed={PLACED_KEYS}
+        to="CORE-14"
+      />
+    );
+    expect(rowBox("CORE-13")).toHaveFocus();
+    view.rerender(
+      <PlacedList count={0} last="CORE-13" listed={without(PLACED_KEYS, "CORE-12")} to="CORE-14" />
+    );
+    expect(document.querySelector('[data-row="CORE-14"]')).toHaveFocus();
+  } finally {
+    answered();
+    disarm();
+    view.unmount();
+    laidOut();
+  }
+});
+
+// The reader's own key is read by the Cancelled rule, not as the page moving the focus on: `k`
+// from the parked mark into another leaving row ends what is owed as it comes, and the read once it
+// has been answered owes the landing again from where the key left the focus. Here the press moves
+// both rows rather than taking them away, so the mark the key moved to is still drawn once they
+// stop leaving, and the landing is made then, on the target the page names (`land`'s `to`).
+test("k from the parked mark into another leaving row owes the landing again from that mark, and it is made on the page's named target once the rows stop leaving", async () => {
+  const user = userEvent.setup();
+  const laidOut = layRowsOut("[data-row]", 9);
+  const view = render(
+    <PlacedList
+      count={2}
+      last="CORE-13"
+      leaving={["CORE-12", "CORE-13"]}
+      listed={PLACED_KEYS}
+      to="CORE-14"
+    />
+  );
+  const keys = stepKeys();
+  let answered: () => void = () => undefined;
+  try {
+    pressInBar("Dismiss");
+    answered = holdHandOff();
+    view.rerender(
+      <PlacedList
+        count={0}
+        last="CORE-13"
+        leaving={["CORE-12", "CORE-13"]}
+        listed={PLACED_KEYS}
+        to="CORE-14"
+      />
+    );
+    expect(focusedName()).toBe("Select CORE-13");
+    await user.keyboard("k");
+    await act(afterTask);
+    expect(focusedName()).toBe("Select CORE-12");
+    view.rerender(<PlacedList count={0} last="CORE-13" listed={PLACED_KEYS} to="CORE-14" />);
+    expect(document.querySelector('[data-row="CORE-14"]')).toHaveFocus();
+  } finally {
+    keys();
+    answered();
+    disarm();
+    view.unmount();
+    laidOut();
+  }
+});
 
 // A press deep in a long list takes away the two rows marked, the row marked last among them.
 // The row after them moves up into its place, where the reader can see it, and takes the focus

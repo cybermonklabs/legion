@@ -443,6 +443,9 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[13] }
   ),
   ...answers("InboxBody | - | form | (id === undefined) ? …", { reason: REASONS[13] }),
+  ...answers("InboxBody | - | form | if (id !== undefined && byId.has(id))", {
+    reason: REASONS[13],
+  }),
   ...answers("InboxBody | - | form | (paneSelection.id === undefined) ? …", {
     reason: REASONS[13],
   }),
@@ -454,7 +457,19 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("usePaneSelection | - | form | (columns || entry.inboxDefaultPick !== true) ? …", {
     reason: REASONS[13],
   }),
-  ...answers("usePaneSelection | - | form | if (!columns || selectedId === undefined) return …", {
+  ...answers(
+    "usePaneSelection | - | form | if (columns || (pane && handOff.selected !== undefined)) return …",
+    { reason: REASONS[13] }
+  ),
+  ...answers(
+    "usePaneSelection | - | form | if (!columns || selectedId === undefined || selectedId === handed) return …",
+    { reason: REASONS[13] }
+  ),
+  ...answers(
+    "usePaneSelection | - | form | if (!columns && openId !== undefined && drawsAny(acted)) return …",
+    { reason: REASONS[13] }
+  ),
+  ...answers("usePaneSelection | - | form | if (!acted.has(openId)) return …", {
     reason: REASONS[13],
   }),
   ...answers("usePaneSelection | - | form | if (!pane || openId === undefined) return …", {

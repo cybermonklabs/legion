@@ -115,7 +115,7 @@ import {
 } from "./grouping";
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
 import { buildInboxPath, type InboxRoute, useInboxRoute } from "./inbox-route";
-import { ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
+import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
 import {
   type InboxListRow,
@@ -306,8 +306,9 @@ interface InboxRowProps {
   /** Whether the reader has marked this row for a bulk action. */
   marked: boolean;
   /** Marks or unmarks this row, by its own `rowId`; `x` and the row's own checkbox are the two
-   *  ways in. */
-  onMark: (id: string) => void;
+   *  ways in. A shift-click on that checkbox takes the range from the anchor to
+   *  this row (`useInboxSelection`'s `markRange`). */
+  onMark: (id: string, range: boolean) => void;
   /** Set on the held row - one the server dropped or moved to another band that stays where
    *  the reader last saw it while they are still on it; called when their focus or pointer
    *  leaves it. */
@@ -1142,6 +1143,10 @@ function InboxBody({
    *  as well, and it is the list's own stop for the selection bar's hand-off while the list is
    *  shown (`barStop`, `useLastMarkedPlace`). */
   const listScroller = useRef<HTMLElement>(null);
+  /** This list's own part of the page, with its rows and the reading view: the bar's hand-off
+   *  looks for its target here (`usePaneSelection`'s `region`), so the drawer's list never
+   *  reaches into the page under it. */
+  const regionRef = useRef<HTMLDivElement>(null);
   /** The reading column, where `h`, `o`, `y`, Enter and `1`-`9` act while it is on. Written by
    *  `holdPane` below rather than handed to the wrapper, so the column's unmount is seen. */
   const paneRef = useRef<HTMLDivElement | null>(null);
@@ -1164,7 +1169,7 @@ function InboxBody({
   const groupBy = filter.group ?? "priority";
   const filters: InboxFilters = filter.filters ?? {};
   const [threadOrder, setThreadOrder] = useThreadOrder();
-  const [folded, toggleFold] = useFoldedGroups(groupBy);
+  const { folded, openFoldedBand, toggleFold } = useFoldedGroups(groupBy);
   // How many pages of rows each band is drawing; a band starts on its first.
   const [pages, setPages] = useState<ReadonlyMap<string, number>>(() => new Map());
   const showMore = useCallback((key: string) => {
@@ -1372,12 +1377,6 @@ function InboxBody({
     }),
     []
   );
-  const openFoldedBand = useCallback(
-    (key: string) => {
-      if (folded.has(key)) toggleFold(key);
-    },
-    [folded, toggleFold]
-  );
   /** The rows a press of the reader's on a band's fold toggle is folding shut, for the commit that
    *  folds the band: the press takes them off the list, so the list's anchor frees their space
    *  (`leaving` below) rather than hold the row at the list's centre against their going. Only
@@ -1496,6 +1495,7 @@ function InboxBody({
     dismissRows,
     dismissWrite,
     lastMarked,
+    markRange,
     marked,
     onMark,
     selectAll,
@@ -1510,9 +1510,25 @@ function InboxBody({
     candidates,
     drawnIds,
     filters,
+    // The rows a range runs over, read at the click: the rows the list draws, in its order, less
+    // a row it holds in place after the server dropped it (`heldRow`), which is in no range. The
+    // Dismissed view draws every row it has loaded, whether in sight or not.
+    order: () =>
+      presented.current.flatMap(({ row }) => {
+        const id = rowId(row);
+        return byId.has(id) && (handHeld === undefined || rowId(handHeld.row) !== id) ? [id] : [];
+      }),
     rows: byId,
     showDismissed,
   });
+  // What a row's checkbox does: a click marks or unmarks its row, a shift-click takes the range.
+  const markRow = useCallback(
+    (id: string, range: boolean) => {
+      if (range) markRange(id, true);
+      else onMark(id);
+    },
+    [markRange, onMark]
+  );
   // The marks of the reader's own writes (`writtenHere`), read off this Inbox's writes after each
   // commit: an ask with a snooze, an Assign to me or a hand-on out or failed, or under the bar's
   // snooze while it is pending, is marked while that lasts, and a mark whose write no longer
@@ -1531,7 +1547,7 @@ function InboxBody({
     if (ended) setWritesEnded((count) => count + 1);
   });
   const paneSelection = usePaneSelection({
-    bulkSnoozing: bulkSnoozing.size,
+    bulkSnoozing,
     candidates,
     columns,
     filter,
@@ -1547,10 +1563,12 @@ function InboxBody({
     onOpenRowLeft: (id) => {
       if (!inInbox(id)) setRowLeft(true);
     },
-    openFoldedBand: useCallback(() => openFoldedBand(LATER_GROUP_KEY), [openFoldedBand]),
+    openFoldedBand,
     pane,
     presented,
+    region: regionRef,
     rowsReady: threads.ready,
+    snoozeRefused,
     snoozing,
   });
   // After the selection has settled on this render (`usePaneSelection`'s effect runs first), a
@@ -1807,10 +1825,18 @@ function InboxBody({
   const move = (delta: 1 | -1) => {
     if (mode === "columns" && focusInPane()) {
       paneSelection.selectedRow()?.focus();
-    } else {
+    } else if (!focusInPane()) {
       paneFocus.current = null;
     }
     stepInMode(delta);
+  };
+  /** `j` or `k` with the range carried from the anchor to the row the step reaches. It sets no
+   *  anchor: with none the list draws, the step only moves. The step moves the selection or the
+   *  focus at once, so the row it reached is read from there rather than from this render. */
+  const moveInRange = (delta: 1 | -1) => {
+    move(delta);
+    const id = keysOnShownRow ? paneSelection.selectedNow.current : focusedRow()?.dataset.inboxRow;
+    if (id !== undefined && byId.has(id)) markRange(id, false);
   };
   /** What the keys act on, for the bindings' labels: the row the column is showing, or the row
    *  holding the focus. */
@@ -2127,6 +2153,35 @@ function InboxBody({
       when: () => markableRow() !== undefined,
     },
     {
+      // The range from the anchor to the row in hand, as a shift-click on its checkbox takes it.
+      // It walks the list with the row in hand as `x` does, so it is no palette row either.
+      id: "select-range",
+      keys: "Shift+X",
+      label: `Select or deselect the rows from the last one marked or unmarked without Shift to the ${acted} row`,
+      palette: false,
+      run: () => {
+        const id = markableRow();
+        if (id !== undefined) markRange(id, true);
+      },
+      when: () => markableRow() !== undefined,
+    },
+    {
+      id: "next-in-range",
+      keys: "Shift+J",
+      label: "Next row, taking the range to it",
+      palette: false,
+      run: () => moveInRange(1),
+      when: () => markableRow() !== undefined,
+    },
+    {
+      id: "previous-in-range",
+      keys: "Shift+K",
+      label: "Previous row, taking the range to it",
+      palette: false,
+      run: () => moveInRange(-1),
+      when: () => markableRow() !== undefined,
+    },
+    {
       id: "dismiss",
       keys: "e",
       // The row goes out of the Inbox, and in the Dismissed view back into it; the selection then
@@ -2257,18 +2312,22 @@ function InboxBody({
    *  hold keeps while the pointer travels (`adoptedInbox`), as many as when the list last drew its
    *  own. Written by the names' effect (below), before the names read it. */
   const readsDrawn = useRef(0);
-  // The bar's hand-off (`useLastMarkedPlace`): the mark of the row the reader marked last while
-  // the list holds it, out of sight or not. After a press that took that row away: a row the
-  // reader can see at its place, else before it, else after it. With no row marked: the first row
-  // the reader can see below whatever the page draws over the list. Each is shown whole at its
-  // nearest edge. Else the list's own stop, with no scroll (`barStop`). While a press is taking a
-  // listed row off this view (`leavingNow`), the landing is owed and made by the commit that takes
-  // those rows away: a Dismiss's or a Move to Inbox's rows (`dismissedHere`), and a Snooze's, the
-  // bar's and a row's own (`snoozedHere`). The list keeps a snoozed row in its band only until
-  // the write lands, and its move into a folded Later then is no press's doing, so a focus put on
-  // it falls to the page's body - which is what the bar's Snooze left in WebKit, eight times in
-  // eight repeats (builds Job `infra-3135-infra-3135-r29t-snp-vfht5`). So the name stands until
-  // the read that places the row.
+  // The bar's hand-off (`useLastMarkedPlace`): after a press of the bar that hands the reader on
+  // (R8: a Dismiss, a Move to Inbox, a Snooze once it lands), the target it hands them on to - the
+  // row of the item after the marked ones, which takes the focus itself, or the list's empty
+  // message (`paneSelection.takeHandOff` below), with the list's own stop (`barStop`) holding the
+  // focus until the list draws it. Else the mark of the row the reader marked last while the list
+  // holds it, out of sight or not. After a press that took that row away: a row the reader can see
+  // at its place, else before it, else after it. With no row marked: the first row the reader can
+  // see below whatever the page draws over the list. Each is shown whole at its nearest edge. Else
+  // the list's own stop, with no scroll (`barStop`). While a press is taking a listed row off this
+  // view (`leavingNow`), the landing is owed and made by the commit that takes those rows away: a
+  // Dismiss's or a Move to Inbox's rows (`dismissedHere`), and a Snooze's, the bar's and a row's
+  // own (`snoozedHere`). The list keeps a snoozed row in its band only until the write lands, and
+  // its move into a folded Later then is no press's doing, so a focus put on it falls to the page's
+  // body - which is what the bar's Snooze left in WebKit, eight times in eight repeats (builds Job
+  // `infra-3135-infra-3135-r29t-snp-vfht5`). So the name stands until the read that places the
+  // row.
   /** Whether a press of the reader's is taking this row off the view: a Dismiss's or a Move to
    *  Inbox's (`dismissedHere`), and a Snooze's, the bar's or a row's own, from the pick until the
    *  list draws the first read answered after its write (`snoozedHere`). The answer the bar's
@@ -2384,6 +2443,14 @@ function InboxBody({
    *  in it, else the list column. */
   const barStop = (): HTMLElement | null =>
     barOpenRow === undefined ? listScroller.current : paneScroller();
+  // The bar's Snooze hands the reader on (R8) once its write settles (`paneSelection`'s
+  // `settleBarSnooze`), read on the layout lane after every commit. Declared here, after the
+  // reading view's landing (`useReadingViewLanding`) and the column's own hand-off, because in
+  // the short-row list below 1280 px and in the drawer the landing reads where the focus stands.
+  // The bar's hand-off below can then take the target if the bar went with a leaving row's focus.
+  useLayoutEffect(paneSelection.settleBarSnooze);
+  // An earlier Dismiss refusal does not decide the landing of a later Snooze.
+  const barAction = useRef<"dismiss" | "snooze" | null>(null);
   const landAtPlace = useLastMarkedPlace({
     // A listed row's mark is its own checkbox. The reading view draws none, so the open row there
     // has no mark, and the landing is the view's scroller (`barStop`): the first checkbox in the
@@ -2397,8 +2464,10 @@ function InboxBody({
     list: barStop,
     order: () =>
       barOpenRow === undefined ? rows().map((row) => row.dataset.inboxRow ?? "") : [barOpenRow],
+    pressRefused: barAction.current === "dismiss" && dismissWrite.refusal !== undefined,
     row: barOpenRow === undefined ? undefined : barReadingView,
     shown: bulkBarShown,
+    takeHandOff: paneSelection.takeHandOff,
   });
 
   // The bar's Snooze is held from its pick through the commit after its write's answer
@@ -2907,6 +2976,15 @@ function InboxBody({
   else if (bulkSnoozing.size !== 0) barState = `Snoozing ${bulkSnoozing.size}…`;
   else if (allRows) barState = "Every row selected";
   else barState = `${selectedCount} selected`;
+  // What a screen reader hears of the selection, a range's included: the count, in words of its
+  // own rather than the bar's "N selected", from a region the page draws before the first mark,
+  // so the first change is heard. `sr-only`, so it moves no pixel.
+  const spokenCount = bulkBarShown ? selectedCount : 0;
+  const selectionStatus = (
+    <p className="sr-only" data-inbox-selection-count="" role="status">
+      {spokenCount === 0 ? null : `${spokenCount} ${spokenCount === 1 ? "row" : "rows"} selected`}
+    </p>
+  );
   const selectionBar = (
     <SelectionBar
       barRef={bulkBarRef}
@@ -2927,10 +3005,20 @@ function InboxBody({
         )
       }
       notice={snoozeRefusal}
-      // The bar gone with the focus, or the control in it that held the focus: the hand-off above
-      // (`landAtPlace`) puts the focus itself. The list's own stop (`barStop`) is the last place
-      // the focus can go.
-      returnFocus={() => (landAtPlace.land() ? null : focusListStop(barStop()))}
+      // The bar gone with the focus, or the control in it that held the focus: the target a press
+      // of the bar hands the reader on to (R8), which the pane's hand-off gives up to the bar's own
+      // (`paneSelection.takeHandOff`), so one landing runs per press. That landing waits, with no
+      // scroll, while the rows the press takes away still stand above the row (`landAtPlace`): a
+      // scroll to the row where it stands below them would carry the view past the place the
+      // reader saw once they go. Then the row takes the focus, and is shown whole by the least
+      // scroll once the foot's pass has given the list the room the bar took. A target not drawn
+      // yet - the empty message of a press that empties the view, drawn once its rows have gone -
+      // takes it once the list draws it, and the list's own stop (`barStop`) holds it until then.
+      // Else the hand-off above lands by its own rule, and the list's own stop (`barStop`) is the
+      // last place the focus can go.
+      returnFocus={() =>
+        landAtPlace.land(paneSelection.takeHandOff()) ? null : focusListStop(barStop())
+      }
       // The reading view for the open row, which no row marker names (`row` above): a control the
       // bar's Snooze holds in its head counts as the bar's press, as a marked row's does.
       rows={landAtPlace.rows}
@@ -2954,7 +3042,12 @@ function InboxBody({
           held={bulkSnoozeHeld}
           label="Snooze selected asks"
           marks={BULK_PICKER_MARKS}
-          onPick={snoozePick}
+          onPick={(until) => {
+            // The reader is handed on to the item after the last of the asks once Dispatch has
+            // taken them (R8): the write's settling lands the hand-off (`settleBarSnooze`, above).
+            barAction.current = "snooze";
+            paneSelection.snoozeFromBar(selectedAsks, () => void snoozePick(until));
+          }}
           onTriggerFocus={(from) => {
             pickerOrigin.current = rowAround(from)?.dataset.inboxRow ?? null;
           }}
@@ -2965,7 +3058,15 @@ function InboxBody({
           aria-label={`${dismissLabel} selected threads`}
           className={BAR_CONTROL_CLASS}
           data-inbox-bulk-dismiss=""
-          onClick={dismissPick}
+          // The reader is handed on to the item after the threads at once (R8), and the bar's own
+          // landing gives that item's row the focus once they have gone (`returnFocus`, above).
+          onClick={() => {
+            barAction.current = "dismiss";
+            paneSelection.dismissFromBar(
+              selectedThreads.map(({ id }) => id),
+              dismissPick
+            );
+          }}
           type="button"
         >
           {dismissLabel}
@@ -3137,6 +3238,7 @@ function InboxBody({
         {/* Every Snooze this list draws - a row's, and the column head's - is held while the
             bar's own Snooze write is out over its ask (`SnoozeControl`). */}
         <BulkSnoozingContext value={bulkSnoozing}>
+          {selectionStatus}
           {/* Outside the layout box below, because it is `fixed`: the bar is drawn over the list
               rather than in it, so the first mark moves no row. */}
           {selectionBar}
@@ -3148,6 +3250,7 @@ function InboxBody({
                   ? undefined
                   : "space-y-4"
             }
+            ref={regionRef}
           >
             <div hidden={readingView}>{header}</div>
             {notices}
@@ -3238,14 +3341,26 @@ function InboxBody({
     });
     // Nothing to read, so nothing to select and no column beside the list. The one question that
     // outlives every row is the one the column is keeping for an unsent answer, and it keeps
-    // its column here too: the reader's text is in it.
+    // its column here too: the reader's text is in it. The message takes the keyboard focus a
+    // bar's press that leaves no row hands on to it (R8), so the Inbox's keys still work from
+    // there.
     presented.current = [];
     presentedBands.current = { headings: [], layout };
     const empty = (
       // The list column is the list's own stop, so it is named: a labelled `<section>` is a region.
-      <section aria-label="Inbox list" data-testid="inbox-list" ref={listScroller}>
+      <section
+        {...{ [LIST_ATTRIBUTE]: "" }}
+        aria-label="Inbox list"
+        data-testid="inbox-list"
+        ref={listScroller}
+      >
         {emptyMessage === undefined ? null : (
-          <EmptyState label="Inbox empty state" message={emptyMessage} />
+          <EmptyState
+            label="Inbox empty state"
+            marks={{ [EMPTY_ATTRIBUTE]: "" }}
+            message={emptyMessage}
+            tabIndex={-1}
+          />
         )}
       </section>
     );
@@ -3297,7 +3412,7 @@ function InboxBody({
     const shared = {
       group: bandKey,
       marked: marked.has(id),
-      onMark,
+      onMark: markRow,
       onRelease,
       ordinal: row.kind === "ask" ? ordinals.get(row.ask.id) : undefined,
       row,
@@ -3402,6 +3517,7 @@ function InboxBody({
     // scrolled to its end the last row stands wholly above the bar. The room is at the end alone,
     // so nothing above the list moves when the bar comes, and it goes with the bar.
     <section
+      {...{ [LIST_ATTRIBUTE]: "" }}
       aria-label="Inbox list"
       className={
         mode === "columns"

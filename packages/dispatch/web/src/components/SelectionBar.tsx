@@ -76,15 +76,18 @@ export interface SelectionBarProps {
   readonly notice?: ReactNode;
   /** What takes the keyboard focus when the bar goes while it holds it, or when the control in it
    *  that holds the focus goes from a bar that stays, asked once the commit that took it away is
-   *  in the page. It is never the body. The first that applies takes the focus: the checkbox of
-   *  the row the reader marked last while the list holds it and no press is taking it away, out
-   *  of sight or not; else a row the reader can see, after a press that took the row marked last
-   *  away or with no row marked; else the list's own stop, with no scroll (`focusListStop`). The
-   *  page's hand-off focuses a row's checkbox itself and shows it whole at its nearest edge
-   *  (`useLastMarkedPlace`), and the bar lands an element the page names here the same way
-   *  (`landNearest`). Null moves nothing here: the page has put the focus where it goes itself, or
-   *  the hand-off asked the table to draw the row and focus its checkbox once drawn
-   *  (`MarkedList`'s `drawRow`). */
+   *  in the page. It is never the body. The first that applies takes the focus: the target the
+   *  page's press hands the reader on to, else the checkbox of the row the reader marked last
+   *  while the list holds it and no press is taking it away, out of sight or not; else a row the
+   *  reader can see, after a press that took the row marked last away or with no row marked;
+   *  else the list's own stop, with no scroll (`focusListStop`). The page's hand-off focuses a
+   *  row's checkbox itself and shows it whole at its nearest edge (`useLastMarkedPlace`), or,
+   *  where the page names the element its press hands the reader on to (`MarkedPlace`'s `land`),
+   *  gives that element the focus and shows it whole the same way once the page draws it, the
+   *  list's own stop holding the focus until then; and the bar lands an element the page names
+   *  here the same way (`landNearest`). Null moves nothing here: the page has put the focus
+   *  where it goes itself, or the hand-off owes a landing on a target not drawn yet
+   *  (`useLastMarkedPlace`'s Drawing). */
   readonly returnFocus?: () => HTMLElement | null;
   /** The elements the list the bar stands over names as its rows where their markup makes them
    *  none (`MarkedPlace`'s `rows`, from `MarkedList`'s `row`): the Inbox's reading view for the
@@ -147,12 +150,17 @@ export interface MarkedList {
   readonly head?: () => Element | null;
   /** The list's own element. It takes the focus at its own stop where no row in sight can. */
   readonly list: () => HTMLElement | null;
+  /** Whether the press named a target but its rows stayed because the write was refused. */
+  readonly pressRefused?: boolean;
+  /** Takes the page's target when rows under the reader's focus go with the bar, without a
+   *  control in the bar losing focus to call `returnFocus`. */
+  readonly takeHandOff?: () => LandingTarget | undefined;
 }
 
 /**
  * The hand-off of the selection bar's focus to a row of the list it stands over. It answers
- * `MarkedPlace`, whose `land` a page's `returnFocus` calls first. The hand-off has three states,
- * and the host's own commits move it between them (`bar-return-design.md` of dispatch://INFRA-3135):
+ * `MarkedPlace`, whose `land` a page's `returnFocus` calls first. The host's own commits move the
+ * hand-off between these states (`bar-return-design.md` of dispatch://INFRA-3135):
  *
  * **Idle.** No press of the reader's is out, and the hand-off holds nothing.
  *
@@ -160,8 +168,9 @@ export interface MarkedList {
  * (`MarkedList`'s `leaving`): the rows that press is taking away are still drawn, so no place is
  * the place yet. Where the going left the focus on the page's body, it is parked with no scroll
  * (`park`): on the mark of the row the reader marked last while the list draws it and the reader
- * can see part of it, else on the list's own stop. A focus the reader holds elsewhere is theirs.
- * The bar asks the hand-off only for a focus its going dropped onto the body (`land`); a going
+ * can see part of it, else on the list's own stop, and on that stop where the page named a target
+ * it has not drawn yet. A focus the reader holds elsewhere is theirs. The bar asks the hand-off
+ * only for a focus its going dropped onto the body (`land`); a going
  * that leaves the focus in a row the list names as leaving - the reader's own untick of the last
  * mark while the press's writes are out, by a click that keeps the focus on the mark - is owed by
  * the hand-off itself, in that commit, and moves nothing then: the row's going would drop the
@@ -194,13 +203,18 @@ export interface MarkedList {
  * head the hand-off is given); else the list's own stop, with no scroll, which is given
  * `tabindex="-1"` where it has none. The mark takes the focus with no scroll of the engine's own,
  * which centres a control it scrolls to, and is shown whole at its nearest edge below that head
- * and inside a box's own scroll padding, the least scroll (`landNearest`). While the bar stays
+ * and inside a box's own scroll padding, the least scroll (`landNearest`). Where the page names
+ * the target its press hands the reader on to (`land`'s `to`: the Inbox's R8 of
+ * dispatch://INFRA-2160, the row of the item after the marked ones, or the list's empty message),
+ * that target is the place instead, and the place of the row marked last is not read: it takes the
+ * focus and is shown whole at its nearest edge the same way. While the bar stays
  * drawn under the header, below `sm`, its band covers the rows as that head does, so the mark is
  * shown whole below the bar's bottom edge too (`barOverRows`); while it stays drawn at the foot,
  * from `sm` up or at every width (`foot`), the mark is shown whole above its top edge, in the
  * window and in a box the bar stands over (`barAtFoot`). The rows
  * are read as they stand when the landing is made, so a landing after the reader's wheel is
- * chosen from what they can see after it and never scrolls back to where they scrolled away from.
+ * chosen from what they can see after it and never scrolls back to where they scrolled away from,
+ * unless the page named a target.
  * Every landing is made once the foot's own pass has given the list the room the bar's foot had
  * back (`hooks/useFootInset.ts`'s `afterFootPass`), since that pass moves the box the reader sees
  * the rows through. Before fitting the list (`MarkedList`'s `fit`), the hand-off runs `footPassNow`
@@ -220,6 +234,17 @@ export interface MarkedList {
  * bar stays in the host's commit after the row's going, that commit forgets the remembered
  * control (Owed), nothing is owed, and that hand-off answers the loss then. With no landing owed,
  * that hand-off answers the loss as it always has.
+ *
+ * **Drawing.** The place is not drawn yet: the target the page named, where the list has not
+ * drawn it (the Inbox draws its empty message only once the rows a press takes away have gone),
+ * or the row marked last, where a windowed table holds it and has not drawn it. The list's own
+ * stop holds the focus meanwhile, with no scroll, taken from the page's body or from a mark the
+ * hand-off parked it on in the list (`holdOnStop`), and the landing is owed: the named target
+ * takes the focus at its nearest edge by the least scroll (`landNearest`) in the first commit that
+ * draws it, once the foot's pass has run, and the table draws its row and lands on it itself
+ * (`MarkedList`'s `drawRow`), after that pass too, while the hand-off owes that landing and holds
+ * what takes it back. A list without `drawRow` that holds the row marked last undrawn answers
+ * false from `land` and leaves the landing to the list's own stop.
  *
  * **Cancelled.** The reader's own press, key or wheel (`READER_ACTS`) ends what is owed when
  * it leaves focus on a control that stays or puts focus on the body. A press outside every row
@@ -292,7 +317,12 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
   // answered (`afterAnswer`), as this render wrote it below: it can owe the landing again, through
   // `owePlace`, which is written after `owe` and owes through it.
   const answerAct = useRef<
-    (last: string | null, from: Element | null, pressedOutsideRows: boolean) => void
+    (
+      last: string | null,
+      from: Element | null,
+      pressedOutsideRows: boolean,
+      to: LandingTarget | undefined
+    ) => void
   >(() => undefined);
   // Whether the bar was drawn at the host's last commit, so the commit that takes it away is known.
   const drawn = useRef(false);
@@ -420,7 +450,8 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
         // at its keyup.
         if (entry.kind === "own") entry.abandon();
         settle();
-        const last = entry.kind === "own" ? entry.id : entry.last;
+        const last = entry.kind === "own" ? entry.id : entry.kind === "place" ? entry.last : null;
+        const to = entry.kind === "own" ? undefined : entry.to;
         const pressedOutsideRows =
           event.type === "pointerdown" && listRowOf(latest.current, event.target) === null;
         // The control that held the focus last since the act, which a focus on the body at the
@@ -441,7 +472,7 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
         // press's read, clears the wait without reading.
         pending.current = afterAnswer(event, moves, (answered) => {
           pending.current = null;
-          if (answered) answerAct.current(last, from, pressedOutsideRows);
+          if (answered) answerAct.current(last, from, pressedOutsideRows, to);
         });
       };
       for (const kind of READER_ACTS) {
@@ -456,31 +487,49 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
     },
     [settle]
   );
-  /** Has a windowed table draw its listed, undrawn row `id` and land on its mark once drawn, owes
-   *  that landing so a reader's act, or the page's move of the focus on to a control that stays
-   *  (Handed on), takes it back, and puts the focus on the list's own stop meanwhile where it
-   *  stands on the page's body. Answers whether the list gave `drawRow`. */
+  /** Owes a landing on a target not drawn yet (`Drawing`) - the target the page named, which this
+   *  hand-off lands once the page draws it (`drawing`), or the row a windowed table is drawing and
+   *  lands on itself, with `abandon`, which takes that landing back (`own`) - and holds the focus
+   *  on the list's own stop meanwhile. */
+  const waitDrawn = useCallback(
+    (live: MarkedList, next: Exclude<OwedFor, { readonly kind: "place" }>): void => {
+      owe(next);
+      holdOnStop(live);
+      owedFocus.current = document.activeElement;
+    },
+    [owe]
+  );
+  /** Has a windowed table draw its listed, undrawn row `id` and land on its mark once drawn
+   *  (`waitDrawn`). Answers whether the list gave `drawRow`. */
   const drawLast = useCallback(
     (live: MarkedList, id: string): boolean => {
       if (live.drawRow === undefined) return false;
-      owe({
+      waitDrawn(live, {
         abandon: live.drawRow(id, (mark) => refitAfterLand(latest.current, mark)),
         id,
         kind: "own",
       });
-      if (focusOnDocument()) {
-        focusListStop(live.list());
-        owedFocus.current = document.activeElement;
-      }
       return true;
     },
-    [owe]
+    [waitDrawn]
   );
-  /** Lands the place the rows the list holds now give it. */
+  /** Lands the place the rows the list holds now give it: the target `to` names, where the page
+   *  named one, once drawn, else the place of the row marked last. */
   const landNow = useCallback(
-    (live: MarkedList, last: string | null): void => {
-      const order = live.order();
+    (live: MarkedList, last: string | null, to: LandingTarget | undefined): void => {
       const head = live.head?.() ?? null;
+      if (to !== undefined) {
+        const target = to();
+        if (target !== null) {
+          if (landNearest(target, head, undefined, barOverRows(), barAtFoot())) {
+            refitAfterLand(live, target);
+          }
+        } else {
+          waitDrawn(live, { kind: "drawing", to });
+        }
+        return;
+      }
+      const order = live.order();
       const listed = last !== null && order.includes(last);
       const id = listed
         ? last
@@ -497,10 +546,11 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
       if (listed && drawLast(live, last)) return;
       focusListStop(live.list());
     },
-    [drawLast]
+    [drawLast, waitDrawn]
   );
-  /** Makes the owed landing after the foot's pass, unless the page has moved the focus on since to
-   *  a control that stays, which ends it unmade (Handed on). Where the reader's act left the focus
+  /** Makes the owed landing once the foot's pass has given the list its room back: the place, or
+   *  the named target the page has now drawn, unless the page has moved the focus on since to a
+   *  control that stays, which ends it unmade (Handed on). Where the reader's act left the focus
    *  in a row the list named as leaving, and that row is still a row of the list with the focus in
    *  it now that no row is named leaving, the row did not go: the act's end stands, and the landing
    *  ends unmade at once (Cancelled). Reads the floats again before fitting the list so the first
@@ -508,12 +558,13 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
    *  and the first answer settles it. */
   const landAfterFootPass = useCallback(() => {
     const place = owed.current;
-    if (place?.kind !== "place") return;
+    if (place === null || place.kind === "own") return;
     // The row the reader's act left the focus in, still in the page and still a row of the list
     // with the focus in it now that no row is named leaving: it did not go (Cancelled).
     const focused = document.activeElement;
-    const { actRow } = place;
+    const actRow = place.kind === "place" ? place.actRow : null;
     if (
+      (place.to === undefined || latest.current.pressRefused === true) &&
       actRow?.isConnected === true &&
       actRow.contains(focused) &&
       listRowOf(latest.current, focused) !== null
@@ -528,14 +579,18 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
       if (focusMovedOn(live, owedFocus.current)) return;
       footPassNow();
       live.fit?.();
-      landNow(live, place.last);
+      const to = live.pressRefused === true ? undefined : place.to;
+      landNow(live, place.kind === "place" ? place.last : null, to);
     });
   }, [landNow, settle]);
+  /** Parks the focus, where it stands on the page's body, while the list names a listed row as
+   *  leaving, as `park` does for the row `last` (or the target `to` the page named); else makes
+   *  the owed landing after the foot's pass. */
   const parkOrLand = useCallback(
-    (live: MarkedList, last: string | null) => {
+    (live: MarkedList, last: string | null, to?: LandingTarget) => {
       if (anyLeaving(live)) {
         if (focusOnDocument()) {
-          park(live, last);
+          park(live, last, to);
           owedFocus.current = document.activeElement;
         }
         return;
@@ -559,9 +614,10 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
     return focusOnDocument() && leavingFocus.current?.isConnected === false;
   }, [forgetLeft]);
   // Each commit of the host asks the hand-off again while a landing is owed: the commit that lets
-  // the press's rows go is the one that makes the landing. The page's own landing is its table's,
-  // and is made once the focus stands in the list's rows, or ends unmade where the page has moved
-  // the focus on before the table drew the row (Handed on).
+  // the press's rows go is the one that makes the landing, and the first commit that draws a target
+  // the landing waits on lands it. A windowed table's own landing is made once the focus stands in
+  // the list's rows, or ends unmade where the page has moved the focus on before the table drew
+  // the row (Handed on).
   useLayoutEffect(() => {
     // A press on a row's mark is armed in the event this commit answers, as the reader's untick
     // of a mark is: it takes what says whether this hand-off's landing is owed.
@@ -578,12 +634,18 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
       // for at once, as each commit asks while it is owed, so with no row leaving it is made now.
       if (goingOwes(live, went, leavingFocus.current)) {
         const last = live.lastMarked();
-        owe({ actRow: null, kind: "place", last });
-        parkOrLand(live, last);
+        const to = live.takeHandOff?.();
+        owe({ actRow: null, kind: "place", last, to });
+        parkOrLand(live, last, to);
         return;
       }
       if (live.shown) rememberLeaving(live);
       else forgetLeaving();
+      return;
+    }
+    if (place.kind === "drawing") {
+      if (focusMovedOn(live, owedFocus.current)) settle();
+      else if (place.to() !== null) landAfterFootPass();
       return;
     }
     if (place.kind === "own") {
@@ -601,45 +663,61 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
       }
       return;
     }
-    parkOrLand(live, place.last);
+    parkOrLand(live, place.last, place.to);
   });
-  /** Owes the landing on the place the row `last` gives, with the row a reader's act left the
-   *  focus in where its read owes it again (`actRow`, else null), and asks for it at once, as each
-   *  commit asks while it is owed: the focus parked while the list names a listed row as leaving,
-   *  else the landing made after the foot's pass. */
+  /** Owes the landing on the place the row `last` gives (or on `to`, where the page named one),
+   *  with the row a reader's act left the focus in where its read owes it again (`actRow`, else
+   *  null), and asks for it at once, as each commit asks while it is owed: the focus parked while
+   *  the list names a listed row as leaving, Drawing while a named target is not drawn yet, else
+   *  the landing made after the foot's pass. */
   const owePlace = useCallback(
-    (live: MarkedList, last: string | null, actRow: Element | null) => {
-      owe({ actRow, kind: "place", last });
-      parkOrLand(live, last);
+    (live: MarkedList, last: string | null, actRow: Element | null, to?: LandingTarget) => {
+      if (!anyLeaving(live) && to !== undefined && to() === null) {
+        waitDrawn(live, { kind: "drawing", to });
+        return;
+      }
+      owe({ actRow, kind: "place", last, to });
+      parkOrLand(live, last, to);
     },
-    [owe, parkOrLand]
+    [owe, parkOrLand, waitDrawn]
   );
   // Where the reader's act left the focus, once it has been answered: in a row the list names as
   // leaving, or on the body because the control that held it (`from`) went with its row, the
-  // landing the act ended is owed again, on the place of the same row marked last, with the row
+  // landing the act ended is owed again, on the place of the same row marked last (or the target
+  // the page named), with the row
   // the act left the focus in (`actRow`), whose staying in the list ends it unmade once no row is
   // named leaving. A focus on a control that stays, or on the body by the reader's own doing,
   // leaves nothing owed.
-  answerAct.current = (last, from, pressedOutsideRows) => {
+  answerAct.current = (last, from, pressedOutsideRows, to) => {
     const live = latest.current;
     const actRow = leavingRowOf(live, document.activeElement);
     const owesAgain = focusOnDocument()
       ? !pressedOutsideRows && from?.isConnected === false
       : actRow !== null;
     if (owesAgain) {
-      owePlace(live, last, actRow);
+      owePlace(live, last, actRow, to);
     }
   };
   return {
-    land: () => {
+    land: (to) => {
+      const pending = owed.current;
+      if (
+        to === undefined &&
+        pending !== null &&
+        pending.kind !== "own" &&
+        pending.to !== undefined
+      ) {
+        return true;
+      }
       const last = list.lastMarked();
       // A list that cannot draw the row marked last, which it holds and its window has not drawn,
-      // leaves that landing to the page, where nothing is leaving. Else the landing is owed: the
-      // focus is parked while a listed row is leaving, and where none is, the place is the place,
-      // so Idle goes straight to Landed, after the foot's pass as every landing does, the table's
-      // own on a row its window has not drawn included (`landNow`), and nothing is parked
-      // meanwhile.
+      // leaves that landing to the page, where nothing is leaving and no target was named. Else the
+      // landing is owed: the focus is parked while a listed row is leaving, and where none is, the
+      // place is the place, so Idle goes straight to Landed, after the foot's pass as every
+      // landing does, the table's own on a row its window has not drawn included (`landNow`), and
+      // nothing is parked meanwhile; a named target not drawn yet goes straight to Drawing.
       if (
+        to === undefined &&
         list.drawRow === undefined &&
         last !== null &&
         list.control(last) === null &&
@@ -648,7 +726,7 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
       ) {
         return false;
       }
-      owePlace(list, last, null);
+      owePlace(list, last, null, to);
       return true;
     },
     rows: () => {
@@ -662,12 +740,24 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
   };
 }
 
+/** The target a page's press hands the reader on to (`MarkedPlace`'s `land`): its element while
+ *  the page draws it, else null. */
+export type LandingTarget = () => HTMLElement | null;
+
 /** What a landing of the hand-off owes (`useLastMarkedPlace`): its own landing on the place the row
- *  the reader marked last chooses, with the row a reader's act left the focus in where the act's
- *  read owed it again (`actRow`, else null), or a windowed table's landing on a row it is drawing
- *  (`MarkedList`'s `drawRow`), with what takes that landing back. */
+ *  the reader marked last chooses, or on the target the page named (`to`), with the row a reader's
+ *  act left the focus in where the act's read owed it again (`actRow`, else null); or, while that
+ *  place is not drawn yet (`Drawing`), the landing on the named target once the page draws it
+ *  (`drawing`), or a windowed table's own landing on the row it is drawing (`MarkedList`'s
+ *  `drawRow`), with what takes that landing back (`own`). */
 type OwedFor =
-  | { readonly actRow: Element | null; readonly kind: "place"; readonly last: string | null }
+  | {
+      readonly actRow: Element | null;
+      readonly kind: "place";
+      readonly last: string | null;
+      readonly to?: LandingTarget;
+    }
+  | { readonly kind: "drawing"; readonly to: LandingTarget }
   | { readonly abandon: () => void; readonly id: string; readonly kind: "own" };
 
 /** An owed landing, with what ends its watch on the reader's acts. */
@@ -677,6 +767,17 @@ type Owed = OwedFor & { readonly unwatch: () => void };
 function anyLeaving(list: MarkedList): boolean {
   const { leaving } = list;
   return leaving !== undefined && list.order().some((row) => leaving(row));
+}
+
+/** Holds the focus on the list's own stop, with no scroll, while a landing waits for a target not
+ *  drawn yet (`useLastMarkedPlace`'s Drawing): from the page's body, or from a mark the hand-off
+ *  parked it on in the list, since no act of the reader's has moved it since the press. A focus
+ *  the reader holds outside the list is theirs, and the stop already holding it moves nothing. */
+function holdOnStop(list: MarkedList): void {
+  const stop = list.list();
+  const focused = document.activeElement;
+  if (stop === null || focused === stop) return;
+  if (focusOnDocument() || stop.contains(focused)) focusListStop(stop);
 }
 
 /** Whether the bar's going owes the landing (`useLastMarkedPlace`'s Owed): the bar `went` in the
@@ -743,8 +844,10 @@ function listRowOf(
 export interface MarkedPlace {
   /** Hands the focus to the place of the row marked last, and answers whether it moved anything:
    *  false only where the list holds that row, has not drawn it and gave no `drawRow`, in which
-   *  case the page hands the focus to the list's own stop (`focusListStop`). */
-  readonly land: () => boolean;
+   *  case the page hands the focus to the list's own stop (`focusListStop`). `to` is the target the
+   *  page's press hands the reader on to, which is the place instead: it takes the focus and is
+   *  shown whole once the page draws it, and the list's own stop holds the focus until then. */
+  readonly land: (to?: LandingTarget) => boolean;
   /** The elements the list names as its drawn rows (`MarkedList`'s `row`), in its order; none
    *  where it gives no `row`. The page hands this to its bar (`SelectionBarProps`'s `rows`). */
   readonly rows: () => readonly Element[];
@@ -826,9 +929,11 @@ function afterAnswer(
  *  list's anchor keeps the view against (`features/shell/ViewportAnchor.tsx`). A mark they cannot
  *  see would be a checkbox their Space toggles out of their sight, so the list's own stop takes
  *  the focus there, as it does once that row has gone. The landing itself is still owed either way:
- *  the commit that takes the press's rows away makes it, wherever the park left the focus. */
-function park(list: MarkedList, last: string | null): void {
-  const mark = last === null ? null : list.control(last);
+ *  the commit that takes the press's rows away makes it, wherever the park left the focus.
+ *  So does a target the page named (`to`) that it has not drawn yet, whose landing is not the
+ *  place of the row marked last: the focus waits on the stop for it, not on that row's mark. */
+function park(list: MarkedList, last: string | null, to?: LandingTarget): void {
+  const mark = last === null || (to !== undefined && to() === null) ? null : list.control(last);
   if (mark === null || !markShown(mark, new Map(), list.head?.() ?? null)) {
     focusListStop(list.list());
     return;

@@ -248,6 +248,19 @@ with the same four choices and **Clear selection**. If the server refuses some o
 says how many and why, and those rows stay ticked. Press `Escape` with no row focused to drop
 every tick.
 
+To tick many rows at once, tick one row's checkbox and then shift-click another's: every row the
+list draws between the two takes the clicked row's new state, ticked or unticked, asks and
+threads alike. The range runs from the last row you ticked or unticked without the shift key,
+in the order the list draws its rows now, so a folded band, rows behind **Show more** and rows a
+filter or the search hides are not in it; in the **Dismissed** view it runs over every row the
+view has loaded. A second shift-click from the same row gives its own range, and the rows of the
+first it leaves out go back to how they stood. After **Select all** or **Clear selection** the
+next shift-click ticks or unticks its own row alone, which the range then runs from. From the
+keyboard, `Shift+X` takes the same range to the row the right column is showing (to the focused
+row where there is no second column, and in the Inbox drawer), and `Shift+J` and `Shift+K` move
+to the next or previous row and take it there; with no row to run from, they only move. A
+shift-click selects no text on the page.
+
 ## Replies and agent messages
 
 Two kinds of row in the Inbox are threads rather than questions:
@@ -280,6 +293,11 @@ What you dismissed is behind **View → Show → Dismissed**, newest dismissal f
 control reads **Move to Inbox** and one press puts the thread back. Somebody else writing in a
 thread you dismissed brings it back to the Inbox, unread, on its own; a reply you send from the
 **Dismissed** view leaves the thread where it is.
+
+When **Dismiss**, **Snooze**, or **Move to Inbox** on the selection bar removes rows, keyboard focus moves to the row after the last one you acted on.
+If no row follows, focus moves to the nearest row before it that you did not act on.
+If no row remains, focus moves to the empty message.
+**Clear selection** returns focus to the last checkbox you marked if its row is still listed.
 
 The **Type** filter has a value for each kind, so **Reply** narrows the list to those threads
 alone, which is also what the address `/replies` opens.

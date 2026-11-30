@@ -746,9 +746,12 @@ test.each(["no act", "a wheel", "a key"] as const)(
     const threads = serveHeldDismiss();
     const { unmount } = renderInbox("/?group=none");
     const focus = recordFocus();
+    let moving: number | undefined;
     try {
       const mark = await markTwoThreads(user);
       travel();
+      // Keep moving through the waits too, so a slow frame cannot end the hold before `rest`.
+      moving = window.setInterval(travel, 100);
       await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
       travel();
       expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull();
@@ -777,6 +780,7 @@ test.each(["no act", "a wheel", "a key"] as const)(
       const from = focus.landed.length;
 
       // The pointer rests, and the rows go.
+      window.clearInterval(moving);
       rest();
       await waitFor(() => expect(viewRow()).toBe("reply:c3"));
       await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(viewMark())));
@@ -786,6 +790,7 @@ test.each(["no act", "a wheel", "a key"] as const)(
       expect(rowIds()).toEqual(["reply:c3"]);
       expect(focus.landed.slice(from).filter((place) => place.startsWith("the list"))).toEqual([]);
     } finally {
+      window.clearInterval(moving);
       focus.stop();
       await threads.land();
       unmount();
@@ -2562,9 +2567,10 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
    *  column. */
   async function landsOnRow(next: string): Promise<void> {
     await waitFor(() => expect(selectedIds()).toEqual([next]));
-    await waitFor(() => expect(within(shortRow(next)).getByRole("checkbox")).toHaveFocus());
+    await waitFor(() => expect(shortRow(next)).toHaveFocus());
     await afterFrameAndTasks();
-    expect(within(shortRow(next)).getByRole("checkbox")).toHaveFocus();
+    expect(shortRow(next)).toHaveFocus();
+    expect(shortRow(next)).toHaveAttribute("aria-current", "true");
   }
 
   // The two acts above that untick the open row's mark, in the form they take on a mark: the
@@ -2572,7 +2578,7 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
   // Space and a press held 100 ms untick the row's own checkbox in the list beside the column.
   // The rule is the same: the bar's Snooze lands, its answer takes the row and the bar away in one
   // commit, the remembered control has left the page, and the going owes the landing, made on the
-  // next row's own mark.
+  // next row itself.
   const rememberedOnTheRow: readonly (readonly [string, ViewReader])[] = [
     [
       "Space on the row's own mark in the list beside the column, a key with its own keyup, which unticks it",
@@ -2591,7 +2597,7 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
     ],
   ];
   for (const [what, reader] of rememberedOnTheRow) {
-    test(`Remembered at 1440 px: ${what} while the bar is up is remembered, and the bar's going with the row owes the landing on the next row's own mark`, async () => {
+    test(`Remembered at 1440 px: ${what} while the bar is up is remembered, and the bar's going with the row owes the landing on the next row itself`, async () => {
       const user = userEvent.setup();
       const held = await snoozedSelectedRow(user);
       await reader(user, held);

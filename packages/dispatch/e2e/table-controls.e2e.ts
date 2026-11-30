@@ -1142,7 +1142,7 @@ test("a chip taken off from the keyboard hands the focus to the next chip, then 
 });
 
 // SLOW(>=2s): two pages at two widths, each page's selection bar taken away from the keyboard.
-test("the selection bar gone from the keyboard hands the focus to the row marked last, else to the row now at its place, never the body, on the Inbox and the project List", async ({
+test("the selection bar gone from the keyboard hands the focus to the row marked last, or after a snooze to the row after the snoozed rows, never the body, on the Inbox and the project List", async ({
   page,
 }) => {
   await seedLongInbox();
@@ -1269,19 +1269,43 @@ test("the selection bar gone from the keyboard hands the focus to the row marked
       (await inboxBox(3).getAttribute("aria-label")) ?? ""
     );
     // A snooze picked in the bar folds every marked row into Later, the row marked last with
-    // them, and the bar goes once the write lands: the focus goes, with no scroll, to the row that
-    // moved up into the place of the row marked last, the second row now, which the reader sees.
+    // them, and the bar goes once the write lands: the focus goes to the row of the item after
+    // the last of them in the list (dispatch://INFRA-2160, R8), which is the row that moved up
+    // into the place of the row marked last, and the hand-off brings that row into view.
     await mark(inboxBox(2));
     await mark(inboxBox(1));
+    const afterMarked = (await rows.nth(3).getAttribute("data-inbox-row")) ?? "";
     const picker = listTrigger(inboxBar, "Snooze selected asks");
     await picker.focus();
     await pickFromList(picker, "Later today");
     await expect(inboxBar, `${where}: the snooze left the bar up`).toHaveCount(0);
-    await focusOn(
-      where,
-      "a snooze took the marked rows away",
-      (await inboxBox(1).getAttribute("aria-label")) ?? ""
-    );
+    // The row is read by its id rather than its name: a row's text holds its age, which moves.
+    // Its top is what must be in sight, since a card row at 390 px can be taller than the window.
+    const handedTo = () =>
+      page.evaluate(() => {
+        const focused = document.activeElement;
+        const top = focused?.getBoundingClientRect().top ?? -1;
+        return {
+          row: focused?.getAttribute("data-inbox-row") ?? focused?.tagName ?? "nothing",
+          seen: top >= 0 && top < window.innerHeight,
+        };
+      });
+    const landed = await expect
+      .poll(async () => (await handedTo()).row, { timeout: 2_000 })
+      .toBe(afterMarked)
+      .then(() => true)
+      .catch(() => false);
+    // The poll above waited for the hand-off to land, so this reads where it settled.
+    const handed = await handedTo();
+    if (!landed) {
+      wrong.push(
+        `${where}: after a snooze took the marked rows away the focus is on ${handed.row}, not on the row after them`
+      );
+    } else if (!handed.seen) {
+      wrong.push(
+        `${where}: after a snooze took the marked rows away their next row is not in view`
+      );
+    }
     // The bar never held the focus, so it is not the bar's to move: on a control of the page's
     // own, Escape clears the selection and leaves the focus there. On a phone the filter trigger
     // stands in the panel Inbox options opens (`ControlRow`'s `phone`), whose Escape is the
@@ -1303,16 +1327,22 @@ test("the selection bar gone from the keyboard hands the focus to the row marked
       );
     }
     // And on a row: `x` takes the one mark off the row in hand, the bar goes, and the focus stays
-    // on the row. Escape is not this case: on a row it steps off the row first.
-    await rows.nth(0).focus();
+    // on the row. Escape is not this case: on a row it steps off the row first. The row in hand
+    // is the one the snooze above handed the reader to (R8), which beside the column is also
+    // the selected row, the one `x` marks there.
+    const handRow = page.locator(`[data-inbox-row="${afterMarked}"]`);
+    await handRow.focus();
     await page.keyboard.press("x");
-    await expect(inboxBox(0), `${where}: x marked another row than the focused one`).toBeChecked();
+    await expect(
+      handRow.getByRole("checkbox").first(),
+      `${where}: x marked another row than the focused one`
+    ).toBeChecked();
     await expect(inboxBar).toContainText("1 selected");
     await page.keyboard.press("x");
     await expect(inboxBar, `${where}: x on the only marked row left the bar up`).toHaveCount(0);
     // The bar was waited gone above, and for a key press its hand-off lands with that commit, so
     // this reads where the `x` left the focus.
-    if (!(await rows.nth(0).evaluate((node) => node === document.activeElement))) {
+    if (!(await handRow.evaluate((node) => node === document.activeElement))) {
       // The check above found the focus off the row, and this names where it went instead.
       const focus = await focusNow();
       wrong.push(`${where}: x on the focused row moved the focus to ${focus.label}, off the row`);
@@ -1378,7 +1408,7 @@ test("the selection bar gone from the keyboard hands the focus to the row marked
 });
 
 // SLOW(>=2s): two widths, a thread dismissed from the bar and moved back to the Inbox from it.
-test("a thread dismissed from the selection bar, or moved back to the Inbox from it, hands the focus to the row now at its place or the list's own stop, never the body", async ({
+test("a thread dismissed from the selection bar, or moved back to the Inbox from it, hands the focus to the item after it or to the view's empty message, never the body", async ({
   page,
 }) => {
   await seedLongInbox();
@@ -1393,14 +1423,20 @@ test("a thread dismissed from the selection bar, or moved back to the Inbox from
   const bar = main.locator(`[data-control="${CONTROL.selectionBar}"]`);
   const threads = main.locator('[data-inbox-row^="reply:"]');
   const wrong: string[] = [];
-  /** The focused element's name, or the tag of what holds the focus when it is no control. */
+  /** The focused row's id, else the focused element's name, else the tag of what holds the
+   *  focus when it is no control. A row is read by its id: its text holds its age, which moves. */
   const focused = () =>
     page.evaluate(() => {
       const element = document.activeElement;
       if (!(element instanceof HTMLElement) || element === document.body) {
         return element?.tagName ?? "nothing";
       }
-      return element.getAttribute("aria-label") ?? element.textContent?.trim() ?? element.tagName;
+      return (
+        element.getAttribute("data-inbox-row") ??
+        element.getAttribute("aria-label") ??
+        element.textContent?.trim() ??
+        element.tagName
+      );
     });
   /** The focus once it lands on `wanted` within two seconds, or wherever it is then. */
   const settled = async (wanted: string) =>
@@ -1409,6 +1445,16 @@ test("a thread dismissed from the selection bar, or moved back to the Inbox from
       .toBe(wanted)
       .then(() => wanted)
       .catch(() => focused());
+  /** The item after `id` in the list as it is drawn now, else the item before it: where a press
+   *  on `id` hands the reader on to (dispatch://INFRA-2160, R8), or "Inbox empty state", the
+   *  name of the list's empty message, where `id` is all the list holds. */
+  const handOffFrom = async (id: string) => {
+    const drawn = await rows.evaluateAll((all) =>
+      all.map((row) => row.getAttribute("data-inbox-row") ?? "")
+    );
+    const at = drawn.indexOf(id);
+    return drawn[at + 1] ?? drawn[at - 1] ?? "Inbox empty state";
+  };
   for (const size of [
     { height: 900, width: 1440 },
     { height: 664, width: 390 },
@@ -1416,43 +1462,32 @@ test("a thread dismissed from the selection bar, or moved back to the Inbox from
     await page.setViewportSize(size);
     const where = `Inbox at ${size.width}x${size.height}`;
 
-    // Dismiss: the marked thread leaves this view with the bar, so the focus goes, with no scroll,
-    // to the checkbox of the row that moves up into its place - the row marked last is gone.
+    // Dismiss: the marked thread leaves this view with the bar, so the focus goes to the row of
+    // the item after it in the list.
     await page.goto("/");
     await expect(threads, `${where}: no thread row is listed`).toHaveCount(2);
-    const thread = await threads.first().getAttribute("data-inbox-row");
+    const thread = (await threads.first().getAttribute("data-inbox-row")) ?? "";
+    const next = await handOffFrom(thread);
     await threads.first().getByRole("checkbox").first().check();
-    // The row after the thread, which moves up into its place once the thread goes.
-    const after = await main
-      .locator(`[data-inbox-row="${thread}"]`)
-      .locator("xpath=following::*[@data-inbox-row][1]")
-      .getAttribute("data-inbox-row");
     const dismiss = bar.getByRole("button", { exact: true, name: "Dismiss selected threads" });
     await dismiss.focus();
     await page.keyboard.press("Enter");
     await expect(main.locator(`[data-inbox-row="${thread}"]`)).toHaveCount(0);
     await expect(bar, `${where}: Dismiss left the bar up`).toHaveCount(0);
-    // The dismissed row and the bar were both waited gone above, and `getAttribute` waits for the
-    // checkbox of the row that moved up to attach.
-    const movedUp = await main
-      .locator(`[data-inbox-row="${after}"]`)
-      .getByRole("checkbox")
-      .first()
-      .getAttribute("aria-label");
     // The hand-off may land a moment after the bar goes, so the focus is read until it settles.
-    const afterDismiss = await settled(movedUp ?? "");
-    if (afterDismiss !== movedUp) {
+    const afterDismiss = await settled(next);
+    if (afterDismiss !== next) {
       wrong.push(
-        `${where}: after Enter on Dismiss the focus is on ${afterDismiss}, not on "${movedUp}"`
+        `${where}: after Enter on Dismiss the focus is on ${afterDismiss}, not on "${next}"`
       );
     }
 
-    // Move to Inbox, from the dismissed view: the thread leaves that view with the bar, and it is
-    // the one thread the turn dismissed, so the view is left empty and the focus goes, with no
-    // scroll, to the list column's own stop, named "Inbox list".
+    // Move to Inbox, from the dismissed view: the thread leaves that view with the bar, so the
+    // focus goes to the item after it there, or to the view's empty message when none is left.
     await page.goto("/?show=dismissed");
     const back = main.locator(`[data-inbox-row="${thread}"]`);
     await expect(back, `${where}: the dismissed thread is not listed`).toHaveCount(1);
+    const target = await handOffFrom(thread);
     await back.getByRole("checkbox").first().check();
     const restore = bar.getByRole("button", {
       exact: true,
@@ -1463,7 +1498,6 @@ test("a thread dismissed from the selection bar, or moved back to the Inbox from
     await expect(back).toHaveCount(0);
     await expect(bar, `${where}: Move to Inbox left the bar up`).toHaveCount(0);
     await expect(rows, `${where}: the dismissed view still lists a thread`).toHaveCount(0);
-    const target = "Inbox list";
     const afterRestore = await settled(target);
     if (afterRestore !== target) {
       wrong.push(
@@ -1471,9 +1505,8 @@ test("a thread dismissed from the selection bar, or moved back to the Inbox from
       );
     }
   }
-  // The rule the bar's hand-off is built to: a focus the bar held goes to the row marked last
-  // while the list holds it, else to the row now at its place or the nearest row before it that
-  // the reader can see, else to the list's own stop, and never to the body.
+  // The ruling the bar's hand-off is built to: a press of the bar hands the focus to the item
+  // after the rows it took (R8), or to the view's empty message, and never to the body.
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
@@ -7660,7 +7693,7 @@ test("clear brush window pressed with the Window control scrolled out of sight s
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
-// SLOW(>=2s): 38 Inbox rows seeded, and at two widths one thread and then two dismissed deep in
+// SLOW(>=2s): 39 Inbox rows seeded, and at two widths one thread and then two dismissed deep in
 // the list.
 // INFRA-3135, round 22 (the tester's, measured in builds Jobs infra-3135-p5-h2 and -p5-b2 at
 // da0804df and a1c78223): the Inbox lists 38 asks and comment threads. The reader scrolls a thread
@@ -7681,7 +7714,20 @@ test("clear brush window pressed with the Window control scrolled out of sight s
 // where the row marked last stood. A focused control taken away, for which Firefox and WebKit
 // fire no `focusout`: the clause of the `webkit` and `firefox` projects that names the page-own
 // focus row (e2e/playwright.config.ts).
-test("a bulk Dismiss deep in the Inbox's list hands the focus to the row now at the marked row's place in sight, and scrolls by no more than the line that closes above the list @firefox @webkit", async ({
+// INFRA-2160's R8, merged over this row: the item after the last of the rows a bulk action is
+// on is selected and its row has the keyboard focus, not a control in it. That row is the one now
+// at the marked row's place, and where it stands partly out of the reader's sight there, the
+// hand-off brings it whole into sight at its nearest edge, the one scroll a landing may make
+// (INFRA-3135's ruling of 2026-11-21 12:3xZ) beside the line that closes above the list. Measured
+// at 390x664 in the full lane's Jobs at 3a7a98a9 (infra-2160-fullproof-shard-2 and -4), with the
+// bar's own focus scrolling to that row while the threads still stood: the row stood at the
+// window's top, 266 px above the place, for one thread, and 1045 px above the window for two, in
+// Chromium, Firefox and WebKit. The nearest edge is the window's own, and no scroll padding:
+// #3729's 05c3e917 (its tester's red row 5994f791, a landing cut by the window's bottom at 390 px)
+// lands the bar's hand-off by the window's and each box's visible edges (`landNearest`), not by
+// the root's `scroll-padding-bottom` below 1280 px. Measured at bca3e9a0 (builds Job
+// infra-2160-bdb-bca3-xvhqv): the row stood 80 px, that padding, lower than a padded edge.
+test("a bulk Dismiss deep in the Inbox's list hands the focus to the row now at the marked row's place, and scrolls by no more than the line that closes above the list and what shows that row whole @firefox @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
@@ -7690,10 +7736,11 @@ test("a bulk Dismiss deep in the Inbox's list hands the focus to the row now at 
     const issue = await createIssue({ project: "CORE", title });
     await createAsk(issue.key, { question: `${title}: what is the rule?` }, SURFACE_SESSION);
   };
-  // Written oldest first and listed newest first, so the six threads stand between the late asks
-  // above them and the early asks below them: rows 20 to 25 of 38.
+  // Written oldest first and listed newest first, so the seven threads stand between the late
+  // asks above them and the early asks below them: rows 20 to 26 of 39. The four cases take six
+  // of them, so each case's landing is a thread's row.
   for (let index = 0; index < 12; index++) await seedQuestion(`Early ask ${index}`);
-  for (let index = 0; index < 6; index++) {
+  for (let index = 0; index < 7; index++) {
     const issue = await createIssue({ project: "CORE", title: `Thread issue ${index}` });
     await seedCommentThread(issue.key, `Thread ${index}: when does it run?`, "At 03:00.");
   }
@@ -7703,7 +7750,8 @@ test("a bulk Dismiss deep in the Inbox's list hands the focus to the row now at 
   const bar = page.getByRole("toolbar", { name: "Selected rows" });
   const inboxRowOf = (id: string) => page.locator(`[data-inbox-row="${id}"]`);
   /** Where the window and the list's box stand, and what holds the focus: its name, the row it
-   *  is in, its top, and whether its box is inside the window and inside the list's box. */
+   *  is in, whether it is that row itself, its top, and whether its box is inside the window and
+   *  inside the list's box. */
   const landing = () =>
     page.evaluate(() => {
       const frame = document.querySelector<HTMLElement>('[data-testid="inbox-list"]');
@@ -7711,7 +7759,15 @@ test("a bulk Dismiss deep in the Inbox's list hands the focus to the row now at 
       const scrollY = Math.round(window.scrollY);
       const focused = document.activeElement;
       if (!(focused instanceof HTMLElement) || focused === document.body) {
-        return { inSight: false, name: "the body", row: null, scrollTop, scrollY, top: null };
+        return {
+          inSight: false,
+          isRow: false,
+          name: "the body",
+          row: null,
+          scrollTop,
+          scrollY,
+          top: null,
+        };
       }
       const own = focused.getBoundingClientRect();
       const clip = frame?.getBoundingClientRect();
@@ -7727,6 +7783,7 @@ test("a bulk Dismiss deep in the Inbox's list hands the focus to the row now at 
           own.bottom <= bottom + 1 &&
           own.left >= -1 &&
           own.right <= window.innerWidth + 1,
+        isRow: focused.matches("[data-inbox-row]"),
         name:
           focused.getAttribute("aria-label") ||
           label ||
@@ -7738,8 +7795,10 @@ test("a bulk Dismiss deep in the Inbox's list hands the focus to the row now at 
         top: Math.round(own.top),
       };
     });
-  /** Where the list's box stands in the page and where a row stands on screen: the row `id`
-   *  names, else the row that holds the focus. */
+  /** Where the list's box stands in the page and whether it is the box that scrolls the rows,
+   *  the part of the window the reader sees through it - the visible edges the landing shows a
+   *  row whole between (`landNearest`), with no scroll padding - and where a row stands on screen
+   *  and how tall it is: the row `id` names, else the row that holds the focus. */
   const rowAndList = (id: string | null) =>
     page.evaluate((rowId) => {
       const frame = document.querySelector('[data-testid="inbox-list"]');
@@ -7747,9 +7806,20 @@ test("a bulk Dismiss deep in the Inbox's list hands the focus to the row now at 
         rowId === null
           ? document.activeElement?.closest("[data-inbox-row]")
           : document.querySelector(`[data-inbox-row="${CSS.escape(rowId)}"]`);
+      const box = frame?.getBoundingClientRect();
+      const { overflowY } = frame === null ? { overflowY: "visible" } : getComputedStyle(frame);
+      const listScrolls =
+        frame !== null &&
+        (overflowY === "auto" || overflowY === "scroll") &&
+        frame.scrollHeight > frame.clientHeight;
+      const rect = row?.getBoundingClientRect();
       return {
-        listTop: (frame?.getBoundingClientRect().top ?? 0) + window.scrollY,
-        rowTop: row?.getBoundingClientRect().top ?? null,
+        listScrolls,
+        listTop: (box?.top ?? 0) + window.scrollY,
+        rowHeight: rect?.height ?? 0,
+        rowTop: rect?.top ?? null,
+        viewBottom: Math.min(box?.bottom ?? window.innerHeight, window.innerHeight),
+        viewTop: Math.max(box?.top ?? 0, 0),
       };
     }, id);
   const wrong: string[] = [];
@@ -7829,38 +7899,59 @@ test("a bulk Dismiss deep in the Inbox's list hands the focus to the row now at 
         wrong.push(
           `${where}: the focus is on ${now.name}, out of sight at ${now.top} px in a ${size.height} px window (${numbers})`
         );
-      } else if (now.row !== after) {
+      } else if (now.row !== after || !now.isRow) {
         wrong.push(
-          `${where}: the focus is on ${now.name}, not on "${afterName}", the row now at the marked row's place (${numbers})`
+          `${where}: the focus is on ${now.name}, not on the row of "${afterName}", the row now at the marked row's place (${numbers})`
         );
       }
-      // The landing's row stands where the row marked last stood on screen, and the window moved
-      // by the height that closed above the list in the press's commit and no more: below `sm`,
-      // Mark all read's line, which goes with the last unread threads. One read of the list's box
-      // and the landing's row: every hand-off of the press has run, and nothing else moves them.
+      // The landing's row stands where the row marked last stood on screen, else, where it stands
+      // partly out of sight there, at the nearest edge that shows it whole (`nearestEdgeTop`).
+      // The box that scrolls the rows moved by that scroll, and the window by the height that
+      // closed above the list in the press's commit besides, and no more: below `sm`, Mark all
+      // read's line, which goes with the last unread threads. One read of the list's box and the
+      // landing's row: every hand-off of the press has run, and nothing else moves them.
       const placed = await rowAndList(null);
       const closed = stood.listTop - placed.listTop;
-      if (
-        placed.rowTop === null ||
-        stood.rowTop === null ||
-        Math.abs(placed.rowTop - stood.rowTop) > 1
-      ) {
+      const atPlace =
+        stood.rowTop === null
+          ? null
+          : nearestEdgeTop(stood.rowTop, placed.rowHeight, placed.viewTop, placed.viewBottom);
+      if (placed.rowTop === null || atPlace === null || Math.abs(placed.rowTop - atPlace) > 1) {
         wrong.push(
-          `${where}: the row of ${now.name} stands at ${placed.rowTop} px, not where the row marked last stood, at ${stood.rowTop} px (${numbers})`
+          `${where}: the row of ${now.name} stands at ${placed.rowTop} px, not where the row marked last stood, at ${stood.rowTop} px, nor at the nearest edge that shows it whole there, ${atPlace} px (${numbers})`
         );
       }
+      const shown = stood.rowTop === null || atPlace === null ? 0 : stood.rowTop - atPlace;
+      const [windowBy, listBy] = placed.listScrolls ? [-closed, shown] : [shown - closed, 0];
       if (
-        Math.abs(before.scrollY - now.scrollY - closed) > 1 ||
-        now.scrollTop !== before.scrollTop
+        Math.abs(now.scrollY - before.scrollY - windowBy) > 1 ||
+        Math.abs(now.scrollTop - before.scrollTop - listBy) > (listBy === 0 ? 0 : 1)
       ) {
         wrong.push(
-          `${where}: the press scrolled by more than the ${Math.round(closed)} px that closed above the list, with the focus on ${now.name}: ${numbers}`
+          `${where}: the press scrolled by more than the ${Math.round(closed)} px that closed above the list and the ${Math.round(shown)} px that show ${now.name} whole: ${numbers}`
         );
       }
     }
   }
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
+
+/** Where a box `height` tall whose top stands at `top` stands once it is scrolled to its nearest
+ *  edge in the part of the window the reader sees from `viewTop` to `viewBottom`, as
+ *  `scrollIntoView({ block: "nearest" })` puts it with no scroll padding: where it stands while it
+ *  is wholly in that part or overhangs both its ends; else, with one end out, at the top of that
+ *  part where the top is out and it fits, or where the foot is out and it does not, and at its
+ *  foot otherwise. INFRA-2160's R8 hand-off scrolls the row it focuses so, by the window's and
+ *  each box's visible edges (`landNearest`), the one scroll a landing may make (INFRA-3135's
+ *  ruling of 2026-11-21 12:3xZ). */
+function nearestEdgeTop(top: number, height: number, viewTop: number, viewBottom: number): number {
+  const bottom = top + height;
+  const fits = height <= viewBottom - viewTop;
+  if ((top >= viewTop && bottom <= viewBottom) || (top < viewTop && bottom > viewBottom)) {
+    return top;
+  }
+  return top < viewTop === fits ? viewTop : viewBottom - height;
+}
 
 // SLOW(>=2s): an epic of 44 issues seeded, and at two widths two of them taken out of it from the
 // List's selection bar.
@@ -12370,10 +12461,15 @@ test("with the agent list refused, the project List's header filters keep each c
 // and it passes in every Chromium and Firefox run there, where the landing is right; at 4f1ad776
 // WebKit's landing at 1440 was whole in 3 of 3 probe runs. So a pass at a fixed head counts only
 // over 8 or more WebKit repeats (the architect, 2026-11-25 21:20Z).
+// INFRA-2160's R8, merged over this row by the architect's ruling of 2026-11-26T10:51Z (option
+// b): the item after the last of the rows a bulk action is on is selected and its row has the
+// keyboard focus, not a control in it. So the landing is read on the row now at the place, and
+// the least scroll by the rows' own boxes: the hand-off shows that row whole at its nearest edge
+// (`landNearest`), and the row marked last is cut by more than its checkbox is.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-28 tester pinned (e2e/playwright.config.ts).
 // SLOW(>=2s): eighty threads seeded, and two Dismiss presses read once the scroll settles.
-test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom of the reader's sight shows the checkbox of the row now at the place whole by the least scroll, at 1440 and 390 @firefox @webkit", async ({
+test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom of the reader's sight shows the row now at the place whole by the least scroll, at 1440 and 390 @firefox @webkit", async ({
   page,
 }) => {
   test.setTimeout(240_000);
@@ -12415,6 +12511,12 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
         top: own?.top ?? Number.NaN,
       };
     }, id);
+  /** The rect of the Inbox row `id` itself, the element R8's landing gives the focus to. */
+  const rowRect = (id: string) =>
+    page.evaluate((id) => {
+      const own = document.querySelector(`[data-inbox-row="${id}"]`)?.getBoundingClientRect();
+      return { bottom: own?.bottom ?? Number.NaN, top: own?.top ?? Number.NaN };
+    }, id);
   const landings: { ok: boolean; text: string }[] = [];
   for (const size of [
     { height: 900, width: 1440 },
@@ -12453,7 +12555,7 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
     await settledScrollTop(page.getByTestId("inbox-list"));
     await nextFrames(page);
     const before = await readerSight();
-    const placed = await checkboxRect(upper);
+    const placed = await rowRect(upper);
     const cut = placed.bottom - before.bottom;
     await bar.getByRole("button", { name: /selected threads$/u }).focus();
     await page.keyboard.press("Enter");
@@ -12463,12 +12565,10 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
       .poll(
         () =>
           page.evaluate(
-            (id) =>
-              document.activeElement ===
-              document.querySelector(`[data-inbox-row="${id}"] input[type="checkbox"]`),
+            (id) => document.activeElement === document.querySelector(`[data-inbox-row="${id}"]`),
             after
           ),
-        { message: `${where}: the focus is not on the checkbox of the row now at the place` }
+        { message: `${where}: the focus is not on the row now at the place` }
       )
       .toBe(true);
     await settledScrollTop(page);
@@ -12478,7 +12578,7 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
     // still, so nothing moves the focus or the rows after this.
     const now = await readerSight();
     // Read in the same settled moment as the sight above, so it is where the press left it.
-    const landed = await checkboxRect(after);
+    const landed = await rowRect(after);
     const scrolled = Math.round(now.scroll - before.scroll);
     landings.push({
       ok:
@@ -12486,8 +12586,8 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
         landed.bottom <= now.bottom + 1 &&
         Math.abs(scrolled) <= cut + 1,
       text:
-        `${where}: the checkbox of the row marked last was cut by ${Math.round(cut * 10) / 10} px, ` +
-        `the rows scrolled ${scrolled} px, and the checkbox now at the place stands at top ` +
+        `${where}: the row marked last was cut by ${Math.round(cut * 10) / 10} px, ` +
+        `the rows scrolled ${scrolled} px, and the row now at the place stands at top ` +
         `${Math.round(landed.top)} to bottom ${Math.round(landed.bottom)} in a sight from ` +
         `${Math.round(now.top)} to ${Math.round(now.bottom)}`,
     });
@@ -12628,10 +12728,15 @@ test("at 390 Take out of epic with the rows marked last far below the view and n
 // row marked last cut by 70% at the bottom edge of the Inbox list's box, the bar's Snooze
 // (Tomorrow) lands the focus on the checkbox of the row now at the place in Chromium and Firefox,
 // shown whole by a scroll of the cut (11 px). In WebKit it leaves the focus on the page body.
+// INFRA-2160's R8, merged over this row by the architect's ruling of 2026-11-26T10:51Z (option
+// b): the item after the last of the rows a bulk action is on is selected and its row has the
+// keyboard focus, not a control in it. So the landing is read on the row now at the place, and
+// the least scroll by the rows' own boxes: the hand-off shows that row whole at its nearest edge
+// (`landNearest`), and the row marked last is cut by more than its checkbox is.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-28 tester pinned (e2e/playwright.config.ts).
 // SLOW(>=2s): thirty asks seeded, and one Snooze read once the list's box settles.
-test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's bottom edge shows the checkbox of the row now at the place whole by the least scroll @firefox @webkit", async ({
+test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's bottom edge shows the row now at the place whole by the least scroll @firefox @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
@@ -12665,6 +12770,12 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
         top: own?.top ?? Number.NaN,
       };
     }, id);
+  /** The rect of the Inbox row `id` itself, the element R8's landing gives the focus to. */
+  const rowRect = (id: string) =>
+    page.evaluate((id) => {
+      const own = document.querySelector(`[data-inbox-row="${id}"]`)?.getBoundingClientRect();
+      return { bottom: own?.bottom ?? Number.NaN, top: own?.top ?? Number.NaN };
+    }, id);
   await page.goto("/?group=none");
   await expect.poll(() => page.locator("[data-inbox-row]").count()).toBeGreaterThanOrEqual(20);
   // The rows read once the poll above found the list drawn; they only name the rows marked and
@@ -12688,13 +12799,15 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
   await settledScrollTop(list);
   await nextFrames(page);
   const before = await readerSight();
-  const placed = await checkboxRect(upper);
+  const placed = await rowRect(upper);
   const cut = placed.bottom - before.bottom;
   const trigger = listTrigger(bar, "Snooze selected asks");
   await trigger.focus();
   await page.keyboard.press("Enter");
   await page.keyboard.type("tom");
-  await expect(listOf(trigger).getByRole("option")).toHaveText(["Tomorrow"]);
+  // The Snooze list stands in a menu's place and draws each choice's digit after its words
+  // (dispatch://INFRA-2160, D5), so the option is read by the words it starts with.
+  await expect(listOf(trigger).getByRole("option")).toHaveText([/^Tomorrow/]);
   await page.keyboard.press("Enter");
   await expect(page.locator(`[data-inbox-row="${upper}"]`)).toHaveCount(0, { timeout: 15_000 });
   await expect(page.locator(`[data-inbox-row="${lower}"]`)).toHaveCount(0, { timeout: 15_000 });
@@ -12705,7 +12818,7 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
   // focus or the rows after this.
   const now = await readerSight();
   // Read in the same settled moment as the sight above, so it is where the press left it.
-  const landed = await checkboxRect(after);
+  const landed = await rowRect(after);
   // The focus read once, in that same settled moment: nothing moves it after the box holds still.
   const focused = await page.evaluate(
     (id) => ({
@@ -12713,20 +12826,18 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
         document.activeElement?.getAttribute("aria-label") ??
         document.activeElement?.tagName ??
         "nothing",
-      onMark:
-        document.activeElement ===
-        document.querySelector(`[data-inbox-row="${id}"] input[type="checkbox"]`),
+      onRow: document.activeElement === document.querySelector(`[data-inbox-row="${id}"]`),
     }),
     after
   );
   const scrolled = Math.round(now.scroll - before.scroll);
   const text =
-    `the checkbox of the row marked last was cut by ${Math.round(cut * 10) / 10} px; the focus is on ` +
-    `${focused.name}, the box scrolled ${scrolled} px, and the checkbox now at the place stands at ` +
+    `the row marked last was cut by ${Math.round(cut * 10) / 10} px; the focus is on ` +
+    `${focused.name}, the box scrolled ${scrolled} px, and the row now at the place stands at ` +
     `top ${Math.round(landed.top)} to bottom ${Math.round(landed.bottom)} in a sight from ` +
     `${Math.round(now.top)} to ${Math.round(now.bottom)}`;
   expect(
-    focused.onMark &&
+    focused.onRow &&
       landed.top >= now.top - 1 &&
       landed.bottom <= now.bottom + 1 &&
       Math.abs(scrolled) <= cut + 1,
@@ -12752,6 +12863,10 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
 // held read left it. `@firefox` and `@webkit`: WebKit drew a snoozed row in its band in a commit
 // after its write had settled (builds Job `infra-3135-infra-3135-r30f-s70p`), so the row runs in
 // each engine.
+// INFRA-2160's R8, merged over this row by the architect's ruling of 2026-11-26T10:51Z (option
+// b): the item after the last of the rows a bulk action is on is selected and its row has the
+// keyboard focus, not a control in it, so the landing is read on that row. The reads it holds are
+// the Inbox's own ask reads (`GET /api/v1/inbox`).
 // SLOW(>=2s): thirty asks seeded, and the reads of the Inbox held for two seconds.
 test("the Inbox bar's Snooze with the Inbox's own read held lands while the read is out, on the row now at the snoozed rows' place, and the held read's answer moves nothing once the page has it @firefox @webkit", async ({
   page,
@@ -12793,9 +12908,11 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
   await trigger.focus();
   await page.keyboard.press("Enter");
   await page.keyboard.type("tom");
-  await expect(listOf(trigger).getByRole("option")).toHaveText(["Tomorrow"]);
+  // The Snooze list stands in a menu's place and draws each choice's digit after its words
+  // (dispatch://INFRA-2160, D5), so the option is read by the words it starts with.
+  await expect(listOf(trigger).getByRole("option")).toHaveText([/^Tomorrow/]);
   await page.keyboard.press("Enter");
-  const landing = inboxRow(page, after).getByRole("checkbox").first();
+  const landing = inboxRow(page, after);
   await expect(landing).toBeFocused({ timeout: 1_500 });
   expect(heldNow, "no read of the Inbox was out when the landing was made").toBeGreaterThan(0);
   await expect(page.locator(`[data-inbox-row="${upper}"]`)).toHaveCount(0);
@@ -12823,10 +12940,15 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
 // at 876. Chromium and Firefox show that checkbox whole by the cut alone. The same landing at 30%
 // is the row above; this one is its deeper cut, where the rows the press takes away free the most
 // space above the place.
+// INFRA-2160's R8, merged over this row by the architect's ruling of 2026-11-26T10:51Z (option
+// b): the item after the last of the rows a bulk action is on is selected and its row has the
+// keyboard focus, not a control in it. So the landing is read on the row now at the place, and
+// the least scroll by the rows' own boxes: the hand-off shows that row whole at its nearest edge
+// (`landNearest`), and the row marked last is cut by more than its checkbox is.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-28 tester pinned (e2e/playwright.config.ts).
 // SLOW(>=2s): eighty threads seeded, and one Dismiss read once the box settles.
-test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's bottom edge shows the checkbox of the row now at the place whole by the least scroll @firefox @webkit", async ({
+test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's bottom edge shows the row now at the place whole by the least scroll @firefox @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
@@ -12864,6 +12986,12 @@ test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's 
         top: own?.top ?? Number.NaN,
       };
     }, id);
+  /** The rect of the Inbox row `id` itself, the element R8's landing gives the focus to. */
+  const rowRect = (id: string) =>
+    page.evaluate((id) => {
+      const own = document.querySelector(`[data-inbox-row="${id}"]`)?.getBoundingClientRect();
+      return { bottom: own?.bottom ?? Number.NaN, top: own?.top ?? Number.NaN };
+    }, id);
   await page.goto("/?group=none");
   await expect.poll(() => page.locator("[data-inbox-row]").count()).toBeGreaterThanOrEqual(20);
   // The rows read once the poll above found the list drawn; they only name the rows marked and
@@ -12887,7 +13015,7 @@ test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's 
   await settledScrollTop(list);
   await nextFrames(page);
   const before = await readerSight();
-  const placed = await checkboxRect(upper);
+  const placed = await rowRect(upper);
   const cut = placed.bottom - before.bottom;
   await bar.getByRole("button", { name: /selected threads$/u }).focus();
   await page.keyboard.press("Enter");
@@ -12900,7 +13028,7 @@ test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's 
   // focus or the rows after this.
   const now = await readerSight();
   // Read in the same settled moment as the sight above, so it is where the press left it.
-  const landed = await checkboxRect(after);
+  const landed = await rowRect(after);
   // The focus read once, in that same settled moment: nothing moves it after the box holds still.
   const focused = await page.evaluate(
     (id) => ({
@@ -12908,20 +13036,18 @@ test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's 
         document.activeElement?.getAttribute("aria-label") ??
         document.activeElement?.tagName ??
         "nothing",
-      onMark:
-        document.activeElement ===
-        document.querySelector(`[data-inbox-row="${id}"] input[type="checkbox"]`),
+      onRow: document.activeElement === document.querySelector(`[data-inbox-row="${id}"]`),
     }),
     after
   );
   const scrolled = Math.round(now.scroll - before.scroll);
   const text =
-    `the checkbox of the row marked last was cut by ${Math.round(cut * 10) / 10} px; the focus is on ` +
-    `${focused.name}, the box scrolled ${scrolled} px, and the checkbox now at the place stands at ` +
+    `the row marked last was cut by ${Math.round(cut * 10) / 10} px; the focus is on ` +
+    `${focused.name}, the box scrolled ${scrolled} px, and the row now at the place stands at ` +
     `top ${Math.round(landed.top)} to bottom ${Math.round(landed.bottom)} in a sight from ` +
     `${Math.round(now.top)} to ${Math.round(now.bottom)}`;
   expect(
-    focused.onMark &&
+    focused.onRow &&
       landed.top >= now.top - 1 &&
       landed.bottom <= now.bottom + 1 &&
       Math.abs(scrolled) <= cut + 1,
@@ -13523,12 +13649,12 @@ test("after the Inbox bar's Snooze lands with the pointer travelling over the li
         box.querySelector(`[data-inbox-row="${id}"]`)?.getBoundingClientRect().top ?? Number.NaN;
       const step = () => {
         if (!record.on) return;
-        const landedMark = box.querySelector(
-          `[data-inbox-row="${rows.after}"] input[type="checkbox"]`
-        );
+        // R8 (merged over this row): the bar's Snooze hands the focus to the row after the
+        // marked ones (`[data-inbox-row]`), not to its checkbox.
+        const landedRow = box.querySelector(`[data-inbox-row="${rows.after}"]`);
         const barGone =
           document.querySelector('[role="toolbar"][aria-label="Selected rows"]') === null;
-        if (barGone && landedMark !== null && document.activeElement === landedMark) {
+        if (barGone && landedRow !== null && document.activeElement === landedRow) {
           const now = [box.scrollTop, top(rows.after), top(rows.reader)];
           if (record.first === null) record.first = now;
           record.last = now;
@@ -13560,7 +13686,7 @@ test("after the Inbox bar's Snooze lands with the pointer travelling over the li
   await page.waitForTimeout(1000);
   await settledScrollTop(list);
   // One read is the answer: the rows have gone, the pointer rests and the box holds still, so the
-  // record's first and last frames on the landed checkbox are final.
+  // record's first and last frames on the landed row are final.
   const seen = await page.evaluate(() => {
     const w = window as unknown as {
       __afterLanding?: { first: number[] | null; last: number[] | null; on: boolean };
@@ -13573,7 +13699,7 @@ test("after the Inbox bar's Snooze lands with the pointer travelling over the li
   const [scrollNow, landedNow, readerNow] = seen.last ?? [Number.NaN, Number.NaN, Number.NaN];
   const text =
     seen.first === null
-      ? "the focus never stood on the checkbox of the row now at the place once the bar had gone"
+      ? "the focus never stood on the row now at the place once the bar had gone"
       : `from the landing on, the box scrolled ${Math.round(scrollNow - scrollAt)} px, the landed row moved ` +
         `${Math.round(landedNow - landedAt)} px and the reader's row ${Math.round(readerNow - readerAt)} px`;
   expect(

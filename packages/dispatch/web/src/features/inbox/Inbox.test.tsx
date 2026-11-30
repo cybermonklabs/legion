@@ -56,6 +56,7 @@ import { pressMadeIn } from "../../components/focus-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
+import { userPreferenceStorageKey } from "../shell/userPreference";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { replyRow } from "../threads/replies-fixture";
 import { KEYED_SEND_ATTEMPT_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -2140,6 +2141,27 @@ async function toggleAssignee(user: UserEvent, option: RegExp) {
   await user.click(await within(listbox).findByRole("option", { name: option }));
 }
 
+/** Every scroll the page asks for from now on, by each way it has to scroll: the engine's own
+ *  nearest-edge scroll (`scrollIntoView`), and the `scrollBy` of a box or of the window, which a
+ *  least-scroll landing makes (`scrollToNearest`). Each spy passes the call on. `asked` names the
+ *  ways that were asked, so a row that reads it prints which. */
+function watchScrolls(): { asked: () => string[]; clear: () => void; restore: () => void } {
+  const spies = [
+    ["scrollIntoView", spyOn(Element.prototype, "scrollIntoView")],
+    ["a box's scrollBy", spyOn(Element.prototype, "scrollBy")],
+    ["the window's scrollBy", spyOn(window, "scrollBy")],
+  ] as const;
+  return {
+    asked: () => spies.filter(([, spy]) => spy.mock.calls.length > 0).map(([way]) => way),
+    clear: () => {
+      for (const [, spy] of spies) spy.mockClear();
+    },
+    restore: () => {
+      for (const [, spy] of spies) spy.mockRestore();
+    },
+  };
+}
+
 const ROW_HEIGHT = 200;
 
 /** A fixed geometry happy-dom lacks: rows stacked in DOM order, ROW_HEIGHT each, so a row that
@@ -3746,8 +3768,8 @@ test("the bar's Snooze keeps its rows in their band until its write lands", asyn
 });
 
 // The bar's Snooze deep in a long list folds the two rows marked into Later, the row marked last
-// among them. The row after them moves up into its place, where the reader can see it, and its
-// mark takes the focus with no scroll. The list's first row, nine rows above the window, would
+// among them. The row after them moves up into its place, where the reader can see it, and the row
+// itself takes the focus with no scroll. The list's first row, nine rows above the window, would
 // scroll the list back to its top and throw the reader's place away.
 test("a bulk Snooze deep in a long list hands the focus to the row that moves up into the place of the row marked last, with no scroll", async () => {
   const user = userEvent.setup();
@@ -3773,7 +3795,7 @@ test("a bulk Snooze deep in a long list hands the focus to the row that moves up
     await user.click(within(rowOf(marked)).getByRole("checkbox", { name: /^Select / }));
     await user.click(within(rowOf(last)).getByRole("checkbox", { name: /^Select / }));
     await screen.findByText("2 selected");
-    const landing = within(rowOf(next)).getByRole("checkbox", { name: /^Select / });
+    const landing = rowOf(next);
     const picker = screen.getByLabelText("Snooze selected asks");
     await pickIn(user, () => picker, "Tomorrow");
     await waitFor(() => expect(rowIds()).not.toContain(last));
@@ -3879,10 +3901,10 @@ function listThreads(count: number, asks: readonly InboxRow[] = []): () => void 
   };
 }
 
-// The bar's Dismiss deep in the list, over a thread the reader can see. The bar's hand-off puts
-// the focus on the mark of the row after it while the thread is still drawn. The thread goes, and
-// that row moves up into its place: the window stays where the reader put it, and is not scrolled
-// to hold the focused row where it stood.
+// The bar's Dismiss deep in the list, over a thread the reader can see. The row after it takes the
+// focus (R8: the item after the last of the rows acted on is selected and its row has the keyboard
+// focus) once the thread goes and that row moves up into its place: the window stays where the
+// reader put it, and is not scrolled to hold the focused row where it stood.
 test("a bulk Dismiss of a marked thread above the focused row leaves the window's scroll and the list's scrollTop as they were", async () => {
   const user = userEvent.setup();
   const reads = listThreads(12);
@@ -3899,12 +3921,12 @@ test("a bulk Dismiss of a marked thread above the focused row leaves the window'
     const [marked, after] = rowIds().slice(7, 9) as [string, string];
     await user.click(markOf(marked));
     await screen.findByText("1 selected");
-    const place = markOf(marked).getBoundingClientRect().top;
+    const place = shortRow(marked).getBoundingClientRect().top;
     const list = screen.getByTestId("inbox-list");
 
     await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
     await waitFor(() => expect(rowIds()).not.toContain(marked));
-    const landing = markOf(after);
+    const landing = shortRow(after);
     await waitFor(() => expect(landing).toHaveFocus());
     expect(moves.focused.at(-1)?.options).toEqual({ preventScroll: true });
     expect(landing.getBoundingClientRect().top).toBe(place);
@@ -3952,7 +3974,7 @@ test("a bulk Dismiss lets the row it is taking away go though the hand-off parke
     await waitFor(() => expect(moves.focused.map((move) => move.target)).toContain(parked));
     // The write is still out, and the rows go all the same.
     await waitFor(() => expect(rowIds()).toEqual(order.filter((id) => !marked.includes(id))));
-    const landing = markOf(order[4] as string);
+    const landing = shortRow(order[4] as string);
     await waitFor(() => expect(landing).toHaveFocus());
   } finally {
     await act(async () => {
@@ -4005,7 +4027,7 @@ test("a bulk Snooze lets the row it is taking away go though the hand-off parked
       await landed.promise;
     });
     await waitFor(() => expect(rowIds()).not.toContain(marked));
-    const landing = markOf(order[3] as string);
+    const landing = shortRow(order[3] as string);
     await waitFor(() => expect(landing).toHaveFocus());
   } finally {
     unmount();
@@ -4268,7 +4290,7 @@ test("after a refused bulk Dismiss, Clear selection lands on a row that came bac
     await screen.findByText("2 selected");
     await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
     await waitFor(() => expect(rowIds()).toEqual(order.filter((id) => !marked.includes(id))));
-    const landing = markOf(order[4] as string);
+    const landing = shortRow(order[4] as string);
     await waitFor(() => expect(landing).toHaveFocus());
 
     await act(async () => {
@@ -4297,13 +4319,77 @@ test("after a refused bulk Dismiss, Clear selection lands on a row that came bac
   }
 });
 
+// INFRA-2160, round 22 (the architect's condition (2) of 2026-11-26 14:20Z), ported by INFRA-4948's
+// R4: one bar press, one landing. The bar's Dismiss of the list's last two threads hands the reader
+// on to the list's empty message (R8), which the list draws only once the threads have gone. The
+// bar's landing holds the focus on the list's own stop while they stand, and gives it to the
+// message once the list draws it (`useLastMarkedPlace`), and the list's own hand-off gives that
+// target up to it (`paneSelection.takeHandOff`).
+test("the bar's Dismiss of the list's last threads lands the focus once, on the empty message, and never by the bar's landing and the list's own both", async () => {
+  const user = userEvent.setup();
+  const reads = listThreads(2);
+  const settle = Promise.withResolvers<{ dismissed: number }>();
+  answerInboxDismisses().mockReturnValue(settle.promise);
+  const real = HTMLElement.prototype.focus;
+  /** Each focus the page asks for from the press on: what takes it, by its name, and whether a
+   *  thread was still drawn as it was asked. */
+  const moves: { standing: boolean; to: string }[] = [];
+  let watching = false;
+  const focus = spyOn(HTMLElement.prototype, "focus").mockImplementation(function (
+    this: HTMLElement,
+    options?: FocusOptions
+  ) {
+    if (watching) {
+      moves.push({
+        standing: document.querySelector("[data-inbox-row]") !== null,
+        to: this.getAttribute("aria-label") ?? this.tagName,
+      });
+    }
+    real.call(this, options);
+  });
+  const { unmount } = renderInbox("/?group=none");
+  try {
+    await waitFor(() => expect(rowIds()).toHaveLength(2));
+    for (const id of rowIds()) await user.click(markOf(id));
+    await screen.findByText("2 selected");
+    const dismiss = screen.getByRole("button", { name: "Dismiss selected threads" });
+    act(() => dismiss.focus());
+    watching = true;
+    await user.keyboard("{Enter}");
+    const empty = await screen.findByRole("region", { name: "Inbox empty state" });
+    await waitFor(() => expect(empty).toHaveFocus());
+    // The foot's pass, the landing's own second look a microtask after it (`landNearest`), and
+    // the commits after them have all run: nothing moves the focus after this.
+    await afterFrameAndTasks();
+    expect(empty).toHaveFocus();
+    expect(
+      moves.filter(({ standing }) => !standing).map(({ to }) => to),
+      "the focus moves made once the threads had gone"
+    ).toEqual(["Inbox empty state"]);
+    expect(
+      moves.filter(({ standing }) => standing).map(({ to }) => to),
+      "the focus moves made while the threads stood"
+    ).toEqual(["Inbox list"]);
+  } finally {
+    await act(async () => {
+      settle.resolve({ dismissed: 2 });
+    });
+    unmount();
+    focus.mockRestore();
+    reads();
+  }
+});
+
 // The bar's Dismiss over two threads the reader marked and then scrolled above the window. Their
 // whole space goes, so every row after them moves up by it: the row now at the place of the row
-// marked last, and the next one, end wholly above the window. The bar's hand-off lands once the
-// threads have gone, reads each row where it then stands, and puts the focus on the mark of the
-// nearest row after that place that stands in sight, with no scroll. The window stays where it
-// was.
-test("a bulk Dismiss of marked threads that all stood above the view hands the focus to the nearest row after their place that ends in sight, and scrolls nothing", async () => {
+// marked last, and the next one, end wholly above the window. The row after the threads is the
+// item the reader goes to (R8: the item after the last of the rows acted on is selected and its
+// row has the keyboard focus), though it ends above the window, 300 to 200 px above its top: it
+// takes the focus with no scroll of the engine's own, and is then shown whole at its nearest
+// edge, the window's top, by the least scroll, those 300 px (`landNearest`), and not by the
+// engine's nearest-edge scroll, which counts the root's scroll padding. The list's own scroll
+// keeping moves the window no further.
+test("a bulk Dismiss of marked threads that all stood above the view hands the focus to the row after them, and brings that row into view", async () => {
   const user = userEvent.setup();
   const reads = listThreads(12);
   const settle = Promise.withResolvers<{ dismissed: number }>();
@@ -4323,17 +4409,12 @@ test("a bulk Dismiss of marked threads that all stood above the view hands the f
 
     await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
     await waitFor(() => expect(rowIds()).toEqual(order.filter((id) => !marked.includes(id))));
-    // The landing waits for the foot's own pass, which gives the list the room the bar's foot had
-    // back at a frame of its own (`hooks/useFootInset.ts`).
-    await afterFrameAndTasks();
-    // The two rows after the marked ones end above the window, and the third ends at its top
-    // edge and shows none of itself: the fourth, which stands at the window's top, is the nearest
-    // the reader can see.
-    const landing = markOf(order[7] as string);
+    const landing = shortRow(order[4] as string);
     await waitFor(() => expect(landing).toHaveFocus());
+    expect(moves.focused.at(-1)?.target).toBe(landing);
     expect(moves.focused.at(-1)?.options).toEqual({ preventScroll: true });
     expect(landing.getBoundingClientRect().top).toBe(0);
-    expect(window.scrollY).toBe(5 * LAID_ROW_PX);
+    expect(window.scrollY).toBe(2 * LAID_ROW_PX);
     expect(moves.scrolled.length).toBe(0);
   } finally {
     await act(async () => {
@@ -4380,14 +4461,14 @@ test("a bulk Dismiss of the last unread threads, whose going takes Mark all read
     // The upper thread is marked last, as a reader marking upward does.
     for (const id of [...marked].reverse()) await user.click(markOf(id));
     await screen.findByText("2 selected");
-    const place = markOf(marked[0] as string).getBoundingClientRect().top;
+    const place = shortRow(marked[0] as string).getBoundingClientRect().top;
 
     await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
     await waitFor(() => expect(rowIds()).toEqual(order.filter((id) => !marked.includes(id))));
     expect(document.querySelector("[data-inbox-mark-all]")).toBeNull();
     // The landing waits for the foot's own pass (`hooks/useFootInset.ts`).
     await afterFrameAndTasks();
-    const landing = markOf(order[8] as string);
+    const landing = shortRow(order[8] as string);
     await waitFor(() => expect(landing).toHaveFocus());
     expect(window.scrollY).toBe(5 * LAID_ROW_PX - MARK_ALL_LINE);
     expect(landing.getBoundingClientRect().top).toBe(place);
@@ -4398,6 +4479,64 @@ test("a bulk Dismiss of the last unread threads, whose going takes Mark all read
     });
     unmount();
     moves.restore();
+    laidOut();
+    reads();
+  }
+});
+
+// The bar's Dismiss over the list's last thread, which the reader marked and left below the
+// window, 800 to 900 px down a 768 px window. No row stands after it, so the row before it, 700
+// to 800 px down, takes the focus (R8: the item after the last of the rows acted on, else the
+// nearest before it), and no row the press takes away stands above it, so it is shown whole at
+// once: the window's bottom edge cuts it by 32 px, and the hand-off scrolls those 32 px, the least
+// scroll to the window's own edge (`landNearest`), as the selection bar's own landing does. The
+// engine's nearest-edge scroll (`scrollIntoView`) counts the root's `scroll-padding-bottom`, 80 px
+// below 1280 px (`styles.css`), and would carry the row 80 px further up than the cut. happy-dom
+// scrolls nothing, so the stub below scrolls the window as an engine does under that padding.
+test("the row before a bulk Dismiss of the list's last thread, cut by the window's bottom edge by less than the root's scroll padding, is shown whole by the cut alone", async () => {
+  const user = userEvent.setup();
+  const reads = listThreads(12);
+  const settle = Promise.withResolvers<{ dismissed: number }>();
+  answerInboxDismisses().mockReturnValue(settle.promise);
+  // Three rows above the window: the eleventh row stands 700 to 800 px down it, and the twelfth,
+  // the one dismissed, 800 to 900 px.
+  const laidOut = layRowsDown(3 * LAID_ROW_PX);
+  /** The root's `scroll-padding-bottom` below 1280 px (`styles.css`). */
+  const paddingPx = 80;
+  const padded = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
+    this: Element
+  ) {
+    const edge = window.innerHeight - paddingPx;
+    const { bottom } = this.getBoundingClientRect();
+    if (bottom > edge) window.scrollBy({ top: bottom - edge });
+  });
+  const { unmount } = renderInbox("/?group=none");
+  try {
+    await waitFor(() => expect(rowIds()).toHaveLength(12));
+    const [before, dismissed] = rowIds().slice(10, 12) as [string, string];
+    await user.click(markOf(dismissed));
+    await screen.findByText("1 selected");
+    const landing = shortRow(before);
+    const cut = landing.getBoundingClientRect().bottom - window.innerHeight;
+    expect(cut).toBeGreaterThan(0);
+    expect(cut).toBeLessThan(paddingPx);
+
+    await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
+    await waitFor(() => expect(rowIds()).not.toContain(dismissed));
+    await waitFor(() => expect(landing).toHaveFocus());
+    await waitFor(() => expect(window.scrollY).not.toBe(3 * LAID_ROW_PX));
+    // The landing's own second look, a microtask after it (`landNearest`), and the commits after
+    // it have all run: nothing moves the window after this.
+    await afterFrameAndTasks();
+    expect(window.scrollY).toBe(3 * LAID_ROW_PX + cut);
+    expect(landing.getBoundingClientRect().bottom).toBe(window.innerHeight);
+    expect(landing).toHaveFocus();
+  } finally {
+    await act(async () => {
+      settle.resolve({ dismissed: 1 });
+    });
+    unmount();
+    padded.mockRestore();
     laidOut();
     reads();
   }
@@ -4610,9 +4749,9 @@ test("a bulk Snooze that lands with the pointer on a row below the marked rows l
 // and the rows it took stay drawn in their band after the write, while the hand-off still waits for
 // them. The rows marked stood above the window, so the hand-off parked the focus on the list's own
 // stop, and the row under the pointer is the one the anchor keeps. Once the pointer rests, the rows
-// go, and the rows after them move up into their place, the one under the pointer with them: the
-// window is not scrolled to hold that row where it stood.
-test("a bulk Snooze that lands while the pointer travels over the list lets the rows it took go once the pointer rests, with no scroll", async () => {
+// go, and the anchor lets them go with no scroll of its own: the one scroll is R8's landing
+// bringing the row after them to the window's top.
+test("a bulk Snooze that lands while the pointer travels over the list lets the rows it took go once the pointer rests, and only the landing scrolls", async () => {
   const user = userEvent.setup();
   const rows = Array.from({ length: 12 }, (_, index) =>
     inboxIssue(`ask-${index + 1}`, `CORE-${index + 1}`, `Question ${index + 1}?`)
@@ -4628,10 +4767,11 @@ test("a bulk Snooze that lands while the pointer travels over the list lets the 
   const getAsk = mockAskReads(rows);
   // Five rows above the window: the third and the fourth, which the reader marks, among them.
   const laidOut = layRowsDown(5 * LAID_ROW_PX);
+  const scrolled = spyOn(window, "scrollBy");
   const { unmount } = renderInbox("/?group=waiting-on");
   try {
     await screen.findByText("Question 12?");
-    const [marked, last, , , , , resting] = rowIds().slice(2, 9) as [
+    const [marked, last, nextRow, , , , resting] = rowIds().slice(2, 9) as [
       string,
       string,
       string,
@@ -4668,14 +4808,22 @@ test("a bulk Snooze that lands while the pointer travels over the list lets the 
     );
     await waitFor(() => expect(screen.getByTestId("inbox-list")).toHaveFocus());
     expect(rowIds()).toContain(last);
+    scrolled.mockClear();
 
     // The pointer rests, and the rows go.
     await waitFor(() => expect(rowIds()).not.toContain(last));
+    const after = shortRow(nextRow);
+    await waitFor(() => expect(after).toHaveFocus());
     expect(rowIds()).not.toContain(marked);
-    expect(row.getBoundingClientRect().top).toBe(before - 2 * LAID_ROW_PX);
-    expect(window.scrollY).toBe(5 * LAID_ROW_PX);
+    // The list's anchor let the snoozed rows go with no scroll of its own: the one scroll is R8's
+    // landing bringing the row after them, 300 px above the window once they went, to its top.
+    expect<readonly unknown[]>(scrolled.mock.calls).toEqual([[{ top: -3 * LAID_ROW_PX }]]);
+    expect(after.getBoundingClientRect().top).toBe(0);
+    expect(row.getBoundingClientRect().top).toBe(before + LAID_ROW_PX);
+    expect(window.scrollY).toBe(2 * LAID_ROW_PX);
   } finally {
     unmount();
+    scrolled.mockRestore();
     laidOut();
     getAsk.mockRestore();
     getInbox.mockRestore();
@@ -6275,6 +6423,96 @@ test("?item= naming a row in the folded Later band opens the band and selects it
   }
 });
 
+// A link is no press of the reader's: the band an address opens for the row it names is opened
+// for this view alone, and the folds the reader keeps in their browser stay as they left them.
+// Their own press on the band's toggle acts on the band as it is drawn, and writes what it leaves.
+test("?item= naming a row in a band the reader folded opens the band for this view and leaves their stored folds alone, and their own fold press writes them", async () => {
+  const user = userEvent.setup();
+  const narrow = widenToReadingPane();
+  const stored = userPreferenceStorageKey("alice", "inbox.folded-groups");
+  const kept = JSON.stringify({ priority: ["later"] });
+  window.localStorage.setItem(stored, kept);
+  const open = inboxIssue("ask-a", "CORE-1", "Which approach?");
+  const later = inboxIssue("ask-later", "CORE-2", "Which format?", { snoozed_until: soon() });
+  const rows = [open, later];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  const { unmount } = renderInbox("/?item=ask-later");
+  const toggle = () => screen.getByRole("button", { name: /^Later \(1\)/ });
+
+  try {
+    await screen.findByTestId("inbox-pane");
+    // A folded band renders no rows at all, so the row being there is the band being open.
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-later"]));
+    expect(selectedIds()).toEqual(["ask-later"]);
+    expect(toggle()).toHaveAttribute("aria-expanded", "true");
+    expect(window.localStorage.getItem(stored)).toBe(kept);
+
+    // The reader's press folds the band they see open, and the folds they keep say so.
+    await user.click(toggle());
+    await waitFor(() => expect(toggle()).toHaveAttribute("aria-expanded", "false"));
+    expect(rowIds()).toEqual(["ask-a"]);
+    expect(window.localStorage.getItem(stored)).toBe(kept);
+    // And the next opens it, which they keep too.
+    await user.click(toggle());
+    await waitFor(() => expect(toggle()).toHaveAttribute("aria-expanded", "true"));
+    expect(rowIds()).toEqual(["ask-a", "ask-later"]);
+    expect(window.localStorage.getItem(stored)).toBe(JSON.stringify({ priority: [] }));
+  } finally {
+    unmount();
+    narrow();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+    window.localStorage.removeItem(stored);
+  }
+});
+
+// Beside the reading column the list keeps the selected row in the reader's sight as `j` walks it
+// (`pane-selection.ts`), at its nearest edge by the least scroll, against the window's and each
+// box's visible edges (`scrollToNearest`), the rule the selection bar lands by. Here the eighth
+// row stands 700 to 800 px down a 768 px window, so `j` onto it from the seventh scrolls the
+// window by the 32 px the window's bottom edge cuts it by, and the focus stays where the reader
+// had it.
+test("j onto a row the window's bottom edge cuts, beside the reading column, shows that row whole by the cut alone", async () => {
+  const user = userEvent.setup();
+  const narrow = widenToReadingPane();
+  const rows = Array.from({ length: 12 }, (_, index) =>
+    inboxIssue(`ask-${index + 1}`, `CORE-${index + 1}`, `Question ${index + 1}?`)
+  );
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  const laidOut = layRowsDown(0);
+  const { unmount } = renderInbox("/?group=none");
+  try {
+    await screen.findByTestId("inbox-pane");
+    const order = rowIds();
+    const [seventh, eighth] = order.slice(6, 8) as [string, string];
+    const cut = shortRow(eighth).getBoundingClientRect().bottom - window.innerHeight;
+    expect(cut).toBeGreaterThan(0);
+    await user.click(shortRow(seventh));
+    await waitFor(() => expect(selectedIds()).toEqual([seventh]));
+    expect(window.scrollY).toBe(0);
+    const focused = document.activeElement;
+
+    await user.keyboard("j");
+    await waitFor(() => expect(selectedIds()).toEqual([eighth]));
+    await afterFrameAndTasks();
+    expect(window.scrollY).toBe(cut);
+    expect(shortRow(eighth).getBoundingClientRect().bottom).toBe(window.innerHeight);
+    expect(document.activeElement).toBe(focused);
+  } finally {
+    unmount();
+    laidOut();
+    narrow();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
 test("j and k move the selection down and up the list, the address following each step", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
@@ -6717,7 +6955,7 @@ test("in the reading column, a question withdrawn under the reader's focus hands
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const getAsk = mockAskReads([first, second]);
   const getIssue = mockIssueReads();
-  const scrolls = spyOn(Element.prototype, "scrollIntoView");
+  const scrolls = watchScrolls();
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -6742,9 +6980,9 @@ test("in the reading column, a question withdrawn under the reader's focus hands
     await user.paste("Only on a cold start, and only back to the last lease.");
     await afterFrameAndTasks();
     expect(draft).toHaveFocus();
-    // The opening selection keeps its row in sight (`pane-selection.ts`); what follows is the
-    // loss, which scrolls nothing.
-    scrolls.mockClear();
+    // The opening selection, which the settling effect hands to the first row, scrolls nothing
+    // either (`pane-selection.ts`); what follows is the loss, which scrolls nothing.
+    scrolls.clear();
 
     // The server withdraws the question the reader is answering: it leaves the list, its own
     // read says it is closed, and the card swaps to its record with the focus in its form.
@@ -6761,7 +6999,7 @@ test("in the reading column, a question withdrawn under the reader's focus hands
 
     expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
     expect(document.activeElement?.closest("[data-inbox-row]") ?? null).toBeNull();
-    expect(scrolls).not.toHaveBeenCalled();
+    expect(scrolls.asked()).toEqual([]);
 
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
@@ -6769,7 +7007,7 @@ test("in the reading column, a question withdrawn under the reader's focus hands
   } finally {
     view.unmount();
     narrow();
-    scrolls.mockRestore();
+    scrolls.restore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
@@ -7161,6 +7399,124 @@ test("the keys act on the selected row and the pane: Enter, 1-9, x, h and Escape
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
+  }
+});
+
+test("the Inbox's range keys", async () => {
+  const user = userEvent.setup();
+  const rows = [
+    inboxIssue("ask-a", "CORE-1", "Which approach?"),
+    inboxIssue("ask-b", "CORE-2", "Which format?"),
+    inboxIssue("ask-c", "CORE-3", "Which owner?"),
+  ];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const rangeKeys = (scope: string) =>
+    appKeymap
+      .describe()
+      .filter(
+        (entry) =>
+          entry.scope === scope &&
+          ["select-range", "next-in-range", "previous-in-range"].includes(entry.id)
+      )
+      .map((entry) => [entry.id, entry.keys]);
+  const page = renderInbox();
+  try {
+    await screen.findByText("Which owner?");
+    const status = document.querySelector('[data-inbox-selection-count][role="status"]');
+    expect(status).toBeInTheDocument();
+    expect(status).toBeEmptyDOMElement();
+    expect(rangeKeys("inbox")).toEqual([
+      ["select-range", ["Shift+X"]],
+      ["next-in-range", ["Shift+J"]],
+      ["previous-in-range", ["Shift+K"]],
+    ]);
+
+    // Below the column's width the keys act on the focused row, and no row holds the focus: each
+    // of the three marks nothing, moves no hand and sets no anchor.
+    expect(document.activeElement).toBe(document.body);
+    await user.keyboard("{Shift>}X{/Shift}{Shift>}J{/Shift}{Shift>}K{/Shift}");
+    expect(document.activeElement).toBe(document.body);
+    expect(screen.queryByRole("toolbar", { name: "Selected rows" })).not.toBeInTheDocument();
+    expect(
+      screen.getAllByRole("checkbox").filter((box) => (box as HTMLInputElement).checked)
+    ).toEqual([]);
+    // With no anchor, a shift-click marks its own row alone.
+    await user.keyboard("{Shift>}");
+    await user.click(markOf("ask-c"));
+    await user.keyboard("{/Shift}");
+    await screen.findByText("1 selected");
+    expect(markOf("ask-c")).toHaveFocus();
+    expect(
+      screen
+        .getAllByRole("checkbox")
+        .filter((box) => (box as HTMLInputElement).checked)
+        .map((box) => box.closest("[data-inbox-row]")?.getAttribute("data-inbox-row"))
+    ).toEqual(["ask-c"]);
+
+    // With a row in hand, `x` and the three range keys apply, and the palette, which reads the
+    // Inbox's scope (it offers `f`), offers none of the four.
+    shortRow("ask-a").focus();
+    const rangeAndMark = ["select", "select-range", "next-in-range", "previous-in-range"];
+    expect(
+      appKeymap
+        .describe()
+        .filter((entry) => entry.scope === "inbox" && rangeAndMark.includes(entry.id))
+        .map((entry) => [entry.id, entry.enabled])
+    ).toEqual([
+      ["select", true],
+      ["select-range", true],
+      ["next-in-range", true],
+      ["previous-in-range", true],
+    ]);
+    const offered = appKeymap
+      .actions()
+      .filter((action) => action.scope === "inbox")
+      .map((action) => action.id);
+    expect(offered).toContain("search");
+    expect(offered.filter((id) => rangeAndMark.includes(id))).toEqual([]);
+
+    await user.keyboard("{Shift>}X{/Shift}");
+    expect(status).toHaveTextContent("3 rows selected");
+    expect(screen.getAllByText("3 selected")).toHaveLength(1);
+    await user.keyboard("{Shift>}J{/Shift}");
+    expect(status).toHaveTextContent("2 rows selected");
+    expect(shortRow("ask-b")).toHaveFocus();
+    await user.keyboard("{Shift>}K{/Shift}");
+    expect(status).toHaveTextContent("3 rows selected");
+    expect(shortRow("ask-a")).toHaveFocus();
+  } finally {
+    page.unmount();
+  }
+
+  // The drawer registers the three range keys in its dialog scope.
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const drawer = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <Inbox filter={{}} keymapScope={DIALOG_SCOPE} onFilterChange={() => {}} pane={false} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await screen.findByText("Which owner?");
+    expect(rangeKeys(DIALOG_SCOPE)).toEqual([
+      ["select-range", ["Shift+X"]],
+      ["next-in-range", ["Shift+J"]],
+      ["previous-in-range", ["Shift+K"]],
+    ]);
+    await user.click(markOf("ask-a"));
+    await user.keyboard("{Shift>}");
+    await user.click(markOf("ask-c"));
+    await user.keyboard("{/Shift}");
+    expect(screen.getByRole("toolbar", { name: "Selected rows" })).toHaveTextContent("3 selected");
+    expect(markOf("ask-c")).toHaveFocus();
+  } finally {
+    drawer.unmount();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
   }
 });
 
@@ -8774,7 +9130,9 @@ test("a bulk snooze of the selected row keeps the list and the picker the reader
 // pick's press through its write. The write lands past the pick's own frame and task, as a server
 // slower than a frame keeps it, and the bar goes with the rows it snoozed: that going is the pick's
 // doing, so the focus goes to the row that moves up into the place of the row marked last, as it
-// does in the narrow list, and never to the body.
+// does in the narrow list, and never to the body. INFRA-2160's R8, merged over this case: that row
+// is the item after the last of the snoozed rows, which is selected and takes the keyboard focus
+// on the row itself, not on its mark.
 test("a bulk Snooze that lands after its pick's frame, at the reading column's width, hands the focus to the row now at the place of the row marked last, never the body", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
@@ -8815,7 +9173,8 @@ test("a bulk Snooze that lands after its pick's frame, at the reading column's w
     });
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-d"]));
     expect(screen.queryByRole("toolbar", { name: "Selected rows" })).not.toBeInTheDocument();
-    await waitFor(() => expect(markOf("ask-d")).toHaveFocus());
+    await waitFor(() => expect(shortRow("ask-d")).toHaveFocus());
+    expect(selectedIds()).toEqual(["ask-d"]);
   } finally {
     unmount();
     narrow();
@@ -8823,6 +9182,104 @@ test("a bulk Snooze that lands after its pick's frame, at the reading column's w
     getInbox.mockRestore();
     getIssue.mockRestore();
     snoozeAsk.mockRestore();
+  }
+});
+
+/** How tall `layRowsInBox` draws each row and its mark. */
+const BOX_ROW_PX = 100;
+
+/** Lays the Inbox's rows down the list's own box, as happy-dom does not, for the list beside the
+ *  reading column: the box, `list`, stands from the window's top to `height` and clips what
+ *  overflows it, and each row and its mark are `BOX_ROW_PX` tall, in the order the list draws
+ *  them, less the box's `scrollTop`. The box's `scrollTop` starts at 0, and its `scrollBy` moves
+ *  it. Every other element keeps happy-dom's own box. Answers the box's scroll, and the function
+ *  that gives happy-dom its own boxes back. */
+function layRowsInBox(
+  list: HTMLElement,
+  height: number
+): { restore: () => void; top: () => number } {
+  let top = 0;
+  list.style.overflowY = "auto";
+  Object.defineProperty(list, "scrollTop", {
+    configurable: true,
+    get: () => top,
+    set: (value: number) => {
+      top = value;
+    },
+  });
+  list.scrollBy = ((options: ScrollToOptions) => {
+    top += options.top ?? 0;
+  }) as typeof list.scrollBy;
+  const real = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (this === list) return new DOMRect(0, 0, 600, height);
+    const row = this.matches('[data-inbox-row], input[type="checkbox"]')
+      ? this.closest("[data-inbox-row]")
+      : null;
+    if (row === null) return real.call(this);
+    const index = [...document.querySelectorAll("[data-inbox-row]")].indexOf(row);
+    return new DOMRect(0, index * BOX_ROW_PX - top, 600, BOX_ROW_PX);
+  });
+  return { restore: () => rect.mockRestore(), top: () => top };
+}
+
+// Beside the column, the bar's Dismiss over two threads the reader marked, the upper one last,
+// with its row cut by 30 px at the bottom edge of the list's own box, where the bar stands over the
+// list from `sm` up. The press selects the row after the marked ones in the commit the bar goes in
+// (R8), while the marked rows still stand above it, and the selection's keeping of its row in sight
+// scrolled the box to that row there in #4304: by the height of the two rows past the cut once they
+// had gone, 162 px at 1440x900 (`e2e/table-controls.e2e.ts`, builds Job `infra-2160-r22-l-qs6mx`).
+// The bar's hand-off lands that row instead, once the rows have gone and the foot's pass has given
+// the list back the room the bar took: the row takes the focus where the row marked last stood,
+// and is shown whole by the cut alone (`landNearest`).
+test("beside the column the bar's Dismiss with the row marked last cut at the list box's foot gives the row after the marked ones the focus and scrolls the box by that cut alone", async () => {
+  const user = userEvent.setup();
+  const narrow = widenToReadingPane();
+  const reads = listThreads(12);
+  const settle = Promise.withResolvers<{ dismissed: number }>();
+  answerInboxDismisses().mockReturnValue(settle.promise);
+  const { unmount } = renderInbox("/?group=none");
+  let laidOut: { restore: () => void; top: () => number } | undefined;
+  try {
+    await screen.findByTestId("inbox-pane");
+    await waitFor(() => expect(rowIds()).toHaveLength(12));
+    // The box ends 700 px down the window.
+    const box = layRowsInBox(screen.getByTestId("inbox-list"), 700);
+    laidOut = box;
+    const order = rowIds();
+    const [upper, lower, after] = order.slice(7, 10) as [string, string, string];
+    for (const id of [lower, upper]) await user.click(markOf(id));
+    await screen.findByText("2 selected");
+    // The box scrolled 70 px: the upper row stands at 630 to 730, cut by 30 px at the box's foot.
+    act(() => {
+      screen.getByTestId("inbox-list").scrollTop = 70;
+    });
+    const cut = shortRow(upper).getBoundingClientRect().bottom - 700;
+    expect(cut).toBe(30);
+
+    await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
+    await waitFor(() =>
+      expect(rowIds()).toEqual(order.filter((id) => id !== upper && id !== lower))
+    );
+    const landing = shortRow(after);
+    await waitFor(() => expect(landing).toHaveFocus());
+    // The foot's pass, the landing's own second look a microtask after it (`landNearest`), and
+    // the commits after it have all run: nothing moves the box after this.
+    await afterFrameAndTasks();
+    expect(landing).toHaveFocus();
+    expect(selectedIds()).toEqual([after]);
+    expect(box.top()).toBe(70 + cut);
+    expect(landing.getBoundingClientRect().bottom).toBe(700);
+  } finally {
+    await act(async () => {
+      settle.resolve({ dismissed: 2 });
+    });
+    unmount();
+    laidOut?.restore();
+    narrow();
+    reads();
   }
 });
 
@@ -8875,7 +9332,7 @@ test("at the reading column's width the list box keeps its own overflow-anchor n
 
     await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
     await waitFor(() => expect(rowIds()).not.toContain(marked));
-    await waitFor(() => expect(markOf(after)).toHaveFocus());
+    await waitFor(() => expect(shortRow(after)).toHaveFocus());
     await afterFrameAndTasks();
     await afterFrameAndTasks();
     // The hold turned the box's anchoring off, and the release gave it back the value and the
@@ -10203,14 +10660,16 @@ test("on a phone, Filter opened from Inbox options nests in its panel: a press i
 });
 
 /** Where the focus rests: the page's body, else what holds it - a row's mark, or the control by
- *  its label - and the row it stands in. */
+ *  its label, or the row itself - and the row it stands in. */
 function focusPlace(): string {
   const focused = document.activeElement;
   if (!(focused instanceof HTMLElement) || focused === document.body) return "the body";
   const row = focused.closest<HTMLElement>("[data-inbox-row]")?.dataset.inboxRow;
-  const what = focused.matches('input[type="checkbox"]')
-    ? "the mark"
-    : (focused.getAttribute("aria-label") ?? focused.tagName);
+  const what = focused.matches("[data-inbox-row]")
+    ? "the row"
+    : focused.matches('input[type="checkbox"]')
+      ? "the mark"
+      : (focused.getAttribute("aria-label") ?? focused.tagName);
   return row === undefined ? what : `${what} of ${row}`;
 }
 
@@ -10274,8 +10733,8 @@ async function snoozeMarkedCardsOnAPhone(
 // marked row: it takes nothing but the hold, and the bar's pick stays the cause
 // (`components/focus-place.ts`'s `holds`, which reads the list the bar stands over for that case
 // alone). So once the write lands and the bar goes with the two cards, the focus goes where the
-// pick alone puts it: on the mark of the card now at the place of the card marked last, the card
-// after the two. Were the second press the reader's next act, it would end the pick's press, the
+// pick alone puts it: on the card after the two. Were the second press the reader's next act,
+// it would end the pick's press, the
 // bar's going would be nobody's doing, and the focus would be left on the body.
 test("on a phone, a second press on a marked card's held Snooze while the bar's Snooze is out lands where the pick alone lands", async () => {
   const landed: Record<string, string> = {};
@@ -10290,9 +10749,9 @@ test("on a phone, a second press on a marked card's held Snooze while the bar's 
     }
   );
   expect(landed).toEqual({
-    "a click on the held Snooze, then Enter": "the mark of ask-d",
-    "a double click on the held Snooze": "the mark of ask-d",
-    "no second press": "the mark of ask-d",
+    "a click on the held Snooze, then Enter": "the row of ask-d",
+    "a double click on the held Snooze": "the row of ask-d",
+    "no second press": "the row of ask-d",
   });
 });
 
@@ -10639,12 +11098,12 @@ for (const [host, column] of LIST_WIDTHS) {
       return { before, last, letGo, next, other };
     }
 
-    /** Waits until the focus has landed on the mark of the row `id`, and is still there a frame
-     *  and two tasks on. */
+    /** Waits until the focus has landed on row `id` itself, and is still there a frame and two
+     *  tasks on. */
     async function landsOn(id: string): Promise<void> {
-      await waitFor(() => expect(focusPlace()).toBe(`the mark of ${id}`));
+      await waitFor(() => expect(focusPlace()).toBe(`the row of ${id}`));
       await afterFrameAndTasks();
-      expect(focusPlace()).toBe(`the mark of ${id}`);
+      expect(focusPlace()).toBe(`the row of ${id}`);
     }
 
     // Owed, parked: the bar goes while the press's rows are still drawn. The focus its going
@@ -10680,8 +11139,8 @@ for (const [host, column] of LIST_WIDTHS) {
     });
 
     // Landed: once the press's rows have gone and the foot's pass has run, the landing is made
-    // once, on the mark of the row now at the place of the row marked last, with no scroll.
-    test("Landed: once the two rows have gone, the focus lands once on the mark of the row now at their place, with no scroll", async () => {
+    // once, on the row after the two, with no scroll.
+    test("Landed: once the two rows have gone, the focus lands once on the row after them, with no scroll", async () => {
       const user = userEvent.setup();
       const held = await owedDismiss(user);
       const from = held.focused.length;
@@ -10953,7 +11412,7 @@ for (const [host, column] of LIST_WIDTHS) {
       const held = await owedDismiss(user);
       await user.keyboard("{Shift>}");
       await held.letGo();
-      await waitFor(() => expect(focusPlace()).toBe(`the mark of ${held.next}`));
+      await waitFor(() => expect(focusPlace()).toBe(`the row of ${held.next}`));
       await user.keyboard("{/Shift}");
     });
 
@@ -11077,17 +11536,15 @@ for (const [host, column] of LIST_WIDTHS) {
       });
     }
 
-    // The landing a going owes after a wheel is chosen from what the reader sees after that wheel,
-    // so it never scrolls back to where they scrolled away from. The bar's Snooze is held over the
-    // two rows, and the reader's wheel over the remembered mark of the row marked last scrolls the
-    // window on past them and the row after them. Once the write lands and the two rows go with the
-    // bar, the landing is made on the first row after the place that the reader can see, or, with
-    // no row in sight, on the list's own stop, and the row at the place stays above the window.
+    // The bar's Snooze is held over two rows. The reader's wheel over the remembered mark of
+    // the row marked last scrolls the window past those rows and the row after them. Once the
+    // write lands and the two rows go with the bar, the row after them takes the focus and is
+    // shown whole by the least scroll, even if no row was in sight.
     test.each([
       ["a row after the place in sight", 6 * LAID_ROW_PX],
       ["no row in sight", 40 * LAID_ROW_PX],
     ] as const)(
-      "Remembered: a wheel over the remembered mark of the row marked last that scrolls the window past it, with %s, lands from the sight after the wheel and scrolls nothing back",
+      "Remembered: a wheel over the remembered mark of the row marked last that scrolls the window past it, with %s, still lands on the row after the acted rows",
       async (_sight, by) => {
         const user = userEvent.setup();
         const held = await heldSnooze(user);
@@ -11101,17 +11558,8 @@ for (const [host, column] of LIST_WIDTHS) {
         expect(focusPlace()).toBe(`the mark of ${held.last}`);
         await held.letGo();
         expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull();
-        await waitFor(() => expect(focusPlace()).not.toBe("the body"));
-        await afterFrameAndTasks();
-        // The first row the reader can see now, the place and every row before it standing above
-        // the window.
-        const inSight = rowIds().find((id) => markOf(id).getBoundingClientRect().top >= 0);
-        if (inSight === undefined) {
-          expect(document.activeElement === screen.getByTestId("inbox-list")).toBe(true);
-        } else {
-          expect(focusPlace()).toBe(`the mark of ${inSight}`);
-        }
-        expect(markOf(held.next).getBoundingClientRect().bottom).toBeLessThanOrEqual(0);
+        await landsOn(held.next);
+        expect(shortRow(held.next).getBoundingClientRect().top).toBe(0);
       }
     );
   });
@@ -11132,10 +11580,9 @@ function focusedInboxRowOf(element: Element): string {
 // held 100 ms as a hand holds it, on the upper marked card's held Snooze, and the engine leaves
 // the focus on the body after it, as WebKit does after a click on a button. The press takes
 // nothing but the hold, and the bar's pick stays the cause: once the write lands and the bar goes
-// with the two cards, the focus goes where the pick alone puts it, on the mark of the card now at
-// the place of the card marked last.
+// with the two cards, the focus goes where the pick alone puts it, on the card after them.
 test("on a phone, a press held 100 ms on a marked card's held Snooze, which leaves the focus on the body, counts as the bar's, and the focus lands where the pick alone lands", async () => {
   expect(
     await snoozeMarkedCardsOnAPhone((_user, held) => pressFor100ms(held, null, "pointerup"))
-  ).toBe("the mark of ask-d");
+  ).toBe("the row of ask-d");
 });
