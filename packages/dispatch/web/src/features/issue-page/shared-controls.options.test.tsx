@@ -4487,7 +4487,8 @@ test("inside NoTooltips Approve pressed by Enter keeps the focus until the appro
         expectRefusedHoldingFocus(approve);
       } else {
         // The write stopped pending as it landed, before its read, and Approve kept the focus.
-        expect(heldNotDisabled(approve, "Approve")).toBe(false);
+        expect(approve.hasAttribute("aria-disabled")).toBe(false);
+        expect(approve.hasAttribute("disabled")).toBe(false);
         expect(document.activeElement).toBe(approve);
       }
 

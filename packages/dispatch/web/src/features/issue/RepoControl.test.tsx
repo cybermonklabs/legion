@@ -15,6 +15,7 @@ import { listOf, openList, pick, pickNamed, rows, textBoxes } from "../../__test
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type { Issue, IssueDetails, IssueSummary, Project } from "../../api/types";
+import { NoTooltips } from "../issue-page/NoTooltips";
 import { RepoControl } from "./RepoControl";
 
 const issue: Issue = {
@@ -372,6 +373,44 @@ test("RepoControl sends the clear alone when a repository was typed first", asyn
   }
 });
 
+test("RepoControl's pattern compiles as a browser compiles it", () => {
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <NoTooltips>
+        <RepoControl issueKey="CORE-1" project="CORE" repo={null} resolvedRepo="acme/widgets" />
+      </NoTooltips>
+    </QueryClientProvider>
+  );
+  try {
+    const box = screen.getByLabelText(REPOSITORY);
+    const compiled = new RegExp(`^(?:${box.getAttribute("pattern") ?? ""})$`, "v");
+    // Each list keeps the names the pattern got wrong.
+    const held = [
+      "acme/widgets",
+      "Sjawhar/.knives-ledger",
+      "mona-cat_octo/hello--world",
+      "artofcode-/x",
+    ];
+    const notHeld = [
+      "acme gadgets",
+      "x/..",
+      "x/.",
+      "-bad/x",
+      "own%er/x",
+      `owner/${"a".repeat(101)}`,
+    ];
+    expect(held.filter((name) => !compiled.test(name))).toEqual([]);
+    expect(notHeld.filter((name) => compiled.test(name))).toEqual([]);
+  } finally {
+    view.unmount();
+    listProjects.mockRestore();
+  }
+});
+
 // A typo belongs in the list, not in a 400 a round trip later: the control reads `owner/name`
 // itself, writes nothing, and keeps the list open with what was typed for the reader to correct.
 test("RepoControl refuses a value that is not owner/name without writing it", async () => {
@@ -381,7 +420,7 @@ test("RepoControl refuses a value that is not owner/name without writing it", as
     const list = await openList(user, REPOSITORY);
     const panel = list.parentElement as HTMLElement;
     await chooseTyped(user, "acme gadgets");
-    expect(within(panel).getByText(NOT_OWNER_NAME)).toBeTruthy();
+    expect(await within(panel).findByRole("alert")).toHaveTextContent(NOT_OWNER_NAME);
     expect(patchIssue).not.toHaveBeenCalled();
     expect(searchBox().value).toBe("acme gadgets");
     expect(searchBox()).toHaveFocus();
@@ -395,6 +434,7 @@ test("RepoControl refuses a value that is not owner/name without writing it", as
     );
     expect(screen.queryByRole("listbox", { name: `${REPOSITORY} options` })).toBeNull();
     expect(screen.queryByText(NOT_OWNER_NAME)).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   } finally {
     unmount();
     patchIssue.mockRestore();
@@ -441,7 +481,7 @@ test("RepoControl refuses a name GitHub could hold no repository at", async () =
     const panel = list.parentElement as HTMLElement;
     for (const typed of ["x/..", "x/.", "-bad/x", "own%er/x", `owner/${"a".repeat(101)}`]) {
       await chooseTyped(user, typed);
-      expect(within(panel).getByText(NOT_OWNER_NAME)).toBeTruthy();
+      expect(await within(panel).findByRole("alert")).toHaveTextContent(NOT_OWNER_NAME);
       expect(searchBox().value).toBe(typed);
     }
     expect(patchIssue).not.toHaveBeenCalled();
@@ -459,6 +499,7 @@ test("RepoControl refuses a name GitHub could hold no repository at", async () =
       )
     );
     expect(screen.queryByText(NOT_OWNER_NAME)).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     // An owner GitHub serves that its sign-up form would refuse a new account - a doubled
     // hyphen, a hyphen at the end, a managed user's `_<shortcode>` - names a repository the
     // server takes, so the list takes it too.

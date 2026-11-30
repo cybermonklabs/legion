@@ -31,6 +31,7 @@ import {
 import {
   answerAskSnoozes,
   answerInboxDismisses,
+  answerInboxReads,
   answerIssuePatches,
 } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -84,6 +85,7 @@ import {
   soon,
 } from "./inbox-page-fixture";
 import type { InboxRoute } from "./inbox-route";
+import { MARK_ALL_STOPPED_TEXT } from "./mark-all";
 import { SnoozeControl } from "./SnoozeControl";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -2321,9 +2323,8 @@ test("an address naming somebody who has never signed in lists nothing and refus
 
 // What `AssigneeFilter.test.tsx` proved of this control before the Inbox drew it inside its own
 // filter panel (INFRA-3135): the words its trigger says, when the people are read, how its rows
-// are ordered and detailed, and that a filter read from the address survives a people list that
-// never arrives. What `MultiSelect`'s own test already proves of every searchable control - that
-// the search narrows the rows and says so when nothing matches - is not repeated here.
+// are ordered and detailed, how the search finds Unassigned, and that a filter read from the
+// address survives a people list that never arrives.
 
 /** Opens the assignee control if it is shut, and hands its trigger back. */
 async function openAssignee(user: UserEvent): Promise<HTMLElement> {
@@ -2401,6 +2402,9 @@ test("the assignee options list Unassigned first, then the logins, and detail th
     // first. Unassigned reads 0: the two rows nobody holds or was handed fall to their project's
     // default assignee (`FIXTURE_PROJECT_DEFAULT`), as the server's third step puts them.
     expect(await assigneeOptionTexts()).toEqual(["Unassigned0", "aliceyou · 1", "bob1"]);
+
+    await user.type(screen.getByRole("combobox", { name: "Search people" }), "unas");
+    expect(await assigneeOptionTexts()).toEqual(["Unassigned0"]);
   } finally {
     unmount();
     listUsers.mockRestore();
@@ -4399,6 +4403,26 @@ test("a bulk Dismiss of the last unread threads, whose going takes Mark all read
     unmount();
     moves.restore();
     laidOut();
+    reads();
+  }
+});
+
+test("Inbox shows an alert when Mark all read is stopped", async () => {
+  const reads = listThreads(1);
+  answerInboxReads().mockRejectedValue(
+    new NetworkError("/api/v1/me/inbox/read", new TypeError("Failed to fetch"))
+  );
+  const { queryClient, unmount } = renderInbox("/?group=none");
+  try {
+    const markAll = await screen.findByRole("button", { name: "Mark all read" });
+    jest.useFakeTimers();
+    await userOnFakeClock().click(markAll);
+    await stopTheLateWrite(queryClient);
+
+    expect(screen.getByRole("alert").textContent).toBe(MARK_ALL_STOPPED_TEXT);
+  } finally {
+    realClock();
+    unmount();
     reads();
   }
 });
