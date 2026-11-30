@@ -414,7 +414,7 @@ func newDocumentSocketRig(t *testing.T, heartbeat time.Duration) *documentSocket
 		Membership: &identity.Membership{People: rig.people, Sessions: rig.sessions, SignIn: flow, Rule: identity.GroupRule{Group: "dispatch-members"}},
 	}
 	broker := events.NewBroker()
-	rig.documents = docs.New(docs.Deps{Store: database, Events: broker, Identity: person, Settle: time.Hour})
+	rig.documents = docs.New(docs.Deps{Store: database, Request: storetest.Request(t, database), Events: broker, Identity: person, Settle: time.Hour})
 	t.Cleanup(func() { _ = rig.documents.Shutdown(context.Background()) })
 	rig.lookups = newHeartbeatLookups(person, heartbeat)
 	stores := testDeps(t, database)

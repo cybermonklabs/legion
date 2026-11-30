@@ -644,7 +644,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	// The room is served as a page's socket reaches it, signed in with the cookie, on the traced
 	// pool, by a document service of the test's own: the test server's names no identity for its
 	// sockets.
-	documents := docs.New(docs.Deps{Store: traced, Identity: cookies, Settle: 20 * time.Millisecond})
+	documents := docs.New(docs.Deps{Store: traced, Request: storetest.Request(t, traced), Identity: cookies, Settle: 20 * time.Millisecond})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
 	sockets := &servedSockets{finished: make(map[string]chan struct{})}
 	roomServer := httptest.NewServer(sockets.serve(documents.ServeHTTP))

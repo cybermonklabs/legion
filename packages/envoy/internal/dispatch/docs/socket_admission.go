@@ -222,8 +222,9 @@ func socketRoom(r *http.Request) string {
 // The document's issue is read under the viewer of the person the caller signed in as, on the
 // request store (readAdmittedIssue, plan D11), so row security decides what the read finds, as it
 // does for every route: a document the person does not see reads as a room nobody holds, 404, and
-// a viewer that cannot be read is refused 503. A service with no request store reads the issue on
-// the system store.
+// a viewer that cannot be read is refused 503. A service built with no request store
+// (Deps.Request) refuses every socket 500 there, since the system store would read the issue as
+// the table owner, whom no policy holds.
 //
 // Before it loads anything the socket takes its places under the caps, a connection's
 // (reserveConnection) and its room's (reserveRoom), and a socket that cannot take either is
@@ -277,6 +278,11 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	issue, err := s.readAdmittedIssue(r.Context(), actor.ID, room)
+	if errors.Is(err, errNoRequestStore) {
+		s.log().Error("dispatch: refused a document socket", "room", room, "error", err)
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
 	if errors.Is(err, errViewerUnread) {
 		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
 		return
@@ -596,14 +602,19 @@ func (s *Service) requestActor(r *http.Request) (model.Actor, error) {
 // ServeHTTP refuses 503: the room may be one the person reads.
 var errViewerUnread = errors.New("read what the person sees")
 
-// readAdmittedIssue is a document socket's admission read of room's issue (readIssue). With a
-// request store it reads on that store under the viewer of person, a browser at its sign-in
-// (model.BrowserActor), resolved on the system store (access.Resolve), so a document person does not
-// see reads as no row, as a room nobody holds does; a viewer that cannot be read is
-// errViewerUnread. With none, it reads on the system store, as before projects could be private.
+// errNoRequestStore is readAdmittedIssue's answer on a service built with no request store
+// (Deps.Request), which ServeHTTP refuses 500: the admission reads its room under the person's
+// viewer on the request store, and no other store reads it under any policy.
+var errNoRequestStore = errors.New("docs: a document socket's admission reads its room on the request store (Deps.Request), and this service has none")
+
+// readAdmittedIssue is a document socket's admission read of room's issue (readIssue), on the
+// request store under the viewer of person, a browser at its sign-in (model.BrowserActor),
+// resolved on the system store (access.Resolve), so a document person does not see reads as no
+// row, as a room nobody holds does; a viewer that cannot be read is errViewerUnread. A service
+// with no request store reads nothing and answers errNoRequestStore.
 func (s *Service) readAdmittedIssue(ctx context.Context, person, room string) (issueRead, error) {
 	if s.request == nil {
-		return s.readIssue(ctx, s.queryFrom(ctx), room)
+		return issueRead{}, errNoRequestStore
 	}
 	viewer, err := access.Resolve(ctx, s.store.Pool, model.BrowserActor(person))
 	if err != nil {

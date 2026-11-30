@@ -77,7 +77,11 @@ var embeddingProjectKeyFillRetry = 5 * time.Minute
 // shutdown is not a failure, since ctx ending is how every background pass stops. The one
 // failure it does not try again on is the progress row not being there to read - the row gone,
 // or the table it lives in gone (progressRowGone) - which is the loop's third way out.
+//
+// It is the server's own work, so it marks ctx as such (store.WithSystemWork): the request store's
+// statements under it run on the system pool whatever context its caller hands it (plan D3).
 func RunEmbeddingProjectKeyFill(ctx context.Context, database *store.Store, leases duty.Leases) {
+	ctx = store.WithSystemWork(ctx)
 	for {
 		finished, gone := false, false
 		duty.Exclusive(ctx, nil, leases, embeddingProjectKeyFillLease, time.Time{}, 0, func(ctx context.Context) {

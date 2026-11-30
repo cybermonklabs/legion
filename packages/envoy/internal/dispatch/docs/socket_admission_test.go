@@ -197,6 +197,37 @@ func TestASocketNamingADocumentByAnotherSpellingOfItsIdIsRefused(t *testing.T) {
 	}
 }
 
+// A document socket's admission reads its room under the person's viewer on the service's request
+// store (Deps.Request), and a service built with none refuses every socket 500 before the upgrade,
+// loading no room: the system store would read the room as the table owner, whom no policy holds.
+// The same browser opening the same document on a service with a request store is admitted, so the
+// refusal is the missing store's.
+func TestAServiceWithNoRequestStoreRefusesEveryDocumentSocket(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "Shared.")
+	_, admitting := newTestServiceInstance(t, database)
+	admitSocket(t, admitting.URL, artifactID, "a socket on a service with a request store")
+
+	service := New(Deps{Store: database, Events: events.NewBroker(), Identity: headerIdentity(database), Origins: testOrigins, Settle: time.Hour})
+	testcleanup.Add(t, func() {
+		if err := service.Shutdown(context.Background()); err != nil {
+			t.Errorf("shutdown document service: %v", err)
+		}
+	})
+	server := newTestServer(t, service)
+	connection, response, err := documentDialer(t).Dial(socketURL(server.URL, artifactID), http.Header{"X-Dispatch-User": []string{"alice"}})
+	if connection != nil {
+		leaveDocument(connection)
+	}
+	if err == nil || response == nil || response.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("a socket on a service with no request store: response=%v err=%v, want it refused 500 before the upgrade", response, err)
+	}
+	if rooms := service.ResidentRooms(); len(rooms) != 0 {
+		t.Errorf("the service with no request store holds the rooms %v after it refused the socket, want none", rooms)
+	}
+}
+
 // A socket's admission refuses a room outside the Proof schema, which it decides by rendering the
 // document. A warm room has already been rendered by its update observer after every update, so
 // its verdict is known and the open renders nothing; a cold open renders the document it loads
@@ -496,6 +527,7 @@ func TestConcurrentSocketOpensStayWithinTheCapsAndAreRefusedWith503(t *testing.T
 		database := storetest.Open(t)
 		service := New(Deps{
 			Store:             database,
+			Request:           storetest.Request(t, database),
 			Events:            events.NewBroker(),
 			Identity:          headerIdentity(database),
 			Origins:           testOrigins,
@@ -655,6 +687,7 @@ func TestAPreloadOfferedWhileTheRoomLoadsIsReleasedAtThatLoad(t *testing.T) {
 	store.armed.Store(true)
 	service := New(Deps{
 		Store:       database,
+		Request:     storetest.Request(t, database),
 		Persistence: store,
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),

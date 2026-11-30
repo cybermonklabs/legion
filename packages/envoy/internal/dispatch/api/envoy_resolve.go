@@ -17,13 +17,13 @@ import (
 )
 
 // Dispatch's Envoy listener client is a cross-service HTTP call bounded only by its five
-// second timeout (internal/dispatch/envoy/client.go), and each Dispatch process serves every
-// request it takes from its own pool of store.systemPoolSize connections. A listener call made
-// while a transaction is open therefore holds one of them - and the rows that transaction
-// locked, which the other processes' requests wait on too - for as long as the listener takes
-// to answer, so that many concurrent ones empty the pool and stall every unrelated Dispatch
-// request until the listener replies. A listener restart, which happens on every listener
-// deploy, is enough to trigger it.
+// second timeout (internal/dispatch/envoy/client.go), and each Dispatch process runs the
+// statements of every request it takes on its own request pool of store.requestPoolSize
+// connections. A listener call made while a transaction is open therefore holds one of them - and
+// the rows that transaction locked, which the other processes' requests wait on too - for as long
+// as the listener takes to answer, so that many concurrent ones empty the pool and stall every
+// unrelated Dispatch request until the listener replies. A listener restart, which happens on
+// every listener deploy, is enough to trigger it.
 //
 // So no listener call runs with a transaction or a pooled connection held, and this file is
 // the one place the shape is spelled, for that call and for any other slow read a write
