@@ -1,13 +1,15 @@
 // Package refstest holds what the tests of refs and of other packages read of refs and no code of
 // refs reads: the node kinds refs.BacklinkCounts answers for (BacklinkKinds), the count's
 // statement as refs.backlinkCountSQL wrote it at main 16d6d3e2ae80, for the shapes the issue read
-// sends (Main16d6d3e2BacklinkCountSQL), the oracle and the slow control of the count's tests, and
-// the issue's own count as it wrote it at 63ade0de7ec2 (Base63ade0deBacklinkCountSQL), the oracle
-// of the count kept in the background. It is an ordinary package rather than a _test.go file
-// because Go cannot share test-only code across packages, and it imports nothing of refs, so
-// refs's own tests can import it: refs's TestRefstestBacklinkKindsAreTheArmTablesKinds holds the
-// copy of the kinds kept here to refs's own table, and TestTheOracleIsTheBaseStatement the base's
-// statement to refs's own.
+// sends (Main16d6d3e2BacklinkCountSQL), the oracle and the slow control of the count's tests, the
+// issue's own count as it wrote it at 63ade0de7ec2 (Base63ade0deBacklinkCountSQL), the oracle of
+// the count kept in the background, and the checks that hold that count's stored counts to it
+// (RequireBacklinkCountsAreQ), which each package whose writers write what the count reads runs.
+// It is an ordinary package rather than a _test.go file because Go cannot share test-only code
+// across packages, and it imports nothing of refs, so refs's own tests can import it: what of refs
+// a check reads through, it takes from its caller (BacklinkReads), refs's
+// TestRefstestBacklinkKindsAreTheArmTablesKinds holds the copy of the kinds kept here to refs's
+// own table, and TestTheOracleIsTheBaseStatement the base's statement to refs's own.
 //
 // Main's statement at 16d6d3e2 plays two parts. For api's TestBacklinkCountEqualsTodaysStatement
 // and TestIssueReadAnswerUnchangedInEveryForm it is the oracle every later count is held to. For

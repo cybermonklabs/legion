@@ -2601,6 +2601,19 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				}
 			})
 		},
+		"DISPATCH_TEST_BACKLINK_WORKER": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_BACKLINK_WORKER": "0"}); !boot.BacklinkWorkerOff {
+				t.Error("DISPATCH_TEST_BACKLINK_WORKER=0: BacklinkWorkerOff false")
+			}
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_BACKLINK_WORKER": "1"}); boot.BacklinkWorkerOff {
+				t.Error("DISPATCH_TEST_BACKLINK_WORKER=1: BacklinkWorkerOff true")
+			}
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.BacklinkWorkerOff {
+				t.Error("unset: BacklinkWorkerOff true")
+			}
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_BACKLINK_WORKER": "off"}, `DISPATCH_TEST_BACKLINK_WORKER="off" (expected 0 or 1)`)
+			refusedWith(t, map[string]string{"DISPATCH_TEST_BACKLINK_WORKER": "0"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_BACKLINK_WORKER")
+		},
 	}
 	for _, row := range settings {
 		test, ok := cases[row.Name]

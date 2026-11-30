@@ -1,0 +1,127 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+)
+
+// The test hooks of the issue's backlink count kept in the background: mounted by routes() only
+// when Deps.TestHooksEnabled is set, for the checks that time a write beside a held count and a
+// write that appends no event. Each acts on the process its call lands on.
+
+// backlinkClaimHoldInput is the body of POST /api/v1/_test/backlink-claim-hold and of POST
+// /api/v2/_test/backlink-claim-hold.
+type backlinkClaimHoldInput struct {
+	Issue string `json:"issue" required:"true"`
+}
+
+// holdBacklinkCount is POST /api/v1/_test/backlink-claim-hold: it arms the hold of this process's
+// next count of the issue (refs.HoldBacklinkCount), marks the issue so the process's mark loop
+// counts it next, and answers 204 once that count stands at the hold, holding the issue's claim row
+// and its part rows in its open transaction, so a second connection's `for update nowait` of either
+// fails until DELETE of the same path lets it go. A request that ends before the count stands
+// there disarms the hold.
+func (s *server) holdBacklinkCount(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	var input backlinkClaimHoldInput
+	if err := decodeJSONTestHook(r, &input); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if input.Issue == "" {
+		writeError(w, r, apicode.InvalidJSON, "issue names the issue whose count the hook holds")
+		return
+	}
+	hold, err := refs.HoldBacklinkCount(input.Issue)
+	if errors.Is(err, refs.ErrBacklinkCountHeld) {
+		writeError(w, r, apicode.PauseArmed, err.Error())
+		return
+	}
+	if err != nil {
+		writeError(w, r, apicode.TestHookFailed, err.Error())
+		return
+	}
+	ctx := r.Context()
+	if err := s.markBacklinkIssue(ctx, input.Issue); err != nil {
+		refs.ReleaseBacklinkCount()
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	select {
+	case <-hold.Standing():
+		w.WriteHeader(http.StatusNoContent)
+	case <-ctx.Done():
+		refs.ReleaseBacklinkCount()
+	}
+}
+
+// markBacklinkIssue leaves a mark of issue, in a transaction of the shared pool, as the sweep and
+// the repairs mark an issue (backlink_mark_issues).
+func (s *server) markBacklinkIssue(ctx context.Context, issue string) error {
+	tx, err := s.deps.Store.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, `select public.backlink_mark_issues(array[$1::text], 'claim-hold')`, issue); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// releaseBacklinkCount is DELETE /api/v1/_test/backlink-claim-hold: the count the hold holds goes
+// on to its commit, and a hold no count reached yet is disarmed.
+func (s *server) releaseBacklinkCount(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	refs.ReleaseBacklinkCount()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// reindexOwedText is POST /api/v1/_test/reindex-owed: the background drains' re-index of a
+// comment's, an ask's or an issue message's text (refs.ReindexOwed), run once at the call, on the
+// oldest such source the first of the queues that owes one lists, so a check can time a write of
+// what the backlink count reads that appends no event.
+func (s *server) reindexOwedText(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	ctx := r.Context()
+	for _, queue := range []refs.OwedQueue{refs.BlockGrammarOwed, refs.RefsGrammarOwed, refs.RefsFormsOwed} {
+		owed, err := refs.ListOwed(ctx, s.deps.Store.Pool, queue, reindexOwedTextListed)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		for _, source := range owed {
+			switch source.Kind {
+			case "comment", "ask", "message":
+			default:
+				continue
+			}
+			indexed, err := refs.ReindexOwed(ctx, s.deps.Store.Pool, source, s.deps.Origins)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if !indexed {
+				writeError(w, r, apicode.TestHookFailed, "a write moved the "+source.Kind+" "+source.ID+" the hook listed; call it again")
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	}
+	writeError(w, r, apicode.NotFound, "no queue owes a comment, an ask or an issue message an index of its text")
+}
+
+// reindexOwedTextListed is how many rows of each queue reindexOwedText lists to find a source of
+// a text among the documents and scopes the queue also holds.
+const reindexOwedTextListed = 100

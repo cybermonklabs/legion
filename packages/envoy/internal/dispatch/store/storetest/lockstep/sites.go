@@ -82,6 +82,10 @@ var storeWriteCallSites = map[string]string{
 	// node write it holds for its cause (PlanUncaused, QueueNodes), then the event and the gone
 	// statement in one batch, appendCausingEvent).
 	"api/artifact_removal.go#removeArtifact": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+	// The test hook that restates one node's visibility (POST /api/v1/_test/node-visibility): a
+	// write of one node already stored, with no event, then the visibility attribute it states,
+	// in one batch (graphstore.Write), and no other row.
+	"api/route_api_v1_~test_node-visibility+post.go#setNodeVisibility": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	// The seed's comments, with their author's person node and each comment's authored_by
 	// tuple, which its one batch write states as a seeded database's own writer, the session
 	// nodes of the followers its ask batch copies, and its issues', asks' and messages' nodes,
