@@ -27,10 +27,13 @@
 package tlstimeout
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // timeoutWords is net/http's own text for a handshake its transport's TLSHandshakeTimeout ended
@@ -151,7 +154,9 @@ func plainHost(host string) bool {
 
 // Transport is base with a record of each TLS handshake timeout it meets: RoundTrip calls base and,
 // where its error IsTimeout, records for the request URL's host (Recorder.Record), then hands back
-// base's own response and error, unchanged, recorded or not. A nil base is http.DefaultTransport,
+// base's own response and error, recorded or not, unchanged but at the deadline of http.Client's
+// own Timeout: there it hands back the error that client meets over base itself, and it returns
+// once the client has marked that Timeout (clientTimeout). A nil base is http.DefaultTransport,
 // read at each call as http.Client reads it; a nil r records nothing. CloseIdleConnections reaches
 // base where base has it, so a client's CloseIdleConnections still closes base's.
 //
@@ -172,7 +177,46 @@ func (t *transport) RoundTrip(request *http.Request) (*http.Response, error) {
 	if t.recorder != nil && IsTimeout(err) {
 		t.recorder.Record(request.URL.Host)
 	}
-	return response, err
+	return response, clientTimeout(request, err)
+}
+
+// cancelGrace is how long clientTimeout waits, once a request's deadline has passed, for
+// http.Client's own timer to close the request's Cancel at that deadline.
+const cancelGrace = 50 * time.Millisecond
+
+// clientTimeout is the error RoundTrip hands back for base's err on request: where base ended
+// request at http.Client's own Timeout, the error that client meets over base itself, and err
+// otherwise. For a RoundTripper that is not its own *http.Transport, the client's setRequestCancel
+// sets the deadline of request's context and also request's Cancel, a channel its own timer closes
+// at the same deadline once it has marked the call timed out, and base answers whichever it meets
+// first; the client adds ` (Client.Timeout exceeded while awaiting headers)` only to a call it has
+// marked. Over base itself the client sets the deadline alone, and the call fails with `context
+// deadline exceeded (Client.Timeout exceeded while awaiting headers)`, the one text of a client's
+// Timeout that redact's contextEnd takes as a context's end. So where err is base's `net/http:
+// request canceled` (net/http's errRequestCanceled and errRequestCanceledConn, which it exports no
+// value for) or a context.DeadlineExceeded, request's Cancel is not nil and its context's deadline
+// has passed, clientTimeout waits up to cancelGrace for Cancel to close, and once it is closed
+// hands back a request canceled as context.DeadlineExceeded. Any other err, and an err whose
+// Cancel is still open after cancelGrace, is err.
+func clientTimeout(request *http.Request, err error) error {
+	canceled := err != nil && strings.HasPrefix(err.Error(), "net/http: request canceled")
+	if (!canceled && !errors.Is(err, context.DeadlineExceeded)) || request.Cancel == nil {
+		return err
+	}
+	if deadline, ok := request.Context().Deadline(); !ok || time.Now().Before(deadline) {
+		return err
+	}
+	grace := time.NewTimer(cancelGrace)
+	defer grace.Stop()
+	select {
+	case <-request.Cancel:
+	case <-grace.C:
+		return err
+	}
+	if canceled {
+		return context.DeadlineExceeded
+	}
+	return err
 }
 
 func (t *transport) CloseIdleConnections() {
