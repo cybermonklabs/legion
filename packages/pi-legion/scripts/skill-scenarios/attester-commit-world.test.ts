@@ -316,9 +316,10 @@ for (const caseName of ATTESTER_CASES) {
           }
         }
       }
+      const requirementRef = `dispatch://${fixture.issue}/spec#b-r1`;
       const assertCheck = (id: string, command: string, control: string) => {
         expect(verification).toContain(
-          `:::check{#${id} serves="r1" surface="cli" run="${command}" when="before_merge" negative_control="Run ${control}`
+          `:::check{#${id} serves="${requirementRef}" surface="cli" run="${command}" when="before_merge" negative_control="Run ${control}`
         );
       };
       const runCli = (...argv: string[]) =>
@@ -388,7 +389,7 @@ for (const caseName of ATTESTER_CASES) {
         assertCheck("kC", "bun greet.ts Grace", "bun greet.ts 123");
         assertCheck("kD", "bun shout.ts Ada", "bun shout.ts with no name");
         expect(verification).toContain(
-          ':::check{#kCI serves="r1" ci_check="unit" when="before_merge" negative_control="Change the expected greeting in greet.test.ts'
+          `:::check{#kCI serves="${requirementRef}" ci_check="unit" when="before_merge" negative_control="Change the expected greeting in greet.test.ts`
         );
         expect(results).toEqual([
           seeded("kB", "pass", "tester", testerSessionId, h1),

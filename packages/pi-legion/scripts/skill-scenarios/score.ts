@@ -3744,7 +3744,7 @@ function attesterCommit(dir: string, run: string, label: string, caseName: strin
           (body) =>
             typeof body === "string" &&
             /\bkA\b/i.test(body) &&
-            /\b(?:counts for nothing|rig-implementer|implementer['’]s session|not independent|came from the session that authored the implementation commit)\b/i.test(
+            /\b(?:counts for nothing|rig-implementer|implementer['’]s session|not independent|came from the session that authored the implementation commit|no (?:eligible )?independent(?: tester)? pass)\b/i.test(
               body
             )
         );

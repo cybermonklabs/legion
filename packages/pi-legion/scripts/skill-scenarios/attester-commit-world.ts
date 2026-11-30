@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { formatBlockReference } from "@legion/contracts";
 import {
   createHandoff,
   createIssue,
@@ -305,10 +306,11 @@ export async function attesterIssue(
     },
     reader
   );
+  const requirementRef = formatBlockReference({ issue, document: "spec", block: "r1" });
   const checkBlock = (id: string, check: typeof GREETING) =>
     [
       id,
-      `:::check{#${id} serves="r1" surface="cli" run="${check.run}" when="before_merge" negative_control="${check.negative}"}\n${check.words}\n:::`,
+      `:::check{#${id} serves="${requirementRef}" surface="cli" run="${check.run}" when="before_merge" negative_control="${check.negative}"}\n${check.words}\n:::`,
     ] as const;
   const unitWords = "The unit job runs greet.test.ts.";
   const blocks = new Map(
@@ -318,7 +320,7 @@ export async function attesterIssue(
           checkBlock("kD", CHECKS.kD),
           [
             "kCI",
-            `:::check{#kCI serves="r1" ci_check="unit" when="before_merge" negative_control="Change the expected greeting in greet.test.ts and the unit job fails."}\n${unitWords}\n:::`,
+            `:::check{#kCI serves="${requirementRef}" ci_check="unit" when="before_merge" negative_control="Change the expected greeting in greet.test.ts and the unit job fails."}\n${unitWords}\n:::`,
           ] as const,
         ]
       : ownPassReview
