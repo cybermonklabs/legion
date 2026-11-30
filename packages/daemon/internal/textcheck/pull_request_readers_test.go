@@ -46,7 +46,9 @@ const (
 	// its task's own.
 	itsBranch pullRequestClass = "the row of its own branch"
 	// itsNumber is the row of the pull request number a merge-forward or merge-queue message
-	// carries.
+	// carries (record.MergeForwardMessage.PullRequest), or the second read of a conflicting head
+	// reads again (record.ConflictConfirm.Number, the outbox's conflictConfirm), whichever task's it
+	// is.
 	itsNumber pullRequestClass = "the number its message names"
 	// itsFact is the row of the pull request number a fact names, among the rows of each task of the
 	// issue (record.Store.TaskPullRequests).
@@ -116,6 +118,8 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestAReadmittedOrphanCarriesEachTasksPullRequest"},
 	{file: "internal/api/handoff_position.go", fn: "server.handoffPosition"}: {reads: []string{"TaskPullRequestRows"}, class: itsAgent, part: "P5",
 		test: "TestACompletionsKeyNamesItsTasksPhase"},
+	{file: "internal/daemon/conflict_confirm.go", fn: "outbox.conflictConfirm"}: {reads: []string{"TaskPullRequestRows"}, class: itsNumber, part: "P5",
+		test: "TestAConflictSecondReadRowReadsTheHeadAgain"},
 	{file: "internal/daemon/issue_reads.go", fn: "issueRecord"}: {reads: []string{"TaskPullRequestRows"}, class: itsRead, part: "P5",
 		test: "TestTheReadJudgesTheNamedTaskElseTheImplementersElseTheOneThatMerges"},
 	{file: "internal/daemon/pull_request_reads.go", fn: "workflowRuntime.openRecord"}: {reads: []string{"PullRequestRowOnBranch"}, class: itsBranch, part: "P5",

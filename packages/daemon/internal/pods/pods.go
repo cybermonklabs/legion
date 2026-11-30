@@ -269,7 +269,7 @@ func StoppedColumn(key, generation string) string {
 // AgentWaitersColumn is RunningColumn's read of the tasks of the run in the state running whose
 // step waits for its agent (plan_tasks.step_wait is agent) instead, the step that has waited
 // longest first: by the moment its wait began (plan_tasks.step_wait_since), then by task id
-// (record's AgentWaiter).
+// (record's AgentWaiters, which AgentWaiter reads, and IssuesWithAgentWaiters).
 func AgentWaitersColumn(key, generation string) string {
 	return stepsColumn(key, generation, `t.state = 'running' and t.step_wait = 'agent'`, `t.step_wait_since, t.task`)
 }

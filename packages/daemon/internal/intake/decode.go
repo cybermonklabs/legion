@@ -881,17 +881,13 @@ func decodePullRequest(repository ghrepo.Repository, raw map[string]json.RawMess
 	updatedAt, _ := rawTimestamp(raw, "updated_at")
 	switch action {
 	case "opened", "reopened":
-		// A reopened pull request is open again, recorded as when it opened. The repository its head
-		// lives in (head_repo, GitHub's head.repo.full_name) goes with it, empty where the event names
-		// none: the workflow refuses the pull request only where that names another repository than
-		// the event's own (PullRequestOpened.HeadRepo).
+		// A reopened pull request is open again, recorded as when it opened.
 		if sha == "" {
 			return nil, nil
 		}
 		url, _ := rawString(raw, "url")
-		headRepo, _ := rawString(raw, "head_repo")
-		return PullRequestOpened{Repo: repo, Number: number, Branch: branch, HeadSHA: sha, HeadRepo: headRepo, Base: base, Body: body, URL: url,
-			UpdatedAt: updatedAt, Reopened: action == "reopened"}, nil
+		return PullRequestOpened{Repo: repo, Number: number, Branch: branch, HeadSHA: sha, Base: base, Body: body, URL: url, UpdatedAt: updatedAt,
+			Reopened: action == "reopened"}, nil
 	case "synchronize":
 		if sha == "" {
 			return nil, nil

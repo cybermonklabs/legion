@@ -426,7 +426,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	}
 	s.issue.Hold, s.issue.Status = nil, status
 	moved := s.issue
-	begun := stepStart{report: startReport(moved, record.PhaseRow{}, pr), reason: reason, from: phase.Held, movedBack: true}
+	begun := record.WaitedStart{StartReport: startReport(moved, record.PhaseRow{}, pr), StartReason: reason, StepWaitFrom: phase.Held, StartMovedBack: true}
 	if len(open) > 0 {
 		at, err := e.standingPart(ctx, tx, s)
 		if err != nil {
@@ -436,7 +436,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 			"tree", issue.Tree, "task", s.walk.Task, "act", "task_restarted", "from", from, "holds", first, "reason", reason)
 		waiting := s
 		waiting.issue.Phase = from
-		return e.awaitChildren(ctx, tx, waiting, childrenHold{Start: first, Task: begun.task(moved, at), Cause: reason, Open: open})
+		return e.awaitChildren(ctx, tx, waiting, childrenHold{Start: first, Task: startTaskOf(begun, moved, at), Cause: reason, Open: open})
 	}
 	if _, err := e.putScope(ctx, tx, &s); err != nil {
 		return err

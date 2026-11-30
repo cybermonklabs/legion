@@ -143,7 +143,7 @@ func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string
 	// The base the list answer names goes with it, so a record found this way has the base its
 	// reads of the merge state follow on (followOnBase) even when the detail read after it fails.
 	fact := intake.PullRequestOpened{Repo: repo, Number: pull.Number, Branch: branch, Base: pull.Base.Ref, HeadSHA: pull.Head.SHA,
-		HeadRepo: pull.HeadRepository(), Body: pull.Body, URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt, Reopened: pr != nil && pr.Number == pull.Number}
+		Body: pull.Body, URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt, Reopened: pr != nil && pr.Number == pull.Number}
 	eventID := fmt.Sprintf("opened-read:%s:%s:%s#%d:%d", w.dispatchProject, w.bootID, repo, pull.Number, time.Now().UnixNano())
 	if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID, fact, w.handlers...); err != nil {
 		return nil, fmt.Errorf("apply the open pull request %s#%d read from GitHub: %w", repo, pull.Number, err)
@@ -168,13 +168,30 @@ func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string
 // per-issue read reaches it where the pass once did: an implementer's completion queues the read
 // of its own task's pull request (handoffCompleted), and the daemon's start reads every issue whose
 // implementer completed with no pull request recorded (readIssuesAtStart). A task in any other
-// phase, a held one, or one whose record lets the implementation move, is told nothing. The event
-// id names the issue's generation and the handoff commit, so the architect is told once per
-// handoff commit, whichever read finds it, and again only for a completion at another commit. A
-// failed apply is logged, and the next read of the issue tells it.
+// phase, a held one, or one whose record lets the implementation move, is told nothing, and only
+// then is the implementer's handoff commit read, in a read-only transaction of its own: an
+// implementer that has recorded no handoff commit is told nothing either. The event id names the
+// issue's generation and the handoff commit, so the architect is told once per handoff commit,
+// whichever read finds it, and again only for a completion at another commit. A failed apply is
+// logged, and the next read of the issue tells it.
 func (w *workflowRuntime) tellMissing(ctx context.Context, recorded issueRecords, pr *record.PullRequest) {
-	issue, commit := *recorded.issue, recorded.handoff
-	if !recorded.implementing() || record.LetsImplementationMove(pr) || commit == "" {
+	if !recorded.implementing() || record.LetsImplementationMove(pr) {
+		return
+	}
+	issue := *recorded.issue
+	var rows []record.PhaseRow
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		rows, err = w.records.Phases(ctx, tx, issue.Key)
+		return err
+	}); err != nil {
+		if ctx.Err() == nil {
+			w.log.Warn("read the phases of an issue GitHub lists no open pull request for", "issue", issue.Key, "error", err)
+		}
+		return
+	}
+	commit := record.PhaseRowOf(rows, claim.RoleImplementer).HandoffCommit
+	if commit == "" {
 		return
 	}
 	branch := recorded.branch
@@ -190,16 +207,14 @@ func (w *workflowRuntime) tellMissing(ctx context.Context, recorded issueRecords
 // issueRecords is what the reads of an issue's pull requests read of its record, in one
 // transaction (issueRecord): the issue, nil where it is not recorded; the task of its plan at its
 // generation whose pull request the per-issue read judges, its branch (record.PlanTask.BranchOf)
-// and whether it has one (judgedTask); whether the issue has plan rows at its generation; its
-// implementer's handoff commit; and each pull request of the issue, by task, as its row alone
-// (record.Store.TaskPullRequestRows).
+// and whether it has one (judgedTask); whether the issue has plan rows at its generation; and each
+// pull request of the issue, by task, as its row alone (record.Store.TaskPullRequestRows).
 type issueRecords struct {
 	issue   *record.Issue
 	task    string
 	branch  string
 	judged  bool
 	planned bool
-	handoff string
 	prs     []record.PullRequest
 }
 
@@ -209,19 +224,11 @@ func (r issueRecords) pullRequest() *record.PullRequest {
 	if !r.judged {
 		return nil
 	}
-	return r.find(func(pr record.PullRequest) bool { return pr.Task == r.task && (r.planned || pr.Branch == r.branch) })
-}
-
-// numbered is the issue's pull request numbered number, whichever task's it is, nil for none.
-func (r issueRecords) numbered(number int) *record.PullRequest {
-	return r.find(func(pr record.PullRequest) bool { return pr.Number == number })
-}
-
-func (r issueRecords) find(match func(record.PullRequest) bool) *record.PullRequest {
-	if at := slices.IndexFunc(r.prs, match); at >= 0 {
-		return &r.prs[at]
+	at := slices.IndexFunc(r.prs, func(pr record.PullRequest) bool { return pr.Task == r.task && (r.planned || pr.Branch == r.branch) })
+	if at < 0 {
+		return nil
 	}
-	return nil
+	return &r.prs[at]
 }
 
 // implementing says whether the task the per-issue read judges stands in implementing: for an issue
@@ -259,14 +266,31 @@ func judgedTask(stored *record.StoredPlan, implementer record.PhaseRow, named st
 	return stored.TaskOf(merging)
 }
 
+// implementerDecides says whether the implementer's phases row can change what judgedTask answers
+// for stored and named, so that issueRecord reads the phases rows only where it can. judgedTask
+// answers before it reads the row where stored is nil (the zero task) and where a task is named
+// (TaskOf(named)). Otherwise it answers TaskOf(StepTask), StepTask being the task the row names
+// ("" for no row, read as the zero row), where the plan holds that task, and else TaskOf(merging),
+// merging being the task that merges ("" where no one task does). Where every task of the plan is
+// merging - a plan of one task that merges, or a plan of none - TaskOf finds a task only for
+// merging, so each row, and no row, is answered TaskOf(merging). So the row decides only where the
+// plan holds a task other than the one that merges, as a plan of several tasks does.
+func implementerDecides(stored *record.StoredPlan, named string) bool {
+	if stored == nil || named != "" {
+		return false
+	}
+	merging, _ := stored.MergingTask()
+	return slices.ContainsFunc(stored.Tasks, func(task record.PlanTask) bool { return task.Task != merging })
+}
+
 // issueRecord is key's records as the reads of its pull requests read them (issueRecords), in one
 // transaction, for the task named (judgedTask; "" for the task the record judges): what the
 // per-issue read and the merge-state ladder read before they read GitHub (issuePullRequest,
-// readMergeState, readBase), and what the second read of a conflict reads before it acts (outbox's
-// conflictConfirm). The pull requests are their rows alone (record.Store.TaskPullRequestRows),
-// with none of what they remember of their settled heads: each caller reads their columns to
-// decide what to read of GitHub and builds the facts it applies from them, and none writes the
-// record back.
+// readMergeState, readBase). The implementer's phases row is read only where it can change the
+// task judged (implementerDecides). The pull requests are their rows alone
+// (record.Store.TaskPullRequestRows), with none of what they remember of their settled heads: each
+// caller reads their columns to decide what to read of GitHub and builds the facts it applies from
+// them, and none writes the record back.
 func issueRecord(ctx context.Context, pool *store.Pool, records record.Store, key, named string) (issueRecords, error) {
 	var read issueRecords
 	if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -278,13 +302,16 @@ func issueRecord(ctx context.Context, pool *store.Pool, records record.Store, ke
 		if err != nil {
 			return err
 		}
-		rows, err := records.Phases(ctx, tx, key)
-		if err != nil {
-			return err
+		var implementer record.PhaseRow
+		if implementerDecides(stored, named) {
+			rows, err := records.Phases(ctx, tx, key)
+			if err != nil {
+				return err
+			}
+			implementer = record.PhaseRowOf(rows, claim.RoleImplementer)
 		}
-		implementer := record.PhaseRowOf(rows, claim.RoleImplementer)
 		task, judged := judgedTask(stored, implementer, named)
-		read.task, read.branch, read.judged, read.planned, read.handoff = task.Task, task.BranchOf(key), judged, stored != nil, implementer.HandoffCommit
+		read.task, read.branch, read.judged, read.planned = task.Task, task.BranchOf(key), judged, stored != nil
 		read.prs, err = records.TaskPullRequestRows(ctx, tx, key)
 		return err
 	}); err != nil {
@@ -414,12 +441,6 @@ type taskRead struct {
 // compareTaskReads orders reads by their issues and then their tasks.
 func compareTaskReads(a, b taskRead) int {
 	return cmp.Or(cmp.Compare(a.issue, b.issue), cmp.Compare(a.task, b.task))
-}
-
-// newHandedOffSet is the queue of the reads completions ask for (workflowRuntime.handedOff), taken
-// in the order of their issues and then their tasks.
-func newHandedOffSet() *wakeSet[taskRead] {
-	return newWakeSetBy(compareTaskReads)
 }
 
 // handoffCompleted queues the read of the pull request of task, the task of issue's plan whose step

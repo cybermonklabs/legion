@@ -496,9 +496,11 @@ const testerVerdictLabel = "Tester's verdict"
 // round sentences. Its start carries one mark, that what it sends is the task enter stored
 // (startMarks.stored), and no other, a fresh session among them: the operator's `legion claims
 // retry --fresh-session` reaches a retry of a held phase (restart) and never a transition's start.
-// begun says how the entry is raised, from the phase the move into that phase left and whether
-// that move was a move back, and what the task tells beside where the work stands (stepStart). A
-// phase with no worker starts nobody.
+// begun says how the entry is raised, from the phase the move into that phase left
+// (record.WaitedStart.StepWaitFrom) and whether that move was a move back (StartMovedBack), each
+// the caller's, since the issue record already names the phase it moved into by the time a start
+// is made, and what the task tells beside where the work stands (startTaskOf). A phase with no
+// worker starts nobody.
 //
 // The architect's two phases (phase.RoleFor), admitted and accepting, start no worker: the
 // architect is already started — admission starts a root's with its tree and a child's own starts
@@ -534,7 +536,7 @@ const testerVerdictLabel = "Tester's verdict"
 // and tells the task this start would have, through this function again. A plan of one task never
 // waits: no other task holds its agent. A run with no plan rows names no agent, and passes no
 // agent's check.
-func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun stepStart) error {
+func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart) error {
 	if role == "" {
 		return nil
 	}
@@ -549,55 +551,33 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.R
 		return err
 	}
 	if waits {
-		return e.store.KeepWaitedStart(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, begun.kept())
+		return e.store.KeepWaitedStart(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, begun)
 	}
 	at, err := e.standingPart(ctx, tx, s)
 	if err != nil {
 		return err
 	}
-	entry, sent, err := e.enter(ctx, tx, &s, role, begun.task(s.issue, at), begun.from, begun.movedBack, nil)
+	entry, sent, err := e.enter(ctx, tx, &s, role, startTaskOf(begun, s.issue, at), begun.StepWaitFrom, begun.StartMovedBack, nil)
 	if err != nil {
 		return err
 	}
 	return e.started(ctx, tx, s, role, sent, entry, startMarks{stored: true})
 }
 
-// stepStart is how a start of a step (Engine.start) raises its entry, and what it tells the worker
-// beside where the work stands, which the start reads itself (standingPart). report and reason are
-// composed into the task (taskReported): report is what the task tells between where the work
-// stands and its reason, the report of the step before and the task's pull request as the move
-// read them (startReport), and reason the move's own reason. written is a task told as written in
-// place of one composed, the task the return out of awaiting_children hands its start, "" for every
-// other start. from is the phase the move into the step's phase left, which enter writes on the row
-// beside the entry, and movedBack whether that move was a move back to an earlier step, written
-// beside it: each is the caller's, since the issue record already names the phase it moved into by
-// the time a start is made. A start whose step waits for its agent keeps it whole on its task's row
-// (kept, record.WaitedStart), and the start after the wait is that start again (waitedStart), so a
-// move back keeps its report, its reason and its mark through the wait, a move forward the report
-// of the step before, and a return from children its task.
-type stepStart struct {
-	report, reason, written string
-	from                    phase.Phase
-	movedBack               bool
-}
-
-// task is what the start tells the worker of issue, s's copy, at the standing at.
-func (b stepStart) task(issue record.Issue, at Standing) string {
-	if b.written != "" {
-		return b.written
+// startTaskOf is what a start of a step (Engine.start) begun tells the worker of issue, s's copy,
+// at the standing at, which the start reads itself (standingPart): the task begun holds as written
+// (record.WaitedStart.StartTask), the task the return out of awaiting_children hands its start,
+// and else the task composed from where the work stands, begun's report, the report of the step
+// before and the task's pull request as the move read them (startReport), and begun's reason, the
+// move's own (taskReported). A start whose step waits for its agent keeps begun whole on its
+// task's row, and the start after the wait is that start again, so a move back keeps its report,
+// its reason and its mark through the wait, a move forward the report of the step before, and a
+// return from children its task.
+func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) string {
+	if begun.StartTask != "" {
+		return begun.StartTask
 	}
-	return taskReported(issue, at, b.report, b.reason)
-}
-
-// kept is b as its task's row keeps it while its step waits for its agent (record.WaitedStart).
-func (b stepStart) kept() record.WaitedStart {
-	return record.WaitedStart{StepWaitFrom: b.from, StartReport: b.report, StartReason: b.reason, StartTask: b.written, StartMovedBack: b.movedBack}
-}
-
-// waitedStart is the start a task's row kept while its step waited for its agent (stepStart.kept),
-// which the start after the wait makes again.
-func waitedStart(kept record.WaitedStart) stepStart {
-	return stepStart{report: kept.StartReport, reason: kept.StartReason, written: kept.StartTask, from: kept.StepWaitFrom, movedBack: kept.StartMovedBack}
+	return taskReported(issue, at, begun.StartReport, begun.StartReason)
 }
 
 // waitForAgent says whether the act at the place of s's task (a step, retro or merge) waits for
@@ -1617,7 +1597,7 @@ func task(issue record.Issue, at Standing, handoff record.PhaseRow, pr *record.P
 // taskReported is task with what it tells between where the work stands and its reason composed
 // already (startReport): the one place a task is put together from its parts, so a start told
 // after a wait for its agent, from the report its start kept (record.WaitedStart.StartReport,
-// stepStart), is told what the start that waited would have been.
+// startTaskOf), is told what the start that waited would have been.
 func taskReported(issue record.Issue, at Standing, report, reason string) string {
 	text := taskOpening(issue, at) + at.lines + report
 	if reason != "" {
@@ -1626,7 +1606,7 @@ func taskReported(issue record.Issue, at Standing, report, reason string) string
 	return text + at.owners
 }
 
-// reported is what a start of a step of issue tells between where the work stands and its reason
+// startReport is what a start of a step of issue tells between where the work stands and its reason
 // (task): the report of the step before it that handoff is the row of (Handoff:, Handoff commit:,
 // the tester's verdict or the report of a step of the deployment's), then pr, the task's pull
 // request, with what a retro and a merge read of it, each sentence after a space. It reads issue's

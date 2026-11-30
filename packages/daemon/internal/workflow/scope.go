@@ -34,9 +34,15 @@ func (s TaskScope) Task() string { return s.walk.Task }
 // textNamesTask is the one presentation rule of the workflow's texts about s's task: a text names
 // the task only where s's plan holds a choice of tasks, so a plan of one task, and a run with no
 // plan rows, say what they always said. arrive's journal line and the held notice's summary
-// (heldSummary) read it, and nothing else does: no rule of what a step does reads the plan's count
-// of tasks, and the two other readers of that count are whom a work-back hook prompts
-// (hookReachesTaskAlone) and where a wait on children keeps the start it holds (waitsByTask).
+// (heldSummary) read it, and no other text does. Every other reader of the plan's count of tasks
+// decides something only for a plan of several tasks, so a plan of one task, and a run with no
+// plan rows, go where they went before tasks: whom a work-back hook prompts
+// (hookReachesTaskAlone), where a wait on children keeps the start it holds (waitsByTask), which
+// steps a CI settlement tells and wakes (settlementReach), where a completion is keyed and judged
+// (api's handoffPosition), which task's branch the start read looks a missing pull request up on
+// (record's HandedOffWithoutOpenOrMergedPullRequest), whether the per-issue read reads the
+// implementer's phases row to judge a task (daemon's implementerDecides), and the refusal of a plan
+// of several tasks at its registration (plan.Supported).
 func textNamesTask(s TaskScope) bool { return s.plan != nil && len(s.plan.Tasks) > 1 }
 
 // waitsByTask is the one rule of where the move of s's task into awaiting_children writes the start
@@ -313,8 +319,13 @@ func (e *Engine) logNoTask(ctx context.Context, issue record.Issue, reason strin
 // the copy read for it, which stands where that task stands, so no step of another task hears of
 // it. A plan of one task, a run with no plan rows, and a pull request on a branch no one task of a
 // plan of several holds reach issue itself and each of its steps (task ""), as before tasks held
-// branches of their own.
+// branches of their own. A pull request whose branch is no task's (record.PullRequest.Task "",
+// read from the plan at the issue's generation in this transaction), which every pull request of a
+// run with no plan rows is, reaches issue itself with no read of the plan.
 func (e *Engine) settlementReach(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) (record.Issue, string, error) {
+	if pr.Task == "" {
+		return issue, "", nil
+	}
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil || len(stored.Tasks) <= 1 {
 		return issue, "", err
@@ -677,7 +688,7 @@ func standsHeld(issue record.Issue) bool {
 
 // scopeAgain is s read again from the record in tx: the issue as it stands now and the scope of s's
 // task on it (scopeOf), for a writer that acts on several tasks of one issue in one transaction
-// (retryOrEscalate, releaseHeldRoot, the boot's stopLostRoles), whose write for one task moved the
+// (releaseHeldRoot, the boot's stopLostRoles), whose write for one task moved the
 // issue the copy of the next was read from.
 func (e *Engine) scopeAgain(ctx context.Context, tx pgx.Tx, s TaskScope) (TaskScope, error) {
 	issue, err := e.store.Issue(ctx, tx, s.issue.Key)

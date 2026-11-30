@@ -164,18 +164,8 @@ func pullRequestNews(before, after record.PullRequest) bool {
 // (record.StoredPlan.TaskOfBranch), or on the issue's own branch (claim.IssueBranch) under
 // the one-merge or no-plan fallback. When several tasks merge and none holds the issue's
 // branch, recording the pull request would let later events find it by number without a task.
-// An opened is also not recorded if it names a different repository for its head
-// (fact.HeadRepo, compared as sameRepository compares names): a fork's pull request, which anyone
-// may open and whose branch may carry any name, an issue's or a task's among them, is none of the
-// issue's. An opened that names no repository for its head is recorded as before the rule: every
-// opened the release before decoded or recorded names none (a give-up replayed, a catch-up), and
-// so does a source that read none.
+// So it is logged and records nothing, and no later event of it finds a row.
 func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.PullRequestOpened) (intake.Result, error) {
-	if fact.HeadRepo != "" && !e.sameRepository(fact.HeadRepo, fact.Repo) {
-		e.logOnCommit(ctx, "workflow: a pull request whose head is a branch of another repository is not recorded",
-			"repo", fact.Repo, "pullRequest", fact.Number, "branch", fact.Branch, "headRepo", fact.HeadRepo)
-		return intake.Result{}, nil
-	}
 	issue, err := e.issueForBranch(ctx, tx, fact.Repo, fact.Branch)
 	if err != nil || issue == nil {
 		return intake.Result{}, err

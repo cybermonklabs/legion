@@ -144,7 +144,7 @@ func TestTheReadAfterACompletionJudgesTheCompletingTasksPullRequest(t *testing.T
 	seedTasks(t, pool, []string{"a", "b"}, "b", openOn(87, "legion/CAPTURE-1.b", "pushed"))
 	github := newIssueReadStandIn(t, time.Date(2026, 11, 23, 1, 0, 0, 0, time.UTC))
 	w := readRuntime(pool, github.URL, quietLogger())
-	w.handedOff = newHandedOffSet()
+	w.handedOff = newWakeSetBy(compareTaskReads)
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {

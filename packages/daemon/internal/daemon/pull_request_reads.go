@@ -407,8 +407,7 @@ func (w *workflowRuntime) heardSpelling(repo string) string {
 }
 
 // openPullRequestOn is the open pull request of repo on branch, and whether there is one, as
-// githubrest.Client.OpenPullRequestOn reads it, with the repository its head lives in, which the
-// opened the per-issue read applies carries (issuePullRequest, intake.PullRequestOpened.HeadRepo).
+// githubrest.Client.OpenPullRequestOn reads it.
 //
 // The repository GitHub serves the recorded one under is what this reads, addresses and filters
 // on (repositories.serving): after a transfer the record keeps the old name, and the head filter

@@ -120,7 +120,7 @@ func TestAHandoffCompletionReadsThatIssuesPullRequestAlone(t *testing.T) {
 	seedSecondIssue(t, pool)
 	github := newIssueReadStandIn(t, read)
 	w := readRuntime(pool, github.URL, quietLogger())
-	w.handedOff = newHandedOffSet()
+	w.handedOff = newWakeSetBy(compareTaskReads)
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {

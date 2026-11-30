@@ -1064,8 +1064,7 @@ func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, issue string, genera
 	tag, err := tx.Exec(ctx, `update plan_tasks set running_kind = $4, position = $5, state = $6,
 		stopped_reason = case when $6 = 'left' then stopped_reason else '' end, hold_reason = '',
 		children_wait_start = '', children_wait_task = '', children_wait_reason = '',
-		step_wait = '', step_wait_since = null, start_reason = '',
-		step_wait_from = '', start_report = '', start_task = '', start_moved_back = false
+		`+endsStepWait+`
 		where issue = $1 and generation = $2 and task = $3 and state <> 'left'
 		and ($4 <> 'step' or exists (select 1 from plan_steps where plan_steps.issue = $1 and plan_steps.generation = $2
 			and plan_steps.task = $3 and plan_steps.position = $5))`,
@@ -1094,8 +1093,7 @@ func (s *Postgres) StopTask(ctx context.Context, tx pgx.Tx, issue string, genera
 	}
 	tag, err := tx.Exec(ctx, `update plan_tasks set state = 'stopped', stopped_reason = $4, hold_reason = '',
 		children_wait_start = '', children_wait_task = '', children_wait_reason = '',
-		step_wait = '', step_wait_since = null, start_reason = '',
-		step_wait_from = '', start_report = '', start_task = '', start_moved_back = false
+		`+endsStepWait+`
 		where issue = $1 and generation = $2 and task = $3 and state not in ('done', 'left')`, issue, int64(generation), task, reason)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
@@ -1107,33 +1105,73 @@ func (s *Postgres) StopTask(ctx context.Context, tx pgx.Tx, issue string, genera
 	return nil
 }
 
-// AgentWaiter is the task of the plan of issue at generation in the state running whose step has
-// waited longest for agent: of the steps that wait for their agent (StepWaitAgent) and whose agent
-// is agent, as a running step's is read (pods.AgentWaitersColumn, stepOfRow), the one whose wait
-// began first (PlanTask.StepWaitSince), and of two that began at one moment the first in task id
-// order. It is "" where no step waits for agent, and for the agent "", which no step names. A task
-// that is not running has no step that waits, whatever its row still holds: a freed agent goes to
-// this step, and an agent with a step waiting since earlier is busy for every other step.
-func (s *Postgres) AgentWaiter(ctx context.Context, tx pgx.Tx, issue string, generation uint64, agent claim.Agent) (string, error) {
-	describe := fmt.Sprintf("read the step of %s at generation %d that waited longest for agent %s", issue, generation, agent)
+// endsStepWait is the assignments of an update of plan_tasks that end the wait of the step at a
+// task's place (StepWait) and what its start kept for after the wait (WaitedStart): the one list a
+// move (MoveTask) and a stop (StopTask) each write, so a later column of the wait is cleared in one
+// place.
+const endsStepWait = `step_wait = '', step_wait_since = null, start_reason = '',
+	step_wait_from = '', start_report = '', start_task = '', start_moved_back = false`
+
+// AgentWaiters is each step of the plan of issue at generation whose task is running and whose
+// step waits for its agent (StepWaitAgent), as a running step is read (pods.AgentWaitersColumn,
+// stepOfRow), the one that has waited longest first: by the moment its wait began
+// (PlanTask.StepWaitSince), then by task id. A task that is not running has no step that waits,
+// whatever its row still holds, and a run with no plan rows has none.
+func (s *Postgres) AgentWaiters(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]RunningStep, error) {
+	describe := fmt.Sprintf("read the steps of %s at generation %d that wait for their agent", issue, generation)
 	var raw []byte
 	if err := tx.QueryRow(ctx, agentWaitersQuery, issue, int64(generation)).Scan(&raw); err != nil {
-		return "", fmt.Errorf("%s: %w", describe, err)
+		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
 	rows, _, err := pods.DecodeRunning(raw)
 	if err != nil {
-		return "", fmt.Errorf("%s: %w", describe, err)
+		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
-	for _, row := range rows {
-		if agent != "" && stepOfRow(row).Agent == agent {
-			return row.Task, nil
-		}
+	steps := make([]RunningStep, len(rows))
+	for i, row := range rows {
+		steps[i] = stepOfRow(row)
+	}
+	return steps, nil
+}
+
+// AgentWaiter is the task of the plan of issue at generation whose step has waited longest for
+// agent: the first of AgentWaiters whose agent is agent. It is "" where no step waits for agent,
+// and for the agent "", which no step names. A freed agent goes to this step, and an agent with a
+// step waiting since earlier is busy for every other step.
+func (s *Postgres) AgentWaiter(ctx context.Context, tx pgx.Tx, issue string, generation uint64, agent claim.Agent) (string, error) {
+	waiters, err := s.AgentWaiters(ctx, tx, issue, generation)
+	if err != nil {
+		return "", err
+	}
+	if at := slices.IndexFunc(waiters, func(step RunningStep) bool { return agent != "" && step.Agent == agent }); at >= 0 {
+		return waiters[at].Task, nil
 	}
 	return "", nil
 }
 
-// agentWaitersQuery is the read AgentWaiter makes, over the issue's key and generation.
-var agentWaitersQuery = "select " + pods.AgentWaitersColumn("$1::text", "$2::bigint")
+// IssuesWithAgentWaiters is each of keys whose issue's run, at the issue's generation, holds a
+// step that waits for its agent (AgentWaiters answers one), in one query for all of keys; an issue
+// the record does not hold holds none.
+func (s *Postgres) IssuesWithAgentWaiters(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error) {
+	rows, err := tx.Query(ctx, issuesWithAgentWaitersQuery, keys)
+	if err != nil {
+		return nil, fmt.Errorf("read which of %d issues hold a step that waits for its agent: %w", len(keys), err)
+	}
+	waited, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which of %d issues hold a step that waits for its agent: %w", len(keys), err)
+	}
+	return waited, nil
+}
+
+// agentWaitersQuery is the read AgentWaiters makes, over the issue's key and generation, and
+// issuesWithAgentWaitersQuery the read IssuesWithAgentWaiters makes of the same column, over an
+// array of keys, each at its issue's generation.
+var (
+	agentWaitersQuery           = "select " + pods.AgentWaitersColumn("$1::text", "$2::bigint")
+	issuesWithAgentWaitersQuery = "select i.key from issues i where i.key = any($1::text[]) and json_array_length(" +
+		pods.AgentWaitersColumn("i.key", "i.generation") + ") > 0"
+)
 
 // hasPlan says whether issue has plan rows at generation.
 func (s *Postgres) hasPlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error) {
