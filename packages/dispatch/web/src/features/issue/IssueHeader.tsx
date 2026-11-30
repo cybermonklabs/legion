@@ -471,6 +471,34 @@ export function IssueHeader({
     );
   const quietButton = `inline-flex h-7 items-center rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`;
   const blockers = issue.blocked_by ?? [];
+  // What the issue blocks, and every issue under it, read from the issue read itself: its
+  // `blocks`, and the subtree counts each of its children carries (the design's Part 2, 11.2,
+  // "Where it sits"; no read of its own).
+  const blocked = issue.blocks ?? [];
+  const children = issue.children ?? [];
+  const underIt = children.reduce(
+    (sum, child) => ({
+      done: sum.done + child.subtree_done,
+      total: sum.total + child.subtree_total,
+    }),
+    { done: 0, total: 0 }
+  );
+  const keyList = (keys: readonly string[], name: string, label: string) =>
+    keys.length === 0 ? (
+      <EmptyValue>None</EmptyValue>
+    ) : (
+      <CappedGroup className="flex min-w-0 flex-col items-start gap-1" label={label} name={name}>
+        {keys.map((key) => (
+          <Link
+            className={`${linkText} ${linkHoverText}`}
+            key={key}
+            to={buildIssuePath({ key, kind: "issue" })}
+          >
+            {key}
+          </Link>
+        ))}
+      </CappedGroup>
+    );
   // The sidebar (the design's Part 2, 11.2): every property Details held, in named groups that
   // always show. The page places it (`IssuePage`): in the margin's column above Comments and
   // Pinned on a desktop, beside the body while that margin is collapsed, under the header folded
@@ -570,27 +598,15 @@ export function IssueHeader({
             <ProgressChips bar progress={issue.progress} />
           )}
         </SidebarRow>
-        <SidebarRow label="Blocked by">
-          {blockers.length === 0 ? (
+        <SidebarRow label="All under it">
+          {children.length === 0 ? (
             <EmptyValue>None</EmptyValue>
           ) : (
-            <CappedGroup
-              className="flex min-w-0 flex-col items-start gap-1"
-              label="blockers"
-              name="blocked-by"
-            >
-              {blockers.map((key) => (
-                <Link
-                  className={`${linkText} ${linkHoverText}`}
-                  key={key}
-                  to={buildIssuePath({ key, kind: "issue" })}
-                >
-                  {key}
-                </Link>
-              ))}
-            </CappedGroup>
+            <span data-sidebar-under-it="">{`${underIt.done} of ${underIt.total} done`}</span>
           )}
         </SidebarRow>
+        <SidebarRow label="Blocked by">{keyList(blockers, "blocked-by", "blockers")}</SidebarRow>
+        <SidebarRow label="Blocks">{keyList(blocked, "blocks", "blocked issues")}</SidebarRow>
       </SidebarGroup>
       <SidebarGroup title="Review">
         <div className="flex min-w-0 flex-wrap items-center gap-2" data-testid="issue-review">
