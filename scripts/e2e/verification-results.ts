@@ -1853,7 +1853,9 @@ await runCase("live-subject", async () => {
     (row) => row.verdict === "pass" && row.commit_sha === commits.liveFirstBuild
   );
   if (pass === undefined) return `step 4: the command stored no pass at ${commits.liveFirstBuild}`;
-  const firstLine = `A pass stands: yes, from implementer, as the newest result is pass ${pass.id} at ${commits.liveFirstBuild}.`;
+  // Dispatch stores the pass under the role the run's session holds on the seeded issue, tester
+  // (`seedIssue`), not the role `resultArgv` names.
+  const firstLine = `A pass stands: yes, from tester, as the newest result is pass ${pass.id} at ${commits.liveFirstBuild}.`;
   const firstOutput = await resultsCommand(issue);
   for (const line of commandHeadLines(firstOutput)) note(line);
   if (!firstOutput.includes(firstLine)) return `step 4: the command omitted ${firstLine}`;
