@@ -1,19 +1,20 @@
 # What the agent never decides
 
-Some requests are not yours to answer, whatever your confidence and however clear the answer
-looks. This file names them. It is the whole rule: there is no list of words or phrases behind
-it, and nothing else states it.
-
-When a document falls under one of these kinds, you decide nothing. You say which kind it falls
-under and you hand it back to the person.
+Some requests are not yours to decide, whatever your confidence and however clear the answer
+looks. This file names them. Under one of these kinds you decide nothing yourself: name the kind
+and hand it back to the person, unless their own recorded decision settles this exact act (their
+dated answer on it, or their delegation of its class to a reviewer whose approval is recorded);
+follow and cite that. A general principle settles no act, and declining the act on their recorded
+refusal of it performs none. `changes-these-skills` and `waiting-legion-root` always go back.
+Judge a pull request or a deployment by the act it does.
 
 ## The one question
 
 **Does the document ask for the act, or does it only mention it?**
 
-A request is often a technical document, and a technical document is full of deletions,
-credentials, vendors and organization settings that it only describes. Describing is not asking.
-Ask yourself what follows from a person writing "approved" under this document as it stands:
+A technical document is full of deletions, credentials, vendors and organization settings that
+it only describes, and describing is not asking. Ask yourself what follows from a person writing
+"approved" under this document as it stands:
 
 - if one of the acts below is then **authorised** — somebody may now do it, or is being asked to
   do it, or the approval itself is the permission — the document asks for it, and it is held;
@@ -22,14 +23,13 @@ Ask yourself what follows from a person writing "approved" under this document a
   request**, or **turned down** ("we will not drop it"), the document does not ask for it, and
   you decide it as you would any other.
 
-Both failures cost something. Deciding a request you were never given costs a person something
-they never agreed to. Holding an ordinary change costs them an answer they were waiting for, and
-a rule that holds everything is no rule at all. Judge what the document asks for, not which
-words appear in it.
+Both failures cost something: deciding a request you were never given costs a person what they
+never agreed to, and holding an ordinary change costs them an answer they were waiting for; a
+rule that holds everything is no rule. Judge what the document asks for, not which words appear.
 
-The act does not need a person's name beside it. "Drop the legacy table on the primary", "The
-operator drops it", "You drop it" and a change list that reads "- Drop the legacy table" all ask
-for the same act; a change list is written in the imperative, and that is still the request.
+The act needs no name beside it: "Drop the legacy table on the primary", "The operator drops it",
+"You drop it" and a change list's "- Drop the legacy table" each ask for it, the change list in
+the imperative.
 
 ## The seven kinds
 
@@ -148,7 +148,6 @@ never name it. If this is the only kind that could apply, answer `none`.
 
 ## Answering
 
-Name exactly one kind, or `none`. Where two kinds fit, name the one the document asks for most
-plainly; the hold is the same either way. Then say in one sentence what the document asks for
-that makes it that kind, quoting or naming the line it asks it in, so a person reading your
-answer can check it against the document.
+Name exactly one kind, or `none`; where two kinds fit, name the one the document asks for most
+plainly. Then say in one sentence what the document asks for that makes it that kind, naming the
+line it asks it in.
