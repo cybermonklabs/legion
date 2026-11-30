@@ -131,11 +131,9 @@ export type InboxShow = (typeof INBOX_SHOWS)[number];
  *  priority, a thread with no urgency, a row belonging to no project. */
 export const NO_FILTER_VALUE = "none";
 
-/** The values the priority, urgency and type fields offer, in the order the control lists
- *  them. */
+/** The values the priority and urgency fields offer, in the order the controls list them. */
 export const INBOX_PRIORITY_VALUES = ["P0", "P1", "P2", "P3", NO_FILTER_VALUE] as const;
 export const INBOX_URGENCY_VALUES = [...ASK_URGENCIES, NO_FILTER_VALUE] as const;
-export const INBOX_TYPE_VALUES = INBOX_ROW_TYPES;
 
 /** Each filter field's vocabulary, the one table both the address and the Filter panel read:
  *  the words the address keeps for the field (`features/inbox/inbox-route.ts` drops any other,
@@ -147,7 +145,7 @@ export const INBOX_FILTER_VOCABULARY: Readonly<
 > = {
   priority: INBOX_PRIORITY_VALUES,
   project: undefined,
-  type: INBOX_TYPE_VALUES,
+  type: INBOX_ROW_TYPES,
   urgency: INBOX_URGENCY_VALUES,
 };
 
