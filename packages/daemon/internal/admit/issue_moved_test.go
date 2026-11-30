@@ -46,6 +46,7 @@ const movedIssue = "LEGION-208"
 // and runs the change's own migration over the rows written without it, which is the same
 // before-and-after the helper builds.
 func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 

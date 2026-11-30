@@ -71,6 +71,7 @@ func reachConsumer(t *testing.T, pool *pgxpool.Pool, admission *Admission, event
 // catch-up's hold alone. So the Dispatch consumer catching up bypasses its own hold and never
 // the catch-up's, and a candidate under both is still held after the first release.
 func TestAHeldCandidateStopsTheLineForAChildOfAnotherTree(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// hold puts LEGION-9 under the case's hold, before the first pass.

@@ -70,6 +70,7 @@ func slottedKey(i int) string { return fmt.Sprintf("LEGION-%d", 1000+i) }
 // was told, for the document version, so the smaller of the two stalled runs holds two roots: one
 // that stays stalled beside it.
 func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
+	t.Parallel()
 	facts := []struct {
 		name string
 		fact intake.Fact
