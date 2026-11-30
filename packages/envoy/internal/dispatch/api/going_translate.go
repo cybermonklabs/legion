@@ -839,10 +839,18 @@ func goingTranslateSearch(_ context.Context, _ goingReader, call goingCallInput)
 	return goingCall{path: call.path, query: query}, nil
 }
 
+// goingIssueListAllRule is why an issue list whose all is true beside a limit or an offset reads
+// nothing: all reads every matching issue in one unpaged read, as `dispatch issues --all` reads it.
+const goingIssueListAllRule = "all reads every matching issue in one unpaged read, so it is refused beside limit or offset, as the dispatch command refuses it: leave all out to read a page, or leave limit and offset out to read every issue"
+
 // goingTranslateIssueList sends dispatch_issues' filters in the query, as goingTranslateRead sends
 // a read's arguments, a null priority as the route's `none`, which `dispatch issues` sends for an
-// issue with no priority.
+// issue with no priority. A call whose all is true beside a limit or an offset is refused before
+// anything is sent (goingIssueListAllRule), as the dispatch command refuses it.
 func goingTranslateIssueList(ctx context.Context, read goingReader, call goingCallInput) (goingCall, error) {
+	if call.arguments["all"] == true && (call.arguments["limit"] != nil || call.arguments["offset"] != nil) {
+		return goingCall{}, goingUntranslatable(goingIssueListAllRule)
+	}
 	if priorities, listed := call.arguments["priority"].([]any); listed {
 		named := make([]any, len(priorities))
 		for index, priority := range priorities {

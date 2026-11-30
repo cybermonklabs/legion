@@ -578,3 +578,33 @@ func TestAQueryTranslationNamesTheFirstArgumentItCannotSend(t *testing.T) {
 		})
 	}
 }
+
+// TestAnIssueListRefusesAllBesideLimitOrOffset: dispatch_issues' all reads every matching issue in
+// one unpaged read, so a call whose all is true beside a limit or an offset is refused before
+// anything is sent, as the dispatch command refuses it; all alone, a page, and all false beside a
+// limit are sent.
+func TestAnIssueListRefusesAllBesideLimitOrOffset(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name      string
+		arguments map[string]any
+		refused   bool
+	}{
+		{"all beside a limit", map[string]any{"project": "DEMO", "all": true, "limit": 10.0}, true},
+		{"all beside an offset", map[string]any{"project": "DEMO", "all": true, "offset": 36.0}, true},
+		{"all alone", map[string]any{"project": "DEMO", "all": true}, false},
+		{"a page", map[string]any{"project": "DEMO", "limit": 10.0, "offset": 30.0}, false},
+		{"all false beside a limit", map[string]any{"project": "DEMO", "all": false, "limit": 10.0}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			call, err := goingTranslateIssueList(context.Background(), goingReader{}, goingCallInput{arguments: c.arguments, path: map[string]string{}})
+			var refused goingUntranslatable
+			switch {
+			case c.refused && (!errors.As(err, &refused) || string(refused) != goingIssueListAllRule):
+				t.Fatalf("dispatch_issues %v was answered %v, want it refused: %s", c.arguments, err, goingIssueListAllRule)
+			case !c.refused && (err != nil || call.query.Get("project") != "DEMO"):
+				t.Fatalf("dispatch_issues %v was translated to the query %v (%v), want it sent with its project", c.arguments, call.query, err)
+			}
+		})
+	}
+}
