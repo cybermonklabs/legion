@@ -521,6 +521,78 @@ func TestAReadyWhoseQueueFailsIsRefusedAndTakesNoTask(t *testing.T) {
 	}
 }
 
+// A ready and the agent's plugin's retries of it are one chain, counted once (supervise's
+// countReady), and the route takes part in that chain twice. Its own 503, for a role publication
+// the daemon could not queue, is one of the chain's failed answers
+// (supervise.Machine.ReadyFailedAtRoute), so the plugin's retry of the 503 is read against it;
+// and it dates each ready where it accepts it, before its own work
+// (supervise.RequestReady.Arrived), so a retry it accepted inside the plugin's bound is the
+// plugin's retry however late that work hands it to the machine.
+//
+// The chain is the claim's first ready, whose own write fails for a passing fault, so the route
+// answers it 500, and which a probe's decision then lands and counts. 35 s after that 500 the
+// route answers the plugin's first retry 503; 30 s after the 503 it accepts the second retry,
+// whose queue of the role publication then takes a minute. The plugin waits at most 40 s after a
+// failed answer (supervise's readyRetryBound), so the route accepts the second retry past the
+// bound of the 500 and inside the 503's, and the machine takes it past both: it counts nothing
+// only where the route recorded its 503 and dated the ready where it accepted it.
+func TestAReadyRetryTheRouteAcceptedInsideTheBoundOfItsOwn503CountsNothing(t *testing.T) {
+	h, clock := newSteppedHarness(t)
+	writes := failingClaimWrites(h)
+	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
+	registered := h.registered(boot, "ses_implementer")
+	machine, _ := h.supervisor.Machine(token)
+	ready := func() *httptest.ResponseRecorder {
+		t.Helper()
+		return h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+			ClaimToken: token, SessionID: "ses_implementer", Secret: registered.Secret, Generation: registered.Generation,
+		}, nil)
+	}
+
+	// Attempt 1: the ready's own write fails, the route answers 500, and a probe's decision then
+	// lands the write the ready owed, which counts the chain's ready.
+	writes.refusing(func(c supervise.Claim) bool { return c.State == supervise.StateReady })
+	if recorder := ready(); recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("the ready whose write failed = %d %q, want 500, which the plugin retries", recorder.Code, recorder.Body)
+	}
+	failed := clock.Now()
+	writes.refusing(func(supervise.Claim) bool { return false })
+	loc := machine.Claim().Locator
+	if loc == nil {
+		t.Fatal("the registered claim records no process to probe")
+	}
+	if err := machine.Handle(h.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *loc, Kind: runtime.Alive, At: failed}}); err != nil {
+		t.Fatalf("probe the process: %v", err)
+	}
+	if stored := h.stored(token); stored.State != supervise.StateReady {
+		t.Fatalf("the row holds %s after the probe's decision, want %s: its repair lands the owed write", stored.State, supervise.StateReady)
+	}
+	if got := machine.View().Readies; got != 1 {
+		t.Fatalf("the view counts %d readies once the owed write landed, want 1, or this proves nothing", got)
+	}
+
+	// Attempt 2, 35 s after the 500: the route answers 503 itself.
+	clock.set(failed.Add(35 * time.Second))
+	*h.roleHoldersErr = errors.New("the store refused the outbox write")
+	if recorder := ready(); recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("the ready whose queue failed = %d %q, want 503", recorder.Code, recorder.Body)
+	}
+	*h.roleHoldersErr = nil
+
+	// Attempt 3, 30 s after the 503, whose queue takes a minute before the machine takes it.
+	clock.set(failed.Add(65 * time.Second))
+	*h.roleHoldersQueuing = func() { clock.set(clock.Now().Add(time.Minute)) }
+	if recorder := ready(); recorder.Code != http.StatusNoContent {
+		t.Fatalf("the plugin's last retry = %d %q, want 204", recorder.Code, recorder.Body)
+	}
+	if got := len(*h.roleHolders); got != 3 {
+		t.Fatalf("RoleHoldersChanged was told of %d readies, want the 3 attempts, or this proves nothing", got)
+	}
+	if got := machine.View().Readies; got != 1 {
+		t.Fatalf("the view counts %d readies after the plugin's last retry, want the chain's 1: the route accepted that retry inside the bound of its own 503", got)
+	}
+}
+
 // ready and exit are the agent's own requests: each carries the secret its registration issued,
 // the generation it runs at, and the session it is — and each refusal is the one that failed.
 func TestReadyAndExitRefuseWhatTheyCannotAuthenticateOrFence(t *testing.T) {

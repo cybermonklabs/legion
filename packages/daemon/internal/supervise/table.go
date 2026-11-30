@@ -575,7 +575,7 @@ type RequestRegister struct {
 
 // RequestReady is the agent saying it can be prompted. Arrived is when the ready route accepted
 // it, on the machine's clock (Machine.Now), before the route read its body or did any work of its
-// own; zero is a ready the machine dates where it reaches it (readyArrived).
+// own; a zero Arrived is a ready the machine dates where it takes it, under mu (readyArrived).
 type RequestReady struct {
 	Claim      claim.Token
 	Generation uint64
@@ -3320,8 +3320,8 @@ const readyRetries = 2
 // least READY_RETRY_DELAY_MS, 1 s, and at most READY_RETRY_AFTER_MAX_MS, 30 s
 // (packages/pi-shared/src/daemon-client.ts), and the time the retry takes to reach the route once
 // sent, which the API bounds at its bound on a request's headers, 10 s (internal/api's
-// readHeaderTimeout). The route's own work and a decision in flight on mu come after the ready is
-// dated, so neither counts against the bound.
+// readHeaderTimeout). The route dates the ready before its own work, and before a decision in
+// flight holds it back on mu, so neither counts against the bound.
 const readyRetryBound = 40 * time.Second
 
 // readyChain is a ready of the claim's agent and the plugin's retries of it (Machine.readyChain):
@@ -3337,15 +3337,22 @@ type readyChain struct {
 
 // readyArrived starts the chain of a ready of the claim's launch, which the route accepted at
 // arrived, or continues the chain before it where the ready is the plugin's retry of that chain's
-// last ready. A ready is that retry only while the plugin can still be retrying it: the route
-// answered that ready with a failure the plugin retries (readyAnswered), fewer than readyRetries
-// retries of it have come, the ready is of the same launch, and the route accepted it within
-// readyRetryBound of that answer. Every other ready starts a chain of its own, which counts once
-// (countReady). The caller holds mu.
+// last ready. A zero arrived is a ready the route did not date, which is dated here, where the
+// machine takes it, on its clock. A ready is that retry only while the plugin can still be
+// retrying it: the route answered that ready with a failure the plugin retries (readyAnswered),
+// fewer than readyRetries retries of it have come, the ready is of the same launch, and the route
+// accepted it no earlier than that answer and no later than readyRetryBound after it. The plugin
+// sends a retry only once the answer it retries has come, so a ready the route accepted before
+// that answer, such as one a session sent while the decision that gave the answer held mu, is no
+// retry of it. Every other ready starts a chain of its own, which counts once (countReady). The
+// caller holds mu.
 func (m *Machine) readyArrived(arrived time.Time) {
+	if arrived.IsZero() {
+		arrived = m.deps.Clock.Now()
+	}
 	c := m.readyChain
 	if c != nil && c.generation == m.claim.Generation && !c.failedAt.IsZero() && c.retries < readyRetries &&
-		!arrived.After(c.failedAt.Add(readyRetryBound)) {
+		!arrived.Before(c.failedAt) && !arrived.After(c.failedAt.Add(readyRetryBound)) {
 		c.retries++
 		return
 	}
@@ -3364,20 +3371,13 @@ func (m *Machine) readyAnswered(err error) {
 	m.readyChain.failedAt = time.Time{}
 }
 
-// readyRetried is whether the agent's plugin asks a ready again after the ready route answered
-// it err: the route answers a claim refusal with its own status, a RefusedError with 409 and
-// every other error with 500 (internal/api's claimFailure), and the plugin retries a 5xx, a 408
-// and a 429 alone (`outage` in @legion/contracts/http-status, which callReadyWithRetry reads).
+// readyRetried is whether the agent's plugin asks a ready again after the ready route answered it
+// err, at the status AnswerStatus gives err: the plugin retries every 5xx, a 408 and a 429 and no
+// other status (`outage` in packages/contracts/src/http-status.ts, which callReadyWithRetry in
+// packages/pi-shared/src/daemon-client.ts reads).
 func readyRetried(err error) bool {
-	var refused *RefusedError
-	if errors.As(err, &refused) {
-		return false
-	}
-	var refusal claim.Refusal
-	if errors.As(err, &refusal) {
-		return refusal.Status >= 500 || refusal.Status == http.StatusRequestTimeout || refusal.Status == http.StatusTooManyRequests
-	}
-	return true
+	status := AnswerStatus(err)
+	return status >= 500 || status == http.StatusRequestTimeout || status == http.StatusTooManyRequests
 }
 
 // readyLine is the message a ready is logged under, at Info, once it is counted (countReady), with

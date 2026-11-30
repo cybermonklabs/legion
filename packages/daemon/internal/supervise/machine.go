@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -1668,6 +1669,24 @@ func (e *RefusedError) Error() string {
 
 func (e *RefusedError) Unwrap() error { return e.Err }
 
+// AnswerStatus is the HTTP status an API route answers err with, the error of an agent's request
+// its machine did not take (internal/api's claimFailure): a claim refusal its own status
+// (claim.Refusal.Status), a request the claim does not allow (RefusedError) 409, and any other
+// error, a claim write the store did not take among them, 500. They are read in that order, the
+// claim refusal first, as claimFailure reads them. It is the one home of that mapping: the ready
+// chain reads by it the answer the agent's plugin was given (readyRetried).
+func AnswerStatus(err error) int {
+	var refusal claim.Refusal
+	if errors.As(err, &refusal) {
+		return refusal.Status
+	}
+	var refused *RefusedError
+	if errors.As(err, &refused) {
+		return http.StatusConflict
+	}
+	return http.StatusInternalServerError
+}
+
 // ErrDeliveryPending is a delivery refused because the claim already holds one: a wait, not a
 // fault — the claim takes the next task once its pending delivery's turn is over, so the caller
 // asks again later.
@@ -2593,22 +2612,14 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if request, suspending := ev.(RequestSuspend); suspending && !m.pauseStopEnded(request) && m.View().HeldAgainst(request.By) == nil {
 		m.stopStart("a suspension of the claim is waiting for its start")
 	}
-	// A ready is dated where the route accepted it (RequestReady.Arrived), or, for one the route
-	// did not date, here, before any decision in flight holds it back on mu (readyArrived).
-	var arrived time.Time
-	if r, ok := ev.(RequestReady); ok {
-		arrived = r.Arrived
-		if arrived.IsZero() {
-			arrived = m.deps.Clock.Now()
-		}
-	}
 	m.mu.Lock()
 	defer m.unlock()
-	// A ready of the claim's launch starts a chain or continues the one it retries, and the answer
-	// the ready route gives it is the error this decision returns, whatever adds to it after the
-	// row (readyAnswered).
+	// A ready of the claim's launch starts a chain or continues the one it retries, by when the
+	// route accepted it (RequestReady.Arrived), or, for one the route did not date, by when the
+	// machine takes it here, under mu (readyArrived); the answer the ready route gives it is the
+	// error this decision returns, whatever adds to it after the row (readyAnswered).
 	if r, ok := ev.(RequestReady); ok && r.Claim == m.claim.Token && r.Generation == m.claim.Generation {
-		m.readyArrived(arrived)
+		m.readyArrived(r.Arrived)
 		defer func() { m.readyAnswered(err) }()
 	}
 	if read != nil {
@@ -3338,18 +3349,15 @@ func (m *Machine) Now() time.Time {
 // ReadyFailedAtRoute records that the ready route answered r with a failure the agent's plugin
 // retries before the machine took it, the route's 503 for a role publication the daemon could not
 // queue: that answer is one of r's chain (readyArrived, readyAnswered), so the plugin's next
-// attempt is read as its retry. It decides nothing of the claim.
+// attempt is read as its retry. r is dated as handle dates a ready: by its Arrived, or, where the
+// route left that zero, under mu (readyArrived). It decides nothing of the claim.
 func (m *Machine) ReadyFailedAtRoute(r RequestReady) {
-	arrived := r.Arrived
-	if arrived.IsZero() {
-		arrived = m.deps.Clock.Now()
-	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if r.Claim != m.claim.Token || r.Generation != m.claim.Generation {
 		return
 	}
-	m.readyArrived(arrived)
+	m.readyArrived(r.Arrived)
 	m.readyChain.failedAt = m.deps.Clock.Now()
 }
 

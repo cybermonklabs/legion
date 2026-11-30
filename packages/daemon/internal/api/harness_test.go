@@ -186,9 +186,11 @@ type harness struct {
 	reportedContextErr *[]error
 	// roleHolders is each claim RoleHoldersChanged was told of, in order, as the route handed it
 	// over, and roleHoldersErr what the hook answers: nil takes the call, an error is a queue the
-	// store refused.
-	roleHolders    *[]supervise.Claim
-	roleHoldersErr *error
+	// store refused. roleHoldersQueuing, where a test sets it, runs in the hook before it answers,
+	// as the route's own work of queuing the publication.
+	roleHolders        *[]supervise.Claim
+	roleHoldersErr     *error
+	roleHoldersQueuing *func()
 	// podUpdateRounds is what Options.PodUpdateRounds answers, which a test writes before it lists
 	// the claims: the sweep that fills it in production is the daemon's, which this package has
 	// none of.
@@ -275,7 +277,7 @@ func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 	}
 	readied := &[]supervise.Claim{}
 	reported, reportedContextErr := &[]capabilities.Report{}, &[]error{}
-	roleHolders, roleHoldersErr := &[]supervise.Claim{}, new(error)
+	roleHolders, roleHoldersErr, roleHoldersQueuing := &[]supervise.Claim{}, new(error), new(func())
 	rounds := &PodUpdateRounds{}
 	serverLog := &lockedLog{}
 	h := &harness{
@@ -285,6 +287,7 @@ func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 		reportedContextErr: reportedContextErr,
 		roleHolders:        roleHolders,
 		roleHoldersErr:     roleHoldersErr,
+		roleHoldersQueuing: roleHoldersQueuing,
 		podUpdateRounds:    rounds,
 		serverLog:          serverLog,
 	}
@@ -303,6 +306,9 @@ func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 		},
 		RoleHoldersChanged: func(_ context.Context, c supervise.Claim) error {
 			*roleHolders = append(*roleHolders, c)
+			if queuing := *roleHoldersQueuing; queuing != nil {
+				queuing()
+			}
 			return *roleHoldersErr
 		},
 	})
