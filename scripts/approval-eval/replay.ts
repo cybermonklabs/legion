@@ -106,7 +106,7 @@ export async function replayCase(
   row: CaseRow,
   config?: DispatchConfig,
   source?: (path: string) => Promise<unknown>,
-  resolvedQuestionDocuments?: ReplayedDocument[]
+  approvedDocuments?: ReplayedDocument[]
 ): Promise<ReplayedCase> {
   let read = source;
   if (!read) {
@@ -118,13 +118,14 @@ export async function replayCase(
     documents.push(await replayDocument(document, read));
   }
   if (row.kind === "question")
-    documents.push(...(resolvedQuestionDocuments ?? (await questionDocuments(row, read))));
+    documents.push(...(await questionDocuments(row, read, approvedDocuments)));
   return { row, documents, complete: documents.every((one) => one.refusal === null) };
 }
 
 async function questionDocuments(
   row: CaseRow,
-  read: (path: string) => Promise<unknown>
+  read: (path: string) => Promise<unknown>,
+  approvedDocuments?: ReplayedDocument[]
 ): Promise<ReplayedDocument[]> {
   const paths = new Map<string, { path: string; named: number | null }>();
   const add = (path: string, named: number | null = null) =>
@@ -159,14 +160,15 @@ async function questionDocuments(
       add(`/api/v1/artifacts/${encodeURIComponent(String(primary.id))}`, named);
     }
   }
-  const documents: ReplayedDocument[] = [];
-  const seen = new Set<string>();
+  const documents = [...(approvedDocuments ?? [])];
+  const seen = new Set(approvedDocuments?.map((document) => document.artifactId) ?? []);
   const metadata = new Map<string, Record<string, unknown> | null>();
   for (const { path, named } of paths.values()) {
     if (!metadata.has(path)) metadata.set(path, recordOf(await read(path)));
     const artifact = metadata.get(path);
     const id = stringOf(artifact?.id);
     if (!id) throw new Error(`Question ${row.caseId}: no artifact at ${path}`);
+    if (approvedDocuments && seen.has(id)) continue;
     const versions = (Array.isArray(artifact?.versions) ? artifact.versions : []).map(recordOf);
     const before = versions.filter(
       (version) =>
@@ -181,8 +183,11 @@ async function questionDocuments(
     );
     const pinned = named === null ? undefined : before.find((version) => version?.number === named);
     const version = pinned?.number ?? before[0]?.number;
-    const identity =
-      artifact?.kind === "image" || artifact?.kind === "file" ? id : `${id}:${version}:${named}`;
+    const identity = approvedDocuments
+      ? id
+      : artifact?.kind === "image" || artifact?.kind === "file"
+        ? id
+        : `${id}:${version}:${named}`;
     if (seen.has(identity)) continue;
     seen.add(identity);
     const document = await replayDocument(
@@ -249,7 +254,7 @@ export async function readVersionWith(
   return { path, markdown, version: record };
 }
 
-async function replayDocument(
+export async function replayDocument(
   document: ApprovalDocument,
   source: (path: string) => Promise<unknown>,
   artifact?: Record<string, unknown> | null

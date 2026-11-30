@@ -43,8 +43,14 @@ async function fixture(name: string, rows: CaseRow[], response = act) {
     executable,
     `#!${process.execPath}
 import { join } from 'node:path';
+import { appendFile } from 'node:fs/promises';
 if (process.argv[2] === 'config') { console.log(${JSON.stringify(config)}); process.exit(0); }
 const prompt = await Bun.stdin.text();
+if (${JSON.stringify(name === "words")} && prompt.startsWith('Compare two answers for substantive agreement.')) {
+  await appendFile(${JSON.stringify(join(root, "comparison-inputs.jsonl"))}, JSON.stringify({prompt})+'\\n');
+  console.log(JSON.stringify({type:'message_end',message:{role:'assistant',model:'test-model',content:[{type:'text',text:'VERDICT: ACT'}]}}));
+  process.exit(0);
+}
 const counter = Bun.file(join(process.cwd(), 'counter'));
 const n = (await counter.exists() ? Number(await counter.text()) : 0) + 1;
 await Bun.write(counter, String(n));
@@ -252,6 +258,15 @@ test("C8 semantically scores word-only answers in all three arms and counts thei
     answer
   );
   expect(await runC8(run.args)).toBe(1);
+  const comparisons = (await Bun.file(join(run.root, "comparison-inputs.jsonl")).text())
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as { prompt: string });
+  expect(comparisons.length).toBeGreaterThan(0);
+  for (const comparison of comparisons)
+    expect(
+      JSON.parse(/^Candidate full response: (.*)$/m.exec(comparison.prompt)?.[1] ?? "null")
+    ).toBe(answer);
   const report = await Bun.file(join(run.out, "c8.json")).json();
   expect(report.votes).toHaveLength(9);
   expect(

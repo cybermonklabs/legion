@@ -1,39 +1,38 @@
+import { parseDispatchRef } from "../../packages/envoy-client/src/dispatch-owner";
 import { type CaseRow, questionArtifactId } from "./build-corpus";
 import { recordOf, stringOf } from "./corpus-io";
 import { DispatchRefusedError } from "./dispatch-read";
 import type { HistoricalEvent, HistoricalSource } from "./owner-evidence";
-import { type ReplayedDocument, replayCase } from "./replay";
+import { type ReplayedDocument, replayDocument } from "./replay";
 
 export async function approvedReviewDocuments(
   row: CaseRow,
   events: readonly HistoricalEvent[],
   request: string,
   source: HistoricalSource,
-  loadEvents: (issue: string) => Promise<HistoricalEvent[]>
+  loadEvents: (path: string) => Promise<HistoricalEvent[]>
 ) {
   const before = (event: HistoricalEvent) =>
     Date.parse(event.created_at) < Date.parse(row.answeredAt);
   const histories = new Map<string, readonly HistoricalEvent[]>(
-    row.issueKey ? [[row.issueKey, events]] : []
+    row.issueKey ? [[`/api/v1/issues/${encodeURIComponent(row.issueKey)}/events`, events]] : []
   );
-  const history = async (issue: string) => {
-    if (!histories.has(issue)) histories.set(issue, await loadEvents(issue));
-    return histories.get(issue) ?? [];
+  const history = async (path: string) => {
+    if (!histories.has(path)) histories.set(path, await loadEvents(path));
+    return histories.get(path) ?? [];
   };
   const seeds = [
     request,
     ...events.filter(before).map((event) => JSON.stringify(event.payload)),
   ].join("\n");
-  const references = new Map(
-    [
-      ...seeds.matchAll(
-        /dispatch:\/\/([A-Z][A-Z0-9]+-\d+)\/(spec\b|artifact\/([^\s)\]<>"'`\\&{}]+)|ask\/([A-Za-z0-9-]+))/g
-      ),
-    ].map((match) => [match[0], match])
+  const references = new Set(
+    [...seeds.matchAll(/dispatch:\/\/[^\s)\]<>"'`\\&{}]+/g)].map((match) =>
+      match[0].replace(/[.,;:]+$/, "")
+    )
   );
   const candidates = new Map<
     string,
-    { artifactId: string; name: string | null; issue: string; link: string }
+    { artifactId: string; name: string | null; historyPath: string; link: string }
   >();
   const omitted: string[] = [];
   const documents: ReplayedDocument[] = [];
@@ -42,23 +41,26 @@ export async function approvedReviewDocuments(
     candidates.set(row.questionArtifactId, {
       artifactId: row.questionArtifactId,
       name: null,
-      issue: row.issueKey,
+      historyPath: `/api/v1/issues/${encodeURIComponent(row.issueKey)}/events`,
       link: `dispatch://${row.issueKey}/ask/${row.askId}`,
     });
-  for (const [link, reference] of references) {
-    const issue = reference[1];
+  for (const link of references) {
+    const reference = parseDispatchRef(link);
+    if (!reference) continue;
+    const { owner } = reference;
     try {
-      if (reference[4]) {
+      if (owner.kind === "issue" && reference.kind === "ask") {
         if (!request.includes(link)) continue;
+        const historyPath = `/api/v1/issues/${encodeURIComponent(owner.issue)}/events`;
         const ask: Record<string, unknown> = {};
-        for (const event of await history(issue))
-          if (before(event) && event.payload.id === reference[4]) Object.assign(ask, event.payload);
+        for (const event of await history(historyPath))
+          if (before(event) && event.payload.id === reference.id) Object.assign(ask, event.payload);
         const nativeDocument = questionArtifactId(ask);
         if (nativeDocument)
           candidates.set(nativeDocument, {
             artifactId: nativeDocument,
             name: null,
-            issue,
+            historyPath,
             link,
           });
         const approval = recordOf(ask?.approval);
@@ -73,23 +75,36 @@ export async function approvedReviewDocuments(
             candidates.set(artifactId, {
               artifactId,
               name: stringOf(document?.name),
-              issue,
+              historyPath,
               link,
             });
         }
         continue;
       }
-      const slug = reference[3]
-        ?.split("#")[0]
-        .replace(/[.,;:]+$/, "")
-        .replace(/@v\d+$/, "");
+      if (
+        reference.kind !== "artifact" &&
+        reference.kind !== "spec" &&
+        !(reference.kind === "block" && reference.document)
+      )
+        continue;
+      const ownerPath =
+        owner.kind === "issue"
+          ? `/api/v1/issues/${encodeURIComponent(owner.issue)}`
+          : `/api/v1/projects/${encodeURIComponent(owner.project)}`;
+      const slug =
+        reference.kind === "spec" ||
+        (reference.kind === "block" &&
+          owner.kind === "issue" &&
+          reference.document === `dispatch://${owner.issue}/spec`)
+          ? null
+          : reference.id;
       let artifact: Record<string, unknown> | null;
       if (slug)
         artifact = recordOf(
-          await source.read(`/api/v1/issues/${issue}/artifacts/${encodeURIComponent(slug)}`)
+          await source.read(`${ownerPath}/artifacts/${encodeURIComponent(slug)}`)
         );
       else {
-        const artifacts = await source.read(`/api/v1/issues/${issue}/artifacts`);
+        const artifacts = await source.read(`${ownerPath}/artifacts`);
         if (!Array.isArray(artifacts)) throw new Error(`Expected an artifact list for ${link}`);
         artifact = recordOf(
           artifacts.find((value) => {
@@ -100,7 +115,15 @@ export async function approvedReviewDocuments(
       }
       const artifactId = stringOf(artifact?.id);
       if (!artifactId) throw new Error(`No document metadata for ${link}`);
-      candidates.set(artifactId, { artifactId, name: stringOf(artifact?.name), issue, link });
+      candidates.set(artifactId, {
+        artifactId,
+        name: stringOf(artifact?.name),
+        historyPath:
+          owner.kind === "issue"
+            ? `${ownerPath}/events`
+            : `/api/v1/artifacts/${encodeURIComponent(artifactId)}/events`,
+        link,
+      });
     } catch (error) {
       if (
         !(error instanceof DispatchRefusedError) ||
@@ -114,7 +137,7 @@ export async function approvedReviewDocuments(
   }
   for (const candidate of candidates.values()) {
     try {
-      const approved = (await history(candidate.issue))
+      const approved = (await history(candidate.historyPath))
         .filter(
           (event) =>
             before(event) &&
@@ -134,43 +157,28 @@ export async function approvedReviewDocuments(
         continue;
       }
       approvals.push(approved);
-      const replayed = await replayCase(
+      const document = await replayDocument(
         {
-          ...row,
-          kind: "approval",
-          approval: {
-            documents: [
-              {
-                artifactId: candidate.artifactId,
-                name: candidate.name,
-                version: Number(approved.payload.version),
-                requestedVersion: Number(approved.payload.version),
-              },
-            ],
-            artifactSlug: null,
-            artifactPrimary: null,
-          },
+          artifactId: candidate.artifactId,
+          name: candidate.name,
+          version: Number(approved.payload.version),
+          requestedVersion: Number(approved.payload.version),
         },
-        undefined,
         (path) => source.read(path)
       );
-      for (const document of replayed.documents) {
-        if (document.refusal || document.omittedKind) {
-          omitted.push(
-            `${candidate.link}: approved review document not included (${document.refusal ?? document.omittedKind})`
-          );
-          continue;
-        }
-        if (
-          !document.versionCreatedAt ||
-          Date.parse(document.versionCreatedAt) >= Date.parse(row.answeredAt)
-        )
-          throw new Error(
-            `Approved review document is not before ${row.caseId}: ${candidate.link}`
-          );
-        document.selection = "latest-approved-before-cut";
-        documents.push(document);
+      if (document.refusal || document.omittedKind) {
+        omitted.push(
+          `${candidate.link}: approved review document not included (${document.refusal ?? document.omittedKind})`
+        );
+        continue;
       }
+      if (
+        !document.versionCreatedAt ||
+        Date.parse(document.versionCreatedAt) >= Date.parse(row.answeredAt)
+      )
+        throw new Error(`Approved review document is not before ${row.caseId}: ${candidate.link}`);
+      document.selection = "latest-approved-before-cut";
+      documents.push(document);
     } catch (error) {
       if (
         !(error instanceof DispatchRefusedError) ||

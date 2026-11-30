@@ -147,20 +147,26 @@ export async function readIssueEvents(
   source: HistoricalSource,
   issue: string
 ): Promise<HistoricalEvent[]> {
+  return readHistoricalEvents(
+    source,
+    `/api/v1/issues/${encodeURIComponent(issue)}/events`,
+    `Issue ${issue}`
+  );
+}
+
+async function readHistoricalEvents(
+  source: HistoricalSource,
+  path: string,
+  label = path
+): Promise<HistoricalEvent[]> {
   const result: HistoricalEvent[] = [];
   let after = 0;
   while (true) {
-    const page = z
-      .array(Event)
-      .parse(
-        await source.read(
-          `/api/v1/issues/${encodeURIComponent(issue)}/events?after=${after}&limit=200`
-        )
-      );
+    const page = z.array(Event).parse(await source.read(`${path}?after=${after}&limit=200`));
     result.push(...page);
     if (page.length < 200) return result;
     const next = Math.max(...page.map((event) => event.seq));
-    if (next <= after) throw new Error(`Issue ${issue} history did not advance`);
+    if (next <= after) throw new Error(`${label} history did not advance`);
     after = next;
   }
 }
@@ -372,7 +378,7 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
           ...requestRows.map((request) => request.row.question ?? ""),
         ].join("\n"),
         source,
-        (issue) => readIssueEvents(source, issue)
+        (path) => readHistoricalEvents(source, path)
       )
     : null;
   const replayed = await replayCase(
