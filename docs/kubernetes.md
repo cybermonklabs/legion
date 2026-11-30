@@ -11167,7 +11167,7 @@ A request the server still answers overloaded at its deadline fails the launch w
 
 The rule an operator sees: a 429, a 5xx, or a timeout the server itself reports is waited out;
 a refusal of the request (a 403, a 409, a 422, an admission webhook's denial) and no answer at all (the client's own timeout, a connection that never reached the server) fail the launch, charged.
-`serverBusy` in `internal/runtime/sandbox/busy.go` is the one place that decides it.
+The `fault.KubeResend` rule in `internal/fault/kubernetes.go` decides which answers to wait out.
 A write sent again may have been applied the first time:
 a Secret create refused as already existing, or an update refused as a conflict, is read and written once more, and a fenced relabel of the Sandbox refused as invalid is read again, failing the try when the Sandbox has not changed since.
 While the API server refuses the informers' own lists or watches as overloaded, a launch waiting for its role launcher waits on, within its deadline, until the informers list and watch again.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -25,7 +26,8 @@ const (
 )
 
 // EnvoyAnswer distinguishes successful answers that require different body
-// reads, and a probe redirect from an ordinary failure. Zero means neither.
+// reads, a probe redirect, and EnvoyRoleRefusal, a 404 whose body must be read.
+// Zero means none of these.
 type EnvoyAnswer uint8
 
 const (
@@ -46,8 +48,8 @@ func EnvoyStatus(op Op, status int) (EnvoyAnswer, Error) {
 		return EnvoyWithBody, f
 	}
 	switch op {
-	case EnvoyPublish, EnvoyPublishKept:
-		if op == EnvoyPublishKept && status == http.StatusAccepted {
+	case EnvoyPublishKept:
+		if status == http.StatusAccepted {
 			return EnvoyKept, f
 		}
 	case EnvoyRegistrationGet, EnvoyRegistrationDelete:
@@ -81,8 +83,7 @@ func EnvoyStatus(op Op, status int) (EnvoyAnswer, Error) {
 			return EnvoyRedirect, f
 		}
 	}
-	f.Class, f.Code = Transient, UnknownCode
-	return 0, f
+	return 0, *Unknown(EnvoyBoundary, op, nil)
 }
 
 const (
@@ -91,6 +92,7 @@ const (
 	EnvoyUnresponsive       = "unresponsive"
 	EnvoyHolderUnresponsive = "holder_unresponsive"
 	EnvoyPublishDeniedCode  = "publish_denied"
+	EnvoyMessageRefusedCode = "message_refused"
 	// The listener's writeBusUnavailable prefixes its own NATS grant denial
 	// with this text. Earlier compatible releases use the same prefix.
 	publishDeniedPrefix = "envoy: the message bus denied the publish under this listener's own permissions"
@@ -107,7 +109,7 @@ type EnvoyDelivery struct {
 // 400, 413 or 504 without the listener's expected body is a plain failure.
 // Capability takes precedence over a grant denial on the same 403.
 func EnvoyPublishFailure(op Op, status int, body []byte, err error) EnvoyDelivery {
-	result := EnvoyDelivery{Error: Error{Boundary: EnvoyBoundary, Op: op, Class: Transient, Code: UnknownCode, Err: err}}
+	result := EnvoyDelivery{Error: *Unknown(EnvoyBoundary, op, err)}
 	switch status {
 	case http.StatusNotFound:
 		var answer listenerwire.RoleRefusal
@@ -137,7 +139,7 @@ func EnvoyPublishFailure(op Op, status int, body []byte, err error) EnvoyDeliver
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
 		var refused listenerwire.APIError
 		if json.Unmarshal(body, &refused) == nil && refused.Error != "" {
-			result.Class, result.Code, result.Message = Permanent, "message_refused", refused.Error
+			result.Class, result.Code, result.Message = Permanent, EnvoyMessageRefusedCode, refused.Error
 		}
 	}
 	return result
@@ -174,11 +176,11 @@ func EnvoyStatePublishFailure(err error) Error {
 	var refused EnvoyMessageRefused
 	switch {
 	case errors.As(err, &denied):
-		f.Class, f.Code = Permanent, "publish_denied"
+		f.Class, f.Code = Permanent, EnvoyPublishDeniedCode
 	case errors.As(err, &refused):
-		f.Class, f.Code = Permanent, "message_refused"
+		f.Class, f.Code = Permanent, EnvoyMessageRefusedCode
 	default:
-		f.Class, f.Code = Transient, UnknownCode
+		return *Unknown(EnvoyBoundary, EnvoyStatePublish, err)
 	}
 	return f
 }
@@ -191,8 +193,8 @@ func envoyOperations() []Operation {
 	}
 	return []Operation{
 		{EnvoyBoundary, EnvoyPublish, Architect, publish},
-		{EnvoyBoundary, EnvoyPublishKept, Architect, append([]KnownError(nil), publish...)},
-		{EnvoyBoundary, EnvoyStatePublish, Controller, []KnownError{{"publish_denied", Permanent}, {"message_refused", Permanent}}},
+		{EnvoyBoundary, EnvoyPublishKept, Architect, slices.Clone(publish)},
+		{EnvoyBoundary, EnvoyStatePublish, Controller, []KnownError{{EnvoyPublishDeniedCode, Permanent}, {EnvoyMessageRefusedCode, Permanent}}},
 		{EnvoyBoundary, EnvoyRegistrationGet, Architect, []KnownError{{"404", Gone}}},
 		{EnvoyBoundary, EnvoyRegistrationDelete, Architect, []KnownError{{"404", Gone}}},
 		{EnvoyBoundary, EnvoyRoleLookup, Architect, []KnownError{{"404 still needs its body", Transient}, {"listener outage", Transient}, {"other refusal", Permanent}}},

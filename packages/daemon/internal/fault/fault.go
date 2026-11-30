@@ -4,6 +4,7 @@ package fault
 
 import (
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -117,9 +118,56 @@ type Operation struct {
 
 // Operations lists the operations of every boundary. The returned slices belong to the caller.
 func Operations() []Operation {
-	ops := append(postgresOperations(), procOperations()...)
-	ops = append(ops, providerOperations()...)
-	ops = append(ops, kubernetesOperations()...)
-	ops = append(ops, natsOperations()...)
-	return append(ops, envoyOperations()...)
+	return slices.Concat(
+		postgresOperations(),
+		procOperations(),
+		providerOperations(),
+		kubernetesOperations(),
+		natsOperations(),
+		envoyOperations(),
+	)
+}
+
+type rule struct {
+	code    string
+	class   Class
+	matches func(error) bool
+}
+
+type ruleRow struct {
+	op        Op
+	recipient Recipient
+	rules     []rule
+}
+
+func classifyRules(boundary Boundary, op Op, err error, rows []ruleRow) Error {
+	if err == nil {
+		return Error{Boundary: boundary, Op: op}
+	}
+	for i := range rows {
+		row := &rows[i]
+		if row.op != op {
+			continue
+		}
+		for _, rule := range row.rules {
+			if rule.matches(err) {
+				return Error{Boundary: boundary, Op: op, Class: rule.class, Code: rule.code, Err: err}
+			}
+		}
+		break
+	}
+	return *Unknown(boundary, op, err)
+}
+
+func ruleOperations(boundary Boundary, rows []ruleRow) []Operation {
+	ops := make([]Operation, 0, len(rows))
+	for i := range rows {
+		row := &rows[i]
+		known := make([]KnownError, 0, len(row.rules))
+		for _, rule := range row.rules {
+			known = append(known, KnownError{rule.code, rule.class})
+		}
+		ops = append(ops, Operation{boundary, row.op, row.recipient, known})
+	}
+	return ops
 }

@@ -19,7 +19,7 @@ func TestTheEnvoyPolicySortsEachListenerAnswer(t *testing.T) {
 	// HTTP client actually receives.
 	const denied = `{"error":"envoy: the message bus denied the publish under this listener's own permissions: test topic"}`
 	const holder = `{"reason":"holder_lapsed","holder_state":"unresponsive"}`
-	cases := []struct {
+	type envoyCase struct {
 		name   string
 		op     fault.Op
 		status int
@@ -27,7 +27,8 @@ func TestTheEnvoyPolicySortsEachListenerAnswer(t *testing.T) {
 		answer fault.EnvoyAnswer
 		class  fault.Class
 		code   string
-	}{
+	}
+	cases := []envoyCase{
 		{"published", fault.EnvoyPublish, 200, `{"holder":"ses_a"}`, fault.EnvoyWithBody, 0, ""},
 		{"delivered rather than kept", fault.EnvoyPublishKept, 200, `{"holder":"ses_a"}`, fault.EnvoyWithBody, 0, ""},
 		{"kept on request", fault.EnvoyPublishKept, 202, `{}`, fault.EnvoyKept, 0, ""},
@@ -66,15 +67,7 @@ func TestTheEnvoyPolicySortsEachListenerAnswer(t *testing.T) {
 		{"controller other refusal", fault.EnvoyControllerProbe, 500, `{}`, 0, fault.Transient, "unknown"},
 	}
 	for _, status := range []int{408, 429, 501, 502, 503, 504, 505} {
-		cases = append(cases, struct {
-			name   string
-			op     fault.Op
-			status int
-			body   string
-			answer fault.EnvoyAnswer
-			class  fault.Class
-			code   string
-		}{"lookup outage " + strconv.Itoa(status), fault.EnvoyRoleLookup, status, `{}`, 0, fault.Transient, strconv.Itoa(status)})
+		cases = append(cases, envoyCase{"lookup outage " + strconv.Itoa(status), fault.EnvoyRoleLookup, status, `{}`, 0, fault.Transient, strconv.Itoa(status)})
 	}
 	for _, row := range cases {
 		t.Run(row.name, func(t *testing.T) {

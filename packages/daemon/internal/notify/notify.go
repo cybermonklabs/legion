@@ -60,9 +60,8 @@ var ErrHolderUnresponsive = errors.New("the role's holder is unresponsive")
 // the 200 a live holder gets (listenerwire.RoleHolder), which RoleHolder also answers for a 200 of
 // an older listener that names no state. ReasonHolderLapsed is the shared reason itself
 // (roleholder.HolderLapsed), so the daemon's reading of the wire word and the listener's writing of
-// it cannot drift; the states are declared here, with the rest of the listener's wire words this
-// daemon reads, so the publisher, the outbox's controller notice and the controller's liveness
-// probe read one copy of them.
+// it cannot drift. StateUnresponsive comes from fault.EnvoyUnresponsive, so the publisher, the
+// outbox's controller notice and the controller's liveness probe read one copy of that value.
 const (
 	ReasonHolderLapsed = roleholder.HolderLapsed
 	StateLive          = "live"
@@ -115,7 +114,7 @@ func (e ErrRefusedByHolder) Error() string {
 
 // ErrPublishDenied is a role publish the listener answered 403 because the NATS server refused the
 // forward under the listener's own publish permissions, so the listener forwarded nothing: its body's
-// error opens with publishDeniedPrefix (writeBusUnavailable, packages/envoy/cmd/listener/api.go).
+// error opens with publishDeniedPrefix (packages/daemon/internal/fault/envoy.go).
 // Message is that error, which names the subject the grant does not cover; it is bounded by
 // refusalBodyLimit as the refusal is. Sending it again changes nothing until an operator changes the
 // listener's grant. Any other 403 (one whose error does not open with the prefix, or whose body is
@@ -319,7 +318,7 @@ func publishRefusal(op fault.Op, status int, body []byte, refusal error) error {
 		switch failure.Code {
 		case fault.EnvoyHolderUnresponsive:
 			return fmt.Errorf("%w: %w", refusal, ErrHolderUnresponsive)
-		case ReasonReceiptTimeout, ReasonDeliveryFailed:
+		case fault.EnvoyReceiptTimeout, fault.EnvoyDeliveryFailed:
 			return fmt.Errorf("%w: %w", refusal, ErrNotDelivered{Reason: failure.Code, Holder: failure.Holder, EventID: failure.EventID})
 		}
 	}

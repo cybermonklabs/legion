@@ -144,6 +144,7 @@ import (
     web "net/http"
     bus "github.com/nats-io/nats.go"
     js "github.com/nats-io/nats.go/jetstream"
+    "github.com/sjawhar/envoy/listenerwire"
     kube "k8s.io/apimachinery/pkg/api/errors"
     meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -155,10 +156,13 @@ func planted(err error, status meta.Status, reply *web.Response) bool {
     if errors.Is(err, bus.ErrNoServers) || err == js.ErrConsumerNotFound { return true }
     if int(reply.StatusCode) == 404 { return true }
     switch reply.StatusCode { case 200: return true }
+    if code := reply.StatusCode; code == web.StatusAccepted { return true }
+    if listenerwire.Outage(reply.StatusCode) { return true }
     return false
 }
 `, []string{"Kubernetes: errors.IsNotFound", "Kubernetes: errors.ReasonForError", "Kubernetes: v1.Status.Reason",
-			"NATS: nats.ErrNoServers", "NATS: jetstream.ErrConsumerNotFound", "Envoy: http.Response.StatusCode", "Envoy: http.Response.StatusCode"})
+			"NATS: nats.ErrNoServers", "NATS: jetstream.ErrConsumerNotFound", "Envoy: http.Response.StatusCode", "Envoy: http.Response.StatusCode",
+			"Envoy: http.StatusAccepted", "Envoy: listenerwire.Outage"})
 	})
 
 	cmd := exec.Command("go", "list", "-f", "{{.ImportPath}}\t{{.Dir}}", "../../...")
@@ -200,10 +204,7 @@ func checkPlantedBoundaryReads(t *testing.T, fset *token.FileSet, imports types.
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := daemonModule + "/internal/supervise"
-	if strings.HasPrefix(file, "internal/notify/") {
-		path = daemonModule + "/internal/notify"
-	}
+	path := daemonModule + "/" + filepath.ToSlash(filepath.Dir(file))
 	pkg, err := testtypes.CheckFiles(fset, imports, path, []*ast.File{f})
 	if err != nil {
 		t.Fatal(err)
@@ -259,14 +260,20 @@ func exemptProcRead(info *types.Info, stack []ast.Node, read boundaryRead) bool 
 	}
 	switch code {
 	case "ENOENT", "EACCES", "EPERM":
-		for _, parent := range stack {
-			if decl, ok := parent.(*ast.FuncDecl); ok {
-				fn, _ := info.Defs[decl.Name].(*types.Func)
-				return fn != nil && fileErrnoFunctions[fn.FullName()] != ""
-			}
-		}
+		fn := enclosingFunc(info, stack)
+		return fn != nil && fileErrnoFunctions[fn.FullName()] != ""
 	}
 	return false
+}
+
+func enclosingFunc(info *types.Info, stack []ast.Node) *types.Func {
+	for _, parent := range stack {
+		if decl, ok := parent.(*ast.FuncDecl); ok {
+			fn, _ := info.Defs[decl.Name].(*types.Func)
+			return fn
+		}
+	}
+	return nil
 }
 
 // These readers receive the proc root or PID directory rather than naming it.
@@ -598,13 +605,8 @@ func exemptEnvoyRead(info *types.Info, stack []ast.Node, read boundaryRead) bool
 	if read.name == "listenerwire.Outage" {
 		return false
 	}
-	for _, parent := range stack {
-		if decl, ok := parent.(*ast.FuncDecl); ok {
-			fn, _ := info.Defs[decl.Name].(*types.Func)
-			return !(inPackage(fn, daemonModule+"/internal/notify") || inPackage(fn, daemonModule+"/internal/controller") && fn.Name() == "Probe")
-		}
-	}
-	return true
+	fn := enclosingFunc(info, stack)
+	return fn == nil || !(inPackage(fn, daemonModule+"/internal/notify") || inPackage(fn, daemonModule+"/internal/controller") && fn.Name() == "Probe")
 }
 
 // fieldOf also recognizes a promoted field of the original struct type.

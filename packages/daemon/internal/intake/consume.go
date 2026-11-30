@@ -393,14 +393,14 @@ func deletePreviousConsumers(ctx context.Context, stream jetstream.Stream, spec 
 		deleting, cancel := context.WithTimeout(ctx, previousConsumerDeleteBound)
 		err := stream.DeleteConsumer(deleting, name)
 		cancel()
-		class := fault.NATS(fault.NATSConsumerDelete, err)
+		failure := fault.NATS(fault.NATSConsumerDelete, err)
 		switch {
 		case err == nil:
 			spec.Logger.Info("intake: an earlier release's durable consumer is deleted", "consumer", name)
-		case class.Class == fault.Gone:
+		case failure.Class == fault.Gone:
 		case errors.Is(ctx.Err(), context.Canceled):
 			return
-		case class.RecognizedTransient():
+		case failure.RecognizedTransient():
 			spec.Logger.Warn("intake: an earlier release's durable consumer's delete was not answered in time, and the daemon starts: NATS does not answer a delete the daemon's NATS user lacks the grant for, and a NATS that is only slow may still delete the consumer; the next start sends the delete again",
 				"consumer", name, "subject", consumerDeleteSubject(name), "bound", previousConsumerDeleteBound, "error", err)
 		default:

@@ -95,9 +95,9 @@ func (r *Runtime) deleteSandbox(ctx context.Context, object *unstructured.Unstru
 		Preconditions:     &metav1.Preconditions{UID: &uid, ResourceVersion: &version},
 	}
 	err = r.sandboxClient().Delete(ctx, name, options)
-	class := fault.Kubernetes(fault.KubeSandboxDelete, err)
-	if err != nil && class.Class != fault.Gone {
-		if class.RecognizedTransient() {
+	failure := fault.Kubernetes(fault.KubeSandboxDelete, err)
+	if err != nil && failure.Class != fault.Gone {
+		if failure.RecognizedTransient() {
 			return err
 		}
 		return fmt.Errorf("delete Sandbox %s: %w", name, err)
