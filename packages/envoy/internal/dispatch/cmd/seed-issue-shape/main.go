@@ -360,22 +360,25 @@ func openAsks(ctx context.Context, tx pgx.Tx, count int) error {
 	rows, err := tx.Query(ctx, `
 		insert into asks (issue_key, author, question)
 		select $1, $2::jsonb, 'An open question of the issue ' || n || '?' from generate_series(1, $3) n
-		returning id::text`, shapeIssue, shapeActor, count)
+		returning id::text, question`, shapeIssue, shapeActor, count)
 	if err != nil {
 		return fmt.Errorf("open the issue's asks: %w", err)
 	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	opened, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ ID, Question string }])
 	if err != nil {
 		return fmt.Errorf("open the issue's asks: %w", err)
 	}
 	broker := events.NewBroker()
 	issue := shapeIssue
-	for _, id := range ids {
+	actor := model.Actor{Kind: "user", ID: "shape-seed"}
+	for _, ask := range opened {
 		if _, err := broker.Append(ctx, tx, model.Event{
-			IssueKey: &issue, Type: "ask.opened", Actor: model.Actor{Kind: "user", ID: "shape-seed"},
-			Payload: map[string]string{"id": id},
+			IssueKey: &issue, Type: "ask.opened", Actor: actor,
+			Payload: model.AskEventPayload{Ask: model.Ask{
+				ID: ask.ID, IssueKey: &issue, Author: actor, Question: ask.Question, State: "open",
+			}},
 		}); err != nil {
-			return fmt.Errorf("append the opening of ask %s: %w", id, err)
+			return fmt.Errorf("append the opening of ask %s: %w", ask.ID, err)
 		}
 	}
 	return nil
