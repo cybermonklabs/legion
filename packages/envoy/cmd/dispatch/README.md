@@ -4670,11 +4670,11 @@ It requires `btree_gin` to be applied first, as `20261127114415` does.
 Migration `20261129030553` requires `20261128205540` to be applied first.
 It adds `plan_task`'s `merges` attribute node, read from version 11 and created from version 12, and moves every block type to version 11.
 This makes `owner` creatable without changing its node.
-Migration `20261129060000` sorts above `20261129030553`, so every store runs it after that one.
-It sorts below `20261129073743`, whose statement the census cannot read past while it is pending: over a store where `20261129073743` is pending, the census refuses a type migration that sorts after it.
+Migration `20261130203116` requires `20261129030553` to be applied first.
 It adds the typed block `plan_role`, after `check`, with its `type` and `model` attribute nodes, read from version 12 and created from version 13, and moves every block type from 11 to 12, writing on each type node the attributes `20261129030553` left on it but the version.
 At version 12 a build also creates `plan_task`'s `merges`, whose node `20261129030553` wrote with `creatable_since` 12; this migration leaves that attribute node as it is.
-`TestThePlanRoleTypeMigrationAfterTheTaskMergesOneLeavesTheFilesSchema` runs it alone over a backfilled store that has applied every other migration.
+It also requires `20261129073743_pull_request_window_facts` to be applied first: that migration's `create sequence` takes the census's size exemptions from every later pending migration, as `btree_gin`'s `create extension` does, so its release, `legion-envoy-v35.69.0`, is applied before this one, and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes this migration's census with the migrations through `20261129073743` applied first.
+`TestThePlanRoleTypeMigrationAfterTheTaskMergesOneLeavesTheFilesSchema` runs it over a backfilled store migrated through `20261129203708`, main's newest migration when it was created, the store of the release before.
 
 ### The view over the store
 

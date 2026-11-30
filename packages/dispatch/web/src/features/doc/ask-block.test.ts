@@ -254,9 +254,8 @@ test("a block[] attribute pointing at no block is not drawn at all", () => {
   );
 });
 
-// A plan role's id is the role's name: the word a plan task's `steps` names it by. The header
-// showed the block's type and its `type` and `model`, but not the id, so a reader of the plan
-// could not tell which role a block defines.
+// A plan role's id is the role's name: the word a plan task's `steps` names it by, which its
+// header draws beside the block's type and its `type` and `model`.
 const planRoleSchema = new Schema({
   nodes: {
     doc: { content: "block+" },

@@ -1,4 +1,4 @@
--- 20261129060000_graph_supertags_plan_role.up.sql
+-- 20261130203116_graph_supertags_plan_role.up.sql
 --
 -- The block schema moves from version 11 to 12. `pmdoc/schema/blocks.json` gave the schema a
 -- sixth typed block type, `plan_role`, declared last, after `check`, whose content is `block+` and
@@ -15,10 +15,7 @@
 -- handles its version (20261109051232): without this one a binary built for version 12 installs
 -- version 11, which declares no `plan_role`. This migration sorts above 20261129030553, which
 -- moves every block type to 11, so the runner, which applies the pending migrations in ascending
--- order, runs it after that one on every store, and it moves them from 11 to 12. It sorts below
--- 20261129073743_pull_request_window_facts, whose statement the census cannot read past while it
--- is pending: over a store where 20261129073743 is pending, the census refuses a type migration
--- that sorts after it.
+-- order, runs it after that one on every store, and it moves them from 11 to 12.
 --
 -- It is written after the store's backfill, as 20261123080000 is, and in the same shape: the
 -- migration census admits a write of graph_nodes or graph_tuples above its table limit only as a
@@ -27,20 +24,27 @@
 -- needs the census's size exemptions, which a pending `create extension` takes from every later
 -- pending migration, so, as 20261127114415 does, it sorts above 20261125125703_btree_gin, whose
 -- release note requires its release to be applied before any release that holds a later
--- migration. The rows are stated here rather than read from the file, since a migration states
--- what the database held at one version and must not change when the file does;
+-- migration. It is named by the moment it was created, so it sorts above
+-- 20261129203708_pull_request_heads_open_unread, main's newest migration then, and above
+-- 20261129073743_pull_request_window_facts, whose `create sequence`, a statement of a kind off the
+-- census's keep-on list, takes the same exemptions from every later pending migration while it is
+-- pending. Over a store where 20261129073743 is pending, the census therefore refuses this
+-- migration where graph_nodes or graph_tuples is above its limit, so this migration's release note
+-- requires legion-envoy-v35.69.0, the first release that holds 20261129073743, to be applied
+-- first. The rows are stated here rather than read from the file, since a migration states what
+-- the database held at one version and must not change when the file does;
 -- TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds what it leaves to the file.
 -- cmd/dispatch's TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs this file
 -- after a backfill, with the census at a one-byte limit, and
--- TestThePlanRoleTypeMigrationAfterTheTaskMergesOneLeavesTheFilesSchema runs it alone over a
--- backfilled store that has applied every other migration. The runner applies the file once, in
--- one transaction, and the triggers of 20261109051232 announce the change at its commit; its
--- inserts are not repeatable, so it joins no second run (typeMigrations in
--- cmd/dispatch/supertag_nodes_test.go), and a run by hand stops at its first insert, on
--- graph_nodes' primary key (kind, id), and writes nothing. Every row carries the transaction's
--- time, the `source_event` sentinel 0, since the migration records no event, and a writer of its
--- own, so a reader of the store can tell its rows from the seed's and from the earlier type
--- migrations'.
+-- TestThePlanRoleTypeMigrationAfterTheTaskMergesOneLeavesTheFilesSchema runs it over a backfilled
+-- store migrated through 20261129203708, the store of the release before, where it is the one
+-- pending type migration. The runner applies the file once, in one transaction, and the triggers
+-- of 20261109051232 announce the change at its commit; its inserts are not repeatable, so it joins
+-- no second run (typeMigrations in cmd/dispatch/supertag_nodes_test.go), and a run by hand stops
+-- at its first insert, on graph_nodes' primary key (kind, id), and writes nothing. Every row
+-- carries the transaction's time, the `source_event` sentinel 0, since the migration records no
+-- event, and a writer of its own, so a reader of the store can tell its rows from the seed's and
+-- from the earlier type migrations'.
 --
 -- The way back is the image alone, and the store stays as it is. A build of the release before
 -- leaves a version schema_migrations records and it has no file of as it is (pgmigrate.Reconcile),

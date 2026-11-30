@@ -205,8 +205,7 @@ test("a typed block's attribute values sit beside their labels, in a document an
 // the worker. Its trace spends 1.2 s loading the document and waiting for the live editor to draw
 // the block, and 0.1 s in each of the two schema installs it waits for: the store's creating
 // plan_role, and the afterEach putting it back.
-// @pr: The plan_role header's own row: the role's name is the header's title, and its id is no attribute.
-test("a plan role's header shows its id as the role's name, beside its type and model @pr", async ({
+test("a plan role's header shows its id as the role's name, beside its type and model", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
