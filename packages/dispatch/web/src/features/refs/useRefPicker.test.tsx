@@ -1163,9 +1163,7 @@ test("a comment or message hit's label drops Legion's footer, and a document hit
 });
 
 // A `<!--` in a code span is the characters a body shows, so it opens no comment in a label
-// either. A comment hit keeps the words after it: in the words of its tree, where the server sent
-// one, and in its snippet as written where it sent none, which still drops the comment outside
-// code.
+// either, whether the server sent a tree or not; a comment outside code still drops.
 test("a comment hit whose snippet holds `<!--` in a code span keeps the words after it in its label", async () => {
   const user = userEvent.setup();
   const snippet = "Write `&lt;!--` to open a <mark>comment</mark> and `--&gt;` to close it";
@@ -1189,9 +1187,60 @@ test("a comment hit whose snippet holds `<!--` in a code span keeps the words af
     expect(drawnRows()).toContain("Comments: Write `<!--` to open a comment and `-->` to close it")
   );
   expect(labels.get("ref-picker-comment-comment-1")).toBe(
-    "Write <!-- to open a comment and --> to close it"
+    "Write `<!--` to open a comment and `-->` to close it"
   );
   expect(labels.get("ref-picker-comment-comment-2")).toBe(
     "Write `<!--` to open a comment and `-->` to close it"
+  );
+});
+
+// Inline raw HTML other than a comment reads as its literal characters in a body, so a comment
+// hit's label keeps it even when the server sent a body-mode `snippet_tree` whose `html` node
+// holds the tag in `attrs.value`.
+test("a comment hit with a tree keeps inline raw HTML in its label", async () => {
+  const user = userEvent.setup();
+  const labels = new Map<string, string>();
+  renderHost({
+    onRows: (rows) => {
+      for (const row of rows) labels.set(row.id, row.label);
+    },
+    searchAnswer: async () =>
+      searchResponse([
+        commentHit(
+          1,
+          "Fix &lt;Suspense&gt; <mark>fallback</mark>",
+          displayTree("Fix <Suspense> fallback")
+        ),
+      ]),
+  });
+
+  const comment = await field();
+  await user.click(comment);
+  await user.keyboard("#fallback");
+  await waitFor(() => expect(drawnRows()).toContain("Comments: Fix <Suspense> fallback"));
+  expect(labels.get("ref-picker-comment-comment-1")).toBe("Fix <Suspense> fallback");
+});
+
+// Whichever of a comment or a code span opens first wins: a code span written inside an HTML
+// comment drops with the comment, and a backtick inside a dropped comment does not pair with one
+// after it.
+test("a comment hit whose snippet holds a code span inside an HTML comment drops the whole comment", async () => {
+  const user = userEvent.setup();
+  renderHost({
+    searchAnswer: async () =>
+      searchResponse([
+        commentHit(1, "<mark>x</mark> &lt;!-- see `y` --&gt; z"),
+        commentHit(2, "<mark>x</mark> &lt;!-- a ` --&gt; `b &lt;!-- c` d"),
+      ]),
+  });
+
+  const comment = await field();
+  await user.click(comment);
+  await user.keyboard("#xz");
+  await waitFor(() =>
+    expect(drawnRows().filter((row) => row.startsWith("Comments:"))).toEqual([
+      "Comments: x z",
+      "Comments: x `b <!-- c` d",
+    ])
   );
 });

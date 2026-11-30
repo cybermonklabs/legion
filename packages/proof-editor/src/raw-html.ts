@@ -79,6 +79,16 @@ function afterTheCloser(value: string, at: number): number {
 }
 
 /**
+ * Where the HTML comment opening at `opener` (where `<!--` starts) ends in `value` - the index
+ * just past its closer, or `value.length` where the value never closes it, as `withoutComments`
+ * reads an unclosed opener.
+ */
+export function commentEnd(value: string, opener: number): number {
+  const closed = afterTheCloser(value, opener + OPENER.length);
+  return closed < 0 ? value.length : closed;
+}
+
+/**
  * `value` with the comments in it gone.
  *
  * What the scan reads to decide is what it has kept, not what it has read, because dropping a
