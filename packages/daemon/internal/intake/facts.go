@@ -1081,14 +1081,16 @@ func (ReviewDismissed) namedIssue() (string, bool) { return "", false }
 // push (decodePullRequest). It is a fact only on a repository the daemon writes legion-verdict on
 // (ConsumerSpec.VerdictRepositories); the consumer acknowledges it with no transaction on every
 // other repository. The daemon records the pull request with its head, since pull_requests holds
-// only a Legion issue's, unless its branch is a task's (claim.LegionBranchIssue). UpdatedAt is
-// GitHub's clock of the pull request's last change as the event carries it, zero where it carries
-// none, by which a sighting delivered late is ordered among the others.
+// only a Legion issue's, unless it is a Legion head: a task's branch whose head is in the
+// repository itself. Fork is whether the event's head_repo names another repository than the
+// event's. UpdatedAt is GitHub's clock of the pull request's last change as the event carries it,
+// zero where it carries none, by which a sighting delivered late is ordered among the others.
 type OutsidePullRequest struct {
 	Repo      string
 	Number    int
 	Branch    string
 	HeadSHA   string
+	Fork      bool
 	UpdatedAt time.Time
 }
 
@@ -1098,7 +1100,7 @@ func (OutsidePullRequest) namedIssue() (string, bool) { return "", false }
 // Envoy publishes it, with the number read from the group's head_ref (MergeGroupNumber), and
 // HeadSHA the group's own commit, which the queue waits on every required check of. Action is
 // GitHub's: checks_requested asks for those checks, and the daemon writes legion-verdict on HeadSHA
-// from the pull request's verdict at its head (internal/daemon's mergeGroupHandler); destroyed ends
+// from the pull request's verdict at its head (internal/daemon's verdictFacts); destroyed ends
 // the group, and nothing is written. It is a fact only on a repository the daemon writes
 // legion-verdict on (ConsumerSpec.VerdictRepositories); the consumer acknowledges it with no
 // transaction on every other repository (outsideFact).
@@ -2089,6 +2091,17 @@ func (DaemonBooted) namedIssue() (string, bool) { return "", false }
 type CutoverMergerRepair struct{}
 
 func (CutoverMergerRepair) namedIssue() (string, bool) { return "", false }
+
+// OwnersAcceptanceRepair is the repair, at each boot after its DaemonBooted, of the owners'
+// acceptances that a release before this one left with no owner at work: an acceptance whose open
+// run that release started under the architect above the issue, and an owner whose claim failed at
+// its acceptance with no start of it queued, since that release told the architect above and
+// started nothing (workflow's ownersAcceptanceRepair). It is never decoded from an event. The
+// daemon applies it under an id of the boot (`owners-acceptance-repair:<project>:<boot>`) and
+// retries it until it lands; a second apply finds nothing more to repair.
+type OwnersAcceptanceRepair struct{}
+
+func (OwnersAcceptanceRepair) namedIssue() (string, bool) { return "", false }
 
 // CheckReport is the checking role's report on one look of its closed issue's production check:
 // the `legion` tool's `handoff_complete` on an issue whose check is open (api/handoff.go),

@@ -51,9 +51,10 @@ type permissionKey struct{ repository, login string }
 // GitHub is not asked about the review App's own reviews, which decide nothing (workflow's
 // RefusesRound), nor about a review on a pull request the daemon does not record on a repository
 // no verdict entry names, which the workflow drops; both are answered false. A review of an
-// unrecorded pull request on a verdict repository is an outside review, and its author is read
-// (reviewedRepository). An account answered no write access stands so for reviewPermissionTTL;
-// write access is never kept (reviewPermissionTTL's comment).
+// unrecorded pull request on a verdict repository is an outside review (intake.OutsideReview),
+// which the daemon records and writes legion-verdict from, so its author is read. An account
+// answered no write access stands so for reviewPermissionTTL; write access is never kept
+// (reviewPermissionTTL's comment).
 //
 // An account GitHub does not know on the repository is answered `404`: no write access, logged,
 // and the review decides nothing. A `403` that is not GitHub's rate limit is no write access too,
@@ -75,11 +76,15 @@ func (w *workflowRuntime) reviewerCanWrite(ctx context.Context, review intake.Pu
 		return false, nil
 	}
 	repository, recorded, err := w.reviewedRepository(ctx, review)
-	if err != nil {
+	switch {
+	case err != nil:
 		return false, err
-	}
-	if !recorded {
+	case !recorded && !w.namesVerdictRepository(review.Repo):
 		return false, nil
+	case !recorded:
+		if repository, err = ghrepo.Parse("the review's repository", review.Repo); err != nil {
+			return false, err
+		}
 	}
 	key := permissionKey{repository: strings.ToLower(repository.String()), login: strings.ToLower(review.Author)}
 	if w.noWriteAccess(key) {
@@ -106,10 +111,9 @@ func (w *workflowRuntime) reviewerCanWrite(ctx context.Context, review intake.Pu
 // nothing, under the other name of the pair that names it (ghrepo.Under, repositories.renames): a
 // pull request already open when its repository was transferred is recorded under the name it
 // moved from, while the review names the one it moved to. A review on a pull request neither name
-// finds answers recorded=false, which reviewerCanWrite takes as nothing left to do, unless its
-// repository is a verdict repository: there the review is an outside review
-// (intake.OutsideReview), which the daemon records and writes legion-verdict from, so its author's
-// permission is read.
+// finds answers recorded=false: the workflow drops such a review unread, and reviewerCanWrite
+// reads its author only where its repository is a verdict repository, which makes it an outside
+// review (intake.OutsideReview).
 func (w *workflowRuntime) reviewedRepository(ctx context.Context, review intake.PullRequestReview) (repository ghrepo.Repository, recorded bool, err error) {
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -120,7 +124,7 @@ func (w *workflowRuntime) reviewedRepository(ctx context.Context, review intake.
 	}); err != nil {
 		return ghrepo.Repository{}, false, fmt.Errorf("read the record of pull request %s#%d: %w", review.Repo, review.Number, err)
 	}
-	if !recorded && !w.namesVerdictRepository(review.Repo) {
+	if !recorded {
 		return ghrepo.Repository{}, false, nil
 	}
 	repository, err = ghrepo.Parse("the review's repository", review.Repo)

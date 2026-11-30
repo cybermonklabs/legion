@@ -29,8 +29,8 @@ package api
 //   - `POST /legion/v1/signoff` and an architect's `POST /legion/v1/phase/backward` out of
 //     accepting take `commit`, optional: the head the owner accepts or sends back, its acceptance's
 //     `approve` or `changes` there, which the workflow takes only where it is the pull request's
-//     current head (`409 VERDICT_HEAD_NOT_CURRENT`, changing nothing) and only from the claim the
-//     acceptance step's record names (`403 VERDICT_CALLER_FORBIDDEN`). A plugin below this entry
+//     current head (`409 VERDICT_HEAD_NOT_CURRENT`, changing nothing) and, as before, only from the
+//     issue's own architect or one above that owns it (`403 ISSUE_NOT_OWNED`). A plugin below this entry
 //     names none, and the daemon records its acceptance at the current head.
 //
 // The new route answers the empty object, an answer older than it, so this entry adds the route to

@@ -148,12 +148,12 @@ func askedInExchange(t *testing.T, r *http.Request) (string, accessTokensBody) {
 	return string(raw), asked
 }
 
-// grantedEverythingAsked is every permission readPermissions, the two writePermissions and
-// verdictPermissions name, at the highest access any of them names: what an installation whose
-// account has approved all of Legion's grants is granted.
+// grantedEverythingAsked is every permission readPermissions and the two writePermissions name,
+// at the highest access any of them names: what an installation whose account has approved all
+// of Legion's grants is granted.
 var grantedEverythingAsked = map[string]string{
 	"actions": "write", "attestations": "read", "checks": "write", "contents": "write", "issues": "write",
-	"merge_queues": "read", "metadata": "read", "pull_requests": "write", "security_events": "write", "statuses": "write",
+	"metadata": "read", "pull_requests": "write", "security_events": "write", "statuses": "write",
 	"workflows": "write",
 }
 

@@ -470,7 +470,7 @@ export function legionToolDescription(host: {
     "refuses a reviewer's verdict that is another word (REVIEWER_VERDICT_REQUIRED) or names no head (VERDICT_COMMIT_REQUIRED); a reviewer's " +
     "completion with no verdict is its technical handoff at a confirmed conflict, which decides no round. The daemon " +
     "takes a review step's verdict only from the claim its step record names (VERDICT_CALLER_FORBIDDEN), and refuses a verdict on a phase " +
-    "completion from any other role (VERDICT_ROLE_FORBIDDEN). The architect that owns an issue runs its acceptance step and completes no " +
+    "completion from any other role (VERDICT_ROLE_FORBIDDEN). The architect that owns an issue, its own or one above it, runs its acceptance step and completes no " +
     "phase: its sign_off is its approve, and its move of the issue back to an earlier phase is its changes. `verdict` is " +
     "pass|pending|fail on a production check report (pending: production does not carry the merge " +
     "yet, or carries it with a requirement only the deploy can show still unobserved and a look still to follow; on the check's last look, only for an issue with no such requirement). " +

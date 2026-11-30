@@ -915,6 +915,34 @@ func TestGateRoundTripsTheReviewsItRecords(t *testing.T) {
 	})
 }
 
+// ClaimSession is the session claims records for the token (the workflow reads it for the issue's
+// own architect, to tell whether an owner-step reached the session it runs in now). An unknown
+// token answers "" and no error.
+func TestClaimSessionAnswersTheSeededSessionOrEmpty(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	inTx(t, st, func(tx pgx.Tx) {
+		_, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			values ($1, $2, $3, $4, $5, 0, $6, '', $7, 0, 0, 0, 0)`,
+			"architect-claim", "LEGION", "LEGION-208", "LEGION-208", string(claim.RoleArchitect), "ses-architect", string(supervise.StateWorking))
+		must(t, err)
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		got, err := records.ClaimSession(ctx, tx, "architect-claim")
+		must(t, err)
+		if got != "ses-architect" {
+			t.Fatalf("ClaimSession(architect-claim) = %q, want ses-architect", got)
+		}
+		got, err = records.ClaimSession(ctx, tx, "no-such-claim")
+		must(t, err)
+		if got != "" {
+			t.Fatalf("ClaimSession(no-such-claim) = %q, want \"\"", got)
+		}
+	})
+}
+
 // SessionOfTree and SessionClaim together separate the answers a claim release stands on (the
 // outbox's releaseClaim), which a root waiting on a person reads too (workflow.Unresumable): a
 // session a claim of the asked tree names now; one a claim of that tree recorded and left behind,

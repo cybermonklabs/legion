@@ -399,11 +399,9 @@ func (m *Manager) ReadToken(ctx context.Context, role AppRole, owner string) (Le
 }
 
 // verdictPermissions is the verdict token's set (VerdictToken): what the writer of legion-verdict
-// does with it, creating and updating check runs and setting commit statuses, the read of each
-// merge queue's entries its sweep makes, which no other token of the daemon's may read, and the
-// metadata read every installation token holds. Neither of the role Apps' write sets holds both
-// writes.
-var verdictPermissions = map[string]string{"checks": "write", "statuses": "write", "merge_queues": "read", "metadata": "read"}
+// does with it, creating and updating check runs and setting commit statuses, and the metadata
+// read every installation token holds. Neither of the role Apps' write sets holds both writes.
+var verdictPermissions = map[string]string{"checks": "write", "statuses": "write", "metadata": "read"}
 
 // ErrNoVerdictToken is VerdictToken in token mode: the implement App's token_command releases the
 // role profiles' tokens, and no profile of it is the verdict token's set, so the daemon mints none

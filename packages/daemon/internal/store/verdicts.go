@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/verdict"
 )
 
 // The records the daemon's writer of the required check legion-verdict keeps, in the five tables of
@@ -87,31 +86,29 @@ type SideReviewer struct {
 	RecordedAt time.Time
 }
 
-// VerdictWord is a reviewer's verdict on a head, as verdict.Decide reads it.
-type VerdictWord = verdict.Word
+// VerdictWord is a reviewer's verdict on a head as the store records it: approve or changes.
+type VerdictWord string
 
 const (
-	VerdictApprove = verdict.ReviewerApprove
-	VerdictChanges = verdict.ReviewerChanges
+	VerdictApprove VerdictWord = "approve"
+	VerdictChanges VerdictWord = "changes"
 )
 
 // Verdict is one verdict a session gave on a pull request at a head: the agent of a review step of
 // a Legion issue's task on its issue's head, or the side reviewer a controller named on a head no
-// Legion issue owns. The newest verdict on a pull request and head stands (VerdictTx), and of a
-// Legion issue's step the newest verdict of that step (StepVerdictTx).
+// Legion issue owns. The newest side reviewer's verdict on a pull request and head stands
+// (VerdictTx), and of a Legion issue's step the newest verdict of that step (StepVerdictTx).
 type Verdict struct {
 	// ID is the row's own id, which the store fills.
 	ID         int64
 	Repository ghrepo.Repository
 	Number     int
 	Head       string
-	// Issue is the Legion issue whose head it is, empty for a pull request no Legion issue owns:
-	// the writer reads a side reviewer's verdict only from a row of no issue.
-	Issue string
-	// Task and Step are the review step of Issue's task whose agent gave the verdict: the task's id
-	// and the step's place in it, from 1 (workflow's StepID keys a step's record by the same two;
-	// migration 20261130095357_verdict_step). A Legion issue's verdict names both, and a verdict on
-	// a head no Legion issue owns names neither: "" and 0, stored as null.
+	// Task and Step are the review step of a Legion issue's task whose agent gave the verdict: the
+	// task's id and the step's place in it, from 1 (workflow's StepID keys a step's record by the
+	// same two; migration 20261130095357_verdict_step). A Legion issue's step verdict names both,
+	// and the side reviewer's verdict on a head no Legion issue owns names neither: "" and 0,
+	// stored as null, which is what the read of a side reviewer's verdict filters on (VerdictTx).
 	Task    string
 	Step    int
 	Verdict VerdictWord
@@ -130,13 +127,13 @@ const (
 	VerdictWriteStatus   VerdictWriteKind = "status"
 )
 
-// VerdictConclusion is the conclusion a write gave legion-verdict, as verdict.Decide answers it: a
-// check run's conclusion, or a commit status's state. A write never records verdict.None.
-type VerdictConclusion = verdict.Conclusion
+// VerdictConclusion is the conclusion a write gave legion-verdict: a check run's conclusion, or a
+// commit status's state. A write never records a head with no conclusion.
+type VerdictConclusion string
 
 const (
-	VerdictConclusionSuccess = verdict.Success
-	VerdictConclusionFailure = verdict.Failure
+	VerdictConclusionSuccess VerdictConclusion = "success"
+	VerdictConclusionFailure VerdictConclusion = "failure"
 )
 
 // VerdictWrite is one check run or commit status named legion-verdict that the daemon wrote on a
@@ -306,8 +303,8 @@ func SideReviewerTx(ctx context.Context, tx pgx.Tx, repository ghrepo.Repository
 }
 
 // RecordVerdictTx records a session's verdict on a pull request at a head and answers the row's
-// id. A Legion issue's verdict names the step it is of, and a verdict no Legion issue owns names
-// none, or the write refuses it.
+// id. A Legion issue's step verdict names the step it is of, and the side reviewer's names none,
+// or the write refuses it.
 func RecordVerdictTx(ctx context.Context, tx pgx.Tx, v Verdict) (int64, error) {
 	what := fmt.Sprintf("the verdict on %s#%d at %s", v.Repository, v.Number, v.Head)
 	if err := validPullRequestRow(what, v.Repository, v.Number, v.Head, v.RecordedAt); err != nil {
@@ -319,29 +316,29 @@ func RecordVerdictTx(ctx context.Context, tx pgx.Tx, v Verdict) (int64, error) {
 	if v.Session == "" {
 		return 0, fmt.Errorf("%s needs the session that gave it", what)
 	}
-	if named := v.Task != "" || v.Step != 0; v.Issue != "" && (v.Task == "" || v.Step < 1) || v.Issue == "" && named {
-		return 0, fmt.Errorf("%s names the step %q/%d for the issue %q: a Legion issue's verdict names the task and the step, from 1, of its review step, and a verdict no Legion issue owns names no step",
-			what, v.Task, v.Step, v.Issue)
+	if v.Task == "" && v.Step != 0 || v.Task != "" && v.Step < 1 {
+		return 0, fmt.Errorf("%s names the step %q/%d: a Legion issue's step verdict names the task and the step, from 1, of its review step, and the side reviewer's verdict names no step",
+			what, v.Task, v.Step)
 	}
 	var task, step any
-	if v.Issue != "" {
+	if v.Task != "" {
 		task, step = v.Task, v.Step
 	}
-	return insertID(ctx, tx, what, `insert into verdicts (repository, number, head, issue, task, step, verdict, session, recorded_at)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id`,
-		v.Repository.String(), v.Number, v.Head, v.Issue, task, step, string(v.Verdict), v.Session, v.RecordedAt)
+	return insertID(ctx, tx, what, `insert into verdicts (repository, number, head, task, step, verdict, session, recorded_at)
+		values ($1, $2, $3, $4, $5, $6, $7, $8) returning id`,
+		v.Repository.String(), v.Number, v.Head, task, step, string(v.Verdict), v.Session, v.RecordedAt)
 }
 
 // verdictColumns are the columns scanVerdict reads, in its order: a row of no step, the side
-// reviewer's or one the release before this one wrote, reads its task and step as "" and 0.
-const verdictColumns = `id, repository, number, head, issue, coalesce(task, ''), coalesce(step, 0), verdict, session, recorded_at`
+// reviewer's, reads its task and step as "" and 0.
+const verdictColumns = `id, repository, number, head, coalesce(task, ''), coalesce(step, 0), verdict, session, recorded_at`
 
 // scanVerdict reads the row the query answers (verdictColumns), and whether it answers one; what
 // names the verdict in a failure.
 func scanVerdict(row pgx.Row, what string) (Verdict, bool, error) {
 	var v Verdict
 	var stored, word string
-	err := row.Scan(&v.ID, &stored, &v.Number, &v.Head, &v.Issue, &v.Task, &v.Step, &word, &v.Session, &v.RecordedAt)
+	err := row.Scan(&v.ID, &stored, &v.Number, &v.Head, &v.Task, &v.Step, &word, &v.Session, &v.RecordedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Verdict{}, false, nil
 	}
@@ -355,11 +352,12 @@ func scanVerdict(row pgx.Row, what string) (Verdict, bool, error) {
 	return v, true, nil
 }
 
-// VerdictTx is the newest verdict on a pull request at a head, of any step or none, and whether
-// any row records one.
+// VerdictTx is the newest side reviewer's verdict on a pull request at a head, a row of no step
+// (task is null), and whether any row records one: a Legion issue's step verdict is no side
+// reviewer's, so it never answers here.
 func VerdictTx(ctx context.Context, tx pgx.Tx, repository ghrepo.Repository, number int, head string) (Verdict, bool, error) {
 	return scanVerdict(tx.QueryRow(ctx, `select `+verdictColumns+`
-		from verdicts where lower(repository) = lower($1) and number = $2 and head = $3 order by id desc limit 1`,
+		from verdicts where lower(repository) = lower($1) and number = $2 and head = $3 and task is null order by id desc limit 1`,
 		repository.String(), number, head), fmt.Sprintf("the verdict on %s#%d at %s", repository, number, head))
 }
 

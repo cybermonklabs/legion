@@ -23,17 +23,16 @@ import (
 )
 
 // This file is the second half of a pair. store_b_rows_test.go's TestRowsForTheBuildBeforeB, at the
-// head of a change of the one-App cutover and the daemon's legion-verdict check (B), makes the
+// head of a change of B (the verdict tables and their writer, as the pair names them), makes the
 // pair's database (the one LEGION_TEST_B_ROWS_DATABASE names, beforeBDatabase) on the server
 // LEGION_TEST_PG_DSN names, migrates it, writes there through that change's code the rows it
 // writes, and leaves them. This file is then copied, alone, into the internal/store directory of a
 // checkout of a build before B, and run there with the same two variables against the same
 // database: a daemon of that build is what a revert of B's rollout puts back on that database.
 //
-// So this file calls only code that every build before B has, and that 52b3cf5c, the build the
-// daemons ran on 2026-11-17, already had: Open, Store.Migrate, Store.Pool, Pool.BeginTx,
-// Store.SchemaVersion, migrations.All, testdb.DatabaseURL, pgx's pgconn.ParseConfig, and in record
-// NewStore, Issues, Phases, PullRequest, PutIssue, PutPullRequest, PutPhase, Enqueue,
+// So this file calls only code that every build before B has: Open, Store.Migrate, Store.Pool,
+// Pool.BeginTx, Store.SchemaVersion, migrations.All, testdb.DatabaseURL, pgx's pgconn.ParseConfig,
+// and in record NewStore, Issues, Phases, PullRequest, PutIssue, PutPullRequest, PutPhase, Enqueue,
 // NewOutboxRow, DecodeOutboxPayload and LaneOf, and the fields of Issue, PullRequest, PhaseRow,
 // ReviewDecision and OutboxRow that it sets. It names none of this package's test helpers, since a
 // build before B may lack them or spell them otherwise, and every name it declares but the test's
@@ -85,7 +84,7 @@ func beforeBDatabase(t *testing.T, dsn string) (database, url string) {
 // TestRowsForTheBuildBeforeB wrote.
 var beforeBTables = []string{"outside_pull_requests", "verdict_reviews", "side_reviewers", "verdicts", "verdict_writes"}
 
-// A build before B boots on the database B migrated and wrote, and reads and writes it (spec R15).
+// A build before B boots on the database B migrated and wrote, and reads and writes it.
 // The database must be one TestRowsForTheBuildBeforeB wrote: each of B's five tables holds a
 // row, or the test fails rather than passing over a store that holds nothing of B's. Then:
 //

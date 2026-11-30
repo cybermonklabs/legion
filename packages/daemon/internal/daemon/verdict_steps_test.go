@@ -62,7 +62,7 @@ func seedStepAgentOf(t *testing.T, pool *store.Pool, task string, place int, age
 func seedStepVerdict(t *testing.T, pool *store.Pool, task string, place int, head string, word store.VerdictWord, agent claim.Token) {
 	t.Helper()
 	inStore(t, pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := store.RecordVerdictTx(ctx, tx, store.Verdict{Repository: widgets, Number: 86, Head: head, Issue: "CAPTURE-1", Task: task,
+		_, err := store.RecordVerdictTx(ctx, tx, store.Verdict{Repository: widgets, Number: 86, Head: head, Task: task,
 			Step: place, Verdict: word, Session: string(agent), RecordedAt: time.Date(2026, 11, 21, 6, 0, 0, 0, time.UTC)})
 		return err
 	})

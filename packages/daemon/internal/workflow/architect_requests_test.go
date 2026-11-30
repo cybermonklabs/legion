@@ -20,9 +20,10 @@ import (
 // sub-architect. LEGION-211 walks the plan `implementer acceptance:owner` at generation 3, with its
 // open pull request #44, and stands at at: implementing, accepting, or held from implementing.
 // LEGION-211's own architect is suspended by the operator and LEGION-209's holds its role, so
-// LEGION-209's sub-architect owns LEGION-211 when its accepting starts, and the acceptance step's
-// record names it, the one claim its sign_off and its move back are taken from (spec R5,
-// stepCallerRefusal).
+// LEGION-209's sub-architect owns LEGION-211 when its accepting starts. The acceptance step's
+// record names LEGION-211's own architect, the owner by rule (record.OwnerClaim), and the
+// sub-architect's sign_off and move back are taken as an architect above that owns the issue (the
+// owner rule, ArchitectRequest; #6133).
 func subTreeTarget(t *testing.T, pool *pgxpool.Pool, engine *Engine, at phase.Phase) record.Issue {
 	t.Helper()
 	stepRoot(t, pool, phase.Implementing)

@@ -131,8 +131,8 @@ func (status fakeStatus) creatorID() int64 {
 }
 
 // nodeID is status's global node id, which REST gives as node_id and GraphQL as a StatusContext's
-// id: one value for one status (read on a public repository on 2026-11-30, where REST's node_id of
-// status 60160222679 and GraphQL's id of the same context were both SC_kwDOAToIks8AAAAOAdQl1w).
+// id: one value for one status, as GitHub answers both (REST's node_id of a status and GraphQL's id
+// of the same context are one string).
 func (status fakeStatus) nodeID() string {
 	return "SC_" + strconv.FormatInt(status.ID, 10)
 }
@@ -153,23 +153,27 @@ type fakeWrite struct {
 // it came in callTimes. failCreates is how many of the next creates of a check run GitHub answers
 // 502. limitOnce names, by its method and path, the one request GitHub answers with its rate limit
 // the first time it comes (limited), limitBudget the budget that limit names, and limitedAt is when
-// it did, limitReset when a primary limit ends.
+// it did, limitReset when a primary limit ends. refuseTokenOnce names, by its method and path, the
+// one request GitHub answers 401 the first time it comes (refusedToken), as it answers a token that
+// was revoked or whose installation was removed.
 type verdictGitHub struct {
-	mu          sync.Mutex
-	nextID      int64
-	runs        []fakeRun
-	statuses    []fakeStatus
-	writes      []fakeWrite
-	opened      []fakePull
-	pulls       map[int]string
-	requests    int
-	calls       []string
-	callTimes   []time.Time
-	failCreates int
-	limitOnce   string
-	limitBudget string
-	limitedAt   time.Time
-	limitReset  time.Time
+	mu              sync.Mutex
+	nextID          int64
+	runs            []fakeRun
+	statuses        []fakeStatus
+	writes          []fakeWrite
+	opened          []fakePull
+	pulls           map[int]string
+	requests        int
+	calls           []string
+	callTimes       []time.Time
+	failCreates     int
+	limitOnce       string
+	limitBudget     string
+	limitedAt       time.Time
+	limitReset      time.Time
+	refuseTokenOnce string
+	tokenRefused    bool
 }
 
 func newVerdictGitHub() *verdictGitHub {
@@ -183,7 +187,7 @@ func pullsAtCommit(commit string, pulls []fakePull) []map[string]any {
 	listed := []map[string]any{}
 	for _, pull := range pulls {
 		if pull.head == commit && !pull.fork {
-			listed = append(listed, map[string]any{"number": pull.number, "state": "open", "base": map[string]any{"ref": "main"},
+			listed = append(listed, map[string]any{"number": pull.number, "state": "open", "base": map[string]any{"ref": "main", "repo": map[string]any{"full_name": "acme/widgets"}},
 				"head": map[string]any{"ref": pull.ref, "sha": pull.head, "repo": map[string]any{"full_name": "acme/widgets"}}})
 		}
 	}
@@ -203,7 +207,7 @@ func (g *verdictGitHub) serve(t *testing.T) http.HandlerFunc {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		g.served1(r)
-		if g.limited(w, r) {
+		if g.limited(w, r) || g.refusedToken(w, r) {
 			return
 		}
 		// acme/widgets, the rigs' verdict repository, and beta/gadgets, one of another owner, whose
@@ -372,6 +376,17 @@ func (g *verdictGitHub) limited(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
+// refusedToken answers r 401 where r is refuseTokenOnce's request and none was answered so yet,
+// and says whether it did; g.mu is held.
+func (g *verdictGitHub) refusedToken(w http.ResponseWriter, r *http.Request) bool {
+	if g.refuseTokenOnce == "" || r.Method+" "+r.URL.Path != g.refuseTokenOnce || g.tokenRefused {
+		return false
+	}
+	g.tokenRefused = true
+	http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
+	return true
+}
+
 // firstCallAfterLimit is how long after the rate-limited answer GitHub was next asked anything,
 // and whether it was.
 func (g *verdictGitHub) firstCallAfterLimit() (time.Duration, bool) {
@@ -403,16 +418,17 @@ func (g *verdictGitHub) callsFrom(from int) []string {
 }
 
 // verdictRig is a workflow runtime of the project CAPTURE that writes legion-verdict on acme/widgets
-// as the verdict repository entries say, its writer running, its log kept, and the fake GitHub it
-// writes on. Its handlers are the verdict facts and the merge groups', which the runtime runs with
-// the workflow's own (openWorkflow). Its engine reads the steps of a Legion head's task for the
-// writer (legionInputs) and applies no fact, except in a rig newStepsVerdictRig builds.
+// as the verdict repository entries say, its writer running, its log kept, the leases it drops
+// recorded, and the fake GitHub it writes on. Its handlers are the verdict facts, which the runtime
+// runs with the workflow's own (openWorkflow). Its engine reads the steps of a Legion head's task
+// for the writer (legionInputs) and applies no fact, except in a rig newStepsVerdictRig builds.
 type verdictRig struct {
 	pool   *store.Pool
 	w      *workflowRuntime
 	github *verdictGitHub
 	logs   *syncBuffer
 	minted *atomic.Int64
+	forgot *forgottenLeases
 	n      int
 
 	// mu guards events, each write of legion-verdict the engine asked for ("write <head>") and each
@@ -420,6 +436,26 @@ type verdictRig struct {
 	// in a rig newStepsVerdictRig builds.
 	mu     sync.Mutex
 	events []string
+}
+
+// forgottenLeases is a runtime's appauth.Forgetter that records each lease dropped, by its App role
+// and owner.
+type forgottenLeases struct {
+	mu     sync.Mutex
+	leases []string
+}
+
+func (f *forgottenLeases) Forget(role appauth.AppRole, owner string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.leases = append(f.leases, string(role)+" "+owner)
+}
+
+// dropped is each lease dropped so far, by its App role and owner.
+func (f *forgottenLeases) dropped() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.leases)
 }
 
 // newVerdictRig builds a verdictRig over the store seed fills, minting with tokens, or with
@@ -431,7 +467,7 @@ func newVerdictRig(t *testing.T, tokens appauth.Tokens, entries []config.Verdict
 	return buildVerdictRig(t, tokens, entries, seed, func(rig *verdictRig, w *workflowRuntime) {
 		w.engine = workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories,
 			ReviewAppLogin: w.reviewAppLogin}, w.log)
-		w.handlers = []intake.Handler{w.verdictFacts(), mergeGroupHandler{w: w}}
+		w.handlers = []intake.Handler{verdictFacts{w: w}}
 	}, wrap...)
 }
 
@@ -452,7 +488,7 @@ func newStepsVerdictRig(t *testing.T, seed func(*testing.T, *store.Pool)) *verdi
 			ReadMergeState: func(key string) {
 				rig.event(fmt.Sprintf("read %s, write pending %t", key, !w.verdicts.idle()))
 			}}, w.log)
-		w.handlers = []intake.Handler{w.engine, w.verdictFacts(), mergeGroupHandler{w: w}}
+		w.handlers = []intake.Handler{w.engine, verdictFacts{w: w}}
 	})
 }
 
@@ -474,7 +510,7 @@ func (rig *verdictRig) asked() []string {
 func buildVerdictRig(t *testing.T, tokens appauth.Tokens, entries []config.VerdictRepository, seed func(*testing.T, *store.Pool),
 	configure func(*verdictRig, *workflowRuntime), wrap ...func(*verdictGitHub, http.HandlerFunc) http.HandlerFunc) *verdictRig {
 	t.Helper()
-	rig := &verdictRig{pool: isolatedOutboxPool(t), github: newVerdictGitHub(), logs: &syncBuffer{}, minted: &atomic.Int64{}}
+	rig := &verdictRig{pool: isolatedOutboxPool(t), github: newVerdictGitHub(), logs: &syncBuffer{}, minted: &atomic.Int64{}, forgot: &forgottenLeases{}}
 	if tokens == nil {
 		tokens = verdictLeases{minted: rig.minted}
 	}
@@ -487,7 +523,7 @@ func buildVerdictRig(t *testing.T, tokens appauth.Tokens, entries []config.Verdi
 	log := slog.New(slog.NewJSONHandler(rig.logs, nil))
 	w := &workflowRuntime{
 		pool: rig.pool, records: projectRecords{Store: record.NewStore(), project: "CAPTURE"}, repositories: servedAcme(),
-		tokens: tokens, dispatchProject: "CAPTURE", log: log, githubAPI: api, reviewAppLogin: "legion-reviewer[bot]",
+		tokens: tokens, forget: rig.forgot, dispatchProject: "CAPTURE", log: log, githubAPI: api, reviewAppLogin: "legion-reviewer[bot]",
 		verdicts: newVerdictWriter(entries, verdictAppID, verdictTokensOf(tokens), log),
 	}
 	configure(rig, w)
@@ -613,7 +649,7 @@ func captureReview(id int64, author, state string) intake.PullRequestReview {
 		Author: author, SubmittedAt: time.Date(2026, 11, 21, 6, 0, int(id), 0, time.UTC)}
 }
 
-// C2: on a head no Legion issue owns, of a verdict repository whose entry names a ci_reviewer, the
+// On a head no Legion issue owns, of a verdict repository whose entry names a ci_reviewer, the
 // CI reviewer's APPROVED at H writes success and its CHANGES_REQUESTED failure, and a person's
 // CHANGES_REQUESTED after the CI reviewer's approval writes failure, turning that run over. A review
 // by an App's bot that is not the CI reviewer writes nothing, whatever access GitHub gives it, and
@@ -662,7 +698,7 @@ func TestLegionVerdictOnAnOutsideHead(t *testing.T) {
 	}
 }
 
-// C2: a pull request on a branch that is no issue's branch is recorded with its head and its
+// A pull request on a branch that is no issue's branch is recorded with its head and its
 // reviews.
 func TestLegionVerdictRecordsAnOutsidePullRequestWithItsHeadAndReviews(t *testing.T) {
 	t.Parallel()
@@ -719,12 +755,17 @@ func TestLegionVerdictADismissedApprovalTakesItsSuccessBack(t *testing.T) {
 const otherProjectsLine = "verdict: the head is another project's issue branch, of whose steps this daemon holds none, so no verdict stands there"
 
 // A legion/<KEY> head of another project on a verdict repository holds no verdict here, since this
-// daemon holds no step of KEY's issue, and one line once per pull request says why. So a review of
-// that pull request, which no verdict reads, writes nothing and is not recorded, and with no run or
-// status of the App on the head nothing is written there.
+// daemon holds no step of KEY's issue, and one line once per pull request says why. A review of that
+// pull request is recorded as every deciding review of a verdict repository is: whether it counts
+// is decided from the pull request's head branch where a head is decided, not from what this
+// process has logged. So the review is recorded, and with no run or status of the App on the head
+// nothing is written there.
 func TestLegionVerdictAnotherProjectsIssueHeadIsLoggedNotWritten(t *testing.T) {
 	t.Parallel()
 	rig := newVerdictRig(t, nil, []config.VerdictRepository{widgetsEntry}, nothingSeeded)
+	rig.github.mu.Lock()
+	rig.github.pulls[91] = `{"number":91,"state":"open","base":{"ref":"main","repo":{"full_name":"acme/widgets"}},"head":{"ref":"legion/OTHER-1","sha":"other-2","repo":{"full_name":"acme/widgets"}}}`
+	rig.github.mu.Unlock()
 	rig.apply(t, intake.PullRequestOpened{Repo: "acme/widgets", Number: 91, Branch: "legion/OTHER-1", HeadSHA: "other-1", Base: "main"})
 	rig.apply(t, intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 91, Branch: "legion/OTHER-1", Before: "other-1", HeadSHA: "other-2"})
 	rig.review(t, intake.OutsideReview{PullRequestReview: intake.PullRequestReview{Repo: "acme/widgets", Number: 91, ID: 5, State: "approved",
@@ -733,8 +774,8 @@ func TestLegionVerdictAnotherProjectsIssueHeadIsLoggedNotWritten(t *testing.T) {
 	if writes := rig.github.recorded(); len(writes) != 0 {
 		t.Fatalf("writes = %+v, want none on another project's issue branch", writes)
 	}
-	if reviews := verdictReviews(t, rig.pool, 91); len(reviews) != 0 {
-		t.Fatalf("the reviews recorded of pull request 91 = %+v, want none of another project's issue branch", reviews)
+	if reviews := verdictReviews(t, rig.pool, 91); len(reviews) != 1 || reviews[0].GitHubID != 5 || reviews[0].Head != "other-2" {
+		t.Fatalf("the reviews recorded of pull request 91 = %+v, want the approval at other-2", reviews)
 	}
 	lines := loggedMessages(t, rig.logs.String(), otherProjectsLine)
 	if len(lines) != 1 || lines[0]["repository"] != "acme/widgets" || lines[0]["pull_request"] != float64(91) || lines[0]["issue"] != "OTHER-1" {
@@ -742,7 +783,7 @@ func TestLegionVerdictAnotherProjectsIssueHeadIsLoggedNotWritten(t *testing.T) {
 	}
 }
 
-// R4, and the part's own rule: a daemon whose configuration names no verdict repository writes
+// A daemon whose configuration names no verdict repository writes
 // legion-verdict nowhere, mints no verdict token, records nothing of an outside pull request, a
 // review or a merge group, and makes no GitHub call for any of them, whatever facts reach it: an
 // outside pull request and its approvals, a person's request for changes of a Legion head, and a
@@ -805,7 +846,7 @@ func TestLegionVerdictTokenModeWritesNothingAndSaysWhyOnce(t *testing.T) {
 	}
 }
 
-// R19: a legion-verdict check run and a commit status of the implement App at a head, which the
+// A legion-verdict check run and a commit status of the implement App at a head, which the
 // daemon's record does not hold, get the daemon's own conclusion over them: the run updated to it,
 // and a status of the daemon's own with the same state set over the status. Each write is in the
 // record and in a legion_verdict_write line naming the foreign id. A run of another App is left
@@ -846,7 +887,7 @@ func TestLegionVerdictWritesItsConclusionOverAForeignRunAndStatus(t *testing.T) 
 // Before the review steps' verdicts pass it (spec R4, R5), no approval passes a head a Legion issue
 // owns: a person's approval and the CI reviewer's approval of CAPTURE-1's head code write nothing
 // there, and a run of the App that shows success there is turned to failure by the writers' sweep,
-// since no verdict stands there (R19). A person's request for changes of the head still refuses it,
+// since no verdict stands there. A person's request for changes of the head still refuses it,
 // and writes failure. The merge queue's group of that pull request gets failure too.
 func TestALegionHeadGetsNoSuccessBeforeTheStepVerdicts(t *testing.T) {
 	t.Parallel()
@@ -900,7 +941,7 @@ func TestLegionVerdictATaskBranchIsALegionHead(t *testing.T) {
 	t.Parallel()
 	rig := newVerdictRig(t, nil, []config.VerdictRepository{widgetsEntry}, captureInReview)
 	rig.github.mu.Lock()
-	rig.github.pulls[95] = `{"number":95,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1.d","sha":"task-1","repo":{"full_name":"acme/widgets"}}}`
+	rig.github.pulls[95] = `{"number":95,"state":"open","base":{"ref":"main","repo":{"full_name":"acme/widgets"}},"head":{"ref":"legion/CAPTURE-1.d","sha":"task-1","repo":{"full_name":"acme/widgets"}}}`
 	rig.github.mu.Unlock()
 	rig.apply(t, intake.OutsidePullRequest{Repo: "acme/widgets", Number: 95, Branch: "legion/CAPTURE-1.d", HeadSHA: "task-1"})
 	approval := outsideReview(1, "a-writer", "approved")
@@ -918,7 +959,22 @@ func TestLegionVerdictATaskBranchIsALegionHead(t *testing.T) {
 	})
 }
 
-// R4: a refusal at a head beats every approval at that head, and a check run belongs to a commit,
+// A fork's pull request is an outside one whatever its branch is named: its sighting on a task's
+// branch name is recorded as an outside pull request's at its head, as the sweep and a read of
+// GitHub record one.
+func TestLegionVerdictAForksSightingOnATaskBranchIsRecorded(t *testing.T) {
+	t.Parallel()
+	rig := newVerdictRig(t, nil, []config.VerdictRepository{widgetsEntry}, captureInReview)
+	rig.apply(t, intake.OutsidePullRequest{Repo: "acme/widgets", Number: 96, Branch: "legion/CAPTURE-1.d", HeadSHA: "fork-2", Fork: true})
+	inStore(t, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if pr, found, err := store.OutsidePullRequestTx(ctx, tx, widgets, 96); err != nil || !found || pr.Head != "fork-2" {
+			t.Errorf("the outside pull request 96 reads %+v (found %v, %v), want it at fork-2", pr, found, err)
+		}
+		return nil
+	})
+}
+
+// A refusal at a head beats every approval at that head, and a check run belongs to a commit,
 // so two open pull requests at one commit share one legion-verdict. Outside pull requests 90 and
 // 93 stand at out-1: the CI reviewer's approval of 90 writes success, and a person's request for
 // changes of 93 at the same commit turns that run to failure, however 90's own verdict is decided

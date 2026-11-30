@@ -10,12 +10,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/verdict"
@@ -124,16 +126,16 @@ func (w *workflowRuntime) pullRequestsAt(ctx context.Context, target verdictTarg
 	serving := w.repositories.serving(target.repository)
 	client, err := verdictReadClient(ctx, w.tokens, w.githubAPI, serving)
 	if err != nil {
-		return nil, false, gitHubReadError{fmt.Errorf("mint the read token for %s: %w", serving, err)}
+		return nil, false, gitHubReadError{err: fmt.Errorf("mint the read token for %s: %w", serving, err), mint: true}
 	}
 	read, cancel := context.WithTimeout(ctx, issueRead)
 	defer cancel()
 	listed, err := githubrest.GetPages[githubrest.PullRequest](read, client, "/commits/"+head+"/pulls")
 	if err != nil {
-		return nil, false, gitHubReadError{fmt.Errorf("list the pull requests of %s at %s: %w", serving, head, err)}
+		return nil, false, gitHubReadError{err: fmt.Errorf("list the pull requests of %s at %s: %w", serving, head, err)}
 	}
 	for _, pull := range listed {
-		if pull.State == "open" && pull.Head.SHA == head {
+		if pull.State == "open" && pull.Head.SHA == head && pull.HeadInBase() {
 			numbers = append(numbers, pull.Number)
 		}
 	}
@@ -204,7 +206,7 @@ func (w *workflowRuntime) decideVerdict(ctx context.Context, entry config.Verdic
 	if pull.State != "open" {
 		return verdictDecision{head: head, kind: headOutside}, nil
 	}
-	if key, legion := legionHead(pull.Head.Ref, pull.HeadIn(w.repositories.serving(repository).String(), w.renames())); legion {
+	if key, legion := legionHead(pull.Head.Ref, pull.HeadInBase()); legion {
 		if !claim.KeyOfProject(w.dispatchProject, key) {
 			return w.otherProjectsHead(repository, number, key, head), nil
 		}
@@ -232,7 +234,7 @@ func (w *workflowRuntime) decideRecorded(ctx context.Context, entry config.Verdi
 	var decided verdictDecision
 	known, other := false, ""
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		pr, err := ghrepo.Under(w.renames(), repository.String(), func(name string) (*record.PullRequest, error) {
+		pr, err := ghrepo.Under(w.repositories.renames, repository.String(), func(name string) (*record.PullRequest, error) {
 			return w.records.PullRequestByNumber(ctx, tx, name, number)
 		})
 		if err != nil {
@@ -291,8 +293,8 @@ func (w *workflowRuntime) decideListed(ctx context.Context, entry config.Verdict
 
 // otherProjectsHead is the decision of head of pull request number of repository, whose head branch
 // is issue's, another project's: a Legion head where no verdict stands, since this daemon holds no
-// step of that issue (spec R4), so the writer writes no success there and failure over each run and
-// status of the App it did not write (R19). It is logged once per pull request.
+// step of that issue, so the writer writes no success there and failure over each run and status of
+// the App it did not write. It is logged once per pull request.
 func (w *workflowRuntime) otherProjectsHead(repository ghrepo.Repository, number int, issue, head string) verdictDecision {
 	w.noteOtherProject(repository.String(), number, issue)
 	return verdictDecision{head: head, kind: headLegion}
@@ -324,8 +326,8 @@ func (w *workflowRuntime) legionInputs(ctx context.Context, tx pgx.Tx, entry con
 			if err != nil {
 				return verdict.Inputs{}, err
 			}
-			if found && given.Issue == issue.Key {
-				read.Verdict = given.Verdict
+			if found {
+				read.Verdict = verdict.Word(given.Verdict)
 			}
 		}
 		in.Steps = append(in.Steps, read)
@@ -354,7 +356,7 @@ func checksAt(held record.HeadStates) []verdict.Check {
 
 // outsideInputs is what the daemon records of head of an outside pull request: its reviews, and,
 // where entry takes side reviews, the verdict the controller relayed from its side reviewer at the
-// head (a store.Verdict of no issue).
+// head (store.Verdict).
 func outsideInputs(ctx context.Context, tx pgx.Tx, entry config.VerdictRepository, repository ghrepo.Repository, number int, head string) (verdict.Inputs, error) {
 	in := verdict.Inputs{Head: head, CIReviewer: entry.CIReviewer, SideReviews: entry.SideReviews}
 	if entry.SideReviews {
@@ -368,8 +370,8 @@ func outsideInputs(ctx context.Context, tx pgx.Tx, entry config.VerdictRepositor
 		if err != nil {
 			return verdict.Inputs{}, err
 		}
-		if found && given.Issue == "" && current && named.Session == given.Session {
-			in.Side = given.Verdict
+		if found && current && named.Session == given.Session {
+			in.Side = verdict.Word(given.Verdict)
 		}
 	}
 	var err error
@@ -381,7 +383,7 @@ func outsideInputs(ctx context.Context, tx pgx.Tx, entry config.VerdictRepositor
 // as a verdict reads them: each with GitHub's id and submission time, by which verdict.Decide takes
 // each author's last. Its author is a person where GitHub gave it write access and it is no App's
 // bot (isBotLogin): an App's token is one an agent can hold, so a bot's review is no person's
-// whatever access GitHub gives it (spec R4).
+// whatever access GitHub gives it.
 func reviewsOf(ctx context.Context, tx pgx.Tx, repository ghrepo.Repository, number int) ([]verdict.Review, error) {
 	recorded, err := store.VerdictReviewsTx(ctx, tx, repository, number)
 	if err != nil {
@@ -407,23 +409,51 @@ func (w *workflowRuntime) readVerdictPullRequest(ctx context.Context, repository
 	serving := w.repositories.serving(repository)
 	client, err := verdictReadClient(ctx, w.tokens, w.githubAPI, serving)
 	if err != nil {
-		return githubrest.PullRequest{}, gitHubReadError{fmt.Errorf("mint the read token for %s: %w", serving, err)}
+		return githubrest.PullRequest{}, gitHubReadError{err: fmt.Errorf("mint the read token for %s: %w", serving, err), mint: true}
 	}
 	read, cancel := context.WithTimeout(ctx, issueRead)
 	defer cancel()
 	var pull githubrest.PullRequest
 	if err := client.Get(read, "/pulls/"+strconv.Itoa(number), &pull); err != nil {
-		return githubrest.PullRequest{}, gitHubReadError{fmt.Errorf("read pull request %s#%d: %w", serving, number, err)}
+		return githubrest.PullRequest{}, gitHubReadError{err: fmt.Errorf("read pull request %s#%d: %w", serving, number, err)}
 	}
 	return pull, nil
 }
 
+// readSidePullRequest is the side-review routes' read of pull request number of repository
+// (api.Options.ReadPullRequest): the writer's own read (readVerdictPullRequest), on the
+// installation of the owner GitHub serves the repository under. It makes no call while GitHub's
+// rate limit of the core budget, met by the writer or its sweep, stands on that owner
+// (verdictWriter.limitLeft), and answers an intake.RetryLater naming the wait left; a limit GitHub
+// answers it with is held there, and a 401 drops the implement App's leases there, as a write's
+// are. A token it could not mint is an api.PullRequestMintError.
+func (w *workflowRuntime) readSidePullRequest(ctx context.Context, repository ghrepo.Repository, number int) (githubrest.PullRequest, error) {
+	owner := w.verdictOwner(repository)
+	if left := w.verdicts.limitLeft(owner, githubrest.BudgetCore); left > 0 {
+		return githubrest.PullRequest{}, &intake.RetryLater{After: left,
+			Err: fmt.Errorf("read pull request %s#%d: GitHub's rate limit stands on %s for another %s, so the read was not made", repository, number, owner, left)}
+	}
+	pull, err := w.readVerdictPullRequest(ctx, repository, number)
+	var read gitHubReadError
+	if errors.As(err, &read) && read.mint {
+		return githubrest.PullRequest{}, api.PullRequestMintError{Err: read.err}
+	}
+	if w.heldVerdictLimit(owner, err, "repository", repository.String(), "pull_request", number) == 0 && err != nil {
+		w.forgetRefusedLease(repository, err)
+	}
+	return pull, err
+}
+
 // gitHubReadError is the failure of a read of GitHub's that a decision of a head needs beside the
 // record: the open pull requests at the head (pullRequestsAt), or a pull request no record holds
-// (readVerdictPullRequest). A head's write that cannot read the other pull requests there keeps its
-// own failure, since that needs none of them (decideHead); a failure of the store is none of these,
-// and fails the write, which the writers' sweep makes again.
-type gitHubReadError struct{ err error }
+// (readVerdictPullRequest), mint being whether the read token could not be minted. A head's write
+// that cannot read the other pull requests there keeps its own failure, since that needs none of
+// them (decideHead); a failure of the store is none of these, and fails the write, which the
+// writers' sweep makes again.
+type gitHubReadError struct {
+	err  error
+	mint bool
+}
 
 func (e gitHubReadError) Error() string { return e.err.Error() }
 func (e gitHubReadError) Unwrap() error { return e.err }
@@ -434,20 +464,10 @@ func gitHubReadFailed(err error) bool {
 	return errors.As(err, &read)
 }
 
-// renames is the deployment's repository renames, none for a runtime a test builds with no
-// repositories.
-func (w *workflowRuntime) renames() ghrepo.Renames {
-	if w.repositories == nil {
-		return ghrepo.Renames{}
-	}
-	return w.repositories.renames
-}
-
 // noteOtherProject logs, once per pull request, that its head is another project's issue branch,
-// where no verdict stands since this daemon holds no step of that issue (otherProjectsHead), and
-// keeps that issue for the pull request, so the next decision of it reads nothing.
+// where no verdict stands since this daemon holds no step of that issue (otherProjectsHead).
 func (w *workflowRuntime) noteOtherProject(repository string, number int, issue string) {
-	if w.verdicts.markForeign(repository, number, issue) {
+	if w.verdicts.markForeign(repository, number) {
 		w.log.Info(otherProjectsHead, "repository", repository, "pull_request", number, "issue", issue, "project", w.dispatchProject)
 	}
 }

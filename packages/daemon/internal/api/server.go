@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -321,6 +322,13 @@ type Options struct {
 	// The side-review routes call it once what they recorded has committed, and it returns at
 	// once. Nil asks for nothing.
 	WriteVerdict func(repository string, number int, head string)
+	// ReadPullRequest reads pull request number of repository from GitHub as the daemon's writer of
+	// legion-verdict reads one (the daemon's workflowRuntime.readSidePullRequest), on the
+	// installation of the repository's owner. It makes no call while GitHub's rate limit stands
+	// there, and answers an intake.RetryLater naming the wait; a token it could not mint is a
+	// PullRequestMintError. The side-review routes read their pull request with it. Nil reads
+	// nothing, so they refuse every call.
+	ReadPullRequest func(ctx context.Context, repository ghrepo.Repository, number int) (githubrest.PullRequest, error)
 }
 
 // TreeLifecycles is the store's durable tree barrier (store.Store) as the operator routes use it:
@@ -433,9 +441,11 @@ type server struct {
 	gateRead func(ctx context.Context, issue string)
 	// pause is Options.Pause, nil for a daemon with no workflow.
 	pause PauseService
-	// verdictEntry and writeVerdict are Options.VerdictEntry and Options.WriteVerdict.
-	verdictEntry func(repository ghrepo.Repository) (config.VerdictRepository, bool)
-	writeVerdict func(repository string, number int, head string)
+	// verdictEntry, writeVerdict and readPullRequest are Options.VerdictEntry, Options.WriteVerdict
+	// and Options.ReadPullRequest.
+	verdictEntry    func(repository ghrepo.Repository) (config.VerdictRepository, bool)
+	writeVerdict    func(repository string, number int, head string)
+	readPullRequest func(ctx context.Context, repository ghrepo.Repository, number int) (githubrest.PullRequest, error)
 	// p0BoundConfigured is Options.P0BoundConfigured.
 	p0BoundConfigured *int
 	// readiness is Options.Ready: the daemon's readiness latch, which /readyz answers from. nil is
@@ -528,6 +538,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		pause:              opts.Pause,
 		verdictEntry:       opts.VerdictEntry,
 		writeVerdict:       opts.WriteVerdict,
+		readPullRequest:    opts.ReadPullRequest,
 		p0BoundConfigured:  opts.P0BoundConfigured,
 		readiness:          opts.Ready,
 		log:                opts.Log,

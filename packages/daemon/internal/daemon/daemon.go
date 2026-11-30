@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -2187,6 +2188,12 @@ type supervision struct {
 	// transaction each. The workflow sets it where it attaches, before supervision restores or
 	// launches any claim, as it sets the supervisor's durable-state callback there.
 	applySweepFacts func(ctx context.Context, facts []sweptFact) error
+	// openRuns reads, for each of issues, the latest run of a step that started and has not ended
+	// (workflowRuntime.openRuns), in one read-only transaction; nil in a deployment with no
+	// workflow. The silence sweep reads it for the issues of the architects it finds idle, so the
+	// fact it mints for such an owner is keyed on the run it is silent over (ownerSilentEventID):
+	// a run that starts later is a new fact, and a run that has not started mints none.
+	openRuns func(ctx context.Context, issues []string) (map[string]record.IssueStepRun, error)
 	// backstopMu guards backstopOwed: the owner notices of turns the stall backstop ended that
 	// the store has refused, by claim, waiting for the next sweep to write them
 	// (stallBackstopped, tellStallsOwed). A mutex, because the machine's own goroutine records
@@ -3396,6 +3403,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// routes name no verdict repository and ask for no write.
 	var verdictEntry func(ghrepo.Repository) (config.VerdictRepository, bool)
 	var writeVerdict func(repository string, number int, head string)
+	var readPullRequest func(ctx context.Context, repository ghrepo.Repository, number int) (githubrest.PullRequest, error)
 	if workflow != nil {
 		catchUps = workflow.catchUps
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
@@ -3418,6 +3426,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		writeVerdict = func(repository string, number int, head string) {
 			workflow.queueVerdictWrite("", repository, number, head)
 		}
+		readPullRequest = workflow.readSidePullRequest
 	}
 	// Under `controller: daemon` the keeper launches and keeps the project's controller, and takes
 	// its ready. The liveness sweep runs beside it under either mode, never behind it.
@@ -3485,6 +3494,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		P0BoundConfigured:    cfg.AdmissionP0Bound,
 		VerdictEntry:         verdictEntry,
 		WriteVerdict:         writeVerdict,
+		ReadPullRequest:      readPullRequest,
 	})
 
 	group, serving := errgroup.WithContext(ctx)

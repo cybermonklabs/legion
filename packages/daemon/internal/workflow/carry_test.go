@@ -46,7 +46,7 @@ func seedPastReview(t *testing.T, at phase.Phase, status string) *pgxpool.Pool {
 	if accepted {
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			_, err := store.RecordVerdictTx(t.Context(), tx, store.Verdict{Repository: ghrepo.MustParse("sjawhar/legion"), Number: 42, Head: headOne,
-				Issue: "LEGION-208", Task: defaultTask, Step: acceptanceStep, Verdict: store.VerdictApprove, Session: string(architectClaim),
+				Task: defaultTask, Step: acceptanceStep, Verdict: store.VerdictApprove, Session: string(architectClaim),
 				RecordedAt: time.Date(2026, 9, 22, 23, 30, 0, 0, time.UTC)})
 			return err
 		})
@@ -115,9 +115,9 @@ func TestAReviewerStepNoStartRecordedTakesTheReviewersClaim(t *testing.T) {
 }
 
 // An acceptance whose start recorded no agent - a run opened where the daemon knew no owner of the
-// issue, as a record moved into accepting can leave one - still has an owner: its agent is the
-// architect that owns the issue now (acceptingAgent), the agent a start of accepting records, so
-// that architect's sign-off is taken and moves the issue to retro.
+// issue, as a record moved into accepting can leave one - is still taken from its owner: the
+// owner's sign_off is judged by the owner rule (ArchitectRequest), not by the step's record, so the
+// architect that owns the issue signs it off and it moves to retro.
 func TestAnAcceptanceNoStartRecordedTakesItsOwnersSignOff(t *testing.T) {
 	t.Parallel()
 	pool := seedPastReviewUnrecorded(t, phase.Accepting, "needs_review")
@@ -139,7 +139,7 @@ func TestReviewVerdictFactIsRouted(t *testing.T) {
 	var asked []string
 	applyRefusingNothing(t, pool, writingEngine(&asked), pastReviewVerdict("approve", headTwo))
 	given, found := stepVerdictOf(t, pool, headTwo, reviewerStep)
-	if !found || given.Verdict != store.VerdictApprove || given.Issue != "LEGION-208" || given.Session != string(reviewClaim) {
+	if !found || given.Verdict != store.VerdictApprove || given.Task != defaultTask || given.Session != string(reviewClaim) {
 		t.Fatalf("the verdict of the reviewer's step at %s = %+v (found %t), want the reviewer's approve", headTwo, given, found)
 	}
 	if !slices.Equal(asked, []string{headTwo}) {

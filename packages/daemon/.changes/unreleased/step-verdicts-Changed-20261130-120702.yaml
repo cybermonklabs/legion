@@ -7,8 +7,9 @@ body: |-
     sends `pass` or `fail`, which the daemon takes as `approve` or `changes`. The owner's `sign_off`
     and its `request_backward_move` out of accepting are its acceptance's `approve` and `changes`
     at the head they name (`VERDICT_HEAD_NOT_CURRENT` for another), and the new `review_verdict`
-    takes a passed review step's verdict on a later head. Each is taken only from the claim the
-    step's record names (`VERDICT_CALLER_FORBIDDEN`). On a pull request Legion owns, no review of
+    takes a passed review step's verdict on a later head. A reviewer's verdict and a verdict past
+    review are taken only from the claim the step's record names (`VERDICT_CALLER_FORBIDDEN`); the
+    owner's two acts, as before, from the issue's own architect or one above that owns it. On a pull request Legion owns, no review of
     the review App and no person's approval decides a round any more; a person's request for
     changes still does, and only from an account of type User with write access. The task of a
     worker a reviewer's round starts names its verdict as `Reviewer's verdict`. `legion-verdict` on

@@ -1,7 +1,7 @@
 // Package verdict decides what the required check legion-verdict concludes on one head, from what
-// the daemon recorded of that head: R4's table and its refusals. It reads nothing and writes
-// nothing, so the writer (the daemon's writeVerdictOver), the merge-group write and the sweep all
-// decide a head by this one rule.
+// the daemon recorded of that head. It reads nothing and writes nothing, so the writer (the
+// daemon's writeVerdictOver), the merge-group write and the sweep all decide a head by this one
+// rule, and this comment is the one place the rule is written out.
 //
 // On a head no Legion issue owns, the verdict is the last review at the head of the entry's
 // ci_reviewer, the side reviewer's verdict where the entry takes side reviews, or a person's
@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // CheckName is the name of the required check the daemon writes, as a check run and, over a commit
@@ -85,7 +86,7 @@ type Check struct {
 // Review is one review of the pull request, delivered by webhook or read by the writers' sweep: the
 // head it read, its author, whether its author is a person (an account of type User with write
 // access), its state, and GitHub's id of it and when GitHub says it was submitted, by which it is
-// ordered among the author's reviews (record.ReviewOrder).
+// ordered among the author's reviews (order).
 type Review struct {
 	Head        string
 	Author      string
@@ -210,7 +211,7 @@ func personsAt(in Inputs) (refused, approved bool) {
 		if review.Head != in.Head || !counts(review, withdrawn) || isCIReviewer(in, review.Author) {
 			continue
 		}
-		if kept, ok := last[review.Author]; !ok || later(review, kept) {
+		if kept, ok := last[review.Author]; !ok || !kept.order().After(review.order()) {
 			last[review.Author] = review
 		}
 	}
@@ -228,7 +229,7 @@ func ciReviewerAt(in Inputs) string {
 	var kept Review
 	found := false
 	for _, review := range in.Reviews {
-		if review.Head == in.Head && counts(review, withdrawn) && isCIReviewer(in, review.Author) && (!found || later(review, kept)) {
+		if review.Head == in.Head && counts(review, withdrawn) && isCIReviewer(in, review.Author) && (!found || !kept.order().After(review.order())) {
 			kept, found = review, true
 		}
 	}
@@ -254,22 +255,10 @@ func counts(review Review, withdrawn map[int64]bool) bool {
 	return deciding(review.State) && (review.State != StateApproved || !withdrawn[review.GitHubID])
 }
 
-// later is whether review replaces kept as its author's last: GitHub submitted it after kept, or
-// neither is ordered before the other and the daemon recorded it after.
-func later(review, kept Review) bool {
-	return !after(kept, review)
-}
-
-// after is whether GitHub submitted a after b, by record.ReviewOrder.After's rule: the submission
-// times decide where both reviews carry one and they differ, and GitHub's ids otherwise. The rule
-// is written out here because this package imports no record: the store reads its words and
-// conclusions, and record's own tests read the store. TestReviewsAreOrderedAsTheRecordOrdersThem
-// holds the two rules alike.
-func after(a, b Review) bool {
-	if !a.SubmittedAt.IsZero() && !b.SubmittedAt.IsZero() && !a.SubmittedAt.Equal(b.SubmittedAt) {
-		return a.SubmittedAt.After(b.SubmittedAt)
-	}
-	return a.GitHubID > b.GitHubID
+// order is where review falls among the pull request's reviews, by the record's rule
+// (record.ReviewOrder): an author's last review is the one no other of theirs was submitted after.
+func (review Review) order() record.ReviewOrder {
+	return record.ReviewOrder{SubmittedAt: review.SubmittedAt, ID: review.GitHubID}
 }
 
 // isCIReviewer is whether author is the entry's ci_reviewer, compared without case as GitHub

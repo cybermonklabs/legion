@@ -11,19 +11,21 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// sideReviewGitHubRead bounds a side-review route's read of its pull request from GitHub: 30
-// seconds, the bound the daemon's writer of legion-verdict gives its read of the same pull request
-// (internal/daemon's issueRead), since the API holds no bound of its own for a GitHub read.
-const sideReviewGitHubRead = 30 * time.Second
+// PullRequestMintError is Options.ReadPullRequest's failure to mint the token it reads the pull
+// request with: GitHub was asked nothing, and a side-review route answers it GITHUB_TOKEN_FAILED.
+type PullRequestMintError struct{ Err error }
+
+func (e PullRequestMintError) Error() string { return "mint the read token: " + e.Err.Error() }
+func (e PullRequestMintError) Unwrap() error { return e.Err }
 
 // Side reviews. A pull request that no Legion issue owns, on a verdict repository whose entry takes
 // side reviews (config.VerdictRepository.SideReviews), has no phase and so no reviewer of its own:
@@ -31,7 +33,7 @@ const sideReviewGitHubRead = 30 * time.Second
 // controller names a running Legion reviewer whose tree did not write the change and is on the
 // reviewed repository, for that pull request at its head (pull_request_reviewer), and relays the
 // verdict that reviewer sends it (pull_request_verdict). The daemon's writer of legion-verdict reads
-// that verdict, a store.Verdict of no issue, as the verdict on the head (the daemon's
+// that verdict, a store.Verdict, as the verdict on the head (the daemon's
 // outsideInputs). One caller the daemon knows, the controller, stands between a reviewer session
 // and the merge check, and the daemon itself refuses a verdict from a session the controller did not
 // name for that pull request and head.
@@ -235,10 +237,9 @@ func (s *server) sideCaller(w http.ResponseWriter, r *http.Request, op, grantID 
 // daemon's record holds for a Legion issue, one GitHub does not have or shows closed, one on a
 // Legion issue's branch or a task's in the repository itself (another project's included; a fork's
 // pull request is an outside one, whatever its branch is named), and a head that is not the one
-// GitHub shows the pull request at now. It reads that pull request from GitHub with the implement
-// App's read token (GET /pulls/{number}), since the record of a pull request no Legion issue owns
-// holds neither whether it is open nor, for one opened before the daemon heard its repository, its
-// head.
+// GitHub shows the pull request at now. It reads that pull request from GitHub with the daemon's
+// read (Options.ReadPullRequest), since the record of a pull request no Legion issue owns holds
+// neither whether it is open nor, for one opened before the daemon heard its repository, its head.
 func (s *server) sidePullRequest(w http.ResponseWriter, r *http.Request, repo string, number int, head string) (ghrepo.Repository, bool) {
 	forbid := func(format string, args ...any) (ghrepo.Repository, bool) {
 		s.writeFailure(w, r, http.StatusForbidden, "VERDICT_CALLER_FORBIDDEN", fmt.Sprintf(format, args...)+"; nothing was recorded")
@@ -253,7 +254,7 @@ func (s *server) sidePullRequest(w http.ResponseWriter, r *http.Request, repo st
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_REPOSITORY", err.Error()+"; nothing was recorded")
 		return ghrepo.Repository{}, false
 	}
-	if s.verdictEntry == nil {
+	if s.verdictEntry == nil || s.readPullRequest == nil {
 		return forbid("a side review is taken only on a verdict repository, and this daemon writes legion-verdict on none")
 	}
 	// The verdict is recorded, and the writer asked, under the name GitHub holds the repository
@@ -280,29 +281,15 @@ func (s *server) sidePullRequest(w http.ResponseWriter, r *http.Request, repo st
 	if recorded != nil {
 		return forbid("the daemon records pull request #%d of %s as Legion issue %s's, whose own round's reviewer decides it", number, requested, recorded.Issue)
 	}
-	if s.tokens == nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", "GitHub token source is unavailable")
-		return ghrepo.Repository{}, false
-	}
-	// GitHub's own read, minted for and addressed to the repository under the name it holds now.
-	lease, err := s.tokens.ReadToken(ctx, appauth.Implement, repository.Owner())
+	pull, err := s.readPullRequest(ctx, repository, number)
 	if err != nil {
-		s.logRequestFailure(r, err, "api: mint the read token for a side review's pull request", "repository", repository.String())
-		s.writeFailure(w, r, http.StatusBadGateway, "GITHUB_TOKEN_FAILED", fmt.Sprintf("could not mint the read token for %s; nothing was recorded, so send the call again", repository))
-		return ghrepo.Repository{}, false
-	}
-	github := githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(s.githubAPI, repository)}
-	var pull githubrest.PullRequest
-	read, cancel := context.WithTimeout(ctx, sideReviewGitHubRead)
-	defer cancel()
-	if err := github.Get(read, "/pulls/"+strconv.Itoa(number), &pull); err != nil {
 		s.refuseGitHubRead(w, r, err, repository, number)
 		return ghrepo.Repository{}, false
 	}
 	if pull.State != "open" {
 		return forbid("pull request #%d of %s is %s, and a side review decides only an open pull request", number, repository, pull.State)
 	}
-	if key, issueBranch := claim.LegionBranchIssue(pull.Head.Ref); issueBranch && pull.HeadIn(repository.String(), s.renames) {
+	if key, issueBranch := claim.LegionBranchIssue(pull.Head.Ref); issueBranch && pull.HeadInBase() {
 		return forbid("pull request #%d of %s is on %s, Legion issue %s's branch, whose own round's reviewer decides it", number, repository, pull.Head.Ref, key)
 	}
 	if pull.Head.SHA != head {
@@ -313,15 +300,27 @@ func (s *server) sidePullRequest(w http.ResponseWriter, r *http.Request, repo st
 }
 
 // refuseGitHubRead answers a side-review call whose read of pull request number of repository
-// failed with err, in the code that says what a caller can do about it. GitHub's answer is logged
-// with its status. A 404 is refused VERDICT_CALLER_FORBIDDEN: GitHub answers it for a pull request
-// it does not have, and for a repository the App's installation cannot read. GitHub's rate limit is
-// a 503 carrying the wait GitHub asked for (Retry-After); a 401 or 403 that is no rate limit is a
-// 502 a retry does not mend (GITHUB_READ_REFUSED); any other answer, and a read that did not end
-// within its bound, is a 502 to send again (PULL_REQUEST_READ_FAILED).
+// failed with err, in the code that says what a caller can do about it. A token the read could not
+// mint is a 502 to send again (GITHUB_TOKEN_FAILED). GitHub's rate limit, answered now or met
+// before and still standing (an intake.RetryLater: no call was made), is a 503 carrying the wait
+// (Retry-After). GitHub's answer is logged with its status. A 404 is refused
+// VERDICT_CALLER_FORBIDDEN: GitHub answers it for a pull request it does not have, and for a
+// repository the App's installation cannot read. A 401 or 403 that is no rate limit is a 502 a
+// retry does not mend (GITHUB_READ_REFUSED); any other answer, and a read that did not end within
+// its bound, is a 502 to send again (PULL_REQUEST_READ_FAILED).
 func (s *server) refuseGitHubRead(w http.ResponseWriter, r *http.Request, err error, repository ghrepo.Repository, number int) {
+	var mint PullRequestMintError
+	var held *intake.RetryLater
 	var answer *githubrest.Answer
-	if !errors.As(err, &answer) {
+	switch {
+	case errors.As(err, &mint):
+		s.logRequestFailure(r, err, "api: mint the read token for a side review's pull request", "repository", repository.String())
+		s.writeFailure(w, r, http.StatusBadGateway, "GITHUB_TOKEN_FAILED", fmt.Sprintf("could not mint the read token for %s; nothing was recorded, so send the call again", repository))
+		return
+	case errors.As(err, &held):
+		s.rateLimited(w, r, held.After, repository, number)
+		return
+	case !errors.As(err, &answer):
 		s.logRequestFailure(r, err, "api: read a side review's pull request", "repository", repository.String(), "number", number)
 		s.writeFailure(w, r, http.StatusBadGateway, "PULL_REQUEST_READ_FAILED", fmt.Sprintf(
 			"could not read pull request #%d of %s from GitHub; nothing was recorded, so send the call again", number, repository))
@@ -331,11 +330,7 @@ func (s *server) refuseGitHubRead(w http.ResponseWriter, r *http.Request, err er
 		"status", answer.Status, "rate_limited", answer.RateLimited)
 	switch {
 	case answer.RateLimited:
-		if answer.RetryAfter > 0 {
-			w.Header().Set("Retry-After", strconv.Itoa(int((answer.RetryAfter+time.Second-1)/time.Second)))
-		}
-		s.writeFailure(w, r, http.StatusServiceUnavailable, "GITHUB_RATE_LIMITED", fmt.Sprintf(
-			"GitHub's rate limit refused the read of pull request #%d of %s; nothing was recorded, so send the call again once Retry-After has passed", number, repository))
+		s.rateLimited(w, r, answer.RetryAfter, repository, number)
 	case answer.Status == http.StatusNotFound:
 		s.writeFailure(w, r, http.StatusForbidden, "VERDICT_CALLER_FORBIDDEN", fmt.Sprintf(
 			"GitHub has no pull request #%d on %s that the App can read; nothing was recorded", number, repository))
@@ -347,4 +342,14 @@ func (s *server) refuseGitHubRead(w http.ResponseWriter, r *http.Request, err er
 		s.writeFailure(w, r, http.StatusBadGateway, "PULL_REQUEST_READ_FAILED", fmt.Sprintf(
 			"GitHub answered the read of pull request #%d of %s with %d; nothing was recorded, so send the call again", number, repository, answer.Status))
 	}
+}
+
+// rateLimited answers a side-review call whose read of pull request number of repository GitHub's
+// rate limit stops for wait: a 503 carrying it as Retry-After, in whole seconds.
+func (s *server) rateLimited(w http.ResponseWriter, r *http.Request, wait time.Duration, repository ghrepo.Repository, number int) {
+	if wait > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int((wait+time.Second-1)/time.Second)))
+	}
+	s.writeFailure(w, r, http.StatusServiceUnavailable, "GITHUB_RATE_LIMITED", fmt.Sprintf(
+		"GitHub's rate limit refused the read of pull request #%d of %s; nothing was recorded, so send the call again once Retry-After has passed", number, repository))
 }

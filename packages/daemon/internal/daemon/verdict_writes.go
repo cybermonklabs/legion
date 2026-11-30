@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,8 +49,8 @@ func verdictTokensOf(source appauth.Tokens) verdictTokens {
 	return mint
 }
 
-// verdictWriter is the state of the daemon's writer of the required check legion-verdict (spec
-// R4, R6, R19): the repositories its configuration names under verdict_repositories, the id of the
+// verdictWriter is the state of the daemon's writer of the required check legion-verdict: the
+// repositories its configuration names under verdict_repositories, the id of the
 // implement App, by which it tells that App's check runs from every other App's, the minter of its
 // token, the heads a fact asked it to write on that it has not written yet, and what the
 // merge-state reads of an issue wait on. A fact that can change a head's verdict asks for the write
@@ -61,8 +63,7 @@ type verdictWriter struct {
 	entries []config.VerdictRepository
 	// appID is the implement App's id (github_apps.implement.app_id), 0 where the configuration
 	// names none a number reads from, which tells no run as the App's, so the writer writes nothing
-	// (writeDecided). A rename of the App changes its slug and its bot's login, never its id (spec
-	// R16, R19).
+	// (writeDecided). A rename of the App changes its slug and its bot's login, never its id.
 	appID int64
 	// mint is the token source's verdict token, nil for a source that mints none.
 	mint verdictTokens
@@ -82,17 +83,66 @@ type verdictWriter struct {
 	pending map[string]int
 	ended   chan struct{}
 	wake    chan struct{}
-	// foreign is, by repository (lowercased) and number, each pull request whose head is another
-	// project's issue branch, with that issue, which the daemon has logged once and decides as a
-	// head no verdict stands at.
-	foreign map[string]string
+	// foreign is, by repository (lowercased) and number, each pull request the writer has logged
+	// once as a head of another project's issue branch (noteOtherProject). It decides nothing.
+	foreign map[string]bool
 	// limits is, by owner and budget, when the last rate limit GitHub answered the writer or the
 	// writers' sweep with there ends (hold). Only the implement App's installation on that owner
 	// met it, so it holds no call on another owner, and none of the review App's reads, which keep
 	// their own wait (workflowRuntime.limitedUntil): no verdict code reads or writes that one.
 	limits map[rateLimitKey]time.Time
+	// beneath is, by the node id of a head's newest legion-verdict status that another account than
+	// the App's bot created, what a write's REST listing showed beneath it (restHeadView). GraphQL
+	// names the newest status of each context alone, so the writers' sweep reads here what its
+	// listing cannot show (sweptPullRequest.view). GitHub changes no status, and a newer status of
+	// the bot would be the head's newest itself, so what lies beneath a status stays as listed.
+	beneath map[string]beneathStatus
 	// tokenMode logs once that the implement App mints no verdict token.
 	tokenMode sync.Once
+}
+
+// beneathStatus is what lies beneath a head's newest legion-verdict status that another account
+// created: the newest status of the App's bot there, nil for none, and the repository, as GitHub
+// serves it, lowercased, so the sweep of that repository drops what it no longer lists
+// (keepBeneath).
+type beneathStatus struct {
+	repository string
+	status     *shownStatus
+}
+
+// see keeps status, nil for none, as the newest status of the App's bot beneath node, a head's
+// newest legion-verdict status of repository that another account created. A status GitHub named
+// no node id of is kept nowhere.
+func (v *verdictWriter) see(repository ghrepo.Repository, node string, status *shownStatus) {
+	if node == "" {
+		return
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.beneath[node] = beneathStatus{repository: strings.ToLower(repository.String()), status: status}
+}
+
+// under is the newest status of the App's bot beneath node, nil for none, and whether a write has
+// read what lies beneath it (see).
+func (v *verdictWriter) under(node string) (*shownStatus, bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	kept, read := v.beneath[node]
+	return kept.status, read
+}
+
+// keepBeneath drops what the writer keeps beneath each status of repository but listed, the node
+// ids of the newest statuses the writers' sweep listed there now, so it holds no more than the open
+// heads of each verdict repository show.
+func (v *verdictWriter) keepBeneath(repository ghrepo.Repository, listed map[string]bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	name := strings.ToLower(repository.String())
+	for node, kept := range v.beneath {
+		if kept.repository == name && !listed[node] {
+			delete(v.beneath, node)
+		}
+	}
 }
 
 // rateLimitKey names one of GitHub's rate-limit budgets on one owner's installation of the
@@ -138,7 +188,7 @@ func newVerdictWriter(entries []config.VerdictRepository, appID string, mint ver
 		}
 	}
 	return &verdictWriter{entries: entries, appID: id, mint: mint, bound: issueRead, pending: map[string]int{}, ended: make(chan struct{}),
-		wake: make(chan struct{}, 1), foreign: map[string]string{}, limits: map[rateLimitKey]time.Time{}}
+		wake: make(chan struct{}, 1), foreign: map[string]bool{}, limits: map[rateLimitKey]time.Time{}, beneath: map[string]beneathStatus{}}
 }
 
 // hold records that GitHub's rate limit on budget stands on owner for another after, keeping the
@@ -176,11 +226,8 @@ func (v *verdictWriter) limitLeftLocked(owner string, budget githubrest.Budget, 
 }
 
 // entry is the verdict_repositories entry that names repository, compared without case as GitHub
-// compares names, and whether one does. A writer of no configuration names none.
+// compares names, and whether one does.
 func (v *verdictWriter) entry(repository string) (config.VerdictRepository, bool) {
-	if v == nil {
-		return config.VerdictRepository{}, false
-	}
 	for _, entry := range v.entries {
 		if strings.EqualFold(entry.Repository.String(), repository) {
 			return entry, true
@@ -193,9 +240,6 @@ func (v *verdictWriter) entry(repository string) (config.VerdictRepository, bool
 // project's records name (heardRepositories) and decodes the outside facts of
 // (intake.ConsumerSpec.VerdictRepositories).
 func (v *verdictWriter) repositories() []ghrepo.Repository {
-	if v == nil {
-		return nil
-	}
 	repositories := make([]ghrepo.Repository, 0, len(v.entries))
 	for _, entry := range v.entries {
 		repositories = append(repositories, entry.Repository)
@@ -284,16 +328,13 @@ func (v *verdictWriter) done(target verdictTarget) {
 // ctx ends. The merge-state reads call it before each read, of one issue's pull request
 // (readMergeState) and of the pull requests of a base (readBase): GitHub answers `blocked` until
 // the required check exists, so a read made before the write that a verdict asked for on the same
-// commit would hold the round on a check about to be written (spec R4). The one writer makes every
+// commit would hold the round on a check about to be written. The one writer makes every
 // head's writes in turn, so a slow GitHub or a long queue before the issue's write would hold its
 // reads with no end: after the bound the read goes on, as it did before there was a writer. An
 // issue whose every pending write is queued on an owner GitHub's limit holds (heldAlone, ownerOf
 // naming a target's owner) has no write that can end within the bound, so the read waits on none
-// of them. A runtime with no writer waits on nothing, and so does a read of no issue.
+// of them. A read of no issue waits on nothing.
 func (v *verdictWriter) await(ctx context.Context, ownerOf func(ghrepo.Repository) string, issues ...string) (bool, error) {
-	if v == nil {
-		return true, nil
-	}
 	bound := time.NewTimer(v.bound)
 	defer bound.Stop()
 	for {
@@ -340,27 +381,16 @@ func foreignKey(repository string, number int) string {
 	return strings.ToLower(repository) + "#" + strconv.Itoa(number)
 }
 
-// otherIssue is the other project's issue whose branch the pull request's head is, "" where the
-// writer knows of none.
-func (v *verdictWriter) otherIssue(repository string, number int) string {
-	if v == nil {
-		return ""
-	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	return v.foreign[foreignKey(repository, number)]
-}
-
-// markForeign records that the pull request's head is issue's branch, another project's, and says
-// whether this is the first time.
-func (v *verdictWriter) markForeign(repository string, number int, issue string) bool {
+// markForeign marks the pull request as logged once as a head of another project's issue branch,
+// and says whether this is the first time.
+func (v *verdictWriter) markForeign(repository string, number int) bool {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	key := foreignKey(repository, number)
-	if v.foreign[key] != "" {
+	if v.foreign[key] {
 		return false
 	}
-	v.foreign[key] = issue
+	v.foreign[key] = true
 	return true
 }
 
@@ -369,11 +399,8 @@ func (v *verdictWriter) markForeign(repository string, number int, issue string)
 // fact's commit (store.OnCommit), registered before the workflow's own ask for a read of the same
 // issue, so the read waits for the write. A repository no verdict entry names (verdictEntry) asks
 // nothing, since its write would write nothing and its issue's reads would wait on it; so does a
-// repository name that does not parse, which is logged, and a runtime with no writer.
+// repository name that does not parse, which is logged.
 func (w *workflowRuntime) queueVerdictWrite(issue, repo string, number int, head string) {
-	if w.verdicts == nil {
-		return
-	}
 	repository, err := ghrepo.Parse("the repository of a legion-verdict write", repo)
 	if err != nil {
 		w.log.Warn("verdict: a write of legion-verdict names no repository, so nothing is written", "repository", repo, "pull_request", number, "head", head, "error", err)
@@ -396,18 +423,17 @@ func (w *workflowRuntime) verdictEntry(repository ghrepo.Repository) (config.Ver
 	if entry, ok := w.verdicts.entry(w.repositories.serving(repository).String()); ok {
 		return entry, true
 	}
-	if partner, renamed := w.renames().Partner(repository.String()); renamed {
+	if partner, renamed := w.repositories.renames.Partner(repository.String()); renamed {
 		return w.verdicts.entry(partner.String())
 	}
 	return config.VerdictRepository{}, false
 }
 
 // namesVerdictRepository is whether repo, the name a webhook fact carries, is a verdict
-// repository under any of its names (verdictEntry). A name that does not parse is none, and so is
-// every name for a runtime with no writer.
+// repository under any of its names (verdictEntry). A name that does not parse is none.
 func (w *workflowRuntime) namesVerdictRepository(repo string) bool {
 	repository, err := ghrepo.Parse("the repository of a webhook fact", repo)
-	if err != nil || w.verdicts == nil {
+	if err != nil {
 		return false
 	}
 	_, ok := w.verdictEntry(repository)
@@ -417,7 +443,8 @@ func (w *workflowRuntime) namesVerdictRepository(repo string) bool {
 // writeVerdicts makes each write queued, one at a time and oldest first, until ctx ends. A write
 // that fails - GitHub's error, a token that could not be minted - is logged and not made again
 // here: the writers' sweep, at boot and every 10 minutes, writes each open head again. A write
-// GitHub refuses for its rate limit holds the limit on the write's owner and the budget GitHub
+// GitHub answered 401 drops the implement App's leases on its owner first (forgetRefusedLease). A
+// write GitHub refuses for its rate limit holds the limit on the write's owner and the budget GitHub
 // names (heldVerdictLimit) and goes back to the front of its queue (verdictWriter.retry). The
 // writer takes no write on an owner while a limit there stands, and makes the writes of every
 // other owner meanwhile (verdictWriter.next): GitHub warns that calls made through a limit can
@@ -445,10 +472,23 @@ func (w *workflowRuntime) writeVerdicts(ctx context.Context) {
 			"repository", target.repository.String(), "pull_request", target.number, "head", target.head, "group", target.group) > 0:
 			w.verdicts.retry(target)
 		case err != nil && ctx.Err() == nil:
+			w.forgetRefusedLease(target.repository, err)
 			w.log.Warn(verdictWriteFailed, "repository", target.repository.String(), "pull_request", target.number, "head", target.head,
 				"group", target.group, "issue", target.issue, "error", err)
 		}
 		w.verdicts.done(target)
+	}
+}
+
+// forgetRefusedLease drops the implement App's leases on the owner GitHub serves repository under
+// (appauth.Forgetter) where err is GitHub's 401: the token was revoked, or its installation
+// removed, and a cached lease would meet the same refusal until it ends. The verdict token and the
+// read token are both the implement App's, and either's refusal drops both, so the next write or
+// pass of the sweep mints anew.
+func (w *workflowRuntime) forgetRefusedLease(repository ghrepo.Repository, err error) {
+	var answer *githubrest.Answer
+	if errors.As(err, &answer) && answer.Status == http.StatusUnauthorized {
+		w.forget.Forget(appauth.Implement, w.verdictOwner(repository))
 	}
 }
 
@@ -505,17 +545,13 @@ func rateLimited(err error) bool {
 // writeVerdictOver writes legion-verdict on target's head, of target's pull request, from the
 // verdict the daemon records at that head (verdict.Decide) of that pull request and of every other
 // open pull request at the head (atHead): success where it stands, failure where a refusal stands,
-// and nothing where neither does, so the head cannot merge (spec R4); with target's overForeign,
-// the writers' sweep's ask, failure over another writer's run or status there (writeDecided). It
+// and nothing where neither does, so the head cannot merge; with target's overForeign, the
+// writers' sweep's ask, failure over another writer's run or status there (writeDecided). It
 // writes only on a repository its verdict_repositories names, under the name a record keeps or the
-// one GitHub serves it under now (verdictEntry), and on every legion/<KEY> head there, of whatever
-// project: a Legion head of this project's issue holds success only where its checks and its
-// review steps' verdicts pass it there (legionInputs), and another project's issue head holds no
-// verdict here at all (decideVerdict). It creates its own check run or turns
-// each run of the App to the head's conclusion, the runs its record holds among them, and writes
-// its conclusion over each status of the App its record does not hold (spec R19, writeDecided). A
-// run this daemon wrote stands only while the head's verdict does: a write a fact asks for on a head
-// with no verdict now, of its pull request or over every open pull request there, turns that run to
+// one GitHub serves it under now (verdictEntry). A Legion head of this project's issue holds success
+// only where its checks and its review steps' verdicts pass it there (legionInputs). A run this
+// daemon wrote stands only while the head's verdict does: a write a fact asks for on a head with no
+// verdict now, of its pull request or over every open pull request there, turns that run to
 // failure. Where the pull request's own verdict is none and the daemon wrote nothing there, it
 // writes nothing and reads nothing of GitHub.
 func (w *workflowRuntime) writeVerdictOver(ctx context.Context, target verdictTarget) error {
@@ -523,33 +559,31 @@ func (w *workflowRuntime) writeVerdictOver(ctx context.Context, target verdictTa
 	if !ok {
 		return nil
 	}
-	written := verdictTarget{repository: target.repository, number: target.number, head: target.head}
 	writes := &headWrites{}
-	decided, err := w.decideHead(ctx, entry, target, written, writes)
+	decided, err := w.decideHead(ctx, entry, target, writes)
 	if err != nil {
 		return err
 	}
-	return w.writeDecided(ctx, written, decided, target.overForeign, writes)
+	return w.writeDecided(ctx, target, decided, writes)
 }
 
-// decideHead is what writeVerdictOver writes on target's head, written being that head of target's
-// pull request: the pull request's decision (decideVerdict), made over every open pull request at
-// the head (atHead), and failure where that is none and the daemon wrote a run or status there
-// (wroteAt): a success stands only while the head's verdict does. A failure is made over the others
-// too, for the head's output alone (headOutput): its conclusion needs no other read, so where GitHub
-// does not let the others be read (gitHubReadError) the pull request's own failure stands, unless
-// GitHub refused that read for its rate limit, which stops the write so that no call follows it
-// (writeVerdicts). A store failure deciding the others is no answer of GitHub's: it fails the write,
-// which the writers' sweep makes again. The write reads what the store records at the head once
-// (writes).
-func (w *workflowRuntime) decideHead(ctx context.Context, entry config.VerdictRepository, target, written verdictTarget, writes *headWrites) (verdictDecision, error) {
+// decideHead is what writeVerdictOver writes on target's head: the pull request's decision
+// (decideVerdict), made over every open pull request at the head (atHead), and failure where that
+// is none and the daemon wrote a run or status there (wroteAt): a success stands only while the
+// head's verdict does. A failure is made over the others too, for the head's output alone: its
+// conclusion needs no other read, so where GitHub does not let the others be read (gitHubReadError)
+// the pull request's own failure stands, unless GitHub refused that read for its rate limit, which
+// stops the write so that no call follows it (writeVerdicts). A store failure deciding the others
+// is no answer of GitHub's: it fails the write, which the writers' sweep makes again. The write
+// reads what the store records at the head once (writes).
+func (w *workflowRuntime) decideHead(ctx context.Context, entry config.VerdictRepository, target verdictTarget, writes *headWrites) (verdictDecision, error) {
 	decided, err := w.decideVerdict(ctx, entry, target.repository, target.number, target.head)
 	if err != nil {
 		return verdictDecision{}, err
 	}
 	standing, read := false, false
 	if decided.conclusion == verdict.None && !target.overForeign {
-		if standing, err = w.wroteAt(ctx, written, writes); err != nil || !standing {
+		if standing, err = w.wroteAt(ctx, target, writes); err != nil || !standing {
 			return decided, err
 		}
 		read = true
@@ -563,12 +597,12 @@ func (w *workflowRuntime) decideHead(ctx context.Context, entry config.VerdictRe
 	}
 	if decided.conclusion == verdict.None && !target.overForeign && !read {
 		// Another pull request at the head turned the pull request's own verdict to none there.
-		if standing, err = w.wroteAt(ctx, written, writes); err != nil {
+		if standing, err = w.wroteAt(ctx, target, writes); err != nil {
 			return verdictDecision{}, err
 		}
 	}
-	if decided.conclusion == verdict.None && standing {
-		decided.conclusion = verdict.Failure
+	if standing {
+		decided.conclusion = shownConclusion(decided.conclusion)
 	}
 	return decided, nil
 }

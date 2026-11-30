@@ -22,7 +22,7 @@ Read, against the goal, every check and every requirement:
 
 4. `gh pr view <n> --json mergeable,mergeStateStatus`: a `CONFLICTING` head whose checks passed is accepted as any other (*A conflicting head*, below).
 
-- `sign_off` works only in `accepting`, where the Dispatch status reads `needs_review`; your `handoff_complete` there is refused (`ACCEPTANCE_IS_SIGN_OFF`). It names `commit`, the head you accept: it is your acceptance's `approve` on that head, taken only while the head is the pull request's current one (`VERDICT_HEAD_NOT_CURRENT`) and only from the claim your acceptance step's record names (`VERDICT_CALLER_FORBIDDEN`).
+- `sign_off` works only in `accepting`, where the Dispatch status reads `needs_review`; your `handoff_complete` there is refused (`ACCEPTANCE_IS_SIGN_OFF`). It names `commit`, the head you accept: it is your acceptance's `approve` on that head, taken only while the head is the pull request's current one (`VERDICT_HEAD_NOT_CURRENT`) and only from the issue's own architect or one above that owns it (`ISSUE_NOT_OWNED`).
 
 - A `catch-up` whose `reason` names an issue waiting for your acceptance is its wake: the `phase-finished` may never have reached you.
 

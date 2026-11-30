@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // The heads of these cases: H the head decided, H0 any other commit.
@@ -48,18 +47,11 @@ func legionHead(reviews ...Review) Inputs {
 	return Inputs{Head: h, Legion: true, CIReviewer: ciReviewer, Reviews: reviews}
 }
 
-// Decide is R4's table and refusals as this release reads them. On a head no Legion issue owns, the
-// ci_reviewer's last review, the side reviewer's verdict where the entry takes side reviews, or a
-// person's approval is the verdict; and on every head a refusal - the CI reviewer's request for
-// changes, the side reviewer's changes, or a person's last review at the head asking for changes -
-// beats every approval. On a head a Legion issue owns, no approval of anyone's is a verdict: only
-// its checks and the steps of its task's plan can pass it (TestALegionHeadFollowsItsChecksAndItsReviewSteps),
-// and these cases name neither, so such a head concludes failure where a refusal stands and nothing
-// otherwise. A head that holds no verdict
-// and no refusal gets no conclusion, so nothing is written on it. On a Legion head the daemon reads
-// an author's write access for a request for changes alone (intake's resolveReviewPermission), so
-// an approval there is given here as it arrives: with Person false.
-func TestDecideIsR4sTable(t *testing.T) {
+// Decide answers the rule the package comment writes out, case by case: each kind of head, each
+// kind of reviewer, the refusals, the order of an author's reviews, and dismissals. The Legion heads
+// here name no step and no check, so no approval passes them; the steps and the checks are
+// TestALegionHeadFollowsItsChecksAndItsReviewSteps's.
+func TestDecideFollowsThePackagesRule(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		in   Inputs
@@ -203,28 +195,5 @@ func TestALegionHeadFollowsItsChecksAndItsReviewSteps(t *testing.T) {
 				t.Errorf("Decide(%+v) = %q, want %q", tc.in, got, tc.want)
 			}
 		})
-	}
-}
-
-// Decide takes each author's last review by the order the record orders reviews by
-// (record.ReviewOrder.After): this package writes that rule out, since it imports no record, and
-// each pair here, in both directions, is ordered by the two alike. The pairs are record's own:
-// a draft submitted late, two reviews of one moment, a review with no time, and one review.
-func TestReviewsAreOrderedAsTheRecordOrdersThem(t *testing.T) {
-	early := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
-	late := early.Add(time.Minute)
-	for _, pair := range [][2]Review{
-		{{SubmittedAt: late, GitHubID: 1}, {SubmittedAt: early, GitHubID: 2}},
-		{{SubmittedAt: early, GitHubID: 2}, {SubmittedAt: early, GitHubID: 1}},
-		{{GitHubID: 2}, {SubmittedAt: late, GitHubID: 1}},
-		{{SubmittedAt: early, GitHubID: 1}, {SubmittedAt: early, GitHubID: 1}},
-	} {
-		for _, ab := range [][2]Review{pair, {pair[1], pair[0]}} {
-			a, b := ab[0], ab[1]
-			want := record.ReviewOrder{SubmittedAt: a.SubmittedAt, ID: a.GitHubID}.After(record.ReviewOrder{SubmittedAt: b.SubmittedAt, ID: b.GitHubID})
-			if got := after(a, b); got != want {
-				t.Errorf("after(%+v, %+v) = %v, want %v as record.ReviewOrder.After answers", a, b, got, want)
-			}
-		}
 	}
 }

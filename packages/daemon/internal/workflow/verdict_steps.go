@@ -80,25 +80,17 @@ func (e *Engine) reviewSteps(ctx context.Context, tx pgx.Tx, issue record.Issue,
 
 // stepAgent is the agent of the review step at place of issue's task, which runs as at: the claim
 // the latest start of that place records (record.StepStart.Agent: the start writes the phase
-// worker's claim, stepClaim, and for the owner's acceptance the architect that owns the issue,
-// acceptingAgent). A reviewer's step no start recorded an agent of started under a release before
-// the daemon recorded each step's start, and can still be at work when this release deploys, so
-// its agent is the issue's reviewer claim, the claim that step's role runs under. An acceptance the
-// issue stands in whose start recorded no agent - a run opened where the daemon knew no owner of
-// the issue, or a record moved into accepting that no start has counted yet - has the agent a
-// start of accepting records now, the architect that owns the issue. Any other step no start
-// recorded an agent of has no agent, "", an acceptance the issue has not reached among them.
+// worker's claim, stepClaim, and for the owner's acceptance the owner by rule, the issue's own
+// architect, record.OwnerClaim, startAgent). A reviewer's step no start recorded an agent of started
+// under a release before the daemon recorded each step's start, and can still be at work when this
+// release deploys, so its agent is the issue's reviewer claim, the claim that step's role runs
+// under. Any other step no start recorded an agent of has no agent, "".
 func (e *Engine) stepAgent(ctx context.Context, tx pgx.Tx, issue record.Issue, place record.StepPlace, at phase.Phase) (claim.Token, error) {
 	start, err := e.store.StepStarts(ctx, tx, issue.Key, place)
-	switch {
-	case err != nil || start.Agent != "":
+	if err != nil || start.Agent != "" || at != phase.Reviewing {
 		return claim.Token(start.Agent), err
-	case at == phase.Reviewing:
-		return stepClaim(issue, issue.Key, claim.RoleReviewer)
-	case at == phase.Accepting && record.StandsAt(issue) == phase.Accepting:
-		return e.acceptingAgent(ctx, tx, issue)
 	}
-	return "", nil
+	return stepClaim(issue, issue.Key, claim.RoleReviewer)
 }
 
 // stepOfAgent is the review step of steps whose record names agent its agent, and false where none
@@ -139,21 +131,17 @@ func (step reviewStep) passed(w Walk, issue record.Issue) bool {
 	return stands.Kind != record.PlaceStep || step.place.Place < stands.Position
 }
 
-// stepCallerRefusal is the refusal of call, a request by the claim by that carries the verdict of
-// the step issue stands in, where that step is a review step (plan.TypeReview) whose agent
+// stepCallerRefusal is the refusal of call, a completion by the claim by that carries the verdict
+// of the step issue stands in, where that step is a review step (plan.TypeReview) whose agent
 // (stepAgent) is another claim: VERDICT_CALLER_FORBIDDEN (spec R5: the daemon takes a review step's
 // verdict only from the claim that runs that step, as its step record names it). The call is a
-// review step's completion (handoff), or the owner's sign_off or request_backward_move out of
-// accepting, its acceptance's approve or changes (signOff, backward), which review_verdict holds to
-// the same record past review (reviewVerdict, stepOfAgent). A step with no agent names no claim the
-// verdict may come from. nil where by is the step's agent, or the issue stands in no review step.
+// review step's completion (handoff), which review_verdict holds to the same record past review
+// (reviewVerdict, stepOfAgent). A step with no agent names no claim the verdict may come from. nil
+// where by is the step's agent, or the issue stands in no review step.
 //
-// The record names the agent the step's start wrote: for the owner's acceptance, the architect
-// that owned the issue when accepting started (acceptingAgent). A change of owner after that start,
-// as when an operator's suspension or a failure of that architect's claim moves the owner walk to
-// an architect above it, writes no start, so the new owner's call is refused here as its
-// review_verdict is, and the recorded agent's call is taken once its claim is back. Only a later
-// start of accepting names another agent.
+// The owner's acceptance is the one exception (#6133): its sign_off and its move back out of
+// accepting are taken from the issue's own architect or one above that owns it, which the owner
+// rule judges in their own handlers (ArchitectRequest, record.ArchitectAbove), not here.
 func (e *Engine) stepCallerRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, by claim.Token, call string) (*intake.Refusal, error) {
 	w, err := e.walk(ctx, tx, issue)
 	if err != nil {
@@ -198,8 +186,8 @@ func acceptanceHeadRefusal(issue record.Issue, pr *record.PullRequest, what, com
 // by's sign_off as approve, and its request_backward_move as changes, word either, at commit, the
 // head the owner accepted or sent back, or at the pull request's current head where the call names
 // none, as an architect's plugin before the step verdicts sends it. Its caller has held by to the
-// claim the step's record names (stepCallerRefusal) and commit to the pull request's current head
-// (acceptanceHeadRefusal). It asks, on that commit, for the write of legion-verdict there
+// owner rule (the issue's own architect or one above that owns it, ArchitectRequest) and commit to
+// the pull request's current head (acceptanceHeadRefusal). It asks, on that commit, for the write of legion-verdict there
 // (askVerdictWrite): with the default steps the acceptance is the last review step to pass, so its
 // approve is what writes success, and its changes refuse the head (spec R4). An issue that does not
 // stand in accepting, a request that names no claim, a pull request not recorded or at no head,
@@ -252,7 +240,7 @@ func (e *Engine) recordVerdict(ctx context.Context, tx pgx.Tx, issue string, pr 
 	if err != nil {
 		return err
 	}
-	_, err = store.RecordVerdictTx(ctx, tx, store.Verdict{Repository: repository, Number: pr.Number, Head: commit, Issue: issue,
+	_, err = store.RecordVerdictTx(ctx, tx, store.Verdict{Repository: repository, Number: pr.Number, Head: commit,
 		Task: place.Task, Step: place.Place, Verdict: store.VerdictWord(word), Session: string(by), RecordedAt: e.now()})
 	return err
 }

@@ -77,9 +77,11 @@ func latestOpinionated(reviews []sweptReview) []sweptReview {
 // field of each head commit, checkSuites or status, that GitHub answers null, with an error naming
 // each, as GitHub answers a field a token may not read; refuseNumber, where it is not 0, is the one
 // pull request whose head it refuses. morePages names, for a head, the connection of its checks,
-// checkSuites or checkRuns, that GitHub answers with another page after it. gadgets is the open pull
-// requests of beta/gadgets, a repository of another owner, listed the same way, whose merge queue
-// holds no entry.
+// checkSuites or checkRuns, that GitHub answers with another page after it. nullNumber, where it is
+// not 0, is the one pull request GitHub answers as a null node, and nullNodes has GitHub answer the
+// nodes of each page null, each with an error naming it, as GitHub nulls a node or a list when a
+// field in it that may not be null fails. gadgets is the open pull requests of beta/gadgets, a
+// repository of another owner, listed the same way, whose merge queue holds no entry.
 type sweepGitHub struct {
 	*verdictGitHub
 	open         []sweptPull
@@ -92,6 +94,8 @@ type sweepGitHub struct {
 	refuse       string
 	refuseNumber int
 	morePages    map[string]string
+	nullNumber   int
+	nullNodes    bool
 }
 
 // fakeEntry is one entry of a fake merge queue: its pull request and its group's commit, "" for an
@@ -190,7 +194,7 @@ func (g *sweepGitHub) listOpen(t *testing.T, w http.ResponseWriter, r *http.Requ
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.served1(r)
-	if g.limited(w, r) {
+	if g.limited(w, r) || g.refusedToken(w, r) {
 		return
 	}
 	g.lists++
@@ -199,7 +203,7 @@ func (g *sweepGitHub) listOpen(t *testing.T, w http.ResponseWriter, r *http.Requ
 	if after, _ := sent.Variables["after"].(string); after != "" {
 		at, _ = strconv.Atoi(after)
 	}
-	nodes := []map[string]any{}
+	nodes := []any{}
 	var refusals []map[string]any
 	for i, pull := range open[min(at, len(open)):min(at+perPage, len(open))] {
 		commit := g.headChecks(pull.head)
@@ -210,7 +214,7 @@ func (g *sweepGitHub) listOpen(t *testing.T, w http.ResponseWriter, r *http.Requ
 		}
 		node := map[string]any{"number": pull.number, "headRefName": pull.ref, "headRefOid": pull.head, "isCrossRepository": pull.fork,
 			"updatedAt": time.Date(2026, 11, 21, 7, 0, 0, 0, time.UTC),
-			"commits": map[string]any{"nodes": []any{map[string]any{"commit": commit}}}}
+			"commits":   map[string]any{"nodes": []any{map[string]any{"commit": commit}}}}
 		if sent.Variables["reviews"] == true {
 			reviews := []map[string]any{}
 			for _, review := range latestOpinionated(pull.reviews) {
@@ -223,12 +227,22 @@ func (g *sweepGitHub) listOpen(t *testing.T, w http.ResponseWriter, r *http.Requ
 			}
 			node["latestOpinionatedReviews"] = map[string]any{"nodes": reviews}
 		}
+		if pull.number == g.nullNumber {
+			node = nil
+			refusals = append(refusals, map[string]any{"type": "INTERNAL", "message": "Something went wrong while executing your query.",
+				"path": []any{"repository", "pullRequests", "nodes", i, "headRefOid"}})
+		}
 		nodes = append(nodes, node)
 	}
 	next := at + perPage
+	listed := map[string]any{"pageInfo": map[string]any{"hasNextPage": next < len(open), "endCursor": strconv.Itoa(next)}, "nodes": nodes}
+	if g.nullNodes {
+		listed["nodes"] = nil
+		refusals = append(refusals, map[string]any{"type": "INTERNAL", "message": "Something went wrong while executing your query.",
+			"path": []any{"repository", "pullRequests", "nodes"}})
+	}
 	answer := map[string]any{"data": map[string]any{"rateLimit": map[string]any{"cost": sweepCost(sent.Variables["reviews"] == true)},
-		"repository": map[string]any{"pullRequests": map[string]any{
-			"pageInfo": map[string]any{"hasNextPage": next < len(open), "endCursor": strconv.Itoa(next)}, "nodes": nodes}}}}
+		"repository": map[string]any{"pullRequests": listed}}}
 	if len(refusals) > 0 {
 		answer["errors"] = refusals
 	}
@@ -310,7 +324,7 @@ func newSweepRig(t *testing.T, tokens appauth.Tokens, entries []config.VerdictRe
 		if pull.fork {
 			home = "stranger/widgets"
 		}
-		rig.github.pulls[pull.number] = fmt.Sprintf(`{"number":%d,"state":"open","base":{"ref":"main"},"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}}}`,
+		rig.github.pulls[pull.number] = fmt.Sprintf(`{"number":%d,"state":"open","base":{"ref":"main","repo":{"full_name":"acme/widgets"}},"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}}}`,
 			pull.number, pull.ref, pull.head, home)
 	}
 	rig.github.mu.Unlock()
@@ -353,7 +367,7 @@ func (g *sweepGitHub) queued(number int, group string) {
 }
 
 // listQueue answers the sweep's GraphQL read of acme/widgets' merge queue, queuePerPage entries to
-// a page from the cursor after, as GitHub answers it to the verdict token: each entry's group commit
+// a page from the cursor after, as GitHub answers it to the read token: each entry's group commit
 // (null for an entry not grouped yet) and pull request, with the point GitHub charges the query.
 // beta/gadgets' queue holds no entry.
 func (g *sweepGitHub) listQueue(t *testing.T, w http.ResponseWriter, r *http.Request) {
@@ -364,8 +378,8 @@ func (g *sweepGitHub) listQueue(t *testing.T, w http.ResponseWriter, r *http.Req
 		t.Errorf("decode the GraphQL query: %v", err)
 	}
 	owner, _ := sent.Variables["owner"].(string)
-	if r.Header.Get("Authorization") != "Bearer "+verdictToken(owner) {
-		t.Errorf("the merge queue was read with %q, want the verdict token", r.Header.Get("Authorization"))
+	if r.Header.Get("Authorization") != "Bearer "+readToken(owner) {
+		t.Errorf("the merge queue was read with %q, want the read token", r.Header.Get("Authorization"))
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -453,7 +467,7 @@ func groupConcluded(t *testing.T, github *verdictGitHub, pool *store.Pool, group
 	}
 }
 
-// C2's sweep cases: at boot and every 10 minutes the sweep lists the open pull requests of a verdict
+// At boot and every 10 minutes the sweep lists the open pull requests of a verdict
 // repository whose entry names a ci_reviewer, with each author's last approval or request for
 // changes, and counts the CI reviewer's listed review only where its body's ci-review-head line
 // names the pull request's current head: an approval there writes success and a request for
@@ -587,15 +601,15 @@ func TestLegionVerdictAFactsWriteGoesBeforeTheSweepsWrites(t *testing.T) {
 	}
 }
 
-// C56: the sweep writes the daemon's own conclusion over each legion-verdict run and status of the
+// The sweep writes the daemon's own conclusion over each legion-verdict run and status of the
 // implement App at an open head that its record does not hold: a run is updated to failure where no
-// verdict stands and to success where R4's verdict stands, with no run of its own beside it; a
+// verdict stands and to success where the head's verdict stands, with no run of its own beside it; a
 // status the App's bot created gets a newer status of the daemon's own with that state. Each such
 // write is in the record and in a legion_verdict_write line naming the foreign id. A run the record
 // holds is left as it is where it shows the head's conclusion and output, and gets the head's
 // output again where it does not; a run or a status another account made is left as it is. The
 // same holds on a merge group's commit, and on a legion/<KEY> head of another project's issue,
-// where this daemon holds no step of that issue, so no verdict stands (R4).
+// where this daemon holds no step of that issue, so no verdict stands.
 func TestTheSweepWritesOverAForeignLegionVerdict(t *testing.T) {
 	t.Parallel()
 	foreignWrite := func(t *testing.T, rig *sweepRig, head string, kind store.VerdictWriteKind, foreign int64, conclusion string) {
@@ -623,7 +637,7 @@ func TestTheSweepWritesOverAForeignLegionVerdict(t *testing.T) {
 		}
 		foreignWrite(t, rig, "out-1", store.VerdictWriteCheckRun, 500, "failure")
 	})
-	t.Run("a run at a head R4's verdict stands at turns to success", func(t *testing.T) {
+	t.Run("a run at a head the verdict stands at turns to success", func(t *testing.T) {
 		rig := newSweepRig(t, nil, []config.VerdictRepository{widgetsEntry}, seedOutside(true), openOutside)
 		rig.foreign([]fakeRun{{ID: 500, Head: "out-1", Name: verdict.CheckName, Conclusion: "failure", App: verdictAppSlug}}, nil)
 		rig.swept(t)
@@ -698,7 +712,7 @@ func TestTheSweepWritesOverAForeignLegionVerdict(t *testing.T) {
 	})
 }
 
-// R19: the sweep compares each run of the App, as GitHub shows it now, with what the head should
+// The sweep compares each run of the App, as GitHub shows it now, with what the head should
 // show, the runs its record holds included, and updates the run where the two differ. A token of
 // the App that turns a run back to success, on a head where no verdict stands, sees it turned to
 // failure again at the next sweep: a run the sweep once wrote failure over, at an outside head, and
@@ -777,7 +791,7 @@ func TestLegionVerdictSweepReadsAReviewsFullDatabaseID(t *testing.T) {
 	}
 }
 
-// C4's two halves (R6): the sweep reads acme/widgets' merge queue from GitHub and writes
+// The sweep reads acme/widgets' merge queue from GitHub and writes
 // legion-verdict on each entry's group commit, for that entry's pull request, and on nothing else.
 //
 // The merge_group event of pull request 90's group never reached the daemon, as a lost delivery or a
@@ -847,14 +861,14 @@ func TestTheBootSweepTakesItsOwnUnrecordedRunToTheRightConclusion(t *testing.T) 
 				t.Fatalf("legion-verdict runs on out-1 = %+v, want run 1001 alone at %s", runs, tc.decision)
 			}
 			if recorded := verdictWrites(t, rig.pool, "out-1"); len(recorded) != 1 || recorded[0].GitHubID != 1001 || recorded[0].ForeignID != 1001 ||
-				recorded[0].Conclusion != tc.decision {
+				string(recorded[0].Conclusion) != string(tc.decision) {
 				t.Fatalf("the store records %+v, want run 1001 written over at %s, so the record holds it", recorded, tc.decision)
 			}
 		})
 	}
 }
 
-// C4's restart case: a merge group of pull request 90 stands in the queue with no legion-verdict
+// After a restart: a merge group of pull request 90 stands in the queue with no legion-verdict
 // run on its commit, as after a restart lost the write its event asked for, while the record holds
 // the CI reviewer's approval at the pull request's head. The sweep the runtime runs at boot writes
 // the missing check on the group's commit, which the queue's entry names, without waiting out its
@@ -964,7 +978,7 @@ func settledHeads(n int) ([]sweptPull, func(*testing.T, *store.Pool), []fakeRun)
 		pulls = append(pulls, sweptPull{number: 1000 + i, ref: fmt.Sprintf("feature/settled-%d", i), head: fmt.Sprintf("settled-%d", i)})
 		if i%2 == 0 {
 			runs = append(runs, fakeRun{ID: int64(50000 + i), Head: pulls[i].head, Name: verdict.CheckName, Conclusion: "success", App: verdictAppSlug,
-				Title: output["title"], Summary: output["summary"]})
+				Title: output.Title, Summary: output.Summary})
 		}
 	}
 	seed := func(t *testing.T, pool *store.Pool) {
@@ -1003,7 +1017,7 @@ func restCalls(calls []string) []string {
 // sweptLine is what the sweep logs of each pass over a verdict repository.
 const sweptLine = "verdict: the writers' sweep read a verdict repository"
 
-// R19 and "The writers' sweep": the sweep reads each open head's legion-verdict runs of the App and
+// The sweep reads each open head's legion-verdict runs of the App and
 // its newest legion-verdict status in the GraphQL query that lists the open pull requests, and calls
 // GitHub's REST API for a head only where that listing shows something to write. A pass over 10 and
 // over 200 open pull requests where nothing is owed - half of them at the daemon's own success, which
@@ -1044,7 +1058,7 @@ func TestTheSweepMakesNoCallForAHeadWhereNothingIsOwed(t *testing.T) {
 	}
 }
 
-// R19 among many heads: of 200 open heads where nothing is owed, one shows a legion-verdict run of
+// Among many heads: of 200 open heads where nothing is owed, one shows a legion-verdict run of
 // the App that the record does not hold, and another a legion-verdict status of the App's bot that
 // the record does not hold. The pass reads and writes those two heads over REST and no other: the run
 // turns to failure, since no verdict stands there, and the status gets a newer status of the
@@ -1097,7 +1111,7 @@ const rateLimitHeld = "verdict: GitHub refused a call for its rate limit; legion
 
 // GitHub's rate limit stops the writer: GitHub warns that calls made through a limit can get an
 // integration banned, so a write GitHub refuses for its limit holds the limit for the wait GitHub
-// asks (holdRateLimit), goes back to the front of its queue, and the writer calls GitHub for nothing
+// asks (heldVerdictLimit), goes back to the front of its queue, and the writer calls GitHub for nothing
 // until that wait has passed; then it makes that write, and the next. Here a call of out-1's write is
 // refused with a wait of one second, while writes of out-1 and out-3, each at the CI reviewer's
 // review, are queued: the listing of out-1's check runs, and the read of the pull requests at out-1,
@@ -1153,6 +1167,37 @@ func TestTheWriterWaitsOutGitHubsRateLimitAndMakesTheWriteAgain(t *testing.T) {
 			}
 		})
 	}
+}
+
+// GitHub answers 401 to a token that was revoked or whose installation was removed. A write or a
+// pass of the sweep that meets one drops the implement App's leases on the owner, the verdict
+// token's and the read token's, as the implement token's other callers do, so the next write mints
+// anew rather than meet the refusal again until the cached lease ends.
+func TestAVerdictCallGitHubAnswers401DropsTheImplementAppsLeases(t *testing.T) {
+	t.Parallel()
+	t.Run("a write", func(t *testing.T) {
+		t.Parallel()
+		rig := newVerdictRig(t, nil, []config.VerdictRepository{widgetsEntry}, seedApprovedOutside(sweptHead{widgets, 90, "out-1"}))
+		rig.github.mu.Lock()
+		rig.github.refuseTokenOnce = "GET /repos/acme/widgets/commits/out-1/check-runs"
+		rig.github.mu.Unlock()
+		rig.w.queueVerdictWrite("", "acme/widgets", 90, "out-1")
+		rig.written(t)
+		if dropped := rig.forgot.dropped(); !slices.Equal(dropped, []string{"implement acme"}) {
+			t.Fatalf("the leases dropped = %v, want the implement App's on acme once", dropped)
+		}
+	})
+	t.Run("a pass of the sweep", func(t *testing.T) {
+		t.Parallel()
+		rig := newSweepRig(t, nil, []config.VerdictRepository{widgetsEntry}, seedOutside(true), openOutside)
+		rig.github.mu.Lock()
+		rig.github.refuseTokenOnce = "POST /graphql"
+		rig.github.mu.Unlock()
+		rig.swept(t)
+		if dropped := rig.forgot.dropped(); !slices.Equal(dropped, []string{"implement acme"}) {
+			t.Fatalf("the leases dropped = %v, want the implement App's on acme once", dropped)
+		}
+	})
 }
 
 // GitHub's rate limit stops the sweep as it stops the writer: a query of the open pull requests that
@@ -1258,10 +1303,56 @@ func TestTheSweepReadsOverRESTOnlyTheHeadAPagesErrorNames(t *testing.T) {
 	}
 }
 
-// R19 at a status whose state is already the head's: the newest legion-verdict status at a head with
+// sweptNullLine is what the sweep logs of a page that holds a pull request GitHub answered as null.
+const sweptNullLine = "verdict: GitHub answered a pull request of the open list as null, so the sweep passes it over"
+
+// sweepFailedLine is what the sweep logs of a pass over a verdict repository that failed.
+const sweepFailedLine = "verdict: the writers' sweep of a verdict repository failed; its next pass reads it again"
+
+// GitHub answers a pull request of the list as null where a field of it that may not be null
+// failed, with an error naming that node. The pass passes that pull request over and says so, and
+// sweeps the rest of the page: pull request 90's head, whose CI reviewer's approval the record
+// holds, gets its run.
+func TestTheSweepPassesOverAPullRequestGitHubAnsweredAsNull(t *testing.T) {
+	t.Parallel()
+	rig := newSweepRig(t, nil, []config.VerdictRepository{widgetsEntry}, seedOutside(true), openOutside,
+		sweptPull{number: 92, ref: "feature/faster-tests", head: "out-9"})
+	rig.sweep.perPage = sweptPullsPerPage
+	rig.sweep.nullNumber = 92
+	rig.swept(t)
+	if runs := rig.github.legionRuns("out-1"); len(runs) != 1 || runs[0].Conclusion != "success" {
+		t.Fatalf("legion-verdict runs on out-1 = %+v, want the daemon's success: a null pull request fails no pass", runs)
+	}
+	if lines := loggedMessages(t, rig.logs.String(), sweptNullLine); len(lines) != 1 || lines[0]["repository"] != "acme/widgets" ||
+		lines[0]["pull_requests"] != float64(1) {
+		t.Fatalf("%q lines = %v, want one naming acme/widgets and the 1 pull request passed over", sweptNullLine, lines)
+	}
+	if lines := loggedMessages(t, rig.logs.String(), sweptLine); len(lines) != 1 || lines[0]["pull_requests"] != float64(1) {
+		t.Fatalf("%q lines = %v, want one naming the 1 pull request swept", sweptLine, lines)
+	}
+}
+
+// GitHub answers a page's whole list of pull requests as null where a field in it that may not be
+// null failed, with an error naming the list. That page says nothing of which pull requests are
+// open, so the pass of the repository fails and says so, and the next pass reads it again; it does
+// not go on as if the repository had no open pull request.
+func TestTheSweepFailsAPassWhosePageGitHubAnsweredWithANullList(t *testing.T) {
+	t.Parallel()
+	rig := newSweepRig(t, nil, []config.VerdictRepository{widgetsEntry}, seedOutside(true), openOutside)
+	rig.sweep.nullNodes = true
+	rig.swept(t)
+	if lines := loggedMessages(t, rig.logs.String(), sweptLine); len(lines) != 0 {
+		t.Fatalf("%q lines = %v, want none: the pass read no list", sweptLine, lines)
+	}
+	if lines := loggedMessages(t, rig.logs.String(), sweepFailedLine); len(lines) != 1 || lines[0]["repository"] != "acme/widgets" {
+		t.Fatalf("%q lines = %v, want one naming acme/widgets", sweepFailedLine, lines)
+	}
+}
+
+// At a status whose state is already the head's: the newest legion-verdict status at a head with
 // no verdict is one of the App's bot at failure, which the record does not hold. The listing shows
 // the state the head should show, and the sweep still writes the daemon's own failure over it, since
-// only a status the record holds stands (spec R19); the record keeps the new status by the node id
+// only a status the record holds stands; the record keeps the new status by the node id
 // GitHub gives it, and the next pass, which finds that status newest and held, makes no REST call
 // for the head.
 func TestTheSweepWritesOverTheBotsStatusAtTheHeadsOwnConclusion(t *testing.T) {
@@ -1290,6 +1381,48 @@ func TestTheSweepWritesOverTheBotsStatusAtTheHeadsOwnConclusion(t *testing.T) {
 	rig.swept(t)
 	if rest := restCalls(rig.github.callsFrom(seen)); len(rest) != 0 {
 		t.Fatalf("the next pass's REST calls = %v, want none", rest)
+	}
+}
+
+// At a head whose newest legion-verdict status another account made, GraphQL lists the newest
+// status of each context alone, so the listing cannot show a status of the App's bot beneath it,
+// and the first pass reads that head over REST and writes what the statuses there owe. The next
+// pass, which lists the same newest status, knows what lies beneath it and makes no REST call for
+// the head: a person's status over none of the bot's owes nothing, and the bot's own status over
+// the person's is newest after the first pass's write.
+func TestTheSweepReadsUnderAnotherAccountsStatusOnce(t *testing.T) {
+	t.Parallel()
+	persons := fakeStatus{ID: 900005, Head: "settled-1", Context: verdict.CheckName, State: "success", Creator: "a-writer"}
+	for _, tc := range []struct {
+		name     string
+		statuses []fakeStatus
+		written  bool
+	}{
+		{"no status of the App's bot beneath", []fakeStatus{persons}, false},
+		{"a status of the App's bot beneath that the record does not hold",
+			[]fakeStatus{{ID: 900004, Head: "settled-1", Context: verdict.CheckName, State: "success", Creator: verdictAppLogin}, persons}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pulls, seed, runs := settledHeads(10)
+			rig := newSweepRig(t, nil, []config.VerdictRepository{widgetsEntry}, seed, pulls...)
+			rig.sweep.perPage = sweptPullsPerPage
+			rig.foreign(runs, tc.statuses)
+			rig.swept(t)
+			want := []string{"GET /repos/acme/widgets/commits/settled-1/check-runs", "GET /repos/acme/widgets/commits/settled-1/statuses"}
+			if tc.written {
+				want = append(want, "POST /repos/acme/widgets/statuses/settled-1")
+			}
+			slices.Sort(want)
+			if rest := restCalls(rig.github.callsFrom(0)); !slices.Equal(rest, want) {
+				t.Fatalf("the first pass's REST calls = %v, want settled-1 read over REST: %v", rest, want)
+			}
+			seen := len(rig.github.callsFrom(0))
+			rig.swept(t)
+			if rest := restCalls(rig.github.callsFrom(seen)); len(rest) != 0 {
+				t.Fatalf("the next pass's REST calls = %v, want none: nothing is owed at settled-1", rest)
+			}
+		})
 	}
 }
 

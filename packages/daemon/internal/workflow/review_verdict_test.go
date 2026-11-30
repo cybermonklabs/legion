@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -31,7 +30,7 @@ const (
 )
 
 // architectClaim is the claim of LEGION-208's architect, the agent of its owner's acceptance: the
-// issue is its tree's root, so its own architect owns it (acceptingAgent).
+// issue is its tree's root, so its own architect owns it (record.OwnerClaim).
 const architectClaim claim.Token = "legion-legion-legion-208-architect"
 
 // seedStepAgent records agent as the agent of the latest start of the step at place of LEGION-208's
@@ -70,10 +69,11 @@ func stepVerdictOf(t *testing.T, pool *pgxpool.Pool, head string, place int) (st
 // as its agent (record.StepStart.Agent, which the start writes from stepClaim), and records it as
 // that step's verdict at the commit it names: the reviewer's completion as the verdict of the
 // reviewer's step, and the owner's acceptance as its sign-off's approve, or its move back's changes,
-// at the head the pull request stands at. A completion of the reviewer's step, and the owner's
-// sign-off or move back out of accepting, from a claim the step's record does not name are refused
-// VERDICT_CALLER_FORBIDDEN, left unspent, and record and move nothing, as review_verdict refuses
-// such a claim past review (TestAReviewVerdictTheRecordNoLongerTakesIsRefused).
+// at the head the pull request stands at. A completion of the reviewer's step from a claim the
+// step's record does not name is refused VERDICT_CALLER_FORBIDDEN, left unspent, and records and
+// moves nothing, as review_verdict refuses such a claim past review
+// (TestAReviewVerdictTheRecordNoLongerTakesIsRefused). The owner's two acts are judged by the owner
+// rule instead (TestTheOwnersAcceptanceIsNeverDoneByAnArchitectAbove).
 func TestReviewStepVerdictFromItsOwnClaim(t *testing.T) {
 	t.Parallel()
 	t.Run("the reviewer's verdict is its step's, under its claim", func(t *testing.T) {
@@ -81,7 +81,7 @@ func TestReviewStepVerdictFromItsOwnClaim(t *testing.T) {
 		seedReviewOf(t, pool, headOne, "green")
 		applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), reviewerVerdict("approve", headOne))
 		given, found := stepVerdictOf(t, pool, headOne, reviewerStep)
-		if !found || given.Verdict != store.VerdictApprove || given.Session != string(reviewClaim) || given.Issue != "LEGION-208" {
+		if !found || given.Verdict != store.VerdictApprove || given.Session != string(reviewClaim) || given.Task != defaultTask {
 			t.Fatalf("the verdict of the reviewer's step at %s = %+v (found %t), want the reviewer's approve under %s", headOne, given, found, reviewClaim)
 		}
 		if other, found := stepVerdictOf(t, pool, headOne, acceptanceStep); found {
@@ -138,47 +138,11 @@ func TestReviewStepVerdictFromItsOwnClaim(t *testing.T) {
 				t.Fatalf("after the owner's call the issue is in %s, want %s", got, tc.after)
 			}
 			given, found := stepVerdictOf(t, pool, "head", acceptanceStep)
-			if !found || given.Verdict != tc.word || given.Session != string(architectClaim) || given.Issue != "LEGION-208" {
+			if !found || given.Verdict != tc.word || given.Session != string(architectClaim) || given.Task != defaultTask {
 				t.Fatalf("the verdict of the owner's acceptance at head = %+v (found %t), want the architect's %s", given, found, tc.word)
 			}
 			if other, found := stepVerdictOf(t, pool, "head", reviewerStep); found {
 				t.Fatalf("the reviewer's step holds the verdict %+v, want none: the owner's call is its own step's", other)
-			}
-		})
-	}
-
-	for _, tc := range []struct {
-		name string
-		send func(t *testing.T, pool *pgxpool.Pool, engine *Engine) intake.Fact
-	}{
-		{name: "sign_off", send: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) intake.Fact {
-			return rootsSignOff(t, pool, engine, "LEGION-208")
-		}},
-		{name: "request_backward_move", send: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) intake.Fact {
-			return rootsMoveBack(t, pool, engine, "LEGION-208", phase.Implementing, "the evidence does not cover the migration")
-		}},
-	} {
-		t.Run("the owner's "+tc.name+" from a claim the step's record does not name is refused", func(t *testing.T) {
-			const another claim.Token = "legion-legion-legion-209-architect"
-			pool := migratedPool(t)
-			seedAccepting(t, pool)
-			seedStepAgent(t, pool, acceptanceStep, another, false)
-			engine := testEngine(config.DesignGateRootIssues, nil)
-			result := applyFacts(t, pool, engine)("owner-"+tc.name, tc.send(t, pool, engine))
-			if result.Refusal == nil || result.Refusal.Code != "VERDICT_CALLER_FORBIDDEN" || result.Refusal.Status != 403 || !result.Unspent {
-				t.Fatalf("the %s of a claim the step's record does not name = %+v (unspent %t), want 403 VERDICT_CALLER_FORBIDDEN, unspent",
-					tc.name, result.Refusal, result.Unspent)
-			}
-			for _, want := range []string{string(architectClaim), string(another), tc.name, "nothing was recorded"} {
-				if !strings.Contains(result.Refusal.Message, want) {
-					t.Fatalf("the refusal says %q, want it to say %q", result.Refusal.Message, want)
-				}
-			}
-			if got := issuePhase(t, pool); got != phase.Accepting {
-				t.Fatalf("after the refused %s the issue is in %s, want accepting", tc.name, got)
-			}
-			if given, found := stepVerdictOf(t, pool, "head", acceptanceStep); found {
-				t.Fatalf("after the refused %s the acceptance holds the verdict %+v, want none", tc.name, given)
 			}
 		})
 	}
@@ -266,18 +230,15 @@ func TestTheOwnersAcceptanceIsAtTheHeadItNames(t *testing.T) {
 	}
 }
 
-// R5 after a change of owner. The acceptance step's record names the architect that owned the issue
-// when its accepting started (acceptingAgent): here LEGION-209's own architect, whose claim held its
-// role then. The operator's suspension of that claim moves the owner walk to the tree root's
-// architect, which owns the issue now: the issue's notices reach it, and its route's owner rule
-// (record.ArchitectAbove) passes. Its sign_off and its move back out of accepting are still refused
-// VERDICT_CALLER_FORBIDDEN, unspent, naming the claim the step's record names, and move and record
-// nothing, as its review_verdict past review is: the three routes agree that the owner's verdict is
-// the recorded agent's alone. The step's record changes only with a later start of accepting. Once
-// the operator resumes LEGION-209's architect, its sign_off is taken and recorded under its claim.
-// After a later push the daemon asks no agent for a verdict (spec R5), and the recorded agent's
-// review_verdict at the new head is taken where the root's is refused.
-func TestTheOwnersCallAfterAChangeOfOwnerIsTheRecordedAgentsAlone(t *testing.T) {
+// R5 after a change of owner. The acceptance step's record names the issue's own architect, the
+// owner of its acceptance by rule (record.OwnerClaim): here LEGION-209's own architect. The
+// operator's suspension of that claim moves the owner walk to the tree root's architect, which owns
+// the issue now, and the root keeps the acceptance's two acts (#6133): its sign_off is taken as the
+// acceptance's approve at the head it names, recorded under its own claim. A verdict past review is
+// another matter: review_verdict is the verdict of the step's recorded agent alone, so after a
+// later push, which asks no agent for a verdict (spec R5), the root's review_verdict is refused
+// VERDICT_CALLER_FORBIDDEN and the recorded agent's is taken.
+func TestAnArchitectAboveAcceptsAfterAChangeOfOwner(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -309,44 +270,15 @@ func TestTheOwnersCallAfterAChangeOfOwnerIsTheRecordedAgentsAlone(t *testing.T) 
 		return err
 	})
 	read := issueOf(t, pool, engine, child.Key)
-	calls := map[string]func(by claim.Token) intake.Fact{
-		"sign_off": func(by claim.Token) intake.Fact {
-			return intake.SignOff{Issue: child.Key, By: by, Generation: read.Generation, Entry: openStepOf(t, pool, engine, child.Key),
-				Commit: ownersHead(t, pool, child.Key)}
-		},
-		"request_backward_move": func(by claim.Token) intake.Fact {
-			return intake.BackwardMove{Issue: child.Key, Requester: claim.RoleArchitect, To: phase.Implementing, Reason: "the evidence does not cover the migration",
-				By: by, Generation: read.Generation, Entry: openStepOf(t, pool, engine, child.Key), Commit: ownersHead(t, pool, child.Key)}
-		},
-	}
-	for _, name := range []string{"sign_off", "request_backward_move"} {
-		before := standingOf(t, pool, engine, child.Key, true)
-		result := applyFacts(t, pool, engine)("new-owner-"+name, calls[name](rootsArchitect))
-		if result.Refusal == nil || result.Refusal.Code != "VERDICT_CALLER_FORBIDDEN" || result.Refusal.Status != 403 || !result.Unspent {
-			t.Fatalf("the new owner's %s = %+v (unspent %t), want 403 VERDICT_CALLER_FORBIDDEN, unspent", name, result.Refusal, result.Unspent)
-		}
-		for _, want := range []string{string(childsArchitect), string(rootsArchitect), name} {
-			if !strings.Contains(result.Refusal.Message, want) {
-				t.Fatalf("the refusal of the new owner's %s says %q, want it to say %q", name, result.Refusal.Message, want)
-			}
-		}
-		if now := standingOf(t, pool, engine, child.Key, true); !reflect.DeepEqual(now, before) {
-			t.Fatalf("the refused %s changed %s:\n before %+v\n after  %+v", name, child.Key, before, now)
-		}
-	}
-	if given, found := childVerdictOf(t, pool, "head-43"); found {
-		t.Fatalf("after the new owner's refused calls the acceptance holds the verdict %+v, want none", given)
-	}
-
-	// The recorded agent is back, and its sign_off is the acceptance.
-	setClaimTokenState(t, pool, childsArchitect, supervise.StateReady, "")
-	applyRefusingNothing(t, pool, engine, calls["sign_off"](childsArchitect))
+	applyRefusingNothing(t, pool, engine, intake.SignOff{Issue: child.Key, By: rootsArchitect, Generation: read.Generation,
+		Entry: openStepOf(t, pool, engine, child.Key), Commit: ownersHead(t, pool, child.Key)})
 	if got := issueOf(t, pool, engine, child.Key); got.Phase != phase.Retro {
-		t.Fatalf("after the recorded agent's sign_off %s is in %s, want retro", child.Key, got.Phase)
+		t.Fatalf("after the root architect's sign_off %s is in %s, want retro", child.Key, got.Phase)
 	}
-	if given, found := childVerdictOf(t, pool, "head-43"); !found || given.Verdict != store.VerdictApprove || given.Session != string(childsArchitect) {
-		t.Fatalf("the acceptance's verdict at head-43 = %+v (found %t), want the approve of %s", given, found, childsArchitect)
+	if given, found := childVerdictOf(t, pool, "head-43"); !found || given.Verdict != store.VerdictApprove || given.Session != string(rootsArchitect) {
+		t.Fatalf("the acceptance's verdict at head-43 = %+v (found %t), want the approve of %s", given, found, rootsArchitect)
 	}
+	setClaimTokenState(t, pool, childsArchitect, supervise.StateReady, "")
 
 	// Past review the routes agree: a push asks no agent, and the root's verdict is refused.
 	applyRefusingNothing(t, pool, engine, intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-209",

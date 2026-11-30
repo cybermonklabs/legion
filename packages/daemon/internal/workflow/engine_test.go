@@ -564,8 +564,7 @@ func assertOutboxCount(t *testing.T, pool *pgxpool.Pool, kind string, want int) 
 func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 	t.Parallel()
 	// The root's architect, whose sign-off the route names it by, and the run of accepting its route
-	// reads: the start of the acceptance step, which names that architect, the one claim the
-	// acceptance's verdict is taken from (stepCallerRefusal).
+	// reads: the start of the acceptance step, which names that architect, the issue's own.
 	architect := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
 	accepting := record.StepEntry{Place: record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: acceptanceStep}, Starts: 1}
 	cases := []struct {
@@ -611,7 +610,8 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 			fact: func() intake.Fact {
 				return reviewAt(7, "approved", headOne)
 			},
-			wantPhase: phase.Accepting, wantStatus: "needs_review", wantOutbox: []string{"notice"},
+			// The reviewer's phase-finished and the owner-step that tells the owner its acceptance.
+			wantPhase: phase.Accepting, wantStatus: "needs_review", wantOutbox: []string{"notice", "notice"},
 		},
 		{
 			name: "retro completion", current: phase.Retro, role: claim.RoleImplementer,

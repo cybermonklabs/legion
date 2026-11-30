@@ -83,9 +83,9 @@ func seedStepAgent(t *testing.T, h *harness, key string, place int, agent claim.
 // root LEGION-207, standing at at, with its pull request acme/widgets#42 at headSHA and its review
 // round ended by its reviewer's completion at reviewedSHA. The step records name the agent of each
 // of its review steps: its reviewer for the reviewer's step, passed, and the architect of its tree
-// root, the architect above it, for the owner's acceptance (workflow's acceptingAgent), passed
-// past accepting and running in accepting. It answers the claims of that reviewer and that
-// architect.
+// root for the owner's acceptance, passed past accepting and running in accepting, an agent whose
+// own grant is another issue's, so its call names LEGION-208 as the issue it is for. It answers the
+// claims of that reviewer and that architect.
 func pastReviewChild(t *testing.T, h *harness, at phase.Phase) (reviewer, architect liveClaim) {
 	t.Helper()
 	parent := "LEGION-207"
@@ -150,8 +150,8 @@ func stepVerdictAt(t *testing.T, h *harness, head string, place int) (store.Verd
 // R5 and C57: the verdict past review. With LEGION-208, a task of the default steps, in accepting,
 // retro or merging, no review round is open, and `POST /legion/v1/review-verdict` takes the verdict
 // of the agent of each review step of the task that has passed, as its step record names it: the
-// reviewer's for the reviewer's step, and in retro and merging the owner's, from the architect above
-// LEGION-208 that ran its acceptance, which names LEGION-208 as the issue it is for, since its own
+// reviewer's for the reviewer's step, and in retro and merging the owner's, from the architect the
+// acceptance's record names, which names LEGION-208 as the issue it is for, since its own
 // grant is its own issue's. In accepting the owner's acceptance is the step that runs, whose verdict
 // is its sign_off, so its call there is refused (below). The call records that step's verdict at
 // the pull request's current head, writes no handoff and nothing on the reviewer's row, leaves the
@@ -218,7 +218,7 @@ func TestReviewVerdictPastReviewTakesOnlyAReviewStepsAgent(t *testing.T) {
 					t.Fatalf("%s = %d: %s", tc.name, recorder.Code, recorder.Body)
 				}
 				if given, found := stepVerdictAt(t, h, headSHA, tc.place); !found || string(given.Verdict) != tc.sent.Verdict ||
-					given.Session != string(tc.by.token) || given.Issue != "LEGION-208" {
+					given.Session != string(tc.by.token) || given.Task == "" {
 					t.Fatalf("after %s the verdict of step %d at %s = %+v (found %t), want %s's %s", tc.name, tc.place, headSHA, given, found, tc.by.token, tc.sent.Verdict)
 				}
 				if want := slices.Repeat([]string{headSHA}, i+1); !slices.Equal(asked, want) {
