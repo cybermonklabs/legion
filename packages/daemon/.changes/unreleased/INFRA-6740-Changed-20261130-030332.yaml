@@ -7,7 +7,10 @@ body: |-
     its claim token in `Legion-Claim`. Before, anyone who reached the daemon read the whole project's
     state. `legion state` presents the operator's bearer (`--operator-token-file`, else the
     `operator_token_file` of the `legion.yaml` it reads) and no longer prints the `LEGION_ISSUE`
-    record in a pane, which holds no operator token. Daemon API contract entry 20261130025255
+    record in a pane, which holds no operator token. `POST /legion/v1/claims/owed` refuses a claim
+    the daemon has failed, which holds no secret, as it refuses every caller that cannot prove its
+    claim, rather than answering it nothing owed; the reminder reads that as an unread answer and
+    reminds no one, as before. Daemon API contract entry 20261130025255
     (state-read-credential): a role on an earlier plugin reads its record with no credential, so
     until it runs this release's plugin it cannot complete a step (the record read before each
     `handoff_complete` answers 403, as its `read_record` does). An Oh My Pi role is relaunched onto

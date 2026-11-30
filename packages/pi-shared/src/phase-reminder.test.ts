@@ -7,7 +7,7 @@ import {
   type PublishInput,
   type PublishResult,
 } from "@legion/envoy-client/transport";
-import { createLegionDaemonClient, type OwedInput } from "./daemon-client";
+import { createLegionDaemonClient, LegionDaemonApiError, type OwedInput } from "./daemon-client";
 import type { ClaimCapability } from "./legion-phase-ops";
 import { createPhaseReminder, type EnvoyPublish, type PhaseReminder } from "./phase-reminder";
 import { type PhaseStallEntry, phaseStallEntryFrom, reminderText } from "./phase-stall";
@@ -1435,12 +1435,25 @@ test("a run of refused turns that can clear keeps arming its reminder", async ()
 // A refusal that cannot clear fails the claim, which is the daemon's own word that this session's
 // work is the architect's to decide: the daemon fails it at once, whether the refused turn ran its
 // prompt or was a reminder's own, which it judges from the turn-outcome report
-// (dispatch://INFRA-4508). The timer the refused turn armed still fires, and the daemon answers
-// its owed check that the failed claim owes nothing, so nothing is written into a session nobody
-// can act on, and the reminding ends. The reminder holds no model of the claim's failure: the
-// daemon's answer is the whole of it.
+// (dispatch://INFRA-4508). The timer the refused turn armed still fires, and the daemon refuses
+// its owed check, since the failed claim holds no secret it could prove (contract entry
+// 20261130025255). The refusal is a read that failed, which reminds no one, so nothing is written
+// into a session nobody can act on, and the reminding ends. The reminder holds no model of the
+// claim's failure: the daemon's answer is the whole of it.
 test("a refused turn whose claim the daemon failed reminds nothing", async () => {
-  const { reminder, timers, sent, asked } = rig({ owed: async () => OWES_NOTHING });
+  const { reminder, timers, sent, asked } = rig({
+    owed: async () => {
+      throw new LegionDaemonApiError(
+        "POST",
+        "/legion/v1/claims/owed",
+        403,
+        undefined,
+        "Invalid session secret",
+        true,
+        0
+      );
+    },
+  });
 
   expect(
     await reminder.settle({ kind: "refused", message: "Refusal (reasoning_extraction)" })

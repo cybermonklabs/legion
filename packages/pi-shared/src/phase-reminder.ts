@@ -330,16 +330,18 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
   /**
    * What this session's claim owes, asked of the daemon and bounded. The reminder is dropped when
    * the daemon answers that the claim owes nothing — a worker whose phase has finished, whether
-   * through the tool, from the shell, or by a move of the issue it did not make, and a claim the
-   * daemon has failed, which is the daemon's own word that this process is finished: a claim the
-   * daemon failed runs no further turn in this process — its retry relaunches this session in a
-   * new process, or starts a new session once the daemon's `forgetSession` (its supervise package)
-   * has dropped this one — and a reminder written now reaches nobody who can act on it. That is
-   * what ends the reminding of a session whose provider refuses a turn with a status that cannot
-   * clear (dispatch://INFRA-4508); a refusal that can clear fails no claim, so its reminders keep
-   * their pace. An answer that could not be read is `UNREAD_CHECK`: it reminds no one, and its
-   * cause goes to the log (`logUnread`). The cause of a read past the bound is `withBound`'s, `no
-   * answer within 3000ms`.
+   * through the tool, from the shell, or by a move of the issue it did not make. It is dropped too
+   * for a claim the daemon has failed, which is the daemon's own word that this process is
+   * finished: such a claim holds no secret, so the daemon refuses its check (contract entry
+   * 20261130025255), and the refusal is `UNREAD_CHECK`. A claim the daemon failed runs no further
+   * turn in this process — its retry relaunches this session in a new process, or starts a new
+   * session once the daemon's `forgetSession` (its supervise package) has dropped this one — and a
+   * reminder written now reaches nobody who can act on it. That is what ends the reminding of a
+   * session whose provider refuses a turn with a status that cannot clear
+   * (dispatch://INFRA-4508); a refusal that can clear fails no claim, so its reminders keep their
+   * pace. An answer that could not be read is `UNREAD_CHECK`: it reminds no one, and its cause goes
+   * to the log (`logUnread`). The cause of a read past the bound is `withBound`'s, `no answer
+   * within 3000ms`.
    */
   const owedCheck = async (): Promise<OwedCheck> => {
     const claim = deps.claim();

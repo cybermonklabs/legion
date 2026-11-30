@@ -55,22 +55,18 @@ type OwedResponse struct {
 // too: the answer names the claim's work, and the route tells it to no process but the one whose
 // turn it is for, nor to a caller that cannot prove it holds the claim.
 //
-// A claim the daemon has failed is the one exception, and it is answered that it owes nothing.
-// The failure is the daemon's own word that the claim's work is its architect's to decide, and a
-// reminder written into its session reaches nobody who can act on it. A failed claim holds no
-// secret any more (supervise.NormalizeClaim drops the capability of every state that holds none),
-// so its session cannot prove it holds the claim, and a refusal would read to the reminder as a
-// read that failed. A failed read reminds no one (dispatch://INFRA-2746 R7), but it is no answer:
-// the reminder reads it as a daemon that could not say what the claim owes (UNREAD_CHECK in
-// packages/pi-shared/src/phase-reminder.ts), where this daemon can. So a claim this daemon holds
-// failed, asked from the session it records, is answered that nothing is owed without the secret:
-// the answer names no work, and that the claim is failed is what the unauthenticated
-// GET /legion/v1/state already serves. That is the answer that ends the reminding of a session
-// whose provider refuses its turns with a status that cannot clear: the daemon fails the claim on
-// the first such turn, a reminder's own included, which it judges from the turn-outcome report
-// (`POST /legion/v1/claims/turn-outcome`, dispatch://INFRA-4508), and the one delayed reminder
-// each refused turn arms asks this route before it goes. A run of refusals that can clear fails
-// no claim, so its reminders keep their pace.
+// A claim the daemon has failed is refused the same way. It holds no secret any more
+// (supervise.NormalizeClaim drops the capability of every state that holds none), so its session
+// cannot prove it holds the claim, and nothing about a claim is told to a caller that cannot:
+// the state and an issue's record, which say that the claim is failed, are told only to a
+// credential of the daemon (contract entry 20261130025255). The refusal is still what ends the
+// reminding of a session whose provider refuses its turns with a status that cannot clear: the
+// daemon fails the claim on the first such turn, a reminder's own included, which it judges from
+// the turn-outcome report (`POST /legion/v1/claims/turn-outcome`, dispatch://INFRA-4508), and the
+// one delayed reminder each refused turn arms asks this route before it goes, reads the refusal
+// as a read that failed (UNREAD_CHECK in packages/pi-shared/src/phase-reminder.ts), and so
+// reminds no one and arms no reminder (dispatch://INFRA-2746 R7). A run of refusals that can
+// clear fails no claim, so its reminders keep their pace.
 //
 // A daemon that reads no issue record, or does not know which role works a phase
 // (Options.Pool, Options.RoleFor), answers 500 rather than "nothing owed": the answer says only
@@ -88,12 +84,6 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	}
 	_, c, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
-		if failed, held := s.supervisor.Machine(req.ClaimToken); held {
-			if c := failed.Claim(); c.State == supervise.StateFailed && (c.Session == "" || c.HoldsSession(req.SessionID)) {
-				s.writeAnswer(w, r, AnswerOwed, http.StatusOK, OwedResponse{})
-				return
-			}
-		}
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return
 	}

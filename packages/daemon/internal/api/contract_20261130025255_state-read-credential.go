@@ -1,6 +1,6 @@
 package api
 
-// 20261130025255 state-read-credential: dispatch://INFRA-6740 -- `GET /legion/v1/state` (its
+// 20261130025255 state-read-credential: `GET /legion/v1/state` (its
 // observed view among it) and `GET /legion/v1/issues/{key}/record` answer only a caller that
 // presents a credential of this daemon, and refuse every other 403 before the state is read
 // (stateReader, invalidStateReader): the operator's bearer (operator_token_file), the read-only
@@ -17,8 +17,12 @@ package api
 // stale (the stale-plugin lane for an Oh My Pi role, the pod's update round for a Claude Code
 // role); the refusal is immediate rather than warned first, since what it closes is a read of a
 // private project's state. A caller's address and the contract it states choose the shape it is
-// served, as before, and never whether it is served. No key or value of any answer moves, so the
-// entry adds no row to any table.
+// served, as before, and never whether it is served. `POST /legion/v1/claims/owed` no longer
+// answers a claim the daemon has failed without the claim's secret: a failed claim holds none, so
+// the route refuses it claim.InvalidSecret, as every caller that cannot prove its claim (owed.go's
+// claimOwed); its answer of nothing owed stood on the unauthenticated state read this entry
+// closes, and the reminder reads the refusal as a read that failed, which reminds no one. No key
+// or value of any answer moves, so the entry adds no row to any table.
 const stateReadCredentialContract = 20261130025255
 
 func init() {
