@@ -185,11 +185,21 @@ type pluginGate struct {
 }
 
 // gateEnvironment is the environment a pane's Oh My Pi runs with, which the boot gate probes under:
-// the pane environment, the operator's `runtime.tmux` block — its pane variables, and its Oh My Pi
-// overlays as PI_CONFIG_FILES, so a model its overlays route resolves as it will in a pane — and
-// each provider key the pane's shim exports from providerEnvDir as the shim exports it
-// (shim.ReadProviderEnv), so a task agent whose model's key comes only through a provider key
-// resolves as it will in a pane.
+// the pane environment of the account the panes run as, the operator's `runtime.tmux` block — its
+// pane variables, and its Oh My Pi overlays as PI_CONFIG_FILES, so a model its overlays route
+// resolves as it will in a pane — and each provider key the pane's shim exports from
+// providerEnvDir as the shim exports it (shim.ReadProviderEnv), so a task agent whose model's key
+// comes only through a provider key resolves as it will in a pane.
+//
+// account is the Unix user the panes run as, and the zero Account a deployment that names none,
+// whose panes are the daemon's own user (tmux.PaneUserEnvironment). Under a pane user the gate
+// and the capability reads run as that user, in a helper of its own, and what they resolve —
+// the Oh My Pi profile, the plugins installed in it, the sessions beside them — stands under
+// that user's home: an environment carrying the daemon's own HOME and XDG base directories
+// would send the gate looking for the plugins in a directory of the daemon's that the pane user
+// can neither read nor is meant to, which is how the first live run of a pane-user deployment
+// refused its boot. So this is exactly the environment a pane of that user gets, HOME, USER and
+// LOGNAME included, and with none of the daemon account's own names (departure P3).
 //
 // The spend attributes are composed as a pane's are (runtime.SpendResourceAttributes, which
 // tmux.panePairs calls for a launch), with the zero spec: the probe serves no issue and runs in
@@ -198,8 +208,8 @@ type pluginGate struct {
 // than under some launch's issue. The call stands here, adding no attribute of its own, so that a
 // pane and the gate compose the one variable through the one function and cannot drift; an
 // operator who sets none leaves the gate told none, rather than an empty variable invented for it.
-func gateEnvironment(environ []string, stateDir, providerEnvDir string, block *config.Tmux) (map[string]string, error) {
-	env := tmux.PaneEnvironment(environ, stateDir)
+func gateEnvironment(environ []string, stateDir, providerEnvDir string, block *config.Tmux, account paneuser.Account) (map[string]string, error) {
+	env := tmux.PaneUserEnvironment(environ, stateDir, account)
 	if block != nil {
 		maps.Copy(env, block.PaneEnv)
 		if len(block.PiConfigFiles) > 0 {

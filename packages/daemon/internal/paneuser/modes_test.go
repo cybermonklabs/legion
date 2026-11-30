@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // modeOn is the mode the kernel holds for path, the twelve bits a chmod is written in: Go's own
@@ -58,7 +60,7 @@ func TestTheModesAPaneUserWritesUnderAreWhatTheDiskShows(t *testing.T) {
 			}
 
 			file := filepath.Join(under, "a-launch-secret")
-			if err := os.WriteFile(file, []byte("what a pane reads"), 0o600); err != nil {
+			if err := testexec.WriteFile(file, []byte("what a pane reads"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.Chmod(file, tc.modes.File()); err != nil {

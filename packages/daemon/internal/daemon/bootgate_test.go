@@ -1361,7 +1361,7 @@ func TestTheGateIsToldTheOperatorsSpendAttributesAlone(t *testing.T) {
 	// project, the lane, the credential the gateway bills and the person who owns the spend.
 	const operator = "acme.project=legion,acme.lane=legion-infra,acme.credential=gateway,acme.person=sami@example.com"
 	block := &config.Tmux{PaneEnv: map[string]string{runtime.SpendAttributesVariable: operator}}
-	env, err := gateEnvironment([]string{"HOME=" + t.TempDir()}, t.TempDir(), "", block)
+	env, err := gateEnvironment([]string{"HOME=" + t.TempDir()}, t.TempDir(), "", block, paneuser.Account{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1375,7 +1375,7 @@ func TestTheGateIsToldTheOperatorsSpendAttributesAlone(t *testing.T) {
 	}
 	// An operator who sets no attributes leaves the gate told none, rather than an empty variable
 	// invented for it.
-	bare, err := gateEnvironment([]string{"HOME=" + t.TempDir()}, t.TempDir(), "", nil)
+	bare, err := gateEnvironment([]string{"HOME=" + t.TempDir()}, t.TempDir(), "", nil, paneuser.Account{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1399,10 +1399,11 @@ type theHelpersWork struct {
 	logs    []string
 	mu      sync.Mutex
 	ops     []string
-	// dirs and envs are the working directory and the environment additions of each run op, in
-	// the order the daemon made them.
-	dirs []string
-	envs []map[string]string
+	// gateEnv is the environment the gate op's request carried, and dirs and envs the working
+	// directory and the environment additions of each run op, in the order the daemon made them.
+	gateEnv map[string]string
+	dirs    []string
+	envs    []map[string]string
 }
 
 var _ paneuser.Switch = (*theHelpersWork)(nil)
@@ -1431,6 +1432,9 @@ func (h *theHelpersWork) gate(ctx context.Context, raw []byte, answer func(line 
 	if err := json.Unmarshal(raw, &asked); err != nil {
 		return err
 	}
+	h.mu.Lock()
+	h.gateEnv = asked.Env
+	h.mu.Unlock()
 	done := paneuser.ActLine{Kind: paneuser.LineDone, Error: h.refusal}
 	logged := h.logs
 	if h.refusal == "" {
@@ -1578,6 +1582,69 @@ func TestTheBootGateRunsOhMyPiThroughTheSwitch(t *testing.T) {
 		}
 		if got := helper.envs[0]["PI_CONFIG_FILES"]; got != overlay {
 			t.Errorf("the run was told PI_CONFIG_FILES=%q, want the gate environment's %s", got, overlay)
+		}
+	})
+
+	t.Run("the gate and the capability reads run under the pane user's own home", func(t *testing.T) {
+		t.Parallel()
+		helper := &theHelpersWork{t: t}
+		daemonHome, where := t.TempDir(), t.TempDir()
+		account := paneuser.Account{Name: "legion-pane", UID: 4242, GID: 4242, Home: t.TempDir()}
+		// The daemon's own environment, as a deployment with a pane user leaves it: its home,
+		// its account's names, its XDG base directories and the temporary directory under its
+		// own (departure P3). None of them is the pane user's, and the gate and the capability
+		// reads run as that user.
+		daemons := []string{
+			"HOME=" + daemonHome,
+			"USER=legion-daemon",
+			"LOGNAME=legion-daemon",
+			"XDG_DATA_HOME=" + filepath.Join(daemonHome, ".local", "share"),
+			"XDG_CONFIG_HOME=" + filepath.Join(daemonHome, ".config"),
+			"TMPDIR=" + filepath.Join(daemonHome, "tmp"),
+			"PATH=" + os.Getenv("PATH"),
+		}
+		env, err := gateEnvironment(daemons, t.TempDir(), "", nil, account)
+		if err != nil {
+			t.Fatal(err)
+		}
+		omp := filepath.Join(t.TempDir(), "omp")
+		if err := execfile.Write(omp, []byte("#!/bin/sh\necho '{\"value\":true}'\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// The gate and the image the daemon builds from that one environment (prepareTmux).
+		gate := pluginGate{
+			env: env, workDir: where, invocation: shellprefix.Word(omp), contract: 3,
+			timeout: time.Minute, log: quietLogger(), host: helper,
+		}
+		image := capabilities.Image{Launch: shellprefix.Word(omp), Env: environPairs(env), WorkDir: where, Switch: helper}
+
+		// The gate reads the plugins of the profile the pane user's own home holds, and says so
+		// when there are none: a gate told the daemon's home looks for the plugins in a
+		// directory of the daemon's, which is how the first live run of a pane-user deployment
+		// refused its boot.
+		err = gate.verify(context.Background())
+		if want := manifestAt(filepath.Join(account.Home, ".omp")); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("the gate refused with %v, want it to name the pane user's own manifest %s", err, want)
+		}
+		if err != nil && strings.Contains(err.Error(), daemonHome) {
+			t.Errorf("the gate read a plugin manifest under the daemon's own home: %v", err)
+		}
+		if state, err := capabilities.ReadModelFallback(context.Background(), image); err != nil || state != bootprobe.ModelFallbackOn {
+			t.Fatalf("the model-fallback read = %q, %v; want %q", state, err, bootprobe.ModelFallbackOn)
+		}
+
+		// What each of them was given, as the helper received it.
+		for what, given := range map[string]map[string]string{"the gate": helper.gateEnv, "the capability read": helper.envs[0]} {
+			for name, want := range map[string]string{"HOME": account.Home, "USER": account.Name, "LOGNAME": account.Name} {
+				if got := given[name]; got != want {
+					t.Errorf("%s was told %s=%q, want the pane user's own %q", what, name, got, want)
+				}
+			}
+			for name := range given {
+				if strings.HasPrefix(name, "XDG_") || name == "TMPDIR" {
+					t.Errorf("%s was told %s, which names a directory of the daemon's own account", what, name)
+				}
+			}
 		}
 	})
 }

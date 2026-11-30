@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -253,7 +254,7 @@ func TestWorkerShimHostAnswersEachOp(t *testing.T) {
 		dir := t.TempDir()
 		readable, unreadable, absent := filepath.Join(dir, "readable"), filepath.Join(dir, "unreadable"), filepath.Join(dir, "absent")
 		for path, mode := range map[string]os.FileMode{readable: 0o600, unreadable: 0} {
-			if err := os.WriteFile(path, []byte("a key the daemon read"), mode); err != nil {
+			if err := testexec.WriteFile(path, []byte("a key the daemon read"), mode); err != nil {
 				t.Fatal(err)
 			}
 		}
