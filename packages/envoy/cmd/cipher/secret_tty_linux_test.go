@@ -367,10 +367,11 @@ func TestPromptEndsAtTheValueDeadline(t *testing.T) {
 // entry has been typed refuses the entry, but the prompt keeps the terminal: it says so at once
 // (onDiscard, with errValueTimedOut), reads the rest of the entry to the line's end, and only then
 // answers errValueTimedOut, so what is typed after the deadline is neither echoed nor left for the
-// shell. The deadline is on a fake clock (promptClock), which the test moves past it once the
-// prompt has read the entry's head and armed the deadline, so the notice comes at that move and
-// not before it; the rest is typed only once the prompt reads on after the notice, so a prompt
-// that gives the entry up at the deadline answers first, and fails.
+// shell. The deadline is on a fake clock (promptClock), which the test moves to it once the prompt
+// has read the entry's head and armed the deadline, and the notice must read that clock at or past
+// the deadline, so a notice that came before the move fails, however soon before it; the rest is
+// typed only once the prompt reads on after the notice, so a prompt that gives the entry up at the
+// deadline answers first, and fails.
 // The pseudo-terminal is not this process's controlling terminal, so no key of it sends a signal:
 // the reason the notice reads names no interrupt key, and no open paste.
 func TestPromptAtTheValueDeadlineMidEntryReadsTheEntryToItsEnd(t *testing.T) {
@@ -383,13 +384,8 @@ func TestPromptAtTheValueDeadlineMidEntryReadsTheEntryToItsEnd(t *testing.T) {
 	}
 	nextStep(t, steps, stepHeadRead)
 	fake.AwaitArmedAt(t, "the value deadline", deadline)
-	select {
-	case step := <-steps:
-		t.Fatalf("the prompt's step %v came before its value deadline passed", step)
-	default:
-	}
 	fake.Advance(2 * time.Second)
-	requireTheEntryReadToItsEnd(t, steps, controller)
+	requireTheEntryReadToItsEnd(t, steps, controller, deadline)
 	if n := unread(t, terminal); n != 0 || bytes.Contains(shown(t, controller), []byte(deadlineEntryRest)) {
 		t.Fatalf("the rest of the entry reached the shell: %d bytes left unread, or it was echoed", n)
 	}
@@ -402,7 +398,8 @@ func TestPromptAtTheValueDeadlineMidEntryReadsTheEntryToItsEnd(t *testing.T) {
 // calling AddSecretVersion, deletes the empty secret it made, asks the broker to reread the name,
 // and exits 1 naming the window and the command to run again, nothing of the paste left for the
 // shell. The window is on a fake clock (promptClock), which the test moves to the window's end
-// while the paste is open.
+// while the paste is open. The drain's first read is held until the terminal holds the paste start
+// (awaitTerminalInput), so its quiet window, on the real clock, starts with it there.
 func TestGCPSecretCreateStoresNoValueThatEndsPastItsWindow(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv); it signals the test process or changes its signal handling (main.readHiddenAtTerminal, watchPromptSignals, signal.Notify; (*promptTerminal).raise, a signal to this process, unix.Kill); it sets a package variable the package's other tests read (valueReadWindow; promptClock, which usePromptClock swaps for a clocktest fake; readTerminal, which stopReaderFirst and the test's own wrapper set).
 	controller, terminal := openPTY(t)
@@ -423,11 +420,17 @@ func TestGCPSecretCreateStoresNoValueThatEndsPastItsWindow(t *testing.T) {
 	stdinTerminal = func(io.Reader) (int, bool) { return terminal, true }
 	readHidden = readHiddenAtTerminal
 	read, ended := stopReaderFirst(t)
+	released := make(chan struct{})
+	release := sync.OnceFunc(func() { close(released) })
+	// Registered after stopReaderFirst's cleanup, so it runs first: a drain this test holds below
+	// goes on to the stop.
+	t.Cleanup(release)
 	// draining closes at the reader's first wait after the read that ended the line: the drain of
-	// what follows the line. The terminal turns the typed carriage return into a line feed.
+	// what follows the line, which the wrapper then holds until the terminal holds the paste start.
+	// The terminal turns the typed carriage return into a line feed.
 	draining := make(chan struct{})
 	// first takes whichever comes first: the drain's return of the read that held the paste
-	// start, or the create's end, which a drain that ended before the paste came brings first.
+	// start, or the create's end, which a drain that ended without reading it brings first.
 	const pasteRead, createEnded = "the read of the paste start", "the create's end"
 	first := make(chan string, 2)
 	lineEnded, drainSeen, pasteSeen := false, false, false
@@ -435,6 +438,7 @@ func TestGCPSecretCreateStoresNoValueThatEndsPastItsWindow(t *testing.T) {
 		if lineEnded && !drainSeen {
 			drainSeen = true
 			close(draining)
+			<-released
 		}
 		n, err := read(fd, wake, buf, timeout)
 		if n > 0 && drainSeen && !pasteSeen && bytes.Contains(buf[:n], pasteStart) {
@@ -466,6 +470,8 @@ func TestGCPSecretCreateStoresNoValueThatEndsPastItsWindow(t *testing.T) {
 	if _, err := controller.Write([]byte("\x1b[200~")); err != nil {
 		t.Fatal(err)
 	}
+	awaitTerminalInput(t, terminal, len(pasteStart), "the paste start")
+	release()
 	if got := testwait.Receive(t, "the prompt's read of the paste start", first); got != pasteRead {
 		early := <-done
 		t.Fatalf("the create ended, exit %d, stderr %q, before the prompt read the paste that opened after the line", early.code, early.stderr)

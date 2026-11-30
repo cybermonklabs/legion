@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"golang.org/x/sys/unix"
 )
 
 // usePromptClock makes a fake clock, standing at the machine's now until the test moves it, the
@@ -57,14 +58,16 @@ const (
 type deadlineStep struct {
 	kind   string
 	reason error      // the notice's reason (stepNotice)
+	at     time.Time  // the prompt's clock (promptClock) as the notice came (stepNotice)
 	answer promptRead // what the reader returned (stepAnswer)
 }
 
-// String is the step as a failure names it: its kind, with the notice's reason or the answer.
+// String is the step as a failure names it: its kind, with the notice's reason and time or the
+// answer.
 func (s deadlineStep) String() string {
 	switch s.kind {
 	case stepNotice:
-		return fmt.Sprintf("%s (%v)", s.kind, s.reason)
+		return fmt.Sprintf("%s (%v, at %s)", s.kind, s.reason, s.at.Format(time.RFC3339Nano))
 	case stepAnswer:
 		return fmt.Sprintf("%s (%q, %v)", s.kind, s.answer.line, s.answer.err)
 	}
@@ -73,8 +76,9 @@ func (s deadlineStep) String() string {
 
 // startDeadlineEntry starts readHidden at a fresh terminal with deadline as its value deadline, and
 // answers the pseudo-terminal and the reader's steps (deadlineStep) once the reader has turned echo
-// off. atHead, unless nil, runs on the reader's goroutine as the wrapper returns the read that
-// completes deadlineEntryHead, before that step is reported. Call it after usePromptClock.
+// off. The notice's step carries the prompt's clock as onDiscard runs. atHead, unless nil, runs on
+// the reader's goroutine as the wrapper returns the read that completes deadlineEntryHead, before
+// that step is reported. Call it after usePromptClock.
 func startDeadlineEntry(t *testing.T, deadline time.Time, atHead func()) (controller *os.File, terminal int, steps <-chan deadlineStep) {
 	t.Helper()
 	controller, terminal = openPTY(t)
@@ -119,7 +123,7 @@ func startDeadlineEntry(t *testing.T, deadline time.Time, atHead func()) (contro
 		defer close(ended)
 		line, err := readHidden(terminal, deadline, nil, func(reason error) {
 			noticed = true
-			report(deadlineStep{kind: stepNotice, reason: reason})
+			report(deadlineStep{kind: stepNotice, reason: reason, at: promptClock.Now()})
 		})
 		report(deadlineStep{kind: stepAnswer, answer: promptRead{line, err}})
 	}()
@@ -138,14 +142,20 @@ func nextStep(t *testing.T, steps <-chan deadlineStep, kind string) deadlineStep
 }
 
 // requireTheEntryReadToItsEnd follows a prompt whose value deadline has passed with the entry's
-// head read: its next step is the notice, at once, which names no interrupt key, since the
-// pseudo-terminal is not this process's controlling one, and no open paste; then the reader reads
-// on, and only then is the entry's rest typed, since the prompt's restore discards what the
-// terminal holds unread (ioctlSetTermiosFlush), so a reader that answered first could swallow it;
-// the reader reads that rest, and only then answers, with no line and errValueTimedOut.
-func requireTheEntryReadToItsEnd(t *testing.T, steps <-chan deadlineStep, controller *os.File) {
+// head read: its next step is the notice, at once, given with the prompt's clock (promptClock) at
+// or past deadline. The fake reaches the deadline only where the test moves it there, so a notice
+// given before that move fails here, however long after it the test looks. The notice names no
+// interrupt key, since the pseudo-terminal is not this process's controlling one, and no open
+// paste; then the reader reads on, and only then is the entry's rest typed, since the prompt's
+// restore discards what the terminal holds unread (ioctlSetTermiosFlush), so a reader that
+// answered first could swallow it; the reader reads that rest, and only then answers, with no line
+// and errValueTimedOut.
+func requireTheEntryReadToItsEnd(t *testing.T, steps <-chan deadlineStep, controller *os.File, deadline time.Time) {
 	t.Helper()
 	notice := nextStep(t, steps, stepNotice)
+	if notice.at.Before(deadline) {
+		t.Fatalf("the prompt refused the entry with its clock at %s, before its value deadline, %s", notice.at.Format(time.RFC3339Nano), deadline.Format(time.RFC3339Nano))
+	}
 	var reason valueDeadlineNotice
 	if !errors.Is(notice.reason, errValueTimedOut) || !errors.As(notice.reason, &reason) || reason.interrupt != 0 || reason.inPaste {
 		t.Fatalf("the prompt refused the entry for %#v; want a valueDeadlineNotice naming no interrupt key and no open paste, on a terminal that is not the controlling one", notice.reason)
@@ -158,6 +168,23 @@ func requireTheEntryReadToItsEnd(t *testing.T, steps <-chan deadlineStep, contro
 	if got := nextStep(t, steps, stepAnswer).answer; got.line != nil || !errors.Is(got.err, errValueTimedOut) {
 		t.Fatalf("readHidden = %q, %v; want no line and errValueTimedOut", got.line, got.err)
 	}
+}
+
+// awaitTerminalInput waits until the terminal holds at least n bytes unread (TIOCINQ), what names
+// them. A write to the controller has reached the terminal side only once the kernel has moved it
+// there, so a test that writes and then lets a held read go on, a read whose quiet window is on
+// the real clock, waits here first, or that window races the move. It changes no terminal setting,
+// as unread does: it is for a terminal the prompt holds in its own mode, which turns ICANON off
+// (readHiddenAtTerminal), so TIOCINQ counts every byte queued, not only whole lines.
+func awaitTerminalInput(t *testing.T, terminal, n int, what string) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%s to reach the terminal, %d bytes (the bytes it held unread)", what, n), func() (int, bool) {
+		queued, err := unix.IoctlGetInt(terminal, unix.TIOCINQ)
+		if err != nil {
+			t.Fatalf("read how many bytes the terminal holds unread (TIOCINQ): %v", err)
+		}
+		return queued, queued >= n
+	})
 }
 
 // TestAPromptWatchReadsTheDeadlinesByteAsNoSignal: the value deadline's byte on the watcher's pipe
@@ -238,7 +265,7 @@ func TestAValueDeadlineThatPassesWhileTheReaderHandlesInputReadsTheEntryToItsEnd
 		t.Fatal(err)
 	}
 	nextStep(t, steps, stepHeadRead)
-	requireTheEntryReadToItsEnd(t, steps, controller)
+	requireTheEntryReadToItsEnd(t, steps, controller, deadline)
 	if n := unread(t, terminal); n != 0 {
 		t.Fatalf("%d bytes of the entry were left unread, for the shell", n)
 	}
@@ -249,8 +276,9 @@ func TestAValueDeadlineThatPassesWhileTheReaderHandlesInputReadsTheEntryToItsEnd
 // takes it as an event and reads on through its quiet window: what follows the line is read, and
 // refused as more than one line (errMoreThanOneLine), nothing left unread. The deadline is on a
 // fake clock (promptClock), which the wrapper moves to the deadline as it returns the read that
-// ends the line. The drain's read after the one that answered the byte is held until what follows
-// the line is there, so its quiet window, on the real clock, starts with it there.
+// ends the line. The drain's read after the one that answered the byte is held until the terminal
+// holds what follows the line (awaitTerminalInput), so its quiet window, on the real clock, starts
+// with it there.
 func TestADeadlineByteOnThePipeWhenTheLineEndsEndsNoDrain(t *testing.T) {
 	// Not parallel: it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, watchPromptSignals, signal.Notify; (*promptTerminal).raise, a signal to this process, unix.Kill); it sets a package variable the package's other tests read (promptClock, which usePromptClock swaps for a clocktest fake; readTerminal, which stopReaderFirst and the test's own wrapper set).
 	fake := usePromptClock(t)
@@ -296,6 +324,7 @@ func TestADeadlineByteOnThePipeWhenTheLineEndsEndsNoDrain(t *testing.T) {
 	if _, err := controller.Write([]byte("more")); err != nil {
 		t.Fatal(err)
 	}
+	awaitTerminalInput(t, terminal, len("more"), "what follows the line")
 	release()
 	if got := nextStep(t, steps, stepAnswer).answer; got.line != nil || !errors.Is(got.err, errMoreThanOneLine) {
 		t.Fatalf("readHidden = %q, %v; want no line and errMoreThanOneLine: the drain reads what follows the line", got.line, got.err)
