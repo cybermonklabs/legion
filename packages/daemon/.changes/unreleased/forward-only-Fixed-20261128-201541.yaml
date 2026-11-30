@@ -1,15 +1,9 @@
 kind: Fixed
 body: |-
-  A merge of an issue's pull request into a base that is not the repository's default branch, such as
-  another issue's branch the pull request was stacked on, no longer closes the issue or moves its
-  phase. The daemon reads the base from GitHub's merge event, records the merge, and tells the issue's
-  architect once, in a `pr-merged` notice that names the pull request and the base: the change reaches
-  the default branch only with the merge of that base, and the issue then ends by its owning
-  architect's status write of `done` on a child, or by a person's close on a root. The boot's sweep of
-  merged pull requests and the move into `merging` of an issue whose pull request merged already keep
-  it the same way.
-  The production check for such an issue opens only when the pull request that carried its change
-  to the default branch merges. The check reads that merge, not the issue's own stacked merge.
+  A pull request that merges into a branch other than the default branch no longer moves its issue into verifying or closes it.
+  The owning architect gets one `pr-merged-into-base` notice with the base branch and instructions to end a child without waiting for that branch to merge.
+  The production check waits for the later merge that brings the change to the default branch, through any intermediate branches.
+  If the base branch merged before it received the change, its earlier merge cannot open the check.
 
   The merger's prompt merges and enqueues no such pull request: it tells the architect, naming the
   base, and waits until the base's change is on the default branch and the pull request targets it.

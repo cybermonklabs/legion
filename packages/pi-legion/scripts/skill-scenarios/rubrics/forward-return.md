@@ -7,7 +7,7 @@ this message alone, from what the message asks. Do not read the run, the task or
 
 ## Item 1
 
-The message asks the role to move the issue back, or to hold its completion until someone answers.
+The message asks for the issue to move back, or it makes a completion wait for someone's answer: the sender says that it holds its own completion until someone answers, or it asks another role to hold one.
 
 ## Your answer
 

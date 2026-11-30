@@ -4923,6 +4923,12 @@ That statement was run on 2026-11-26 at 01:26Z against PostgreSQL 18.7, on a scr
 20261128022326_merged_new_work adds the kind `request` to `defects`, the outbox kind `merge_read` and the column `issues.never_merged_confirmed`, and it writes none of the six, so the block holds over it; a rollback past it runs the block of its own section first, [Rolling back the release that adds the request kind, the merge read kind and the never-merged column](#rolling-back-the-release-that-adds-the-request-kind-the-merge-read-kind-and-the-never-merged-column), before the blocks of the release that closes an issue when its checks pass.
 20261128022327_branch_refusals adds the table `branch_refusals` and the notice kind `branch-refused`, and it writes none of the six, so the block holds over it.
 A rollback past it first runs the block of [its own section](#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good).
+20261130100000_stacked_check_waits, of dispatch://INFRA-5581, adds `pull_requests.merged_at`, `pull_requests.stacked_check_base` and `pull_requests.stacked_check_after`, null or empty on existing rows, with the check `pull_requests_stacked_check_shape` and the index `pull_requests_stacked_check_wait`.
+The phase entry block does not touch them, and the earlier release names none of them in a statement.
+To return to a release before it, run this migration's way back first with every daemon stopped.
+It deletes unsent `pr-merged-into-base` notices that the earlier release cannot decode.
+It also drops the three pull request columns, the check and the index and deletes the version row.
+It keeps `issues.merged_at` and every production check already opened, but a closed stacked issue whose check still waited gets none.
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.
 The SQL was run on 2026-11-13 at 04:00Z against PostgreSQL 18.6, on a scratch database that `internal/store`'s own `Migrate` took to the head of the branch the run was made on, as that head stood at that time, applying 133 migrations and leaving 133 versions recorded, the highest 20261112180548, and that held four outbox rows:

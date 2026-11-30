@@ -13,10 +13,9 @@
 #   - phase-finished carrying the worker's summary and verdict;
 #   - the merger merging its own pull request, under the squash message it writes itself, and a
 #     design gate re-closed in merging holding that merge until the person approves the new version;
-#   - pr-merged / pr-closed-unmerged, and a merge the merger did not make moving the issue to
-#     verifying, where its close waits for its checks.
-# Nothing here merges into sjawhar/legion-smoke's main: each proof PR is retargeted to a scratch base
-# branch before any merge, and the scratch base is deleted at the end.
+#   - pr-merged-into-base / pr-closed-unmerged, and a merge into a scratch base leaving its issue open.
+# The mergers in sections 7 and 8 merge their pull requests into sjawhar/legion-smoke's main.
+# Each holds the shared smoke-main lock until cleanup. The proof human's merge uses a scratch base.
 #
 # Run it as `bash scripts/e2e/stage3-4b13b-acceptance.sh` from the operator's own Oh My Pi session,
 # with the Stage 3 proof's three required inputs, LEGION_E2E_MODEL_GATEWAY_URL, SMOKE_UPSTREAM_NATS
@@ -83,8 +82,7 @@ omp_home="$work/omp-home"
 profile_agent="$omp_home/.omp/profiles/$profile/agent"
 repo="sjawhar/legion-smoke"
 scratch_base="l208-4b13b-accept-$stamp"
-merge_base="$scratch_base-merge"
-gate_base="$scratch_base-gate"
+smoke_main_held=
 # The shared Postgres container: this run only creates and reads its own two databases in it and
 # never removes it.
 pg_container=${ACCEPT_PG_CONTAINER:?ACCEPT_PG_CONTAINER names the running Postgres container the run takes its databases in}
@@ -121,7 +119,7 @@ soft() {
 . "$root/scripts/e2e/lib/rig.sh"
 # shellcheck source=/dev/null
 . "$root/scripts/e2e/lib/omp-home.sh"
-# shellcheck source=/dev/null
+# shellcheck source-path=SCRIPTDIR source=lib/workflow.sh
 . "$root/scripts/e2e/lib/workflow.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/operator-dispatch.sh
 . "$root/scripts/e2e/lib/operator-dispatch.sh"
@@ -173,6 +171,7 @@ cleanup() {
   collect_transcripts
   rm -rf "$work/model-gateway-cache" || true
   github_cleanup
+  if [ -n "$smoke_main_held" ]; then release_smoke_main; fi
   printf "the run's scratch workspace, kept for review, is %s\n" "$work" >&2
   printf "the run's evidence is %s\n" "$evidence" >&2
   # A diagnostic for a failed run, hard or soft: it never sets the status. A hard failure's notes
@@ -193,8 +192,8 @@ cleanup() {
   return 0
 }
 # github_cleanup closes every proof PR still open, deletes every proof head branch, and deletes the
-# scratch base. Nothing here touches the smoke main, and nothing runs unless require_proof_human
-# passed: a refused run's gh acts as someone else.
+# scratch base. It also closes an interrupted smoke-main cleanup's pull request and deletes its
+# branch. Nothing runs unless require_proof_human passed: a refused run's gh acts as someone else.
 github_cleanup() {
   local n b
   [ -n "$proof_human" ] || return 0
@@ -206,9 +205,8 @@ github_cleanup() {
   for b in $(gh api "repos/$repo/git/matching-refs/heads/legion/$project-" --jq '.[].ref' 2>/dev/null); do
     gh api -X DELETE "repos/$repo/git/$b" >/dev/null 2>&1 || true
   done
-  for b in "$scratch_base" "$merge_base" "$gate_base"; do
-    gh api -X DELETE "repos/$repo/git/refs/heads/$b" >/dev/null 2>&1 || true
-  done
+  gh api -X DELETE "repos/$repo/git/refs/heads/$scratch_base" >/dev/null 2>&1 || true
+  close_smoke_cleanup >&2 || true
 }
 trap cleanup EXIT
 trap 'printf "FAIL %s: line %s exited %s: %s\n" "$check" "$LINENO" "$?" "$BASH_COMMAND" >&2' ERR
@@ -536,7 +534,7 @@ assigned_in() { jq -e -s --arg a "Issue: $2. Phase: $3." 'any(.[]; .type == "mes
 instruction_for() {
   local issue=$1 role=$2 phase=$3
   case "$role:$phase" in
-    implementer:implementing) printf '%s' "Acceptance implementation operation: make the smallest one-file change described by this issue in your $repo workspace, commit it on legion/$issue, and open its pull request with base branch $scratch_base (pass --base $scratch_base to gh pr create; this proof's pull requests never target main). Record the required implementation proof and handoff, then call the legion tool's handoff_complete. Do not merge." ;;
+    implementer:implementing) printf '%s' "Acceptance implementation operation: make the smallest one-file change described by this issue in your $repo workspace, commit it on legion/$issue, and open its pull request with base branch $scratch_base (pass --base $scratch_base to gh pr create). Record the required implementation proof and handoff, then call the legion tool's handoff_complete. Do not merge." ;;
     tester:testing) printf '%s' "Acceptance test operation: inspect the implementer's actual one-file change and this issue's pull request, run a focused observable check, record the required test handoff with verdict pass, then call the legion tool's handoff_complete with verdict pass and a summary that begins 'TESTER-SUMMARY $issue:'." ;;
     reviewer:reviewing) printf '%s' "Acceptance final review: use the bash tool to submit APPROVE on this issue's pull request (head legion/$issue) in $repo at its current head as $(role_app reviewer), then complete the reviewer handoff. This exact smoke instruction takes precedence over waiting for another review round." ;;
     implementer:retro) printf '%s' "Acceptance retro: write the required retro handoff for this issue's pull request and complete the phase. Do not change the approved implementation." ;;
@@ -573,7 +571,8 @@ instructor() {
     done
     if [ $((tick++ % 4)) = 0 ]; then
       for n in $(gh -R "$repo" pr list --state open --limit 100 --json number,headRefName,baseRefName \
-        --jq ".[] | select((.headRefName | startswith(\"legion/$project-\")) and .baseRefName != \"$scratch_base\" and .baseRefName != \"$merge_base\" and .baseRefName != \"$gate_base\") | .number" 2>/dev/null); do
+        --jq ".[] | select((.headRefName | startswith(\"legion/$project-\")) and .baseRefName != \"$scratch_base\") | .number" 2>/dev/null); do
+        [ ! -e "$work/merge-on-main-$n" ] || continue
         gh -R "$repo" pr edit "$n" --base "$scratch_base" >/dev/null 2>&1 &&
           printf '%s retargeted %s#%s to %s\n' "$(date -u +%FT%T.%3NZ)" "$repo" "$n" "$scratch_base" >>"$evidence/retargets.log"
       done
@@ -624,7 +623,7 @@ require_process_tree() {
 }
 
 begin prerequisites
-for tool in go psql jq curl python3 tmux bun mise secrets agent-secrets gh jj hawk-token; do command -v "$tool" >/dev/null || fail "$tool is required"; done
+for tool in go psql jq curl python3 tmux bun mise secrets agent-secrets gh jj hawk-token flock; do command -v "$tool" >/dev/null || fail "$tool is required"; done
 # Legion's two role Apps, this deployment's own ids unless the App inputs name another's, with the
 # implement App's broker secret and the review App's key command behind them (the header), proved
 # against GitHub here, before the run writes anything (lib/github-apps.sh, which the lib sourced
@@ -1099,43 +1098,47 @@ done
 pass
 
 begin retros
-# The instructor holds each merger at its assignment, so no merge below is the agent's own: every
-# merge the sections after this one see is the proof human's, made while the merger stands still.
+# The instructor holds each merger at its assignment. The proof human merges the first pull
+# request below. The other two mergers get a targeted instruction in their own checks.
 merging_and_held() { issue_phase "$1" merging && instructed "$1" merger merging; }
 for issue in "$root1" "$root2" "$root3"; do until_true 1800 "$issue in merging with its merger held" merging_and_held "$issue"; done
 note "each merger held at its assignment: $({ grep ' merger merging' "$evidence/instructor.log" || true; } | tr '\n' ';')"
 pass
 
-# ---- 6. a merge the merger did not make moves the issue to verifying -------------------------------
-begin a-merge-in-merging-moves-the-issue-to-verifying
-# $root2's merger is held at its assignment and never released, so the merge below is the proof
-# human's and the merger completes nothing: what moves $root2 is the daemon's own reading of the
-# merged pull request. $root2's pull request targets $scratch_base, which carries no ruleset, so
-# merge_when_clean's wait here is only for GitHub to finish computing this head's own mergeability
+# ---- 6. a merge into a scratch base tells the architect and leaves the issue open -------------------
+# For these roots the issue's own architect owns it. Wait until the notice arrives before reading
+# the phase, so the assertion cannot pass before Legion sees the merge.
+assert_scratch_merge() {
+  local issue=$1 pr=$2 base=$3 status=$4 needle n kind=pr-merged-into-base
+  needle=$(notice_needle "$kind" "$issue")
+  until_true 600 "the owning architect of $issue to get $kind for $repo#$pr" notice_delivered "$issue" architect "$needle"
+  sleep 30
+  issue_phase "$issue" merging >/dev/null || fail "$issue did not stay in merging after the merge into $base"
+  dispatch_status_is "$issue" "$status" >/dev/null || fail "$issue did not stay at status $status in Dispatch after the merge into $base"
+  n=$(notice_deliveries "$issue" architect "$needle")
+  [ "$n" = 1 ] || soft "the owning architect of $issue got $n $kind notices, want 1"
+  notice_line "$issue" architect "$needle" >"$evidence/notice-$kind-$issue.jsonl"
+  grep -qF -- "Pull request #$pr merged into \`$base\`." "$evidence/notice-$kind-$issue.jsonl" ||
+    soft "the $kind notice for $issue did not name pull request #$pr and base $base"
+  note "$repo#$pr merged into $base: $issue stays in merging at Dispatch status $status; its owning architect got $n $kind notice(s)"
+}
+
+begin a-merge-into-a-scratch-base-leaves-the-issue-open
+# $root2's merger is held at its assignment and never released, so the merge is the proof human's.
+# Its pull request targets $scratch_base, which carries no ruleset, so merge_when_clean's wait
+# here is only for GitHub to finish computing this head's own mergeability
 # (mergeStateStatus settles off its own UNKNOWN moments after a push; nothing here is gated on a
 # required check). CLEAN still means more than "no ruleset is blocking it": GitHub's UNSTABLE is
 # "mergeable despite a non-passing commit status", so waiting for CLEAN rather than settling for
 # UNSTABLE also confirms every check on this head actually passed — which matters here, since
 # $root2's retro push (this check's own last push to it) runs the project's full CI.
+until_true 120 "$root2 to reach retro status in Dispatch before the scratch merge" dispatch_status_is "$root2" retro
 merge_when_clean "$repo" "${pr_of[$root2]}" --squash --delete-branch
-# A merge closes nothing by itself: the daemon's read of the merged pull request moves $root2 from
-# merging to verifying, where its close waits for the checks of its goal, its production check among
-# them (this project names no production_check, so the tester works it). So its architect is told no
-# pr-merged, which is for a merge that lands before the issue reaches merging, and nothing closes
-# $root2 in this run: its production check finds no production, and its bound is 14 days.
-wait_for_phase "$root2" verifying 600
-phase_change_logged "$root2" merging verifying pull_request_merged ||
-  fail "the daemon log has no \"workflow: phase changed\" line moving $root2 from merging to verifying on pull_request_merged"
-sleep 30
-n=$(notice_deliveries "$root2" architect "$(notice_needle pr-merged "$root2")")
+assert_scratch_merge "$root2" "${pr_of[$root2]}" "$scratch_base" retro
 c=$(notice_deliveries "$root2" architect "$(notice_needle pr-closed-unmerged "$root2")")
-[ "$n" = 0 ] || soft "$root2's architect got $n pr-merged notices for a merge of the issue in merging, want 0"
+note "the proof human merged $repo#${pr_of[$root2]} while its merger was held in merging, with no merger completion"
 [ "$c" = 0 ] || soft "$root2's merged PR also produced $c pr-closed-unmerged notices"
-daemon_state | jq -e --arg i "$root2" '.issues[$i] | .phase == "verifying" and .closeWait != null' >/dev/null ||
-  fail "$root2 reads $(daemon_state | jq -c --arg i "$root2" '.issues[$i] | {phase, closeWait}') 30 s after its merge, want it in verifying with a closeWait: the merge closes nothing"
-dispatch_status_is "$root2" testing >/dev/null ||
-  fail "the board shows $root2 $(dispatch_get "issues/$root2" | jq -r .status) after its merge, want testing"
-note "merged $repo#${pr_of[$root2]} while its merger was held in merging: $root2 → verifying on the daemon's read of the merge, with no merger completion, the board testing and its closeWait $(daemon_state | jq -c --arg i "$root2" '.issues[$i].closeWait'); pr-merged $n, pr-closed-unmerged $c (controls)"
+note "pr-closed-unmerged notices for $root2: $c (control)"
 pass
 
 # ---- 7a. the merger's pane: no grant file, and no `legion` run from bash ----------------------------
@@ -1164,12 +1167,19 @@ pass
 
 # ---- 7. the merger merges, with the squash message it writes itself --------------------------------
 begin merger-merges-with-its-own-squash-message
-# The early-merge section merged $root2's pull request into the scratch base, and both proof pull
-# requests branched from the same main commit, so $root1's may no longer merge there cleanly (their
-# changes to one file, for one). It merges into a base of its own, cut from that main commit.
-gh api "repos/$repo/git/refs" -f ref="refs/heads/$merge_base" -f sha="$main_sha" >/dev/null
-gh -R "$repo" pr edit "${pr_of[$root1]}" --base "$merge_base" >/dev/null
-note "$repo#${pr_of[$root1]} retargeted to its own base $merge_base at main $main_sha"
+# The mergers act only on the default branch. Hold the lock before retargeting or releasing either
+# merger, and start no background process that could inherit it.
+retarget_to_smoke_main() {
+  local pr=$1
+  : >"$work/merge-on-main-$pr"
+  gh -R "$repo" pr edit "$pr" --base main >/dev/null
+  [ "$(gh -R "$repo" pr view "$pr" --json baseRefName --jq .baseRefName)" = main ] ||
+    fail "$repo#$pr did not retarget to main"
+  note "$repo#$pr retargeted to main"
+}
+hold_smoke_main
+smoke_main_held=1
+retarget_to_smoke_main "${pr_of[$root1]}"
 # $root1's merger is released here and merges its own pull request, as its instructions say: a
 # squash at the head it read, under a message of its own. The proof merges nothing and only reads
 # (await_merger_merge).
@@ -1198,6 +1208,9 @@ n=$(notice_deliveries "$root1" architect "$(notice_needle pr-merged "$root1")")
 issue_phase "$root1" verifying >/dev/null ||
   fail "$root1 left verifying within a minute of its merge, reading $(daemon_state | jq -c --arg i "$root1" '.issues[$i].phase'): its production check finds no production, so nothing closes it"
 note "the merger merged $repo#${pr_of[$root1]} at $merge_when_clean_commit under its own message ('$merge_message'); $root1 → verifying on the daemon's read of that merge, still there a minute later, pr-merged notices $n (negative control)"
+clean_smoke_main
+release_smoke_main
+smoke_main_held=
 pass
 
 # ---- 8. a design gate that re-closes in merging holds the merge until a person approves ------------
@@ -1208,10 +1221,10 @@ begin a-reclosed-gate-holds-the-merge
 # gate"). The proof human then approves that version, the opening reaches the merger, as a task
 # that names what changed or as the opened message, and the merge follows it. The new version
 # keeps the approved text and adds one section that asks for no change, so a merger that reads it
-# has no reason to move the issue back. $root3 merges into a base of its own for the same reason
-# $root1 did.
-gh api "repos/$repo/git/refs" -f ref="refs/heads/$gate_base" -f sha="$main_sha" >/dev/null
-gh -R "$repo" pr edit "${pr_of[$root3]}" --base "$gate_base" >/dev/null
+# has no reason to move the issue back.
+hold_smoke_main
+smoke_main_held=1
+retarget_to_smoke_main "${pr_of[$root3]}"
 gate_artifact=${gate_artifacts[$root3]}
 # The upload replaces the spec whole, so it names the token of the version it replaces: the document
 # token the live read answers, which Dispatch checks under the write's own lock. One read answers the
@@ -1226,7 +1239,7 @@ dispatch_human POST "issues/$root3/artifacts" \
 until_true 180 "the new primary spec version to close $root3's gate" sh -c \
   "'$work/legion' state --json --port '$port_daemon' | jq -e --arg issue '$root3' '.issues[\$issue].designGate.currentVersion > .issues[\$issue].designGate.approvedVersion'"
 reclosed=$(daemon_state | jq -er --arg issue "$root3" '.issues[$issue].designGate.currentVersion')
-note "$root3's gate closed on spec version $reclosed while it stood in merging, and $repo#${pr_of[$root3]} is on its own base $gate_base"
+note "$root3's gate closed on spec version $reclosed while it stood in merging, and $repo#${pr_of[$root3]} targets main"
 # The closed role message comes first: an instruction that reached the merger before it would be
 # answered as an open gate allows, and its WAITING line, if any, would be for another reason.
 closed="The design gate of $root3 closed"
@@ -1265,6 +1278,9 @@ await_merger_merge "$repo" "${pr_of[$root3]}"
 wait_for_phase "$root3" verifying 600
 daemon_state >"$evidence/state-after-gated-merge.json" || true
 note "the closed gate held the merge: $repo#${pr_of[$root3]} stayed open while version $reclosed was with the person, the opening reached the merger as $how, and the merger merged at $merge_when_clean_commit; $root3 reached verifying, where its close waits for its checks"
+clean_smoke_main
+release_smoke_main
+smoke_main_held=
 pass
 
 begin production-untouched

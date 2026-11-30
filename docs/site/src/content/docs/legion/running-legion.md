@@ -213,11 +213,13 @@ the next of them:
   last.
 
 - **A close or a merge.** A pull request recorded open that GitHub shows closed has its close
-  applied, or its merge with its merge commit: the merge moves an issue waiting on it in
-  `merging` to `verifying`, where its close waits for its checks
-  ([the close](/legion/legion/concepts/#the-close)), and otherwise tells the architect
-  `pr-merged`, and a close without merging tells
-  the architect `pr-closed-unmerged`.
+  applied, or its merge with its merge commit.
+  A merge into the default branch moves an issue waiting on it in `merging` to `verifying`,
+  where its close waits for its checks ([the close](/legion/legion/concepts/#the-close)).
+  If the issue has not reached `merging`, that merge tells the architect `pr-merged`.
+  A merge into another branch closes nothing and tells the architect above a child, or the
+  root's own architect, `pr-merged-into-base`.
+  A close without merging tells the architect `pr-closed-unmerged`.
 - **A head that moved.** When GitHub shows the pull request open at a head the record does not
   hold, the read applies the synchronize its webhook would have carried, under GitHub's
   `updated_at` as its clock, so the same fence decides it: a read older than the record's clock

@@ -352,10 +352,10 @@ func (r *rigDaemon) wantPhaseAfter(action string, want phase.Phase) {
 
 func (r *rigDaemon) wantStackedMergeNotice() {
 	r.t.Helper()
-	got := writtenNotices(r.t, r.st.Pool(), r.key, "pr-merged")
+	got := writtenNotices(r.t, r.st.Pool(), r.key, record.PRMergedIntoBaseNotice)
 	if len(got) != 1 || got[0].Role != claim.RoleArchitect ||
 		!strings.Contains(got[0].Reason, fmt.Sprintf("#%d", r.number)) || !strings.Contains(got[0].Reason, r.world.base) {
-		r.t.Fatalf("pr-merged notices for %s = %+v, want one for its architect naming #%d and %s", r.key, got, r.number, r.world.base)
+		r.t.Fatalf("%s notices for %s = %+v, want one for its architect naming #%d and %s", record.PRMergedIntoBaseNotice, r.key, got, r.number, r.world.base)
 	}
 }
 

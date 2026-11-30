@@ -122,7 +122,7 @@ func mergeOf(issue record.Issue, pr record.PullRequest) record.Merge {
 }
 
 func mergeOfPullRequest(pr *record.PullRequest) record.Merge {
-	return record.Merge{Number: pr.Number, Head: pr.HeadSHA, SHA: pr.MergeSHA, Base: pr.Base, Repo: pr.Repo}
+	return record.Merge{Number: pr.Number, Head: pr.HeadSHA, SHA: pr.MergeSHA, Base: pr.Base, Repo: pr.Repo, MergedAt: pr.MergedAt}
 }
 
 // checksMerge says whether check is the check of merge: the same pull request of the same
