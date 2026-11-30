@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testexec"
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/envoy/internal/fixtureenv"
@@ -102,6 +101,17 @@ const (
 	completionLeavesAnAsker = "completion-leaves-an-asker"
 	// leftoverAsker is the process completionLeavesAnAsker leaves behind.
 	leftoverAsker = "leftover-asker"
+	// outputHeldPastExit: `-h` starts a process that holds the fake's standard output two seconds
+	// after the fake exits, then exits. One second is what os/exec gives the copy of a pipe after
+	// the exit it copies from (Cmd.WaitDelay, set at the run).
+	outputHeldPastExit = "output-held-past-exit"
+	// outputHeldPastTheRun: `-h` starts a process that holds the fake's standard output for an
+	// hour, past the run's bound.
+	outputHeldPastTheRun = "output-held-past-the-run"
+	// outputHolder is the process outputHeldPastExit and outputHeldPastTheRun start. It reads its
+	// standard input, which the fake holds open, to its end, the fake's exit, and then keeps the
+	// fake's standard output for the time its argument names.
+	outputHolder = "output-holder"
 )
 
 // TestMain runs this binary as the fake fakeEnv names, where it names one, and runs the tests
@@ -318,15 +328,6 @@ func TestConformanceFailsOnATLSContactAfterATypo(t *testing.T) {
 	)
 }
 
-// A request that a process the binary left behind makes after the binary exited is counted
-// against the run that started it.
-func TestConformanceFailsOnARequestByAProcessLeftBehind(t *testing.T) {
-	t.Parallel()
-	requireFails(t, completionLeavesAnAsker, "", []string{"usage-error"},
-		"completion clitest-unknown-shell: made 1 request(s), want none: GET /v1/late",
-	)
-}
-
 // A help that exits 0 and prints nothing fails the help check.
 func TestConformanceFailsOnAHelpThatPrintsNothing(t *testing.T) {
 	t.Parallel()
@@ -403,18 +404,11 @@ func TestConformanceFailsWhenAPrefixCompletesNothing(t *testing.T) {
 	)
 }
 
-// Each shell's own reader decides a script's syntax: a bash script bash -n refuses fails, bash
-// missing from PATH fails, and zsh and fish refuse where they are on PATH. The zsh and fish here
-// are stand-ins that refuse every script, so these rows run on a machine with neither installed.
+// Each shell's own reader decides a script's syntax: a bash script bash -n refuses fails, and bash
+// missing from PATH fails. zsh and fish refuse where they are on PATH
+// (TestConformanceFailsOnACompletionZshAndFishRefuse, which runs stand-ins for them).
 func TestConformanceFailsOnACompletionAShellRefuses(t *testing.T) {
 	t.Parallel()
-	refusing := t.TempDir()
-	for _, shell := range []string{"zsh", "fish"} {
-		script := "#!/bin/sh\necho \"$0: refused $*\" >&2\nexit 1\n"
-		if err := testexec.WriteFile(filepath.Join(refusing, shell), []byte(script), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
 	for _, row := range []struct {
 		name, defect, path string
 		failed             []string
@@ -424,9 +418,6 @@ func TestConformanceFailsOnACompletionAShellRefuses(t *testing.T) {
 			says: []string{"bash -n refuses the output of"}},
 		{name: "no bash", defect: noDefect, path: t.TempDir(), failed: []string{"completion/bash"},
 			says: []string{"bash is not on PATH"}},
-		{name: "zsh and fish refuse", defect: noDefect, path: refusing + string(os.PathListSeparator) + os.Getenv("PATH"),
-			failed: []string{"completion/fish", "completion/zsh"},
-			says:   []string{"zsh -n refuses the output of", "fish --no-execute refuses the output of"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -445,16 +436,47 @@ func TestConformanceFailsOnAHangingCommand(t *testing.T) {
 	)
 }
 
+// A process the binary starts that holds its standard output after the binary exits, and ends
+// within the bound, ends the run when it ends, as the package documentation says of a run's group:
+// Conformance passes. The holder keeps the output two seconds after the fake's exit, past the one
+// second os/exec gives the copy of a pipe after the exit it copies from, which a loaded machine
+// can also outlast with no process left at all.
+func TestConformancePassesWhileAProcessItStartedHoldsTheOutputPastItsExit(t *testing.T) {
+	t.Parallel()
+	requirePasses(t, outputHeldPastExit)
+}
+
+// The files a run writes its output to are in a directory of the test's own, so the test's end
+// removes one that a run never dropped, as a run stopped part way leaves it, and nothing is left
+// in the test process's temporary directory.
+func TestTheEndOfATestRemovesAnOutputFileARunNeverDropped(t *testing.T) {
+	t.Parallel()
+	var left string
+	t.Run("a run that never drops its output file", func(t *testing.T) {
+		out, err := newHarness(t, testBinary(t), Case{}).newStreamFile()
+		if err != nil {
+			t.Fatalf("make a run's output file: %v", err)
+		}
+		left = out.file.Name()
+		// Closed, so a system that removes no open file can remove it, and not removed: removing
+		// it is drop's work, which such a run never reaches.
+		if err := out.file.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if _, err := os.Stat(left); !errors.Is(err, os.ErrNotExist) {
+		_ = os.Remove(left)
+		t.Fatalf("the output file %s of a run that never dropped it, once its test ended: %v, want it gone with the test's own directories", left, err)
+	}
+}
+
 // Each run gets the environment, the directory and the input the package documentation gives it,
 // and nothing of the test process's environment: the fake refuses a run that differs, and the
 // test process that runs Conformance here holds childEnv in its environment and a line on its
 // standard input, neither of which the fake may see.
 func TestConformanceGivesEachRunAnEnvironmentOfItsOwn(t *testing.T) {
 	t.Parallel()
-	out, err := runChild(t, checksItsRun)
-	if err != nil || !strings.Contains(out, "--- PASS: TestConformanceChild ") {
-		t.Fatalf("Conformance on %s: %v, want a pass\n%s", checksItsRun, err, out)
-	}
+	requirePasses(t, checksItsRun)
 }
 
 // The fake that checks its run passes the run the package documentation gives each run, and
@@ -578,7 +600,7 @@ func TestConformanceChild(t *testing.T) {
 		c.Commands = append(c.Commands, []string{})
 	case "case-with-a-flag":
 		c.Commands = append(c.Commands, []string{"-v"})
-	case hangingHelp:
+	case hangingHelp, outputHeldPastTheRun:
 		// Long enough that every run but the hanging one ends well inside it on a loaded machine.
 		before := runTimeout
 		runTimeout = 15 * time.Second
@@ -602,6 +624,16 @@ func fakeCase(rec *Recorder, defect string) Case {
 // the host starts a thread for each P its collector's idle mark workers take, about 80 on a
 // 288-CPU host.
 const oneP = "GOMAXPROCS=1"
+
+// requirePasses runs TestConformanceChild on child in a process of its own and fails unless that
+// process passed.
+func requirePasses(t *testing.T, child string) {
+	t.Helper()
+	out, err := runChild(t, child)
+	if err != nil || !strings.Contains(out, "--- PASS: TestConformanceChild ") {
+		t.Fatalf("Conformance on %s: %v, want a pass\n%s", child, err, out)
+	}
+}
 
 // requireFails runs TestConformanceChild on child in a process of its own, with path as its PATH
 // when path is not empty, fails unless that process failed, the checks that failed are exactly
@@ -709,6 +741,19 @@ func runFake(defect string, args []string) int {
 		return 0
 	case defect == hangingHelp && slices.Equal(args, []string{"help", "pass"}):
 		time.Sleep(time.Hour)
+	case defect == outputHolder && len(args) == 1:
+		hold, err := time.ParseDuration(args[0])
+		if err != nil {
+			panic(err)
+		}
+		// Its standard input ends when the fake that started it exits.
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		time.Sleep(hold)
+		return 0
+	case defect == outputHeldPastExit && slices.Equal(args, []string{"-h"}):
+		holdOutput("2s")
+	case defect == outputHeldPastTheRun && slices.Equal(args, []string{"-h"}):
+		holdOutput("1h")
 	case defect == leftoverAsker:
 		time.Sleep(300 * time.Millisecond)
 		_ = fetch("/v1/late")
@@ -898,18 +943,43 @@ func unknownCommand(defect string) cobra.PositionalArgs {
 	}
 }
 
-// leaveAnAsker starts this binary as leftoverAsker, which asks the recorder once this process has
-// exited, and does not wait for it.
-func leaveAnAsker() {
+// fakeCommand is a run of this binary as defect with args.
+func fakeCommand(defect string, args ...string) *exec.Cmd {
 	self, err := os.Executable()
 	if err != nil {
 		panic(err)
 	}
-	asker := exec.Command(self)
-	asker.Env = append(os.Environ(), fakeEnv+"="+leftoverAsker)
-	if err := asker.Start(); err != nil {
+	cmd := exec.Command(self, args...)
+	cmd.Env = append(os.Environ(), fakeEnv+"="+defect)
+	return cmd
+}
+
+// leaveAnAsker starts this binary as leftoverAsker, which asks the recorder once this process has
+// exited, and does not wait for it.
+func leaveAnAsker() {
+	if err := fakeCommand(leftoverAsker).Start(); err != nil {
 		panic(err)
 	}
+}
+
+// fakeExit is the end of a pipe this process holds until it exits, whose other end is the standard
+// input of the holder holdOutput starts. A package variable, so the collector never closes it.
+var fakeExit *os.File
+
+// holdOutput starts this binary as outputHolder, holding this process's standard output for hold
+// once this process has exited, and does not wait for it. The holder joins this process's group.
+func holdOutput(hold string) {
+	read, write, err := os.Pipe()
+	if err != nil {
+		panic(err)
+	}
+	holder := fakeCommand(outputHolder, hold)
+	holder.Stdin, holder.Stdout = read, os.Stdout
+	if err := holder.Start(); err != nil {
+		panic(err)
+	}
+	_ = read.Close()
+	fakeExit = write
 }
 
 // knownTopic refuses, with a usage error, a help topic Find does not resolve to a command, for

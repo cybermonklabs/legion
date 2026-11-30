@@ -691,9 +691,9 @@ const (
 	MemberAnswerNone       = "none"
 )
 
-// ProjectAccessEventPayload is `project.access_changed`: one write of a project's owner,
-// visibility, access list or Slack channels committed. It names the project and which change it
-// was, and nothing else: every reader of the project's events reads it - the event log, the live
+// ProjectAccessEventPayload is `project.access_changed`: a project's owner, visibility, access
+// list, listed group's members or Slack channels changed. It names the project and which change
+// it was, and nothing else: every reader of the project's events reads it - the event log, the live
 // socket's events view and the bus, credentials without the person scope included - so it carries
 // no email, group name or channel id. Who the change named, and the project's owner and visibility
 // as it left them, are the server's own record of the event (project_access_changes), which a
@@ -708,12 +708,13 @@ type ProjectAccessEventPayload struct {
 
 // The Change of a ProjectAccessEventPayload.
 const (
-	AccessOwnerChanged      = "owner"
-	AccessVisibilityChanged = "visibility"
-	AccessPersonAdded       = "person_added"
-	AccessPersonRemoved     = "person_removed"
-	AccessGroupAdded        = "group_added"
-	AccessGroupRemoved      = "group_removed"
+	AccessOwnerChanged        = "owner"
+	AccessVisibilityChanged   = "visibility"
+	AccessPersonAdded         = "person_added"
+	AccessPersonRemoved       = "person_removed"
+	AccessGroupAdded          = "group_added"
+	AccessGroupRemoved        = "group_removed"
+	AccessGroupMembersChanged = "group_members"
 	// AccessSlackChannelsChanged is a write of the project's Slack channels.
 	AccessSlackChannelsChanged = "slack_channels"
 )

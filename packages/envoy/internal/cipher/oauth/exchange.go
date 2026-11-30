@@ -623,20 +623,23 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		return
 	}
 
-	// Keep the validated session intact for a possible retry. The transaction changes the
-	// credential claims, expiry and DPoP binding on its own copy.
+	store := func(s *oauthstore.ExchangeSession, asked time.Time) error {
+		request.SetSession(s)
+		return p.storeExchange(w, r, request, s, subjectTokenType, read, placeholderTrade, holder, held, asked)
+	}
+
+	// When the answers can age, keep the validated session intact for a possible retry.
+	// The first transaction changes the credential claims, expiry and DPoP binding on its own copy.
 	attempt := session
 	if !projectsAsked.IsZero() {
 		attempt = session.Clone().(*oauthstore.ExchangeSession)
-		request.SetSession(attempt)
 	}
-	err = p.storeExchange(w, r, request, attempt, subjectTokenType, read, placeholderTrade, holder, held, projectsAsked)
+	err = store(attempt, projectsAsked)
 	if err == errProjectAnswerAged {
 		// The first transaction has rolled back. Never ask Dispatch while it holds a lock.
-		request.SetSession(session)
 		projectsAsked, err = p.projectAccess(projectaccess.Fresh(ctx), subjectTokenType, session)
 		if err == nil {
-			err = p.storeExchange(w, r, request, session, subjectTokenType, read, placeholderTrade, holder, held, projectsAsked)
+			err = store(session, projectsAsked)
 			if err == errProjectAnswerAged {
 				err = dispatchUnreachable(err)
 			}
@@ -1274,8 +1277,8 @@ func unknownMemberKind(err error) error {
 	return oauth2.ErrServerError.WithHint("Dispatch answered a member kind this broker does not know for the token's person, so this broker cannot tell whether the token must name its projects: its operator runs a broker that knows that kind.").WithWrap(err).WithDebugError(err)
 }
 
-// dispatchUnreachable is the trade's refusal when Dispatch could not be asked about a token that
-// names a project, which a client asks again on.
+// dispatchUnreachable is the retryable refusal when Dispatch could not be asked about a token
+// that names a project, or when the fresh answers are already stale at the second commit attempt.
 func dispatchUnreachable(err error) error {
 	return oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked whether the token's person sees the projects it names; try again.").WithWrap(err).WithDebugError(err)
 }

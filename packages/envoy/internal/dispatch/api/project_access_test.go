@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -356,6 +357,44 @@ func TestProjectAccessOwnerAndGroups(t *testing.T) {
 					t.Fatal("person removal recorded a machine-login revocation despite the remaining group grant")
 				}
 			})
+		}
+	})
+
+	t.Run("group_membership_changes_reach_the_limited_members_event_log", func(t *testing.T) {
+		const key, name = "GROUPLOG", "event-crew"
+		path := project(t, key)
+		private(t, key)
+		writeGroup(t, name, other, []string{}, "")
+		call(t, http.MethodPut, path+"/groups/"+name, nil, owner, http.StatusOK, "")
+		call(t, http.MethodGet, path, nil, limited, http.StatusNotFound, "PROJECT_NOT_FOUND")
+
+		type accessEvent struct {
+			eventLogRow
+			Payload model.ProjectAccessEventPayload `json:"payload"`
+		}
+		readProjectChanges := func() []accessEvent {
+			t.Helper()
+			response := call(t, http.MethodGet, "/api/v1/events/log", nil, limited, http.StatusOK, "")
+			return slices.DeleteFunc(decodeBody[[]accessEvent](t, response), func(event accessEvent) bool {
+				return event.Type != "project.access_changed" || event.Project != key
+			})
+		}
+		writeGroup(t, name, other, []string{limited}, "")
+		want := model.ProjectAccessEventPayload{Project: key, Change: "group_members"}
+		changes := awaitHorizonRead(t, database, "the limited member's project log with group_members",
+			readProjectChanges, func(events []accessEvent) bool {
+				return len(events) > 0 && events[len(events)-1].Payload == want
+			}, func(events []accessEvent) string { return fmt.Sprintf("%+v", events) })
+
+		writeGroup(t, name, other, []string{limited}, "")
+		var appended bool
+		if err := database.Pool.QueryRow(t.Context(), `
+			select exists(select 1 from events where project_key = $1 and type = 'project.access_changed' and id > $2)
+		`, key, changes[len(changes)-1].ID).Scan(&appended); err != nil {
+			t.Fatalf("read project access events after writing the same group members: %v", err)
+		}
+		if appended {
+			t.Fatal("writing the same group members appended a project access event")
 		}
 	})
 
