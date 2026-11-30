@@ -372,9 +372,11 @@ const parallelProjects = [
   // held under the reader's press keeps the keyboard focus - the Inbox's Decline dialog, a
   // references Retry on the Artifacts tab, the Inbox card's Referenced by Retry, Unfollow and
   // Unsubscribe on an Inbox card's recipients, and a group card's Rename in the Session groups
-  // dialog - which a native `disabled` takes the focus from, and its row that offline, Take out
+  // dialog - which a native `disabled` takes the focus from, its row that offline, Take out
   // of epic hands the focus to the marked row's checkbox in the render the bar goes, whose bar
-  // and rows the action takes away and whose frames each engine paces its own way.
+  // and rows the action takes away and whose frames each engine paces its own way, and its row
+  // that an epic group's Merge hands the focus to the Epic actions of the heading line now at
+  // their place, whose heading line the merge takes away with the focused Epic actions.
   // Measured in WebKit as well as Firefox:
   // neither fires a `focusout` for it. And a table scrolled while one of its rows holds the
   // focus, whose row the virtual list takes away out of sight: `table-controls`'s

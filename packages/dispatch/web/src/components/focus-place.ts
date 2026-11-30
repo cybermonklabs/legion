@@ -36,8 +36,9 @@ import { ROW_SELECTOR } from "./row-marker";
  * A loss the reader caused lands on the control now at the lost control's place in the
  * component's container - one that moved there from the lost control's own row, card or toolbar,
  * and not one that only took its index in the Tab order (`atPlaceOf`) - or the nearest one before
- * it, else on the fallback the component names, else on the region's own stop. Where neither the
- * container nor the fallback offers a control, the hand-off walks back the same way over the
+ * it, else on the fallback the component names, else on the own stop the component names for that
+ * container, else on the region's own stop. Where neither the container nor the fallback offers a
+ * control, and the component names no stop, the hand-off walks back the same way over the
  * region its container was in (`walkBackInRegion`). A component's hand-off answers only for its
  * own controls: a focus in a dialog, a panel or a selection bar drawn inside its container is
  * that region's, and in a selection bar the bar's own hand-off answers a loss the reader caused
@@ -235,9 +236,11 @@ function walkBackInRegion(element: Element, around: RegionPlace): void {
  * where the element stood in none (`atPlaceOf`), else to the nearest one before that place,
  * passing over every control that takes typed text (`walkBack`): the reader never chose such a
  * field, and their next key would be typed into it. Where no other control stands there, the
- * focus goes to what `fallback` names for that container (a table row's fallback is the row
- * itself, and a row that has left the page names none). A fallback that takes typed text, as a
- * search box does, is passed over by the same rule, so it names no control.
+ * focus goes to what `fallback` names for that container, told the element's place among the
+ * container's controls as well (`Place`'s `index`): a table row's fallback is the row itself, a
+ * row that has left the page names none, and a group's heading line that has left the table names
+ * the control at that place in the heading line now at its place (`DataTable`). A fallback that
+ * takes typed text, as a search box does, is passed over by the same rule, so it names no control.
  *
  * The hand-off keeps a sight rule as well. It passes over each of those controls, the fallback
  * included, that the reader cannot see now (`inSightNow`), and lands the first one in sight that
@@ -248,16 +251,18 @@ function walkBackInRegion(element: Element, around: RegionPlace): void {
  * focused control would pull the page back to one out of sight: the Delivery page's **clear brush
  * window**, with the Window control scrolled out above the window, scrolled the page 46 to 147 px
  * back to that control. Where no control in sight takes the focus, the focus goes with no scroll
- * to the own stop (`focusOwnStop`) of the region the container is in (`handOffRegionOf`): the
+ * to the own stop (`focusOwnStop`) that `stopOf` names for the container, where it names one in
+ * the page and drawn (`present`) - the table's own, for a heading line that has left it
+ * (`DataTable`) - else to the own stop of the region the container is in (`handOffRegionOf`): the
  * dialog or panel holding it, else the shell's main content. A container that has left the page
  * has no ancestors left to say its region, so for one it is the region noted as the element took
  * the focus (`Place`'s `around`): the search bar's dialog a slot of its control row stood in, not
  * the page's main content behind it. Where that region is not in the page and drawn, nothing
- * moves. Where neither the walk nor `fallback` names any control - the container gone, as the
- * project List's head goes with the table when a column filter's pick sends the List to read its
- * issues, or holding none the focus can reach, as the Agents page's header with its select-all
- * disabled - the hand-off walks back over the region the container was in as the element took the
- * focus, from the place the element left there (`walkBackInRegion`).
+ * moves. Where neither the walk nor `fallback` names any control, and `stopOf` names no stop -
+ * the container gone, as the project List's head goes with the table when a column filter's pick
+ * sends the List to read its issues, or holding none the focus can reach, as the Agents page's
+ * header with its select-all disabled - the hand-off walks back over the region the container was
+ * in as the element took the focus, from the place the element left there (`walkBackInRegion`).
  *
  * The component puts the handler this returns on its root as `onFocus`, which every focus inside
  * it bubbles to, from a portal too, since React bubbles through its own tree. `containerOf` names
@@ -302,7 +307,8 @@ function walkBackInRegion(element: Element, around: RegionPlace): void {
  */
 export function useFocusPlace(
   containerOf: (element: Element) => Element | null,
-  fallback: (container: Element) => HTMLElement | null
+  fallback: (container: Element, index: number) => HTMLElement | null,
+  stopOf?: (container: Element) => HTMLElement | null
 ): (event: FocusEvent) => void {
   const place = useRef<Place | null>(null);
   useLayoutEffect(() => {
@@ -345,17 +351,19 @@ export function useFocusPlace(
         atPlaceOf(rowsIn(held.spots), held.container)
       );
     }
-    const fallbackControl = fallback(held.container);
+    const fallbackControl = fallback(held.container, held.index);
     const candidates =
       fallbackControl === null || takesText(fallbackControl)
         ? walked
         : [...walked, fallbackControl];
-    if (candidates.length === 0) {
+    const named = stopOf?.(held.container) ?? null;
+    const stop = named !== null && present(named) ? named : null;
+    if (candidates.length === 0 && stop === null) {
       if (held.around !== null) walkBackInRegion(held.element, held.around);
       return;
     }
     if (landFirstInSight(candidates)) return;
-    const region = handOffRegionOf(held);
+    const region = stop ?? handOffRegionOf(held);
     if (region !== null) focusOwnStop(region);
   });
   return (event) => {
@@ -1903,8 +1911,10 @@ function walkBack(
 /** Whether the reader can see any part of `element` now: its box meets the viewport and every box
  *  around it that clips it (`clippingBoxes`, which reads each box's style once in `clips`). A
  *  component's hand-off (`useFocusPlace`) reads it of each control its walk back reaches, as it
- *  reaches it, and of its fallback too; so does the pending-writes panel's hand-off, of each
- *  control it may land on (`features/writes/PendingWritesIndicator.tsx`). */
+ *  reaches it, and of its fallback too; so do the table's fallback for a heading line that left it,
+ *  of each heading line's control it may name (`DataTable`'s `headingAtPlace`), and the
+ *  pending-writes panel's hand-off, of each control it may land on
+ *  (`features/writes/PendingWritesIndicator.tsx`). */
 export function inSightNow(element: Element, clips: Map<Element, boolean>): boolean {
   return inSight(element, clippingBoxes(element, clips));
 }

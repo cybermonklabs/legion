@@ -533,8 +533,8 @@ export function IssuesTable({
   // (`askMerge`). A press in a dialog is a press outside the group's heading line too, so the
   // confirm of a question the merge asked (`origin` "merge") arms the hand-off at those actions
   // as well, as the bar's questions arm it at the bar: the line's going, once the merge has moved
-  // the epic's last issue out, is the reader's doing, and the table's hand-off walks the focus on
-  // from where the Epic actions stood (`issues-table-rows.tsx`'s `EpicActions`).
+  // the epic's last issue out, is the reader's doing, and the table's hand-off hands the focus to
+  // the heading line now at that line's place (`issues-table-rows.tsx`'s `EpicActions`).
   const mergeActions = useRef<Element | null>(null);
   const askMerge = (from: string, into: string, actions: Element | null) => {
     mergeActions.current = actions;
