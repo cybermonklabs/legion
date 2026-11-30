@@ -353,7 +353,7 @@ func TestReplaceInsideAMarkedSpanKeepsTheSpanWhole(t *testing.T) {
 // the link a title; a find over a link's whole text and nothing more that spells only part of it as
 // another link; and a longer find spelling part of a link's text as another link. Each names the
 // link the document holds, which a find over its whole text spells with the link's own URL and
-// title (pmdoc.TextblockAt.SpanOver). A longer find's refusal says it covers text outside the link
+// title (pmdoc.TextblockAt.FindOver). A longer find's refusal says it covers text outside the link
 // and spells the link with another URL or title; one over the link's whole text and nothing more
 // says it spells the link with another URL or title, and nothing of text outside it. A find over
 // part of a link that spells it with another URL or title, whose replace removes only that part,
@@ -606,15 +606,16 @@ func TestAnAnchorFindsItsBlockWhateverItSpellsALinkWith(t *testing.T) {
 	}
 }
 
-// spanMarkup is the markup a find spells span with over its whole text, the document's own
-// (pmdoc.TextblockAt.SpanOver), as the stored document holds it.
+// spanMarkup is the markup a find spells span with over its whole text, the document's own, as the
+// stored document holds it (pmdoc.TextblockAt.FindOver). Each span it reads is a link no bold or
+// italic span holds, so a quote that spells nothing is weighed over it.
 func spanMarkup(t *testing.T, service *Service, artifactID string, span pmdoc.Span) string {
 	t.Helper()
 	at, ok := pmdoc.ContainingTextblock(persistedProofTree(t, service.store, artifactID), span.Range.From)
 	if !ok {
 		t.Fatalf("no textblock of the stored document holds the span %q at %d", span.Text, span.Range.From)
 	}
-	markup, err := at.SpanOver(span.Mark, span.Range)
+	markup, err := at.FindOver(span.Mark, span.Range, span.Range, pmdoc.Spelling{})
 	if err != nil {
 		t.Fatalf("spell the span %q: %v", span.Text, err)
 	}

@@ -203,6 +203,12 @@ const (
 	// the written text at a space, which markdown cannot write that span's delimiters beside
 	// (TextblockAt.KeptOnSpace). Only a replace's find crosses a span so.
 	LeavesEdgeOnSpace
+	// SplitsOnSpace is a quote text is written over that lies inside a bold or italic span and
+	// spells the span's own markup over all of the text it covers, so the written text lands
+	// outside the span and splits it, where a part of the span it leaves, before the quote or after
+	// it, would meet the written text at a space, which markdown cannot write that span's
+	// delimiters beside (TextblockAt.KeptOnSpace). Only a replace's find crosses a span so.
+	SplitsOnSpace
 	// SpellsAnotherLink is a quote that covers a link's whole text and text outside it, and spells
 	// the link with another URL or title than the link has.
 	SpellsAnotherLink
@@ -259,19 +265,23 @@ const (
 // Text written over r lands outside every span whose edge r crosses, covering text inside the
 // span and text outside it, so a link r covered goes with its URL, and a span it cut to end or
 // start on a space is written with character references to keep its delimiters (`**Sami
-// said&#32;**loud`). A range inside one span crosses no edge of it. Nor does a quote that spells
-// the span's own markup over all of the span's text it covers, the whole span
-// (`wrote [this](https://example.com/Sami)`) or the part of it the quote covers (`**old** now` in
-// `**Sami said bold** now`, `wrote [one](https://a.example/1)` in
-// `wrote [one two](https://a.example/1)`): it replaces that markup too, which is then the text
-// written over it to keep or drop (WithoutQuotedMarkup), and the rest of the span keeps its mark,
-// cut where the quote's text starts or ends (`**Sami said b**loud`, `that[ two](…)`) - unless that
-// rest would meet the written text at a space, which markdown cannot write the delimiters of a
-// bold or italic span beside (KeptOnSpace): `**bold** now` in `**Sami said bold** now` leaves
-// `Sami said `, and is LeavesEdgeOnSpace. A link written as its own text has no markup but that
-// text, so a quote that covers the whole of it spells it, however the finder read the quote. The
-// test is the span's own: a quote that spells one span's markup and covers a second span of the
-// type whose markup it does not spell (`wrote [this](…) and that`, where `that` is a second link)
+// said&#32;**loud`). A range inside one span crosses no edge of it, and text written over it
+// lands inside the span, which stays whole. Nor does a quote that spells the span's own markup
+// over all of the span's text it covers, the whole span (`wrote [this](https://example.com/Sami)`)
+// or the part of it the quote covers (`**old** now` in `**Sami said bold** now`,
+// `wrote [one](https://a.example/1)` in `wrote [one two](https://a.example/1)`): it replaces that
+// markup too, which is then the text written over it to keep or drop (WithoutQuotedMarkup), and
+// the rest of the span keeps its mark, cut where the quote's text starts or ends (`**Sami said
+// b**loud`, `that[ two](…)`) - unless that rest would meet the written text at a space, which
+// markdown cannot write the delimiters of a bold or italic span beside (KeptOnSpace):
+// `**bold** now` in `**Sami said bold** now` leaves `Sami said `, and is LeavesEdgeOnSpace. A
+// quote inside the span that spells its markup so lands the written text outside the span too,
+// splitting it where the quote starts and where it ends, so the same holds of the part before it
+// and the part after it: `**said**` there leaves `Sami ` and ` bold`, and `**bold**` leaves
+// `Sami said `, each SplitsOnSpace. A link written as its own text has no markup but that text,
+// so a quote that covers the whole of it spells it, however the finder read the quote. The test
+// is the span's own: a quote that spells one span's markup and covers a second span of the type
+// whose markup it does not spell (`wrote [this](…) and that`, where `that` is a second link)
 // crosses the second span's edge, and a quote matched as written spells no markup at all.
 func (at TextblockAt) CrossedSpan(r, removed Range, spelled Spelling, overwrites bool) (span Span, crossing Crossing) {
 	type open struct {
@@ -316,12 +326,13 @@ func (at TextblockAt) CrossedSpan(r, removed Range, spelled Spelling, overwrites
 			markup, own := spelled.writes(o.mark, o.from, pos)
 			anotherLink := !own && removesWhole
 			// A quote that spells no other link the edit removes crosses a span only where text is
-			// written over r, and then no span r lies inside, nor one whose own markup it spells
-			// over all of the span's text it covers, unless the part of that span it leaves would
-			// meet the written text where markdown cannot write the span's delimiters.
+			// written over r, and then no span r lies inside whose markup it does not spell over
+			// all of the text it covers, since that text lands inside the span, nor one whose own
+			// markup it spells so, unless a part of that span it leaves would meet the written text
+			// where markdown cannot write the span's delimiters.
 			leavesSpace := false
 			if !anotherLink && (!overwrites || inside || markup) {
-				if !overwrites || at.KeptOnSpace(o.mark, spanRange, r) == "" {
+				if !overwrites || (inside && !markup) || at.KeptOnSpace(o.mark, spanRange, r) == nil {
 					continue
 				}
 				leavesSpace = true
@@ -331,6 +342,8 @@ func (at TextblockAt) CrossedSpan(r, removed Range, spelled Spelling, overwrites
 			}
 			found := newSpan(o.mark, runs, spanRange)
 			switch {
+			case leavesSpace && inside:
+				return found, SplitsOnSpace
 			case leavesSpace:
 				return found, LeavesEdgeOnSpace
 			case !anotherLink:
@@ -393,6 +406,25 @@ func (at TextblockAt) CutLinkWrittenAsItsText(r Range) (cut Span, found bool) {
 		return Span{}, false
 	}
 	return links[0], true
+}
+
+// AnotherLink is the first link of the textblock, in document order, that the quote matching r
+// spells with another URL or title than the link has, over any of the link's text (spelled), where
+// an edit removing removed, which holds r, removes the link whole, and false where the quote
+// spells no such link. CrossedSpan answers only the first span a quote crosses, which may be a link
+// written as its own text that the quote cuts before or after this one
+// (`[one](https://wrong.example/9) and https://b.example/docs` over
+// `[one](https://a.example/x) and https://b.example/docs/1`): a find that keeps the text the quote
+// named then writes this link as it is, since one that does not spell it would remove a link the
+// quote took for another.
+func (at TextblockAt) AnotherLink(r, removed Range, spelled Spelling) (link Span, found bool) {
+	at.eachLink(r, func(mark Mark, runs []*Node, span Range) bool {
+		if _, own := spelled.writes(mark, span.From, span.To); !own && removed.From <= span.From && span.To <= removed.To {
+			link, found = newSpan(mark, runs, span), true
+		}
+		return !found
+	})
+	return link, found
 }
 
 // WithoutWholeLinkWrittenAsItsText is spans, each a span covering the whole of r in doc
@@ -468,15 +500,22 @@ func (at TextblockAt) eachLink(r Range, visit func(link Mark, runs []*Node, span
 	}
 }
 
-// SpanOver is the text of the textblock that r covers as a find spells it to name that very text,
-// each run cut at r's edges and written under its own marks (inlineRange), so the part of mark's
-// span that r covers is written under mark, a link's own URL and title, and every span inside it
-// with its markup: over `wrote one` in `I wrote [one **two**](https://a.example/1)`, with that
-// link's mark, it is `wrote [one](https://a.example/1)`, and over `one two`
+// FindOver is the find a refusal names in place of a quote that matched quoted, inside r,
+// spelling spelled over it: the text of the textblock that r covers as a find spells it to name
+// that very text, each run cut at r's edges and written under its own marks (inlineRange), so the
+// part of mark's span that r covers is written under mark, a link's own URL and title, and every
+// span inside it with its markup: over `wrote one` in `I wrote [one **two**](https://a.example/1)`,
+// with that link's mark, it is `wrote [one](https://a.example/1)`, and over `one two`
 // `[one **two**](https://a.example/1)`. It is "" for strikethrough, whose markup no find spells.
-// A refusal of a quote names it, where it covers the range the quote named. r must end between
+// It leaves out the markup of each bold or italic span that holds all of r and whose markup
+// spelled does not write over all of quoted. Text written over the quote lands inside such a span
+// (MarksCovering, WithoutQuotedMarkup), and text written over that find lands there too, so the
+// span stays whole; spelled, its markup would write that text outside the span and split it,
+// whose parts may meet the written text at a space (KeptOnSpace). Over
+// `https://a.example/docs/1 b` in `*a **https://a.example/docs/1** b*`, for `docs/1 b`, it is
+// `**https://a.example/docs/1** b`, not `***https://a.example/docs/1** b*`. r must end between
 // characters, as every range a matcher returns does (slice16).
-func (at TextblockAt) SpanOver(mark Mark, r Range) (string, error) {
+func (at TextblockAt) FindOver(mark Mark, r, quoted Range, spelled Spelling) (string, error) {
 	if markTypeMarkup(mark.Type) == 0 {
 		return "", nil
 	}
@@ -484,42 +523,53 @@ func (at TextblockAt) SpanOver(mark Mark, r Range) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	for _, markType := range [...]string{"strong", "emphasis"} {
+		if markup, _ := spelled.writes(Mark{Type: markType}, quoted.From, quoted.To); markup {
+			continue
+		}
+		if slices.ContainsFunc(runs, func(run *Node) bool { return run.Type == "text" && !containsMark(run.Marks, markType) }) {
+			continue
+		}
+		// inlineRange copies each run's marks, so the document keeps its own.
+		for _, run := range runs {
+			run.Marks = withoutMark(run.Marks, markType)
+		}
+	}
 	return lineMarkdown(&Node{Type: "paragraph", Children: runs}), nil
 }
 
-// KeptOnSpace is the part of span, a bold or italic span mark covers, that text written over r
-// keeps, where r crosses one edge of span and that part would meet the written text at a space,
-// and "" where it would not or mark is neither bold nor italic. Markdown cannot close the delimiter
-// run of a bold or italic span after a space, nor open one before a space (markDelimiter), so the
-// renderer writes such a part with character references (`**Sami said&#32;**loud`); a link's text
-// and a code span's may start or end on a space, so no part of theirs is kept on one. Nor is a
-// struck span's: no find spells its markup, so no find keeps the text of one it crosses, whatever
-// that text ends on (TextblockAt.CrossedSpan).
-func (at TextblockAt) KeptOnSpace(mark Mark, span, r Range) string {
+// KeptOnSpace is each part of span, a bold or italic span mark covers, that text written over r
+// keeps and that would meet the written text at a space, and nil where none would or mark is
+// neither bold nor italic: the part before r where r starts inside span, which meets it where the
+// part ends on a space, then the part after r where r ends inside span, which meets it where the
+// part starts on one. That text lands outside the span where r crosses its edge, or where the
+// quote over r spells the span's own markup (TextblockAt.CrossedSpan); r inside span then leaves
+// a part on each side. Markdown cannot close the delimiter run of a bold or italic span after a
+// space, nor open one before a space (markDelimiter), so the renderer writes such a part with
+// character references (`**Sami said&#32;**loud`); a link's text and a code span's may start or
+// end on a space, so no part of theirs is kept on one. Nor is a struck span's: no find spells its
+// markup, so no find keeps the text of one it crosses, whatever that text ends on
+// (TextblockAt.CrossedSpan).
+func (at TextblockAt) KeptOnSpace(mark Mark, span, r Range) []string {
 	if mark.Type != "strong" && mark.Type != "emphasis" {
-		return ""
+		return nil
 	}
-	var kept Range
-	switch {
-	case span.From < r.From && r.From < span.To && span.To < r.To:
-		kept = Range{From: span.From, To: r.From}
-	case r.From < span.From && span.From < r.To && r.To < span.To:
-		kept = Range{From: r.To, To: span.To}
-	default:
-		return ""
+	var kept []string
+	if span.From < r.From && r.From < span.To {
+		if text, err := at.TextOver(Range{From: span.From, To: r.From}); err == nil {
+			if edge, _ := utf8.DecodeLastRuneInString(text); unicode.IsSpace(edge) {
+				kept = append(kept, text)
+			}
+		}
 	}
-	text, err := at.TextOver(kept)
-	if err != nil || text == "" {
-		return ""
+	if span.From < r.To && r.To < span.To {
+		if text, err := at.TextOver(Range{From: r.To, To: span.To}); err == nil {
+			if edge, _ := utf8.DecodeRuneInString(text); unicode.IsSpace(edge) {
+				kept = append(kept, text)
+			}
+		}
 	}
-	edge, _ := utf8.DecodeRuneInString(text)
-	if kept.To == r.From {
-		edge, _ = utf8.DecodeLastRuneInString(text)
-	}
-	if !unicode.IsSpace(edge) {
-		return ""
-	}
-	return text
+	return kept
 }
 
 // TextOver is the text of the textblock that r covers, as a read serves it (TextContent). r must

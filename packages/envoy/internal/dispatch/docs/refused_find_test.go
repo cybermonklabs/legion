@@ -23,7 +23,12 @@ import (
 // removes the paragraph and no text besides; and a replace whose with is blocks, which drops the
 // whitespace beside its find; then each shape of a replace's find across a span's edge: a link's,
 // a code span's, a struck span's, and a bold or an italic span's end and start, cut inside a word
-// or at a space, the find spelling the span's markup over the part it covers or none. A link the
+// or at a space, the find spelling the span's markup over the part it covers or none; then a
+// replace's find inside a bold span that spells its markup, whose with lands outside the span and
+// splits it: at the span's end, between two spaces and at its start, where a part it leaves meets
+// the with at a space, which is refused with the advice to move that space, and cut inside a word
+// at each end, which is taken; and a find past an italic span's end inside a bold span, whose find
+// named leaves the bold span unspelled, so its with lands inside it. A link the
 // edit removes whole must be spelled as it is wherever the find spells it, since the edit would
 // remove a link another writer may have changed, so a find that spells such a link otherwise is
 // refused, even one over part of the link whose edit removes the rest of it. An edit that removes
@@ -438,6 +443,41 @@ func TestARefusedFindNamesTheFindThatKeepsItsRange(t *testing.T) {
 				`the part of the italic span it leaves, " said it", would meet the text written over it at a space, ` +
 				`where markdown cannot write the italic span's delimiters; move that space out of the italic span`,
 		},
+		{
+			// The find lies inside the span and spells its markup, so its with lands outside the
+			// span and splits it, which leaves the rest on a space.
+			shape: "a bold span, spelled inside it", name: "at its end, after a space", markdown: "See **Sami said bold** now.\n", op: "replace", find: "**bold**", with: "X",
+			refusal: `find "**bold**" lies inside the bold span "Sami said bold" and spells its markup, so text written over it lands outside the bold span, and ` +
+				`the part of the bold span it leaves, "Sami said ", would meet the text written over it at a space, ` +
+				`where markdown cannot write the bold span's delimiters; move that space out of the bold span`,
+		},
+		{
+			shape: "a bold span, spelled inside it", name: "between two spaces", markdown: "See **Sami said bold** now.\n", op: "replace", find: "**said**", with: "X",
+			refusal: `find "**said**" lies inside the bold span "Sami said bold" and spells its markup, so text written over it lands outside the bold span, and ` +
+				`the parts of the bold span it leaves, "Sami " and " bold", would meet the text written over it at a space, ` +
+				`where markdown cannot write the bold span's delimiters; move those spaces out of the bold span`,
+		},
+		{
+			shape: "a bold span, spelled inside it", name: "at its start, before a space", markdown: "See **Sami said bold** now.\n", op: "replace", find: "**Sami**", with: "X",
+			refusal: `find "**Sami**" lies inside the bold span "Sami said bold" and spells its markup, so text written over it lands outside the bold span, and ` +
+				`the part of the bold span it leaves, " said bold", would meet the text written over it at a space, ` +
+				`where markdown cannot write the bold span's delimiters; move that space out of the bold span`,
+		},
+		{
+			// Each part the find leaves meets its with inside a word, so the split is written with
+			// no character reference.
+			shape: "a bold span, spelled inside it", name: "cut inside a word at each end", markdown: "See **Sami said bold** now.\n", op: "replace", find: "**ai**", with: "X",
+			takes: "See **Sami s**X**d bold** now.\n",
+		},
+		{
+			// The find spells no bold markup, so its with would land inside the bold span; the find
+			// named spells the italic span it crosses and not the bold span, which stays whole.
+			shape: "an italic span's end inside a bold span", name: "past the italic span to the bold span's end", markdown: "**a *it* b** now.\n", op: "replace", find: "it b",
+			refusal: `find "it b" crosses the edge of the italic span "it": it covers text inside the italic span and text outside it, and ` +
+				`text written over both would not keep the italic span whole; to keep the text find names, ` +
+				`spell the italic span's markup over the part of it find covers ("*it* b")` + replaces,
+			leaves: "**a NEW** now.\n",
+		},
 	} {
 		t.Run(test.op+" of "+test.shape+", "+test.name, func(t *testing.T) {
 			with := test.with
@@ -502,7 +542,11 @@ func TestARefusedFindNamesTheFindThatKeepsItsRange(t *testing.T) {
 // spelling both spans leaves the italic span's ` e`, which would meet the written text at a space,
 // so the refusal says to move that space out of the italic span; in the document with that space
 // moved out (`**ab** c *d* *e*`), the same find is refused naming the find that spells both spans,
-// which is taken there.
+// which is taken there. A replace's find past an italic span's end that spells the bold span it
+// lies inside (`**it b**` over `**a *it* b**`): every find that spells that bold markup too writes
+// its with outside the bold span, which leaves `a ` on a space, so the refusal says the find lies
+// inside that span and spells its markup, and to move that space; with the space moved out
+// (`**a** ***it* b**`), the refusal names the find that spells both spans, which is taken.
 func TestARefusalNamingNoFindGivesTheAdviceOfTheSpanThatStopsIt(t *testing.T) {
 	t.Parallel()
 	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
@@ -562,6 +606,21 @@ func TestARefusalNamingNoFindGivesTheAdviceOfTheSpanThatStopsIt(t *testing.T) {
 		}
 		taken(t, moved, []model.EditOp{{Op: "replace", Find: "**b** c *d*", With: "NEW"}}, "**a**NEW *e*\n")
 	})
+	t.Run("a find past an italic span's end that spells the bold span it lies inside", func(t *testing.T) {
+		crossed := refused(t, "**a *it* b** now.\n", "**it b**")
+		want := `operation 0: find "**it b**" crosses the edge of the italic span "it": it covers text inside the italic span and text outside it, and ` +
+			`text written over both would not keep the italic span whole; no find keeps the text find names, ` +
+			`since it lies inside the bold span "a it b" too and spells its markup, and the part of the bold span it leaves, "a ", ` +
+			`would meet the text written over it at a space, where markdown cannot write the bold span's delimiters; move that space out of the bold span`
+		if crossed.Error() != want || crossed.Own.Quote != "" {
+			t.Fatalf("refusal =\n%s\nnaming %q, want\n%s\nnaming none", crossed, crossed.Own.Quote, want)
+		}
+		const moved = "**a** ***it* b** now.\n"
+		if named := refused(t, moved, "**it b**").Own; named.Quote != "***it* b**" || named.Occurrence != nil {
+			t.Fatalf("with the space moved out of the bold span, the refusal of %q names %+v, want %q", "**it b**", named, "***it* b**")
+		}
+		taken(t, moved, []model.EditOp{{Op: "replace", Find: "***it* b**", With: "NEW"}}, "**a** NEW now.\n")
+	})
 }
 
 // A replace's or a delete's find that covers part of a link written as its own text - a bare URL,
@@ -580,17 +639,27 @@ func TestARefusalNamingNoFindGivesTheAdviceOfTheSpanThatStopsIt(t *testing.T) {
 // italic span over the bare URL, a bold span before it, and a second bare URL, the find cutting
 // both. The refusal is for the links all the same, and names the find over the whole of each, a
 // replace's spelling the markup of the span its text would cross, which then replaces that markup
-// too; the row sends it with `X`.
+// too; the row sends it with `X`. A bare URL under a bold span inside an italic span that the find
+// ends with: the find named spells the bold span and not the italic span, whose markup the find
+// does not spell, so `X` lands inside the italic span, written with no character reference. Then
+// the find spells a link before the bare URL, or after it, with another URL, which the edit
+// removes whole: the refusal says so beside the cut, and names the find that writes that link as
+// it is over the whole bare URL, never the text alone, which would remove a link the caller took
+// for another; the row sends it, a replace's with `X`, and reads the document that leaves.
 func TestAFindOverPartOfALinkWrittenAsItsOwnTextIsRefused(t *testing.T) {
 	t.Parallel()
 	const (
-		bare     = "See https://a.example/docs/1 for it.\n"
-		autolink = "See <https://a.example/docs/1> for it.\n"
-		www      = "See www.example.com/docs for it.\n"
-		email    = "Mail ada@example.com now.\n"
-		italic   = "See *https://a.example/docs/1* now.\n"
-		bold     = "See **bold** https://a.example/docs/1 now.\n"
-		two      = "See https://a.example/1 and https://a.example/2 now.\n"
+		bare          = "See https://a.example/docs/1 for it.\n"
+		autolink      = "See <https://a.example/docs/1> for it.\n"
+		www           = "See www.example.com/docs for it.\n"
+		email         = "Mail ada@example.com now.\n"
+		italic        = "See *https://a.example/docs/1* now.\n"
+		bold          = "See **bold** https://a.example/docs/1 now.\n"
+		two           = "See https://a.example/1 and https://a.example/2 now.\n"
+		boldInItalic  = "See *a **https://a.example/docs/1** b* now.\n"
+		linkThenBare  = "See [one](https://a.example/x) and https://b.example/docs/1 now.\n"
+		bareThenLink  = "See https://b.example/docs/1 and [one](https://a.example/x) now.\n"
+		spellsAnother = ", and find spells the link \"one\" with another URL or title than the one it has, which the "
 	)
 	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	for _, test := range []struct {
@@ -599,8 +668,9 @@ func TestAFindOverPartOfALinkWrittenAsItsOwnTextIsRefused(t *testing.T) {
 		// named the find its refusal names, which the row sends, a replace's with whole, leaving
 		// the document leaves. takes is the document a find that is taken leaves.
 		with, link, named, whole, leaves, takes string
-		// refusal is the refusal's whole text where the find named spells another span's markup
-		// or the find cuts two links, and "" where it is the one of a find that cuts one link.
+		// refusal is the refusal's whole text where the find named spells another span's markup,
+		// the find cuts two links or spells another link with another URL, and "" where it is the
+		// one of a find that cuts one link.
 		refusal string
 	}{
 		{
@@ -700,6 +770,43 @@ func TestAFindOverPartOfALinkWrittenAsItsOwnTextIsRefused(t *testing.T) {
 			refusal: `find "1 and https://a.example" covers part of the links "https://a.example/1" and "https://a.example/2", which are written as their own text, ` +
 				`so the delete would leave links that show one address and go to another; ` +
 				`write the whole links in find ("https://a.example/1 and https://a.example/2")`,
+		},
+		{
+			name: "from inside a bare URL under a bold span to the end of an italic span over both", markdown: boldInItalic, op: "replace", find: "docs/1 b", with: "X",
+			link: "https://a.example/docs/1", named: "**https://a.example/docs/1** b", whole: "X", leaves: "See *a X* now.\n",
+			refusal: `find "docs/1 b" covers part of the link "https://a.example/docs/1", which is written as its own text, so the replace would leave a link ` +
+				`that shows one address and goes to another; write the whole link in find ("**https://a.example/docs/1** b")` +
+				`, which then replaces the markup too, so with decides that formatting, and the whole new address in with`,
+		},
+		{
+			name: "from a link spelled with another URL into a bare URL", markdown: linkThenBare, op: "delete", find: "[one](https://wrong.example/9) and https://b.example/docs",
+			link: "https://b.example/docs/1", named: "[one](https://a.example/x) and https://b.example/docs/1", leaves: "See  now.\n",
+			refusal: `find "[one](https://wrong.example/9) and https://b.example/docs" covers part of the link "https://b.example/docs/1", which is written as its own text, ` +
+				`so the delete would leave a link that shows one address and goes to another` + spellsAnother + `delete removes whole; ` +
+				`write the whole link in find, and the link "one" as it is ("[one](https://a.example/x) and https://b.example/docs/1")`,
+		},
+		{
+			name: "from a link spelled with another URL into a bare URL", markdown: linkThenBare, op: "replace", find: "[one](https://wrong.example/9) and https://b.example/docs", with: "X",
+			link: "https://b.example/docs/1", named: "[one](https://a.example/x) and https://b.example/docs/1", whole: "X", leaves: "See X now.\n",
+			refusal: `find "[one](https://wrong.example/9) and https://b.example/docs" covers part of the link "https://b.example/docs/1", which is written as its own text, ` +
+				`so the replace would leave a link that shows one address and goes to another` + spellsAnother + `replace removes whole; ` +
+				`write the whole link in find, and the link "one" as it is ("[one](https://a.example/x) and https://b.example/docs/1")` +
+				`, which then replaces the markup too, so with decides that formatting, and the whole new address in with`,
+		},
+		{
+			name: "from inside a bare URL into a link spelled with another URL", markdown: bareThenLink, op: "delete", find: "docs/1 and [one](https://wrong.example/9)",
+			link: "https://b.example/docs/1", named: "https://b.example/docs/1 and [one](https://a.example/x)", leaves: "See  now.\n",
+			refusal: `find "docs/1 and [one](https://wrong.example/9)" covers part of the link "https://b.example/docs/1", which is written as its own text, ` +
+				`so the delete would leave a link that shows one address and goes to another` + spellsAnother + `delete removes whole; ` +
+				`write the whole link in find, and the link "one" as it is ("https://b.example/docs/1 and [one](https://a.example/x)")`,
+		},
+		{
+			name: "from inside a bare URL into a link spelled with another URL", markdown: bareThenLink, op: "replace", find: "docs/1 and [one](https://wrong.example/9)", with: "X",
+			link: "https://b.example/docs/1", named: "https://b.example/docs/1 and [one](https://a.example/x)", whole: "X", leaves: "See X now.\n",
+			refusal: `find "docs/1 and [one](https://wrong.example/9)" covers part of the link "https://b.example/docs/1", which is written as its own text, ` +
+				`so the replace would leave a link that shows one address and goes to another` + spellsAnother + `replace removes whole; ` +
+				`write the whole link in find, and the link "one" as it is ("https://b.example/docs/1 and [one](https://a.example/x)")` +
+				`, which then replaces the markup too, so with decides that formatting, and the whole new address in with`,
 		},
 	} {
 		t.Run(test.op+" "+test.name, func(t *testing.T) {
