@@ -105,8 +105,11 @@ var runningStepsReaders = map[readerSite]roleForReader{
 		"TestStopTaskHoldsTheIssueAndStopsTheStep", "TestAStopReachesTheDeploymentRoleThatRuns"}},
 	{file: "internal/workflow/resume.go", fn: "Engine.suspendedPhaseOwners"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestTheResumePathsGiveTheRunningDeploymentRoleItsWork"}},
+	// The running steps of the task whose branch the settled pull request is on, where its copy
+	// stands (settlementReach, ownSteps).
 	{file: "internal/workflow/review.go", fn: "Engine.tellChecks"}: {calls: 1, tests: []string{
-		"TestASettlementMovesNothingAndTellsTheThreeRoles", "TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole"}},
+		"TestASettlementMovesNothingAndTellsTheThreeRoles", "TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole",
+		"TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt", "TestAReviewOfOneTasksPullRequestMovesThatTask"}},
 	// The hand-on of a freed agent, which starts no step of an agent that runs a step of the issue
 	// (StepOfAgent), a held step among them: a step that waits is no running step.
 	{file: "internal/workflow/run_end.go", fn: "Engine.handOn"}: {calls: 1, tests: []string{
@@ -129,13 +132,16 @@ var runningStepsReaders = map[readerSite]roleForReader{
 		"TestParentWaitsHoldsEveryPhaseStart", "TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole"}},
 	{file: "internal/workflow/stranded.go", fn: "strandedStep"}: {calls: 2, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestTheResumePathsGiveTheRunningDeploymentRoleItsWork"}},
+	// The open steps of the task whose branch the settled pull request is on (settlementReach,
+	// ownSteps), every step of the issue where no one task holds the branch.
 	{file: "internal/workflow/wake.go", fn: "Engine.settlementWaker"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt",
-		"TestAHeldTasksStepTakesNoWork"}},
-	// The owner's acceptance a task stands at, which a CI settlement wakes its owner for whatever the
-	// issue's other tasks do.
+		"TestAHeldTasksStepTakesNoWork", "TestASettlementOfOneTasksPullRequestWakesThatTaskAlone"}},
+	// The owner's acceptance the settled pull request's task stands at, which a CI settlement wakes its
+	// owner for; any task's, where no one task holds the pull request's branch.
 	{file: "internal/workflow/wake.go", fn: "ownersAcceptance"}: {calls: 1, tests: []string{
-		"TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker", "TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt"}},
+		"TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker", "TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt",
+		"TestASettlementOfOneTasksPullRequestWakesThatTaskAlone"}},
 	{file: "internal/workflow/wake.go", fn: "OpenStepsOf"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestAnArchitectGetsNoBackstop"}},
 	{file: "internal/workflow/wake.go", fn: "OpenWorkers"}: {calls: 1, tests: []string{

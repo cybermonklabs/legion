@@ -155,24 +155,38 @@ func pullRequestNews(before, after record.PullRequest) bool {
 // (record.Store.PutPullRequest), so it is recorded for the task whose branch it is
 // (record.PullRequest.Task), and the row it is judged against is the one it replaces, its branch's,
 // read whole (record.Store.PullRequestOnBranch): the pull request of one task of an issue never
-// takes the place of another's.
+// takes the place of another's. Whether the issue waits on its merge, and whether the opened lets
+// an implementation move, are read on that task's scope (pullRequestScope), never on the phase the
+// issue's tasks derive: the merge it waits on is the task's, and the implementer's completion it
+// moves on is the task's.
 //
 // It is recorded only on the issue's own branch (claim.IssueBranch) or on a branch that a task of
 // the issue's plan at its generation holds (record.StoredPlan.TaskOfBranch). A branch of a task's
 // shape that no task holds is still the issue's (issueForBranch), but a pull request on it is no
 // task's: recorded, every later event of it would find the row by its number and act on the issue
 // with it, a merge closing an issue of one task while its own pull request is open. So it is
-// logged and records nothing, and no later event of it finds a row.
+// logged and records nothing, and no later event of it finds a row. And it is not recorded where
+// its source names the repository of its head and that is another repository than its own
+// (fact.HeadRepo, compared as sameRepository compares names): a fork's pull request, which anyone
+// may open and whose branch may carry any name, an issue's or a task's among them, is none of the
+// issue's. An opened that names no repository for its head is recorded as before the rule: every
+// opened the release before decoded or recorded names none (a give-up replayed, a catch-up), and
+// so does a source that read none.
 func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.PullRequestOpened) (intake.Result, error) {
+	if fact.HeadRepo != "" && !e.sameRepository(fact.HeadRepo, fact.Repo) {
+		e.logOnCommit(ctx, "workflow: a pull request whose head is a branch of another repository is not recorded",
+			"repo", fact.Repo, "pullRequest", fact.Number, "branch", fact.Branch, "headRepo", fact.HeadRepo)
+		return intake.Result{}, nil
+	}
 	issue, err := e.issueForBranch(ctx, tx, fact.Repo, fact.Branch)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return intake.Result{}, err
+	}
 	if fact.Branch != claim.IssueBranch(issue.Key) {
-		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-		if err != nil {
-			return intake.Result{}, err
-		}
 		held := false
 		if stored != nil {
 			_, held = stored.TaskOfBranch(issue.Key, fact.Branch)
@@ -185,6 +199,10 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 	}
 	pr := record.PullRequest{Issue: issue.Key, Repo: fact.Repo, Number: fact.Number, Branch: fact.Branch, Base: fact.Base, HeadSHA: fact.HeadSHA,
 		HeadUpdatedAt: fact.UpdatedAt, Failing: []string{}, State: record.PullRequestOpen}
+	s, err := pullRequestScopeIn(*issue, stored, pr)
+	if err != nil {
+		return intake.Result{}, err
+	}
 	recorded, err := e.store.PullRequestOnBranch(ctx, tx, issue.Key, fact.Branch)
 	if err != nil {
 		return intake.Result{}, err
@@ -220,7 +238,7 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 			return intake.Result{}, nil
 		}
 	}
-	if recorded != nil && recorded.State == record.PullRequestMerged && recorded.Number != fact.Number && awaitsMerge(*issue) {
+	if recorded != nil && recorded.State == record.PullRequestMerged && recorded.Number != fact.Number && awaitsMerge(s.issue) {
 		e.logOnCommit(ctx, "workflow: a pull request opened from a branch whose issue waits to close on its merge is not recorded",
 			"issue", issue.Key, "merged", recorded.Number, "opened", fact.Number)
 		return intake.Result{}, nil
@@ -261,8 +279,8 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 	if err := e.putPullRequest(ctx, tx, pr); err != nil {
 		return intake.Result{}, err
 	}
-	if issue.Phase != phase.Implementing {
-		// A reopen lands under whatever phase the issue stands in, a reviewing round with an
+	if s.issue.Phase != phase.Implementing {
+		// A reopen lands under whatever phase the task stands in, a reviewing round with an
 		// approval standing among them, and GitHub recomputes the merge state of a pull request
 		// it reopens; the read for it is asked for once, after this handler (Apply's
 		// askMergeState).
@@ -270,10 +288,6 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 	}
 	row, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleImplementer)
 	if err != nil || !row.Completed() {
-		return intake.Result{}, err
-	}
-	s, err := e.pullRequestScope(ctx, tx, *issue, pr)
-	if err != nil {
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.implementationReady(ctx, tx, s, row, &pr)
@@ -627,7 +641,8 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr *re
 // whose reopen has not been delivered yet, and the architect is told; at the record's clock or with
 // no clock it is a redelivery, and it tells the architect nothing more. A close of a merged pull
 // request changes nothing: GitHub never closes one, so the close is older than the merge, which
-// carries no clock to fence it.
+// carries no clock to fence it. The phase the notice names is the one the task whose branch the
+// pull request is on stands in (issueOfPullRequest), not the one the issue's tasks derive.
 func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestClosed) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil || pr.State == record.PullRequestMerged || classify.LateLifecycle(fact.UpdatedAt, pr.HeadUpdatedAt) {
@@ -642,10 +657,11 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil || repeated {
 		return intake.Result{}, err
 	}
-	issue, err := e.store.Issue(ctx, tx, pr.Issue)
-	if err != nil || issue == nil {
+	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
+	if err != nil || !ok {
 		return intake.Result{}, err
 	}
+	issue := s.issue
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-closed-unmerged", Role: claim.RoleArchitect,
 		Reason: fmt.Sprintf("pull request #%d closed without merging while %s was in %s", pr.Number, issue.Key, issue.Phase)})
 }

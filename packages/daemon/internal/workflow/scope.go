@@ -291,21 +291,44 @@ func standingScopeOn(issue record.Issue, stored *record.StoredPlan) (TaskScope, 
 }
 
 // pullRequestScope is the scope a fact of pr, a pull request of issue, is read on: the task whose
-// branch pr is on (record.StoredPlan.TaskOfBranch, the rule every read of a pull request's task
-// reads by, record.PullRequest.Task), else the task that merges (mergingScopeOn), whose pull request
-// is the issue's own where no one task holds the branch. A run with no plan rows is its issue,
-// whatever branch the pull request is on.
+// branch pr is on (pullRequestScopeOn), whatever task its row was recorded under, so a fact of one
+// task's pull request moves that task and no other, and one of a done or left task's moves none, its
+// copy standing in done; else the task that merges (mergingScopeOn), whose pull request is the
+// issue's own where no one task holds the branch. A run with no plan rows is its issue, whatever
+// branch the pull request is on. Every handler of a fact of a pull request reads its task here,
+// never the phase the issue's tasks derive: the opened (pullRequestOpened, on the plan it read,
+// pullRequestScopeIn), and through issueOfPullRequest the synchronize, the push, the merge state's
+// read and its failed read, the review, the merge and the close.
 func (e *Engine) pullRequestScope(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil || stored == nil {
+	if err != nil {
 		return noPlanScope(issue), err
 	}
-	if task, ok := stored.TaskOfBranch(issue.Key, pr.Branch); ok {
-		if s, ok := scopeOn(issue, stored, task); ok {
-			return s, nil
-		}
+	return pullRequestScopeIn(issue, stored, pr)
+}
+
+// pullRequestScopeIn is pullRequestScope on stored, the plan of issue's run, which the caller read:
+// noPlanScope where stored is nil.
+func pullRequestScopeIn(issue record.Issue, stored *record.StoredPlan, pr record.PullRequest) (TaskScope, error) {
+	if stored == nil {
+		return noPlanScope(issue), nil
+	}
+	if s, ok := pullRequestScopeOn(issue, stored, pr); ok {
+		return s, nil
 	}
 	return mergingScopeOn(issue, stored)
+}
+
+// pullRequestScopeOn is the scope of the task of stored, the plan of issue's run, which the caller
+// read and which is not nil, whose branch pr is on (record.StoredPlan.TaskOfBranch, the rule every
+// read of a pull request's task reads by, record.PullRequest.Task). False where no one task of
+// stored holds the branch.
+func pullRequestScopeOn(issue record.Issue, stored *record.StoredPlan, pr record.PullRequest) (TaskScope, bool) {
+	task, ok := stored.TaskOfBranch(issue.Key, pr.Branch)
+	if !ok {
+		return TaskScope{}, false
+	}
+	return scopeOn(issue, stored, task)
 }
 
 // issueOfPullRequest is the issue pr is recorded for, read on pr's scope (pullRequestScope): what
@@ -318,6 +341,33 @@ func (e *Engine) issueOfPullRequest(ctx context.Context, tx pgx.Tx, pr record.Pu
 	}
 	s, err := e.pullRequestScope(ctx, tx, *issue, pr)
 	return s, err == nil, err
+}
+
+// settlementReach is the copy of issue a CI settlement of pr, a pull request of issue, is told and
+// woken on (tellChecks, settlementWaker), and the task whose steps alone it reaches (ownSteps):
+// where issue's plan holds several tasks, the task whose branch pr is on (pullRequestScopeOn) and
+// the copy read for it, which stands where that task stands, so no step of another task hears of
+// it. A plan of one task, a run with no plan rows, and a pull request on a branch no one task of a
+// plan of several holds reach issue itself and each of its steps (task ""), as before tasks held
+// branches of their own.
+func (e *Engine) settlementReach(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) (record.Issue, string, error) {
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || stored == nil || len(stored.Tasks) <= 1 {
+		return issue, "", err
+	}
+	if s, ok := pullRequestScopeOn(issue, stored, pr); ok {
+		return s.issue, s.walk.Task, nil
+	}
+	return issue, "", nil
+}
+
+// ownSteps is each of steps that is a step of task (record.RunningStep.Task), and each of them for
+// task "", a settlement that reaches every step of its issue (settlementReach).
+func ownSteps(steps []record.RunningStep, task string) []record.RunningStep {
+	if task == "" {
+		return steps
+	}
+	return slices.DeleteFunc(slices.Clone(steps), func(step record.RunningStep) bool { return step.Task != task })
 }
 
 // scopeOfStep is the scope a reader that weighs or gives step its work reads, read in tx from its
