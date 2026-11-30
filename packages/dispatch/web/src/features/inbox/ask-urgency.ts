@@ -19,3 +19,9 @@ export const ASK_URGENCIES_ASCENDING = ["low", "med", "high", "blocking"] as con
 export function askUrgency(value: string): AskUrgency {
   return ASK_URGENCIES_ASCENDING.find((known) => known === value) ?? "med";
 }
+
+/** Whether an ask at `urgency` is urgent, which a mark says wherever an item is shortened: the
+ *  notch of its card and the strip of a phone's reading view (`AskCard`), and its phone row. */
+export function isUrgent(urgency: AskUrgency): boolean {
+  return urgency === "blocking" || urgency === "high";
+}

@@ -58,11 +58,11 @@ export interface PaneSelectionOptions {
   bulkSnoozing: number;
   /** Every row the list could hold before its five fields narrow it (`Inbox`'s `candidates`). */
   candidates: readonly InboxListRow[];
-  /** Whether the reading column stands beside the list (`READING_PANE_QUERY`, 1280 px). There a
-   *  row is always selected - the first one the reader can see, until they pick another - and
-   *  the address follows the selection. Below it the address is the selection: no `?item=` is
-   *  the list with nothing open, and a row the reader opens is a new history entry whose reading
-   *  view takes the list's place. */
+  /** Whether the reading column stands beside the list (`INBOX_PHONE_VIEWPORT_QUERY` fails).
+   *  There a row is always selected - the first one the reader can see, until they pick another
+   *  - and the address follows the selection. Below it the address is the selection: no
+   *  `?item=` is the list with nothing open, and a row the reader opens is a new history entry
+   *  whose reading view takes the list's place. */
   columns: boolean;
   /** The address this list is on. The selection is written into its `?item=`. */
   filter: InboxRoute;

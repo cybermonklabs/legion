@@ -1,11 +1,10 @@
-import type { MouseEvent, ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import type { MyReplyRow } from "../../api/types";
 import { textMutedOnCanvas, textPrimaryOnCanvas, unreadDotBg } from "../../theme/classes";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { EditedMark } from "../refs/PostMarks";
-import { isPlainClick } from "../refs/picture-lightbox";
 import { PlainText } from "../refs/plain-text";
 import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
@@ -69,13 +68,11 @@ export function ThreadLine({
  * they read in the thread itself. `fullTitle` gives a pointer reader the same line as plain
  * text, from the same reader; a deleted root's hover text is the deleted line's words.
  *
- * Below 1280 px a plain click on the short row's link opens the row in place instead of following
- * it (`onOpen`). What unread looks like is this one place.
+ * What unread looks like is this one place.
  */
 export function ThreadTitle({
   className,
   href,
-  onOpen,
   thread,
 }: {
   /** The classes the host's line gives the title; the unread weight is added to them. The host
@@ -84,20 +81,9 @@ export function ThreadTitle({
   className: string;
   /** Where the title links, for the host that draws it as a link; plain text without one. */
   href?: string;
-  /** What a plain click on the link does instead of following it: below 1280 px the Inbox opens
-   *  the row in place. A click with a modifier or another button still follows the link. */
-  onOpen?: () => void;
   thread: MyReplyRow;
 }): ReactNode {
   const agentText = useAgentText();
-  const openInPlace =
-    onOpen === undefined
-      ? undefined
-      : (event: MouseEvent<HTMLAnchorElement>) => {
-          if (!isPlainClick(event.nativeEvent)) return;
-          event.preventDefault();
-          onOpen();
-        };
   const deleted = postDeletion(thread);
   const deletedWords = deleted === null ? undefined : deletedLineText(deleted, agentText);
   const text = `${className} ${
@@ -135,13 +121,7 @@ export function ThreadTitle({
         // link inside it and is none. The link keeps the row's own classes, the weight that
         // says the thread is unread among them, as it did when it drew the words itself.
         <ReferenceHostIs host="control">
-          <a
-            className={text}
-            data-inbox-owner=""
-            href={href}
-            onClick={openInPlace}
-            title={deletedWords}
-          >
+          <a className={text} data-inbox-owner="" href={href} title={deletedWords}>
             {line}
           </a>
         </ReferenceHostIs>

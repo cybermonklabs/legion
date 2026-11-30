@@ -44,7 +44,7 @@ import { AskRecipients } from "./AskRecipients";
 import { AskThread } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
 import type { OwnedAsk } from "./ask-name";
-import { askUrgency } from "./ask-urgency";
+import { askUrgency, isUrgent } from "./ask-urgency";
 import { ReadingViewSlotsContext, StripMark } from "./reading-view-slots";
 import { useAskAnswerForm } from "./useAskAnswerForm";
 
@@ -204,7 +204,7 @@ export function AskCard({
   const sessionTitle = sessionAuthor?.origin?.session_title?.trim();
   const tmuxTarget = sessionAuthor?.origin?.tmux;
   const urgency = askUrgency(displayedAsk.urgency);
-  const hasUrgencyNotch = !inBlock && (urgency === "blocking" || urgency === "high");
+  const hasUrgencyNotch = !inBlock && isUrgent(urgency);
   // In a phone's reading view the card starts its question 8 px under its top edge, and its
   // urgency mark stands in the view's strip beside the title (`StripMark`), so the question
   // starts under the strip whatever the urgency.

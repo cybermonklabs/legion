@@ -228,13 +228,13 @@ export function SelectedItemLabel(): ReactNode {
   return <output aria-label="Selected margin item">{selectedItemId ?? "none"}</output>;
 }
 
-/** A phone's width in CSS pixels. It sits below `PHONE_VIEWPORT_QUERY`'s 767 px, so the phone and
- *  compact queries hold there and neither `MD_VIEWPORT_QUERY` nor `READING_PANE_QUERY` does. */
+/** A phone's width in CSS pixels. It sits below `PHONE_VIEWPORT_QUERY`'s 767 px, so the phone,
+ *  the Inbox's phone layout and the compact queries hold there and `MD_VIEWPORT_QUERY` does not. */
 export const PHONE_WIDTH = 390;
 
-/** A wide desktop's width in CSS pixels. It sits past `READING_PANE_QUERY`'s 80rem (1280 px), so
- *  the reading pane and `MD_VIEWPORT_QUERY` hold there and neither the phone nor the compact query
- *  does. */
+/** A wide desktop's width in CSS pixels. It sits past `COMPACT_VIEWPORT_QUERY`'s 1279 px, so the
+ *  Inbox's split width and `MD_VIEWPORT_QUERY` hold there and neither the phone nor the compact
+ *  query does. */
 export const DESKTOP_WIDTH = 1440;
 
 /** The CSS pixels in a `rem` at the browser's default font size, which the stylesheet's `rem`
