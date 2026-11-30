@@ -576,8 +576,6 @@ The Envoy plugin ships these skills in its `dist/skills`:
 
 - `agent-secrets`
 
-- `approval-review`
-
 - `asd-ste100`
 
 - `dispatch`
@@ -589,6 +587,8 @@ The Envoy plugin ships these skills in its `dist/skills`:
 - `envoy`
 
 - `outside-message`
+
+- `owner-proxy`
 
 - `plain-words`
 

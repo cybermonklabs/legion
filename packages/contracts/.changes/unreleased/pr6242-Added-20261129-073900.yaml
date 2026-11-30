@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The `dispatch_answer` tool spec answers an open ask as the person the token names: `ask` (a whole
+  ask id, or a `dispatch://` reference that holds one), `options` (the labels of the options the
+  answer chooses) and `text`, and its validation requires at least one option or a text that is not
+  blank. Its description names the refusals: `409 ASK_EDITED` for an ask edited after the read,
+  `400 INVALID_ANSWER`, `409 ASK_CLOSED`, `409 ASK_RESOLVED`, `403 OAUTH_SCOPE_REQUIRED`, and an
+  approval request, which `dispatch_review` answers.
+time: 2026-11-29T07:39:00Z
+custom:
+    Issue: pr6242

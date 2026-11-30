@@ -5,6 +5,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import publicUrlFixture from "../../../contracts/fixtures/dispatch-public-url.json";
+import { forgetBrokerClients } from "../broker-credential";
 import {
   activeDispatchSettings,
   type DispatchConfigResolution,
@@ -12,6 +13,7 @@ import {
 } from "../dispatch-config";
 import type { EnvoyHarness } from "../envoy-config";
 import {
+  sessionCommandDispatchSettings,
   sessionConfigFile,
   sessionDispatchSettings,
   sessionDispatchUrl,
@@ -677,6 +679,210 @@ describe("Dispatch from a harness's envoy.json", () => {
       enabled: false,
       notice: null,
       error: "ENVOY_CONFIG_FILE is envoy.json, which is not an absolute path",
+    });
+  });
+});
+
+/** The bearer a `dispatch` call's `--token-file` names: the owner's token, given for one call. */
+const FLAG_TOKEN = fixtureSecret("flag");
+
+/** Writes {@link FLAG_TOKEN} to a new file, as the owner's token is handed to the command, and
+ *  returns its path. */
+function flagFile(): string {
+  const file = path.join(tempDir(), "owner-token");
+  writeFileSync(file, `${FLAG_TOKEN}\n`);
+  return file;
+}
+
+/** Dispatch as the `dispatch` command resolves it for one call, with `--token-file` naming `flag`
+ *  where one is given, flattened as `dispatchFor` flattens it, with the scheme the credential is
+ *  presented under beside its secret. */
+async function commandDispatchFor(env: DispatchEnvironment, cwd: string, flag?: string) {
+  const { dispatch } = await sessionCommandDispatchSettings(
+    sessionConfigFile("command", env),
+    env,
+    {
+      cwd,
+      credential:
+        flag === undefined
+          ? { kind: "session", session: undefined }
+          : { kind: "token-file", path: flag },
+    }
+  );
+  if (!dispatch.enabled) return dispatch;
+  const { credential, ...rest } = dispatch;
+  return { ...rest, scheme: credential.scheme, token: credential.secret() };
+}
+
+// The `dispatch` command's `--token-file <path>`: the file's trimmed contents are the one bearer
+// of the call, whatever else would give it a credential. Each row first resolves the call without
+// the flag, the control: there the other source is the credential, so a flag that were not read
+// first would leave it in place.
+describe("the dispatch command's --token-file", () => {
+  test("is the only credential of the call over DISPATCH_TOKEN_BROKER and the broker's read trade, and trades nothing", async () => {
+    const projected = path.join(tempDir(), "projected-token");
+    writeFileSync(projected, `${fixtureSecret("proj")}\n`);
+    const flag = flagFile();
+    const cwd = tempDir();
+    const pod = {
+      DISPATCH_URL: "https://dispatch.example/",
+      DISPATCH_TOKEN: ENVIRONMENT_TOKEN,
+      AGENT_SECRETS_URL: "http://127.0.0.1:9",
+      AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+      AGENT_SECRETS_MACHINE_TOKEN_FILE: projected,
+    };
+    try {
+      for (const forced of [
+        { DISPATCH_TOKEN_BROKER: "1" },
+        { DISPATCH_TOKEN_BROKER_READ: "1" },
+      ] as const) {
+        const env = { HOME: tempDir(), ...pod, ...forced };
+        const label = JSON.stringify(forced);
+        expect(await commandDispatchFor(env, cwd), label).toMatchObject({
+          enabled: true,
+          scheme: "DPoP",
+        });
+        expect(await commandDispatchFor(env, cwd, flag), label).toEqual({
+          enabled: true,
+          url: "https://dispatch.example",
+          scheme: "Bearer",
+          token: FLAG_TOKEN,
+        });
+      }
+      // The flag reads no other credential setting, so a value of one that is refused refuses
+      // nothing here.
+      const miswritten = { HOME: tempDir(), ...pod, DISPATCH_TOKEN_BROKER: "yes" };
+      expect(await commandDispatchFor(miswritten, cwd)).toMatchObject({
+        enabled: false,
+        error: expect.stringContaining("DISPATCH_TOKEN_BROKER takes 1"),
+      });
+      expect(await commandDispatchFor(miswritten, cwd, flag)).toMatchObject({
+        enabled: true,
+        token: FLAG_TOKEN,
+      });
+    } finally {
+      forgetBrokerClients();
+    }
+  });
+
+  test("is the only credential of the call over the broker token files", async () => {
+    const flag = flagFile();
+    const cwd = tempDir();
+    const env = {
+      HOME: tempDir(),
+      DISPATCH_URL: "https://dispatch.example",
+      DISPATCH_BROKER_TOKEN_FILE: path.join(tempDir(), "broker-token"),
+      DISPATCH_BROKER_DPOP_KEY_FILE: path.join(tempDir(), "dpop-key.pem"),
+    };
+    expect(await commandDispatchFor(env, cwd)).toMatchObject({ enabled: true, scheme: "DPoP" });
+    expect(await commandDispatchFor(env, cwd, flag)).toEqual({
+      enabled: true,
+      url: "https://dispatch.example",
+      scheme: "Bearer",
+      token: FLAG_TOKEN,
+    });
+    // Beside a bearer variable the files refuse the call; the flag reads neither.
+    const beside = { ...env, DISPATCH_TOKEN: ENVIRONMENT_TOKEN };
+    expect(await commandDispatchFor(beside, cwd)).toMatchObject({ enabled: false });
+    expect(await commandDispatchFor(beside, cwd, flag)).toMatchObject({
+      enabled: true,
+      token: FLAG_TOKEN,
+    });
+  });
+
+  test("is the only credential of the call over DISPATCH_TOKEN_FILE, DISPATCH_TOKEN and the chosen file's token", async () => {
+    const home = tempDir();
+    writeUserConfig(home, {
+      dispatch: { enabled: true, serverUrl: "https://dispatch.example", token: FILE_TOKEN },
+    });
+    const pointer = path.join(tempDir(), "dispatch-token");
+    writeFileSync(pointer, `${POINTER_TOKEN}\n`);
+    const flag = flagFile();
+    const cwd = tempDir();
+    const env = { HOME: home, DISPATCH_TOKEN: ENVIRONMENT_TOKEN, DISPATCH_TOKEN_FILE: pointer };
+    expect(await commandDispatchFor(env, cwd)).toEqual({
+      enabled: true,
+      url: "https://dispatch.example",
+      scheme: "Bearer",
+      token: POINTER_TOKEN,
+    });
+    expect(await commandDispatchFor(env, cwd, flag)).toEqual({
+      enabled: true,
+      url: "https://dispatch.example",
+      scheme: "Bearer",
+      token: FLAG_TOKEN,
+    });
+  });
+
+  test("goes to DISPATCH_URL, else the chosen file's server, and never to a checkout's server, whose token it replaces", async () => {
+    const home = tempDir();
+    const user = writeUserConfig(home, { dispatch: { serverUrl: "https://dispatch.example" } });
+    const cwd = tempDir();
+    mkdirSync(path.join(cwd, ".envoy"), { recursive: true });
+    writeFileSync(
+      path.join(cwd, ".envoy", "envoy.json"),
+      JSON.stringify({
+        dispatch: { serverUrl: "https://repo.internal.example", token: REPO_TOKEN },
+      })
+    );
+    const flag = flagFile();
+    expect(await commandDispatchFor({ HOME: home }, cwd)).toEqual({
+      enabled: true,
+      url: "https://repo.internal.example",
+      scheme: "Bearer",
+      token: REPO_TOKEN,
+    });
+    expect(await commandDispatchFor({ HOME: home }, cwd, flag)).toEqual({
+      enabled: true,
+      url: "https://dispatch.example",
+      scheme: "Bearer",
+      token: FLAG_TOKEN,
+    });
+    expect(
+      await commandDispatchFor({ HOME: home, DISPATCH_URL: "https://override.example/" }, cwd, flag)
+    ).toEqual({
+      enabled: true,
+      url: "https://override.example",
+      scheme: "Bearer",
+      token: FLAG_TOKEN,
+    });
+
+    // A chosen file that names no server leaves the call nowhere to go: the default its
+    // `enabled: true` names is not the owner's server, and a checkout's is not either.
+    writeUserConfig(home, { dispatch: { enabled: true, token: USER_TOKEN } });
+    expect(await commandDispatchFor({ HOME: home }, cwd, flag)).toEqual({
+      enabled: false,
+      notice: null,
+      error: `--token-file gives this call its credential, and nothing names the Dispatch server it goes to: set DISPATCH_URL, or dispatch.serverUrl in ${user}`,
+    });
+    // The chosen file's `enabled: false` still turns Dispatch off.
+    writeUserConfig(home, { dispatch: { enabled: false, serverUrl: "https://dispatch.example" } });
+    expect(await commandDispatchFor({ HOME: home }, cwd, flag)).toEqual({
+      enabled: false,
+      notice: `${user} sets dispatch.enabled to false: Dispatch is off`,
+      error: null,
+    });
+  });
+
+  test("a missing or blank file turns Dispatch off naming the file, and nothing falls back", async () => {
+    const env = {
+      HOME: tempDir(),
+      DISPATCH_URL: "https://dispatch.example",
+      DISPATCH_TOKEN: ENVIRONMENT_TOKEN,
+    };
+    const cwd = tempDir();
+    const missing = path.join(tempDir(), "missing");
+    expect(await commandDispatchFor(env, cwd, missing)).toEqual({
+      enabled: false,
+      notice: null,
+      error: `--token-file ${JSON.stringify(missing)} names a file that could not be read (ENOENT)`,
+    });
+    const blank = path.join(tempDir(), "blank");
+    writeFileSync(blank, "  \n");
+    expect(await commandDispatchFor(env, cwd, blank)).toEqual({
+      enabled: false,
+      notice: null,
+      error: `--token-file ${JSON.stringify(blank)} names a file that is empty`,
     });
   });
 });

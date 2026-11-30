@@ -246,13 +246,14 @@ async function claudeEndpoint(): Promise<{ url: string; key: string }> {
   if (!base) {
     throw new GatewayError("ANTHROPIC_BASE_URL names the model gateway, and it is not set");
   }
+  const keyFile = process.env.MODEL_GATEWAY_KEY_FILE?.trim() || CLAUDE_KEY_FILE;
   let key: string;
   try {
-    key = (await readFile(CLAUDE_KEY_FILE, "utf8")).replace(/[\r\n]+$/, "");
+    key = (await readFile(keyFile, "utf8")).trim();
   } catch {
-    throw new GatewayError(`${CLAUDE_KEY_FILE} could not be read, so no gateway call can be made`);
+    throw new GatewayError(`${keyFile} could not be read, so no gateway call can be made`);
   }
-  if (key === "") throw new GatewayError(`${CLAUDE_KEY_FILE} holds no key`);
+  if (key === "") throw new GatewayError(`${keyFile} holds no key`);
   remember(key);
   return { url: `${base.replace(/\/+$/, "")}${CLAUDE_PATH}`, key };
 }
@@ -482,20 +483,20 @@ export function labelsOf(text: string, labels: readonly string[]): string[] {
  * rows by endpoint (`servedModelFaultOf`), where a Jev arm asks for an alias and so is held to
  * naming its served model, not to the asked id.
  *
- * The exact id is what each path gives: the gateway answers `model` with the very name a call
- * asked for (`anthropic/claude-opus-5-5` asked, `anthropic/claude-opus-5-5` served, measured
- * 2026-11-15), and the agent reports the bare name it was started with. Any other id, a dated
- * snapshot or a provider prefix included, is another model or another route, and a verdict it
- * gave is not the asked bundle's: a served id other than the bundle's makes the verdict an
- * error. An ask that names no model has no served id that matches it.
+ * Gateway callers require the exact requested name. Agent callers can also supply the complete
+ * model id inside their selected provider as `modelId`, retaining any inner prefixes. This
+ * function strips neither name itself. Missing ids, different models and dated snapshots fault.
+ * An ask that names no model has no served id that matches it.
  */
 export function servedModelFault(
   asked: string,
   served: string | null,
-  exactId: boolean
+  exactId: boolean,
+  modelId = asked
 ): string | null {
   if (served === null || served === "") return `asked ${asked}, and the answer names no model`;
-  if (!exactId || (asked !== "" && served === asked)) return null;
+  if (!exactId) return null;
+  if (asked !== "" && (served === asked || served === modelId)) return null;
   return `asked ${asked}, and the answer came from ${served}`;
 }
 

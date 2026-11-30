@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  AskGate reviews `dispatch answer`, the `dispatch` command's new answer to an ask in a person's
+  name: the options and the text its dry run prints are the text under review, as a comment's body
+  is.
+time: 2026-11-29T07:39:00Z
+custom:
+    Issue: pr6242

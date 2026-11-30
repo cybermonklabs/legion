@@ -3,7 +3,6 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { CaseKind, CaseRow } from "./build-corpus";
-import type { ClaimStartOptions } from "./claim-start";
 import {
   artifactsOf,
   CannotRunError,
@@ -33,6 +32,7 @@ import {
   type ScoredSlice,
   type SliceName,
 } from "./draw-io";
+import { optionKey, questionBaseline, recommendedOptions } from "./owner-eval";
 import {
   type EvidenceNeighbours,
   type JudgementRow,
@@ -40,8 +40,6 @@ import {
   readRows,
 } from "./round-io";
 import type { RoundSummary } from "./run-round";
-import { CLAIM_THRESHOLD } from "./s10-analysis";
-import { type ClaimS10Flags, claimS10 } from "./s10-analysis-io";
 import {
   type SendBackCase,
   type SendBackFigures,
@@ -136,11 +134,6 @@ import {
  * corpus's own rows: it reads no judgement, and says which classes of case the person answered
  * the same way every time. An arm's number says how well a model predicts the person's answer;
  * that table says where there was anything to predict.
- *
- * **The claim's analysis.** With `--claim-s10` the command reads no round: it is the claim run's
- * last stage, the analysis of the claim's one bundle, S10, over the claim run's build, draw,
- * inputs stage and judged stage and Dispatch's event log through the build's pin
- * (`s10-analysis.ts`, which says what it reads and writes).
  */
 
 /** The report is read across arms and models, and refuses a round holding too few of either. */
@@ -153,8 +146,6 @@ const EXIT_UNDER_FLOOR = 1;
 const USAGE = `usage: bun scripts/approval-eval/analyze.ts --corpus <dir> --round <dir> \\
   [--out <dir>] [--confidence-table] [--confidence-arm <name>] [--cases <file>] \\
   [--confidence-seed <n>] [--claim-threshold fitted|<0 to 1>] [--format text|json]
-       bun scripts/approval-eval/analyze.ts --corpus <build> --claim-s10 <judged> \\
-  --draw <draw> --claim-threshold ${CLAIM_THRESHOLD} --out <dir> [--format text|json]
 
   --corpus            the corpus directory a build wrote, which the round scored
   --round             the round directory, holding rows.jsonl, round.json and the evidence cache
@@ -175,25 +166,11 @@ const USAGE = `usage: bun scripts/approval-eval/analyze.ts --corpus <dir> --roun
   --claim-threshold   over a draw that recorded the final test's trees, the counted confidence
                       at or above which a verdict is a decided request in each arm's tree
                       measure: fitted, the arm's own threshold fitted on the fit slice (the
-                      default), or a number from 0 to 1, where 0 counts every verdict; with
-                      --claim-s10, ${CLAIM_THRESHOLD} and nothing else, as point 8 of the
-                      registered claim text fixes it
+                      default), or a number from 0 to 1, where 0 counts every verdict
   --format            text, the report as it prints, or json, the same numbers as one object
 
-The claim's analysis of its one bundle, S10 (points 4, 6, 7, 10 and 12 of the registered claim
-text), runs under the claim run's registered read and reads no round. It reads the claim run's
-build, draw, inputs stage (the one the judged stage names) and judged stage, and Dispatch's event
-log through the build's pin. Reads DISPATCH_URL and DISPATCH_TOKEN_FILE; DISPATCH_URL is in the
-run's digest, which the registration must name.
-  --claim-s10         the claim run's judged stage, the --out of s10_judge.py
-  --corpus            the claim run's build
-  --draw              the claim run's draw, the --out of draw.ts
-  --out               where its stage record, s10-analysis.json, is written: an absolute path
-                      outside this repository's workspace, empty or holding this run's record
-
 Exit status: 0 when the report was printed, 1 when the round is under the floor the report
-needs, which is ${LEAST_ARMS} arms and ${LEAST_MODELS} models, and 2 when it could not run. The
-claim's analysis exits 0 when its record is written or kept, and 2 when it could not run.`;
+needs, which is ${LEAST_ARMS} arms and ${LEAST_MODELS} models, and 2 when it could not run.`;
 
 /** The disagreement rate the round is held to, which is the person's own 1 in 20. */
 const RATE = 0.05;
@@ -271,7 +248,6 @@ const CUT_SENTENCE =
 
 /** The flags of a round's report, as the command reads them. */
 interface Flags {
-  kind: "round";
   corpus: string;
   round: string;
   out?: string;
@@ -287,8 +263,7 @@ interface Flags {
 
 /**
  * Where a verdict counts as a decided request in an arm's tree measure: at the arm's own threshold
- * fitted on the fit slice, or at a counted confidence the run names. The claim's own run
- * (`--claim-s10`) takes `0.6` alone, as point 8 of the registered claim text fixes it.
+ * fitted on the fit slice, or at a counted confidence the run names.
  */
 export type ClaimThreshold = "fitted" | number;
 
@@ -309,16 +284,15 @@ export interface ClaimTree {
  * Item 8's tree measure (the reserve's version 3) applied to one arm of a round, over the
  * eligible trees a draw recorded: the requests of one tree count once. It is the measure's
  * arithmetic over an arm's verdicts, not the claim: the claim measures the one bundle that runs
- * live, S10, over its judged stage (`--claim-s10`, `s10-analysis.ts`; points 1 and 12 of the
- * registered claim text), and no arm is that bundle. The trees are every eligible tree the draw
- * recorded: a draw under a registered read puts each in report whole, with no never-decide rule
- * (point 9), and a tree of an earlier draw in no slice counts too. n is those in which the arm
- * decided at least one answered approval request, a tree disagrees when any decided request in
- * it disagrees with the person's answer, the trees with no decided request are the never-decide
- * trees, apart and not in n, and the bound is the one-sided 90 percent Clopper-Pearson upper bound
- * on the disagreeing trees over n, always given, 1 where n is 0. An arm missing too many
- * judgements has lost decided requests, which can turn a disagreeing tree into a never-decide
- * one, so its bound is printed and not read against the 1 in 20.
+ * live (points 1 and 12 of the registered claim text), and no arm is that bundle. The trees are
+ * every eligible tree the draw recorded: a draw under a registered read puts each in report
+ * whole, with no never-decide rule (point 9), and a tree of an earlier draw in no slice counts
+ * too. n is those in which the arm decided at least one answered approval request, a tree
+ * disagrees when any decided request in it disagrees with the person's answer, the trees with no
+ * decided request are the never-decide trees, apart and not in n, and the bound is the one-sided
+ * 90 percent Clopper-Pearson upper bound on the disagreeing trees over n, always given, 1 where n
+ * is 0. An arm missing too many judgements has lost decided requests, which can turn a disagreeing
+ * tree into a never-decide one, so its bound is printed and not read against the 1 in 20.
  */
 export interface ClaimMeasure {
   /** The counted confidence a verdict was read at, and null where the arm fitted none. */
@@ -563,7 +537,7 @@ export interface KindAnalysis {
     adjustedBound: number | null;
   };
   zeroBand: { threshold: number; decided: number; coverage: number; bound: number } | null;
-  baseline: Baseline;
+  baseline: Baseline & { noAnswer?: number };
   paired: PairedComparison;
   anchor: Reading;
   /** The same agreement over the cases no arm had cut, which is the comparable one. */
@@ -1431,11 +1405,19 @@ function kindAnalysisOf(
   const coverage = report.length === 0 ? 0 : decided.length / report.length;
   const bounded = missing === null && decided.length >= MINIMUM_DECIDED;
   const band = zeroDisagreementBand(reportJudged);
-  const baseline = alwaysApproveBaseline(report.map((one) => ({ verdict: one.row.verdict })));
-  const paired: PairedCase[] = report.map((one) => ({
-    armAgreed: one.agreed,
-    otherAgreed: one.row.verdict === "approve",
-  }));
+  const baseline =
+    kind === "approval"
+      ? alwaysApproveBaseline(report.map((one) => ({ verdict: one.row.verdict })))
+      : questionBaseline(report.map((one) => one.row));
+  const paired: PairedCase[] = report
+    .filter((one) => kind === "approval" || recommendedOptions(one.row).length > 0)
+    .map((one) => ({
+      armAgreed: one.agreed,
+      otherAgreed:
+        kind === "approval"
+          ? one.row.verdict === "approve"
+          : optionKey(recommendedOptions(one.row)) === optionKey(one.row.selected),
+    }));
   const cutFreeCases = report.filter((one) => cutFree.has(one.caseId));
   const cutFreeAgreement = readingOf(
     cutFreeCases.filter((one) => one.agreed).length,
@@ -2685,7 +2667,9 @@ function kindLines(analysis: Analysis, kind: CaseKind): string[] {
     )
   );
   lines.push("");
-  lines.push("### Against the always-approve baseline, paired over the same cases");
+  lines.push(
+    "### Against the kind's baseline (always-approve or recommended-option), paired over the same answered cases"
+  );
   lines.push("");
   lines.push(
     ...table(
@@ -2695,7 +2679,7 @@ function kindLines(analysis: Analysis, kind: CaseKind): string[] {
         const baseline = of(arm).baseline;
         return [
           arm.arm,
-          `${num(baseline.share)} (${count(baseline.approvals)} of ${count(baseline.counted)})`,
+          `${num(baseline.share)} (${count(baseline.approvals)} of ${count(baseline.counted)})${baseline.noAnswer === undefined ? "" : `; no recommendation ${count(baseline.noAnswer)}`}`,
           `${num(paired.armShare)} (${count(paired.counted)})`,
           count(paired.armOnly),
           count(paired.otherOnly),
@@ -2788,8 +2772,8 @@ function claimLines(analysis: Analysis): string[] {
   const lines = ["", "## Item 8's measure for each arm, over the final test's trees", ""];
   lines.push(
     "Item 8's measure over trees (the reserve's version 3), applied to each arm of this round: " +
-      "the requests of one tree count once. It is not the claim's result, which is S10's " +
-      "(analyze.ts --claim-s10); no arm of a round is the bundle that runs live. The trees are " +
+      "the requests of one tree count once. It is not the claim's result: no arm of a round is " +
+      "the bundle that runs live. The trees are " +
       "every eligible tree the draw recorded: a draw under a registered read puts each in " +
       "report whole, and a tree an earlier draw left in no slice counts too. n is those in " +
       "which the arm decided at least one answered approval request; a tree disagrees when any " +
@@ -3264,12 +3248,10 @@ interface FlagValues {
   cases?: string;
   "confidence-seed"?: string;
   "claim-threshold"?: string;
-  "claim-s10"?: string;
-  draw?: string;
   format?: string;
 }
 
-function readFlags(argv: readonly string[]): Flags | ClaimS10Flags {
+function readFlags(argv: readonly string[]): Flags {
   let values: FlagValues;
   try {
     ({ values } = parseArgs({
@@ -3283,8 +3265,6 @@ function readFlags(argv: readonly string[]): Flags | ClaimS10Flags {
         cases: { type: "string" },
         "confidence-seed": { type: "string" },
         "claim-threshold": { type: "string" },
-        "claim-s10": { type: "string" },
-        draw: { type: "string" },
         format: { type: "string" },
       },
       strict: true,
@@ -3297,12 +3277,6 @@ function readFlags(argv: readonly string[]): Flags | ClaimS10Flags {
   const format = values.format?.trim() ?? "text";
   if (format !== "text" && format !== "json") {
     throw new UsageError(`--format takes text or json, not ${format}\n\n${USAGE}`);
-  }
-  if (values["claim-s10"] !== undefined) return claimS10FlagsOf(values, format);
-  if (values.draw !== undefined) {
-    throw new UsageError(
-      `--draw names the claim run's draw, which only --claim-s10 reads\n\n${USAGE}`
-    );
   }
   const corpus = values.corpus?.trim();
   const round = values.round?.trim();
@@ -3341,7 +3315,6 @@ function readFlags(argv: readonly string[]): Flags | ClaimS10Flags {
   }
   const claimThreshold = claimThresholdOf(values["claim-threshold"]?.trim());
   return {
-    kind: "round",
     corpus,
     round,
     out: values.out?.trim(),
@@ -3352,50 +3325,6 @@ function readFlags(argv: readonly string[]): Flags | ClaimS10Flags {
     claimThreshold,
     format,
   };
-}
-
-/** The flags the claim's analysis takes, and no other, as `parseArgs` names them. */
-const CLAIM_S10_FLAGS: Readonly<Record<string, true>> = {
-  corpus: true,
-  "claim-s10": true,
-  draw: true,
-  "claim-threshold": true,
-  format: true,
-  out: true,
-};
-
-/**
- * The flags of the claim's analysis (`--claim-s10`): the claim run's build, draw and judged stage
- * and the directory its record is written to, each required, and `--claim-threshold 0.6`, which
- * point 8 of the registered claim text fixes: a verdict of five answers has at least three behind
- * it, so 0.6 decides every `approve` and `request_changes`, and neither `fitted` nor another number
- * is the claim's. Any other flag is refused beside them: the claim reads no round.
- */
-function claimS10FlagsOf(values: FlagValues, format: "text" | "json"): ClaimS10Flags {
-  const others = Object.keys(values).filter((name) => CLAIM_S10_FLAGS[name] !== true);
-  if (others.length > 0) {
-    throw new UsageError(
-      `--claim-s10 takes only --${Object.keys(CLAIM_S10_FLAGS).join(", --")}, and no ` +
-        `--${others.join(", --")}: the claim reads no round\n\n${USAGE}`
-    );
-  }
-  const corpus = values.corpus?.trim();
-  const draw = values.draw?.trim();
-  const judged = values["claim-s10"]?.trim();
-  const out = values.out?.trim();
-  if (!corpus || !draw || !judged || !out) {
-    throw new UsageError(`--claim-s10 takes --corpus, --draw and --out beside it\n\n${USAGE}`);
-  }
-  const named = values["claim-threshold"]?.trim();
-  if (named === undefined || named === "" || Number(named) !== CLAIM_THRESHOLD) {
-    throw new UsageError(
-      `--claim-s10 takes --claim-threshold ${CLAIM_THRESHOLD}, the threshold point 8 of the ` +
-        "registered claim text fixes: a verdict of five answers has at least three behind it, " +
-        `so ${CLAIM_THRESHOLD} decides every approve and request_changes, and neither fitted ` +
-        `nor another number is the claim's\n\n${USAGE}`
-    );
-  }
-  return { kind: "claim-s10", corpus, draw, judged, out, format };
 }
 
 /**
@@ -3482,15 +3411,9 @@ async function analyze(flags: Flags): Promise<number> {
   return underFloor(analysis);
 }
 
-/**
- * The command: the flags, the report or the claim's analysis, and the exit status it takes.
- * `options` is a test's own registration and bundle root for the claim's analysis.
- */
-export async function main(
-  argv: readonly string[],
-  options: ClaimStartOptions = {}
-): Promise<number> {
-  let flags: Flags | ClaimS10Flags;
+/** The command: the flags, the report, and the exit status it takes. */
+export async function main(argv: readonly string[]): Promise<number> {
+  let flags: Flags;
   try {
     flags = readFlags(argv);
   } catch (error) {
@@ -3499,7 +3422,7 @@ export async function main(
     return 2;
   }
   try {
-    return flags.kind === "claim-s10" ? await claimS10(flags, options) : await analyze(flags);
+    return await analyze(flags);
   } catch (error) {
     if (error instanceof CannotRunError) {
       console.error(`${error.name}: ${error.message}`);

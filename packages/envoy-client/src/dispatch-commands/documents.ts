@@ -305,12 +305,12 @@ export async function docReadCommand(
     return {
       text: `${listed.text}\n\n${trailer.join("\n")}`,
       details:
-        resolved.owner.kind === "project"
+        resolved.issue === undefined
           ? {
               project: resolved.artifact.project,
               document: documentLabel(resolved.artifact.project, resolved.artifact.slug),
             }
-          : { issue: resolved.issue?.key },
+          : { issue: resolved.issue.key },
     };
   }
   // A document made from a file (a plan first sent as a .txt, then as Markdown under its name,
@@ -326,12 +326,12 @@ export async function docReadCommand(
     return readUploadedFile(
       client,
       artifact,
-      resolved.owner.kind === "project"
+      resolved.issue === undefined
         ? {
             project: artifact.project,
             document: documentLabel(artifact.project, artifact.slug),
           }
-        : { issue: resolved.issue?.key },
+        : { issue: resolved.issue.key },
       version,
       resolved.owner.kind === "project" ? resolved.owner.project : resolved.owner.issue,
       shown,
@@ -367,12 +367,12 @@ export async function docReadCommand(
       ...(threads.length === 0 ? [] : ["Open anchored threads:", ...threads]),
     ].join("\n\n"),
     details:
-      resolved.owner.kind === "project"
+      resolved.issue === undefined
         ? {
             project: resolved.artifact.project,
             document: `${resolved.artifact.project}/${resolved.artifact.slug}`,
           }
-        : { issue: resolved.issue?.key },
+        : { issue: resolved.issue.key },
   };
 }
 
@@ -432,13 +432,10 @@ export async function requestApprovalCommand(context: CommandContext): Promise<D
         `${resolved.artifact.name} (document id ${resolved.artifact.id}) is already approved at version ${result.version} by ${result.approval.by?.id ?? "unknown"}; no new request was opened. A change outside the decision blocks after approval makes it stale, so request again only for such a version, once the human has agreed to every point in it, with a --summary naming what changed since version ${result.version}; the human's own answer to a decision block carries the approval when that answer is the whole change.`,
         ...trailing,
       ].join("\n"),
-      details: {
-        ...(resolved.owner.kind === "project"
-          ? documentResultDetails(resolved.artifact)
-          : { issue: resolved.issue?.key }),
+      details: writeResultDetails(resolved, {
         artifact: resolved.artifact.id,
         version: result.version,
-      },
+      }),
     };
   }
   const details = await followedAskDetails(client, result.ask, resolved.artifact);

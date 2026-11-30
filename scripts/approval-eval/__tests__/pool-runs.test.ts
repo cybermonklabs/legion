@@ -97,15 +97,25 @@ async function runDirectory(
     );
   }
   if (options.skill !== undefined) {
-    await mkdir(join(directory, "skills", "approval-review"), { recursive: true });
-    await writeFile(
-      join(directory, "skills", "approval-review", "SKILL.md"),
-      options.skill,
-      "utf8"
-    );
+    await mkdir(join(directory, "skills", "owner-proxy"), { recursive: true });
+    await writeFile(join(directory, "skills", "owner-proxy", "SKILL.md"), options.skill, "utf8");
   }
   return directory;
 }
+
+test("historical pooling identifies the skill staged by the old producer", async () => {
+  const directory = await runDirectory({ historical: [true, false] });
+  const staged = join(directory, "skills/synthetic-policy");
+  await mkdir(staged, { recursive: true });
+  await writeFile(join(staged, "SKILL.md"), "historical skill\n");
+  const read = await readRun(directory, "without");
+  expect(read.cases.size).toBe(1);
+  expect(read.skillSha).toBe("94518720b0cf9f498f2dea43130693bd929355c68a7069c73c03bc315ee32202");
+  const record = recordOf([read], { command: null, skill: null }, { resamples: 4, seed: 7 });
+  expect(record.builds).toHaveLength(1);
+  expect(record.unrecorded).toHaveLength(0);
+  expect(reportLines(record).join("\n")).not.toContain("holds no copy of the skill");
+});
 
 /** A checkout holding neither the command nor the skill, which most of these records read. */
 const nothing: CheckoutBuild = { command: null, skill: null };
@@ -659,7 +669,7 @@ describe("a run read back off a disk", () => {
     expect(readRun(directory, "without")).rejects.toThrow("answers one arm and not the other");
   });
 
-  test("a run holding rows of the model fault is refused, naming the count and the resume", async () => {
+  test("a legacy run with model faults is refused with its count and a supported measurement command", async () => {
     const directory = await scratch();
     // Two rows as they were written before rows recorded the agent's own model, and one row of
     // another model: none is the measured model's verdict, so pooling them would print zeros.
@@ -682,7 +692,7 @@ describe("a run read back off a disk", () => {
     const refused = readRun(directory, "without");
     await expect(refused).rejects.toThrow(PoolError);
     await expect(refused).rejects.toThrow("holds 3 answers of the model fault, on 2 cases");
-    await expect(refused).rejects.toThrow("on a copy of the run directory");
+    await expect(refused).rejects.toThrow("use c8.ts for new measurements");
   });
 
   test("a run whose model-fault rows a resume has since answered is pooled", async () => {

@@ -39,9 +39,30 @@ let scratch = ""
 let packageCopy = ""
 let tarball = ""
 let skillNames: string[] = []
+const requiredSkills = [
+  "agent-secrets",
+  "asd-ste100",
+  "dispatch",
+  "dispatch-first",
+  "dispatch-writing-specs",
+  "envoy",
+  "outside-message",
+  "owner-proxy",
+  "plain-words",
+  "thermonuclear-code-quality",
+  "thermonuclear-deep-review",
+]
+
+function expectCommittedSkills(
+  names: readonly string[],
+  targets: Readonly<Record<string, string | null>>,
+): void {
+  expect(names).toEqual(requiredSkills)
+  for (const name of requiredSkills) expect(targets[name]).toBe(`../../../skills/${name}`)
+}
 
 /** A copy of this package at <scratch>/<name>/repository/packages/claude-envoy: the committed
- *  package.json and prepack, the eight links as the checkout holds them, and a skills/ of the
+ *  package.json and prepack, the links as the checkout holds them, and a skills/ of the
  *  repository's own, so a pack over it is the release's.
  *
  *  A pack runs in a copy, never in the checkout: the prepack writes into skills/, and jj records
@@ -64,7 +85,7 @@ async function copyPackage(name: string): Promise<string> {
   await cp(join(packageRoot, "scripts", "pack-skills.sh"), join(copy, "scripts", "pack-skills.sh"))
   await mkdir(join(copy, "skills"))
   for (const skill of skillNames) {
-    await symlink(join("..", "..", "..", "skills", skill), join(copy, "skills", skill))
+    await symlink(await readlink(join(packageRoot, "skills", skill)), join(copy, "skills", skill))
   }
   return copy
 }
@@ -133,11 +154,40 @@ async function packDirectory(name: string): Promise<string> {
 // package tracks is in it. The check reads the tarball's own members, and a pack that resolved
 // none of them would carry no skills/<name> for it to find fault with.
 test("the pack resolves every skills link into the skill's own files", async () => {
-  expect(skillNames).toContain("dispatch-first")
+  expectCommittedSkills(skillNames, await links(packageRoot))
   const packed = await members(tarball)
   expect(skillNames.filter((name) => !packed.includes(`package/skills/${name}/SKILL.md`))).toEqual(
     [],
   )
+})
+
+test("the skill inventory catches a removed owner skill and a misdirected committed link", () => {
+  const correct = Object.fromEntries(
+    requiredSkills.map((name) => [name, `../../../skills/${name}`]),
+  )
+  expect(() =>
+    expectCommittedSkills(
+      requiredSkills.filter((name) => name !== "owner-proxy"),
+      correct,
+    ),
+  ).toThrow()
+  expect(() =>
+    expectCommittedSkills(requiredSkills, {
+      ...correct,
+      "owner-proxy": "../../../skills/dispatch",
+    }),
+  ).toThrow()
+  expectCommittedSkills(requiredSkills, correct)
+})
+
+test("the packed owner skill and reference are the repository's bytes", async () => {
+  for (const name of ["SKILL.md", "references/never-decide.md"]) {
+    const member = `package/skills/owner-proxy/${name}`
+    const packed = await Bun.$`tar -xOf ${tarball} ${member}`.quiet().arrayBuffer()
+    expect(new Uint8Array(packed)).toEqual(
+      new Uint8Array(await Bun.file(join(repoRoot, "skills", "owner-proxy", name)).arrayBuffer()),
+    )
+  }
 })
 
 test("the pack puts the links back, leaving the package as it found it", async () => {

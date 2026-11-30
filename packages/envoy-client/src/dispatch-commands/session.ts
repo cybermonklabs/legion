@@ -16,7 +16,12 @@ import {
   sessionAnswersWereLeftOut,
 } from "../session-answers";
 import { LEFT_OUT, leftOutAt, leftOutWords, type ReadTime, readTime } from "./as-of";
-import type { DispatchToolResult, ReadingContext, SessionContext } from "./context";
+import {
+  type DispatchToolResult,
+  optionalString,
+  type ReadingContext,
+  type SessionContext,
+} from "./context";
 import { dispatchAnswered, refusalWithCode } from "./failures";
 import { priorityText } from "./render-issue";
 
@@ -482,6 +487,8 @@ export async function inboxCommand(
     // on, so it reaches the text.
     throw refusalWithCode(error);
   }
+  const kind = optionalString(context.args, "kind");
+  if (kind !== undefined) rows = rows.filter((row) => row.kind === kind);
   const viewer = whoamiPerson(identity);
   const warnings: string[] = [];
   // A Dispatch with no secrets broker answers null, which is an ordinary deployment: it has

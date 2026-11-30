@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import type { Dirent } from "node:fs";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import {
@@ -27,6 +28,7 @@ import {
   type Shape,
   shapeOf,
 } from "./fresh-agent";
+import { OWNER_PROXY_SKILL_PATH } from "./owner-paths";
 import { DEFAULT_CONFIDENCE, type Interval, regularizedIncompleteBeta } from "./stats";
 
 /**
@@ -147,12 +149,9 @@ const NAMED_CASES = 10;
 /** How many characters of a sha256 a line carries, which is enough to tell two builds apart. */
 const DIGEST_SHOWN = 16;
 
-/** Where a run's own copy of the skill sits, which `fresh-agent.ts` writes under `--out`. */
-const SKILL_IN_RUN = join("skills", "approval-review", "SKILL.md");
-
 /** Where this checkout's own copy of the command and of the skill sits. */
 const COMMAND_PATH = join(import.meta.dir, "fresh-agent.ts");
-const SKILL_PATH = join(import.meta.dir, "..", "..", "skills", "approval-review", "SKILL.md");
+const SKILL_PATH = join(import.meta.dir, "..", "..", OWNER_PROXY_SKILL_PATH, "SKILL.md");
 
 /** How far the bisection that answers a t quantile may look, which no t of this size reaches. */
 const T_CEILING = 1_000;
@@ -468,9 +467,8 @@ export async function readRun(directory: string, shape: Shape): Promise<RunOutco
     throw new PoolError(
       `${path} holds ${counted(unmodelled.length, "answer")} of the model fault, on ` +
         `${counted(caseIds.length, "case")} (${named(caseIds)}): no record ties those verdicts ` +
-        "to the measured model, so the run is not pooled; to ask them again, run fresh-agent.ts " +
-        "with --answers resume on a copy of the run directory, since a resume rewrites its " +
-        "answers and its copy of the skill"
+        "to the measured model, so the run is not pooled. Missing model provenance cannot " +
+        "be recovered from these result rows; use c8.ts for new measurements."
     );
   }
   const held = outcomesOf(heldRows);
@@ -492,8 +490,28 @@ export async function readRun(directory: string, shape: Shape): Promise<RunOutco
     directory,
     cases,
     finishedAt: finishedAtOf(await readShapes(directory), shape),
-    skillSha: await sha256Of(join(directory, SKILL_IN_RUN)),
+    skillSha: await stagedSkillHash(directory),
   };
+}
+
+async function stagedSkillHash(directory: string): Promise<string | null> {
+  const root = join(directory, "skills");
+  let entries: Dirent[];
+  try {
+    entries = await readdir(root, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+  const hashes = (
+    await Promise.all(
+      entries
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => sha256Of(join(root, entry.name, "SKILL.md")))
+    )
+  ).filter((hash): hash is string => hash !== null);
+  if (hashes.length > 1) throw new PoolError(`${root} holds more than one staged skill`);
+  return hashes[0] ?? null;
 }
 
 /** Some case ids of a refusal, named, with the rest counted. */
@@ -990,7 +1008,7 @@ function buildsLines(record: PooledRecord): string[] {
       ? `## The build this run ${told ? "falls into" : "does not record"}`
       : `## The builds these runs ${told ? "fall into" : "do not record"}`,
     "",
-    "A run directory holds the copy of skills/approval-review/SKILL.md that run's skill arm " +
+    "A run directory holds the copy of skills/*/SKILL.md that run's skill arm " +
       "read, so the sha256 of that copy is the build of that run, read off the run itself and " +
       "written by hand nowhere. A pooled number over runs of two builds is a number of " +
       "neither, so each build is read on its own here, beside the reading over every run above.",
@@ -1055,12 +1073,12 @@ function checkoutLines(record: PooledRecord): string[] {
   const lines = ["## This checkout beside those builds", ""];
   if (checkout.skill === null) {
     lines.push(
-      "This checkout holds no skills/approval-review/SKILL.md to read, so its own bytes are " +
+      "This checkout holds no skills/owner-proxy/SKILL.md to read, so its own bytes are " +
         "none of the builds above."
     );
   } else {
     lines.push(
-      `skills/approval-review/SKILL.md  sha256 ${checkout.skill}`,
+      `skills/owner-proxy/SKILL.md  sha256 ${checkout.skill}`,
       "",
       checkoutBuild === null
         ? quotingSays(whole.runs.length)
@@ -1070,9 +1088,9 @@ function checkoutLines(record: PooledRecord): string[] {
   }
   lines.push(
     "",
-    "A run records no copy of the command that made it, so which bytes of fresh-agent.ts a run " +
-      "was made against cannot be told from the run itself. This checkout holds " +
-      `${checkout.command === null ? "no fresh-agent.ts to read" : `sha256 ${checkout.command}`}.`
+    "A historical run records no copy of its executable, so its original producer bytes " +
+      "cannot be recovered from the result file. The current result-reader library is " +
+      `${checkout.command === null ? "unavailable" : `sha256 ${checkout.command}`}.`
   );
   return lines;
 }

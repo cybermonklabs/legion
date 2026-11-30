@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  Every spec command of `dispatch` takes `--token-file <path>`, inside an agent session too: the
+  file's trimmed contents are the call's one bearer, read before and in place of every other
+  credential source (`DISPATCH_TOKEN`, `DISPATCH_TOKEN_FILE`, the broker token files, the broker
+  route `DISPATCH_TOKEN_BROKER` forces, a checkout's own server and token, and a person's sign-in),
+  and sent only to `DISPATCH_URL`, else to `dispatch.serverUrl` of the chosen envoy.json. A file
+  that cannot be read or is blank refuses the call with exit 2 and nothing falls back; a dry run
+  names the file and the server on stderr, never the token, and `dispatch login` and
+  `dispatch proxy` refuse the flag.
+  `--token-file -` is a usage error with exit 2. The credential must come from a file, not stdin.
+  Use an explicit path such as `./-` for a file named `-`.
+time: 2026-11-29T07:39:00Z
+custom:
+    Issue: pr6242

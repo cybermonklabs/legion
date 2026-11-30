@@ -248,6 +248,20 @@ function openAskHints(asks: readonly Pick<OpenAsk, "id" | "question">[]): string
   return `your open asks: ${hints.join("; ")}`;
 }
 
+export async function refuseAskOffRef(
+  tool: string,
+  client: DispatchClient,
+  reference: string,
+  ask: AskWithTrees
+): Promise<void> {
+  const ref = reference.startsWith("dispatch://") ? parseDispatchRef(reference) : null;
+  if (ref === null) return;
+  await refuseItemOffRef(tool, "ask", ref, reference, ask, async () => {
+    const document = await resolveArtifact(client, ref.owner, ref.artifact, { canonical: true });
+    return document.artifact.id;
+  });
+}
+
 /**
  * The ask uuid `dispatch_edit_ask`, `dispatch_resolve_ask`, `dispatch_follow` and
  * `dispatch_unfollow` write to.
@@ -277,10 +291,7 @@ async function resolveAskArgument(
   const ref = reference.startsWith("dispatch://") ? parseDispatchRef(reference) : null;
   if (ref === null) return { id: resolved };
   const read = await client.getAsk(resolved);
-  await refuseItemOffRef(tool, "ask", ref, reference, read.ask, async () => {
-    const document = await resolveArtifact(client, ref.owner, ref.artifact, { canonical: true });
-    return document.artifact.id;
-  });
+  await refuseAskOffRef(tool, client, reference, read.ask);
   return { id: resolved, read };
 }
 

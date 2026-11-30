@@ -114,7 +114,7 @@ function writeRetry(): DispatchWriteRetry {
 }
 
 /** The fake Dispatch: one fixed answer per route every command here reaches. `body` is what the
- *  request carried, which the one route that answers with the caller's own text reads. */
+ *  request carried, which the routes that answer with the caller's own text read. */
 function answerFor(method: string, pathname: string, body?: unknown): Response {
   const route = `${method} ${pathname}`;
   const segments = pathname.split("/").filter((segment) => segment !== "");
@@ -293,6 +293,24 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
         resolution: { kind: "retracted", reason: "A newer question supersedes this one.", actor },
       });
     }
+    if (rest === "answer") {
+      // The answer as Dispatch records it: what the call chose and wrote, in the person's name.
+      const sent =
+        typeof body === "string"
+          ? (JSON.parse(body) as { selected?: string[]; text?: string | null })
+          : {};
+      return response({
+        ...askBody(),
+        state: "answered",
+        answer: {
+          user: "person@example.com",
+          selected: sent.selected ?? [],
+          text: sent.text ?? null,
+          at: AT,
+          act: { session: SESSION },
+        },
+      });
+    }
     if (rest.startsWith("followers")) return new Response(null, { status: 204 });
   }
   if (segments[2] === "comments" && segments.length >= 4) {
@@ -461,6 +479,16 @@ const refusals: readonly RefusalCase[] = [
     tool: "dispatch_resolve_ask",
     call: "ask that is not an ask reference",
     args: { ask: commentRef, kind: "retracted", reason: "A newer question supersedes this one." },
+  },
+  {
+    tool: "dispatch_answer",
+    call: "ask that is not an ask reference",
+    args: { ask: commentRef, options: ["Ship"] },
+  },
+  {
+    tool: "dispatch_answer",
+    call: "ask that is not a whole id",
+    args: { ask: "01234567", options: ["Ship"] },
   },
   {
     tool: "dispatch_follow",

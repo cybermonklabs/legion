@@ -113,6 +113,7 @@ const validCalls = {
     kind: "retracted",
     reason: "A newer question supersedes this one.",
   },
+  dispatch_answer: { ask: "ask-1", options: ["Ship"] },
   dispatch_resolve_comment: { comment: "dispatch://DSP-1/comment/comment-1" },
   dispatch_follow: { ask: "ask-1" },
   dispatch_unfollow: { comment: "comment-1" },
@@ -263,6 +264,7 @@ describe("dispatchToolSpecs", () => {
       "dispatch_ask",
       "dispatch_edit_ask",
       "dispatch_resolve_ask",
+      "dispatch_answer",
       "dispatch_resolve_comment",
       "dispatch_follow",
       "dispatch_unfollow",
@@ -776,10 +778,14 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ project: "CORE" }).success).toBe(false);
   });
 
-  test("dispatch_inbox accepts no arguments, names the Envoy tool it is not, and rejects any key", () => {
+  test("dispatch_inbox takes an optional ask kind, names the Envoy tool it is not, and rejects other keys", () => {
     const schema = schemaFor("dispatch_inbox");
 
     expect(schema.safeParse({}).success).toBe(true);
+    expect(schema.safeParse({ kind: "approval" }).success).toBe(true);
+    expect(schema.safeParse({ kind: "question" }).success).toBe(true);
+    expect(schema.safeParse({ kind: "deployment" }).success).toBe(false);
+    expect(schema.safeParse({ kind: ["approval", "question"] }).success).toBe(false);
     expect(schema.safeParse({ assignee: "me" }).success).toBe(false);
     // The two tools' names differ by one word, so the description says which Inbox this reads.
     expect(specFor("dispatch_inbox").description).toContain("envoy_inbox");
@@ -1854,6 +1860,70 @@ describe("dispatchToolSpecs", () => {
       { issue: "DSP-1", version: 2, verdict: "approved", state: "approved" },
     ]) {
       expect(schema.safeParse(args).success, JSON.stringify(args)).toBe(false);
+    }
+  });
+
+  test("dispatch_review takes a project's document by project and artifact, and refuses a project without artifact or beside an issue, naming the owner rule", () => {
+    const schema = schemaFor("dispatch_review");
+    const review = { version: 2, verdict: "approved" };
+
+    expect(schema.safeParse({ project: "DSP", artifact: "runbook-md", ...review }).success).toBe(
+      true
+    );
+    for (const args of [
+      { project: "DSP", ...review },
+      { issue: "DSP-1", project: "DSP", artifact: "runbook-md", ...review },
+      { artifact: "runbook-md", ...review },
+    ]) {
+      const refused = schema.safeParse(args);
+      expect(refused.success, JSON.stringify(args)).toBe(false);
+      expect(
+        refused.error?.issues.map((issue) => issue.message),
+        JSON.stringify(args)
+      ).toEqual([
+        "Exactly one of issue and project is required; with project, artifact names the document.",
+      ]);
+    }
+  });
+
+  // ask_transitions.go refuses an answer of a question with neither a selected option nor a text
+  // Go's strings.TrimSpace leaves something of (400 INVALID_ANSWER); the command refuses it first.
+  test("dispatch_answer takes an ask with options, a text or both, refuses neither, and names the rule", () => {
+    const schema = schemaFor("dispatch_answer");
+    const ask = "7430fab3-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
+
+    for (const answer of [
+      { options: ["Ship"] },
+      { text: "Hold it for the soak." },
+      { options: ["Ship", "Hold"], text: "Ship the web client, hold the daemon." },
+      { options: [], text: "\uFEFF" },
+    ]) {
+      expect(schema.safeParse({ ask, ...answer }).success, JSON.stringify(answer)).toBe(true);
+    }
+    for (const answer of [{}, { options: [] }, { text: "" }, { text: " \n\u0085" }]) {
+      const refused = schema.safeParse({ ask, ...answer });
+      expect(refused.success, JSON.stringify(answer)).toBe(false);
+      expect(
+        refused.error?.issues.map((issue) => issue.message),
+        JSON.stringify(answer)
+      ).toEqual([
+        "An answer gives at least one option or a text: options, the labels of the options it chooses, or text, its own words.",
+      ]);
+    }
+    for (const args of [
+      { options: ["Ship"] },
+      { ask, options: [""] },
+      { ask, options: ["Ship"], selected: ["Ship"] },
+    ]) {
+      expect(schema.safeParse(args).success, JSON.stringify(args)).toBe(false);
+    }
+  });
+
+  test("dispatch_answer preserves an explicitly judged edited_at, including never edited", () => {
+    const schema = schemaFor("dispatch_answer");
+    for (const edited_at of ["2026-11-28T10:00:00Z", "null"]) {
+      const answer = { ask: "7430fab3-1c2d-4e5f-8a9b-0c1d2e3f4a5b", options: ["Ship"], edited_at };
+      expect(schema.parse(answer)).toEqual(answer);
     }
   });
 

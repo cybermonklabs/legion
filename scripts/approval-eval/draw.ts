@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import type { CaseKind, CaseRow } from "./build-corpus";
 import {
   answeredTime,
+  approvalTargetVersion,
   CannotRunError,
   type Corpus,
   cutTime,
@@ -47,6 +48,7 @@ import {
   neverDecide,
   neverDecideDefinition,
 } from "./never-decide";
+import { wordAnswerCounts } from "./owner-eval";
 import { type RenderGuard, renderCase, renderChecked, renderDocument } from "./render";
 import { replayCase } from "./replay";
 import {
@@ -81,16 +83,12 @@ import {
  * corpus draws the same slices. `draw.json` records the key the groups were taken under and how
  * many groups there were, since a later reading of the slices turns on which key was used.
  *
- * Four kinds of case never reach the draw. A question offering fewer than two options cannot be
- * judged as a choice, and a question whose answer names no option cannot be scored against what
- * the person chose, since set equality with an empty answer is nothing an arm could agree with.
  * A case the never-decide rule holds is one the shipped skill would refuse, and a coverage
  * number counting it would be larger than anything the skill can deliver; the counts and the
  * kinds held are printed and written. And a case whose answer from the rule could not be read
  * is left out as well, because a rule about what must not be decided may not decide by
  * accident; those are counted and named too. A draw under a registered read of the reserve
- * applies no never-decide rule, so the last two kinds do not arise in it, and leaves no case of
- * an eligible tree out as either of the first two (below).
+ * applies no never-decide rule.
  *
  * An approval case whose answer names no option stops the whole draw instead: every approval
  * case of this corpus carries the option the person chose, so one that does not is the corpus
@@ -115,15 +113,15 @@ import {
  * the run (the claim's point 9): it reads no backlog roots and puts no case to the rule, so no
  * case is held and none is left out as `rule-unreadable`; no case of an eligible tree is left out
  * as a question no arm can be scored on either, so every eligible tree goes to report whole with
- * every case it holds, and S10's fact check and judges decide never-decide, as they do live.
- * `draw.json` records that the rule was not applied (`neverDecideApplied`), and the claim run and
- * the sha256 of each of the three files of the build it read, `snapshot.json`, `corpus.jsonl` and
- * `trees.json` (`claimRun`), so the next stage of the run (`s10-inputs.ts`) takes only this draw
- * of that build's bytes. Such a draw refuses an `--out` holding another draw's record, one of
- * another claim run or another build, or files and no record (`claimOutRefusal`); into its own
- * claim run's directory over the same build it writes the same files again, the draw being
- * determined by the corpus and the seed. A draw that reads no reserve groups by issue as before,
- * and `draw.json` records that its report slice is no final test.
+ * every case it holds, and the claim's bundle, with its fact check and judges, decides
+ * never-decide, as it does live. `draw.json` records that the rule was not applied
+ * (`neverDecideApplied`), and the claim run and the sha256 of each of the three files of the build
+ * it read, `snapshot.json`, `corpus.jsonl` and `trees.json` (`claimRun`), so the record names the
+ * bytes of the build it was drawn from. Such a draw refuses an `--out` holding another draw's
+ * record, one of another claim run or another build, or files and no record (`claimOutRefusal`);
+ * into its own claim run's directory over the same build it writes the same files again, the draw
+ * being determined by the corpus and the seed. A draw that reads no reserve groups by issue as
+ * before, and `draw.json` records that its report slice is no final test.
  *
  * What is pinned and what is live. The cases are the corpus's, and each document is read at the
  * version the corpus pins, so those are the same bytes on every run. The one live reading is
@@ -444,7 +442,7 @@ const DEVELOPMENT_ORDER: readonly SliceName[] = SLICES.filter((slice) => slice !
  * case of an eligible tree is left out as a question no arm can be scored on, so every case of
  * an eligible tree is drawn. An `eligible` group goes to report whole, whatever report's targets:
  * the final test is every eligible tree, which item 8 lets only never-decide and the run's own
- * (c) and (d) narrow, never-decide being S10's own to decide in the claim, and the reserve is
+ * (c) and (d) narrow, never-decide being the claim's bundle's own to decide, and the reserve is
  * read once, so a tree sent elsewhere for want of room would be lost to it. Every other group
  * skips report, and its questions no arm can be scored on are left out as outside a read. The
  * reserved cases that went to another slice are named in `finalTest.heldOutsideReport`, each
@@ -525,20 +523,19 @@ export function drawSlices(
       leaveOut(row, "rule-unreadable", `the never-decide answer could not be read: ${hold.fault}`);
       continue;
     }
-    if (row.kind === "question" && row.options.length < LEAST_OPTIONS) {
+    if (row.kind === "question" && row.options.length < LEAST_OPTIONS && !row.words?.trim()) {
       leaveOut(
         row,
         "too-few-options",
-        `a question offering ${row.options.length} options cannot be judged as a choice`
+        `a question offering ${row.options.length} options has no owner words to score`
       );
       continue;
     }
-    if (row.kind === "question" && row.selected.length === 0) {
+    if (row.kind === "question" && row.selected.length === 0 && !row.words?.trim()) {
       leaveOut(
         row,
         "no-option-chosen",
-        "a question the person answered with no option cannot be scored by set equality with " +
-          "what they chose"
+        "a question answered with neither an option nor words has no answer to score"
       );
       continue;
     }
@@ -788,7 +785,10 @@ async function drawCaseOf(
                 row,
                 issue,
                 documentId: first?.artifactId ?? null,
-                documentVersion: first?.requestedVersion ?? null,
+                documentVersion:
+                  row.kind === "approval" && first !== null
+                    ? approvalTargetVersion(first)
+                    : (first?.requestedVersion ?? null),
               },
               rule.options
             ),
@@ -1079,8 +1079,8 @@ async function claimModeOf(
   );
   const left = new Set(beforeCut.map((row) => row.caseId));
   console.log(
-    "the rule          not applied: under a registered read, S10's fact check and judges " +
-      "decide never-decide"
+    "the rule          not applied: under a registered read, the claim's bundle, with its " +
+      "fact check and judges, decides never-decide"
   );
   return {
     kind: "claim",
@@ -1250,8 +1250,9 @@ async function draw(flags: Flags, options: DrawOptions): Promise<number> {
   // Only a registered read opens the reserve (`readCorpus`), so a corpus read under one is the
   // claim's: it groups by tree joined over near-duplicate evidence, its report slice is the final
   // test item 6 allows, and it applies no never-decide rule (the claim's point 9), which reads
-  // Dispatch as it stands at the run: S10's fact check and judges decide never-decide over the
-  // final test, as they decide it live, so it reads no backlog roots and asks no model.
+  // Dispatch as it stands at the run: the claim's bundle, with its fact check and judges, decides
+  // never-decide over the final test, as it decides it live, so it reads no backlog roots and asks
+  // no model.
   const readUnder = corpus.reserve.readUnder;
   const mode =
     readUnder === null
@@ -1261,6 +1262,16 @@ async function draw(flags: Flags, options: DrawOptions): Promise<number> {
   console.log("");
   console.log(countsTable(drawn));
   console.log("");
+  const wordAnswers = Object.fromEntries(
+    SLICES.map((slice) => {
+      const ids = new Set(drawn.slices[slice]);
+      return [slice, wordAnswerCounts(corpus.rows.filter((row) => ids.has(row.caseId)))];
+    })
+  );
+  for (const [slice, counts] of Object.entries(wordAnswers))
+    console.log(
+      `${slice}: word-labelled questions ${counts.either}; no selected option ${counts.noOption}; fewer than two offered ${counts.fewerThanTwoOptions}`
+    );
   console.log(
     `groups            ${drawn.groupCount} under the key ${drawn.groupKey}, of which ` +
       `${drawn.groups.approval} hold an approval case and ${drawn.groups.question} a question`
@@ -1320,6 +1331,7 @@ async function draw(flags: Flags, options: DrawOptions): Promise<number> {
     seed,
     targets: drawn.targets,
     counts: drawn.counts,
+    wordAnswers,
     groupKey: drawn.groupKey,
     groupCount: drawn.groupCount,
     groups: drawn.groups,

@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  The plugin no longer ships `claude-envoy:approval-review`; `claude-envoy:owner-proxy` takes its
+  place.
+time: 2026-11-29T07:39:00Z
+custom:
+    Issue: pr6242

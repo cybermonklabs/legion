@@ -405,6 +405,81 @@ describe("dispatch result --project, as a CI job writes it", () => {
     }).toEqual({ broker: 0, runner: 0, sent: [[`DPoP ${PLACEHOLDER}`, null]] });
   });
 
+  // `--token-file` gives the call its one credential on every command, a job's result included:
+  // the file's bearer goes to DISPATCH_URL in the placeholder's place, and Dispatch judges it.
+  test("--token-file is the write's credential in place of the placeholder, and nothing is traded", async () => {
+    const owner = fixtureSecret("owner");
+    const tokenFile = join(stateDir, "owner-token");
+    writeFileSync(tokenFile, `${owner}\n`);
+    const { code, stdout, stderr } = await runJob(
+      [...record, "--token-file", tokenFile],
+      jobEnvironment()
+    );
+    expect({ code, stderr }, stdout).toEqual({ code: 0, stderr: "" });
+    expect(JSON.parse(stdout)).toEqual(stored);
+    expect(stdout).not.toContain(owner);
+    expect({
+      broker: trades.length,
+      runner: runnerAsked.length,
+      sent: written.map((seen) => [seen.method, seen.path, seen.authorization, seen.dpop]),
+    }).toEqual({
+      broker: 0,
+      runner: 0,
+      sent: [["POST", "/api/v1/projects/ACME/results", `Bearer ${owner}`, null]],
+    });
+  });
+
+  // A job's dry run with `--token-file` reads that file as its call does: one the call refuses,
+  // missing or blank, the dry run refuses alike, exit 2, with the same line, sending nothing.
+  test("a dry run with a --token-file that is missing or blank is refused as its call is, exit 2, and sends nothing", async () => {
+    const missing = join(stateDir, "missing");
+    const blank = join(stateDir, "blank");
+    writeFileSync(blank, "  \n");
+    const cases = [
+      [missing, "could not be read (ENOENT)"],
+      [blank, "is empty"],
+    ] as const;
+    const seen: { argv: string; code: number; stdout: string; stderr: string }[] = [];
+    const wanted: typeof seen = [];
+    for (const [file, why] of cases) {
+      const line = `dispatch: --token-file ${JSON.stringify(file)} names a file that ${why}\n`;
+      for (const dryRun of [[], ["--dry-run"]]) {
+        const argv = [...record, "--token-file", file, ...dryRun];
+        const { code, stdout, stderr } = await runJob(argv, jobEnvironment());
+        seen.push({ argv: argv.join(" "), code, stdout, stderr });
+        wanted.push({ argv: argv.join(" "), code: 2, stdout: line, stderr: "" });
+      }
+    }
+    expect(seen).toEqual(wanted);
+    sentNothing();
+  });
+
+  // A dry run whose file gives a credential names the file and the server on stderr, in the
+  // runner log's printable form, never the token, and prints the arguments alone on stdout, as the
+  // dry run without the flag does. That one still reads no credential: it passes with no
+  // placeholder, and names none.
+  test("a dry run with a usable --token-file names the file and the server on stderr, never the token, and sends nothing", async () => {
+    const owner = fixtureSecret("owner");
+    // The name holds a "##[", which the runner would read as a workflow command.
+    const tokenFile = join(stateDir, "owner##[token");
+    writeFileSync(tokenFile, `${owner}\n`);
+    const { DISPATCH_RESULTS_TOKEN: _placeholder, ...none } = jobEnvironment();
+    const plain = await runJob([...record, "--dry-run"], none);
+    expect({ code: plain.code, stderr: plain.stderr }, plain.stdout).toEqual({
+      code: 0,
+      stderr: "",
+    });
+
+    const flagged = await runJob([...record, "--token-file", tokenFile, "--dry-run"], none);
+    expect(flagged.code, flagged.stdout).toBe(0);
+    expect(flagged.stdout).toBe(plain.stdout);
+    expect(flagged.stderr).toBe(
+      `This call's credential: the bearer in --token-file ${JSON.stringify(tokenFile).replace("##[", "##\\x5b")}, sent to ${dispatchUrl}\n`
+    );
+    expect(`${flagged.stdout}${flagged.stderr}`).not.toContain(owner);
+    sentNothing();
+  });
+
   test("a refusal names no credential either", async () => {
     const refusal = `The files of .dispatch/spec at ${SPEC_COMMIT} hold no check p-9.`;
     dispatchAnswer = () =>

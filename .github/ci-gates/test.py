@@ -47,7 +47,7 @@ GATE = gate("test", "test", runs=[
     ("scripts/approval-eval/**", at("test", "Test the approval-eval statistics")),
     ("scripts/search-measure/**", f"{at('test', 'Test the search-measure helpers')}: pg_test.py imports pg.py; stream_test.py imports harvest.py, load_fixture.py, corpus.py, dispatch_read.py and pg.py"),
     (f"{ENVOY}/scripts/fixtures/pg-url.json", f"{at('test', 'Test the search-measure helpers')}: `scripts/search-measure/pg_test.py#CORPUS` reads it"),
-    ("skills/approval-review/references/never-decide.md",
+    ("skills/owner-proxy/references/never-decide.md",
      f"{at('test', 'Test the approval-eval statistics')}: `scripts/approval-eval/never-decide.ts#neverDecideDefinition` reads "
      "it, through `scripts/approval-eval/refusals.ts#refusalRun`, which `scripts/approval-eval/__tests__/refusals.test.ts#the refusal run` runs"),
     (f"{FIX}/daemon-api/**", "`scripts/e2e/lib/stage4b-boot-capabilities.test.ts#fixture`"),
@@ -74,4 +74,5 @@ GATE = gate("test", "test", runs=[
                                     "reads that row's two sources"),
 ) + envoy_client_dep("`scripts/e2e/lib/nats-stream.ts#natsAuthOptions`, `scripts/e2e/lib/operator-dispatch.ts#sessionDispatchSettings`, "
                      "`scripts/e2e/lib/envoy-bridge.ts#natsAuthOptions`; `scripts/dispatch/ask-census.ts#DispatchClient`")
-  + setup_go("test", f"{DAEMON}/go.mod") + bun_job("test") + bun_test_run("test", "Test the Dispatch census script"))
+  + setup_go("test", f"{DAEMON}/go.mod") + install_jj("test")
+  + bun_job("test") + bun_test_run("test", "Test the Dispatch census script"))

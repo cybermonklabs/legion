@@ -24,6 +24,7 @@
  * answer: the answer types are generated from the OpenAPI document as TypeScript types alone.
  */
 import {
+  ActorActSchema,
   ArchitectureSourceSchema,
   artifactFields,
   askFields,
@@ -265,6 +266,28 @@ export const WRITE_ROWS = {
   resolveAsk: z.looseObject({
     ...ask,
     resolution: z.looseObject({ reason: z.string() }).optional(),
+  }),
+  /** An answer as `answerCommand` reads it: the answer Dispatch recorded, which the route answers
+   *  as null on an ask with none, and prints in place of what the call sent where it holds one.
+   *  The route's state and scopes are strings, and its session_proven is boolean, unlike the
+   *  closed written-event enums and true-only mark. The row keeps unknown act members too. */
+  answerAsk: z.looseObject({
+    ...ask,
+    state: z.string(),
+    answer: z
+      .looseObject({
+        user: z.string(),
+        selected: z.array(z.string()).nullable(),
+        text: z.string().nullable(),
+        act: z
+          .looseObject({
+            ...ActorActSchema.unwrap().shape,
+            session_proven: z.boolean().optional(),
+            scopes: z.array(z.string()).optional(),
+          })
+          .optional(),
+      })
+      .nullable(),
   }),
   createProject: z.looseObject({
     key: z.string(),

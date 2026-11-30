@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `dispatch answer --ask <id> [--option <label>]... [--text <words> | --text-file <path>]` answers an
+  open ask in the name of the person the credential names, as that person's answer on the ask's
+  card does. Where AskGate is on in block mode, the CLI requires its review marker. The command
+  reads the ask first and sends the `edited_at` it read, so an ask edited after that read is refused
+  `409 ASK_EDITED`, nothing is recorded, and the command names the `dispatch read --ref` that reads
+  it again; an approval request is refused before any write, naming the `dispatch review` that
+  answers it. `DispatchClient.answerAsk` posts the answer.
+time: 2026-11-29T07:39:32Z
+custom:
+    Issue: pr6242

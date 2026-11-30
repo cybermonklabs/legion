@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { parseArgs } from "node:util";
 import type { ApprovalDocument, CaseRow } from "./build-corpus";
 import {
+  approvalTargetVersion,
   CannotRunError,
   CorpusError,
   newSeed,
@@ -22,10 +23,10 @@ import {
 /**
  * Builds one case of a corpus as the person saw it when they answered, and prints it.
  *
- * What the person saw is the version the ask asked about, never the document as it stands now:
- * every document of the case is read at its `requestedVersion` from
- * `GET /api/v1/artifacts/{artifact id}/versions/{version}`, which answers that version's own
- * `markdown`, `size`, `sha256` and `created_at`. Measured against this server, that `size` is
+ * An approval targets its recorded active `version`, falling back to `requestedVersion` only
+ * when no active version was recorded. Question links retain their named/selected version
+ * distinction. `GET /api/v1/artifacts/{artifact id}/versions/{version}` answers that version's
+ * own `markdown`, `size`, `sha256` and `created_at`. Measured against this server, that `size` is
  * the byte length of that `markdown` and that `sha256` is its SHA-256, so the figures printed
  * here are taken from the markdown itself and say the same thing.
  *
@@ -70,9 +71,9 @@ interface Flags {
 export interface ReplayedDocument {
   name: string | null;
   artifactId: string | null;
-  /** The version the document stood at when the ask was written, as the corpus holds it. */
+  /** The source snapshot's version; for question links, the selected historical version. */
   version: number | null;
-  /** The version the ask asked about, which is the one read back. */
+  /** Approval: the last version handed to the reviewer. Question: the named or selected version. */
   requestedVersion: number | null;
   /** The markdown of that version, or null when it could not be read. */
   markdown: string | null;
@@ -85,6 +86,9 @@ export interface ReplayedDocument {
   summary: string | null;
   /** Why there is no markdown: the route's refusal, with its status. */
   refusal: string | null;
+  /** An uploaded artifact is recorded but its bytes are not replayed as a document. */
+  omittedKind?: "image" | "file";
+  selection?: "named" | "latest-before-answer" | "latest-approved-before-cut";
 }
 
 /** One case as the person saw it: the row the build wrote, and the documents it pointed at. */
@@ -95,18 +99,131 @@ export interface ReplayedCase {
   complete: boolean;
 }
 
+interface ApprovedDocumentSelection {
+  documents: readonly ReplayedDocument[];
+  artifactIds: readonly string[];
+}
+
 /**
- * One case of a corpus as the person saw it, as a value. Every document of the case's approval
- * block is read at the version the ask asked about; a question case has no document and is
- * complete as it stands.
+ * One case as the person saw it. Approvals use the requested version; questions use a named
+ * pre-answer version, or the newest version strictly before the answer when none qualifies.
  */
-export async function replayCase(row: CaseRow, config?: DispatchConfig): Promise<ReplayedCase> {
-  const resolved = config ?? (await dispatchConfig());
+export async function replayCase(
+  row: CaseRow,
+  config?: DispatchConfig,
+  source?: (path: string) => Promise<unknown>,
+  approvedDocuments?: ApprovedDocumentSelection
+): Promise<ReplayedCase> {
+  let read = source;
+  if (!read) {
+    const resolved = config ?? (await dispatchConfig());
+    read = (path) => readJson<unknown>(path, resolved);
+  }
   const documents: ReplayedDocument[] = [];
   for (const document of row.approval?.documents ?? []) {
-    documents.push(await replayDocument(document, resolved));
+    documents.push(beforeAnswer(await replayDocument(document, read), row));
   }
+  if (row.kind === "question")
+    documents.push(...(await questionDocuments(row, read, approvedDocuments)));
   return { row, documents, complete: documents.every((one) => one.refusal === null) };
+}
+
+function beforeAnswer(document: ReplayedDocument, row: CaseRow): ReplayedDocument {
+  if (
+    !document.omittedKind &&
+    !document.refusal &&
+    (!document.versionCreatedAt ||
+      !Number.isFinite(Date.parse(document.versionCreatedAt)) ||
+      Date.parse(document.versionCreatedAt) >= Date.parse(row.answeredAt))
+  ) {
+    document.refusal = `${row.kind === "approval" ? "Approval" : "Question"} ${row.caseId}: document is not strictly before the answer`;
+    document.markdown = null;
+  }
+  return document;
+}
+
+async function questionDocuments(
+  row: CaseRow,
+  read: (path: string) => Promise<unknown>,
+  approvedDocuments?: ApprovedDocumentSelection
+): Promise<ReplayedDocument[]> {
+  const paths = new Map<string, { path: string; named: number | null }>();
+  const add = (path: string, named: number | null = null) =>
+    paths.set(`${path}@${named ?? "latest"}`, { path, named });
+  if (row.questionArtifactId)
+    add(`/api/v1/artifacts/${encodeURIComponent(row.questionArtifactId)}`);
+  for (const match of (row.question ?? "").matchAll(
+    /dispatch:\/\/([A-Z][A-Z0-9]+-\d+)\/(?:artifact\/([^\s)\]<>"'`\\&{}]+)|(spec)\b(?:@v\d+)?(?:#[^\s)\]<>"'`\\&{}]+)?)/g
+  )) {
+    const link = match[0].replace(/[.,;:]+$/, "");
+    const pin = /@v(\d+)(?:#|$)/.exec(link) ?? /@v(\d+)$/.exec(link);
+    const named = pin ? Number(pin[1]) : null;
+    if (match[2])
+      add(
+        `/api/v1/issues/${match[1]}/artifacts/${encodeURIComponent(
+          match[2]
+            .split("#")[0]
+            .replace(/[.,;:]+$/, "")
+            .replace(/@v\d+$/, "")
+        )}`,
+        named
+      );
+    else {
+      const artifacts = await read(`/api/v1/issues/${match[1]}/artifacts`);
+      const primary = (Array.isArray(artifacts) ? artifacts : [])
+        .map(recordOf)
+        .find(
+          (artifact) => artifact?.primary === true || /^spec(?:\.md)?$/.test(String(artifact?.name))
+        );
+      if (!primary || !stringOf(primary.id))
+        throw new Error(`Question ${row.caseId}: no primary document for ${match[0]}`);
+      add(`/api/v1/artifacts/${encodeURIComponent(String(primary.id))}`, named);
+    }
+  }
+  const documents = [...(approvedDocuments?.documents ?? [])];
+  const seen = new Set(approvedDocuments?.artifactIds ?? []);
+  const metadata = new Map<string, Record<string, unknown> | null>();
+  for (const { path, named } of paths.values()) {
+    if (!metadata.has(path)) metadata.set(path, recordOf(await read(path)));
+    const artifact = metadata.get(path);
+    const id = stringOf(artifact?.id);
+    if (!id) throw new Error(`Question ${row.caseId}: no artifact at ${path}`);
+    const versions = (Array.isArray(artifact?.versions) ? artifact.versions : []).map(recordOf);
+    const before = versions.filter(
+      (version) =>
+        typeof version?.number === "number" &&
+        typeof version.created_at === "string" &&
+        Date.parse(version.created_at) < Date.parse(row.answeredAt)
+    );
+    before.sort(
+      (left, right) =>
+        Date.parse(String(right?.created_at)) - Date.parse(String(left?.created_at)) ||
+        Number(right?.number) - Number(left?.number)
+    );
+    const pinned = named === null ? undefined : before.find((version) => version?.number === named);
+    const version = pinned?.number ?? before[0]?.number;
+    const identity = approvedDocuments
+      ? id
+      : artifact?.kind === "image" || artifact?.kind === "file"
+        ? id
+        : `${id}:${version}:${named}`;
+    if (seen.has(identity)) continue;
+    seen.add(identity);
+    const document = await replayDocument(
+      {
+        artifactId: id,
+        name: stringOf(artifact?.name),
+        version: typeof version === "number" ? version : null,
+        requestedVersion: typeof version === "number" ? version : null,
+      },
+      read,
+      artifact
+    );
+    document.requestedVersion = named ?? document.requestedVersion;
+    if (!document.omittedKind) document.selection = pinned ? "named" : "latest-before-answer";
+    documents.push(beforeAnswer(document, row));
+  }
+  return documents;
 }
 
 /** One document version as its route answered it: its record and markdown, or why none. */
@@ -117,18 +234,25 @@ export type VersionRead =
 /**
  * One document version, `GET /api/v1/artifacts/{id}/versions/{version}`: the version's own record
  * and its markdown, or, where the route refuses the read or answers no markdown, why there is
- * none. Every reader of a version in this directory reads it here (`replayCase`, and
- * `s10-inputs.ts`, which checks the record's `sha256` against the markdown).
+ * none. Every reader of a version in this directory reads it here (`replayCase`).
  */
 export async function readVersion(
   artifactId: string,
   version: number,
   config: DispatchConfig
 ): Promise<VersionRead> {
+  return readVersionWith(artifactId, version, (path) => readJson<unknown>(path, config));
+}
+
+export async function readVersionWith(
+  artifactId: string,
+  version: number,
+  read: (path: string) => Promise<unknown>
+): Promise<VersionRead> {
   const path = `/api/v1/artifacts/${encodeURIComponent(artifactId)}/versions/${version}`;
   let body: unknown;
   try {
-    body = await readJson<unknown>(path, config);
+    body = await read(path);
   } catch (error) {
     if (!(error instanceof DispatchRefusedError)) throw error;
     return { path, refusal: `${error.status} on GET ${path}` };
@@ -141,10 +265,12 @@ export async function readVersion(
   return { path, markdown, version: record };
 }
 
-async function replayDocument(
+export async function replayDocument(
   document: ApprovalDocument,
-  config: DispatchConfig
+  source: (path: string) => Promise<unknown>,
+  artifact?: Record<string, unknown> | null
 ): Promise<ReplayedDocument> {
+  const target = approvalTargetVersion(document);
   const unread: ReplayedDocument = {
     name: document.name,
     artifactId: document.artifactId,
@@ -158,10 +284,27 @@ async function replayDocument(
     summary: null,
     refusal: null,
   };
-  if (document.artifactId === null || document.requestedVersion === null) {
+  let metadata = artifact;
+  if (!metadata && document.artifactId !== null) {
+    const path = `/api/v1/artifacts/${encodeURIComponent(document.artifactId)}`;
+    try {
+      metadata = recordOf(await source(path));
+    } catch (error) {
+      if (error instanceof DispatchRefusedError)
+        return { ...unread, refusal: `${error.status} on GET ${path}` };
+      throw error;
+    }
+  }
+  if (metadata?.kind === "image" || metadata?.kind === "file")
+    return {
+      ...unread,
+      name: document.name ?? stringOf(metadata.name),
+      omittedKind: metadata.kind,
+    };
+  if (document.artifactId === null || target === null) {
     return { ...unread, refusal: "the case names no artifact and version for this document" };
   }
-  const read = await readVersion(document.artifactId, document.requestedVersion, config);
+  const read = await readVersionWith(document.artifactId, target, source);
   if ("refusal" in read) return { ...unread, refusal: read.refusal };
   const { markdown, version } = read;
   return {
@@ -238,9 +381,19 @@ function documentLines(
     "",
     `document ${at} of ${of}: ${document.name ?? "unnamed"}`,
     field("artifact", document.artifactId),
-    field("version when asked", document.version),
+    field(document.selection ? "replayed version" : "version when asked", document.version),
     field("requested version", document.requestedVersion),
+    field("version selection", document.selection ?? null),
   ];
+  if (document.omittedKind) {
+    lines.push(
+      field(
+        "omitted",
+        `${document.name ?? "unnamed"}: ${document.omittedKind} artifact, not included`
+      )
+    );
+    return lines;
+  }
   if (document.refusal !== null || document.markdown === null) {
     lines.push(field("refused", document.refusal ?? "the version could not be read"));
     lines.push("  no record of what the person saw for this document");

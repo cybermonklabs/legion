@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `dispatch_answer` accepts optional `edited_at`: the judged ask's timestamp, or the literal `null`
+  for an ask never edited. The command sends it as the answer route's `expected_edited_at`.
+  `dispatch_inbox` accepts optional `kind`, restricted to `approval` or `question`.
+time: 2026-11-30T04:26:25Z
+custom:
+    Issue: pr6242

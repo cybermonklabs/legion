@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `dispatch answer --edited-at <timestamp>` binds an answer to the ask revision the caller judged.
+  Use `--edited-at null` for an ask never edited. Dispatch refuses a different revision with
+  `409 ASK_EDITED` and records no answer. Without the flag, the command uses its own read.
+  The value must be an RFC 3339 timestamp or the literal `null`.
+  Invalid values exit 2 before any Dispatch read or write.
+  `dispatch inbox --kind approval|question` returns only asks of that kind. An unknown kind exits 2
+  and names both accepted values. Without the flag, the command lists both kinds.
+time: 2026-11-30T04:26:25Z
+custom:
+    Issue: pr6242

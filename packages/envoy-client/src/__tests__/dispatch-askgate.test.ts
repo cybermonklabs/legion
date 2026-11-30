@@ -697,6 +697,24 @@ describe("AskGate at the dispatch CLI", () => {
     expect(posts).toHaveLength(0);
   });
 
+  // An answer records a person's answer in their name, so the CLI asks for a marker for it as it
+  // does for a comment, and refuses it before its read of the ask: before any request.
+  test("an answer is gated, refused before any request, where with no record it reaches Dispatch", async () => {
+    const ask = "eeeeeeee-0000-4000-8000-000000000050";
+    const answer = ["answer", "--ask", ask, "--option", "Ship", "--text", "Ship it Friday."];
+    // The control: with no live record the same call is sent, its read of the ask first.
+    await run(answer);
+    expect(posts.map((post) => `${post.method} ${post.path}`)).toContain(`GET /api/v1/asks/${ask}`);
+    posts.length = 0;
+    writeRecord();
+    for (const argv of [answer, ["answer", "--ask", ask, "--text", "Hold for the soak."]]) {
+      const { code, stdout } = await run(argv);
+      expect(code).toBe(1);
+      expect(stdout).toStartWith("dispatch answer was not called: AskGate is on");
+    }
+    expect(posts).toHaveLength(0);
+  });
+
   test("a record that cannot be read, or that names a missing store, is a refusal naming the cause", async () => {
     const self = { pid: process.pid, start: startOf(process.pid) };
     const file = ownerFile("ses-1", self);

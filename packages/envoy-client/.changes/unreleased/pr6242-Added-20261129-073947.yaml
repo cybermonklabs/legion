@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `dispatch review --project <KEY> --artifact <document> --version <N> --verdict <verdict>` reviews
+  a project's document, resolved as `dispatch doc-read` resolves it. The command takes exactly one
+  of `--issue` and `--project`, and `--artifact` with `--project`, and refuses any other call with
+  exit 2 before it sends anything.
+time: 2026-11-29T07:39:47Z
+custom:
+    Issue: pr6242
