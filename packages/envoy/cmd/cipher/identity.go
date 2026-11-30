@@ -187,7 +187,7 @@ func freshMarker(clk clock.Clock, dir string) bool {
 // launcherKeyDir reports whether dir is a launcher's key dir, which puts the process that reads
 // it inside a session: dir holds a key.pem with no machine-session marker beside it, or a fresh
 // enrollment.pending (freshMarker, on clk) while the launcher is still enrolling it. A key.pem
-// with the marker is a machine's own session that a client before #4143 left there, not a
+// with the marker is a machine's own session that an older client left there, not a
 // launcher's key, so it puts no process inside a session. identity and grant revoke both read the
 // key dir by this rule.
 func launcherKeyDir(clk clock.Clock, dir string) bool {

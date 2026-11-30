@@ -2,11 +2,10 @@
 //go:build linux
 
 // `agent-secrets enroll --helper` against a real helper and a real broker (ciphertest.NewRig)
-// that is slow to answer. The row holds the defect of a helper from before the broker-call bound:
-// that helper gave itself 5 s to write its answer, so when the broker answered after those 5 s
-// (8 s here) it could not write the answer and closed the connection without one, while the
-// broker made the enrollment the client was never told about. Linux-only for the real helper's
-// pidfd pinning.
+// that is slow to answer. The row holds this defect: a helper that gives itself less time to write
+// its answer than the broker takes to answer (8 s here) closes the connection with no answer,
+// while the broker makes an enrollment that the client is never told about. Linux-only for the
+// real helper's pidfd pinning.
 package main
 
 import (

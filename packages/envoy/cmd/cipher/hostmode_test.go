@@ -642,7 +642,7 @@ func TestIdentity(t *testing.T) {
 // it (runIdentityCase), it answers the row's exit code while a broker that names an exchange
 // audience and a metadata server both stand by, and neither is asked anything: it reads neither
 // the sign-in, nor the machine cache, nor the network. A process holding only a machine session,
-// in the machine cache or in the key dir where a client before #4143 kept one, answers 1.
+// in the machine cache or in the key dir where an older client kept one, answers 1.
 func TestIdentityWithoutSourceAsksNothing(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:664).
 	cases := append(identityCases(),

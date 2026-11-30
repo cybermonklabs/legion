@@ -200,8 +200,9 @@ const (
 // machine@example.iam.gserviceaccount.com) as email says, and holds every other request open
 // until release is called or the test ends. Before it holds a request it reports the request's
 // path on the channel it answers, which has room for more requests than a sign-in makes here
-// (each path at most once), so the report never holds the handler up. release lets every held
-// request go and every later one through at once, as an answer that is not Google's.
+// (each path at most once); the report gives way to release and to the request's end, so a full
+// channel never holds the handler past either. release lets every held request go and every later
+// one through at once, as an answer that is not Google's.
 func StartPartialMetadataServer(t *testing.T, token, email MetadataAnswer) (*MetadataServer, <-chan string, func()) {
 	t.Helper()
 	m := &MetadataServer{requests: map[string]int{}}
@@ -218,7 +219,13 @@ func StartPartialMetadataServer(t *testing.T, token, email MetadataAnswer) (*Met
 		}
 		switch answer {
 		case AnswerHeld:
-			holding <- r.URL.Path
+			select {
+			case holding <- r.URL.Path:
+			case <-held:
+				return
+			case <-r.Context().Done():
+				return
+			}
 			select {
 			case <-held:
 			case <-r.Context().Done():
