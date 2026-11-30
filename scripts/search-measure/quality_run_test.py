@@ -161,6 +161,33 @@ class RunnerTest(unittest.TestCase):
                          ["RemoteDisconnected", "HTTPError 429"])
         self.assertEqual(run.lines[0]["results"], [])
 
+    def test_a_last_try_that_is_not_a_5xx_stops_the_run_and_names_the_query(self):
+        # SC2 of INFRA-6680's spec v11: only a 5xx answer counts as a failed search. A 4xx answer,
+        # a redirect or a transport error on the last try is a fault of the run, such as an expired
+        # token: the run stops there and names the query by its id, never by its text.
+        third = {"id": "Q3", "text": "a crate", "filters": {}}
+        for last in (401, 404, 429, 302, None):
+            with self.subTest(last=last):
+                self.server.requests.clear()
+                write_rows(self.set_path, self.meta, self.a, self.b, third)
+                self.server.answers = [(200, {"results": []}), (503, {}), (last, {}),
+                                       (200, {"results": []}), (200, {"results": []})]
+                with self.assertRaisesRegex(Exception, r"\bQ2\b") as stopped:
+                    run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out, retry_wait_s=0)
+                self.assertNotIn("a box", str(stopped.exception))
+                self.assertEqual([row[2]["q"] for row in self.server.requests],
+                                 [["find a parcel"], ["a box"], ["a box"]], "the run went on past the stop")
+
+    def test_a_query_that_answered_5xx_on_both_tries_is_kept_and_the_run_goes_on(self):
+        # The boundary of the rule above: a 5xx on both tries is a failed search, scored as an empty
+        # answer, and the next query is still sent.
+        write_rows(self.set_path, self.meta, self.a, self.b)
+        self.server.answers = [(503, {}), (500, {}), (200, {"results": [{"id": "ACME-1", "kind": "issue"}]})]
+        run = run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out, retry_wait_s=0)
+        self.assertEqual([row["status"] for row in run.lines[0]["requests"]], [503, 500])
+        self.assertEqual(run.lines[0]["results"], [])
+        self.assertEqual([row["id"] for row in run.lines[1]["results"]], ["ACME-1"])
+
     def test_cli_keyword_mode(self):
         write_rows(self.set_path, self.meta, self.a)
         self.server.answers = [(200, {"results": []})]
