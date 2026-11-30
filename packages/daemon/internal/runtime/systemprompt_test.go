@@ -1,12 +1,16 @@
 package runtime
 
 import (
+	"bytes"
 	"errors"
+	"flag"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+var updateGolden = flag.Bool("update", false, "rewrite the prompt goldens this package pins")
 
 // writePromptFiles writes each name's text under dir and returns the paths, in the order given.
 func writePromptFiles(t *testing.T, dir string, files ...[2]string) []string {
@@ -60,6 +64,89 @@ func TestComposePrompt(t *testing.T) {
 		!strings.HasPrefix(err.Error(), "prompt file: ") {
 		t.Errorf("ComposePrompt over a missing role prompt = %v, want the prompt file's own error", err)
 	}
+}
+
+// The appended prompt files of INFRA-6536's resume rows
+// (packages/pi-legion/extensions/infra-6536-resume-prefix-omp.test.ts), each the daemon's own
+// output: what ComposePrompt makes for a root architect's launch from the synthetic role files and
+// deployment instructions under testdata/resume-prompt, once for the first launch and once for
+// each relaunch whose files changed one section, the deployment instructions' or the role
+// prompt's. Each is testdata/resume-prompt/golden/<launch>.md, which -update writes and each row
+// hands Oh My Pi as the launch's `--append-system-prompt` file. A relaunch differs from the first
+// launch only where its changed file does: the first launch's text holds the unchanged file's text
+// once, and that text replaced by the changed file's is the relaunch's.
+func TestComposePromptResumeGoldens(t *testing.T) {
+	dir := filepath.Join("testdata", "resume-prompt")
+	in := func(name string) string { return filepath.Join(dir, name) }
+	// The rows' pane's role topic: `runLegionPane`'s claim token for its name, issue and role.
+	first := PromptParts{
+		RolePromptPaths:            []string{in("role-common.md"), in("role-architect.md")},
+		Addressing:                 "Legion addressing: your role topic is `notifications.role.legion-resume-resume-1-architect`.",
+		DeploymentInstructionsPath: in("deployment.md"),
+	}
+	deployment := first
+	deployment.DeploymentInstructionsPath = in("deployment-changed.md")
+	role := first
+	role.RolePromptPaths = []string{in("role-common.md"), in("role-architect-changed.md")}
+	base := composeGolden(t, "launch", first)
+	for _, tc := range []struct {
+		golden        string
+		parts         PromptParts
+		before, after string
+	}{
+		{"relaunch-deployment-section", deployment, "deployment.md", "deployment-changed.md"},
+		{"relaunch-role-section", role, "role-architect.md", "role-architect-changed.md"},
+	} {
+		t.Run(tc.golden, func(t *testing.T) {
+			got := composeGolden(t, tc.golden, tc.parts)
+			was, now := trimmedFile(t, in(tc.before)), trimmedFile(t, in(tc.after))
+			if strings.Count(base, was) != 1 {
+				t.Fatalf("the first launch's text holds %s's text %d times, want once", tc.before, strings.Count(base, was))
+			}
+			if want := strings.Replace(base, was, now, 1); got != want {
+				t.Errorf("the relaunch over %s composes\n%q\nwant the first launch's text with %s's in place of %s's:\n%q", tc.after, got, tc.after, tc.before, want)
+			}
+		})
+	}
+}
+
+// composeGolden composes parts and compares the text with testdata/resume-prompt/golden/<name>.md,
+// or writes it there under -update, and returns it.
+func composeGolden(t *testing.T, name string, parts PromptParts) string {
+	t.Helper()
+	text, err := ComposePrompt(parts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join("testdata", "resume-prompt", "golden", name+".md")
+	if *updateGolden {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read golden (run `go test ./internal/runtime/ -run '^TestComposePromptResumeGoldens$' -update`): %v", err)
+	}
+	if !bytes.Equal([]byte(text), want) {
+		t.Fatalf("%s is stale\n got: %q\nwant: %q", path, text, want)
+	}
+	return text
+}
+
+// trimmedFile is the text ComposePrompt takes from the file at path: its bytes without their
+// trailing newlines.
+func trimmedFile(t *testing.T, path string) string {
+	t.Helper()
+	text, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimRight(string(text), "\n")
 }
 
 // A claim's prompt file is its own under the secrets directory, so the daemon prunes it with the

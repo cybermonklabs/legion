@@ -198,6 +198,28 @@ test("a cache_control marker that moved to another block is no difference", () =
   expect(difference(previous, next)).toBeUndefined();
 });
 
+test("a message's string content is the one text block it stands for", () => {
+  const system = [{ ...PERSONA, ...MARK }, DATE];
+  // The host sends a user message as a text block while it carries the breakpoint, and as a string
+  // once the breakpoint has moved on.
+  const previous = request(system, [userMessage("First question.", true)]);
+  const next = request(system, [
+    { role: "user", content: "First question." },
+    assistantMessage("An answer."),
+    userMessage("Next.", true),
+  ]);
+  expect(difference(previous, next)).toBeUndefined();
+  // Another text still differs at its first changed byte, counted in the text block it stands
+  // for: 77 + 63 + 45 bytes, then the 50 the two messages share:
+  // {"role":"user","content":[{"type":"text","text":"F
+  const fresh = request(system, [{ role: "user", content: "Fresh question." }]);
+  expect(firstRequestDifference(previous, fresh)).toEqual({
+    offset: 235,
+    part: "messages",
+    block: 0,
+  });
+});
+
 const profiles = temporaryDirectories("omp-harness-profile-");
 
 test("a reasoning stand-in's models.yml row reasons with explicit adaptive thinking", async () => {

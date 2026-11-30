@@ -136,8 +136,9 @@ interface CacheItem {
 }
 
 /** The items of a Messages request body in cache order, each serialized as sent without its
- *  `cache_control` keys. A string `system` is one block; a part the body leaves out has none, and
- *  a part of any other shape throws, naming it. */
+ *  `cache_control` keys, and a message whose `content` is a string as the one text block it stands
+ *  for (`withContentBlocks`). A string `system` is one block; a part the body leaves out has none,
+ *  and a part of any other shape throws, naming it. */
 function cacheItems(body: Record<string, unknown>): CacheItem[] {
   return CACHE_ORDER.flatMap((part) => {
     const value = body[part];
@@ -150,12 +151,24 @@ function cacheItems(body: Record<string, unknown>): CacheItem[] {
         part,
         block,
         // The replacer leaves out every `cache_control` key, at any depth.
-        text: JSON.stringify(item, (key, kept: unknown) =>
-          key === "cache_control" ? undefined : kept
+        text: JSON.stringify(
+          part === "messages" ? withContentBlocks(item) : item,
+          (key, kept: unknown) => (key === "cache_control" ? undefined : kept)
         ),
       })
     );
   });
+}
+
+/** `message` with a string `content` as the one text block the Messages API takes it for, and any
+ *  other item as it is. The pin's provider sends a message's text as a text block while the block
+ *  carries a cache breakpoint, and as a string once the breakpoint has moved on: the same prompt,
+ *  which the provider's cache reads again. */
+function withContentBlocks(message: unknown): unknown {
+  if (typeof message !== "object" || message === null || !("content" in message)) return message;
+  return typeof message.content === "string"
+    ? { ...message, content: [{ type: "text", text: message.content }] }
+    : message;
 }
 
 const utf8 = new TextEncoder();
@@ -177,10 +190,13 @@ function sharedBytes(a: string, b: string): number {
  * the first byte at which it differs from what an earlier request wrote, and writes it again from
  * there. So both bodies are written in that order, each tool, system block and message serialized
  * as sent (`JSON.stringify` of the item) but without its `cache_control` keys, at any depth: a
- * breakpoint that moved marks where the cache is written, not what the prompt holds. `next`
- * repeats `previous` when its serialization begins with the whole of `previous`'s, up to the end
- * of its last message: messages after that are new content. Every other change is a difference: a
- * changed or dropped message, a changed system block, a tool added, changed or removed. The offset
+ * breakpoint that moved marks where the cache is written, not what the prompt holds. For the same
+ * reason a message whose `content` is a string is written as the one text block it stands for:
+ * the host sends a user message's text as a text block while that block carries a breakpoint, and
+ * as a string once the breakpoint has moved on (`withContentBlocks`). `next` repeats `previous`
+ * when its serialization begins with the whole of `previous`'s, up to the end of its last message:
+ * messages after that are new content. Every other change is a difference: a changed or dropped
+ * message, a changed system block, a tool added, changed or removed. The offset
  * is that of the first byte the two items at the place of the difference do not share, counted
  * from the start of the serialization. Where the other request has an item of another part at that
  * place, such as a tool added before the system blocks, the item named is the one of the part that
@@ -1432,6 +1448,19 @@ export interface LegionPaneOptions {
   /** Extensions the pane loads before the Envoy and Legion entries: the tests' timer record
    *  (`@legion/test-fixtures/timer-record-preload`), first so it holds every timer they arm. */
   readonly extensions?: readonly string[];
+  /**
+   * Flags omp starts with in every life, after the harness's own (`spawnRpc`'s) and before a
+   * resume's `--resume <session>`: what the daemon adds to a launch, such as
+   * `--append-system-prompt <file>`. A life `resume` names flags for (`PaneLife.args`) starts with
+   * those instead.
+   */
+  readonly args?: readonly string[];
+  /**
+   * The profile's skills in every life (`spawnRpc`'s `skills`: omp discovers skills only when it
+   * is given them), none by default. A life `resume` names skills for (`PaneLife.skills`) starts
+   * with those instead.
+   */
+  readonly skills?: readonly StandinSkill[];
   /** Lines appended to the profile's config.yml (`writeStandinProfile`), which is where a case
    * puts the settings its pane runs under — a fallback chain, say. */
   readonly config?: readonly string[];
@@ -1552,15 +1581,28 @@ export interface LegionPane {
    * Runs omp again over this pane's own transcript (`--resume <session>`), in the same scratch
    * root and against the same stand-in, and settles it as the first life settled: what the
    * daemon does when it relaunches a worker whose process is gone. `replies` are appended to the
-   * script the first life left, and `prompt` is the assignment — or assignments and steps — the
-   * second life is given.
+   * script the first life left, `prompt` is the assignment — or assignments and steps — the
+   * second life is given, and `life` is what that life starts with otherwise than the first.
    */
   readonly resume: (
     replies: readonly Reply[],
-    prompt: string | readonly (string | PaneStep)[]
+    prompt: string | readonly (string | PaneStep)[],
+    life?: PaneLife
   ) => Promise<void>;
   /** The pane's issue workspace. */
   readonly workspace: string;
+}
+
+/** What a life `LegionPane.resume` runs starts with otherwise than the pane's first life. */
+export interface PaneLife {
+  /** The flags omp starts with, in place of `LegionPaneOptions.args`: a model the relaunch
+   *  names, say. */
+  readonly args?: readonly string[];
+  /** The profile's skills, in place of `LegionPaneOptions.skills`: the list a relaunch finds. */
+  readonly skills?: readonly StandinSkill[];
+  /** Runs once every prompt's run of the life has settled, before the life ends, with its RPC, as
+   *  the first life's `LegionPaneOptions.whileUp` does; a life given none runs none. */
+  readonly whileUp?: (rpc: Rpc) => Promise<void>;
 }
 
 /**
@@ -1694,19 +1736,21 @@ export async function runLegionPane(
   await writeStandinProfile(home, base, options.config ?? [], { providers: options.providers });
 
   /**
-   * One life of the pane: omp started with `args` on its command line, given each prompt of
-   * `prompts` once the run the one before it started has settled, and left once the last has
-   * settled. A `PaneStep` among them is awaited in place of a prompt, and the run it starts is
-   * settled as a prompt's is. A run has settled when the RPC stream reports its terminal
-   * agent_end: a continuation the host scheduled (the follow-up) starts its turn before that,
-   * under the same run. A steer the extension sends from `agent_end`, and a turn the pane's own
-   * timer or a background job's end starts, come after that frame instead, so a case whose run
-   * goes on past it names the fact its run ends on (`settledWhen`).
+   * One life of the pane: omp started with the life's flags (`life.args`, else the pane's), then
+   * `resumeArgs`, on its command line, and the life's skills (`life.skills`, else the pane's),
+   * given each prompt of `prompts` once the run the one before it started has settled, and left
+   * once the last has settled and `life.whileUp` has run. A `PaneStep` among them is awaited in
+   * place of a prompt, and the run it starts is settled as a prompt's is. A run has settled when
+   * the RPC stream reports its terminal agent_end: a continuation the host scheduled (the
+   * follow-up) starts its turn before that, under the same run. A steer the extension sends from
+   * `agent_end`, and a turn the pane's own timer or a background job's end starts, come after that
+   * frame instead, so a case whose run goes on past it names the fact its run ends on
+   * (`settledWhen`).
    */
   const live = async (
     prompts: readonly (string | PaneStep)[],
-    args: readonly string[],
-    whileUp?: (rpc: Rpc) => Promise<void>
+    resumeArgs: readonly string[],
+    life: PaneLife
   ): Promise<void> => {
     let runEnded = Promise.withResolvers<void>();
     /** How many turns the gateway had taken when the host last ended a run. */
@@ -1725,7 +1769,8 @@ export async function runLegionPane(
         workspace,
         sessions,
         bin,
-        args,
+        args: [...(life.args ?? options.args ?? []), ...resumeArgs],
+        skills: life.skills ?? options.skills,
         env: {
           ENVOY_URL: base,
           ENVOY_NATS_URL: options.nats,
@@ -1782,11 +1827,11 @@ export async function runLegionPane(
         );
       }
     }
-    if (whileUp !== undefined) await Promise.race([whileUp(rpc), rpc.closed]);
+    if (life.whileUp !== undefined) await Promise.race([life.whileUp(rpc), rpc.closed]);
     await rpc.end();
   };
   const prompts = typeof options.prompt === "string" ? [options.prompt] : options.prompt;
-  await live(prompts, [], options.whileUp);
+  await live(prompts, [], { whileUp: options.whileUp });
 
   // Every line is parsed, the last one included: `rpc.end()` above awaited the child's exit,
   // so nothing is still appending and a trailing fragment is a defect that must throw rather
@@ -1836,12 +1881,13 @@ export async function runLegionPane(
       }
       throw new Error(`no transcript entry of ${customType} under ${sessions}`);
     },
-    resume: async (more, prompt) => {
+    resume: async (more, prompt, life = {}) => {
       scripted.push(...more);
-      await live(typeof prompt === "string" ? [prompt] : prompt, [
-        "--resume",
-        await resumeId(sessions),
-      ]);
+      await live(
+        typeof prompt === "string" ? [prompt] : prompt,
+        ["--resume", await resumeId(sessions)],
+        life
+      );
     },
     workspace,
   };
