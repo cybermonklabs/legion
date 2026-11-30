@@ -595,7 +595,13 @@ var indexPasses = map[string]string{
 	"cmd/dispatch-seed/write_items.go#writeMessages": "the seed's own plan",
 	// The seed's asks: the session node of each follower the batch copies, drawn from the plan.
 	"cmd/dispatch-seed/write_items.go#writeFollowerNodes": "the seed's own plan",
-	"docs/block_index.go#stampVersionEvent":               "the event that recorded the version",
+	// The issue-shape seeder's citing document blocks, their store nodes, tuples and block_refs,
+	// generated from the shape file's counts into a database no server serves.
+	"cmd/seed-issue-shape/main.go#steps": "the shape file's counts",
+	// The backlink count's link seed: synthetic document blocks, store nodes, tuples, block_refs
+	// and comments written into a test database so the count's tests can count every arm.
+	"refs/refstest/link_seed.go#WriteLinkSeed": "the seed's own rows",
+	"docs/block_index.go#stampVersionEvent":    "the event that recorded the version",
 	// The backfill of the rows written before the store existed. Each pass reads the rows of
 	// its own kind and nothing else: a row's own content - its time, its author, the
 	// document it is in, its own source_seq - is what it writes into the store, and the

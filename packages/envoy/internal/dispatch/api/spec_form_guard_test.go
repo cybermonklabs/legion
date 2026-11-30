@@ -153,7 +153,7 @@ func moduleRelative(source string) string {
 // askOpeningWriterCensus is every writer that opens an ask, as the census in spec_form.go names
 // them, by module-relative file. The last three are seeders of a database no request reaches: the
 // seeding tool, the issue-shape seeder (seed-issue-shape) and the backlink count's link seed
-// (refstest), which writes into the test databases of the refs and api tests.
+// (refstest), which writes issues and opens asks for the refs test that calls WriteLinkSeedIssues.
 var askOpeningWriterCensus = map[string]string{
 	"openApprovalAsk":     "internal/dispatch/api/reviews.go",
 	"WriteRestoredAsks":   "internal/dispatch/docs/ask_row.go",

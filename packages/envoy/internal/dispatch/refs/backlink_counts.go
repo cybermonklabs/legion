@@ -645,8 +645,8 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 // planner orders one filter's tests by their estimated cost, and it put the predicate's read of
 // the source's node first. On production on 2026-11-30 that read ran for each of the 2,454 rows
 // pointing at one issue of 5,083 backlinks before heldByABlock dropped every one of them, a third
-// of that issue's count. Leaving a held row out first counts the same rows, since a row the
-// count keeps passes both tests in either order.
+// of the time of that issue's count. Leaving a held row out first counts the same rows, since a
+// row the count keeps passes both tests in either order.
 func heldMentionsArm(target backlinkTarget, exclude string) string {
 	counted, from, keyed := target.readOnce(func(toIDIs string) string {
 		return `select r.to_id, r.from_kind, r.from_id from refs r

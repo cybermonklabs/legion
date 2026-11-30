@@ -678,12 +678,13 @@ func TestBacklinkCountStatementReadsEveryArmThroughAnIndex(t *testing.T) {
 	}
 }
 
-// requireNoSortForEachRow fails t for each sort of plan that runs once for each row of the node
-// it hangs under: a Sort or Incremental Sort inside a correlated subplan, which Postgres runs
-// again for each row its parent reads. The count's statement before this one tested each block
+// requireNoSortForEachRow fails t for each Sort or Incremental Sort of plan under any SubPlan,
+// which catches a sort inside a correlated subplan that Postgres runs again for each row its
+// parent reads. The count's previous statement (refstest.TodaysBacklinkCountSQL) tested each block
 // tuple it read for being its relation's newest by sorting that relation's history in such a
-// subplan (currentTuple), which on production was the larger part of the count's time. A hashed
-// subplan runs once, and a sort inside it is no sort for each row.
+// subplan, which on production was the larger part of the count's time. The check matches every
+// "SubPlan ..." node, so a hashed subplan is flagged too, which is stricter than a correlated
+// subplan alone; an InitPlan runs once and is left out.
 func requireNoSortForEachRow(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
 	for _, node := range explaintest.Nodes(t, plan) {
