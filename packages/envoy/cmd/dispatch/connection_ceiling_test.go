@@ -138,7 +138,7 @@ var serverCeilings sync.Map
 // unless serverCeilings holds it.
 func serverCeilingOf(t *testing.T, databaseURL string) serverCeiling {
 	t.Helper()
-	config, err := pgx.ParseConfig(databaseURL)
+	config, err := store.ConnConfig(databaseURL)
 	if err != nil {
 		t.Fatalf("read the test database's URL: %v", err)
 	}
@@ -227,7 +227,11 @@ func connectionRefusalCause(refused, databaseURL string, budget int) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var allowed, open int
-	conn, err := pgx.Connect(ctx, databaseURL)
+	config, err := store.ConnConfig(databaseURL)
+	var conn *pgx.Conn
+	if err == nil {
+		conn, err = pgx.ConnectConfig(ctx, config)
+	}
 	if err == nil {
 		defer conn.Close(ctx)
 		err = conn.QueryRow(ctx, `
