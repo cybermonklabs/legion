@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 // nextBranch is the issue branch of every StartAtBranch test.
@@ -90,12 +91,13 @@ func (f *branchFixture) advanceMain() string {
 
 // start is StartAtBranch in the fixture's workspace, as the shim runs it: RunCommand in the
 // workspace, under the fixture's own environment.
-func (f *branchFixture) start() (StartedAt, error) {
+func (f *branchFixture) start() (runtime.StartedAt, error) {
 	f.t.Helper()
 	env := fixtureenv.Isolated(f.home)
-	return StartAtBranch(func(args ...string) (string, error) {
-		return RunCommand(context.Background(), procgroup.NoReaper, time.Minute, time.Now(), env, f.ws, nil, append([]string{f.jj}, args...))
-	}, f.ws, nextBranch, "main")
+	run := func(args ...string) (string, error) {
+		return RunCommand(context.Background(), procgroup.NoReaper, time.Minute, time.Now(), env, f.ws, nil, args)
+	}
+	return StartAtBranch(run, f.jj, f.ws, nextBranch, "main")
 }
 
 // read is the commit ids revset names in the workspace, read without a snapshot, so it is the
@@ -142,7 +144,7 @@ func TestStartAtBranchMovesTheWorkingCopyToTheMovedBranch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartAtBranch: %v", err)
 	}
-	if want := (StartedAt{Moved: true, From: old, At: merged}); started != want {
+	if want := (runtime.StartedAt{Moved: true, From: old, At: merged}); started != want {
 		t.Fatalf("StartAtBranch = %+v, want %+v", started, want)
 	}
 	if got := f.read("parents(@)"); got != merged {
@@ -188,7 +190,7 @@ func TestStartAtBranchChangesNothingWhereTheWorkspaceIsAtTheBranch(t *testing.T)
 	if err != nil {
 		t.Fatalf("the second StartAtBranch: %v", err)
 	}
-	if want := (StartedAt{From: at, At: merged}); started != want {
+	if want := (runtime.StartedAt{From: at, At: merged}); started != want {
 		t.Fatalf("the second StartAtBranch = %+v, want %+v", started, want)
 	}
 	if got := f.workingCopy(); got != at {

@@ -461,7 +461,7 @@ func TestStartAtBranchAsksTheRecordedProcess(t *testing.T) {
 	loc := g.spawn(workerSpec(t))
 	at := runtime.StartAt{Bookmark: "legion/ACME-1", Base: "main"}
 	answer := runtime.StartedAt{Moved: true, From: strings.Repeat("a", 40), At: strings.Repeat("b", 40)}
-	conn.AnswerStartAtBranch(answer)
+	conn.SetStartAtBranch(answer)
 	started, err := g.r.StartAtBranch(g.ctx, loc, at)
 	if err != nil || started != answer {
 		t.Fatalf("StartAtBranch = %+v, %v; want the shim's %+v", started, err, answer)

@@ -2,11 +2,9 @@ package shim_test
 
 import (
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -51,28 +49,16 @@ func TestStartAtBranchAnswersTheDaemon(t *testing.T) {
 // My Pi read nothing of them.
 func (f *workFixture) startAt(requests ...shimwire.StartAtBranch) []shimwire.StartAtBranchResult {
 	f.t.Helper()
-	path := socketPath(f.t)
-	daemon := listen(f.t, path)
-	child := newOMP(f.t)
-	cfg := config(f.t, path, child)
-	cfg.Env = append(fixtureenv.Isolated(f.home), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
-		"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+f.ws, "JJ_USER=tester", "JJ_EMAIL=tester@example.test")
-	run(f.t, cfg, newClock())
-	p := daemon.accept(f.t)
-	p.open(f.t)
 	var answers []shimwire.StartAtBranchResult
-	for _, request := range requests {
-		p.send(f.t, request)
-		got, ok := p.next(f.t).(shimwire.StartAtBranchResult)
-		if !ok || got.ID != request.ID {
-			f.t.Fatalf("the shim answered %#v, want the result of %s", got, request.ID)
+	f.ask(shimwire.TypeStartAtBranch, func(p *peer) {
+		for _, request := range requests {
+			p.send(f.t, request)
+			got, ok := p.next(f.t).(shimwire.StartAtBranchResult)
+			if !ok || got.ID != request.ID {
+				f.t.Fatalf("the shim answered %#v, want the result of %s", got, request.ID)
+			}
+			answers = append(answers, got)
 		}
-		answers = append(answers, got)
-	}
-	p.send(f.t, shimwire.GetState{ID: "after"})
-	p.next(f.t)
-	if types := frameTypes(child.received(f.t)); !reflect.DeepEqual(types, []string{shimwire.TypeGetState}) {
-		f.t.Fatalf("OMP read %v; start-at-branch is the shim's own", types)
-	}
+	})
 	return answers
 }

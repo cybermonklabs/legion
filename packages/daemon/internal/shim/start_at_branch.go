@@ -3,6 +3,7 @@ package shim
 import (
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -33,14 +34,12 @@ func (s *shim) startAtBranch(request shimwire.StartAtBranch) {
 // LEGION_WORKSPACE, with the jj of PATH and within the request's budget, as the adoption and the
 // read do (openWorkspace). Its commands run with the shim's own environment, which is its role's,
 // so its fetch uses the role's git credential, as a fetch the role runs itself does.
-func (s *shim) runStartAtBranch(request shimwire.StartAtBranch) (workspace.StartedAt, error) {
+func (s *shim) runStartAtBranch(request shimwire.StartAtBranch) (runtime.StartedAt, error) {
 	opened, done, err := s.openWorkspace("start", s.cfg.Env, time.Duration(request.TimeoutMs)*time.Millisecond)
 	if err != nil {
-		return workspace.StartedAt{}, err
+		return runtime.StartedAt{}, err
 	}
 	defer done()
-	jj := func(args ...string) (string, error) {
-		return opened.run(nil, append([]string{opened.jj}, args...)...)
-	}
-	return workspace.StartAtBranch(jj, opened.dir, request.Bookmark, request.Base)
+	run := func(args ...string) (string, error) { return opened.run(nil, args...) }
+	return workspace.StartAtBranch(run, opened.jj, opened.dir, request.Bookmark, request.Base)
 }

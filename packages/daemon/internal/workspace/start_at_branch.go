@@ -3,32 +3,20 @@ package workspace
 import (
 	"fmt"
 	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
-
-// JJ runs one jj command in the workspace a role works in and answers its trimmed standard output.
-// args are the command's arguments without the jj itself, and each names the workspace with -R. A
-// command that fails is an error naming it (RunCommand, which the shim's commands run through).
-type JJ func(args ...string) (string, error)
-
-// StartedAt is what StartAtBranch did with a workspace's working copy: whether it started a new
-// working copy on the bookmark (Moved), the working copy's commit before the call (From), the
-// bookmark's commit the working copy now stands on (At), and whether origin's base holds a commit
-// the bookmark does not (BehindBase).
-type StartedAt struct {
-	Moved      bool
-	From       string
-	At         string
-	BehindBase bool
-}
 
 // startedAtTemplate prints the working copy's commit and its parents' commits, "<commit>|<parent>,…".
 const startedAtTemplate = `commit_id ++ "|" ++ parents.map(|c| c.commit_id()).join(",")`
 
 // StartAtBranch starts the working copy of workspace, the jj workspace a role of an issue works in,
 // at the commit of bookmark, the issue's branch, for the issue's next change, once the branch moved
-// on origin. base is the branch the issue's last pull request merged into. The shim runs it for the
-// daemon's start-at-branch request (shimwire.StartAtBranch), and runtime.Runtime.StartAtBranch,
-// which sends that request, has no caller in the daemon yet. Its four steps:
+// on origin. base is the branch the issue's last pull request merged into. Its jj commands run
+// through run, which runs one command and answers its trimmed standard output (RunCommand under the
+// caller's budget and environment). The shim runs it for the daemon's start-at-branch request
+// (shimwire.StartAtBranch), and runtime.Runtime.StartAtBranch, which sends that request, has no
+// caller in the daemon yet. Its four steps:
 //
 //  1. It fetches bookmark and base from origin, with the environment jj runs in, which is the role's
 //     own, so the fetch uses the role's git credential as the role's own fetch does. A tracked local
@@ -44,59 +32,48 @@ const startedAtTemplate = `commit_id ++ "|" ++ parents.map(|c| c.commit_id()).jo
 //
 // BehindBase is read from origin's base after the fetch, before anything moves. A base GitHub no
 // longer has answers false: there is nothing of it to merge.
-func StartAtBranch(jj JJ, workspace, bookmark, base string) (StartedAt, error) {
-	if _, err := jj("git", "fetch", "--remote", "origin", "--branch", exactName(bookmark), "--branch", exactName(base), "-R", workspace); err != nil {
-		return StartedAt{}, err
+func StartAtBranch(run func(args ...string) (string, error), jj, workspace, bookmark, base string) (runtime.StartedAt, error) {
+	if _, err := run(jj, "git", "fetch", "--remote", "origin", "--branch", exactName(bookmark), "--branch", exactName(base), "-R", workspace); err != nil {
+		return runtime.StartedAt{}, err
 	}
-	listed, err := jj("bookmark", "list", "--all-remotes", exactName(bookmark), "-T", bookmarkRowTemplate, "--ignore-working-copy", "--color=never", "-R", workspace)
+	listed, err := run(jj, "bookmark", "list", "--all-remotes", exactName(bookmark), "-T", bookmarkRowTemplate, "--ignore-working-copy", "--color=never", "-R", workspace)
 	if err != nil {
-		return StartedAt{}, err
+		return runtime.StartedAt{}, err
 	}
-	var rows bookmarkRows
-	seen := map[string]bool{}
-	for _, line := range nonEmptyLines(listed) {
-		where, row, ok := parseBookmarkRow(line)
-		if !ok || seen[where] {
-			return StartedAt{}, fmt.Errorf("Bookmark %s's row %q is not the shape jj bookmark list prints. The working copy of %s did not move.", bookmark, line, workspace)
-		}
-		seen[where] = true
-		switch where {
-		case "local":
-			rows.local = row
-		case "origin":
-			rows.origin = row
-		}
+	rows, bad, ok := parseBookmarkRows(listed)
+	if !ok {
+		return runtime.StartedAt{}, fmt.Errorf("Bookmark %s's row %q is not the shape jj bookmark list prints. The working copy of %s did not move.", bookmark, bad, workspace)
 	}
 	switch local, origin := rows.local, rows.origin; {
 	case local.conflict:
-		return StartedAt{}, conflictAtBranch(workspace, bookmark, local)
+		return runtime.StartedAt{}, conflictAtBranch(workspace, bookmark, local)
 	case !local.present && origin.present && !origin.tracked:
-		return StartedAt{}, fmt.Errorf("Bookmark %s is not tracked in %s. The working copy did not move. Track origin's branch with %s.",
+		return runtime.StartedAt{}, fmt.Errorf("Bookmark %s is not tracked in %s. The working copy did not move. Track origin's branch with %s.",
 			bookmark, workspace, wayOut(workspace, "bookmark", "track", originRow(bookmark)))
 	case !local.present:
-		return StartedAt{}, fmt.Errorf("Bookmark %s is not in %s after its fetch. The working copy did not move.", bookmark, workspace)
+		return runtime.StartedAt{}, fmt.Errorf("Bookmark %s is not in %s after its fetch. The working copy did not move.", bookmark, workspace)
 	}
 	at := rows.local.added[0]
 
-	before, err := jj("log", "-r", "@", "--no-graph", "-T", startedAtTemplate, "--color=never", "-R", workspace)
+	before, err := run(jj, "log", "-r", "@", "--no-graph", "-T", startedAtTemplate, "--color=never", "-R", workspace)
 	if err != nil {
-		return StartedAt{}, err
+		return runtime.StartedAt{}, err
 	}
 	from, parents, ok := strings.Cut(before, "|")
 	if !ok || !commitID.MatchString(from) {
-		return StartedAt{}, fmt.Errorf("jj answered %q for the working copy of %s, not its commit and its parents. The working copy did not move.", before, workspace)
+		return runtime.StartedAt{}, fmt.Errorf("jj answered %q for the working copy of %s, not its commit and its parents. The working copy did not move.", before, workspace)
 	}
-	ahead, err := jj("log", "-r", "remote_bookmarks("+exactName(base)+", "+exactName("origin")+") ~ ::"+at,
-		"--no-graph", "-T", `commit_id ++ "\n"`, "--ignore-working-copy", "--color=never", "-R", workspace)
+	ahead, err := run(jj, "log", "-r", "remote_bookmarks("+exactName(base)+", "+exactName("origin")+") ~ ::"+at,
+		"--limit", "1", "--no-graph", "-T", `commit_id ++ "\n"`, "--ignore-working-copy", "--color=never", "-R", workspace)
 	if err != nil {
-		return StartedAt{}, err
+		return runtime.StartedAt{}, err
 	}
-	started := StartedAt{From: from, At: at, BehindBase: len(nonEmptyLines(ahead)) > 0}
+	started := runtime.StartedAt{From: from, At: at, BehindBase: strings.TrimSpace(ahead) != ""}
 	if parents == at {
 		return started, nil
 	}
-	if _, err := jj("new", at, "--color=never", "-R", workspace); err != nil {
-		return StartedAt{}, err
+	if _, err := run(jj, "new", at, "--color=never", "-R", workspace); err != nil {
+		return runtime.StartedAt{}, err
 	}
 	started.Moved = true
 	return started, nil

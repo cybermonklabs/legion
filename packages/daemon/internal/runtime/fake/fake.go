@@ -272,9 +272,9 @@ func (r *Runtime) FailAdoptWorkingCopy(err error) { r.fail("AdoptWorkingCopy", e
 // FailStartAtBranch makes every later StartAtBranch return err; nil clears it.
 func (r *Runtime) FailStartAtBranch(err error) { r.fail("StartAtBranch", err) }
 
-// AnswerStartAtBranch makes every later StartAtBranch that does not fail answer started. Until a
+// ScriptStartAtBranch makes every later StartAtBranch that does not fail answer started. Until a
 // test sets it, the answer is the zero StartedAt: nothing moved.
-func (r *Runtime) AnswerStartAtBranch(started runtime.StartedAt) {
+func (r *Runtime) ScriptStartAtBranch(started runtime.StartedAt) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.startedAt = started
@@ -813,7 +813,7 @@ func (r *Runtime) AdoptWorkingCopy(_ context.Context, loc runtime.Locator, id ru
 }
 
 // StartAtBranch records the start of the working copy at the branch the daemon asked for, and
-// answers what AnswerStartAtBranch scripted, or FailStartAtBranch's error. The fake runs no shim
+// answers what ScriptStartAtBranch scripted, or FailStartAtBranch's error. The fake runs no shim
 // and no jj: the start itself is the shim's, which its own tests run (internal/shim).
 func (r *Runtime) StartAtBranch(_ context.Context, loc runtime.Locator, at runtime.StartAt) (runtime.StartedAt, error) {
 	r.mu.Lock()
