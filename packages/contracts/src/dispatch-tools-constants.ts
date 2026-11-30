@@ -10,11 +10,11 @@
  * Why they are a module of their own, beside `dispatch-tools.ts` rather than inside it. That
  * module builds the tool schemas at its top level, and a bundler may drop none of them: a value
  * is used, so the module is kept and the schemas are kept with it, zod and all. The dashboard
- * reads the statuses, the urgencies and the two limits and validates nothing, and it was paying
- * for the schema builder on every page load to have them (dispatch://INFRA-1109, R13). A constant
+ * reads the statuses, the urgencies and the two limits and validates nothing, so through that
+ * module it would pay for the schema builder on every page load to have them. A constant
  * a reader needs must not drag a schema builder into a browser, so each one the dashboard reads
- * lives here, and `dispatch-tools.ts` re-exports this module whole: an import of that module, or
- * of the package index, answers exactly what it answered before. A new constant of the tool
+ * lives here, and `dispatch-tools.ts` re-exports this module whole, so that module and the
+ * package index answer each of these names beside the tool schemas. A new constant of the tool
  * contract goes here too, rather than beside the schemas, whether or not a browser reads it, and
  * a constant still in `dispatch-tools.ts` moves here the first time a reader needs it without
  * the schemas.

@@ -56,7 +56,7 @@ export const statusConnecting = {
  * palettes of `classes.ts`, it has no label text of its own, so it uses a bolder, more saturated
  * fill to stay legible at that size. Purely decorative — no contrast check applies. */
 export const liveDotBg = "bg-emerald-500 dark:bg-emerald-400";
-/** The agent state mark's rings (`features/refs/AgentName.tsx`), beside `liveDotBg`'s filled dot
+/** The agent state mark's rings (`features/refs/SessionName.tsx`), beside `liveDotBg`'s filled dot
  * for a running session: a session that has missed its heartbeats without ending is a solid
  * amber ring, one the registry no longer lists a hollow slate ring, and one whose state is
  * unknown (no successful registry read yet, or the latest failed) a dashed neutral ring. Filled,

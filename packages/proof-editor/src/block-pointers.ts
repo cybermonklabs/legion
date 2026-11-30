@@ -14,11 +14,9 @@
 
 // The subpath, not the package root. The root (`src/index.ts` of `@legion/contracts`) exports
 // every module of that package, and Rollup keeps each module whose top level builds a value:
-// the text-reference table, the tool schemas and zod. Through this one import, the editor's
-// chunk (`ask-content-*.js`) carried 186,610 bytes of those modules, and a page that draws a
-// document loads that chunk before its first block draws. Measured with `bun run build:web` at
-// dispatch://INFRA-1109's head 90ee14dd, the bytes read from the chunk's source map. The
-// subpath holds the three parsers and the three small modules they import.
+// the text-reference table, the tool schemas and zod. The subpath's module and the modules it
+// imports (`dispatch-href.ts` with the dashboard's pages file, `dispatch-text-rules.ts`,
+// `dispatch-tools-constants.ts` and the constants and helpers that one reads) build no schema.
 import {
   blockPointerValueProblem,
   parentProblem,
