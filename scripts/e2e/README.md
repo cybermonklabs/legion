@@ -1267,13 +1267,14 @@ Real agents prove that a daemon restart rewrites a stale Go prompt part, that th
 The proof checks the architect's `backlog` writes and `rerun_child`, the summary and verdict on `phase-finished`, and each root's review, acceptance and `sign_off`.
 In section 6 (`a-merge-into-a-scratch-base-leaves-the-issue-open`), the proof human merges the pull request into the scratch base while the merger is held.
 The issue stays in `merging` at the same Dispatch status, and its owning architect gets one `pr-merged-into-base` notice naming the pull request and the base.
+The scratch merge produces no `pr-closed-unmerged` notice.
 The proof also checks `pr-closed-unmerged` on a separate pull request.
-In sections 7 and 8, the proof retargets the two pull requests the mergers merge to the smoke repository's `main`.
-Section 7 checks the merger's own squash message and that the merger's pane carries no grant file and ran no `legion` from bash.
+In sections 7 and 8, each merger merges its pull request into the smoke repository's `main` under the [shared smoke-main lock](#stage3-devbox-workflowsh).
+Each issue reaches `verifying`.
+Section 7 checks the merger's own squash message, and section 7a checks that the merger's pane carries no grant file and ran no `legion` from bash.
+Section 7 also checks that the issue is still in `verifying` a minute later and that its architect got no `pr-merged` notice.
 Section 8 checks that a re-closed design gate keeps the pull request open with no merge armed or queued until the proof human approves the new version.
-Both merges move their issues into `verifying`.
-Each section takes the [shared smoke-main lock](#stage3-devbox-workflowsh) before retargeting and releasing the merger.
-After the merge, it runs `clean_smoke_main` to remove leftover handoffs and learnings, then releases the lock.
+Each section runs `clean_smoke_main` to remove leftover handoffs and learnings before releasing the lock.
 The evidence is kept in `ACCEPT_EVIDENCE_DIR` (default the kept scratch work directory's `evidence/`), `transcript.log` (the whole run) among it.
 A run that ends on its soft failures gets [notes](#libmodel-gateway-unservedsh) for its first soft-failing check, from that check's own start.
 The `EXIT` trap closes open proof pull requests and deletes their head branches and the scratch base, as in [stage 3](#stage3-devbox-workflowsh).

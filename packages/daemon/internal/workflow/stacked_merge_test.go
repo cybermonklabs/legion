@@ -204,8 +204,8 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 	const root, child, middle = "ACME-0", "ACME-1", "ACME-2"
 	const repo, base, middleBranch = "acme/widgets", "legion/ACME-0", "legion/ACME-2"
 	childAt := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
-	for _, name := range []string{"done_before_base_merge", "later_base_rerun_keeps_the_recorded_check",
-		"done_before_child_merge", "kept_base_merged_too_early", "older_base_merge_delivered_late", "through_an_intermediate_base"} {
+	for _, name := range []string{"done_before_base_merge", "later_base_rerun_keeps_the_recorded_check", "done_before_child_merge",
+		"kept_base_merged_too_early", "older_base_merge_delivered_late", "through_an_intermediate_base", "intermediate_base_merged_before"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
@@ -229,9 +229,9 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 				seedPR(t, pool, record.PullRequest{Issue: key, Repo: repo, Number: number, Branch: branch, Base: into,
 					HeadSHA: "head", State: record.PullRequestOpen})
 			}
-			seedPull(root, base, "main", 42)
 			childBase := base
-			if name == "through_an_intermediate_base" {
+			intermediate := name == "through_an_intermediate_base" || name == "intermediate_base_merged_before"
+			if intermediate {
 				childBase = middleBranch
 				seedIssue(t, pool, record.Issue{Key: middle, Parent: new(root), Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
 					DefaultBranch: "main", Title: "middle", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "C"})
@@ -263,6 +263,14 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 					t.Fatalf("production check %s = %+v, want none", when, got)
 				}
 			}
+			baseMergedEarly := name == "kept_base_merged_too_early" || name == "intermediate_base_merged_before"
+			if baseMergedEarly {
+				seedPull(root, base, "main", 40)
+				apply("earlier-base-merged", intake.PullRequestMerged{Repo: repo, Number: 40, HeadSHA: "head", MergeSHA: "merge-40",
+					Base: "main", MergedAt: childAt.Add(-time.Minute)})
+			} else {
+				seedPull(root, base, "main", carrier.Number)
+			}
 			switch name {
 			case "done_before_child_merge":
 				closeChild()
@@ -276,24 +284,22 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 				noCheck("after a merge of a child already done and of its base")
 				return
 			case "kept_base_merged_too_early":
-				carrier.MergedAt = childAt.Add(-time.Minute)
-				apply("base-merged", carrier)
 				got := mergeChild().Reason
-				for _, want := range []string{"will not reach the default branch `main` through the recorded merge of `" + base + "`", endChildWords} {
+				for _, want := range []string{"will not reach the default branch `main` through the recorded merge of `" + base + "`",
+					"production check waits for a later merge of `" + base + "`", endChildWords} {
 					if !strings.Contains(got, want) {
 						t.Fatalf("merge notice = %q, want it to contain %q", got, want)
 					}
 				}
-				if strings.Contains(got, "waits for") {
-					t.Fatalf("merge notice = %q, want no wait for an earlier merge", got)
-				}
-				closeChild()
-				noCheck("after the child closed on a kept branch")
-				return
+			default:
+				mergeChild()
 			}
-			mergeChild()
 			closeChild()
-			noCheck("before the base merged")
+			if name == "kept_base_merged_too_early" {
+				noCheck("after the child closed on a kept branch")
+			} else {
+				noCheck("before the base merged")
+			}
 			// A fresh engine can find the wait without the one that closed the child.
 			engine = New(record.NewStore(), cfg, nil)
 			if name == "older_base_merge_delivered_late" {
@@ -309,10 +315,13 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 				noCheck("after a late delivery of an earlier base merge")
 				seedPull(root, base, "main", carrier.Number)
 			}
-			if name == "through_an_intermediate_base" {
+			if intermediate {
 				apply("middle-merged", intake.PullRequestMerged{Repo: repo, Number: 44, HeadSHA: "head", MergeSHA: "merge-44",
 					Base: base, MergedAt: childAt.Add(time.Minute)})
 				noCheck("after the intermediate base merged into another base")
+			}
+			if baseMergedEarly {
+				seedPull(root, base, "main", carrier.Number)
 			}
 			apply("base-merged", carrier)
 			check := productionCheck(t, pool, child)

@@ -519,12 +519,12 @@ type stackedCheckPath struct {
 	carrier *record.PullRequest
 	waitFor string
 	after   time.Time
-	older   string
+	older   bool
 }
 
 // stackedMergePath follows consecutive, later merges until one reaches the default branch or
 // a branch still needs to merge. Strictly increasing merge times also stop a cycle.
-// An already merged branch without a provably later merge cannot carry the change.
+// If the recorded merge is older, the change waits for that branch to merge again.
 func (e *Engine) stackedMergePath(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) (stackedCheckPath, error) {
 	for pr.Base != "" && !pr.MergedAt.IsZero() {
 		if pr.Base == issue.DefaultBranch {
@@ -538,7 +538,7 @@ func (e *Engine) stackedMergePath(ctx context.Context, tx pgx.Tx, issue record.I
 			return stackedCheckPath{waitFor: pr.Base, after: pr.MergedAt}, nil
 		}
 		if !next.MergedAt.IsZero() && next.MergedAt.Before(pr.MergedAt) {
-			return stackedCheckPath{older: pr.Base}, nil
+			return stackedCheckPath{waitFor: pr.Base, after: pr.MergedAt, older: true}, nil
 		}
 		if !next.MergedAt.After(pr.MergedAt) {
 			break
@@ -616,12 +616,12 @@ func mergedIntoOtherBase(issue record.Issue, pr *record.PullRequest, path stacke
 	case path.carrier != nil:
 		reason += fmt.Sprintf(" The production check uses pull request #%d's merge into the default branch `%s`.",
 			path.carrier.Number, issue.DefaultBranch)
+	case path.older:
+		reason += fmt.Sprintf(" The change will not reach the default branch `%s` through the recorded merge of `%s`: that branch merged before it received the change. The production check waits for a later merge of `%s` into the default branch, directly or through later base merges.",
+			issue.DefaultBranch, path.waitFor, path.waitFor)
 	case path.waitFor != "":
 		reason += fmt.Sprintf(" The production check waits for `%s` to merge into the default branch `%s`, directly or through later base merges.",
 			path.waitFor, issue.DefaultBranch)
-	case path.older != "":
-		reason += fmt.Sprintf(" The change will not reach the default branch `%s` through the recorded merge of `%s`: that branch merged before it received the change.",
-			issue.DefaultBranch, path.older)
 	default:
 		reason += fmt.Sprintf(" Legion cannot confirm that this change reaches the default branch `%s` through the recorded merges.",
 			issue.DefaultBranch)

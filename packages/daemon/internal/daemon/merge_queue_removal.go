@@ -34,11 +34,10 @@ import (
 // that read with what it came to. The row's context has no deadline, and a running row renews its
 // lease, so a read GitHub never answered would hold the issue's role-message lane without end; a
 // read that runs out of issueRead is a failed read. A merged answer applies the merge as the
-// webhook's merge would, at the head and base GitHub answers for (intake.PullRequestMerged).
-// An already recorded merge changes nothing. A merge into a known non-default base closes
-// nothing and moves no phase (workflow's merged). Nothing is sent to the merger. A failed read
-// is read again after the runtime's wait (workflowRuntime.mergeStateWait), or after GitHub's
-// Retry-After when that is longer (readAgainAfter), as the merge-state ladder reads a state GitHub
+// webhook's merge would (workflow's merged), at the head and base GitHub answers for, and nothing
+// is sent to the merger. A failed read is read again after the runtime's wait
+// (workflowRuntime.mergeStateWait), or after GitHub's Retry-After when that is longer
+// (readAgainAfter), as the merge-state ladder reads a state GitHub
 // has not computed yet, up to mergeStateLadderReads attempts in all. The
 // bound is on attempts, and each attempt makes at most one read: the row's tries
 // (record.OutboxRow.Attempts) count an attempt that a database error or a failed apply ended too,
