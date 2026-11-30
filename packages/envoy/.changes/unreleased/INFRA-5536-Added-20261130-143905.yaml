@@ -5,10 +5,12 @@ body: |-
   makes for an answer run (source `answerer`). A record holds its source, its caller as the
   access log names it, its client (the `User-Agent`; for the answerer, the asking request's), the
   words, the filters, the page, the ranked results by kind and id with no text, why its meaning
-  half fell back to keywords (`no_embedder`, `embed_timeout`, `embed_cancelled` or
-  `embed_failed`), the vector set that answered, each step's time and outcome, its status and the
-  HTTP status its route answered, and the version of the search pipeline that answered it. Each
-  of the three search answers carries the record's id as `search_id`, an optional member a client
+  half fell back to keywords (`no_embedder`, `embed_timeout`, `embed_cancelled`, `embed_failed`,
+  or `meaning_timeout` where the meaning statement reached its bound and the one keyword read
+  after it ran, whether it answered that read's hits or `503 SEARCH_TIMEOUT`), the vector set
+  that answered, each step's time and outcome, its status and the HTTP status its route answered,
+  and the version of the search pipeline that answered it. Each of the three search answers carries
+  the record's id as `search_id`, an optional member a client
   may ignore. `POST /api/v1/search-records/{id}/opened-hits`, and its `/api/v2` path, stores a hit
   the caller opened from its own search at its rank, and refuses `404 SEARCH_RECORD_NOT_FOUND`,
   `403 SEARCH_RECORD_NOT_YOURS` and `409 OPENED_HIT_NOT_AT_RANK`. `GET /api/v1/search-records`,

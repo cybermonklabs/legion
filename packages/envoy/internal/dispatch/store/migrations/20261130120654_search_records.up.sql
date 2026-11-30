@@ -64,8 +64,10 @@ create table search_records (
     result_kinds text[] not null,
     result_ids text[] not null,
     check (cardinality(result_kinds) = cardinality(result_ids)),
-    -- Why the meaning half fell back to keywords, null where it did not.
-    fallback_reason text check (fallback_reason in ('no_embedder', 'embed_timeout', 'embed_cancelled', 'embed_failed')),
+    -- Why the meaning half fell back to keywords, null where it did not: one of the four reasons
+    -- a full search had no query embedding, or meaning_timeout, the meaning statement ended by its
+    -- bound and the one keyword read after it ran (api's runMeaningSearchWithFallback).
+    fallback_reason text check (fallback_reason in ('no_embedder', 'embed_timeout', 'embed_cancelled', 'embed_failed', 'meaning_timeout')),
     -- The vector set the meaning statement read: null for a keyword-only search, one that fell
     -- back, and one that ran no statement.
     embedder text,

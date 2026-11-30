@@ -301,6 +301,7 @@ func TestTheSearchRecordsRouteKeepsWhatEachFilterNames(t *testing.T) {
 		{source: "/api/v1/search", callerKind: "shared-token", client: "dispatch-client/1.4.0", fallback: "embed_cancelled", status: "canceled"},
 		{source: "/api/v2/search-results", callerKind: "broker-token", callerID: "alice", client: "Bun/1.3.0", fallback: "embed_failed", status: "timed_out"},
 		{source: "/api/v1/search/results", callerKind: "session", callerID: "session-0123456789abcdef", client: "dispatch/0.0.0-dev (source)", keywordsOnly: true, status: "failed"},
+		{source: "/api/v1/search", callerKind: "token", callerID: "bob", client: "claude-envoy/0.3.0", fallback: "meaning_timeout"},
 	}
 	started := time.Now().Add(-time.Hour)
 	for index := range records {
@@ -336,7 +337,7 @@ func TestTheSearchRecordsRouteKeepsWhatEachFilterNames(t *testing.T) {
 		rows = append(rows, row{fmt.Sprintf("keywords_only %t", keywordsOnly), url.Values{"keywords_only": {fmt.Sprint(keywordsOnly)}},
 			func(record seededSearchRecord) bool { return record.keywordsOnly == keywordsOnly }})
 	}
-	for _, reason := range []string{"no_embedder", "embed_timeout", "embed_cancelled", "embed_failed", "none"} {
+	for _, reason := range []string{"no_embedder", "embed_timeout", "embed_cancelled", "embed_failed", "meaning_timeout", "none"} {
 		rows = append(rows, row{"fallback_reason " + reason, url.Values{"fallback_reason": {reason}},
 			func(record seededSearchRecord) bool {
 				return record.fallback == reason || (reason == "none" && record.fallback == "")

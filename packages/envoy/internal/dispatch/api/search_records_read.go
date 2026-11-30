@@ -98,7 +98,7 @@ type searchRecordsQuery struct {
 	KeywordsOnly *bool `query:"keywords_only"`
 	// FallbackReason keeps the searches whose meaning half fell back for that reason, and none
 	// those that did not fall back.
-	FallbackReason string `query:"fallback_reason" enum:"no_embedder,embed_timeout,embed_cancelled,embed_failed,none"`
+	FallbackReason string `query:"fallback_reason" enum:"no_embedder,embed_timeout,embed_cancelled,embed_failed,meaning_timeout,none"`
 	// Status keeps one status of a search.
 	Status string `query:"status" enum:"ok,failed,timed_out,canceled"`
 	// RealCallers, true, keeps the searches of real callers alone (realCallerSQL); false, the

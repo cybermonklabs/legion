@@ -18,9 +18,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"it (caller_kind and caller_id), its client (the User-Agent, and for an answerer search the asking " +
 			"request's), the words, the filters it narrowed by, keywords_only, page_limit and page_offset, total " +
 			"(null where it failed), broadened, the shape of its statement, fallback_reason (no_embedder, " +
-			"embed_timeout, embed_cancelled or embed_failed, null where its meaning half did not fall back), the " +
-			"vector set its meaning statement read (embedder and text_version, both null where it read none), " +
-			"each step that ran in order {name, us, outcome}, total_us, embed_us (its query embedding's step, " +
+			"embed_timeout, embed_cancelled or embed_failed, the four ways it had no query embedding, or " +
+			"meaning_timeout, its meaning statement ended at its bound and the one keyword read after it ran, " +
+			"whether that read found hits or none; null where its meaning half did not fall back), the vector " +
+			"set its meaning statement read (embedder and text_version, both null where it read none or fell " +
+			"back), each step that ran in order {name, us, outcome}, total_us, embed_us (its query embedding's step, " +
 			"null where none ran), less_embed_us (total_us less embed_us), status (ok, failed, timed_out or " +
 			"canceled), http_status (the status the route answered, 499 where its client went away, null for an " +
 			"answerer search), pipeline_version, real_caller, its results by rank (each result's 1-based place " +

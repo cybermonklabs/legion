@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/going"
@@ -918,6 +919,131 @@ func TestSearchFallbackReasonReadsTheContexts(t *testing.T) {
 					t.Errorf("the search %s, the bound %s, %s error: %q, want %q", searchName, boundName, answerName, got, want)
 				}
 			}
+		}
+	}
+}
+
+// A search whose meaning statement its bound ended falls back to one keyword read
+// (runMeaningSearchWithFallback), and its record says so whatever that read finds: the fifth
+// fallback reason, meaning_timeout, the word its answer's degraded uses; no vector set, since no
+// vector answered it; and the steps statement, the meaning statement, timed_out, then
+// keyword_fallback, the keyword read, with that read's own outcome. A read that finds hits answers
+// them, 200 and degraded meaning_timeout, and the record's status is ok; one that finds none
+// answers 503 SEARCH_TIMEOUT, and the record's status is timed_out. Each search runs while
+// embeddings is held (holdMeaningStatements) under a shortened bound (endSearchStatementsAt), so
+// its meaning statement is ended rather than answered, and the keyword read, which reads no
+// embedding, answers.
+func TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback(t *testing.T) {
+	// Not parallel: it shortens the package variable searchStatementBound (endSearchStatementsAt).
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
+	issue := createInteractionIssue(t, handler, "TIMED", "Celestial navigation device maintenance", "Routine upkeep notes.")
+	const bound = 100 * time.Millisecond
+	endSearchStatementsAt(t, bound)
+	search := func(t *testing.T, words string) (*httptest.ResponseRecorder, storedSearchRecord) {
+		t.Helper()
+		release := holdMeaningStatements(t, database)
+		answer := searchBeforeTheBinaryDeadline(t, handler, aliceSearch(t.Context(), "/api/v1/search", url.Values{"q": {words}}.Encode()))
+		release()
+		served.detached.wait()
+		return answer, oneSearchRecord(t, database, "words = $1", words)
+	}
+	requireRecord := func(t *testing.T, record storedSearchRecord, status string, httpStatus int, steps []searchStep) {
+		t.Helper()
+		written := 0 // no HTTP status, which only an answerer search records
+		if record.HTTPStatus != nil {
+			written = *record.HTTPStatus
+		}
+		if deref(record.FallbackReason) != searchFallbackMeaningTimeout || record.Status != status || written != httpStatus {
+			t.Errorf("the search of %q records the fallback reason %q, the status %s and the HTTP status %d, want %s, %s and %d",
+				record.Words, deref(record.FallbackReason), record.Status, written, searchFallbackMeaningTimeout, status, httpStatus)
+		}
+		if record.Embedder != nil || record.TextVersion != nil {
+			t.Errorf("the search of %q names the embedder %q and a text_version (%t), want neither: the keyword read answered it",
+				record.Words, deref(record.Embedder), record.TextVersion != nil)
+		}
+		listed := make([]searchStep, len(record.Steps))
+		for index, step := range record.Steps {
+			listed[index] = searchStep{Name: step.Name, Outcome: step.Outcome}
+		}
+		if !slices.Equal(listed, steps) {
+			t.Errorf("the search of %q lists the steps %+v, want %+v", record.Words, listed, steps)
+		}
+		requireStepsWithinTotal(t, record.Words, record)
+	}
+	// The steps up to the keyword read, which both searches run: the embedding answered, and the
+	// meaning statement after it did not.
+	fellBack := []searchStep{
+		{Name: searchStepKeys, Outcome: searchOutcomeOK},
+		{Name: searchStepNumnode, Outcome: searchOutcomeOK},
+		{Name: searchStepEmbed, Outcome: searchOutcomeOK},
+		{Name: searchStepStatement, Outcome: searchOutcomeTimedOut},
+		{Name: searchStepKeywordFallback, Outcome: searchOutcomeOK},
+	}
+
+	t.Run("a keyword read that finds hits", func(t *testing.T) {
+		answer, record := search(t, "navigation")
+		if answer.Code != http.StatusOK {
+			t.Fatalf("the search whose keyword read finds hits answered %d %s, want 200", answer.Code, answer.Body.String())
+		}
+		if result := decodeBody[model.SearchResponse](t, answer); result.Degraded != contracts.SearchDegradedMeaningTimeout ||
+			len(result.Results) != 1 || result.Results[0].ID != issue.Key {
+			t.Fatalf("the search whose keyword read finds hits answered degraded %q and %+v, want %s and %s",
+				result.Degraded, result.Results, contracts.SearchDegradedMeaningTimeout, issue.Key)
+		}
+		requireRecord(t, record, searchOutcomeOK, http.StatusOK, append(slices.Clone(fellBack),
+			searchStep{Name: searchStepPostMarks, Outcome: searchOutcomeOK}, searchStep{Name: searchStepDisplay, Outcome: searchOutcomeOK}))
+	})
+
+	t.Run("a keyword read that finds none", func(t *testing.T) {
+		answer, record := search(t, "wibbleflorp")
+		requireSearchTimedOut(t, answer, bound, issue.Key)
+		requireRecord(t, record, searchOutcomeTimedOut, http.StatusServiceUnavailable, fellBack)
+	})
+}
+
+// searchKeywordFallbackOutcome reads the contexts as searchFallbackReason does, beside the error:
+// a keyword read that answered is ok, whatever it found and whenever; one that met the search's own
+// context ended is canceled, the client gone or the answer run's deadline passed, whatever ended
+// the read; one its own bound ended is timed_out, the bound's deadline or the statement_timeout of
+// the same span (SQLSTATE 57014); and any other error is failed.
+func TestTheKeywordFallbacksOutcomeReadsTheContexts(t *testing.T) {
+	t.Parallel()
+	live := context.Background
+	ended := func(parent context.Context) context.Context {
+		ctx, cancel := context.WithDeadline(parent, time.Now().Add(-time.Second))
+		t.Cleanup(cancel)
+		return ctx
+	}
+	cancelled := func() context.Context {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		return ctx
+	}
+	bounded := func(parent context.Context) context.Context {
+		ctx, cancel := context.WithTimeout(parent, time.Hour)
+		t.Cleanup(cancel)
+		return ctx
+	}
+	statementEnded := fmt.Errorf("read the keyword hits: %w", &pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout"})
+	for _, row := range []struct {
+		name   string
+		search func() context.Context
+		bound  func(context.Context) context.Context
+		err    error
+		want   string
+	}{
+		{"an answer", live, bounded, nil, searchOutcomeOK},
+		{"an answer as its bound ended", live, ended, nil, searchOutcomeOK},
+		{"its statement_timeout", live, bounded, statementEnded, searchOutcomeTimedOut},
+		{"its bound's deadline", live, ended, context.DeadlineExceeded, searchOutcomeTimedOut},
+		{"the search's client gone", cancelled, bounded, context.Canceled, searchOutcomeCanceled},
+		{"a 57014 after the search's client went", cancelled, bounded, statementEnded, searchOutcomeCanceled},
+		{"the answer run's deadline", func() context.Context { return ended(context.Background()) }, bounded, context.DeadlineExceeded, searchOutcomeCanceled},
+		{"a statement that failed", live, bounded, errors.New(`relation "messages" does not exist`), searchOutcomeFailed},
+	} {
+		search := row.search()
+		if got := searchKeywordFallbackOutcome(search, row.bound(search), row.err); got != row.want {
+			t.Errorf("%s: %s, want %s", row.name, got, row.want)
 		}
 	}
 }

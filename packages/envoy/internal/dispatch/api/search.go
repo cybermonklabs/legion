@@ -1833,6 +1833,11 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 			return model.SearchResponse{Results: []model.SearchResult{}, Limit: parameters.limit, Offset: parameters.offset}, nil
 		}
 	}
+	// statement times the statement run is running, the query as typed and then a broadened run's.
+	// The meaning run's keyword fallback ends it itself, where the meaning statement's bound ended
+	// it, and times its own read after it (runMeaningSearchWithFallback), leaving statement a clock
+	// that records nothing (searchStepClock.handOff).
+	var statement searchStepClock
 	run := s.runKeywordOnlyDegraded
 	switch {
 	case parameters.keywordsOnly:
@@ -1847,17 +1852,17 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		} else {
 			trace.noteVectorSet(s.deps.Embedder.Identity())
 			run = func(ctx context.Context, parameters searchParameters) (model.SearchResponse, error) {
-				return s.runMeaningSearchWithFallback(ctx, parameters, vector)
+				return s.runMeaningSearchWithFallback(ctx, parameters, vector, &statement)
 			}
 		}
 	}
 	started := time.Now()
-	step = trace.start(searchStepStatement)
+	statement = trace.start(searchStepStatement)
 	response, err = run(ctx, parameters)
 	if err != nil {
 		err = searchFailed(ctx, err)
 	}
-	step.endWith(ctx, err)
+	statement.endWith(ctx, err)
 	if err != nil {
 		return model.SearchResponse{}, err
 	}
@@ -1871,12 +1876,12 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		if len(words) > 0 {
 			parameters.broaden = words
 			parameters.excluded = parameters.queryReading().excludedWords()
-			step := trace.start(searchStepBroadenedStatement)
+			statement = trace.start(searchStepBroadenedStatement)
 			response, err = run(ctx, parameters)
 			if err != nil {
 				err = searchFailed(ctx, err)
 			}
-			step.endWith(ctx, err)
+			statement.endWith(ctx, err)
 			if err != nil {
 				return model.SearchResponse{}, err
 			}
@@ -1898,7 +1903,16 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 // runMeaningSearchWithFallback tries one bounded keyword read after PostgreSQL cancels
 // a meaning statement while the caller still waits. It returns the original error
 // if the fallback cannot return a nonempty page.
-func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters searchParameters, vector []float32) (model.SearchResponse, error) {
+//
+// statement is the step runSearch times the meaning statement as. Once the keyword read is to run,
+// the statement's step ends there, timed out, and the read is a step of its own after it,
+// keyword_fallback, with the read's own outcome (searchKeywordFallbackOutcome). Once it has run,
+// whatever it found, the search's record names the fallback reason meaning_timeout and no vector
+// set, since no vector answered it (noteMeaningTimeout): its hits, or the 503 SEARCH_TIMEOUT where
+// it found none. A meaning statement that answered or failed otherwise, and one that ended with
+// under a millisecond left for the read, which then runs none, leave statement for runSearch to
+// end and the record a meaning search's.
+func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters searchParameters, vector []float32, statement *searchStepClock) (model.SearchResponse, error) {
 	started := time.Now()
 	response, err := s.runMeaningSearch(ctx, parameters, vector)
 	if !errors.Is(searchFailed(ctx, err), errSearchTimedOut) {
@@ -1920,7 +1934,10 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 	if parameters.logKey != "" {
 		accesslog.NoteSearchFallback(ctx, searchShapeKeyword)
 	}
+	fallback := statement.handOff(searchOutcomeTimedOut, searchStepKeywordFallback)
 	response, fallbackErr := s.runKeywordSearch(fallbackCtx, parameters, bound)
+	fallback.end(searchKeywordFallbackOutcome(ctx, fallbackCtx, fallbackErr))
+	searchTraceOf(ctx).noteMeaningTimeout()
 	if fallbackErr != nil && fallbackCtx.Err() == nil && !searchStatementEnded(fallbackErr) {
 		slog.WarnContext(ctx, "dispatch search: keyword fallback failed", "error", fallbackErr, "search_key", parameters.logKey, "search_shape", shape)
 	}

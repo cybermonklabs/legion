@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -45,6 +46,11 @@ const (
 	searchStepEmbed = "embed"
 	// searchStepStatement is the keyword or meaning statement over the query as typed.
 	searchStepStatement = "statement"
+	// searchStepKeywordFallback is the one keyword read, of at most searchTimeoutFallbackBudget, a
+	// meaning statement its bound ended falls back to (runMeaningSearchWithFallback): a step of its
+	// own after that statement's, which ends timed_out, with the read's own outcome
+	// (searchKeywordFallbackOutcome) whatever it found.
+	searchStepKeywordFallback = "keyword_fallback"
 	// searchStepRarestWords and searchStepBroadenedStatement are the broadened second run of a
 	// query that matched nothing (searchRarestWords, then the statement over those words).
 	searchStepRarestWords        = "rarest_words"
@@ -71,15 +77,20 @@ const (
 )
 
 // The reasons a full search's meaning half fell back to keywords, which its record holds whatever
-// the search's status (searchFallbackReason): no embedder configured; the query's embedding ended
-// by its own bound (searchEmbedTimeout); the search's own context ending while it embedded (a
-// person typing on, a client gone, an answer run's deadline); and every other failure of the
-// embedding (an embedder error, a wrong number of vectors).
+// the search's status: no embedder configured; the query's embedding ended by its own bound
+// (searchEmbedTimeout); the search's own context ending while it embedded (a person typing on, a
+// client gone, an answer run's deadline); every other failure of the embedding (an embedder error,
+// a wrong number of vectors), the three of searchFallbackReason; and the meaning statement ended by
+// its bound, after which the one keyword read ran (runMeaningSearchWithFallback), whether it found
+// hits, answered with degraded meaning_timeout, or found none, answered 503 SEARCH_TIMEOUT. That
+// last is the answer's own word for it (contracts.SearchDegradedMeaningTimeout), so the record and
+// the answer name it alike.
 const (
 	searchFallbackNoEmbedder     = "no_embedder"
 	searchFallbackEmbedTimeout   = "embed_timeout"
 	searchFallbackEmbedCancelled = "embed_cancelled"
 	searchFallbackEmbedFailed    = "embed_failed"
+	searchFallbackMeaningTimeout = contracts.SearchDegradedMeaningTimeout
 )
 
 // searchRecordProjectKeys is how many of the projects a search names its record keeps, beside the
@@ -201,7 +212,8 @@ type searchTrace struct {
 	shape        string
 	fallback     string
 	// embedder and textVersion are the vector set a meaning statement read, empty and 0 for a
-	// search that ran none.
+	// search that ran none, and for one whose meaning statement its bound ended, after which its
+	// one keyword read ran (noteMeaningTimeout).
 	embedder    string
 	textVersion int
 	embedUS     *int64
@@ -286,6 +298,18 @@ func (c searchStepClock) endWith(ctx context.Context, err error) {
 	c.end(searchOutcome(ctx, err))
 }
 
+// handOff records the step c times as ended now with outcome, and starts next now in its place,
+// answering next's clock for the caller to end; c then records nothing, so the caller that started
+// c and ends it once the work it timed returns adds no second step. The meaning statement is such a
+// step: runSearch times it and ends it when the run returns, and where its bound ended it,
+// runMeaningSearchWithFallback ends it there, timed out, and times its keyword read after it.
+func (c *searchStepClock) handOff(outcome, next string) searchStepClock {
+	c.end(outcome)
+	trace := c.trace
+	c.trace = nil
+	return trace.start(next)
+}
+
 // endEmbedding records the query's embedding, which embedQuery timed, as ended now: its step,
 // with the outcome reason names (none for an embedding that answered), its time as the record's
 // embed_us, and the reason as the search's fallback reason.
@@ -325,6 +349,15 @@ func (t *searchTrace) noteNoEmbedder() {
 func (t *searchTrace) noteVectorSet(identity string) {
 	if t != nil {
 		t.embedder, t.textVersion = identity, refs.EmbeddedTextVersion
+	}
+}
+
+// noteMeaningTimeout records that the meaning statement's bound ended it and the one keyword read
+// after it ran (runMeaningSearchWithFallback), whatever that read found: the search fell back to
+// keywords, for searchFallbackMeaningTimeout, and names no vector set, since no vector answered it.
+func (t *searchTrace) noteMeaningTimeout() {
+	if t != nil {
+		t.fallback, t.embedder, t.textVersion = searchFallbackMeaningTimeout, "", 0
 	}
 }
 
@@ -385,6 +418,30 @@ func searchFallbackReason(search, bounded context.Context, err error) string {
 		return searchFallbackEmbedTimeout
 	default:
 		return searchFallbackEmbedFailed
+	}
+}
+
+// searchKeywordFallbackOutcome is the outcome of the keyword read a meaning statement its bound
+// ended falls back to (runMeaningSearchWithFallback), read from the contexts beside the error as
+// searchFallbackReason reads an embedding's: search is the search's own context and bounded the
+// read's, bounded by searchTimeoutFallbackBudget and made from it. A read that answered is ok,
+// whatever it found; one that met the search's own context ended - its client went away, or an
+// answer run's deadline passed, which also ends bounded, and first - is canceled; one its own
+// bound ended is timed_out, whether bounded's deadline ended it, which pgx answers with the
+// context's error, or the statement_timeout of the same span its transaction set, which Postgres
+// answers with SQLSTATE 57014 (searchStatementEnded); and any other error is failed.
+// searchOutcome cannot tell the first of those from a failure, since it reads the search's own
+// context alone, which is live while the read's bound ends.
+func searchKeywordFallbackOutcome(search, bounded context.Context, err error) string {
+	switch {
+	case err == nil:
+		return searchOutcomeOK
+	case search.Err() != nil:
+		return searchOutcomeCanceled
+	case bounded.Err() != nil || searchStatementEnded(err):
+		return searchOutcomeTimedOut
+	default:
+		return searchOutcomeFailed
 	}
 }
 
