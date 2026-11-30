@@ -90,8 +90,6 @@ jobs:
           bun run build:web -- --manifest --sourcemap hidden
           ls -l web/dist/THIRD_PARTY_NOTICES.txt
         working-directory: packages/dispatch
-      # The script reads the manifest and the maps, prints the chunks today's pages load and the
-      # chunks the Dashboard tab loads, and exits 1 naming each rule of its header the build breaks.
       - name: Check Dispatch chunk rules
         run: bun web/scripts/today-chunks.ts dist
         working-directory: packages/dispatch
