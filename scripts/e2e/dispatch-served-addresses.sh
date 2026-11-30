@@ -20,21 +20,23 @@
 # drop them when they end. It needs the vector extension in the databases it makes, as every
 # Postgres-backed Dispatch test does.
 # DISPATCH_BIN names the envoy-dispatch every server but c-l-served (6)'s base one runs; unset, the
-# script builds ./cmd/dispatch from this checkout. The negative control names the base commit's
-# build here.
+# script builds ./cmd/dispatch from this checkout. The negative control names here the build of the
+# commit before INFRA-5491 that scripts/e2e/README.md names.
 # BASE_BIN names the base commit's envoy-dispatch, the build c-l-served (6) holds this build's
 # answers with no list equal to; unset, the script builds it from BASE_COMMIT, whose tree it takes
 # with `git archive` into its work directory, so the checkout is never touched and its history must
 # hold that commit.
 # BASE_COMMIT defaults to the commit of main that the branch's latest merge of main took (the
-# default below), which is the base the change sits on. A later merge of main into the branch
-# moves the base: set the default below to the main commit that merge took (the merge commit's
-# second parent, `git rev-parse <merge>^2`); scripts/e2e/README.md and .github/e2e-scripts.json
-# name the default and repeat no commit.
+# default below): c-l-served (6) holds this build's answers with no list equal to that build's, so
+# the default answers what main answers, #4274's code ORIGIN_REFUSED among them. It is past
+# INFRA-5491 (#5550), so the negative control builds the earlier commit that scripts/e2e/README.md
+# names. A later merge of main into the branch moves the base: set the default below to the main
+# commit that merge took (the merge commit's second parent, `git rev-parse <merge>^2`);
+# scripts/e2e/README.md and .github/e2e-scripts.json name the default and repeat no commit.
 # ISSUER_BIN names dev-oidc-issuer; unset, the script builds ./cmd/dev-oidc-issuer.
 # DISPATCH_CLI names the bin/dispatch.ts c-l-cli runs, in a tree whose Bun dependencies are
 # installed; unset, it is this checkout's packages/envoy-client/bin/dispatch.ts. The command's
-# negative control names the base commit's here.
+# negative control names here the command of the commit before INFRA-5491.
 #
 # Needs go, bun, python3 (lib/loopback-dsn.py) and, to build the base, git and tar; it starts no
 # container. The work directory, under TMPDIR, holds the binaries, the base commit's tree, the

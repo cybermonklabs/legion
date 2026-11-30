@@ -454,7 +454,8 @@ func requireObservations(t *testing.T, observed []e2eObservation) {
 }
 
 // The answers the rows want: a cookie write the origin check lets through mints a personal token,
-// one it refuses is the check's 403, and a proof the broker-token check refuses names its code.
+// and a cookie write the origin check refuses and a proof the broker-token check refuses each name
+// the check's code.
 const (
 	e2eWritten        = "201"
 	e2eOriginRefused  = "403 ORIGIN_REFUSED"
