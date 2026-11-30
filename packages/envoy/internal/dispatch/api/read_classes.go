@@ -283,14 +283,6 @@ func asOfPostCorrectionsAtACut(post string) string {
 const asOfVersionAtACut = "At a cut the route answers a version the document had at the cut: a version made after the cut is 404 VERSION_NOT_FOUND, as JSON, as a download and with include=blocks. " +
 	asOfRemovedDocumentAtACut
 
-// asOfNotReadYet is the AtACut of a /api/v2 row of kind answers whose handler does not read the
-// records at the cut yet, where its /api/v1 rows do: a handler of its own, or one that leaves out
-// the reads at the cut of the /api/v1 core it shares (its members left out, its kept answers, its
-// window). The handler refuses every request at a cut (refuseACutNotReadYet), so the route never
-// answers the present under Dispatch-As-Of, and the row says so.
-const asOfNotReadYet = "This route does not read the records at a cut yet: once as_of, a read-only token's cut and the query are read, a request at a cut is 400 " +
-	contracts.DispatchAsOfNotServed + ", and the /api/v1 routes it answers for answer that cut."
-
 // asOfCommentListAtACut is what both comment lists answer at a cut (answerCommentList,
 // writePastListAnswer).
 const asOfCommentListAtACut = "At a cut the route lists the comments that existed then, each with its body, its edited_at and its resolution at the cut. " +

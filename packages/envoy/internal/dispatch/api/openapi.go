@@ -1066,8 +1066,8 @@ var callerCodes = []apicode.Code{
 //   - a route outside the read class: READ_ONLY_TOKEN; a read that holds no history
 //     (asOfNoHistory), which refuses a token that carries a cut: AS_OF_TOKEN_NOT_SERVED; a read
 //     that answers at a cut (asOfAnswers): the as_of gate's INVALID_AS_OF and the cut's
-//     AS_OF_NOT_SERVED (refuseCutElements, refuseACutNotReadYet), the search's
-//     AS_OF_SEARCH_NOT_FILLED being a refusal its row declares; a route
+//     AS_OF_NOT_SERVED (refuseCutElements, and a handler's refusal of what the records at the
+//     cut do not give), the search's AS_OF_SEARCH_NOT_FILLED being a refusal its row declares; a route
 //     that does not state ResultsScope, which is every /api/v2 route but the one the results list
 //     names: RESULTS_ONLY_TOKEN; a route the approve list does not name whole: APPROVE_ONLY_TOKEN;
 //   - a route that is not public, and one whose scope gate or authority gate resolves the caller:

@@ -472,9 +472,11 @@ var (
 	// AsOfNotServed is an as_of sent to a row that holds no history (asOfGate): a /api/v1 route
 	// that does not answer as_of, and a row of the INFRA-979 tree at either path, whose query the
 	// decoder does not read. Another /api/v2 row that does not answer as_of refuses it as it refuses
-	// any key it does not declare (QueryKeyUnknown). A /api/v2 row that answers as_of answers it
-	// to an element of its query it refuses at a cut (refuseCutElements), and to every request at a
-	// cut while its handler does not read the records at the cut yet (refuseACutNotReadYet).
+	// any key it does not declare (QueryKeyUnknown). A row of kind answers, of either version,
+	// answers it at a cut to what the records at the cut do not give: a /api/v1 filter they cannot
+	// evaluate (refuseParameterAtCut), an element of a /api/v2 row's query its row refuses at a cut
+	// (refuseCutElements), and GET /api/v2/agents/{session_id}/answers where its window holds an
+	// event the outbox had not settled by the cut.
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest)
 	// The refusals of a read at a past time that answers as_of, on both versions (R7 of
 	// dispatch://INFRA-6278/spec). InvalidAsOf is an as_of the gate cannot read, one sent more than

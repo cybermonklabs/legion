@@ -106,9 +106,7 @@ const malformedAsOf = "yesterday"
 // which a token with no cut is refused 400. Each answer must be that answer: the same status, the
 // same Dispatch-As-Of and Dispatch-As-Of-Absent, and the same body but for took_ms. A token whose
 // cut lost to its as_of, whose as_of was read at all, or that was answered the present, answers
-// otherwise. A /api/v2 route whose row says its handler reads no record at a cut yet
-// (asOfNotReadYet) is held to answer the as_of 400 AS_OF_NOT_SERVED, and the token alike. The
-// routes read are held to the plan's table (thePlansAnswersRows).
+// otherwise. The routes read are held to the plan's table (thePlansAnswersRows).
 func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
 	t.Parallel()
 	rig := newAsOfRig(t)
@@ -169,17 +167,6 @@ func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
 			for _, read := range reads[name] {
 				want := rig.read(t, reference, withAsOf(t, read.target, cut), false)
 				problem := answeredAsOfTheCut(read, want, cut)
-				if entry.AtACut == asOfNotReadYet {
-					// The row says its handler reads no record at a cut yet: every request at a cut
-					// is refused, and the token's is refused alike (refuseACutNotReadYet).
-					problem = ""
-					var refusal refusalAnswer
-					if err := json.Unmarshal(want.body, &refusal); err != nil || want.status != http.StatusBadRequest ||
-						refusal.Code != contracts.DispatchAsOfNotServed {
-						problem = fmt.Sprintf("answered %d %s, want 400 %s: its row says it reads no record at a cut yet",
-							want.status, abbreviateAnswer(want.body), contracts.DispatchAsOfNotServed)
-					}
-				}
 				if problem != "" {
 					t.Fatalf("%s as %s, %s with as_of at the cut: %s", name, reference.name, read.target, problem)
 				}

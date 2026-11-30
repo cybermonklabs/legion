@@ -166,28 +166,35 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 // with none of the handler's body, with no Dispatch-As-Of and no Dispatch-As-Of-Absent, and with
 // no ETag of the refused answer: a member that AbsentFields does not hold for the route
 // (asof.WriteHeaders), a body that the members cannot be taken out of (asof.OmitAbsent), and a
-// member named after the status was decided, while the status is held. A member named after the
+// member named after the status was decided, while the status is held. A /api/v2 answer that
+// names a member AbsentFields does not hold for its route, the /api/v1 pointer of a member the
+// /api/v2 answer holds elsewhere, is refused alike, in the /api/v2 error shape: the 500 is
+// written under the version the request's route is mounted at. A member named after the
 // status went out cannot be answered 500: the writer sends none of the body written after it,
 // and aborts the response (http.ErrAbortHandler), so that net/http drops the connection.
 func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 	t.Parallel()
 	const (
 		route    = "GET /api/v1/issues/{key}"
+		routeV2  = "GET /api/v2/issues/{key}"
 		present  = "the route as it stands now"
 		internal = `{"code":"INTERNAL","error":"internal server error"}` + "\n"
 	)
 	cut := asof.CutAt(time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC))
 	presentBody := `{"route_status":"` + present + `","title":"Name the cut","design_gates":[]}`
 	// serve runs handler behind the writer of a past-time answer of route at cut, as serveAtCut
-	// does, with each misnamed member recorded in place of the panic. aborted is what the end of
-	// the response panics with, and nil when it does not panic.
-	serve := func(handler http.HandlerFunc) (response *httptest.ResponseRecorder, problems []string, aborted any) {
+	// does, for a request the mount served under version (withAPIVersion), with each misnamed
+	// member recorded in place of the panic. aborted is what the end of the response panics with,
+	// and nil when it does not panic.
+	serve := func(version apiVersion, route string, handler http.HandlerFunc) (response *httptest.ResponseRecorder, problems []string, aborted any) {
 		response = httptest.NewRecorder()
 		answer := &pastAnswer{ResponseWriter: response, route: route, cut: cut, misnamed: func(_, problem string) {
 			problems = append(problems, problem)
 		}}
 		defer func() { aborted = recover() }()
-		answer.serve(httptest.NewRequest(http.MethodGet, "/api/v1/issues/ASOA-1", nil), handler)
+		_, pattern, _ := strings.Cut(route, " ")
+		request := httptest.NewRequest(http.MethodGet, strings.ReplaceAll(pattern, "{key}", "ASOA-1"), nil)
+		withAPIVersion(version, func(_ http.ResponseWriter, r *http.Request) { answer.serve(r, handler) })(response, request)
 		return response, problems, nil
 	}
 	writeHeaders := func(w http.ResponseWriter) {
@@ -197,11 +204,15 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name    string
+		version apiVersion
+		route   string
 		handler http.HandlerFunc
 		problem string
 	}{
 		{
-			name: "a member AbsentFields does not hold for the route",
+			name:    "a member AbsentFields does not hold for the route",
+			version: apiV1,
+			route:   route,
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				leaveOut(r.Context(), "/route_status", "/title")
 				writeHeaders(w)
@@ -210,7 +221,9 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 			problem: "/title",
 		},
 		{
-			name: "a body the members cannot be taken out of",
+			name:    "a body the members cannot be taken out of",
+			version: apiV1,
+			route:   route,
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				leaveOut(r.Context(), "/route_status")
 				writeHeaders(w)
@@ -220,7 +233,9 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 			problem: "asof: ",
 		},
 		{
-			name: "a member named after the status was decided, with the status held",
+			name:    "a member named after the status was decided, with the status held",
+			version: apiV1,
+			route:   route,
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				leaveOut(r.Context(), "/route_status")
 				writeHeaders(w)
@@ -229,9 +244,22 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 			},
 			problem: "/design_gates",
 		},
+		{
+			// GET /api/v2/issues/{key} answers the route's status in its reach, at
+			// /reach/route_status: /route_status is the /api/v1 pointer.
+			name:    "a /api/v2 answer that names a member AbsentFields does not hold for its route",
+			version: apiV2,
+			route:   routeV2,
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				leaveOut(r.Context(), "/route_status")
+				writeHeaders(w)
+				_, _ = w.Write([]byte(presentBody))
+			},
+			problem: "/route_status",
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			response, problems, aborted := serve(row.handler)
+			response, problems, aborted := serve(row.version, row.route, row.handler)
 			if aborted != nil {
 				t.Fatalf("the answer panicked with %v, want a 500", aborted)
 			}
@@ -250,7 +278,7 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 	}
 
 	t.Run("a member named after the status went out", func(t *testing.T) {
-		response, problems, aborted := serve(func(w http.ResponseWriter, r *http.Request) {
+		response, problems, aborted := serve(apiV1, route, func(w http.ResponseWriter, r *http.Request) {
 			writeHeaders(w)
 			leaveOut(r.Context(), "/route_status")
 			_, _ = w.Write([]byte(presentBody))

@@ -2168,8 +2168,9 @@ func abbreviateAnswer(body []byte) string {
 // TestEveryAnswersRouteHasAnEqualityRow holds the harness's rows to the routes of kind answers
 // their declarations state (declaredReads), both ways and each once: a route that answers as_of
 // with no row, and a row whose route does not answer as_of, each fail by name. A /api/v2 row is
-// held to the mounted /api/v2 routes (mountedReads): its route must be one of kind answers, and
-// each read of a /api/v2 route carries members from the /api/v1 read it answers for
+// held to the mounted /api/v2 routes (mountedReads), both ways too: each mounted /api/v2 route of
+// kind answers with no row fails by name, a row's route must be one of kind answers, and each
+// read of a /api/v2 route carries members from the /api/v1 read it answers for
 // (asOfRow.carriedBy, asOfRead.v1), which no read of a /api/v1 row does.
 func TestEveryAnswersRouteHasAnEqualityRow(t *testing.T) {
 	t.Parallel()
@@ -2196,6 +2197,19 @@ func TestEveryAnswersRouteHasAnEqualityRow(t *testing.T) {
 		}
 	}
 	v2 := http.MethodGet + " " + versionPrefix(apiV2) + "/"
+	answersV2 := 0
+	for name, mounted := range mountedReads() {
+		if !strings.HasPrefix(name, v2) || mounted.Read.AsOf != asOfAnswers {
+			continue
+		}
+		answersV2++
+		if !rows[name] {
+			problems = append(problems, name+": the server mounts it with kind asOfAnswers, and the harness holds no equality row for it")
+		}
+	}
+	if answersV2 == 0 {
+		t.Fatal("the server mounts no /api/v2 route of kind asOfAnswers, so the /api/v2 rows are held to nothing")
+	}
 	for _, row := range asOfEqualityRows {
 		if !strings.HasPrefix(row.route, v2) {
 			if !answers[row.route] {
@@ -2223,7 +2237,8 @@ func TestEveryAnswersRouteHasAnEqualityRow(t *testing.T) {
 		}
 	}
 	slices.Sort(problems)
-	t.Logf("%d equality rows; the declarations state %d routes of kind asOfAnswers", len(rows), len(answers))
+	t.Logf("%d equality rows; the declarations state %d routes of kind asOfAnswers, and the server mounts %d /api/v2 routes of that kind",
+		len(rows), len(answers), answersV2)
 	if len(problems) > 0 {
 		t.Errorf("the equality rows differ from the routes of kind answers in %d ways:\n%s", len(problems), strings.Join(problems, "\n"))
 	}

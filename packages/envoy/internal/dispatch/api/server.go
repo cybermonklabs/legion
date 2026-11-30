@@ -2246,19 +2246,6 @@ func refuseCutElements(route apiRoute, decoder *v2Decoder, next http.HandlerFunc
 	}
 }
 
-// refuseACutNotReadYet answers a request at a cut 400 AS_OF_NOT_SERVED and reports true, on a
-// /api/v2 row of kind answers whose handler does not read the records at the cut yet, where the
-// /api/v1 rows it answers for do (asOfNotReadYet, the row's AtACut): the handler calls it first, so
-// it never answers the present under Dispatch-As-Of. At no cut it does nothing and reports false.
-func refuseACutNotReadYet(w http.ResponseWriter, r *http.Request) bool {
-	if _, atCut := asof.CutFrom(r.Context()); !atCut {
-		return false
-	}
-	writeError(w, r, apicode.AsOfNotServed, asOfParameter+": "+routeName(r.Context())+
-		" does not read the records at a cut yet; the /api/v1 routes it answers for answer that cut")
-	return true
-}
-
 // actingPerson answers the person a request acts for, on a route gateRouteScopes has already
 // held to the `person` scope. It names no scope of the route's own: the table decides those, and
 // a handler that repeated them could drift from the row it serves. On a row the table gives the

@@ -186,15 +186,38 @@ function codeList(names: readonly string[]): string {
 const PAST_TIME_V1 =
   "A GET route that answers `as_of` takes an RFC 3339 time and answers what existed at that time, the cut. Its answer names the cut in the `Dispatch-As-Of` header, and names each member that it leaves out in `Dispatch-As-Of-Absent` where it leaves out any. Every other route below refuses `as_of` `400 AS_OF_NOT_SERVED`. The description of each GET route below says which of the two it does, and how it answers a read-only token that carries a cut.";
 
-/** How the /api/v2 page's routes answer a read at a past time: none answers one, since /api/v2
- *  stands where it was frozen, before Dispatch answered reads at a past time. unbound names the
- *  routes that keep their /api/v1 answers (unboundPaths), which refuse as_of as /api/v1 does. */
-function pastTimeV2(unbound: string): string {
+/** The sentence that opens what each route of kind answers says of `as_of` in its description
+ *  (`asOfAnswersDescription`, packages/envoy/internal/dispatch/api/read_classes.go), and no other
+ *  route's description holds. The route index carries no read class, so this sentence is how the
+ *  page tells the routes that answer `as_of` (answeringPaths). */
+const AS_OF_ANSWERS_SENTENCE =
+  "as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut.";
+
+/** The routes whose description says they answer `as_of` (AS_OF_ANSWERS_SENTENCE), as a sentence
+ *  lists them. A page that finds none fails the build: every /api/v2 read whose /api/v1 route
+ *  answers `as_of` answers it too, so finding none means the sentence changed in the source. */
+function answeringPaths(routes: RouteV2[]): string {
+  const answering = routes.filter(
+    (route) => route.method === "GET" && route.description.includes(AS_OF_ANSWERS_SENTENCE)
+  );
+  if (answering.length === 0) {
+    throw new Error(
+      `no /api/v2 route's description holds "${AS_OF_ANSWERS_SENTENCE}": the sentence asOfAnswersDescription writes changed, so this page cannot tell the routes that answer as_of`
+    );
+  }
+  return codeList(answering.map((route) => `${route.method} ${route.path}`));
+}
+
+/** How the /api/v2 page's routes answer a read at a past time: the routes at answering answer it
+ *  as the /api/v1 routes they answer for do; every other route whose query the server reads
+ *  refuses `as_of` as a key it does not declare, and unbound names the routes that keep their
+ *  /api/v1 answers (unboundPaths), which refuse it as /api/v1 does. */
+function pastTimeV2(answering: string, unbound: string): string {
   const unboundRefusal =
     unbound === ""
       ? ""
       : `, and the routes at ${unbound} refuse it \`400 AS_OF_NOT_SERVED\`, as they do under \`/api/v1\``;
-  return `No route below answers \`as_of\`: \`/api/v2\` stands where it was frozen, before Dispatch answered reads at a past time. A route whose query the server reads refuses \`as_of\` \`400 QUERY_KEY_UNKNOWN\`, as it refuses every key it does not declare${unboundRefusal}. A read-only token that carries a cut is refused \`403 AS_OF_TOKEN_NOT_SERVED\` on every read but \`GET /api/v2/me\`, which names the cut.`;
+  return `The routes at ${answering} answer \`as_of\`, as the \`/api/v1\` routes they answer for do: each takes an RFC 3339 time and answers what existed at that time, the cut. Its answer names the cut in the \`Dispatch-As-Of\` header, and names each member that it leaves out in \`Dispatch-As-Of-Absent\` where it leaves out any, by a JSON pointer into the \`/api/v2\` answer. A malformed \`as_of\`, one sent twice, and a cut later than the server's present time are refused \`400 INVALID_AS_OF\`. An element of a query that the records at the cut do not answer, which the route's description names, is refused at a cut \`400 AS_OF_NOT_SERVED\`, and \`GET /api/v2/search-results\` refuses a search at a cut that the server's fill of past text has not reached \`409 AS_OF_SEARCH_NOT_FILLED\`. The description of each of these routes says what it answers at a cut. Every other route whose query the server reads refuses \`as_of\` \`400 QUERY_KEY_UNKNOWN\`, as it refuses every key it does not declare${unboundRefusal}. A read-only token that carries a cut reads as of its cut on each route that answers \`as_of\`, whatever \`as_of\` it sends, and \`GET /api/v2/me\` names the cut; every other read refuses it \`403 AS_OF_TOKEN_NOT_SERVED\`.`;
 }
 
 /** The sections both pages open with: who may call a route, the scopes it can need, and how the
@@ -318,7 +341,7 @@ function renderV2(routes: RouteV2[]): string {
           `The routes at ${unbound} keep the shape and the answers they have at the same path under \`/api/v1\`, and they name nothing of what they serve below.`,
           "",
         ]),
-    ...callerSections(pastTimeV2(unbound)),
+    ...callerSections(pastTimeV2(answeringPaths(routes), unbound)),
     "## What a route serves",
     "",
     "A route below names the resource it serves and what kind of thing that is:",

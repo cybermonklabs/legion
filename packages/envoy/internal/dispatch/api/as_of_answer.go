@@ -38,6 +38,9 @@ type pastAnswer struct {
 	http.ResponseWriter
 	route string
 	cut   asof.Cut
+	// version is the version the request's route is mounted at (requestAPIVersion), which serve
+	// reads off the request, and under which refuse answers its 500.
+	version apiVersion
 	// misnamed reports an answer that names a member it may not leave out. It is misnamedAbsent,
 	// which panics in a test. TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed
 	// replaces it, so that it sees the answer the writer gives in a server.
@@ -70,8 +73,9 @@ func serveAtCut(w http.ResponseWriter, r *http.Request, route string, cut asof.C
 }
 
 // serve runs next under the answer's cut, behind the answer, and ends the answer once next
-// returns (finish).
+// returns (finish). It reads the version the request's route is mounted at, for refuse.
 func (a *pastAnswer) serve(r *http.Request, next http.HandlerFunc) {
+	a.version = requestAPIVersion(r)
 	ctx := context.WithValue(asof.WithCut(r.Context(), a.cut), pastAnswerKey{}, a)
 	next(a, r.WithContext(ctx))
 	a.finish()
@@ -135,8 +139,8 @@ var refusedAnswerHeaders = []string{
 // refuse answers 500 INTERNAL, as writeHandlerError answers a failure it does not know, in place
 // of the answer, whose status has not gone out. The writer then drops every byte the handler
 // writes (refused). It calls the server's own writer, so that the 500 does not pass through this
-// writer's own decision, under /api/v1's name: only a /api/v1 route answers at a cut, since no
-// /api/v2 row answers as_of (v2AsOf for a row that takes a route file's class, readNoHistory for the others).
+// writer's own decision, under the version the request's route is mounted at (a.version): a row
+// of kind answers of either version answers at a cut, and each refuses in its own version's shape.
 func (a *pastAnswer) refuse() {
 	a.mu.Lock()
 	a.refused = true
@@ -146,7 +150,7 @@ func (a *pastAnswer) refuse() {
 	for _, name := range refusedAnswerHeaders {
 		header.Del(name)
 	}
-	writeVersionedError(a.ResponseWriter, apiV1, apicode.InternalError, 0, "internal server error")
+	writeVersionedError(a.ResponseWriter, a.version, apicode.InternalError, 0, "internal server error")
 }
 
 // isRefused reports whether the answer is refused, so that the writer drops what the handler
