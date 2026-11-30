@@ -6,9 +6,11 @@ import (
 )
 
 // SortedSamples is every sample of one series among a set of parts, in ascending order: the one
-// list a quantile reads (MergedSamples). It is that list merged and sorted, or, where each part's
+// list a quantile reads (MergedSamples). It is that list merged and sorted; or, where each part's
 // samples already ascend and hold no -0 and no NaN (SortableSamples), the parts' lists as they
-// stand, of which each rank a fold reads is selected across the lists when it is read (At).
+// stand, of which each rank a fold reads is selected across the lists when it is read (At); or,
+// where the parts are a window of a list of parts indexed (IndexSamples), that window of the
+// index, of which each rank is read by one descent of its tree (samples_index.go).
 //
 // The stored figures fold one series' days into many ranges, each of up to 85 days (evals,
 // figures.go), so the fold sorts each day's samples once, and every range that holds the day
@@ -19,14 +21,19 @@ import (
 // 60 days back rewrites, selection took 19-26 ms where the merge and sort took 108-227 ms, and the
 // two answered every range alike, bit for bit. A rank selected is the value the sort puts at that
 // rank: the lists hold no -0 and no NaN, and of the values left no two that compare equal differ in
-// their bits.
+// their bits. The stored figures' fold reads its ranges' ranks from the index of each group's
+// parts (IndexSamples), which answers the same ranks in O(log n) a rank.
 type SortedSamples struct {
-	// merged is the sorted merge, nil where lists answers.
+	// merged is the sorted merge, nil where lists or ranks answers.
 	merged []float64
-	// lists is the parts' sorted lists, each non-empty, read by selection; nil where merged
-	// answers.
+	// lists is the parts' sorted lists, each non-empty, read by selection; nil where merged or
+	// ranks answers.
 	lists [][]float64
-	n     int
+	// ranks is the index whose parts from to to are the window s is, nil where merged or lists
+	// answers.
+	ranks    *rankTree
+	from, to int32
+	n        int
 }
 
 // Len is how many samples s holds.
@@ -34,7 +41,10 @@ func (s SortedSamples) Len() int { return s.n }
 
 // At is the k-th smallest sample (from 0) of s; k is below Len.
 func (s SortedSamples) At(k int) float64 {
-	if s.lists == nil {
+	switch {
+	case s.ranks != nil:
+		return s.ranks.kth(s.from, s.to, k)
+	case s.lists == nil:
 		return s.merged[k]
 	}
 	if k == s.n-1 {
@@ -48,11 +58,17 @@ func (s SortedSamples) At(k int) float64 {
 	return value
 }
 
+// Indexed reports whether s reads its ranks from an index (IndexSamples).
+func (s SortedSamples) Indexed() bool { return s.ranks != nil }
+
 // adjacent is the k-th and the (k+1)-th smallest samples (from 0) of s; k+1 is below Len. The
-// merged list answers both by index, and the lists by one selection (kth), where At would select
-// each rank across the lists again.
+// merged list answers both by index, the lists by one selection (kth), where At would select each
+// rank across the lists again, and the index by one descent of its tree for each.
 func (s SortedSamples) adjacent(k int) (float64, float64) {
-	if s.lists == nil {
+	switch {
+	case s.ranks != nil:
+		return s.ranks.kth(s.from, s.to, k), s.ranks.kth(s.from, s.to, k+1)
+	case s.lists == nil:
 		return s.merged[k], s.merged[k+1]
 	}
 	return kth(s.lists, k)
@@ -103,12 +119,16 @@ func interpolateQuantile(low, high, frac float64) float64 {
 }
 
 // MergedSamples is every sample of series among parts in ascending order: the one list a quantile
-// reads. Where each part of series among parts holds samples that already ascend and hold no -0
-// and no NaN (as the stored figures' fold leaves them), it reads their lists as they stand
-// (SortedSamples), which answers every rank as the sort would; else it merges them, in the parts'
-// order, and sorts the merge. A part read for a request holds its samples in the order they were
-// stored, whose first descent ends the check.
+// reads. Where the parts of series among parts are consecutive parts of a list indexed
+// (IndexSamples), it reads them from the index; where each part of series among parts holds
+// samples that already ascend and hold no -0 and no NaN (as the stored figures' fold leaves them),
+// it reads their lists as they stand (SortedSamples); each of the two answers every rank as the
+// sort would. Else it merges them, in the parts' order, and sorts the merge. A part read for a
+// request holds its samples in the order they were stored, whose first descent ends the check.
 func MergedSamples(parts []DayPart, series string) SortedSamples {
+	if indexed, ok := indexedSamples(parts, series); ok {
+		return indexed
+	}
 	var lists [][]float64
 	n, ascending := 0, true
 	for _, part := range parts {

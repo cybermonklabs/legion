@@ -36,6 +36,9 @@ import "time"
 // ViaRepository is how many of the day's rows reached the part's project through a repository
 // rather than an issue (dispatch://INFRA-2916, D1); the builders here read no project, and leave it
 // to the caller that attributes their rows.
+// A part of a list of parts indexed (IndexSamples) carries that list's index and its place among
+// the list's parts of its series, which MergedSamples reads a window of consecutive parts by; a
+// part no list indexed carries none, and so does every part a builder or a read makes.
 type DayPart struct {
 	Series string `json:"series"`
 	// Day is the UTC midnight the day starts at.
@@ -52,6 +55,8 @@ type DayPart struct {
 	LastRecordedAt *time.Time         `json:"last_recorded_at"`
 	LastReading    string             `json:"last_reading"`
 	ViaRepository  int                `json:"via_repository"`
+	samples        *sampleIndex
+	ordinal        int32
 }
 
 // The series the delivery and CI evals' parts are stored under (the seeded catalogue's).

@@ -629,15 +629,27 @@ type figureGroup struct {
 // whose figures fold under key. It sorts the listed rows and the job rows apart into the one order
 // SeriesValuesOf folds its inputs in too (sortWindowRows), so a range's figures are the bits a read
 // folds whatever order either read answered the rows in. Each series whose every row holds samples
-// a sort keeps bit for bit (SortableSamples) has each row's samples sorted in place, once, so every
-// range of the series reads its ranks across them (measures.MergedSamples, which finds them
-// sorted); a series with a -0 or a NaN keeps its rows' samples in the order they were stored, which
-// the merge and sort of each range reads as a read of the rows does, in the same order. A
-// repository cut's zero parts (cutZeros) are added once, here, for every range and day of the
-// group: each is a part of one day alone, so the parts of a range's days are those a read of that
-// range folds. A job has no zero part: a job with no result that day has no row
+// a sort keeps bit for bit (SortableSamples) has each row's samples sorted in place, once, and its
+// parts indexed (measures.IndexSamples), so every range of the series reads its ranks from the
+// index, each rank one descent of a tree rather than a selection across the range's days (the
+// index's comment, measures/samples_index.go), and answers the ranks a sort of the range's
+// samples does; a series with a -0 or a NaN keeps its rows' samples in the order they were stored,
+// and no index, which the merge and sort of each range reads as a read of the rows does, in the
+// same order. A repository cut's zero parts (cutZeros) are added once, here, for every range and
+// day of the group: each is a part of one day alone, so the parts of a range's days are those a
+// read of that range folds. A job has no zero part: a job with no result that day has no row
 // (ZeroDeliveryDay).
 func newFigureGroup(entry Entry, key int64, rows []WindowRow) *figureGroup {
+	group := unindexedFigureGroup(entry, key, rows)
+	measures.IndexSamples(group.parts)
+	measures.IndexSamples(group.jobParts)
+	return group
+}
+
+// unindexedFigureGroup is newFigureGroup with no index of its parts: every range reads its ranks
+// by selection across its days' lists (measures.MergedSamples), the fold the index answers alike,
+// which TestTheIndexedFoldStoresTheFiguresTheSelectionFolds compares it with.
+func unindexedFigureGroup(entry Entry, key int64, rows []WindowRow) *figureGroup {
 	var jobs []WindowRow
 	if foldsJobs(entry.Definition) {
 		listed := rows[:0]
@@ -1809,13 +1821,15 @@ func (p *figurePlan) sortByKey() {
 
 // fold folds the index-th of p's ranges, with the entries of its stored row's jobs whose rows stand
 // (rangeTarget.stored), and then of its days into its own target. The folds of one
-// group, on as many goroutines as fold them, share it, which newFigureGroup sorted before any of
-// them began, since none writes into its rows or parts: rangeFigure and dayFigure read them, and a
-// day's stamp sorts a list of its own (rowsStamp); FoldStatistics' folds add the parts up
-// (measures.FoldSeries) and merge their samples (measures.MergedSamples), which reads the parts'
-// lists as they stand where each ascends and otherwise merges and sorts a list of its own, and a
-// quantile selects its ranks across those lists (SortedSamples' Quantile, At and kth) with indexes
-// of its own; and each fold writes only the statistics it makes (writable) and its own target.
+// group, on as many goroutines as fold them, share it, which newFigureGroup sorted and indexed
+// before any of them began, since none writes into its rows or parts: rangeFigure and dayFigure
+// read them, and a day's stamp sorts a list of its own (rowsStamp); FoldStatistics' folds add the
+// parts up (measures.FoldSeries) and merge their samples (measures.MergedSamples), which reads a
+// range's ranks from the group's index (measures.IndexSamples), built once for every goroutine
+// that reads it, where the series has one, and otherwise reads the parts' lists as they stand where
+// each ascends, or merges and sorts a list of its own, a quantile selecting its ranks across those
+// lists (SortedSamples' Quantile, At and kth) with indexes of its own; and each fold writes only
+// the statistics it makes (writable) and its own target.
 func (p *figurePlan) fold(index int) {
 	if index < len(p.ranges) {
 		target := &p.ranges[index]
