@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+  Dispatch reads an issue's Referenced by list one page at a time. `GET /api/v2/reference-rows`
+  (and `GET /api/v1/reference-rows`) answers one page of the list as one surface of the dashboard
+  draws it: `to` names the issue (any other target is `400 INVALID_REFERENCE`), `surface` is
+  `header` (today's issue page) or `details` (the new page, which leaves out the issue's own
+  conversation), and the repeatable `kind` and `node_kind` name the edge kinds and citing node
+  kinds the page draws. The rows are the edges `GET /api/v1/references?to=<the issue>` answers,
+  grouped by source, each source in the place of its newest edge, each row in that read's shape,
+  with its excerpt's tree and the same footnotes for a caller that sends `Dispatch-Trees: 1`; the
+  page is `{items, total, limit, offset}` with `total` null, `limit` 1 to 200 (default 20), and
+  beside it `node`, `sources` and `more`. `GET /api/v2/reference-row-count` (and
+  `GET /api/v1/reference-row-count`) answers `{count}`, the rows the pages hold joined. A first
+  page reads, resolves and shapes its own rows, where the whole read reads every link of the issue;
+  the count checks every link. The migration `20261130175202_block_refs_node_link` builds
+  `block_refs_node_link` on `block_refs (node_kind, node_address, kind, to_kind, to_id)`
+  concurrently, so `graph_edges`' tuple arm reads the one `block_refs` row each of a node's block
+  links asks for, where it read every block link into the node once for each; it changes no answer.
+  Every existing route answers as before.
+time: 2026-11-30T19:28:15Z
+custom:
+  Issue: referenced-by-pages

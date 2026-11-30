@@ -101,6 +101,17 @@ func init() {
 	read("/projects/{key}/artifacts", "/projects/$project/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
 	read("/repositories", "/repositories", `\bfrom\s+repo_projects\b`)
 	copyRead("/repositories/{owner}/{repo}/app-installation", "/github/app-installation/{owner}/{repo}", "/repositories/acme/widgets/app-installation")
+	// An issue's Referenced by list by the page, and its count, are rows served at both versions, so
+	// each version's path is driven; each reads the issue's candidate links first
+	// (refs.candidatesStatement).
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		for _, route := range []string{"/reference-rows", "/reference-row-count"} {
+			readRowDrives["GET "+prefix+route] = rowDrive{
+				target:    prefix + route + "?to=$issueRef&surface=header&kind=mentions,child_of&node_kind=block,issue,comment",
+				statement: statementOf(`\)\s+as\s+c\s+\(kind,\s*from_kind,\s*from_id,\s*created_at,\s*ref_key\)`),
+			}
+		}
+	}
 
 	for _, pattern := range []string{"/delivery/timeline", "/delivery/measures", "/delivery/pipeline"} {
 		drive := getWriteDrives["GET /api/v1"+pattern]

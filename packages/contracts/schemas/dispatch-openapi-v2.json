@@ -20369,6 +20369,274 @@
         "x-write-scope": "project"
       }
     },
+    "/api/v2/reference-row-count": {
+      "get": {
+        "description": "How many rows an issue's Referenced by list holds on one surface of the dashboard, {count}: the rows the pages of GET /api/v2/reference-rows hold joined, read with the same to, surface, kind and node_kind, which mean what they mean there and are refused as they are there (400 INVALID_REFERENCE for a target that is no issue, 400 INVALID_QUERY for a surface, a kind or a node_kind missing). It checks every link of the issue, so it costs about what GET /api/v1/references?to=\u003cthe issue\u003e costs, apart from the page, which reads only its own rows. 404 NOT_FOUND for an issue that does not exist.",
+        "operationId": "getApiV2ReferenceRowCount",
+        "parameters": [
+          {
+            "name": "to",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "surface",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "header",
+                "details"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "x-comma-list": true
+          },
+          {
+            "name": "node_kind",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "x-comma-list": true
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReferencedByCountV2"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_QUERY": 400,
+          "INVALID_REFERENCE": 400,
+          "INVALID_UTF8": 400,
+          "NOT_FOUND": 404,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "QUERY_KEY_UNKNOWN": 400,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        }
+      }
+    },
+    "/api/v2/reference-rows": {
+      "get": {
+        "description": "One page of an issue's Referenced by list as one surface of the dashboard draws it. to=dispatch://\u003cKEY\u003e names the issue, and any other target is 400 INVALID_REFERENCE; surface=header lists every edge the page draws and surface=details also leaves out each edge whose citing item (its node, or the ask, comment or message a block of one belongs to) is an ask, a comment or a message of the issue itself; kind=\u003ckind\u003e,\u003ckind\u003e... names the edge kinds and node_kind=\u003ckind\u003e,\u003ckind\u003e... the citing node kinds the page draws, each repeatable and required (400 INVALID_QUERY), and an edge of any other kind is no row. The list is the edges of GET /api/v1/references?to=\u003cthe issue\u003e the surface draws, grouped by source (the citing node's document, else the ask, comment or message a block of one belongs to, else the node), each source in the place of its newest edge and its edges in that read's order, newest first; each row is the edge as that read answers it, with each excerpt's text_tree for a caller that sent Dispatch-Trees: 1, carrying the footnotes of the same 16 documents that read gives them. limit 1 to 200 (default 20) and offset index that list; {items, total, limit, offset}, and total is null: GET /api/v2/reference-row-count counts the list. Beside the page, node is the issue as GET /api/v2/references answers it, sources each source the page holds rows of, in the order of its first row, as {key, nodes}, nodes the distinct citing nodes among all of its rows, the page's and the rest, and more whether the list holds a row after the page. 404 NOT_FOUND for an issue that does not exist.",
+        "operationId": "getApiV2ReferenceRows",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "default": 20,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "surface",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "header",
+                "details"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "x-comma-list": true
+          },
+          {
+            "name": "node_kind",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "x-comma-list": true
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReferencedByRowsV2"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-list": {
+          "default_limit": 20,
+          "max_limit": 200,
+          "min_limit": 1
+        },
+        "x-refusal-codes": {
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_LIMIT": 400,
+          "INVALID_OFFSET": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_REFERENCE": 400,
+          "INVALID_UTF8": 400,
+          "NOT_FOUND": 404,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "QUERY_KEY_UNKNOWN": 400,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        }
+      }
+    },
     "/api/v2/reference-targets": {
       "get": {
         "description": "What many dispatch:// references point at, in one read: ref=\u003cdispatch ref\u003e once per reference, at most 256 of them; more than that is 400 CAP_EXCEEDED naming the cap. One member per ref in the request's order (a reference named twice answered twice): ref as the request wrote it, kind the kind of node it names, name the words shown for the target in place of its text (an issue's title, a document's name, an ask's question, a comment's or a message's body, a component's title, a block's text), and gone whether nothing answers to that reference now, once an id it writes short is resolved, which carries no name. A member naming a comment or a message, or a block of one, also carries edited_at where the post's author edited it, and deleted_at and deleted_by where its author deleted it: a deleted post's member is not gone and its name is \"\", and a member naming a block of it is gone, with no name and no text_tree. A caller that sent Dispatch-Trees: 1 is also given text_tree on each member whose kind is block: the block's whole text as the tree a reader is shown, links and references kept and nothing cut, a typed block's being of what stands between its opening line and its closing one, read by the block's kind as GET /api/v1/reference-targets reads it. No ref is 400 INVALID_REFERENCE, as is a reference the grammar cannot read, naming it, and so is a reference to a party (a person, an agent's session or a role), which the grammar reads but the reference graph holds no node for; any other reference that reads but names nothing is answered gone, never refused. An item id or a block id written short (8 characters or more, never a whole uuid) is resolved in the scope the reference names, as GET /api/v2/references resolves its to=, and ref still echoes it as written: a prefix that nothing carries is answered gone, and a prefix that two or more items carry answers that member gone with ambiguous: true, which no other member carries, and every other member is answered; this read refuses no prefix. limit 1 to 256 (default 256, so one read of at most the cap is one page) and offset page the members; total the count of refs named. The answer carries an ETag over the page, each tree and each ambiguous included; If-None-Match answers 304. This answers no edges: GET /api/v2/references reads one node's edges.",
@@ -39762,6 +40030,85 @@
         "required": [
           "kind",
           "id"
+        ],
+        "type": "object"
+      },
+      "ReferencedByCountV2": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count"
+        ],
+        "type": "object"
+      },
+      "ReferencedByRowsV2": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/GraphEdgeWithTrees"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "more": {
+            "type": "boolean"
+          },
+          "node": {
+            "$ref": "#/components/schemas/GraphNodeRead"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/ReferencedBySourceRead"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "total": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          }
+        },
+        "required": [
+          "node",
+          "sources",
+          "more",
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "type": "object"
+      },
+      "ReferencedBySourceRead": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "nodes": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "nodes"
         ],
         "type": "object"
       },

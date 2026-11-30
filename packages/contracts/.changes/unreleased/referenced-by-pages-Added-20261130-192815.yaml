@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  `schemas/dispatch-openapi.json` and `schemas/dispatch-openapi-v2.json` carry
+  `GET /api/v1/reference-rows` and `GET /api/v2/reference-rows`, a page of an issue's Referenced by
+  list as one surface of the dashboard draws it (`ReferencedByRowsV2`: the page's edges in `items`,
+  each a `GraphEdgeWithTrees`, `total` null, and beside them `node`, `sources`, each a
+  `ReferencedBySourceRead` of `key` and `nodes`, and `more`), and `GET /api/v1/reference-row-count`
+  and `GET /api/v2/reference-row-count`, how many rows that list holds (`ReferencedByCountV2`,
+  `{count}`), so the rendered types reach the dashboard with no shape written by hand. The server
+  behind them reads the list through the new index `block_refs_node_link`, which changes no answer
+  of any route.
+time: 2026-11-30T19:28:15Z
+custom:
+  Issue: referenced-by-pages

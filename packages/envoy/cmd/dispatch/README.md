@@ -3083,6 +3083,20 @@ Where two builds serve at once, the build holds off the earlier build's writes t
 Both censuses answer `0`: an index build and an index drop each refuse and rewrite no row.
 The release before them reads `block_refs` by `to_kind` and `to_id` alone, which the new index serves, so it runs unchanged beside them.
 
+Migration `20261130175202_block_refs_node_link` creates `block_refs_node_link` on `block_refs (node_kind, node_address, kind, to_kind, to_id)`.
+`graph_edges`' tuple arm (`20261109215947_graph_edges_tuples`) keeps a block's link only while the `block_refs` row of the pair carries the block's node, and probes `block_refs` once for each such link with five equalities, one on each of those columns, each bound from the tuple.
+No index keyed all five, so the planner read the probe as a `BitmapAnd` of `block_refs_to_source`, which gives every block link into the node, and `block_refs_node_address`, once for each block link:
+on production on 2026-11-30 that was 3,096 probes of 3,116 index entries each for the issue with the most links, 1,526 ms of a read of its Referenced by list (`GET /api/v1/references?to=<the issue>`) that took 2,664.5 ms at the median, a time that grows with the square of a node's block links.
+Through the new index each probe reads the one row it asks for (`refs.TestTheTupleArmReadsItsBlockRefsRowThroughTheNodeLinkIndex`), for every whole read of an issue's or a block's links and for the pages of `GET /api/v1/reference-rows` (Routes below), whose checks run the same statement.
+It is a performance index: it changes no answer of any route, no constraint and no later migration depends on it, and `block_refs_node_address` stays as it is, through which the count's own tuple arm (`blockRefCarries`, `refs.BacklinkCounts`) still reads a node's few rows.
+Its widest key stays under the about 2,704 bytes a B-tree entry holds: a row that names its node holds a `node_address` and a `to_id` of at most `graphstore.MaxAddressBytes` (1,024) each, since the block index names no node for a block or a far end past that, and a row that names none holds a `to_id` of at most `text.MaxTargetBytes` (2,048) beside two nulls (`refs.TestABlockRefAtItsBoundsIsWrittenWithTheNodeLinkIndex`).
+The build runs `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`), because every version a document writes writes its `block_refs` rows: a plain build holds `SHARE` on the table, which blocks every write of a document's block index for a read of the whole table, where a concurrent build takes `SHARE UPDATE EXCLUSIVE`, which no read or write of a block link waits for.
+A start applies it before it serves, so its build is time the new process is not ready at the deploy that carries it: the whole of that time where one process serves, and time the release before keeps serving alone where two replicas roll (Running more than one process, above).
+A concurrent build reads `block_refs` twice and waits for every transaction that holds a snapshot older than its own; on this pod's PostgreSQL 18 (two CPUs), over a table of `block_refs`' columns at 1,000,000 rows (150 MB), it built in 2.2 to 2.5 s over six runs, an index of 74 MB.
+A failed build leaves an INVALID index of that name on `block_refs`, which the runner drops with `DROP INDEX CONCURRENTLY` and builds again on the next boot, so one failed build stops no later boot; its `.down.sql` drops the index by hand, concurrently, outside a transaction, which no runner does.
+Its census answers `0` (`select 0;`): an ordinary, non-unique index refuses and rewrites no row.
+"Pre-deploy census" (below) admits it at any size of `block_refs` as a marked single non-unique `create index concurrently if not exists`, whose scans hold off no ordinary write, and still reports the table's size and refuses it while a session has held a lock on `block_refs` in a transaction open a minute or more, or one whose age the census cannot see, or while an earlier pending migration or an enabled event trigger takes that exception away.
+
 Migration `20261101030537_server_processes_schema` adds four columns to `server_processes`:
 `schema_version` and `schema_creatable`, the document schema numbers each process reads and creates, which the document socket's admission reads (Two builds at once, above);
 `embedder_identity`, the identity of the process's embedder; and `file_store`, whether it stores files in a bucket.
@@ -6494,6 +6508,22 @@ Each item below names a path with its method and identity, then its purpose.
     Never take a `since` from `max(events.id)` read straight from the database:
     event ids are not commit order, and an id taken that way can stand above an edge that commits later.
     An empty answer is not proof that nothing is new, so the caller reads again with the id it holds.
+
+- `/api/v1/reference-rows?to=&surface=&kind=&node_kind=&limit=&offset=` (GET; cookie, trusted header, or bearer)
+
+  One page of an issue's Referenced by list as one surface of the dashboard draws it, served at `/api/v2/reference-rows` too, by one declaration (`route_api_v2_reference-rows+get.go`):
+  the edges `GET /api/v1/references?to=<the issue>` answers that the surface draws, grouped by source (the citing node's document, else the ask, comment or message a block of one belongs to, else the node), each source in the place of its newest edge and its edges in that read's order, so the dashboard reads the 20 rows it draws at a time where it read every link of the issue.
+  `to` names the issue (`400 INVALID_REFERENCE` for any other target, `404 NOT_FOUND` for an issue that does not exist or the caller may not see);
+  `surface` is `header` (today's issue page) or `details` (the new page's Details, which also leaves out each edge whose citing item is an ask, a comment or a message of the issue itself);
+  `kind` and `node_kind`, each a comma list or repeated and each required (`400 INVALID_QUERY`), name the edge kinds and the citing node kinds the page draws, and an edge of any other kind is no row.
+  The answer is `{items, total, limit, offset}`, `total` null and `limit` 1 to 200 (default 20), each item the edge as that read answers it, with each excerpt's `text_tree` for a caller that sends `Dispatch-Trees: 1`, carrying the footnotes of the same 16 documents that read gives footnotes to (`footnoteDocumentsMax`);
+  beside it `node`, the issue as `GET /api/v2/references` answers it, `sources`, `{key, nodes}` for each source the page holds rows of, `nodes` the distinct citing nodes among all of the source's rows, and `more`, whether the list holds a row after the page.
+  A page reads the issue's candidate links in one statement and checks, resolves and shapes only the rows of its own sources and a batch beyond them (`refs.ReferencedByRows`, `internal/dispatch/refs/referenced_by.go`); a page past the first checks the rows before its offset again.
+
+- `/api/v1/reference-row-count?to=&surface=&kind=&node_kind=` (GET; cookie, trusted header, or bearer)
+
+  How many rows an issue's Referenced by list holds on one surface, `{count}`, served at `/api/v2/reference-row-count` too: the rows the pages of `GET /api/v1/reference-rows` with the same parameters hold joined, refused as that route refuses them.
+  It checks every candidate link of the issue in one read (`refs.ReferencedByCount`), so it costs about what `GET /api/v1/references?to=<the issue>` costs, without that read's shaping and encoding of every row.
 
 - `/api/v1/block-links?from=&to=` (GET; cookie, trusted header, or bearer)
 

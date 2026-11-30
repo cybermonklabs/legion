@@ -1,0 +1,526 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// The cases below hold GET /api/v2/reference-rows and GET /api/v2/reference-row-count
+// (reference_rows.go) to today's whole read, GET /api/v1/references?to=<the issue> with
+// Dispatch-Trees: 1, as the web draws an issue's Referenced by list of it
+// (web/src/features/refs/ReferencedBy.tsx): the edges drawsEdge draws for the page's kinds, on the
+// new page none of the issue's own conversation (listedEdges), grouped by source (groupBySource),
+// each source in the place of its newest row and its rows in the whole read's order.
+// referenceRowsOracle is that reading written out on its own, over the whole read's answer.
+
+// referenceRowsEdgeKinds and referenceRowsNodeKinds are the kinds the page draws
+// (ReferencedBy.tsx: RENDERED_EDGE_KINDS, the block schema's block[] attributes and the keys of
+// NODE_LABELS), which each page and count read names.
+func referenceRowsEdgeKinds() []string {
+	return append(slices.Clone(model.GraphEdgeKinds), pmdoc.LinkKinds()...)
+}
+
+var referenceRowsNodeKinds = []string{"artifact", "ask", "block", "comment", "component", "issue", "message", "page", "person", "role", "session"}
+
+// referenceRowsQuery is the query of a page or count read of surface of the issue reference
+// names, drawing the page's kinds.
+func referenceRowsQuery(reference, surface string) url.Values {
+	return url.Values{
+		"to": {reference}, "surface": {surface},
+		"kind": {strings.Join(referenceRowsEdgeKinds(), ",")}, "node_kind": {strings.Join(referenceRowsNodeKinds, ",")},
+	}
+}
+
+// referenceRowsReader is one reader of the cases: get sends a GET of target as that reader, with
+// Dispatch-Trees: 1, as the dashboard sends every read of the list.
+type referenceRowsReader struct {
+	name string
+	get  func(t *testing.T, target string) *httptest.ResponseRecorder
+}
+
+// referenceRowsPerson is alice at a browser, through handler.
+func referenceRowsPerson(handler http.Handler) referenceRowsReader {
+	return referenceRowsReader{name: "alice", get: func(t *testing.T, target string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, target, nil)
+		request.Header.Set("X-Dispatch-User", "alice")
+		request.Header.Set("Dispatch-Trees", "1")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}}
+}
+
+// referenceRowsSession is a session the secrets broker proved, on a token that names no person
+// (serviceOnlyToken), through rig: it sees what every reader of the project sees.
+func referenceRowsSession(t *testing.T, rig *brokerTokenRig) referenceRowsReader {
+	t.Helper()
+	caller := newBrokerCaller(t)
+	const token = "a-session-token-that-reads-the-list"
+	rig.broker.Says(token, serviceOnlyToken(caller.jkt))
+	return referenceRowsReader{name: "a proven session", get: func(t *testing.T, target string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := caller.presenting(t, http.MethodGet, target, token, nil)
+		request.Header.Set("Dispatch-Trees", "1")
+		return rig.serve(request)
+	}}
+}
+
+// referenceRowsEdge is one edge of an answer: its bytes as the answer wrote them, and the members
+// the web's filter and grouping read.
+type referenceRowsEdge struct {
+	raw  json.RawMessage
+	Kind string `json:"kind"`
+	Node struct {
+		Kind     string  `json:"kind"`
+		ID       string  `json:"id"`
+		Ref      string  `json:"ref"`
+		Document string  `json:"document"`
+		IssueKey *string `json:"issue_key"`
+		Parent   *struct {
+			Kind string `json:"kind"`
+			Ref  string `json:"ref"`
+		} `json:"parent"`
+	} `json:"node"`
+	Excerpt *struct {
+		Text     string          `json:"text"`
+		TextTree json.RawMessage `json:"text_tree"`
+	} `json:"excerpt"`
+}
+
+func decodeReferenceRowsEdges(t *testing.T, raws []json.RawMessage) []referenceRowsEdge {
+	t.Helper()
+	edges := make([]referenceRowsEdge, len(raws))
+	for index, raw := range raws {
+		if err := json.Unmarshal(raw, &edges[index]); err != nil {
+			t.Fatalf("decode edge %d %s: %v", index, raw, err)
+		}
+		edges[index].raw = raw
+	}
+	return edges
+}
+
+// name is the edge as a failure names it.
+func (edge referenceRowsEdge) name() string {
+	return edge.Kind + " " + edge.Node.Kind + "/" + edge.Node.ID
+}
+
+// blockItem is blockItem (ReferencedBy.tsx): the parent of a block node that names no document and
+// whose parent is an ask, a comment or a message, else nil.
+func (edge referenceRowsEdge) blockItem() (kind, ref string, ok bool) {
+	parent := edge.Node.Parent
+	if edge.Node.Kind == "block" && edge.Node.Document == "" && parent != nil &&
+		(parent.Kind == "ask" || parent.Kind == "comment" || parent.Kind == "message") {
+		return parent.Kind, parent.Ref, true
+	}
+	return "", "", false
+}
+
+// source is groupBySource's key of the edge's node: its document, else the reference of the ask,
+// comment or message a block of one belongs to, else its own reference, else its kind and id.
+func (edge referenceRowsEdge) source() string {
+	if edge.Node.Document != "" {
+		return edge.Node.Document
+	}
+	if _, ref, ok := edge.blockItem(); ok && ref != "" {
+		return ref
+	}
+	if edge.Node.Ref != "" {
+		return edge.Node.Ref
+	}
+	return edge.Node.Kind + ":" + edge.Node.ID
+}
+
+// referenceRowsSource is a source a page names: its key and its count of citing nodes.
+type referenceRowsSource struct {
+	Key   string `json:"key"`
+	Nodes int    `json:"nodes"`
+}
+
+// referenceRowsList is a surface's list: its rows in order, and the source of each row.
+type referenceRowsList struct {
+	edges   []referenceRowsEdge
+	sources []referenceRowsSource
+}
+
+// referenceRowsOracle is the list surface draws of the issue's whole read, whole: each of its
+// edges the page's kinds draw, on the details surface none whose citing item is an ask, a comment
+// or a message of the issue itself, grouped by source in the place of the source's first row.
+func referenceRowsOracle(whole []referenceRowsEdge, issue, surface string) referenceRowsList {
+	edgeKinds := referenceRowsEdgeKinds()
+	var order []string
+	groups := map[string][]referenceRowsEdge{}
+	nodes := map[string]map[string]bool{}
+	for _, edge := range whole {
+		if !slices.Contains(edgeKinds, edge.Kind) || !slices.Contains(referenceRowsNodeKinds, edge.Node.Kind) {
+			continue
+		}
+		if surface == "details" {
+			item := edge.Node.Kind
+			if kind, _, ok := edge.blockItem(); ok {
+				item = kind
+			}
+			if (item == "ask" || item == "comment" || item == "message") && edge.Node.IssueKey != nil && *edge.Node.IssueKey == issue {
+				continue
+			}
+		}
+		key := edge.source()
+		if _, held := groups[key]; !held {
+			order = append(order, key)
+			nodes[key] = map[string]bool{}
+		}
+		groups[key] = append(groups[key], edge)
+		nodes[key][edge.Node.Kind+":"+edge.Node.ID] = true
+	}
+	var list referenceRowsList
+	for _, key := range order {
+		for _, edge := range groups[key] {
+			list.edges = append(list.edges, edge)
+			list.sources = append(list.sources, referenceRowsSource{Key: key, Nodes: len(nodes[key])})
+		}
+	}
+	return list
+}
+
+// referenceRowsWhole is reader's whole read of the issue reference names, with Dispatch-Trees: 1:
+// its node's bytes and its edges.
+func referenceRowsWhole(t *testing.T, reader referenceRowsReader, reference string) (json.RawMessage, []referenceRowsEdge) {
+	t.Helper()
+	response := reader.get(t, "/api/v1/references?"+url.Values{"to": {reference}}.Encode())
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/references?to=%s as %s: status=%d body=%s", reference, reader.name, response.Code, response.Body.String())
+	}
+	whole := decodeBody[struct {
+		Node  json.RawMessage   `json:"node"`
+		Edges []json.RawMessage `json:"edges"`
+	}](t, response)
+	return whole.Node, decodeReferenceRowsEdges(t, whole.Edges)
+}
+
+// referenceRowsPage is one page answer.
+type referenceRowsPage struct {
+	Node    json.RawMessage       `json:"node"`
+	Sources []referenceRowsSource `json:"sources"`
+	More    bool                  `json:"more"`
+	Items   []json.RawMessage     `json:"items"`
+	Total   json.RawMessage       `json:"total"`
+	Limit   int                   `json:"limit"`
+	Offset  int                   `json:"offset"`
+}
+
+// readReferenceRowsPages reads reader's pages of query at prefix (/api/v1 or /api/v2), limit rows
+// each (0 names no limit, and the page is the route's default of 20), from offset 0 on, each at
+// the offset the rows before it end at, until a page says no row follows it. Each page answers
+// 200, echoes its limit and offset, answers total null, and holds limit rows but the last.
+func readReferenceRowsPages(t *testing.T, reader referenceRowsReader, prefix string, query url.Values, limit int) []referenceRowsPage {
+	t.Helper()
+	size := limit
+	if size == 0 {
+		size = 20
+	}
+	var pages []referenceRowsPage
+	for offset := 0; ; offset += size {
+		paged := url.Values{}
+		for key, values := range query {
+			paged[key] = values
+		}
+		paged.Set("offset", fmt.Sprint(offset))
+		if limit != 0 {
+			paged.Set("limit", fmt.Sprint(limit))
+		}
+		target := prefix + "/reference-rows?" + paged.Encode()
+		response := reader.get(t, target)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s as %s: status=%d body=%s", target, reader.name, response.Code, response.Body.String())
+		}
+		page := decodeBody[referenceRowsPage](t, response)
+		if page.Limit != size || page.Offset != offset || string(page.Total) != "null" {
+			t.Fatalf("GET %s answers limit %d, offset %d and total %s, want %d, %d and null", target, page.Limit, page.Offset, page.Total, size, offset)
+		}
+		pages = append(pages, page)
+		if !page.More {
+			return pages
+		}
+		if len(page.Items) != size {
+			t.Fatalf("GET %s holds %d rows of %d and says more follow", target, len(page.Items), size)
+		}
+		if offset > 1000 {
+			t.Fatalf("the pages of %s ran past %d rows", target, offset)
+		}
+	}
+}
+
+// requireReferenceRowsPages holds pages, read of a list of the issue whose whole read answered
+// node, to want: each page's node is the whole read's, the rows joined are want's, every byte of
+// each row the whole read's, and each page names the sources its rows are of, in order.
+func requireReferenceRowsPages(t *testing.T, pages []referenceRowsPage, node json.RawMessage, want referenceRowsList, size int) []referenceRowsEdge {
+	t.Helper()
+	var joined []referenceRowsEdge
+	for index, page := range pages {
+		if !bytes.Equal(page.Node, node) {
+			t.Errorf("page %d answers the node %s, the whole read %s", index, page.Node, node)
+		}
+		rows := decodeReferenceRowsEdges(t, page.Items)
+		var sources []referenceRowsSource
+		for at := range rows {
+			place := len(joined) + at
+			if place < len(want.sources) && !slices.Contains(sources, want.sources[place]) {
+				sources = append(sources, want.sources[place])
+			}
+		}
+		if !slices.Equal(page.Sources, sources) {
+			t.Errorf("page %d names the sources %v; its rows are of %v", index, page.Sources, sources)
+		}
+		joined = append(joined, rows...)
+	}
+	names := func(edges []referenceRowsEdge) string {
+		named := make([]string, len(edges))
+		for index, edge := range edges {
+			named[index] = edge.name()
+		}
+		return strings.Join(named, ", ")
+	}
+	if len(joined) != len(want.edges) {
+		t.Fatalf("the pages joined hold %d rows\n  %s\nthe whole read's list holds %d\n  %s", len(joined), names(joined), len(want.edges), names(want.edges))
+	}
+	for index := range joined {
+		if !bytes.Equal(joined[index].raw, want.edges[index].raw) {
+			t.Errorf("row %d of the pages joined is\n  %s\nthe whole read's row %d is\n  %s", index, joined[index].raw, index, want.edges[index].raw)
+		}
+	}
+	if len(want.edges) > 0 && len(pages) != (len(want.edges)+size-1)/size {
+		t.Errorf("the list of %d rows took %d pages of %d", len(want.edges), len(pages), size)
+	}
+	return joined
+}
+
+// reserveForItsAuthor marks the comment the store holds as reserved for its author, as a later
+// release's author-private write marks a node (graphstore.Write with the visibility
+// graphstoretest.VisibilityFor answers for author).
+func reserveForItsAuthor(t *testing.T, database *store.Store, comment string) {
+	t.Helper()
+	ctx := t.Context()
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		node, found, err := graphstore.ReadNode(ctx, tx, graphstore.KindComment, comment)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return errors.New("the store holds no node of the comment")
+		}
+		visibility, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(node.MadeBy))
+		if err != nil {
+			return err
+		}
+		node.Visibility = visibility
+		return graphstore.Write(ctx, tx, []graphstore.Node{node}, nil)
+	}); err != nil {
+		t.Fatalf("reserve the comment %s for its author: %v", comment, err)
+	}
+}
+
+// createReferenceRowsIssue creates an issue of fields as alice and answers its key.
+func createReferenceRowsIssue(t *testing.T, handler http.Handler, fields map[string]any) string {
+	t.Helper()
+	response := createIssueRequest(t, handler, fields)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create %v: status=%d body=%s", fields, response.Code, response.Body.String())
+	}
+	return decodeBody[model.Issue](t, response).Key
+}
+
+// createReferenceRowsMessage writes body as a message of the issue, from the session
+// sessionActor names.
+func createReferenceRowsMessage(t *testing.T, handler http.Handler, issue, body string) {
+	t.Helper()
+	if response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{
+		"body": body, "actor": sessionActor(),
+	}); response.Code != http.StatusCreated {
+		t.Fatalf("create a message of %s: status=%d body=%s", issue, response.Code, response.Body.String())
+	}
+}
+
+// The two routes, read over HTTP as a person and as a session the broker proved, with the page's
+// kinds, at offsets 0, 20, 40 and on to the end of each surface's list, join to the surface's
+// rows of GET /api/v1/references' answer with Dispatch-Trees: 1, every byte of each row, its
+// excerpt and its trees included; each page names the sources its rows are of, says that a row
+// follows it on every page but the last, and answers the whole read's node; the first page reads
+// the same at /api/v1; the count is the rows the pages hold; and a target that is no issue is
+// refused 400 INVALID_REFERENCE by both.
+//
+// The seed is one issue cited, oldest first, by a document of 25 blocks, ten comments of another
+// issue, five blocks of a second document and a third document between them, the third's blocks
+// left unindexed so that the document itself is listed with the excerpt its index stored, which
+// calls a footnote, three children, an issue it blocks, the issue's own two comments, ask and
+// message, which the new page leaves out, two messages and an ask of the other issue, and a comment
+// reserved for its author, alice, which the session does not see; its spec is attached to it.
+func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRigOn(t, testServerOptions{settle: time.Hour})
+	handler := rig.handler
+	createReferenceAPIProject(t, handler, "ACME")
+	issue := createReferenceRowsIssue(t, handler, map[string]any{"project": "ACME", "title": "The issue every link points at", "spec": "# Spec\n\nThe work.\n"})
+	reference := "dispatch://" + issue
+	other := createReferenceRowsIssue(t, handler, map[string]any{"project": "ACME", "title": "Work beside it"})
+
+	paragraphs := func(name string, count int) string {
+		var markdown strings.Builder
+		markdown.WriteString("# " + name + "\n")
+		for index := range count {
+			fmt.Fprintf(&markdown, "\nPart %d of %s rests on %s.\n", index+1, name, reference)
+		}
+		return markdown.String()
+	}
+	design := createProjectDocument(t, handler, "ACME", "Design notes", paragraphs("Design notes", 25))
+	for index := range 10 {
+		createReferenceAPIComment(t, handler, other, fmt.Sprintf("Comment %d waits on %s.", index+1, reference))
+		switch index {
+		case 3:
+			old := createProjectDocument(t, handler, "ACME", "Old notes",
+				"# Old notes\n\nThe first draft named "+reference+" alone.[^draft]\n\n[^draft]: The draft predates the block index.\n")
+			seedExec(t, rig.database, "leave the old notes' blocks unindexed", `delete from block_refs where artifact_id = $1`, old.ID)
+		case 6:
+			createProjectDocument(t, handler, "ACME", "Second notes", paragraphs("Second notes", 5))
+		}
+	}
+	for index := range 3 {
+		createReferenceRowsIssue(t, handler, map[string]any{"project": "ACME", "title": fmt.Sprintf("Child %d", index+1), "parent": issue})
+	}
+	createReferenceRowsIssue(t, handler, map[string]any{"project": "ACME", "title": "Waits on it", "blocked_by": []string{issue}})
+	createReferenceAPIComment(t, handler, issue, "This issue, "+reference+", holds the plan.")
+	createReferenceAPIComment(t, handler, issue, "And "+reference+" holds the risk.")
+	createReferenceAPIAsk(t, handler, issue, "Should "+reference+" land first?")
+	createReferenceRowsMessage(t, handler, issue, "Decided in "+reference+".")
+	createReferenceRowsMessage(t, handler, other, "Blocked on "+reference+".")
+	createReferenceRowsMessage(t, handler, other, "Still blocked on "+reference+".")
+	createReferenceAPIAsk(t, handler, other, "Does "+reference+" need a review?")
+	private := createReferenceAPIComment(t, handler, other, "Alice keeps "+reference+" to herself.")
+	seedExec(t, rig.database, "leave the reserved comment's blocks unindexed", `delete from comment_block_refs where comment_id = $1::uuid`, private.ID)
+	reserveForItsAuthor(t, rig.database, private.ID)
+
+	for _, reader := range []referenceRowsReader{referenceRowsPerson(handler), referenceRowsSession(t, rig)} {
+		node, whole := referenceRowsWhole(t, reader, reference)
+		if shown := slices.ContainsFunc(whole, func(edge referenceRowsEdge) bool { return edge.Node.ID == private.ID }); shown != (reader.name == "alice") {
+			t.Fatalf("the whole read as %s shows the comment reserved for alice: %v", reader.name, shown)
+		}
+		if !slices.ContainsFunc(whole, func(edge referenceRowsEdge) bool {
+			return edge.Kind == "mentions" && edge.Node.Kind == "artifact" && edge.Excerpt != nil && strings.Contains(edge.Excerpt.Text, "[^draft]")
+		}) {
+			t.Fatalf("the whole read as %s lists no document's own mention with the excerpt its index stored", reader.name)
+		}
+		for _, surface := range []string{"header", "details"} {
+			t.Run(reader.name+"/"+surface, func(t *testing.T) {
+				want := referenceRowsOracle(whole, issue, surface)
+				if len(want.edges) <= 40 {
+					t.Fatalf("the seed lists %d rows on %s, want more than 40, so a page at 40 holds some", len(want.edges), surface)
+				}
+				query := referenceRowsQuery(reference, surface)
+				pages := readReferenceRowsPages(t, reader, "/api/v2", query, 0)
+				requireReferenceRowsPages(t, pages, node, want, 20)
+
+				first := readReferenceRowsPages(t, reader, "/api/v1", query, 40)
+				requireReferenceRowsPages(t, first, node, want, 40)
+
+				for _, prefix := range []string{"/api/v1", "/api/v2"} {
+					target := prefix + "/reference-row-count?" + query.Encode()
+					response := reader.get(t, target)
+					if response.Code != http.StatusOK {
+						t.Fatalf("GET %s as %s: status=%d body=%s", target, reader.name, response.Code, response.Body.String())
+					}
+					if count := decodeBody[struct {
+						Count *int `json:"count"`
+					}](t, response).Count; count == nil || *count != len(want.edges) {
+						t.Errorf("GET %s counts %v rows; the pages hold %d", target, count, len(want.edges))
+					}
+				}
+			})
+		}
+	}
+
+	t.Run("a target that is no issue", func(t *testing.T) {
+		reader := referenceRowsPerson(handler)
+		for _, target := range []string{"dispatch://ACME/artifact/" + design.Slug, "dispatch://" + issue + "/comment/" + private.ID, "no reference"} {
+			for _, route := range []string{"/api/v2/reference-rows", "/api/v2/reference-row-count", "/api/v1/reference-rows"} {
+				response := reader.get(t, route+"?"+referenceRowsQuery(target, "header").Encode())
+				if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_REFERENCE" {
+					t.Errorf("GET %s naming %q: status=%d body=%s, want 400 INVALID_REFERENCE", route, target, response.Code, response.Body.String())
+				}
+			}
+		}
+	})
+}
+
+// The pages joined give each excerpt the footnote tree the whole read gives it: footnotes to the
+// excerpts of the first 16 documents, in the whole read's order, among the excerpts cut from a
+// document's block that call one (readGraphFootnotes, footnoteDocumentsMax), so each page reads the
+// definitions of those of the 16 documents its rows cut from and no other. The seed is 20 documents
+// whose block cites the issue in a sentence that calls a footnote the document defines outside the
+// block, written one after the other, a comment of another issue that cites the issue after each,
+// and a child issue after every third. The whole read lists them newest first, so the 16 are the
+// last 16 documents written, whose excerpts' trees hold the call as a footnote_reference, and the
+// first 4 written keep the tree of their stored text alone, which reads the call as text. It lives
+// here rather than in refs, beside the page read's own case of the same documents
+// (TestReferencedByFootnoteDocumentsAreTheWholeReadsFirstSixteen), because the trees are this
+// package's.
+func TestReferencedByPagesGiveFootnotesToTheExcerptsTheWholeReadGivesThem(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	createReferenceAPIProject(t, handler, "ACME")
+	issue := createReferenceRowsIssue(t, handler, map[string]any{"project": "ACME", "title": "The issue the notes cite"})
+	reference := "dispatch://" + issue
+	other := createReferenceRowsIssue(t, handler, map[string]any{"project": "ACME", "title": "Work beside it"})
+	const documents = 20
+	var refs []string
+	for index := range documents {
+		name := fmt.Sprintf("Footnoted %d", index)
+		markdown := fmt.Sprintf("# %s\n\nThe plan of %s rests on a note.[^n%d]\n\n[^n%d]: The note of document %d.\n", name, reference, index, index, index)
+		refs = append(refs, "dispatch://ACME/artifact/"+createProjectDocument(t, handler, "ACME", name, markdown).Slug)
+		createReferenceAPIComment(t, handler, other, fmt.Sprintf("Comment %d waits on %s.", index, reference))
+		if index%3 == 2 {
+			createReferenceRowsIssue(t, handler, map[string]any{"project": "ACME", "title": fmt.Sprintf("Child %d", index), "parent": issue})
+		}
+	}
+	reader := referenceRowsPerson(handler)
+	node, whole := referenceRowsWhole(t, reader, reference)
+	for _, surface := range []string{"header", "details"} {
+		want := referenceRowsOracle(whole, issue, surface)
+		for _, size := range []int{7, 20} {
+			t.Run(fmt.Sprintf("%s/%d", surface, size), func(t *testing.T) {
+				pages := readReferenceRowsPages(t, reader, "/api/v2", referenceRowsQuery(reference, surface), size)
+				joined := requireReferenceRowsPages(t, pages, node, want, size)
+				for index, document := range refs {
+					at := slices.IndexFunc(joined, func(edge referenceRowsEdge) bool { return edge.Node.Document == document })
+					if at < 0 {
+						t.Fatalf("the pages hold no row of %s", document)
+					}
+					excerpt := joined[at].Excerpt
+					if excerpt == nil || !strings.Contains(excerpt.Text, fmt.Sprintf("[^n%d]", index)) {
+						t.Fatalf("the row of %s carries the excerpt %+v, want its sentence that calls its note", document, excerpt)
+					}
+					noted := bytes.Contains(excerpt.TextTree, []byte(`"footnote_reference"`))
+					if want := index >= documents-footnoteDocumentsMax; noted != want {
+						t.Errorf("the excerpt of %s, written %d of %d, draws its call as a footnote: %v, want %v: %s",
+							document, index+1, documents, noted, want, excerpt.TextTree)
+					}
+				}
+			})
+		}
+	}
+}

@@ -706,10 +706,17 @@ var routesNoSeedAnswers = map[string]string{
 // request that names nothing.
 func routeProbeQueries(owned crossProject) map[string]string {
 	spec := "dispatch://" + owned.issue + "/spec"
+	// The Referenced by list's page and count, which every surface reads with the kinds it draws.
+	referencedBy := url.Values{
+		"to": {"dispatch://" + owned.issue}, "surface": {"header"},
+		"kind": {"mentions,child_of,blocked_by,attached_to"}, "node_kind": {"artifact,block,comment,issue"},
+	}.Encode()
 	return map[string]string{
 		"GET /api/v1/search":               url.Values{"q": {"project"}}.Encode(),
 		"GET /api/v1/search/results":       url.Values{"q": {"project"}}.Encode(),
 		"GET /api/v1/references":           url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
+		"GET /api/v1/reference-rows":       referencedBy,
+		"GET /api/v1/reference-row-count":  referencedBy,
 		"GET /api/v1/reference-targets":    url.Values{"ref": {"dispatch://" + owned.issue}}.Encode(),
 		"GET /api/v1/references/questions": url.Values{"kind": {"comment"}, "id": {owned.comment}}.Encode(),
 		"GET /api/v1/block-links":          url.Values{"from": {spec}, "to": {spec}}.Encode(),
@@ -725,13 +732,15 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		// answers the id null.
 		"GET /api/v1/issues/{key}/handoffs/bodies": url.Values{"ids": {"00000000-0000-0000-0000-000000000001"}}.Encode(),
 
-		"GET /api/v2/search-results":    url.Values{"q": {"project"}}.Encode(),
-		"GET /api/v2/references":        url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
-		"GET /api/v2/reference-targets": url.Values{"ref": {"dispatch://" + owned.issue}}.Encode(),
-		"GET /api/v2/block-links":       url.Values{"from": {spec}, "to": {spec}}.Encode(),
-		"GET /api/v2/nodes":             url.Values{"person": {"alice"}}.Encode(),
-		"GET /api/v2/known-sessions":    url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
-		"GET /api/v2/deploys":           url.Values{"repo": {owned.deployRepo}}.Encode(),
+		"GET /api/v2/search-results":      url.Values{"q": {"project"}}.Encode(),
+		"GET /api/v2/references":          url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
+		"GET /api/v2/reference-rows":      referencedBy,
+		"GET /api/v2/reference-row-count": referencedBy,
+		"GET /api/v2/reference-targets":   url.Values{"ref": {"dispatch://" + owned.issue}}.Encode(),
+		"GET /api/v2/block-links":         url.Values{"from": {spec}, "to": {spec}}.Encode(),
+		"GET /api/v2/nodes":               url.Values{"person": {"alice"}}.Encode(),
+		"GET /api/v2/known-sessions":      url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
+		"GET /api/v2/deploys":             url.Values{"repo": {owned.deployRepo}}.Encode(),
 	}
 }
 
