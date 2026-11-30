@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
@@ -9,6 +9,7 @@ import { api } from "../../api/client";
 import type { GraphReferences, IssueDetails, Project, ReferenceTargets } from "../../api/types";
 import { Margin } from "../margin/Margin";
 import { DESKTOP_WIDTH, stubViewport } from "../margin/margin-fixture";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildDispatchReference } from "../refs/routes";
 import { appKeymap, type KeyBindingDescription } from "../shell/keymap";
 import { ShortcutHelp } from "../shell/ShortcutHelp";
@@ -86,6 +87,12 @@ let projects: Mock<typeof api.listProjects>;
 function drawerOpen(): boolean {
   return document.querySelector(DETAILS_OPEN) !== null;
 }
+
+// The rows draw their words through the shared Markdown engine, which loads lazily, and the cases
+// run in random order, so the file loads the engine before its first case, whichever case that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 beforeEach(() => {
   log = [];
