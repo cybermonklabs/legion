@@ -4069,9 +4069,18 @@ the CI-result suite 56.3 s, queued after claude-envoy's stall, and the role topi
 refused result 17.0 s, queued after the comment mention. The result-role suite joined the job
 after that job and has no wall measured in the pool yet; it is queued last, after the
 moved-approval advice, the suite whose rows it is built like.
-The bus-outage rig, which this file's session-stall step was split from, has no wall measured in
-the pool yet either; it is queued right after the session state rig it was part of, since it
-waits out the same windows, a twenty-second outage and a Dispatch server's boot beside them.
+The bus-outage rig, which this file's session-stall step was split from, is queued right after
+the session state rig it was part of, since it waits out the same windows, a twenty-second outage
+and a Dispatch server's boot beside them.
+
+The pool runs six suites at once here, not one a core (`HARNESS_POOL_SLOTS`, the job's `env:`).
+With the pool's default of one a core, the sixteen suites of job 141848084995 (run 46417706833,
+at cf408b43e309) were 666 s of wall and 164 s of CPU, so the four cores averaged under one busy
+while the wait step took 170 s and the job 5.12 minutes, past its five-minute bound: the bus-outage
+rig's 45.6 s and the approved-version bytes' 9.8 s, measured there for the first time, were wall
+on a full queue. Laid out on six slots in the same order, those walls end at 118.7 s, the
+smoke's own wall, with at most three cores' worth of the suites' CPU running at once; a seventh
+slot shortens nothing, since the smoke starts first and ends last.
 
 ## Why a Go test step runs its go test under gotestsum, and a merge group runs a failed test once more
 
