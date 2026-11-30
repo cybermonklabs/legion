@@ -17,12 +17,15 @@ related_issues:
 
 Extends docs/solutions/testing/the-pods-embedded-postgres-is-created-with-e-utf8-or-the-encoding-refusal-tests-fail-for-the-environment-LEGION-164.md.
 
-- A Dispatch test cluster needs two settings, and each one fails different tests. With encoding
-  `SQL_ASCII`, api's `TestEventPayloadsAreServedAsStoredForEveryEventKind` fails with
-  `unsupported Unicode escape sequence`, and store's
-  `TestScannedTimestampsCarryUTCWhateverTheHostZone` fails with `client_encoding=UTF8`. With a
-  byte-order collation, `TestIssueRanksStayOrderedPastLowercaseDigitsAndProductionShapedMoves`
-  refuses to run (`api/rank_test.go`: `select 'a' < 'B'` must be true).
+- A Dispatch test cluster needs two settings. With encoding `SQL_ASCII`, every Dispatch test that
+  opens a database fails: the guard of `20261130131125_pull_request_texts` refuses the database
+  with `dispatch: database <name> has encoding SQL_ASCII, and the attribution of a pull request
+  needs UTF8`. Before that migration, only two tests failed there: api's
+  `TestEventPayloadsAreServedAsStoredForEveryEventKind` with `unsupported Unicode escape
+  sequence`, and store's `TestScannedTimestampsCarryUTCWhateverTheHostZone` with
+  `client_encoding=UTF8`. With a byte-order collation,
+  `TestIssueRanksStayOrderedPastLowercaseDigitsAndProductionShapedMoves` refuses to run
+  (`api/rank_test.go`: `select 'a' < 'B'` must be true).
 - `-E UTF8 --locale=C.UTF-8` fixes the encoding and still gives byte order. Before you blame a
   branch for the rank test, run `locale -a` and `select 'a' < 'B'`. When the pod has only `C`,
   `C.utf8` and `POSIX`, and the server has no ICU, the rank test cannot pass in that pod. Report it
