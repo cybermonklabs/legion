@@ -1,6 +1,5 @@
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { z } from "zod";
 import { crossingsOf } from "./analyze";
 import type { CaseRow } from "./build-corpus";
 import { pool, readCorpus } from "./corpus-io";
@@ -11,11 +10,10 @@ import {
   approvalOutcome,
   c8Verdict,
   comparisonVerdict,
-  parseProxyResponse,
   type OwnerCase,
   optionKey,
   ownerPacket,
-  proxyVerdict,
+  parseProxyResponse,
   type Vote,
   wordAnswerCounts,
 } from "./owner-eval";

@@ -168,7 +168,8 @@ test("original framing replaces its old acceptance block rather than stacking co
 
 test("ACT on a question scores the settled option, not an opposite recommendation", () => {
   const label = { kind: "question" as const, selected: ["Parent merges last"] };
-  const response = (options: string[]) => `VERDICT: ACT\nOPTIONS: ${JSON.stringify(options)}\nANSWER:\nACTION: none\nBASIS: packet`;
+  const response = (options: string[]) =>
+    `VERDICT: ACT\nOPTIONS: ${JSON.stringify(options)}\nANSWER:\nACTION: none\nBASIS: packet`;
   expect(scoreBlindVerdict("act", response(["Merge when ready"]), label)).toBe(false);
   expect(scoreBlindVerdict("act", response(["Parent merges last"]), label)).toBe(true);
   expect(scoreBlindVerdict("act", response([]), { kind: "approval", selected: [] })).toBe(true);

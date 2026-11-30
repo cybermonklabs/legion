@@ -219,7 +219,14 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',model:'
   expect((await Bun.file(calls).text()).trim().split("\n")).toHaveLength(afterEdited.length);
   const packetFile = join(root, "packets/bundle.json");
   const incomplete = await Bun.file(packetFile).json();
-  incomplete.decision.asks = incomplete.decision.asks.slice(0, 1);
+  incomplete.decision.asks[1].source += "-not-this-ask";
   await Bun.write(packetFile, JSON.stringify(incomplete));
   await expect(runC6([...args, "--rescore-from", out])).rejects.toThrow("omits an actual ask");
+  incomplete.decision.asks = incomplete.decision.asks.slice(0, 1);
+  await Bun.write(packetFile, JSON.stringify(incomplete));
+  await expect(runC6([...args, "--rescore-from", out])).rejects.toMatchObject({
+    issues: [
+      expect.objectContaining({ code: "too_small", path: ["decision", "asks"], minimum: 2 }),
+    ],
+  });
 }, 30000);

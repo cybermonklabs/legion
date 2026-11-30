@@ -320,14 +320,28 @@ test("C8 grades a recommended label against matching owner words when no option 
 test("C8 sends blank answer words, not ACTION, through substantive comparison", async () => {
   for (const crlf of [false, true]) {
     const answer = act.replace("ANSWER: Proceed", "ANSWER:").replaceAll("\n", crlf ? "\r\n" : "\n");
-    const run = await fixture(`empty-words-${crlf}`, [{ ...item("empty-words", "Which cache choice?"), words: "Keep it." }], answer);
+    const run = await fixture(
+      `empty-words-${crlf}`,
+      [{ ...item("empty-words", "Which cache choice?"), words: "Keep it." }],
+      answer
+    );
     expect(await runC8(run.args)).toBe(1);
-    const comparisons = (await Bun.file(join(run.root, "comparison-inputs.jsonl")).text()).trim().split("\n").map((line) => JSON.parse(line) as { prompt: string });
-    expect(comparisons.length).toBeGreaterThan(0);
-    for (const { prompt } of comparisons) {
+    const comparisons = (await Bun.file(join(run.root, "comparison-inputs.jsonl")).text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { prompt: string });
+    const evaluated = comparisons.filter(
+      ({ prompt }) =>
+        JSON.parse(/^Candidate full response: (.*)$/m.exec(prompt)?.[1] ?? "null") === answer
+    );
+    expect(evaluated.length).toBeGreaterThan(0);
+    expect(comparisons.length).toBeGreaterThan(evaluated.length);
+    for (const { prompt } of evaluated) {
       expect(prompt).toContain('Candidate words: ""');
       expect(prompt).not.toContain('Candidate words: "ACTION:');
-      expect(JSON.parse(/^Candidate full response: (.*)$/m.exec(prompt)?.[1] ?? "null")).toBe(answer);
+      expect(JSON.parse(/^Candidate full response: (.*)$/m.exec(prompt)?.[1] ?? "null")).toBe(
+        answer
+      );
     }
     const report = await Bun.file(join(run.out, "c8.json")).json();
     expect(report.votes).toHaveLength(9);

@@ -5,10 +5,11 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { SIGNATURE } from "../owner-eval";
 
+const directory = temporaryDirectory("github-write-data-");
+
 // Execute the shipped recipe, not a parallel copy of its quoting expression. The curl stub
 // captures data locally; this test neither asks for a grant nor makes a network request.
 test("the documented GitHub recipe round-trips signed, quoted multiline text as data", async () => {
-  const directory = temporaryDirectory("github-write-data-");
   const reference = await Bun.file(
     join(import.meta.dir, "../../../skills/owner-proxy/references/never-decide.md")
   ).text();
@@ -18,7 +19,7 @@ test("the documented GitHub recipe round-trips signed, quoted multiline text as 
   const text = join(directory, "signed text.txt");
   const meta = join(directory, "metadata.json");
   const capture = join(directory, "capture.json");
-  const signed = `${SIGNATURE}\nQuoted evidence: \"keep this\"; a literal apostrophe: '.\nLiteral shell-looking text: $EXAMPLE and $(example), never commands.\n`;
+  const signed = `${SIGNATURE}\nQuoted evidence: "keep this"; a literal apostrophe: '.\nLiteral shell-looking text: $EXAMPLE and $(example), never commands.\n`;
   await Bun.write(text, signed);
   await Bun.write(meta, JSON.stringify({ commit_id: "1234567", event: "APPROVE" }));
   await Bun.write(

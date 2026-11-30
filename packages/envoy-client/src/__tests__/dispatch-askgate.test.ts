@@ -750,14 +750,14 @@ describe("AskGate at the dispatch CLI", () => {
     expect(existsSync(accepted)).toBe(false);
     posts.length = 0;
     const marker = mint(argv, args, Date.now(), files);
-    writeFileSync(token, fixtureSecret("other-owner"), { mode: 0o600 });
+    writeFileSync(token, fixtureSecret("other"), { mode: 0o600 });
     expect((await run(argv)).code).toBe(1);
     expect(posts).toHaveLength(0);
     expect(existsSync(marker)).toBe(true);
   });
 
   test("a pasted token-file operand reaches neither refusal output nor the session ledger", async () => {
-    const pasted = fixtureSecret("pasted-owner");
+    const pasted = fixtureSecret("pasted");
     const result = await run([
       "review",
       "--issue",
