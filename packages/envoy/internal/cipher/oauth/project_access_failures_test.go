@@ -86,8 +86,6 @@ func TestANamedTradeMintsUncheckedOnlyForAnEmptyList(t *testing.T) {
 // answers ErrBrokerRefused naming the file and asks Dispatch nothing, and every trade that would
 // ask, an entry's naming a project or none and a person's naming none, is refused server_error,
 // never minted unchecked.
-// The file cases run beside each other. Each case has two parallel subtests, each with its own
-// Dispatch server, client and broker fixture.
 func TestAnUnreadableAccessTokenFileRefusesTheTrade(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

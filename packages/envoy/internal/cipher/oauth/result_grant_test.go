@@ -280,7 +280,6 @@ func TestTwoRunsGetTwoGrants(t *testing.T) {
 
 // TestTheGrantLifetimeIsTheShorterOfFifteenMinutesAndTheAccessLifetime: under an access lifetime
 // of 900 s a grant lasts 900 s, and under 300 s it lasts 300 s; its row ends when its answer says.
-// The three lifetimes run beside each other as subtests, each on a fixture of its own.
 func TestTheGrantLifetimeIsTheShorterOfFifteenMinutesAndTheAccessLifetime(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ access, want time.Duration }{{15 * time.Minute, 15 * time.Minute}, {5 * time.Minute, 5 * time.Minute}, {time.Hour, 15 * time.Minute}} {

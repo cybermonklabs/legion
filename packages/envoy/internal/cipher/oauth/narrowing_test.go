@@ -472,8 +472,6 @@ func sameAnswer(t *testing.T, plainStatus int, plain map[string]any, readStatus 
 // read-named token stored with no list of projects introspects not live, as a named one does. Only
 // the subtest that reads the log changes the default logger, so the other four run beside each
 // other once the test's own body, that subtest included, has returned.
-// The cases that mint for an entry naming a project run beside each other as subtests, each with
-// its own fixture.
 func TestANarrowedTradeIsCheckedAsItsBaseWord(t *testing.T) {
 	// Not parallel: logtest.SetDefault
 	row := narrowingRows["pod-entry"]

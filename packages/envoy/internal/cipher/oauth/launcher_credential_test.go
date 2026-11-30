@@ -265,8 +265,7 @@ func TestAReadTradeMakesOrMovesNoLauncherCredential(t *testing.T) {
 		box := newKey(t)
 		// The sign-in's credential expires with the identity token its ordinary trade presents,
 		// here five minutes away: inside the fixture's fifteen-minute access lifetime, so the read
-		// token's expiry below shows the clamp to the credential's. The test then lapses the
-		// credential in its row.
+		// token's expiry below shows the clamp to the credential's.
 		identity := f.google.Mint(t, f.googleKey, map[string]any{
 			"iss": f.google.URL(), "sub": "109" + person, "aud": deviceAudience, "iat": time.Now().Add(-time.Minute).Unix(),
 			"exp": time.Now().Add(5 * time.Minute).Unix(), "email": person, "email_verified": true, "hd": signInDomain,

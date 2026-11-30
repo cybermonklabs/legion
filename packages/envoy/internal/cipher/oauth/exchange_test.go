@@ -853,7 +853,6 @@ func TestADevBoxSessionExchangesItsMachineToken(t *testing.T) {
 // session names the scopes its person approved, trades for a consented token on a broker that
 // serves Dispatch sign-ins, and is refused 400 invalid_scope DISPATCH_SIGNIN_OFF, minting nothing,
 // on one that does not. Control: a machine login's token trades on the broker that serves none.
-// The two broker cases run beside each other as subtests, each with its own fixture.
 //
 // The named revert: drop the sign-in gate from the trade, and the second broker mints the token.
 func TestADispatchSignInIsTradedOnlyWhereTheBrokerServesOne(t *testing.T) {
@@ -1883,7 +1882,6 @@ func TestASignInTradeAsksNoMemberKind(t *testing.T) {
 // to one project and one person, and the exchange holds that pairing to Dispatch at every trade,
 // for each of the three settings that write a named entry and for a result entry, whose grant
 // names its one project the same way.
-// The two subtests run beside each other, each with its own Dispatch stand-in.
 func TestANamedTradeIsRefusedWhenItsEntryPersonCannotSeeTheProject(t *testing.T) {
 	t.Parallel()
 	t.Run("an account entry, a workflow entry and a result entry", func(t *testing.T) {
@@ -1977,8 +1975,6 @@ func TestATokenStoredBeforeTheListIsNotLive(t *testing.T) {
 // only the projects that name them, the trade is refused; a broker with no check, and one whose
 // Dispatch cannot be asked, mint it as they would any list naming no project. A workflow entry
 // may not leave its project empty.
-// The cases with no check and with Dispatch down run beside each other as subtests, each with
-// its own fixture.
 func TestAnAccountEntryWithNoProjectMintsANamedTokenWithNoProject(t *testing.T) {
 	t.Parallel()
 	trade := func(t *testing.T, access projectaccess.Access) (*exchangeFixture, int, map[string]any) {
@@ -2115,7 +2111,6 @@ func (b *lockedBuffer) lines(fragments ...string) []string {
 // there too, so the older replica answers `"project":"ACME"`, which this release's readers refuse,
 // rather than a named token naming none, which they would read as the public-session shape and
 // hold to no project. A named token naming none, and a person token, store no such claim.
-// The two subtests run beside each other with a fixture of their own.
 func TestANamedTokenStoresItsProjectUnderTheOlderClaimToo(t *testing.T) {
 	t.Parallel()
 	olderClaim := func(t *testing.T, f *exchangeFixture, session string) any {
