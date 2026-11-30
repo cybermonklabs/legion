@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -1870,18 +1870,25 @@ func TestARelayWhoseFramePublishFailedOnItsConnectionBeforeItLostTheSessionStill
 	}
 }
 
-// A relay whose pull ended at its term's bound while its session-consumer connection was down, and
-// which loses its session once that connection is back, says its hand-over was whole. The row sets
-// a term whose untilLoss it moves to zero and cancels the term's context once the session-consumer
-// connection is cut and reconnecting; it holds the connection's disconnect callback until the
-// bound has ended the pull, so the pull ends at its bound rather than with
-// bus.ErrSessionPullReconnected. The connection stays down for longer than sessionPullDrainWait
-// (1 s) while the run waits in its term-poll loop, then comes back before the row ends the term.
-// A run that detached the pull at once in the bound branch waited out the drain's 1 s and kept
-// that failure in Detach, so once the connection came back and the term ended the hand-over wrote
-// the failed line, naming a drain that never finished, although it gave the frame back.
+// A relay whose pull ends at its term's bound while its session-consumer connection is down, and
+// which loses its session once that connection is back, says its hand-over was whole. When the
+// term's bound ends a pull whose connection is down, the relay does not detach it: it keeps it
+// subscribed for the restart's or the hand-over's detach (relayNATS), here the hand-over's, on the
+// connection that came back. A run that detached it while the connection was down would wait out
+// the drain (bus.SessionPull.Detach), keep the drain's failure, and write the failed hand-over line
+// although it gave its frame back.
+//
+// The row forces that order. The term's context stays live, and its bound is a deadline 5 s after
+// the row hands the term over (untilLoss), so once the frame is out the pull's own wait ends the
+// pull at that deadline with bus.ErrSessionPullBound, with nothing else waking it. The row cuts the
+// session-consumer link before the deadline, holding the connection's disconnect callback so that
+// nothing ends the pull with bus.ErrSessionPullReconnected first, and keeps the link cut until the
+// deadline has passed and the run waits in its term poll, which it reaches only once a detach
+// where the bound ended the pull has returned. Only then does the link come back, and once the
+// connection has reconnected the row ends the term.
 func TestARelayWhosePullEndedAtItsBoundWhileItsConnectionWasDownHandsOverWholeAfterTheReconnect(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it reads every goroutine's trace to see the run wait in its term poll
+	// (relayInTermPoll), and the relay of a row beside it could be waiting there too.
 	url := testnats.URL(t)
 	link := testnats.StartProxy(t, url)
 	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
@@ -1914,19 +1921,22 @@ func TestARelayWhosePullEndedAtItsBoundWhileItsConnectionWasDownHandsOverWholeAf
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	stored, _ := rig.storeEvent(t, agent)
 
-	var bound atomic.Int64
-	bound.Store(int64(time.Hour))
+	// The term's context stays live while the pull ends, so the bound alone ends it; the row ends
+	// the term itself (setOwned(nil) below) and cancels the context at cleanup. Every wait of the
+	// pull after the first frame is bounded by the deadline (bus.PullBound), so the pull's own timer
+	// ends it with bus.ErrSessionPullBound once the deadline passes.
 	termCtx, cancelTerm := context.WithCancel(context.Background())
 	t.Cleanup(cancelTerm)
+	deadline := time.Now().Add(5 * time.Second)
 	rig.relays.setOwned(&relayTerm{
 		ctx:       termCtx,
-		untilLoss: func() time.Duration { return time.Duration(bound.Load()) },
+		untilLoss: func() time.Duration { return time.Until(deadline) },
 	})
 	requireFrames(t, standIn.collect(t, 1, 10*time.Second), stored)
 	awaitAckState(t, observer, sessionID, 1, 0)
 
-	// Hold the disconnect callback so cutting the proxy cannot wake pull.Next via
-	// bus.ErrSessionPullReconnected before the term's bound ends the pull.
+	// Hold the disconnect callback so that cutting the link cannot end the pull with
+	// bus.ErrSessionPullReconnected before its bound does.
 	conn := consumersClient.Connection()
 	onDisconnect := conn.DisconnectErrHandler()
 	held := make(chan struct{})
@@ -1941,16 +1951,22 @@ func TestARelayWhosePullEndedAtItsBoundWhileItsConnectionWasDownHandsOverWholeAf
 	waitFor(t, "the listener's session-consumer connection to be disconnected", func() bool {
 		return !conn.IsConnected()
 	})
-	// Drop the bound to zero and cancel the term's context while the session-consumer connection
-	// is down, without calling setOwned(nil) yet: pull.Next exits via pullCtx.Err() != nil /
-	// bus.ErrSessionPullBound, runs the bound branch while the connection is down, and waits in
-	// the relayTermPoll loop for the run's context to end.
-	bound.Store(0)
-	cancelTerm()
-	// Hold the connection down past sessionPullDrainWait (1 s) plus a margin so an unconditional
-	// Detach in the bound branch fails its drain and records detachErr, while the fixed code skips
-	// Detach and waits in the poll loop.
-	time.Sleep(1500 * time.Millisecond)
+	if !time.Now().Before(deadline) {
+		t.Fatalf("the row cut the session-consumer link of session %s, and saw its connection down, only after the term's bound had passed: the pull could have ended at its bound with its connection up, so this run cannot show the order the row is about", sessionID)
+	}
+	// The pull ends at the deadline with its connection down. The link stays cut until the run
+	// waits in its term poll, which it reaches only once the branch where the bound ended the pull
+	// is done: the relay makes no detach there while the connection is down, and a detach made
+	// there would have waited out its drain and kept the drain's failure by then.
+	testwait.Until(t, "the term's bound to pass and the relay of session "+sessionID+" to wait in its term poll", func() (string, bool) {
+		if time.Now().Before(deadline) {
+			return "the term's bound has not passed", false
+		}
+		if !relayInTermPoll() {
+			return "the term's bound has passed, and no relay waits in its term poll", false
+		}
+		return "the relay waits in its term poll", true
+	})
 
 	letDisconnectGo()
 	link.Restore()
@@ -1961,7 +1977,7 @@ func TestARelayWhosePullEndedAtItsBoundWhileItsConnectionWasDownHandsOverWholeAf
 		return err
 	}
 	waitFor(t, "the listener's session-consumer connection to reconnect", func() bool { return consumerCall() == nil })
-	// Ending the receive term cancels the run, which leaves the poll loop and hands over the pull
+	// Ending the receive term cancels the run, which leaves its term poll and hands over the pull
 	// and its frame on the connection that came back.
 	rig.relays.setOwned(nil)
 
@@ -2115,7 +2131,16 @@ func (g *relayLoopGate) now() time.Time {
 	closed := g.closed
 	g.mu.Unlock()
 	if closed != nil {
-		if stack := goroutineStacks(false); strings.Contains(stack, relayMethodFrame("wanted")) && strings.Contains(stack, relayMethodFrame("loop")) {
+		// The calling goroutine's own trace, the one that opens with its header.
+		header := fmt.Sprintf("goroutine %d [", goroutinetest.ID())
+		var own string
+		for _, trace := range goroutinetest.Traces() {
+			if strings.HasPrefix(trace, header) {
+				own = trace
+				break
+			}
+		}
+		if strings.Contains(own, relayMethodFrame("wanted")) && strings.Contains(own, relayMethodFrame("loop")) {
 			select {
 			case g.held <- struct{}{}:
 			default:
@@ -2145,22 +2170,30 @@ func (g *relayLoopGate) open() {
 	}
 }
 
-// goroutineStacks is the stack of the calling goroutine, or of every goroutine of the process when
-// all is set (runtime.Stack), whole however long it is.
-func goroutineStacks(all bool) string {
-	buf := make([]byte, 64<<10)
-	for {
-		if n := runtime.Stack(buf, all); n < len(buf) {
-			return string(buf[:n])
-		}
-		buf = make([]byte, 2*len(buf))
-	}
-}
-
 // relaySettling reports whether a goroutine of the process is in a stopped relay's settle of the
 // frames it has unanswered (settleStoppedFrames), which writes nothing until it ends.
 func relaySettling() bool {
-	return strings.Contains(goroutineStacks(true), relayMethodFrame("settleStoppedFrames"))
+	return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
+		return strings.Contains(trace, relayMethodFrame("settleStoppedFrames"))
+	})
+}
+
+// relayInTermPoll reports whether a goroutine of the process is in a relay's term poll: the wait of
+// a run whose pull is past its bound for the bound to come back or the term's end to cancel it
+// (relayNATS), which writes nothing while it waits. It is the one waitUnlessDone call relayNATS
+// makes itself. A trace names each call on one line and the call's file on the next, so the
+// caller's line is two below the callee's; both are matched without the package, as
+// relayMethodFrame matches.
+func relayInTermPoll() bool {
+	return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
+		lines := strings.Split(trace, "\n")
+		for i := 0; i+2 < len(lines); i++ {
+			if strings.Contains(lines[i], ".waitUnlessDone(") && strings.Contains(lines[i+2], relayMethodFrame("relayNATS")) {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 // relayMethodFrame is how a stack names a call of the relay set's method: by its receiver and
