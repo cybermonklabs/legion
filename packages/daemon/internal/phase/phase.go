@@ -34,14 +34,20 @@ const (
 	Implementing     Phase = "implementing"
 	Testing          Phase = "testing"
 	Reviewing        Phase = "reviewing"
-	Accepting        Phase = "accepting"
-	Retro            Phase = "retro"
-	Merging          Phase = "merging"
-	Done             Phase = "done"
-	Held             Phase = "held"
+	// Step is a step of a role the deployment defines: none of Legion's own roles works it, and
+	// the role that does is the one the issue's plan names for the step it stands at, so RoleFor
+	// names none.
+	Step      Phase = "step"
+	Accepting Phase = "accepting"
+	Retro     Phase = "retro"
+	Merging   Phase = "merging"
+	Done      Phase = "done"
+	Held      Phase = "held"
 )
 
-// All is every phase, in the transition table's order.
+// All is every phase the daemon writes, in the transition table's order. Step is none of them yet:
+// no issue stands at it until the store takes the phase (its check of an issue's phase) and a plan
+// may name a role the deployment defines.
 var All = []Phase{
 	Admitted, AwaitingPerson, AwaitingChildren, Planning, Implementing, Testing, Reviewing, Accepting, Retro, Merging,
 	Done, Held,
@@ -70,7 +76,9 @@ var All = []Phase{
 // names one package of this repository, internal/claim.
 var Order = []Phase{Planning, Implementing, Testing, Reviewing, Accepting, Retro, Merging}
 
-// MovesBack says whether to is a workflow phase before from on Order (MovesBackOn).
+// MovesBack says whether to is a phase of today's line, Order, before from (MovesBackOn). A phase
+// outside Order, step among them, is no part of the forward line, so this answers no move into or
+// out of it. A task in another order moves back by its own (workflow's Walk.MovesBack).
 func MovesBack(from, to Phase) bool {
 	return MovesBackOn(Order, from, to)
 }
@@ -177,7 +185,7 @@ func buildMovePairSet() map[string]bool {
 // `handoff_complete` reads and names (packages/pi-shared/src/handoff-record.ts). The writer is the
 // role the workflow starts on the phase (RoleFor, whose tests tie the two). Retro and merging
 // write none, and report the commit they stand on; accepting is the architect's sign-off, no
-// handoff at all.
+// handoff at all; and step, whose role the deployment defines, writes none either.
 func Handoff(p Phase) (word string, writer claim.Role, ok bool) {
 	switch p {
 	case Planning:
@@ -196,7 +204,8 @@ func Handoff(p Phase) (word string, writer claim.Role, ok bool) {
 // RoleFor is the role that works a phase: the one a transition starts, and the one whose handoff
 // record the `legion` tool's `handoff_complete` reads for a phase with a handoff (Handoff, whose
 // writer a test holds to this; packages/pi-shared/src/handoff-record.ts). A phase no role works —
-// awaiting_person, awaiting_children, done, held — has none. Admitted and accepting are the
+// awaiting_person, awaiting_children, done, held — has none, and neither has step, whose role is
+// the one the issue's plan names rather than one of the phase's. Admitted and accepting are the
 // architect's, and neither phase starts a worker. On a root both are its own architect's. On a
 // child both are the architect that owns it: its own while that claim holds its role, else the one
 // above. At admitted that is the one above, since the child's own architect has not started yet or
@@ -234,9 +243,12 @@ func RoleFor(p Phase) claim.Role {
 // LeftBy is the phase role has left when the issue, standing at at, no longer stands in a phase
 // that role works: RoleFor read the other way round, the one phase each role works, and, for the
 // implementer, which works two, implementing while the issue stands before retro and retro once
-// it stands past it. A completion that arrives after the issue moved on without its role is of
-// this phase (Of). The architect works admitted and accepting, signs accepting off and completes
-// nothing, so it leaves no phase here.
+// it stands past it. Every other role a claim can be on (claim.IsDeploymentRole), a role the
+// deployment defines, works step alone, so step is the phase it has left wherever the issue stands.
+// The grammar alone decides that answer, so a name of it that no claim is on, such as `acceptance`,
+// gets it too. A completion that arrives after the issue moved on without its role is of this
+// phase (Of). The architect works admitted and accepting, signs accepting off and completes
+// nothing, so it leaves no phase here, and neither does a name that is no role.
 func LeftBy(role claim.Role, at Phase) Phase {
 	switch role {
 	case claim.RolePlanner:
@@ -252,6 +264,9 @@ func LeftBy(role claim.Role, at Phase) Phase {
 			return Retro
 		}
 		return Implementing
+	}
+	if claim.IsDeploymentRole(role) {
+		return Step
 	}
 	return ""
 }
