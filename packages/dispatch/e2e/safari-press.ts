@@ -1,37 +1,49 @@
 import { expect, type Locator } from "@playwright/test";
 
 /** The attribute of the page's root that says where the focus was as the click of the last
- *  `safariPress` began: `body` for the page's body, else the focused element's tag. */
+ *  `safariPress` began: `walked` where Safari's press puts it, else the tag of the element it was
+ *  on and of the one it belonged on, as `on button, not on main`. */
 const FOCUS_AT_CLICK = "data-safari-press-focus";
 
 /**
  * A pointer press of `button` as Safari makes it. Safari focuses no button a pointer press lands
- * on, and the press takes the focus out of the field it was in to no control at all, so the page
- * finds the focus on its body from the press on: a form that closes under the press sees no
- * focus inside it. Playwright's WebKit on Linux focuses the button pressed, as Chromium does, so
+ * on: WebKit's press walks up from the element pressed to the first element above it that takes a
+ * mouse focus and focuses that, and leaves the focus on the page's body only where there is none.
+ * An element with a `tabindex` takes one, and a form control does not, on macOS and iOS. Every
+ * page renders inside a main element with a `tabindex`, and an Agents row has one too, so the
+ * press takes the focus out of the field it was in to that element, outside a form that closes
+ * under the press. Playwright's WebKit on Linux focuses the button pressed, as Chromium does, so
  * no engine this suite runs makes that press by itself. The press here is therefore a real click
- * whose `mousedown` default - the move of the focus to the button - is prevented, with the focus
- * taken off the field first, and it checks that the focus was on the page's body as the click
- * began, so a press that did not reach Safari's state fails here rather than passing.
+ * whose `mousedown` default - the move of the focus to the button - is prevented, and whose
+ * `mousedown` then makes the walk: it focuses the closest element above the button with a
+ * `tabindex`, and takes the focus off to the body only where no element has one. It checks that
+ * the focus was on that element, or on the body, as the click began, so a press that did not
+ * reach Safari's state fails here rather than passing.
  */
 export async function safariPress(button: Locator): Promise<void> {
   const page = button.page();
   await button.evaluate((element, mark) => {
+    let walkedTo: HTMLElement | null = null;
     element.addEventListener(
       "mousedown",
       (event) => {
         event.preventDefault();
-        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        walkedTo = element.parentElement?.closest<HTMLElement>("[tabindex]") ?? null;
+        if (walkedTo !== null) walkedTo.focus({ preventScroll: true });
+        else if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
       },
       { once: true }
     );
     element.addEventListener(
       "click",
       () => {
-        const active = document.activeElement;
+        const belongs = walkedTo ?? document.body;
+        const active = document.activeElement ?? document.body;
         document.documentElement.setAttribute(
           mark,
-          active === null || active === document.body ? "body" : active.tagName.toLowerCase()
+          active === belongs
+            ? "walked"
+            : `on ${active.tagName.toLowerCase()}, not on ${belongs.tagName.toLowerCase()}`
         );
       },
       { capture: true, once: true }
@@ -41,7 +53,7 @@ export async function safariPress(button: Locator): Promise<void> {
   const root = page.locator("html");
   await expect(
     root,
-    "the press did not leave the focus on the page's body as its click began, as Safari's does"
-  ).toHaveAttribute(FOCUS_AT_CLICK, "body");
+    "the press did not leave the focus where Safari's walk puts it as its click began: on the closest element above the button with a `tabindex`, or on the page's body where none has one"
+  ).toHaveAttribute(FOCUS_AT_CLICK, "walked");
   await root.evaluate((element, mark) => element.removeAttribute(mark), FOCUS_AT_CLICK);
 }

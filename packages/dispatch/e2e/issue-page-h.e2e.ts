@@ -1834,10 +1834,12 @@ test.describe("the shared controls of Details keep the focus while their write l
 // its live feed, the link goes, and the focus falls to the body, where the save landing leaves
 // it, scrolling nothing. An editor that took any focus on the body as it closed for the save's
 // own would move it to the row's Edit. The body is read again two frames later, so a late move
-// fails the row too.
+// fails the row too. `@webkit` for Safari's press, which the `webkit` project lists, as the row
+// below: the editor takes the focus that press walks to for the press's own, and this row shows,
+// in WebKit too, that it takes none a live update left on the body.
 // SLOW(>=2s): `seedDetailsIssue`'s issues and documents, one load of ONE, and a save held open
 // across a write made in Dispatch, which the page reads through its live feed.
-test("a blocked-by save that lands after a live update took away the control the reader moved to leaves the focus on the body", async ({
+test("a blocked-by save that lands after a live update took away the control the reader moved to leaves the focus on the body @webkit", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -1872,14 +1874,15 @@ test("a blocked-by save that lands after a live update took away the control the
   });
 });
 
-// Safari focuses no button a pointer press lands on, and the press takes the focus out of the
-// editor's box to no control at all, so the focus is on the page's body as the editor closes under
-// a press of Cancel, or of Save whose save then lands. Either press is still the reader's own act,
-// and the editor hands the focus back to the row's control as it closes, as it does for a keyboard
-// press, in every engine. Playwright's WebKit on Linux focuses the button pressed, so each press
-// is made as Safari makes it (`safariPress`). `@webkit` for Safari's press, which the `webkit`
-// project lists: the press is the row's own, so the row fails in every engine where the editor
-// hands on only a focus inside it.
+// Safari focuses no button a pointer press lands on: the press takes the focus out of the
+// editor's box to the first element above the button that takes a mouse focus, the page's main
+// element or a closer one with a `tabindex`, so the focus is outside the editor as it closes
+// under a press of Cancel, or of Save whose save then lands. Either press is still the reader's
+// own act, and the editor hands the focus back to the row's control as it closes, as it does for
+// a keyboard press, in every engine. Playwright's WebKit on Linux focuses the button pressed, so
+// each press is made as Safari makes it (`safariPress`). `@webkit` for Safari's press, which the
+// `webkit` project lists: the press is the row's own, so the row fails in every engine where the
+// editor hands on only a focus inside it.
 // SLOW(>=2s): `seedDetailsIssue`'s issues and documents, one load of TWO, and two pressed rounds
 // of the editor, one of them a save written and read back.
 test("a pointer press of the blocked-by editor's Cancel, then of its Save, as Safari makes it, hands the focus back to the row's control @webkit", async ({

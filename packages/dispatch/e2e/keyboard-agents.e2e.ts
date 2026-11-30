@@ -19,6 +19,7 @@ import { expectStillOnBody, scrollOffsets } from "./frames";
 import { onBody } from "./keyboard-issue";
 import { frontLiveView } from "./live-views";
 import { refPicker } from "./ref-picker";
+import { safariPress } from "./safari-press";
 import { holdPosts, navigateInApp, pasteFile, refusePosts, WRITE_REFUSED_TEXT } from "./sends";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -1043,10 +1044,13 @@ test.describe("agents page", () => {
   // while the send is out, and the Reviewer's session then ends with no act of theirs: its row
   // goes and the focus falls to the body, where the send landing leaves it, scrolling nothing. A
   // landing that took any focus on the body for the send's own loss would put it back in the
-  // composer, pulling the reader into the box they had sent from.
+  // composer, pulling the reader into the box they had sent from. `@webkit` for Safari's press,
+  // which the `webkit` project lists, as the row below: the landing gives the focus that press
+  // walks to back to the field, and this row shows, in WebKit too, that it gives back none a live
+  // update left on the body.
   // SLOW(>=2s): a send held open across a session's end, which the page sees only at its next
   // read of the agent list (`ROW_POLL_MS`), after the seed and the page's first load.
-  test("a send that lands after a live update took away the control the reader moved to leaves the focus on the body", async ({
+  test("a send that lands after a live update took away the control the reader moved to leaves the focus on the body @webkit", async ({
     browser,
   }) => {
     await seedAgents();
@@ -1088,6 +1092,56 @@ test.describe("agents page", () => {
       await expect(composer).toHaveValue("");
       await expectStillOnBody(page, offsets, before, "the send landed");
       await expect(composer).not.toBeFocused();
+    } finally {
+      await context.close();
+    }
+  });
+
+  // A press of Send is the reader's own act, whatever engine makes it. Safari focuses no button a
+  // pointer press lands on: its press of Send walks up to the first element above it that takes a
+  // mouse focus, the Planner's row (`<article tabIndex={-1}>`), and focuses that, which takes the
+  // focus out of the field. The row holds the composer's form, so that focus is the send's own,
+  // and the send landing gives it back to the field. The press is made as Safari makes it
+  // (`safariPress`), since Playwright's WebKit on Linux focuses a pressed button; the row above is
+  // the case the reader moved the focus and a live update took it away, where the body keeps it.
+  // `@webkit` for Safari's press, which the `webkit` project lists: the press is the row's own, so
+  // the row fails in every engine where the landing gives back only a focus on the body.
+  // SLOW(>=2s): the seed and the page's first load, then a send held open while the focus Safari's
+  // press left is read, and let land.
+  test("a pointer press of Send, as Safari makes it, gives the focus back to the field when the send lands @webkit", async ({
+    browser,
+  }) => {
+    await seedAgents();
+    const context = await asUser(browser, "alice");
+    try {
+      const page = await context.newPage();
+      await openAgents(page);
+      const planner = agentRow(page, plannerSession.session_id);
+
+      // Hold the send open, as a slow server would, so the focus the press left is read while the
+      // send is out.
+      const send = await holdPosts(page, "**/api/v1/agents/*/messages");
+
+      await page.keyboard.press("j");
+      await expect(planner).toBeFocused();
+      await page.keyboard.press("Enter");
+      const composer = planner.getByRole("textbox", { name: "Comment" });
+      await expect(composer).toBeFocused();
+      await page.keyboard.type("Status please");
+      await safariPress(planner.getByRole("button", { exact: true, name: "Send" }));
+      await expect.poll(send.posts, "the send never went out").toBe(1);
+      await expect(
+        planner,
+        "Safari's press of Send left the focus off the Planner's row"
+      ).toBeFocused();
+
+      send.release();
+      // The composer clears only once the server has taken the message.
+      await expect(composer).toHaveValue("");
+      await expect(
+        composer,
+        "a pointer press of Send, as Safari makes it, left the focus off the field once the send landed"
+      ).toBeFocused();
     } finally {
       await context.close();
     }

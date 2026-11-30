@@ -140,10 +140,13 @@ const claimant = { id: "e2e-way-back-claimant", kind: "session" as const };
 // Dispatch: the page reads the release through its live feed, Release goes with the claim, and
 // the focus falls to the body, where the correction landing leaves it, scrolling nothing. A form
 // that took any focus on the body as it closed for the correction's own would move it to Correct
-// title. The body is read again two frames later, so a late move fails the row too.
+// title. The body is read again two frames later, so a late move fails the row too. `@webkit`
+// for Safari's press, which the `webkit` project lists, as the row below: the form takes the
+// focus that press walks to for the press's own, and this row shows, in WebKit too, that it takes
+// none a live update left on the body.
 // SLOW(>=2s): the document's editor mounted on the live document, then a correction held open
 // across a claim released in Dispatch, which the page reads through its live feed.
-test("a correction that lands after a live update took away the control the reader moved to leaves the focus on the body", async ({
+test("a correction that lands after a live update took away the control the reader moved to leaves the focus on the body @webkit", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -200,10 +203,11 @@ test("a correction that lands after a live update took away the control the read
   await expectStillOnBody(page, offsets, before, "the correction landed");
 });
 
-// Safari focuses no button a pointer press lands on, and the press takes the focus out of the
-// Title box to no control at all, so the focus is on the page's body as the form closes under a
-// press of Cancel, or of Save whose correction then lands. Either press is still the reader's own
-// act, and the form hands the focus back to Correct title as it closes, as it does for a keyboard
+// Safari focuses no button a pointer press lands on: the press takes the focus out of the Title
+// box to the first element above the button that takes a mouse focus, the page's main element or
+// a closer one with a `tabindex`, so the focus is outside the form as it closes under a press of
+// Cancel, or of Save whose correction then lands. Either press is still the reader's own act,
+// and the form hands the focus back to Correct title as it closes, as it does for a keyboard
 // press, in every engine. Playwright's WebKit on Linux focuses the button pressed, so each press
 // is made as Safari makes it (`safariPress`). `@webkit` for Safari's press, which the `webkit`
 // project lists: the press is the row's own, so the row fails in every engine where the form

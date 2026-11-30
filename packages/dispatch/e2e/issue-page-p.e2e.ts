@@ -3724,21 +3724,27 @@ test("Copy issue key pressed again by Enter while its write is out makes no seco
   });
 });
 
-// Copy issue key keeps the focus on its button while its write is out (the row above), and gives a
-// focus that fell to the body back only to the control `copyText`'s fallback, the temporary text
-// box the copy focuses and removes, took it from (`CopyButton`): this clipboard takes the write,
-// so no box ever runs. Here the reader moves to the parent's link in Details while the write is
-// held, and the parent is then cleared in Dispatch: the page reads the issue again through its
-// live feed, the link goes, and the focus falls to the body, where the write landing leaves it,
-// scrolling nothing. A copy that took any focus on the body as its write landed for the copy's
-// own would move it back to Copy issue key, the one control the focus was on during the copy
-// that is still on the page.
+// Copy issue key keeps the focus on its button while its write is out (the row above), and gives
+// a focus back only once `copyText`'s fallback, the temporary text box the copy focuses and
+// removes, has taken it and left the page (`CopyButton`): to Copy issue key where the reader has
+// not moved since the press and the box took the focus from the body or from an element that
+// holds the button, as after Safari's press, and otherwise to the element the box took it from,
+// where it took it from one still on the page. This clipboard takes the write, so no box ever
+// runs. Here the reader moves to the parent's link in Details while the write is held, and the
+// parent is then cleared in Dispatch: the page reads the issue again through its live feed, the
+// link goes, and the focus falls to the body, where the write landing leaves it, scrolling
+// nothing. A copy that took any focus on the body as its write landed for the copy's own would
+// move it back to Copy issue key, the one control the focus was on during the copy that is still
+// on the page. `@webkit` for Safari's press, which the `webkit` project lists, as the row of Copy
+// issue key pressed as Safari presses it below: the copy gives the focus back to Copy issue key
+// after that press, and this row shows, in WebKit too, that a copy whose box never ran moves none
+// a live update left on the body.
 // Details is opened before the press, by its key from the page's body, so the header's keeper
 // watches no Details for the press.
 // SLOW(>=2s): one load with a clipboard that holds its writes, Details opened, and the held write
 // let land across a write made in Dispatch, which the page reads through its live feed, with two
 // frames before the focus is read again.
-test("a copy of the issue key that lands after a live update took away the control the reader moved to leaves the focus on the body", async ({
+test("a copy of the issue key that lands after a live update took away the control the reader moved to leaves the focus on the body @webkit", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -3775,15 +3781,19 @@ test("a copy of the issue key that lands after a live update took away the contr
 // The row above, with a clipboard that refuses the held write rather than taking it. The refusal
 // comes once the live update has taken the parent's link away and the focus has fallen to the
 // body, so `copyText` copies through its fallback, whose text box takes the focus from the body
-// and leaves the page. The box took the focus from no control, so the copy gives none back: the
-// focus stays on the body, and nothing scrolls. A copy that gave the box's focus back to a
-// control the focus was on during the copy would move it to Copy issue key, the one still on the
-// page. Headless Chromium's `document.execCommand("copy")` may copy or refuse, so the row waits
-// for whichever line the button draws, Copied or Copy failed.
+// and leaves the page. The reader's move to the parent's link ended the press's watch, so a box
+// that took the focus from the body gives none back: the focus stays on the body, and nothing
+// scrolls. A copy that took that body for its press's own would move the focus to Copy issue key,
+// the one control the focus was on during the copy that is still on the page. A headless engine's
+// `document.execCommand("copy")` may copy or refuse, so the row waits for whichever line the
+// button draws, Copied or Copy failed. `@webkit` for Safari's press, which the `webkit` project
+// lists, as the row below: a box that took the focus from the body, or from the element that
+// press walks to, gives it back to Copy issue key until the reader moves, and this row shows, in
+// WebKit too, that it gives none back once they have.
 // SLOW(>=2s): one load with a clipboard that holds its writes, Details opened, and the held write
 // refused across a write made in Dispatch, which the page reads through its live feed, with two
 // frames before the focus is read again.
-test("a copy of the issue key whose clipboard refuses after a live update took away the control the reader moved to leaves the focus on the body", async ({
+test("a copy of the issue key whose clipboard refuses after a live update took away the control the reader moved to leaves the focus on the body @webkit", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -3833,18 +3843,18 @@ test("a copy of the issue key whose clipboard refuses after a live update took a
       "the fallback's text box took the focus from a control, or took none"
     ).toEqual(["the body"]);
     await expectStillOnBody(page, offsets, before, "the copy's clipboard refused");
-    await expect(copy, "the refused copy moved the focus to Copy issue key").not.toBeFocused();
   });
 });
 
 // The reader's own copy keeps its hand-back in every browser. Safari focuses no button a pointer
-// press lands on, so a pointer press of Copy issue key leaves the focus on the page's body from
-// the press on, and where the clipboard then refuses, `copyText`'s fallback box takes the focus
-// from the body and leaves the page. No control took the focus between the press and the box:
-// the loss is the copy's own, and the copy gives the focus to Copy issue key, as it does after a
-// keyboard press. Each press is made as Safari makes it (`safariPress`), since Playwright's WebKit
-// on Linux focuses a pressed button; the row above is the case the reader moved the focus and a
-// live update took it away, where the body keeps it.
+// press lands on: its press of Copy issue key walks up to the first element above it that takes a
+// mouse focus, the page's main element or a closer one with a `tabindex`, and focuses that. Where
+// the clipboard then refuses, `copyText`'s fallback box takes the focus from that element, which
+// holds Copy issue key, and leaves the page. The reader has not moved since the press, so the loss
+// is the copy's own, and the copy gives the focus to Copy issue key, as it does after a keyboard
+// press. Each press is made as Safari makes it (`safariPress`), since Playwright's WebKit on Linux
+// focuses a pressed button; the row above is the case the reader moved the focus and a live
+// update took it away, where the body keeps it.
 // SLOW(>=2s): one load with a clipboard that holds its writes, Details opened, and the held write
 // refused, with the fallback box's focus read.
 test("a pointer press of Copy issue key, as Safari makes it, whose clipboard refuses gives the focus back to Copy issue key @webkit", async ({
@@ -3861,14 +3871,14 @@ test("a pointer press of Copy issue key, as Safari makes it, whose clipboard ref
     const copy = header.getByRole("button", { name: new RegExp(`^Copy issue key ${seeded.key} `) });
     const copied = header.getByText("Copied", { exact: true });
     const failed = header.getByText(/^Copy failed - /);
-    // What each focus the fallback's text box takes was taken from. A box that takes no focus,
-    // or takes it from a control, would leave this row nothing to prove, so it fails here.
+    // Each element the fallback's text box takes the focus from, or null for the body. A box that
+    // takes no focus, or takes it from anything but an element that holds Copy issue key, where
+    // Safari's press puts it, would leave this row nothing to prove, so it fails below.
     const boxTookFrom = await page.evaluateHandle((attribute) => {
-      const from: string[] = [];
+      const from: (Element | null)[] = [];
       document.addEventListener("focusin", (event) => {
         if (!(event.target instanceof Element) || !event.target.hasAttribute(attribute)) return;
-        const taken = event.relatedTarget;
-        from.push(taken instanceof Element ? taken.outerHTML : "the body");
+        from.push(event.relatedTarget instanceof Element ? event.relatedTarget : null);
       });
       return from;
     }, COPY_FALLBACK_ATTRIBUTE);
@@ -3885,9 +3895,19 @@ test("a pointer press of Copy issue key, as Safari makes it, whose clipboard ref
       ["Copy failed", failed],
     ]);
     expect(
-      await boxTookFrom.evaluate((from) => [...from]),
-      "the fallback's text box took the focus from a control, or took none"
-    ).toEqual(["the body"]);
+      await copy.evaluate(
+        (button, from) =>
+          from.map((taken) => {
+            if (taken === null) return "the body";
+            if (taken === button) return "Copy issue key";
+            return taken.contains(button)
+              ? "an element that holds Copy issue key"
+              : taken.outerHTML;
+          }),
+        boxTookFrom
+      ),
+      "the fallback's text box took the focus from no element that holds Copy issue key, or took none"
+    ).toEqual(["an element that holds Copy issue key"]);
     await expect(
       copy,
       "the reader's own copy, pressed as Safari presses, left the focus off Copy issue key"
