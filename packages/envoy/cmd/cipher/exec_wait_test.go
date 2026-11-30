@@ -265,8 +265,10 @@ func (b *waitBroker) requireReleaseFromTheGrantedRead(t *testing.T) waitRead {
 	return last
 }
 
-// backoffLogEnv records each backoff the test build requests. backoffClockEnv makes that build
-// advance the fake broker's clock rather than sleep; it is absent from the real latency rows.
+// backoffLogEnv names the file where the test build (buildRecordingBackoff) records each backoff
+// it requests. backoffClockEnv names a URL that build POSTs each backoff to in place of sleeping
+// it: the virtual-clock row's broker moves its fake clock there, and tracedMachineLogin's server
+// adds the sleep to its trace. It is absent from the real latency rows.
 const (
 	backoffLogEnv   = "AGENT_SECRETS_TEST_BACKOFF_LOG"
 	backoffClockEnv = "AGENT_SECRETS_TEST_BACKOFF_CLOCK"
@@ -278,15 +280,16 @@ const (
 // anything (backoffHook).
 const waitLimitEnv = "AGENT_SECRETS_TEST_WAIT_LIMIT"
 
-// backoffHook is the file runWaiting's build of agent-secrets adds to the package. It locks the
+// backoffHook is the file buildRecordingBackoff adds to agent-secrets' package. It locks the
 // main goroutine to the process's main thread (runtime.LockOSThread in an init function runs main
 // on that thread), so the exec form's loop, which reads each status answer and sends the release,
 // runs on that one thread, whose run delay the fake reads (clientStepThreadDelay). Where
 // waitLimitEnv is set, it sets pollWaitLimit to it, or, for a value that is not a whole number of
 // seconds from 1 to record.MaxRequestWaitSeconds, names the variable on stderr and exits 2 before
 // the program asks anything. And it makes pollBackoff record each requested sleep, the exec form's
-// and machine login's. Only the virtual-clock row replaces that sleep with a move of its broker's
-// clock. No build of agent-secrets but this test's has the hook.
+// and machine login's. Where backoffClockEnv is set, it POSTs each sleep to that URL in place of
+// sleeping: the virtual-clock row's broker moves its fake clock there, and tracedMachineLogin's
+// server adds the sleep to its trace. No build of agent-secrets but this test's has the hook.
 const backoffHook = `package main
 
 import (

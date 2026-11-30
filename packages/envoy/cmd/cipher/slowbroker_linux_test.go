@@ -178,8 +178,7 @@ func TestEnrollThroughTheHelperAnswersTheBrokersOutcomeWhenTheBrokerIsSlow(t *te
 	rig := ciphertest.NewRig(t)
 	binary := buildAgentSecrets(t)
 	release := make(chan struct{})
-	var released sync.Once
-	letGo := func() { released.Do(func() { close(release) }) }
+	letGo := sync.OnceFunc(func() { close(release) })
 	slow := &slowEnrollments{base: http.DefaultTransport, release: release}
 	h := serveLoginHelper(t, rig.URL, rig.Operator, 5*time.Second, &http.Client{Transport: slow}, func(srv *helper.Server) { srv.Clock = calls })
 	// Cleanups run last first, so on a failure before the row lets the held answer go, this one

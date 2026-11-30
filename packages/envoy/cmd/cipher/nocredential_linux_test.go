@@ -29,14 +29,12 @@ const notLoggedInNotice = "agent-secrets: this machine's agent-secrets-helper ho
 
 // runInSession runs `agent-secrets register --exec -- binary args...` against the helper at sock,
 // so the command runs as a freshly registered machine session, and returns its exit code and output.
-// AGENT_SECRETS_URL is broker. The command is startCall's, and its exit is taken with the call's
-// end, so a command that never exits fails the test naming it.
+// AGENT_SECRETS_URL is broker. The command is startAgentSecrets', with no key dir, so it is
+// startCall's, and its exit is taken with the call's end, so a command that never exits fails the
+// test naming it.
 func runInSession(t *testing.T, binary, sock, broker string, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
-	cmd := exec.Command(binary, append([]string{"register", "--exec", "--", binary}, args...)...)
-	cmd.Env = append(append(os.Environ(), hostIsolation(t)...), "AGENT_SECRETS_HELPER_SOCK="+sock, "AGENT_SECRETS_KEY_DIR=",
-		"AGENT_SECRETS_URL="+broker)
-	c := startCall(t, cmd)
+	c := startAgentSecrets(t, binary, broker, "", []string{"AGENT_SECRETS_HELPER_SOCK=" + sock}, append([]string{"register", "--exec", "--", binary}, args...)...)
 	code = c.end(t)
 	return code, c.stdout.String(), c.stderr.String()
 }

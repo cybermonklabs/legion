@@ -41,7 +41,7 @@ func refuseUnexpectedArgument(stderr io.Writer, form string) int {
 // terminal state. clk bounds the login op and each login-status read (helper.CallContext): the
 // login op waits helper.BrokerCallWait, because its answer is the outcome of a broker call; each
 // read takes the helper's own state and waits 10 s. Between two reads it sleeps pollBackoff, 2 s
-// first and then nextBackoff's step. run passes the wall clock (clock.Real).
+// first and then nextBackoff's step. cmdGroup passes the wall clock (clock.Real).
 func cmdMachineLogin(clk clock.Clock, args []string, stdout, stderr io.Writer) int {
 	flagArgs, positional := splitArgs(args, nil)
 	if err := newFlagSet("machine login", stderr).Parse(flagArgs); err != nil {

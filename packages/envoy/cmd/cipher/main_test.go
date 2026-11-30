@@ -1850,10 +1850,10 @@ type tracedLogin struct {
 // (buildRecordingBackoff), with AGENT_SECRETS_APPROVE_URL empty, against a fake login helper whose
 // login-status answers are answers (fakeLoginHelperAnswering). The build's pollBackoff records
 // each sleep it asks for in a file of the run's own (backoffLogEnv), and in place of the sleep
-// moves the clock at a server of the run's own (backoffClockEnv), which adds "backoff <d>" to the
-// helper's trace and answers 204, so the command goes on at once. The one trace so orders each
-// status read against each sleep between two reads. The command runs as runAgentSecrets runs it,
-// so one that never exits fails t naming it.
+// posts it to a server of the run's own (backoffClockEnv), which adds "backoff <d>" to the
+// helper's trace and answers 204 at once; it moves no clock, so the command goes on at once. The
+// one trace so orders each status read against each sleep between two reads. The command runs as
+// runAgentSecrets runs it, so one that never exits fails t naming it.
 func tracedMachineLogin(t *testing.T, binary string, answers []loginAnswer) tracedLogin {
 	t.Helper()
 	trace := &loginTrace{}
@@ -1880,10 +1880,11 @@ func tracedMachineLogin(t *testing.T, binary string, answers []loginAnswer) trac
 // prints the confirmation code and, since AGENT_SECRETS_APPROVE_URL is empty, the generic
 // Dispatch-page line, then reads login-status through two pending answers, sleeping 2 s after the
 // first and 4 s after the second (pollBackoff, then nextBackoff's doubling), before exiting 0 on
-// "issued". Its build records each sleep and moves a clock of the row's in place of it
-// (tracedMachineLogin), so the row waits on no sleep, and the ordered trace of the helper's
-// answers and the sleeps fails a loop that succeeds on a pending read, one that does not sleep,
-// one that sleeps 2 s each time, and one that reads once more.
+// "issued". Its build records each sleep and, in place of it, posts it to a server of the row's
+// own, which records it in the trace and answers at once, moving no clock (tracedMachineLogin), so
+// the row waits on no sleep, and the ordered trace of the helper's answers and the sleeps fails a
+// loop that succeeds on a pending read, one that does not sleep, one that sleeps 2 s each time,
+// and one that reads once more.
 //
 // Then four re-logins, each a first read of a pending login that the helper answers beside the
 // credential an earlier login installed (held), or beside one it dropped, for each of the three

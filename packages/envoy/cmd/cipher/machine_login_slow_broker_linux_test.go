@@ -33,9 +33,11 @@ import (
 // The command and the helper's op run on one fake clock of the row's own. While the broker holds
 // the request, the command has armed its wait for the login op at exactly 30 s and the helper its
 // bound at 20 s, its timer at 21 s and its connection's deadline at 25 s; the row moves that clock
-// 12 s, past a 10 s client wait, requires that the command has not returned and has printed
-// nothing, and opens the gate. The command then prints the broker's code, the login issues on the
-// helper's poll, and the command exits 0.
+// 12 s, past a 10 s client wait, requires that the same four deadlines are still armed (nothing on
+// the clock ended in the move) and that the command has not returned and has printed nothing, and
+// opens the gate. The command then prints the broker's code, and the row requires that its first
+// status read reaches the proxy while the command still runs; the login issues on the helper's
+// poll, and the command exits 0.
 //
 // The named revert: give the login op a 10 s client wait (machine.go) in place of
 // helper.BrokerCallWait, and the armed check fails at once, naming start+10s; past that check, the
@@ -60,8 +62,7 @@ func TestMachineLoginPrintsItsCodeAgainstASlowBroker(t *testing.T) {
 	// arrived is set once the broker holds the helper's device authorization; gate lets it answer.
 	var arrived atomic.Bool
 	gate := make(chan struct{})
-	var opened sync.Once
-	openGate := func() { opened.Do(func() { close(gate) }) }
+	openGate := sync.OnceFunc(func() { close(gate) })
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/oauth/device_authorization", func(w http.ResponseWriter, r *http.Request) {
 		arrived.Store(true)
@@ -125,18 +126,32 @@ func TestMachineLoginPrintsItsCodeAgainstASlowBroker(t *testing.T) {
 		armed := calls.Armed()
 		return offsets(armed), arrived.Load() && len(armed) == 4
 	})
-	if want := offsets([]time.Time{start.Add(opBound), start.Add(opBound + opSlack), start.Add(opBound + opSlack + opSpare), start.Add(clientWait)}); !slices.Equal(armed, want) {
+	want := offsets([]time.Time{start.Add(opBound), start.Add(opBound + opSlack), start.Add(opBound + opSlack + opSpare), start.Add(clientWait)})
+	if !slices.Equal(armed, want) {
 		t.Fatalf("while the broker holds the device authorization the command and the helper have armed %v on their clock; want only %v: the helper's %s bound, its timer %s after that, the connection's deadline %s after the timer, and the command's %s wait",
 			armed, want, opBound, opSlack, opSpare, clientWait)
 	}
 	calls.Advance(brokerDelay)
+	if after := offsets(calls.Armed()); !slices.Equal(after, want) {
+		t.Fatalf("%s into the broker's hold the command and the helper have armed %v on their clock; want still %v: nothing on the clock ends before the broker answers",
+			brokerDelay, after, want)
+	}
 	requireRunning(fmt.Sprintf("%s into the broker's hold, before the broker answered", brokerDelay))
 	if printed := stdout.String(); printed != "" {
 		t.Fatalf("machine login printed %q %s into the broker's hold, before the broker answered", printed, brokerDelay)
 	}
 
 	openGate()
-	testwait.Receive(t, "machine login's first status read to reach the proxy", hold.held)
+	testwait.Until(t, "machine login's first status read to reach the proxy", func() (string, bool) {
+		select {
+		case <-hold.held:
+			return "the proxy holds it", true
+		case <-done:
+			requireRunning("before its first status read reached the proxy")
+		default:
+		}
+		return "no status read held, the command still running", false
+	})
 	h.poll(t)
 	testwait.Until(t, "the helper to issue machine login "+userCode+" (its login state)", func() (string, bool) {
 		ls := h.srv.Broker.LoginStatus()

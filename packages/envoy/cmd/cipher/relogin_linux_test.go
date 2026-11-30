@@ -143,11 +143,14 @@ func machineLoginThen(t *testing.T, rig *ciphertest.Rig, binary string, h *login
 // decides the login on the broker as the operator does on Dispatch's machine-login page
 // (ciphertest.Rig.DecideMachineLogin; action is "approve" or "deny"), moves the helper's poll of
 // the decided login past its wait (h.poll), waits until the helper's login state holds this code
-// settled, and lets the held read go. It returns the code with the command's exit status and
-// stderr once the command has read the decision and exited. Each wait is testwait's, so a command
-// that prints no code, sends no status read or never exits, and a helper that never settles the
-// login, fail the test before the binary's deadline naming what it waited for, and a command still
-// running at the test's end is killed and its stderr logged.
+// settled, and lets the held read go. The held read is the built command's own read, which its
+// 10 s bound on the wall clock (machine.go) still bounds, so everything a row runs while the read
+// is held (before, the decision, the poll, the settle) must take well under 10 s: a before that
+// takes longer makes the command exit 1 with an i/o timeout. It returns the code with the
+// command's exit status and stderr once the command has read the decision and exited. Each wait is
+// testwait's, so a command that prints no code, sends no status read or never exits, and a helper
+// that never settles the login, fail the test before the binary's deadline naming what it waited
+// for, and a command still running at the test's end is killed and its stderr logged.
 func machineLoginAround(t *testing.T, rig *ciphertest.Rig, binary string, h *loginHelper, action string, before func()) (code string, exit int, stderr string) {
 	t.Helper()
 	hold := holdLoginStatus(t, h.sock)
@@ -198,9 +201,20 @@ func machineLoginAround(t *testing.T, rig *ciphertest.Rig, binary string, h *log
 	if !ok {
 		t.Fatalf("machine login's first line is %q, want the machine login code", firstLine)
 	}
-	// The command prints its code before it sends its first read, so without this wait the
-	// release below could come before that read, and the read would find the login pending.
-	testwait.Receive(t, "machine login's first status read to reach the proxy", hold.held)
+	// The command prints its code before it sends its first read. This wait makes before, the
+	// decision, the poll and the settle all come while that read is held at the proxy; without it
+	// they could all end before the read was sent. A command that exits before that read fails the
+	// row at once with its stderr.
+	testwait.Until(t, "machine login's first status read to reach the proxy", func() (string, bool) {
+		select {
+		case <-hold.held:
+			return "the proxy holds it", true
+		case <-waited:
+			t.Fatalf("machine login printed code %s, then exited before its first status read reached the proxy (%v); stderr %q", code, waitErr, errOut.String())
+		default:
+		}
+		return "no status read held, the command still running", false
+	})
 	if before != nil {
 		before()
 	}
@@ -235,12 +249,8 @@ type loginHelper struct {
 // client is a client of its own, as serveRealHelper makes one. The helper's Broker.Clock is a fake
 // of the row's own, set before each tune runs, so it holds the wait before each device poll
 // (loginWait) until poll moves it. The fake starts at the wall clock's moment, since the expiry
-// watch arms the wall-clock expiry less the fake's moment. poll requires that the helper's poll of
-// the decided login waits exactly interval from the fake's moment, with no earlier timer armed (no
-// poll ran before the decision, so no slow_down lengthened the wait), then moves the fake that
-// far: one poll, which the decided code answers. It waits for that one deadline rather than for a
-// count of timers, since after the helper's first login its refresh loop and its expiry watch are
-// armed on the same clock, a day or more out.
+// watch arms the wall-clock expiry less the fake's moment. poll moves the fake past the decided
+// login's one poll (pollDecidedLogin on that fake and the helper's Broker).
 func serveLoginHelper(t *testing.T, brokerURL, operator string, interval time.Duration, client *http.Client, tune ...func(*helper.Server)) *loginHelper {
 	t.Helper()
 	if client == nil {
@@ -291,9 +301,13 @@ type statusHold struct {
 // that comes after release, goes to the helper at once. The proxy writes the helper's own reply
 // back unchanged and closes both ends: it makes no reply of its own, so the command reads only
 // what the helper says. login and login-status are no peer ops, so the helper judges no request by
-// the proxy's process. Its goroutines call no method of t: a forwarding error is kept and reported
-// by its cleanup, which closes the listener and every connection the proxy holds, then waits for
-// each of its goroutines.
+// the proxy's process. A held read is the command's own read, which the command's 10 s bound
+// (machine.go) still bounds; for the built command machineLoginAround runs, that bound is on the
+// wall clock, so everything a row runs while the read is held (before, the decision, the poll, the
+// settle) must take well under 10 s, and a before that takes longer makes the command exit 1 with
+// an i/o timeout. Its goroutines call no method of t: a forwarding error is kept and reported by
+// its cleanup, which closes the listener and every connection the proxy holds, then waits for each
+// of its goroutines.
 func holdLoginStatus(t *testing.T, upstream string) *statusHold {
 	t.Helper()
 	sock := filepath.Join(shortTempDir(t), "hold.sock")
@@ -302,7 +316,7 @@ func holdLoginStatus(t *testing.T, upstream string) *statusHold {
 		t.Fatal(err)
 	}
 	held, released, stopping := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	var heldOnce, releaseOnce sync.Once
+	markHeld := sync.OnceFunc(func() { close(held) })
 	var (
 		mu      sync.Mutex
 		stopped bool
@@ -356,7 +370,7 @@ func holdLoginStatus(t *testing.T, upstream string) *statusHold {
 					select {
 					case <-released:
 					default:
-						heldOnce.Do(func() { close(held) })
+						markHeld()
 						select {
 						case <-released:
 						case <-stopping:
@@ -399,7 +413,7 @@ func holdLoginStatus(t *testing.T, upstream string) *statusHold {
 			t.Errorf("the login-status proxy in front of the helper at %s: %v", upstream, err)
 		}
 	})
-	return &statusHold{sock: sock, held: held, release: func() { releaseOnce.Do(func() { close(released) }) }}
+	return &statusHold{sock: sock, held: held, release: sync.OnceFunc(func() { close(released) })}
 }
 
 // refuseTheHeldCredential makes the broker refuse the launcher credential srv's helper holds:
