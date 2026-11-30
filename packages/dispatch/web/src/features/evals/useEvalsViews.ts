@@ -1,5 +1,5 @@
 import { useQueries } from "@tanstack/react-query";
-import { useRef } from "react";
+import { useMemo, useRef } from "react";
 import { EVALS_VIEW_LIMIT } from "../../api/live-views";
 import { type EvalKind, type EvalsViewParams, evalsViewQuery } from "../../api/queries";
 import type { EvalListItem, EvalListResponse } from "../../api/types";
@@ -80,7 +80,9 @@ const NO_ITEMS: readonly EvalListItem[] = [];
  * blanks no card. Both first pages are entries of one `useQueries`, so a view that moves from one
  * role to the other keeps its observer, and its subscription, across the move. While the scope
  * wants a narrowing it has not subscribed yet (`scope.wanted`), the delivery view drawn is marked
- * loading too, and the facets it wants are set.
+ * loading too, and the facets it wants are set. The first pages' queries are built again only when
+ * `scope`, `kinds` or `select` is another object, so a caller hands the same objects while they
+ * stand (the tab's scope and each section's kinds are).
  */
 export function useEvalsViews(
   scope: EvalsScope,
@@ -91,15 +93,21 @@ export function useEvalsViews(
   const held = scope.held ?? narrowing;
   const wanted = scope.wanted ?? narrowing;
   const holding = held !== narrowing && kinds.includes("delivery");
-  const heldScope: EvalsScope = { ...scope, narrowing: held };
-  const firsts = useQueries({
-    queries: [
+  const heldScope = useMemo<EvalsScope>(() => ({ ...scope, narrowing: held }), [scope, held]);
+  // One list of the first pages' queries while the scope, the kinds and `select` stand: a new list
+  // has every query's key hashed and its function wrapped again, and every observer of it told its
+  // options anew, at each render of the section, a frame of another section's view among them
+  // (dispatch://INFRA-2918).
+  const firstPages = useMemo(
+    () => [
       ...kinds.map((kind) => ({ ...evalsViewQuery({ ...scope, kind, offset: 0 }), select })),
       ...(holding
         ? [{ ...evalsViewQuery({ ...heldScope, kind: "delivery", offset: 0 }), select }]
         : []),
     ],
-  });
+    [heldScope, holding, kinds, scope, select]
+  );
+  const firsts = useQueries({ queries: firstPages });
   // Each kind's drawn view: its own, or, for the delivery kind while its own has not answered and
   // is not refused, the held one.
   const drawn = kinds.map((kind, index) => {

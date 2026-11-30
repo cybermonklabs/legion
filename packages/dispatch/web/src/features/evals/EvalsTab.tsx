@@ -149,12 +149,13 @@ function LiveHeader({
   scope: EvalsScope;
   state: EvalsUrlState;
 }): ReactNode {
-  const heads = useQueries({
-    queries: kinds.map((kind) => ({
-      ...evalsViewQuery({ ...scope, kind, offset: 0 }),
-      select: headOf,
-    })),
-  });
+  // The same queries while the scope and the kinds stand, as each section's (`useEvalsViews`).
+  const queries = useMemo(
+    () =>
+      kinds.map((kind) => ({ ...evalsViewQuery({ ...scope, kind, offset: 0 }), select: headOf })),
+    [kinds, scope]
+  );
+  const heads = useQueries({ queries });
   const first = heads.find((view) => view.data !== undefined)?.data;
   const delivery = heads[kinds.indexOf("delivery")];
   const freshness = delivery?.data?.delivery_freshness;
@@ -324,12 +325,21 @@ export function EvalsTab({ project }: { project: string }): ReactNode {
     narrowingQuery(timeline.filters, search)
   );
   const days = useMemo(() => brushDays(state.brush), [state.brush]);
-  const sections = everySourceMissing ? LOGGED_ALONE : sectionsOf(legion, delivery);
+  // The same sections, each with the same kinds, while the sources stand: each section's views and
+  // the header's are read from them (`useEvalsViews`), and build their queries again only for
+  // new ones.
+  const sections = useMemo(
+    () => (everySourceMissing ? LOGGED_ALONE : sectionsOf(legion, delivery)),
+    [delivery, everySourceMissing, legion]
+  );
   const ci = sections.some((section) => section.id === "ci");
   useEffect(() => {
     if (!ci) releaseJobLists(queryClient);
   }, [ci, queryClient]);
-  const kinds = [...new Set(sections.flatMap((section) => section.kinds))];
+  const kinds = useMemo(
+    () => [...new Set(sections.flatMap((section) => section.kinds))],
+    [sections]
+  );
   const unserved = useUnservedViews(scope, kinds, legion);
   return (
     <div className="flex flex-col gap-6">

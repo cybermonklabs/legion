@@ -233,19 +233,24 @@ export function highestOf(values: readonly number[]): number {
   return highest;
 }
 
+/** What writes the label of one statistic's values in one place of a series (`chartSeries`): one
+ *  function a statistic and a place, shared by every value it writes. */
+type LabelWriter = (value: number) => string;
+
 /** A value whose label is written the first time it is read (by a chart's table, its figures or a
  *  title), not as its chart is built: a chart of 84 days builds three values a day of each of its
- *  statistics, and its graph reads none of their labels (dispatch://INFRA-2918). */
+ *  statistics, and its graph reads none of their labels (dispatch://INFRA-2918). Its writer is its
+ *  statistic's (`LabelWriter`), so a value holds no function of its own but its label's reader. */
 function writtenWhenRead(
   value: number,
   state: ValueState,
   note: string | null,
-  write: () => string
+  write: LabelWriter
 ): ChartValue {
   let label: string | undefined;
   return {
     get label() {
-      label ??= write();
+      label ??= write(value);
       return label;
     },
     note,
@@ -327,6 +332,12 @@ export interface SeriesContext {
   readonly nowMs: number;
 }
 
+/** The start of the UTC day `ms` lies in, in milliseconds since the epoch: what `Date.parse`
+ *  reads of that day's `YYYY-MM-DDT00:00:00Z` (`daysOf` names each day of a range so). */
+function utcDayStart(ms: number): number {
+  return ms - (((ms % DAY_MS) + DAY_MS) % DAY_MS);
+}
+
 /** A series of an eval read as a chart draws it. Each day of the window is a point, a day with no
  *  row of the series reading "no data"; the compare range's days are drawn at the same offset from
  *  the window's first day (plan D6), its days past the window's length left out; a day the window
@@ -334,108 +345,135 @@ export interface SeriesContext {
  *  series is read without its days: its window's figures and its notes as with them, no point,
  *  and whether its compare range holds a value at any day (`compareEmpty`), which is all a chart
  *  holding its marks back draws of it (an Evals tab section's box, `sectionBoxes.tsx`), at a
- *  fraction of the work. */
+ *  fraction of the work. A day's change from the compare range is worked out the first time it
+ *  is read, which only a chart's table does: a target card's graph draws a day's value and its
+ *  compare value, never their change. Each statistic's labels are written by one function of
+ *  each place (`LabelWriter`), shared by its values (dispatch://INFRA-2918). */
 export function chartSeries(
   values: EvalSeriesValues,
   spec: SeriesSpec,
   context: SeriesContext,
   days = true
 ): ChartSeries {
-  const ids = spec.statistics.map((statistic) => statistic.id);
-  const writers = new Map(ids.map((id) => [id, writerOf(values.unit, id)]));
-  const write = (id: string) => writers.get(id) ?? writerOf(values.unit, id);
-  const drawn = (
-    stats: Statistics | null | undefined,
-    id: string,
-    judge: { span: Span; target: Target } | null,
-    note: string | null
-  ): ChartValue => {
-    const value = stats?.[id] ?? null;
-    if (value === null) return ABSENT;
-    const target = judge?.target ?? null;
-    const span = judge?.span ?? "day";
+  /** Each statistic's writers of its labels, one for each place a value of it stands (judged by
+   *  `target` over `span`, or by nothing: its usual digits) and one for its change. */
+  const statistics = spec.statistics.map(({ id }) => {
     const judged = judgeOf(values.series, id);
-    const met = ownVerdict(target, judged, span, value);
-    return writtenWhenRead(value, met === null ? "plain" : met ? "met" : "missed", note, () => {
-      return judgeFigure(target, judged, span, value, write(id)(value)).text;
-    });
+    const write = writerOf(values.unit, id);
+    const label =
+      (target: Target, span: Span): LabelWriter =>
+      (value) =>
+        judgeFigure(target, judged, span, value, write(value)).text;
+    const plain = label(null, "day");
+    return {
+      change: (change: number) => changeLabel(write, change),
+      // A value of a day the target judges.
+      day: context.target === null ? plain : label(context.target, "day"),
+      id,
+      judged,
+      // A day's own value where the window ends inside it, and every compare value.
+      plain,
+      window: label(context.target, "window"),
+    };
+  });
+  type Writers = (typeof statistics)[number];
+  const statisticsOf = (
+    stats: Statistics | null | undefined,
+    target: Target,
+    span: Span,
+    note: string | null,
+    writer: (statistic: Writers) => LabelWriter
+  ): Record<string, ChartValue> => {
+    const drawn: Record<string, ChartValue> = {};
+    for (const statistic of statistics) {
+      const value = stats?.[statistic.id] ?? null;
+      if (value === null) {
+        drawn[statistic.id] = ABSENT;
+        continue;
+      }
+      const met = target === null ? null : ownVerdict(target, statistic.judged, span, value);
+      const state = met === null ? "plain" : met ? "met" : "missed";
+      drawn[statistic.id] = writtenWhenRead(value, state, note, writer(statistic));
+    }
+    return drawn;
   };
+  /** Each statistic's change from its value in `then` to its value in `now`, absent where either
+   *  is. */
   const changes = (
     now: Readonly<Record<string, ChartValue>>,
     then: Readonly<Record<string, ChartValue>>
-  ): Record<string, ChartValue> =>
-    Object.fromEntries(
-      ids.map((id) => {
-        const value = now[id]?.value ?? null;
-        const before = then[id]?.value ?? null;
-        if (value === null || before === null) return [id, ABSENT];
-        const change = value - before;
-        return [id, writtenWhenRead(change, "plain", null, () => changeLabel(write(id), change))];
-      })
-    );
-
-  const statisticsOf = (
-    stats: Statistics | null | undefined,
-    judge: { span: Span; target: Target } | null,
-    note: string | null
-  ) => Object.fromEntries(ids.map((id) => [id, drawn(stats, id, judge, note)]));
+  ): Record<string, ChartValue> => {
+    const changed: Record<string, ChartValue> = {};
+    for (const { change, id } of statistics) {
+      const value = now[id]?.value ?? null;
+      const before = then[id]?.value ?? null;
+      changed[id] =
+        value === null || before === null
+          ? ABSENT
+          : writtenWhenRead(value - before, "plain", null, change);
+    }
+    return changed;
+  };
 
   const windowDays = daysOf(context.window);
   const comparing = context.compare !== null && values.compare_days !== null;
   const compareDays = context.compare === null ? [] : daysOf(context.compare);
-  const compareByDay = new Map(
-    (values.compare_days ?? []).map((point) => [point.day, point.statistics])
-  );
-  const byDay = days
-    ? new Map((values.days ?? []).map((point) => [point.day, point.statistics]))
-    : null;
-  const points =
-    byDay === null
-      ? []
-      : windowDays.map((day, index): ChartPoint => {
-          const partial = Date.parse(`${day}T00:00:00Z`) + DAY_MS > context.nowMs;
-          const own = statisticsOf(
-            byDay.get(day),
-            partial ? null : { span: "day", target: context.target },
-            partial ? "so far" : null
-          );
-          const compareDay = compareDays[index];
-          const compare = comparing
-            ? statisticsOf(
-                compareDay === undefined ? null : compareByDay.get(compareDay),
-                null,
-                null
-              )
-            : null;
-          return {
-            x: day,
-            label: day,
-            partial,
-            values: own,
-            compare,
-            change: compare === null ? null : changes(own, compare),
-          };
-        });
+  const compareByDay = new Map<string, Statistics | null>();
+  for (const point of values.compare_days ?? []) compareByDay.set(point.day, point.statistics);
+  let points: ChartPoint[] = [];
+  if (days) {
+    const byDay = new Map<string, Statistics | null>();
+    for (const point of values.days ?? []) byDay.set(point.day, point.statistics);
+    const firstDay = Date.parse(context.window.from);
+    points = windowDays.map((day, index): ChartPoint => {
+      const partial = utcDayStart(firstDay + index * DAY_MS) + DAY_MS > context.nowMs;
+      const own = partial
+        ? statisticsOf(byDay.get(day), null, "day", "so far", (statistic) => statistic.plain)
+        : statisticsOf(byDay.get(day), context.target, "day", null, (statistic) => statistic.day);
+      const compareDay = compareDays[index];
+      const compare = comparing
+        ? statisticsOf(
+            compareDay === undefined ? null : compareByDay.get(compareDay),
+            null,
+            "day",
+            null,
+            (statistic) => statistic.plain
+          )
+        : null;
+      let change: Record<string, ChartValue> | null | undefined;
+      return {
+        x: day,
+        label: day,
+        partial,
+        values: own,
+        compare,
+        get change() {
+          if (change === undefined) change = compare === null ? null : changes(own, compare);
+          return change;
+        },
+      };
+    });
+  }
 
   const windowValues = statisticsOf(
     values.window,
-    { span: "window", target: context.target },
-    null
+    context.target,
+    "window",
+    null,
+    (statistic) => statistic.window
   );
-  const windowCompare = comparing ? statisticsOf(values.compare, null, null) : null;
-  const windowChange = comparing
-    ? Object.fromEntries(
-        ids.map((id) => {
-          const change = values.change?.[id] ?? null;
-          return [
-            id,
-            change === null
-              ? ABSENT
-              : writtenWhenRead(change, "plain", null, () => changeLabel(write(id), change)),
-          ];
-        })
-      )
+  const windowCompare = comparing
+    ? statisticsOf(values.compare, null, "day", null, (statistic) => statistic.plain)
     : null;
+  // The window's change is the one the read answers, not one worked out from its figures.
+  let windowChange: Record<string, ChartValue> | null = null;
+  if (comparing) {
+    windowChange = {};
+    for (const { change, id } of statistics) {
+      const value = values.change?.[id] ?? null;
+      windowChange[id] = value === null ? ABSENT : writtenWhenRead(value, "plain", null, change);
+    }
+  }
 
   return {
     name: values.series,
@@ -455,17 +493,17 @@ export function chartSeries(
     points,
     // What the points would say of the compare range: no value of any statistic at any of the
     // window's days, each the compare range's day at the same offset.
-    ...(byDay === null
-      ? {
+    ...(days
+      ? {}
+      : {
           compareEmpty:
             !comparing ||
             windowDays.every((_, index) => {
               const compareDay = compareDays[index];
               const stats = compareDay === undefined ? undefined : compareByDay.get(compareDay);
-              return ids.every((id) => (stats?.[id] ?? null) === null);
+              return statistics.every(({ id }) => (stats?.[id] ?? null) === null);
             }),
-        }
-      : {}),
+        }),
     dataNote: dataNoteOf(values.data_since, context.window),
     repositoryNote:
       values.via_repository > 0 ? `${values.via_repository} by default repository` : null,
@@ -566,10 +604,12 @@ const AGG_HEADLINE: Readonly<Record<string, string>> = {
  *  read answers of it, led by one the eval's verdict judges of it (`judged`), else the one its agg
  *  states first, else the first by name; and its count beside the lead, where it has one. */
 function everySeriesSpec(values: EvalSeriesValues, judged: readonly string[]): SeriesSpec {
-  const answered = new Set([
-    ...Object.keys(values.window ?? {}),
-    ...(values.days ?? []).flatMap((day) => Object.keys(day.statistics ?? {})),
-  ]);
+  // Each day's statistics added in place: a series of 84 days would otherwise build a list of
+  // every day's names before the set (dispatch://INFRA-2918).
+  const answered = new Set(Object.keys(values.window ?? {}));
+  for (const day of values.days ?? []) {
+    if (day.statistics !== null) for (const id in day.statistics) answered.add(id);
+  }
   const byName = [...answered].sort();
   const stated = AGG_HEADLINE[values.agg] ?? "value";
   const lead =

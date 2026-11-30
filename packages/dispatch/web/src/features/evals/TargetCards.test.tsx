@@ -373,6 +373,60 @@ test("each card's verdict", async () => {
   expect(within(card("failed-deploy-recovery")).getByText("no target")).toBeInTheDocument();
 });
 
+// A day's change from the compare range is worked out as the table reads it (`chartSeries`): the
+// card's graph draws each day's value and compare value, and its table each day's change too.
+test("a card's table holds each day's value, its compare value and the change between them", async () => {
+  const user = userEvent.setup();
+  renderCards([
+    view("delivery", [
+      evalItem(
+        "deploy-frequency",
+        "delivery",
+        series("deploys", "deploys", {
+          agg: "sum",
+          change: { deploys: 2, per_day: 0.1 },
+          compare: { deploys: 1, per_day: 0.03 },
+          // The compare range's days at the window's offsets: 2026-09-28 is the window's second.
+          compare_days: [
+            { day: "2026-09-28", statistics: { deploys: 1, per_day: 1 } },
+            { day: "2026-09-29", statistics: { deploys: 4, per_day: 4 } },
+          ],
+          days: [
+            { day: "2026-10-27", statistics: { deploys: 3, per_day: 3 } },
+            { day: "2026-10-28", statistics: { deploys: 2, per_day: 2 } },
+            { day: "2026-10-29", statistics: { deploys: 1, per_day: 1 } },
+          ],
+          window: { deploys: 3, per_day: 0.13 },
+        }),
+        {
+          direction: "higher_better",
+          inclusive: true,
+          judges: [{ judge: "deploys.per_day", met: true, value: 0.13 }],
+          met: true,
+          target: 0.1,
+        }
+      ),
+    ]),
+  ]);
+  await user.click(within(card("deploy-frequency")).getByRole("button", { name: "Table" }));
+  const cell = (x: string, range: string) => {
+    const value = card("deploy-frequency").querySelector(
+      `[data-x="${x}"][data-range="${range}"][data-statistic="per_day"]`
+    );
+    return [value?.textContent, value?.getAttribute("data-value") ?? null];
+  };
+  expect(cell("2026-10-27", "window")).toEqual(["3.0/day", "3"]);
+  expect(cell("2026-10-27", "compare")).toEqual(["1.0/day", "1"]);
+  expect(cell("2026-10-27", "change")).toEqual(["+2.0/day", "2"]);
+  expect(cell("2026-10-28", "change")).toEqual(["\u22122.0/day", "-2"]);
+  // No compare day at the window's fourth: nothing to change from.
+  expect(cell("2026-10-29", "compare")).toEqual(["no data", null]);
+  expect(cell("2026-10-29", "change")).toEqual(["no data", null]);
+  // A day with no row of its own reads no data, and so does its change.
+  expect(cell("2026-10-26", "window")).toEqual(["no data", null]);
+  expect(cell("2026-10-26", "change")).toEqual(["no data", null]);
+});
+
 test("a delivery card is not drawn when the tab passes it delivery off, though its eval is in the view", async () => {
   const delivery = view("delivery", [
     unowned(3),

@@ -6,7 +6,7 @@
 // the refusals of the tab's other views, so a refusal of one of them stands for every view of the
 // tab that has not answered. A view a later process answers paints as ever.
 import { useQueries } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useMemo } from "react";
 
 import { ApiError } from "../../api/client";
 import { type EvalKind, evalsViewQuery, legionReadViewQuery } from "../../api/queries";
@@ -20,17 +20,22 @@ export function isUnservedView(error: unknown): boolean {
 
 /** Whether the server refused one of the tab's first views so: the evals views of `kinds`, and the
  *  header's daemon read where the project has a daemon (`daemon`). The tab renders again only when
- *  that answer changes. */
+ *  that answer changes, and the views' queries are built again only for another scope, other
+ *  kinds or another daemon answer, as each section's (`useEvalsViews`). */
 export function useUnservedViews(
   scope: EvalsScope,
   kinds: readonly EvalKind[],
   daemon: boolean
 ): boolean {
-  return useQueries({
-    queries: [
+  const queries = useMemo(
+    () => [
       ...kinds.map((kind) => evalsViewQuery({ ...scope, kind, offset: 0 })),
       ...(daemon ? [legionReadViewQuery(scope.project)] : []),
     ],
+    [daemon, kinds, scope]
+  );
+  return useQueries({
+    queries,
     combine: (results) => results.some((result) => isUnservedView(result.error)),
   });
 }

@@ -63,3 +63,36 @@ test("a repository change keeps the previous items drawn while reporting subscri
     "deploy-frequency",
   ]);
 });
+
+// A section renders again at every frame of a view it reads and at every render of the tab, its
+// scope and its kinds the same objects (`EvalsTab`): its views' queries stand, so no observer is
+// told its options anew and no query key is hashed again.
+test("a render with the same scope and kinds hands each view's observer the options it holds", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const kinds = ["delivery", "legion"] as const;
+  const { rerender, result } = renderHook(
+    ({ scope }: { scope: EvalsScope }) => useEvalsViews(scope, kinds),
+    { initialProps: { scope: SCOPE }, wrapper }
+  );
+  const socket = await openLiveSocket(sockets);
+  await answerView(socket, "delivery", [evalItem("deploy-frequency", "delivery", [])]);
+  await waitFor(() => expect(result.current[0]?.status).toBe("painted"));
+
+  const told: string[] = [];
+  const stop = client.getQueryCache().subscribe((event) => {
+    if (event.type === "observerOptionsUpdated") told.push(event.query.queryHash);
+  });
+  try {
+    rerender({ scope: SCOPE });
+    rerender({ scope: SCOPE });
+    expect(told).toEqual([]);
+  } finally {
+    stop();
+  }
+  // Another scope is other views: the reader holds the new ones, as the row above reads.
+  rerender({ scope: { ...SCOPE, repos: ["acme/r06"] } });
+  await waitFor(() => expect(result.current[0]?.status).toBe("subscribed"));
+});

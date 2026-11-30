@@ -2,8 +2,10 @@ import { expect, test } from "bun:test";
 
 import { COMPARE, evalItem, evalSeries, WINDOW } from "../../__tests__/evals-fixture";
 import type { EvalListItem } from "../../api/types";
+import { formatMinutes } from "../delivery/lib/format";
 import {
   type ChartModel,
+  type ChartValue,
   dayChartModel,
   type EvalRange,
   everyEvalModel,
@@ -118,6 +120,90 @@ test("an eval no section draws by name reads its series without their days as wi
   expect(without?.series.map((series) => series.window)).toEqual(
     withDays?.series.map((series) => series.window)
   );
+});
+
+// Each day of a series as a target card's or a section's chart reads it (`chartSeries`), its
+// value's label written as it is read and its change from the compare day at its offset worked
+// out as it is read: only a chart's table reads either.
+test("each day reads its value, its compare value and their change as the chart draws them", () => {
+  const item: EvalListItem = {
+    ...evalItem("pr-ci", "ci", [
+      evalSeries("minutes", "minutes", {
+        compare: { median: 20, n: 2 },
+        compare_days: [
+          { day: "2026-10-29", statistics: { median: 10, n: 1 } },
+          { day: "2026-10-31", statistics: { median: 40, n: 1 } },
+        ],
+        days: [
+          { day: "2026-11-01", statistics: { median: 12, n: 4 } },
+          { day: "2026-11-03", statistics: { median: 50, n: 1 } },
+        ],
+        is_primary: true,
+        window: { median: 30, n: 5 },
+      }),
+    ]),
+    verdict: {
+      direction: "lower_better",
+      inclusive: true,
+      judges: [{ judge: "minutes.median", met: true, value: 30 }],
+      met: true,
+      target: 45,
+    },
+  };
+  const spec = {
+    headline: ["median"],
+    label: "Minutes",
+    statistics: [
+      { id: "median", label: "Median" },
+      { id: "n", label: "Runs" },
+    ],
+  };
+  // Inside the window's last day, which is then partial.
+  const now = Date.parse("2026-11-03T12:00:00Z");
+  const model = dayChartModel(
+    { compare: COMPARE, window: WINDOW },
+    item,
+    { kind: "timing", name: "pr-ci", title: "PR CI" },
+    [{ name: "minutes", spec }],
+    now
+  );
+  const read = (value: ChartValue | undefined) =>
+    value === undefined ? undefined : [value.value, value.state, value.note, value.label];
+  const days = (model?.series[0]?.points ?? []).map((point) => ({
+    change: read(point.change?.median),
+    compare: read(point.compare?.median),
+    partial: point.partial,
+    value: read(point.values.median),
+    x: point.x,
+  }));
+  expect(days).toEqual([
+    {
+      change: [2, "plain", null, `+${formatMinutes(2)}`],
+      compare: [10, "plain", null, formatMinutes(10)],
+      partial: false,
+      // Judged by the target, met.
+      value: [12, "met", null, formatMinutes(12)],
+      x: "2026-11-01",
+    },
+    {
+      change: [null, "absent", null, "no data"],
+      compare: [null, "absent", null, "no data"],
+      partial: false,
+      value: [null, "absent", null, "no data"],
+      x: "2026-11-02",
+    },
+    {
+      change: [10, "plain", null, `+${formatMinutes(10)}`],
+      compare: [40, "plain", null, formatMinutes(40)],
+      // The day the window ends inside: so far, and judged by nothing, though over the target.
+      partial: true,
+      value: [50, "plain", "so far", formatMinutes(50)],
+      x: "2026-11-03",
+    },
+  ]);
+  // A day's change is worked out once, however often it is read.
+  const first = model?.series[0]?.points[0];
+  expect(first?.change).toBe(first?.change);
 });
 
 // `lowestOf` and `highestOf` answer what `Math.min(...values)` and `Math.max(...values)` answer,
