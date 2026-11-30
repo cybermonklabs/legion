@@ -160,12 +160,13 @@ func noticesOfKind(t *testing.T, pool *store.Pool, issue string, kind record.Not
 	return noticesIn(t, pool, "outbox", issue, kind)
 }
 
-// noticesIn is every notice of kind that table holds keyed by issue, oldest first: the outbox
-// itself (noticesOfKind) or its record of every row written (outbox_written, writtenNotices).
+// noticesIn is every notice of kind that table holds keyed by issue, or of every kind where kind
+// is "", oldest first: the outbox itself (noticesOfKind) or its record of every row written
+// (outbox_written, writtenNotices).
 func noticesIn(t *testing.T, pool *store.Pool, table, issue string, kind record.NoticeKind) []record.Notice {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select payload from `+table+` where kind = $1 and issue = $2
-		and payload->>'kind' = $3 order by id`, string(record.OutboxKindNotice), issue, string(kind))
+		and ($3::text = '' or payload->>'kind' = $3) order by id`, string(record.OutboxKindNotice), issue, string(kind))
 	if err != nil {
 		t.Fatalf("read the %s notices of %s in %s: %v", kind, issue, table, err)
 	}

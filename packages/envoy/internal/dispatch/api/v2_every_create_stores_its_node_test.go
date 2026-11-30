@@ -131,6 +131,7 @@ var v2CreateCalls = map[string]v2CreateCall{
 	"POST /api/v2/issues":                           {postCall: postCalls["POST /api/v1/issues"]},
 	"POST /api/v2/issues/{key}/artifacts":           {postCall: postCalls["POST /api/v1/issues/{key}/artifacts"]},
 	"POST /api/v2/projects/{key}/artifacts":         {postCall: postCalls["POST /api/v1/projects/{key}/artifacts"]},
+	"POST /api/v2/projects":                         {postCall: postCalls["POST /api/v1/projects"]},
 	"POST /api/v2/issues/{key}/asks":                {postCall: postCalls["POST /api/v1/issues/{key}/asks"]},
 	"POST /api/v2/artifacts/{id}/asks":              {postCall: postCalls["POST /api/v1/artifacts/{id}/asks"]},
 	"POST /api/v2/issues/{key}/comments":            {postCall: postCalls["POST /api/v1/issues/{key}/comments"]},

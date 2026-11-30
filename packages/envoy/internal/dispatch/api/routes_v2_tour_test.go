@@ -257,10 +257,13 @@ func TestV2RouteTour(t *testing.T) {
 				route := tour.stepRoute(t, step)
 				request := step.Setup(t, tour)
 				write := route.Method != http.MethodGet
-				var before map[string]string
+				// The snapshots are taken around the request and hashed after it: the tour's database
+				// grows to hundreds of projects, each with its evals-md, and a hash read while a
+				// background write commits would count that write as the request's.
+				var before func() map[string]string
 				if write {
 					awaitBackgroundWrites(t, tour.served)
-					before = databaseFingerprint(t, tour.database)
+					before = databaseSnapshot(t, tour.database)
 				}
 				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
 				response := tour.send(t, route, request, "")
@@ -271,7 +274,8 @@ func TestV2RouteTour(t *testing.T) {
 				}
 				if write {
 					awaitBackgroundWrites(t, tour.served)
-					assertUnchanged(t, step.name()+" with an undeclared key", before, databaseFingerprint(t, tour.database))
+					after := databaseSnapshot(t, tour.database)
+					assertUnchanged(t, step.name()+" with an undeclared key", before(), after())
 				}
 			})
 		}

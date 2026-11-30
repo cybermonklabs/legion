@@ -29,6 +29,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -573,10 +574,11 @@ func threeBadRequests(t *testing.T) {
 	// Each route is sent the traversal words it does not declare (declaredQueryOf). A route the
 	// /api/v2 decoder reads refuses an undeclared query key before its handler runs (R4), so its
 	// walked read must answer that refusal, naming one of the words it was sent and every key
-	// the route declares, whatever its plain read answered. No other route
-	// refuses an undeclared query parameter, and the base
-	// build answered each of them as it answers the plain read, so the walked read must answer
-	// exactly that: a refusal is an answer production never gave, and fails as any other. A word
+	// the route declares, whatever its plain read answered. The eval items read refuses an
+	// undeclared key by its own parser, so its walked read must answer that refusal, naming one of
+	// the words. No other route refuses an undeclared query parameter, and the base build
+	// answered each of them as it answers the plain read, so the walked read must answer exactly
+	// that: a refusal is an answer production never gave, and fails as any other. A word
 	// a route does declare - `kind` on GET /api/v1/me/replies and GET /api/v2/me/threads - is
 	// that route's own parameter, which it answers by its own rule, and is no traversal the
 	// caller handed it. A read whose rows can grow between the two reads (growingReads) is
@@ -639,6 +641,26 @@ func threeBadRequests(t *testing.T) {
 				!sent.Has(refusal.Key) || !slices.Equal(refusal.Declared, declared) {
 				t.Errorf("%s answers %d at %s with a traversal parameter, want 400 %s naming one of the words it was sent and %v: %s",
 					name, walked.Code, target, code, declared, firstLine(walked.Body.String()))
+			}
+			continue
+		}
+		// The items read of a tree's row reads its query itself and refuses a key it does not take,
+		// 400 INVALID_QUERY naming that key first (undeclaredQueryKey), at both its paths: a route
+		// added with that refusal, which the base build never answered otherwise.
+		if unversionedRoute(route) == "GET /projects/{key}/evals/{slug}/items" {
+			code, _, _ := codePair(apiV1, apicode.InvalidQuery)
+			sent, _ := url.ParseQuery(walk)
+			var refusal struct {
+				Code  string `json:"code"`
+				Error string `json:"error"`
+			}
+			_ = json.Unmarshal(walked.Body.Bytes(), &refusal)
+			named := slices.ContainsFunc(slices.Collect(maps.Keys(sent)), func(word string) bool {
+				return strings.HasPrefix(refusal.Error, strconv.Quote(word)+" is no query key of this route")
+			})
+			if walked.Code != http.StatusBadRequest || refusal.Code != code || !named {
+				t.Errorf("%s answers %d at %s with a traversal parameter, want 400 %s naming one of the words it was sent: %s",
+					name, walked.Code, target, code, firstLine(walked.Body.String()))
 			}
 			continue
 		}
@@ -792,12 +814,14 @@ func eventLogBound(answered []byte) (string, bool) {
 // wildcard no seeded object fills takes routeProbePath's placeholder. A route under
 // /artifacts/{id} reads the project's own document, which every such route answers for; one of an
 // issue's documents is read through the issue's routes, which is where those send a reader. The
-// /api/v2 read of one mark reads the caller's mark of the project's own issue.
+// /api/v2 read of one mark reads the caller's mark of the project's own issue. The items read
+// reads an eval of the catalogue, which every project holds from its create.
 func seededProbePath(pattern string, owned crossProject) string {
 	path := pattern
 	for _, replacement := range []struct{ from, to string }{
 		{"/issues/{key}/artifacts/{slug}", "/issues/" + owned.issue + "/artifacts/" + owned.slug},
 		{"/projects/{key}/artifacts/{slug}", "/projects/TEST/artifacts/" + owned.documentSlug},
+		{"/projects/{key}/evals/{slug}", "/projects/TEST/evals/" + evals.SlugLegionWorkTime},
 		{"/projects/{key}", "/projects/TEST"},
 		{"/issues/{key}", "/issues/" + owned.issue},
 		{"/comments/{id}", "/comments/" + owned.comment},
@@ -1062,6 +1086,12 @@ func crossProjectPath(t *testing.T, route apiRoute, owned crossProject) (string,
 	// versions' PUT runs), so under another project's key it writes a source of that project and
 	// addresses no object of this one.
 	if unversionedRoute(route) == "PUT /projects/{key}/architecture-sources/{owner}/{repo}" {
+		return "", false
+	}
+	// The items read's {slug} names an eval of the key's own project, and every project holds the
+	// catalogue's evals under the same slugs from its create (evals.Store.EnsureTx), so under
+	// another project's key it reads that project's eval and addresses no object of this one.
+	if unversionedRoute(route) == "GET /projects/{key}/evals/{slug}/items" {
 		return "", false
 	}
 	for _, place := range []struct{ named, wildcard, object string }{

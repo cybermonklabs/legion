@@ -1162,11 +1162,10 @@ func (p *legionBoardPopulation) card(issue *legionBoardIssue, blockedBy []string
 		Slot: issue.state.Slot, Roles: issue.state.Working(), BlockedBy: blockedBy,
 		Tree: p.treeRoot(issue.key), Children: children,
 	}
-	// The wait the Legion intake recorded is the daemon's object as the issue's state holds it,
-	// which an issue's own read carries whole. It is decoded once, by the one decode of the field
-	// (legion.ParseWait), into the rule's own shape, and nil where it names no kind or is not the
-	// shape it is read as; the body carries it as the view reads it, the same three fields, and
-	// the waiting rule reads it back from there (cardWaiting).
+	// The wait the Legion intake recorded is the daemon's object as the issue's state holds it. The
+	// card decodes it with legion.ParseWait, as the stored facts do, into the rule's own shape, and
+	// nil where it names no kind or is not the shape it is read as; the body carries it as the view
+	// reads it, the same three fields, and the waiting rule reads it back from there (cardWaiting).
 	if wait, read := legion.ParseWait(issue.state.WaitingOn); read {
 		card.WaitingOn = (*legionBoardWait)(wait)
 	}
