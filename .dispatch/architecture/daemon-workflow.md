@@ -51,7 +51,7 @@ For a private consumer that is not open, a probe that finds a message counts it 
 A confirmed empty filter counts as idle.
 An unread filter blocks release even when the target is zero.
 The first confirmed probe of an omitted filter sets its own catch-up sequence.
-A later reconcile can raise that sequence but cannot clear the filter's catch-up entry.
+A later reconcile's target reading can raise that sequence but cannot clear the entry.
 If reconcile omits the filter again, the daemon waits for a new confirmation without lowering the sequence.
 Only a position reading that finds the consumer idle or its acknowledgement floor at or past that sequence clears the entry.
 The hold ends when no filter is unread or still catching up and the remaining filters are idle or have reached the target.

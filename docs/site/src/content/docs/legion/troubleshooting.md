@@ -2311,7 +2311,7 @@ The warning names the consumer, its probe and the project.
 The warning `admission: a hold has not released` includes `unread` and `catch_up_pending`.
 An unread filter blocks release even when the target is zero.
 The first confirmed probe of an omitted filter sets its catch-up sequence.
-A later reconcile can raise the catch-up sequence for an omitted filter, but does not stop tracking the filter.
+A later reconcile's target reading can raise the catch-up sequence for an omitted filter, but cannot clear its entry.
 If reconcile omits the filter again, the daemon waits for a new confirmation without lowering the sequence.
 The daemon stops tracking it only when a position reading finds the consumer idle or confirms it has acknowledged through that sequence.
 For other filters, reconcile treats an unconfirmed idle count as busy, and the hold poller uses the count and logs a warning.
