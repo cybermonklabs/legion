@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 const (
@@ -23,18 +22,18 @@ const (
 )
 
 // Run runs the reconcile until ctx ends, on this one goroutine and the one lease connection leases
-// reserves for it, so the complete passes and the queue refreshes share one connection, one lease
-// and one GraphQL pace (query, githubapp.GraphQLWait), and never run at once.
+// reserves for it, so the complete passes and the refreshes share one connection, one lease and
+// one GraphQL pace (query, githubapp.GraphQLWait), and never run at once.
 //
 //   - A complete Pass at start and at each tick of WindowReconcileInterval. duty.Exclusive
 //     allows only one process to serve each period.
-//   - Between them, on each wake (the hub's on MergeWindowQueueChannel, which a queue move
-//     notifies, and which the hub also signals after each LISTEN), RefreshQueues under the same
-//     lease with no period, no sooner than windowWakeGap after the last refresh began. A wake
-//     during a pass or a refresh is kept, so a move a running read began too early for is read
-//     after it. A refresh another process holds the lease for is tried again a gap later. A
-//     refresh that fails is not tried again on its own: the next wake or the next complete pass
-//     reads the queue.
+//   - Between them, on each wake (the hub's on MergeWindowRefreshChannel, which a queue move and
+//     a submitted approval notify, and which the hub also signals after each LISTEN),
+//     RefreshQueues and RefreshApprovals under the same lease with no period, no sooner than
+//     windowWakeGap after the last refresh began. A wake during a pass or a refresh is kept, so a
+//     move a running read began too early for is read after it. A refresh another process holds
+//     the lease for is tried again a gap later. A refresh that fails is not tried again on its
+//     own: the next wake or the next complete pass reads again.
 func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
 	if r == nil || len(r.repos) == 0 {
 		return
@@ -47,6 +46,9 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 	refresh := func(ctx context.Context) {
 		if err := r.RefreshQueues(ctx); err != nil {
 			r.logger.Error("dispatch: merge window queue refresh", "error", err)
+		}
+		if err := r.RefreshApprovals(ctx); err != nil {
+			r.logger.Error("dispatch: merge window approval refresh", "error", err)
 		}
 	}
 	ticker := time.NewTicker(WindowReconcileInterval)
@@ -113,9 +115,9 @@ func (r *WindowReconcile) RefreshQueues(ctx context.Context) error {
 		if !due {
 			continue
 		}
-		owner, name, err := refs.SplitGitHubRepo(full)
+		repo, err := r.windowRepoOf(full)
 		if err == nil {
-			_, err = r.scanQueue(ctx, windowRepo{full: full, owner: owner, name: name}, &cost)
+			_, err = r.scanQueue(ctx, repo, &cost)
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("merge window queue %s: %w", full, err))

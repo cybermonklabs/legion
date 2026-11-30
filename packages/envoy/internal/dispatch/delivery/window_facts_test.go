@@ -9,8 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -102,8 +105,8 @@ func TestReadWindowStopsTheChainAtTheDefaultBranch(t *testing.T) {
 	if _, err := pool.Exec(ctx, `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ('acme/widgets', 'main', 'base', '{}', now());
-		insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at)
-		values ('acme/widgets', 3, 'alice', 1, 'APPROVED', 'top', now()), ('acme/widgets', 5, 'alice', 2, 'APPROVED', 'shut', now())`); err != nil {
+		insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at, write_access)
+		values ('acme/widgets', 3, 'alice', 1, 'APPROVED', 'top', now(), true), ('acme/widgets', 5, 'alice', 2, 'APPROVED', 'shut', now(), true)`); err != nil {
 		t.Fatal(err)
 	}
 	read, err := ReadWindow(ctx, pool, "acme/widgets")
@@ -154,8 +157,7 @@ func TestReadWindowStepsOntoNoForksBranch(t *testing.T) {
 		recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": fmt.Sprint(pr.number),
 			"head_sha": sha, "head_ref": pr.head, "base_ref": pr.base, "head_repo": pr.from, "draft": "false"})
 	}
-	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "review", "action": "submitted", "number": "30", "head_sha": "head-30",
-		"author": "alice", "review_id": "1", "state": "approved", "commit_id": "head-30", "submitted_at": "2026-01-01T00:00:00Z"})
+	seedWriterApproval(t, ctx, pool, 30, "alice", "head-30")
 	if _, err := pool.Exec(ctx, `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ('acme/widgets', 'main', 'base', '{}', now())`); err != nil {
@@ -373,15 +375,100 @@ func windowCurrentChecks(t *testing.T, ctx context.Context, pool *store.Pool) st
 	return ""
 }
 
-// seedApprovedSeven writes #7's head row at head and an approval of it, so ReadWindow answers #7.
+// seedApprovedSeven writes #7's head row at head and alice's approval of it as a writers-only read
+// of GitHub answers one, so ReadWindow answers #7.
 func seedApprovedSeven(t *testing.T, ctx context.Context, pool *store.Pool, head string) {
 	t.Helper()
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: head, HeadRef: "feature", BaseRef: "main", State: "open"}); err != nil {
 		t.Fatal(err)
 	}
 	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "synchronize", "number": "7", "head_sha": head, "base_ref": "main", "draft": "false"})
-	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "review", "action": "submitted", "number": "7", "head_sha": head, "author": "alice",
-		"review_id": "1", "state": "approved", "commit_id": head, "submitted_at": "2026-01-01T00:00:00Z"})
+	seedWriterApproval(t, ctx, pool, 7, "alice", head)
+}
+
+// seedWriterApproval writes reviewer's approval of acme/widgets#number at commit as the
+// reconcile's writers-only read of GitHub writes one (WindowReconcile.writePull): with write
+// access, so it counts.
+func seedWriterApproval(t *testing.T, ctx context.Context, pool *store.Pool, number int, reviewer, commit string) {
+	t.Helper()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := writeWindowReview(ctx, tx, PullRequestReview{Repo: "acme/widgets", Number: number, Reviewer: reviewer, ReviewID: int64(number),
+		State: "APPROVED", CommitSHA: commit, SubmittedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), WriteAccess: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// readWindowQueryer is a refs.Queryer over another that calls between before its second Query:
+// ReadWindow's read of the reviews, after its read of the head rows (readWindowPullRequests).
+type readWindowQueryer struct {
+	refs.Queryer
+	queries int
+	between func()
+}
+
+func (q *readWindowQueryer) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if q.queries++; q.queries == 2 {
+		q.between()
+	}
+	return q.Queryer.Query(ctx, sql, args...)
+}
+
+// ReadWindow reads the open head rows and their reviews in two statements, each with a snapshot
+// of its own. #8, whose approval Dispatch kept while it was closed, reopens between them, so its
+// review is in the second read and its head row is not in the first: the review is left out with
+// #8, never filed under another pull request. Beside #7 open in the first read, #7 reads its own
+// approval alone; with no pull request open in the first read, the read answers none rather than
+// failing.
+func TestReadWindowFilesEachReviewUnderItsOwnPullRequest(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		seven bool // whether #7 is open in the first read
+		want  string
+	}{
+		{"beside an open pull request", true, "#7 alice"},
+		{"with no pull request open in the first read", false, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			if row.seven {
+				seedApprovedSeven(t, ctx, pool, "head-7")
+			}
+			if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 8, HeadSHA: "head-8", HeadRef: "branch-8", BaseRef: "main", State: "closed"}); err != nil {
+				t.Fatal(err)
+			}
+			seedWriterApproval(t, ctx, pool, 8, "bob", "head-8")
+			q := &readWindowQueryer{Queryer: pool, between: func() {
+				if _, err := pool.Exec(ctx, `update pull_request_heads set state = 'open' where repo = 'acme/widgets' and number = 8`); err != nil {
+					t.Error(err)
+				}
+			}}
+			read, err := ReadWindow(ctx, q, "acme/widgets")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, p := range read.PullRequests {
+				for _, review := range p.Reviews {
+					got = append(got, fmt.Sprintf("#%d %s", p.Head.Number, review.Reviewer))
+				}
+			}
+			if strings.Join(got, ", ") != row.want {
+				t.Fatalf("ReadWindow's reviews with #8 reopened between its two reads = %q, want %q", got, row.want)
+			}
+			if q.queries < 2 {
+				t.Fatalf("ReadWindow made %d queries, so #8 never reopened between the head rows and the reviews", q.queries)
+			}
+		})
+	}
 }
 
 // The window reads a head's checks as one fact per head, reduced from every settlement of that
@@ -551,8 +638,7 @@ func TestWindowSelectsOneInRepositoryLayer(t *testing.T) {
 		}
 		recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": fmt.Sprint(pr.number),
 			"head_sha": sha, "head_ref": pr.head, "base_ref": pr.base, "head_repo": pr.from, "draft": "false"})
-		recordWindowPayload(t, ctx, pool, map[string]any{"kind": "review", "action": "submitted", "number": fmt.Sprint(pr.number), "head_sha": sha,
-			"author": "alice", "review_id": fmt.Sprint(pr.number), "state": "approved", "commit_id": sha, "submitted_at": "2026-01-01T00:00:00Z"})
+		seedWriterApproval(t, ctx, pool, pr.number, "alice", sha)
 	}
 	read, err := ReadWindow(ctx, pool, "acme/widgets")
 	if err != nil {

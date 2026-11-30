@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -48,16 +49,24 @@ func (c *windowTestCI) set(state cistore.State, present bool, err error) {
 // and null with a NOT_FOUND error for a number it lacks, as GitHub answers a pull request it
 // refuses. A REST read of a pull request, which only the repair of a missing head row makes,
 // answers rest by number and 404 for a number it lacks. It fails the test on a query that asks
-// for a check rollup.
+// for a check rollup, and on a read of reviews that does not ask for the writers' alone.
+//
+// It answers reviews as GitHub does: a read of reviews with writersOnly:true leaves out every
+// review of an account in readers, which cannot write to the repository, and one without it, the
+// default, answers them all. A further page of a pull request's reviews answers nextReviews by
+// number, as the last page.
 type windowTestGitHub struct {
 	mu           sync.Mutex
 	pulls        []map[string]any
 	direct       map[int]map[string]any
 	rest         map[int]map[string]any
+	readers      map[string]bool
+	nextReviews  map[int][]any
 	failSearchOf string // a repository whose search GitHub refuses as a whole
 	stackRefused bool   // the search refuses its first node's stack fields
 	beforeQueue  func()
-	queue        []any // the merge queue's entries; none when nil
+	beforeDirect func() // called before the fake answers a direct read, outside its lock
+	queue        []any  // the merge queue's entries; none when nil
 	directReads  int
 	restPulls    int  // REST reads of a pull request
 	queueReads   int  // reads of the merge queue
@@ -65,6 +74,36 @@ type windowTestGitHub struct {
 	// endlessReviews answers every further page of a pull request's reviews with one more page.
 	endlessReviews bool
 	reviewPages    int
+}
+
+// windowWritersOnly is nodes, a page of reviews, as GitHub answers it to query: with
+// writersOnly:true, without each review of an account in readers; without it, whole.
+func windowWritersOnly(query string, nodes []any, readers map[string]bool) []any {
+	if !strings.Contains(query, "writersOnly:true") {
+		return nodes
+	}
+	kept := []any{}
+	for _, node := range nodes {
+		review, _ := node.(map[string]any)
+		author, _ := review["author"].(map[string]any)
+		if login, _ := author["login"].(string); readers[login] {
+			continue
+		}
+		kept = append(kept, node)
+	}
+	return kept
+}
+
+// windowWritersPull is pull as GitHub answers it to query (windowWritersOnly of its reviews).
+func windowWritersPull(query string, pull map[string]any, readers map[string]bool) map[string]any {
+	reviews, ok := pull["latestOpinionatedReviews"].(map[string]any)
+	if !ok {
+		return pull
+	}
+	nodes, _ := reviews["nodes"].([]any)
+	answered := maps.Clone(pull)
+	answered["latestOpinionatedReviews"] = map[string]any{"pageInfo": reviews["pageInfo"], "nodes": windowWritersOnly(query, nodes, readers)}
+	return answered
 }
 
 func windowTestPull(number int, base string) map[string]any {
@@ -99,11 +138,17 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		if strings.Contains(body.Query, "statusCheckRollup") {
 			t.Error("the window reconcile asked GitHub for a check rollup")
 		}
+		if reads, writers := strings.Count(body.Query, "latestOpinionatedReviews("), strings.Count(body.Query, "writersOnly:true"); reads != writers {
+			t.Errorf("the window reconcile read reviews %d times and asked for the writers' alone %d times: %s", reads, writers, body.Query)
+		}
 		state.mu.Lock()
-		before := state.beforeQueue
+		beforeQueue, beforeDirect := state.beforeQueue, state.beforeDirect
 		state.mu.Unlock()
-		if before != nil && strings.Contains(body.Query, "mergeQueue") {
-			before()
+		if beforeQueue != nil && strings.Contains(body.Query, "mergeQueue") {
+			beforeQueue()
+		}
+		if beforeDirect != nil && strings.Contains(body.Query, "pullRequest(number:$n0)") {
+			beforeDirect()
 		}
 		state.mu.Lock()
 		defer state.mu.Unlock()
@@ -119,10 +164,15 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			data["repository"] = map[string]any{"nameWithOwner": fmt.Sprintf("%v/%v", body.Variables["owner"], body.Variables["name"]),
 				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": "base"}},
 				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": append([]any{}, state.queue...)}}}
-		case strings.Contains(body.Query, "latestOpinionatedReviews(first:20,after:$cursor)") && state.endlessReviews:
+		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.endlessReviews:
 			state.reviewPages++
 			data["repository"] = map[string]any{"pullRequest": map[string]any{"latestOpinionatedReviews": map[string]any{
 				"pageInfo": map[string]any{"hasNextPage": true, "endCursor": fmt.Sprintf("page-%d", state.reviewPages)}, "nodes": []any{}}}}
+		case strings.Contains(body.Query, "pullRequest(number:$number)"):
+			state.reviewPages++
+			number, _ := body.Variables["number"].(float64)
+			data["repository"] = map[string]any{"pullRequest": map[string]any{"latestOpinionatedReviews": map[string]any{
+				"pageInfo": map[string]any{"hasNextPage": false}, "nodes": windowWritersOnly(body.Query, state.nextReviews[int(number)], state.readers)}}}
 		case strings.Contains(body.Query, "search("):
 			if !strings.Contains(body.Query, "stack{") {
 				t.Error("the search does not ask for the pull request's stack")
@@ -133,13 +183,10 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			}
 			nodes := make([]any, len(state.pulls))
 			for i, pull := range state.pulls {
-				nodes[i] = pull
+				nodes[i] = windowWritersPull(body.Query, pull, state.readers)
 			}
 			if state.stackRefused && len(nodes) > 0 {
-				refused := map[string]any{}
-				for k, v := range state.pulls[0] {
-					refused[k] = v
-				}
+				refused := maps.Clone(nodes[0].(map[string]any))
 				refused["stack"] = nil
 				nodes[0] = refused
 				errs = append(errs, map[string]any{"type": "FORBIDDEN", "message": "Resource not accessible by integration", "path": []any{"search", "nodes", 0, "stack"}})
@@ -155,7 +202,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 					break
 				}
 				if pull, found := state.direct[int(n)]; found {
-					repository[alias] = pull
+					repository[alias] = windowWritersPull(body.Query, pull, state.readers)
 					continue
 				}
 				repository[alias] = nil
@@ -561,7 +608,8 @@ func TestAClosedPullRequestLeavesTheRetainedSet(t *testing.T) {
 // Each writer of pull_request_reviews keys a reviewer by one spelling, GraphQL's: GitHub's webhooks
 // and REST name an App's account `name[bot]`, and GraphQL's Bot.login names it `name`. A row for
 // each writer, each with a bot and a person: the intake's review envelope, and the reconcile's
-// search.
+// search. The rows are read from the table, since an approval the intake recorded counts for
+// nothing until a writers-only read answers it, and ReadWindow answers none such.
 func TestBothWritersKeyAReviewerByOneSpelling(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -597,9 +645,13 @@ func TestBothWritersKeyAReviewerByOneSpelling(t *testing.T) {
 					t.Fatalf("Pass: %v", err)
 				}
 			}
-			var reviewers []string
-			for _, review := range windowFactsOf(t, r, 7).Reviews {
-				reviewers = append(reviewers, review.Reviewer)
+			rows, err := r.pool.Query(t.Context(), `select reviewer from pull_request_reviews where repo = 'acme/widgets' and number = 7 order by reviewer`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reviewers, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				t.Fatal(err)
 			}
 			if !slices.Equal(reviewers, []string{row.want}) {
 				t.Fatalf("the %s wrote %q's review under %q, want %q", row.writer, row.login, reviewers, row.want)
@@ -766,7 +818,7 @@ func TestAPrunedMergeGroupDoesNotOpenAgain(t *testing.T) {
 
 // A pull request whose opinionated reviews run past windowReviewPages pages is not read to their
 // end: its reviews are marked unread after that many pages, and the pass reads the rest of the
-// repository. #7's approval event came before the pass, so Dispatch holds #7 as approved.
+// repository. #7's review event came before the pass, so #7 has the facts row the pass marks.
 func TestTheReviewPagesOfOnePullRequestAreBounded(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -783,13 +835,147 @@ func TestTheReviewPagesOfOnePullRequestAreBounded(t *testing.T) {
 	if err := r.Pass(ctx); err != nil {
 		t.Fatalf("Pass over a pull request with endless review pages: %v", err)
 	}
-	if p := windowFactsOf(t, r, 7); !slices.Contains(p.Facts.Unread, mergewindow.UnreadReviews) {
-		t.Fatalf("#7's facts after endless review pages = %+v, want its reviews unread", p.Facts)
+	if got := factsRow(t, r, 7); !strings.Contains(got, " reviews ") {
+		t.Fatalf("#7's facts after endless review pages = %s, want its reviews unread", got)
 	}
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
 	if fake.reviewPages != windowReviewPages-1 {
 		t.Fatalf("the pass read %d further pages of #7's reviews, want %d: %d pages in all", fake.reviewPages, windowReviewPages-1, windowReviewPages)
+	}
+}
+
+// windowReviewLines is every review ReadWindow answers of acme/widgets, as "#<n> <reviewer>
+// <state>", in its order.
+func windowReviewLines(t *testing.T, r *WindowReconcile) []string {
+	t.Helper()
+	read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
+	if err != nil {
+		t.Fatalf("ReadWindow: %v", err)
+	}
+	var lines []string
+	for _, p := range read.PullRequests {
+		for _, review := range p.Reviews {
+			lines = append(lines, fmt.Sprintf("#%d %s %s", p.Head.Number, review.Reviewer, review.State))
+		}
+	}
+	return lines
+}
+
+// GitHub counts an approval only from an account that can write to the repository, and a public
+// repository takes an approving review from any account. Every read the reconcile makes of reviews
+// asks GitHub for the writers' alone (windowReviewArgs), so mallory, who cannot write here,
+// approves in vain: the search answers #7 approved by alice, with mallory's approval on the further
+// page of its reviews, and #8, which mallory alone approved, is an approval her review event left
+// for the direct read. After the pass ReadWindow answers alice's approval of #7 alone and no #8,
+// and no row keeps mallory's approval. Negative control: without writersOnly:true on
+// windowPullSelection and on the further page's query, GitHub answers mallory's approval to each
+// read, the reconcile writes it with write access, and this test fails.
+func TestAnApprovalCountsOnlyFromAnAccountThatCanWrite(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 8, "main")
+	if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"8","head_sha":"head-8","author":"mallory","author_association":"MEMBER","review_id":"81","state":"approved","commit_id":"head-8","submitted_at":"2026-01-01T00:01:00Z"}`); err != nil {
+		t.Fatal(err)
+	}
+	mallory := func(number int) map[string]any {
+		return map[string]any{"databaseId": number*10 + 1, "state": "APPROVED", "submittedAt": "2026-01-01T00:01:00Z",
+			"author": map[string]any{"login": "mallory"}, "commit": map[string]any{"oid": fmt.Sprintf("head-%d", number)}}
+	}
+	seven := windowTestPull(7, "main")
+	seven["latestOpinionatedReviews"].(map[string]any)["pageInfo"] = map[string]any{"hasNextPage": true, "endCursor": "page-1"}
+	eight := windowTestPull(8, "main")
+	eight["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{mallory(8)}}
+	fake.mu.Lock()
+	fake.readers = map[string]bool{"mallory": true}
+	fake.pulls, fake.direct[8], fake.nextReviews = []map[string]any{seven}, eight, map[int][]any{7: {mallory(7)}}
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
+	if got, want := windowReviewLines(t, r), []string{"#7 alice APPROVED"}; !slices.Equal(got, want) {
+		t.Fatalf("ReadWindow's reviews after the pass = %q, want %q: mallory cannot write here", got, want)
+	}
+	var kept int
+	if err := r.pool.QueryRow(t.Context(), `select count(*) from pull_request_reviews where reviewer = 'mallory'`).Scan(&kept); err != nil || kept != 0 {
+		t.Fatalf("%d rows keep mallory's approval (%v), want none", kept, err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.reviewPages != 1 || fake.directReads != 1 {
+		t.Fatalf("the pass read %d further pages of reviews and made %d direct reads, want 1 of each", fake.reviewPages, fake.directReads)
+	}
+}
+
+// A review event's approval counts only once a writers-only read of GitHub answers it, whatever
+// the event's author_association says: a member or a collaborator may hold read or triage access
+// alone. Until that read ReadWindow answers no approval of #7, so #7 is no subject. The event
+// wakes the read (MergeWindowRefreshChannel), and RefreshApprovals reads #7 directly, with the
+// writers' reviews alone: alice's approval then counts, and mallory's, whose account cannot write
+// here, is gone. A refresh with no approval left to answer asks GitHub nothing. A dismissal an
+// event delivers while the read of alice's next approval is in flight stands over that read, as
+// every reconcile write stands back for an event that reached the row after its read began.
+func TestAReviewEventsApprovalWaitsForAWritersOnlyRead(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	refresh := listenConn(t, t.Context(), r.pool, MergeWindowRefreshChannel)
+	approve := func(author, association string, id int) string {
+		return fmt.Sprintf(`{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","head_sha":"head-7","author":%q,"author_association":%q,"review_id":"%d","state":"approved","commit_id":"head-7","submitted_at":"2026-01-01T00:0%d:00Z"}`,
+			author, association, id, id)
+	}
+	record := func(payload string) {
+		t.Helper()
+		if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record(approve("alice", "COLLABORATOR", 1))
+	record(approve("mallory", "MEMBER", 2))
+	if nextNotification(t, t.Context(), refresh, 2*time.Second) == nil {
+		t.Fatal("an approval no writers-only read answered woke no refresh")
+	}
+	if got := windowReviewLines(t, r); len(got) != 0 {
+		t.Fatalf("ReadWindow's reviews after the review events = %q, want none before a writers-only read", got)
+	}
+	answered := windowTestPull(7, "main")
+	answered["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{
+		map[string]any{"databaseId": 1, "state": "APPROVED", "submittedAt": "2026-01-01T00:01:00Z", "author": map[string]any{"login": "alice"}, "commit": map[string]any{"oid": "head-7"}},
+		map[string]any{"databaseId": 2, "state": "APPROVED", "submittedAt": "2026-01-01T00:02:00Z", "author": map[string]any{"login": "mallory"}, "commit": map[string]any{"oid": "head-7"}},
+	}}
+	fake.mu.Lock()
+	fake.pulls, fake.readers, fake.direct[7] = nil, map[string]bool{"mallory": true}, answered
+	fake.mu.Unlock()
+	for range 2 {
+		if err := r.RefreshApprovals(t.Context()); err != nil {
+			t.Fatalf("RefreshApprovals: %v", err)
+		}
+	}
+	if got, want := windowReviewLines(t, r), []string{"#7 alice APPROVED"}; !slices.Equal(got, want) {
+		t.Fatalf("ReadWindow's reviews after the writers-only read = %q, want %q", got, want)
+	}
+	fake.mu.Lock()
+	reads := fake.directReads
+	fake.mu.Unlock()
+	if reads != 1 {
+		t.Fatalf("two refreshes made %d direct reads, want 1: the second had no approval left to answer", reads)
+	}
+	record(approve("alice", "OWNER", 3))
+	fake.mu.Lock()
+	fake.beforeDirect = sync.OnceFunc(func() {
+		if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, `{"kind":"review","action":"dismissed","repo":"acme/widgets","number":"7","head_sha":"head-7","author":"alice","review_id":"3","state":"dismissed","commit_id":"head-7","submitted_at":"2026-01-01T00:03:00Z"}`); err != nil {
+			t.Error(err)
+		}
+	})
+	fake.mu.Unlock()
+	if err := r.RefreshApprovals(t.Context()); err != nil {
+		t.Fatalf("RefreshApprovals: %v", err)
+	}
+	if got := windowReviewLines(t, r); len(got) != 0 {
+		t.Fatalf("ReadWindow's reviews after a dismissal during the read = %q, want none: the dismissal stands", got)
+	}
+	var row string
+	if err := r.pool.QueryRow(t.Context(), `select review_id || ' ' || state from pull_request_reviews where repo = 'acme/widgets' and number = 7 and reviewer = 'alice'`).Scan(&row); err != nil || row != "3 DISMISSED" {
+		t.Fatalf("alice's row after a dismissal during the read = %q (%v), want 3 DISMISSED", row, err)
 	}
 }
 

@@ -28,13 +28,18 @@ import (
 // notifies (the merge_window_notify triggers), which the window's evaluator listens on.
 const MergeWindowChannel = "dispatch_merge_window"
 
-// MergeWindowQueueChannel is the channel a queue move notifies (recordWindowPullRequestEvent),
-// with the repository as its payload: it wakes the reconcile's read of the merge queue
-// (WindowReconcile.Run), apart from MergeWindowChannel, which wakes the evaluator.
-const MergeWindowQueueChannel = "dispatch_merge_window_queue"
+// MergeWindowRefreshChannel is the channel an event that asks for a read of GitHub between passes
+// notifies, with the repository as its payload: a queue move (recordWindowPullRequestEvent), which
+// asks for a read of the merge queue, and a submitted approval (recordWindowReview), which asks for
+// a writers-only read of the pull request's reviews. It wakes those reads (WindowReconcile.Run),
+// apart from MergeWindowChannel, which wakes the evaluator.
+const MergeWindowRefreshChannel = "dispatch_merge_window_refresh"
 
 // PullRequestReview is one reviewer's latest opinion of a pull request (pull_request_reviews):
-// APPROVED, CHANGES_REQUESTED or DISMISSED, at the commit it was given on.
+// APPROVED, CHANGES_REQUESTED or DISMISSED, at the commit it was given on. WriteAccess is whether a
+// writers-only read of GitHub answered it (WindowReconcile.writePull), the one evidence the window
+// takes that its reviewer can write to the repository: an opinion a review event recorded has none
+// until such a read answers it, and ReadWindow answers no approval without it.
 type PullRequestReview struct {
 	Repo             string
 	Number           int
@@ -42,6 +47,7 @@ type PullRequestReview struct {
 	ReviewID         int64
 	State, CommitSHA string
 	SubmittedAt      time.Time
+	WriteAccess      bool
 }
 
 // WindowFacts is a pull request's facts as ReadWindow answers them, at the head its head row
@@ -224,7 +230,7 @@ func writeWindowFacts(ctx context.Context, pool *store.Pool, repo string, number
 // request carry one time, and a late delivery of either would win. It is a reason to read the
 // queue instead: it takes the next number of merge_window_queue_requests as the row's
 // queue_request, whatever its time, which keeps the row's queue place unread until a read of the
-// queue that began after it (WindowReconcile.readQueue), and notifies MergeWindowQueueChannel,
+// queue that began after it (WindowReconcile.readQueue), and notifies MergeWindowRefreshChannel,
 // which wakes that read.
 func recordWindowPullRequestEvent(ctx context.Context, pool *store.Pool, e windowEnvelope) (bool, error) {
 	number, err := e.number()
@@ -287,7 +293,7 @@ func recordWindowPullRequestEvent(ctx context.Context, pool *store.Pool, e windo
 			return false, err
 		}
 		if queueMove {
-			if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, MergeWindowQueueChannel, e.repo); err != nil {
+			if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, MergeWindowRefreshChannel, e.repo); err != nil {
 				return false, err
 			}
 		}
@@ -297,7 +303,17 @@ func recordWindowPullRequestEvent(ctx context.Context, pool *store.Pool, e windo
 
 // recordWindowReview keeps a review a reviewer submitted, approving or asking for changes, and a
 // dismissal of one. A review that names no author is no opinion: GitHub names none for an
-// account deleted since it reviewed, and counts no approval of an account without write access.
+// account deleted since it reviewed.
+//
+// The opinion is kept with no write access (PullRequestReview.WriteAccess), so an approval the event
+// carries counts only once a writers-only read of the pull request answers it: GitHub counts an
+// approval only from an account that can write to the repository, a public repository takes an
+// approving review from any account, and the event's author_association does not prove write
+// access, since an organization's member or an invited collaborator may hold read or triage access
+// alone. For such an approval the event notifies MergeWindowRefreshChannel, which wakes that read
+// (WindowReconcile.RefreshApprovals). A request for changes and a dismissal can only take an
+// approval away, so they stand as the event delivers them. No event clears the pull request's
+// reviews from unread: one reviewer's opinion says nothing of the others' a failed read left out.
 func recordWindowReview(ctx context.Context, pool *store.Pool, e windowEnvelope) (bool, error) {
 	number, err := e.number()
 	if err != nil {
@@ -338,10 +354,12 @@ func recordWindowReview(ctx context.Context, pool *store.Pool, e windowEnvelope)
 				return false, err
 			}
 		}
-		_, err := tx.Exec(ctx, `
-			update pull_request_window_facts set unread = `+unreadEdit("$3", "$4")+`
-			where repo = $1 and number = $2`, e.repo, number, windowNames(), windowNames(mergewindow.UnreadReviews))
-		return true, err
+		if action == "submitted" && state == "APPROVED" {
+			if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, MergeWindowRefreshChannel, e.repo); err != nil {
+				return false, err
+			}
+		}
+		return true, nil
 	})
 }
 
@@ -419,16 +437,19 @@ func recordWindowPush(ctx context.Context, pool *store.Pool, e windowEnvelope) (
 // writeWindowReview stores a reviewer's opinion unless the row already holds a later one, by
 // submission time, then review id, then a dismissal above the review it dismisses: GitHub may
 // deliver two reviews, or a review and its dismissal, in either order. Both writers store through
-// it, so one reviewer is one row whichever wrote it (windowReviewer).
+// it, so one reviewer is one row whichever wrote it (windowReviewer). The write access stored is
+// the one of the opinion stored: a later opinion an event delivers has none until a writers-only
+// read answers it, and the same opinion delivered again leaves the row a read answered as it was.
 func writeWindowReview(ctx context.Context, tx pgx.Tx, r PullRequestReview) error {
 	_, err := tx.Exec(ctx, `
-		insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at)
-		values ($1, $2, $3, $4, $5, $6, $7)
+		insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at, write_access)
+		values ($1, $2, $3, $4, $5, $6, $7, $8)
 		on conflict (repo, number, reviewer) do update
-		set review_id = excluded.review_id, state = excluded.state, commit_sha = excluded.commit_sha, submitted_at = excluded.submitted_at
+		set review_id = excluded.review_id, state = excluded.state, commit_sha = excluded.commit_sha, submitted_at = excluded.submitted_at,
+			write_access = excluded.write_access
 		where (excluded.submitted_at, excluded.review_id, excluded.state = 'DISMISSED')
 			> (pull_request_reviews.submitted_at, pull_request_reviews.review_id, pull_request_reviews.state = 'DISMISSED')`,
-		r.Repo, r.Number, windowReviewer(r.Reviewer), r.ReviewID, r.State, r.CommitSHA, r.SubmittedAt)
+		r.Repo, r.Number, windowReviewer(r.Reviewer), r.ReviewID, r.State, r.CommitSHA, r.SubmittedAt, r.WriteAccess)
 	return err
 }
 
@@ -443,14 +464,14 @@ func windowReviewer(login string) string {
 
 // ReadWindow answers every open pull_request_heads row of repo whose base_ref is the default
 // branch, whose facts' stack_base_ref is, or whose stack is not known at its head and base, and
-// that has an APPROVED review or is queued; and every open row a chain from one of those
-// reaches by head_ref, up to the default branch. A chain steps onto one pull request for each
-// head branch, the one windowLayers chooses, which each answer marks SelectedLayer: never a
-// fork's, since a fork's branch of the same name is no layer. Before the reconcile's first
-// complete read the default branch is unknown: every approved or queued row is then a subject,
-// and no chain is walked. Each pull request's facts are those of its current head
-// (readWindowPullRequests). It closes each cursor before asking for the next, so it works on a
-// transaction too.
+// that has an approval a writers-only read answered (PullRequestReview.WriteAccess) or is queued;
+// and every open row a chain from one of those reaches by head_ref, up to the default branch. A
+// chain steps onto one pull request for each head branch, the one windowLayers chooses, which each
+// answer marks SelectedLayer: never a fork's, since a fork's branch of the same name is no layer.
+// Before the reconcile's first complete read the default branch is unknown: every approved or
+// queued row is then a subject, and no chain is walked. Each pull request's facts are those of its
+// current head (readWindowPullRequests). It closes each cursor before asking for the next, so it
+// works on a transaction too.
 func ReadWindow(ctx context.Context, q refs.Queryer, repo string) (WindowRead, error) {
 	var read WindowRead
 	var repository WindowRepository
@@ -540,7 +561,11 @@ func windowSubject(p WindowPullRequest, repository *WindowRepository) bool {
 // row is read in one row, its issue link (IssueKey) beside when a read of GitHub last decided it
 // (CheckedAt). The facts are its current head's: the checks of the head row's head
 // (pull_request_window_checks), with that head's checks unread while its last CI read failed or
-// found none, and the queue place unread while a queue move waits for a read of the queue.
+// found none, and the queue place unread while a queue move waits for a read of the queue. The
+// reviews leave out every approval no writers-only read answered (PullRequestReview.WriteAccess),
+// which counts for nothing until one does. The head rows and the reviews are two statements, each
+// with a snapshot of its own, so a review of a pull request that opened between them is left out
+// with that pull request, never filed under another: the next read finds both.
 func readWindowPullRequests(ctx context.Context, q refs.Queryer, repo string) ([]WindowPullRequest, error) {
 	rows, err := q.Query(ctx, `
 		select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.state, h.issue_key, h.attribution_source, h.title, h.url,
@@ -594,22 +619,24 @@ func readWindowPullRequests(ctx context.Context, q refs.Queryer, repo string) ([
 		byNumber[p.Head.Number] = i
 	}
 	rows, err = q.Query(ctx, `
-		select r.number, r.reviewer, r.review_id, r.state, r.commit_sha, r.submitted_at
+		select r.number, r.reviewer, r.review_id, r.state, r.commit_sha, r.submitted_at, r.write_access
 		from pull_request_reviews r join pull_request_heads h on lower(h.repo) = lower(r.repo) and h.number = r.number
-		where r.repo = $1 and h.state = 'open' order by r.number, r.reviewer`, repo)
+		where r.repo = $1 and h.state = 'open' and (r.state <> 'APPROVED' or r.write_access)
+		order by r.number, r.reviewer`, repo)
 	if err != nil {
 		return nil, err
 	}
 	reviews, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (PullRequestReview, error) {
 		r := PullRequestReview{Repo: repo}
-		return r, row.Scan(&r.Number, &r.Reviewer, &r.ReviewID, &r.State, &r.CommitSHA, &r.SubmittedAt)
+		return r, row.Scan(&r.Number, &r.Reviewer, &r.ReviewID, &r.State, &r.CommitSHA, &r.SubmittedAt, &r.WriteAccess)
 	})
 	if err != nil {
 		return nil, err
 	}
 	for _, r := range reviews {
-		i := byNumber[r.Number]
-		all[i].Reviews = append(all[i].Reviews, r)
+		if i, ok := byNumber[r.Number]; ok {
+			all[i].Reviews = append(all[i].Reviews, r)
+		}
 	}
 	return all, nil
 }

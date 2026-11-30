@@ -61,7 +61,10 @@ The pull-request (`kind: "pr"`) payload carries `draft` as `"true"` or `"false"`
 `stack_number`, `stack_base_ref`, `stack_position` and `stack_size`, while absent
 stack fields mean no stack. An older listener's payload without `stack_read`
 does not clear membership already recorded in Dispatch. Review payloads include
-`author_association`, the review author's association with the repository.
+`author_association`, the review author's association with the repository. It
+does not prove write access: a `MEMBER` or `COLLABORATOR` may hold read or triage
+access alone. Dispatch's merge window counts an approval only once GitHub's
+writers-only read of the pull request's reviews returns it.
 
 A `merge_group` payload has `kind`, `action`, `repo`, `head_sha`, `head_ref`,
 `base_sha` and `base_ref`. Its action is `checks_requested` or `destroyed`.

@@ -178,7 +178,7 @@ func TestQueueRefreshReadsCurrentMembership(t *testing.T) {
 			t.Fatal(err)
 		}
 		hub := &pglisten.Hub{Owner: "window-test", Dial: r.pool.Listener}
-		wake := hub.Wake(MergeWindowQueueChannel)
+		wake := hub.Wake(MergeWindowRefreshChannel)
 		listenerDone, runnerDone := make(chan struct{}), make(chan struct{})
 		go func() { defer close(listenerDone); hub.Run(ctx) }()
 		go func() { defer close(runnerDone); r.Run(ctx, lease, wake) }()

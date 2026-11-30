@@ -713,7 +713,7 @@ A payload of an older listener carries no `draft` and no `stack_read`: Dispatch 
 With the window off, or for a repository outside it, the delivery intake does not decode a review, a checks settlement or a merge group (`intakeKey`), so none of them holds one of its in-flight slots.
 
 Five tables hold the facts, beside `pull_request_heads`, which stays the record of a pull request's current head and branches.
-`pull_request_reviews` holds each reviewer's latest opinion, by submission time then review ID.
+`pull_request_reviews` holds each reviewer's latest opinion, by submission time then review ID, and whether a writers-only read of GitHub returned it (`write_access`).
 `pull_request_window_facts` holds draft, fork, stack and queue observations.
 `pull_request_window_checks` holds checks by pull request and head, including a settlement received before its push.
 `merge_window_repositories` holds the default branch, its head, its required check names, and the time of the last complete read.
@@ -721,6 +721,8 @@ Five tables hold the facts, beside `pull_request_heads`, which stays the record 
 Statements that change rows notify the evaluator on `dispatch_merge_window`.
 An older pull request event does not replace head, draft, fork or stack observations.
 A queue move requests a new queue read without asserting membership.
+An approval counts only once a writers-only read of GitHub returns it (`latestOpinionatedReviews(writersOnly: true)`), since GitHub counts no approval from an account that cannot write to the repository, and a public repository takes an approving review from any account.
+A review event's `author_association` does not prove write access, since a `MEMBER` or `COLLABORATOR` may hold read or triage access alone: the event's approval is kept without write access, counts for nothing, and requests that read.
 The last observed membership stays unread until a queue read answers it at the current head.
 The listener's CI record and settlements share one ordering rule: the newest run of each check, the generation for equal attempts, and the creation time for statuses.
 A sparse record preserves failed checks it omits.
@@ -729,8 +731,9 @@ A stack's chain of base branches steps onto no fork's pull request, since a fork
 
 The merge window reconcile reads each repository at start and every five minutes, with a four-minute pass deadline.
 It reads the merge queue, the default branch's rules, a search of the approved open pull requests, and a direct read of the retained pull requests absent from the search.
-A queue notification (`delivery.MergeWindowQueueChannel`) requests only the queue read (`WindowReconcile.RefreshQueues`), at least two seconds after the last one began, under the same lease and pacing as a complete pass.
-The complete passes and the queue reads run on one goroutine and one connection of the lease pool (`merge window reconcile`, `WindowReconcile.Run`), so the two never run at once.
+A refresh notification (`delivery.MergeWindowRefreshChannel`) requests only the reads it names: a queue move the queue read (`WindowReconcile.RefreshQueues`), and an approval no writers-only read has returned a direct read of its pull request (`WindowReconcile.RefreshApprovals`), at least two seconds after the last read began, under the same lease and pacing as a complete pass.
+The complete passes and the refreshes run on one goroutine and one connection of the lease pool (`merge window reconcile`, `WindowReconcile.Run`), so the two never run at once.
+A pull request whose reviews are unread is not read again by a refresh: the next complete pass reads it, so one whose reviews run past ten pages costs one read a pass, not one a wake.
 A queue read answers every queue move recorded before it began, and a move recorded during it leaves another read due; a failed queue read is not repeated before the next complete pass, or before GitHub's own wait after a rate limit.
 The search index can trail an approval, so only a direct read changes such a row, and one that finds the pull request closed removes its reviews, so it is read once.
 An open pull request the read returns that has no open head row gets one, as the delivery reconcile writes it (`Attributor.RefreshPullRequestHead`), since the window starts from the head rows.
@@ -744,7 +747,7 @@ A queue read failure keeps the last known membership unread and leaves the reque
 A partial queue response establishes only the entries it identifies.
 Another read repairs the unread entries.
 Other failed reads leave the time of the last complete pass unchanged.
-A review GitHub answers with no author, commit or time is no opinion and is left out: GitHub names no author for an account deleted since it reviewed, and counts no approval without write access.
+A review GitHub answers with no author, commit or time is no opinion and is left out: GitHub names no author for an account deleted since it reviewed.
 A pull request's opinionated reviews are read at most ten pages deep; one with more has its reviews marked unread.
 One repository's failed read does not stop the next one's; a rate limit, on a GraphQL or a REST read, ends the pass.
 

@@ -9,6 +9,14 @@
 --                  reviewer are kept in (delivery/window_facts.go, writeWindowReview).
 --   state          'APPROVED', 'CHANGES_REQUESTED', or 'DISMISSED' once GitHub dismissed it.
 --   commit_sha     the commit the review was given on.
+--   write_access   whether a writers-only read of GitHub answered this opinion
+--                  (latestOpinionatedReviews(writersOnly: true), delivery.WindowReconcile): the
+--                  one evidence the window takes that the reviewer can write to the repository,
+--                  as GitHub counts an approval only from such an account. An approval counts only
+--                  where it is true. An opinion a review event recorded is false until such a read
+--                  answers it: the event's author_association does not prove write access, since
+--                  an organization's member or an invited collaborator may hold read or triage
+--                  access alone.
 --
 -- merge_window_notify() is the trigger function of the window's tables: every statement that
 -- changes a row of one of them notifies the channel dispatch_merge_window
@@ -29,6 +37,7 @@ create table pull_request_reviews (
     state text not null check (state in ('APPROVED', 'CHANGES_REQUESTED', 'DISMISSED')),
     commit_sha text not null,
     submitted_at timestamptz not null,
+    write_access boolean not null default false,
     primary key (repo, number, reviewer)
 );
 
