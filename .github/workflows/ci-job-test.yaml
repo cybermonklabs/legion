@@ -651,6 +651,12 @@ jobs:
         with:
           persist-credentials: false
 
+      # why: .github/ci-notes/ci.md#what-the-model-manifest-check-runs
+      - name: Check the model manifest
+        run: |
+          python3 tests/models/models_test.py
+          python3 tests/models/models.py validate
+
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
 

@@ -1,6 +1,7 @@
 # The test job's other half, which a pull request runs (ci-job-test.yaml's tooling-checks
-# job): the Claude Code plugin build, the changelog fold, the guides' layout, and the lint and
-# typecheck of the script directories that are no workspace. No go command runs here. The
+# job): the Claude Code plugin build, the changelog fold, the guides' layout, the lint and
+# typecheck of the script directories that are no workspace, and the check of the formal
+# models' manifest. No go command runs here. The
 # typechecks' programs are check-ts-filters.sh's to list (ci_ts_programs.py); what is declared
 # here is what a step reads outside any program.
 GATE = gate("tooling_checks", TOOLING_JOB, reads=CLAUDE_ENVOY_BUILD + reads(
@@ -32,6 +33,12 @@ GATE = gate("tooling_checks", TOOLING_JOB, reads=CLAUDE_ENVOY_BUILD + reads(
     (".github/changelog-packages", f"{at(TOOLING_JOB, FOLD_CHECK_STEP)}: the step reads it as the package list"),
     ("packages/*/.changie.yaml", f"{at(TOOLING_JOB, FOLD_CHECK_STEP)}: fold-check renders each listed package's fragments with that package's own changie configuration"),
     ("packages/*/.changes/unreleased/**", f"{at(TOOLING_JOB, FOLD_CHECK_STEP)}: fold-check renders every fragment a listed package holds"),
+    ("tests/models/**", f"{at(TOOLING_JOB, 'Check the model manifest')}: validator, tests, manifest and fixture"),
+    ("packages/envoy/go.mod", f"{at(TOOLING_JOB, 'Check the model manifest')} checks the models' Go module"),
+    ("packages/envoy/internal/modelreplay/fixturelock/lock.go", f"{at(TOOLING_JOB, 'Check the model manifest')} checks the fixture's code path"),
+    ("packages/envoy/internal/fold/**", f"{at(TOOLING_JOB, 'Check the model manifest')} checks the airlock's fold code path"),
+    ("packages/envoy/internal/cipher/proxyrules/**", f"{at(TOOLING_JOB, 'Check the model manifest')} checks the airlock's paths and proofs and whether its fault patches apply"),
+    ("packages/envoy/scripts/airlock-lean-axioms.sh", f"{at(TOOLING_JOB, 'Check the model manifest')} checks the airlock's axioms script path"),
 ) + envoy_client_dep("`scripts/dispatch/ask-census.ts#DispatchClient` (tsc -p scripts/dispatch)")
   + dispatch_api_types(at(TOOLING_JOB, "Typecheck the Dispatch census script"))
   + biome(at(TOOLING_JOB, "Lint the Dispatch census script")) + bun_job(TOOLING_JOB)

@@ -52,6 +52,64 @@ class ManifestTest(unittest.TestCase):
         self.data = []
         self.assertEqual(self.command('validate'), (2, '', 'manifest: expected an object\n'))
 
+    def test_protocol_is_required_and_nonempty(self):
+        del self.model['protocol']
+        self.assert_refused('protocol', 'required')
+        for value in ('', ' ', '\n', 1):
+            with self.subTest(value=value):
+                self.model['protocol'] = value
+                self.assert_refused('protocol', 'expected a non-empty string')
+
+    def test_owner_is_required_and_is_an_issue_key(self):
+        del self.model['owner']
+        self.assert_refused('owner', 'required')
+        for value in ('fixture', 'demo-1', 'DEMO-0', None):
+            with self.subTest(value=value):
+                self.model['owner'] = value
+                self.assert_refused('owner', 'expected a Dispatch issue key')
+
+    def test_ci_limit_is_required_for_both_model_kinds(self):
+        lean = self.add_lean_model()
+        del lean['depths']['ci']['limit']
+        self.assert_refused('depths.ci.limit', 'required', model='models[1] (lean)')
+        del self.model['depths']['ci']['limit']
+        self.assert_refused('depths.ci.limit', 'required')
+
+    def test_ci_limit_cannot_exceed_five_minutes(self):
+        self.model['depths']['ci']['limit'] = '300s'
+        self.assertEqual(self.command('validate'), (0, 'manifest: valid (1 models)\n', ''))
+        self.model['depths']['ci']['limit'] = '5m1ns'
+        self.assert_refused('depths.ci.limit', 'must be at most 5 minutes')
+
+    def test_limit_must_be_a_positive_duration(self):
+        for name in ('ci', 'deep'):
+            for value in ('tomorrow', '0s', '-1m', 60, None):
+                with self.subTest(depth=name, value=value):
+                    self.model['depths'][name]['limit'] = value
+                    self.assert_refused(f'depths.{name}.limit', 'expected a positive Go duration')
+            self.model['depths'][name]['limit'] = '1m'
+
+    def test_seeds_must_be_a_nonempty_array_of_nonnegative_integer_strings(self):
+        depth = self.model['depths']['deep']
+        depth['seeds'] = '0'
+        self.assert_refused('depths.deep.seeds', 'expected an array')
+        depth['seeds'] = []
+        self.assert_refused('depths.deep.seeds', 'expected a non-empty array')
+        for value in ('-1', '1.5', 0, True, ''):
+            with self.subTest(value=value):
+                depth['seeds'] = ['0', value]
+                self.assert_refused('depths.deep.seeds[1]', 'expected a nonnegative integer string')
+
+    def test_cases_must_be_a_positive_integer(self):
+        for value in (0, -1, True, '1', 1.5):
+            with self.subTest(value=value):
+                self.model['depths']['ci']['cases'] = value
+                self.assert_refused('depths.ci.cases', 'expected a positive integer')
+
+    def test_missing_git_is_a_prerequisite_error(self):
+        with patch.dict(os.environ, PATH=str(self.root)):
+            self.assertEqual(self.command('validate'), (1, '', 'models: missing prerequisite: git is not on PATH\n'))
+
     def test_invalid_exhaustive_timeout_names_field(self):
         bounds = self.model['depths']['deep']['exhaustive']
         for value in ('tomorrow', '0s', '-1m', 1800, None):
@@ -84,10 +142,11 @@ class ManifestTest(unittest.TestCase):
         (self.root / self.fixture / 'Proofs.lean').write_text('theorem verified : True := by trivial\n')
         lean = {
             'id': 'lean', 'kind': 'lean', 'dir': self.fixture, 'code': [],
+            'protocol': 'This model proves a trivial theorem.', 'owner': 'DEMO-1',
             'lean': {'exe': 'proof', 'proofs': 'Proofs.lean', 'axioms_script': self.fixture + '/fixture.qnt',
                      'exe_env': 'PROOF'},
             'properties': [{'name': 'verified', 'kind': 'hold', 'theorem': 'Proofs.verified'}],
-            'faults': [], 'inputs': [], 'depths': {'ci': {'fuzz': '1s'}, 'deep': {'fuzz': '350m'}},
+            'faults': [], 'inputs': [], 'depths': {'ci': {'limit': '1m', 'fuzz': '1s'}, 'deep': {'fuzz': '350m'}},
         }
         self.data['models'].append(lean)
         return lean
@@ -97,32 +156,79 @@ class ManifestTest(unittest.TestCase):
         (self.root / lean['dir'] / lean['lean']['proofs']).write_bytes(b'\xff')
         self.assert_refused('lean.proofs', 'invalid start byte', model='models[1] (lean)')
 
-    def test_lean_deep_budget_counts_fuzz(self):
+    def test_lean_theorem_requires_hold(self):
         lean = self.add_lean_model()
+        for kind in ('violate', 'witness'):
+            with self.subTest(kind=kind):
+                lean['properties'][0]['kind'] = kind
+                self.assert_refused('properties[0].kind', 'a Lean theorem must be a hold property',
+                                    model='models[1] (lean)')
+
+    def test_lean_deep_budget_counts_fuzz_per_target(self):
+        lean = self.add_lean_model()
+        self.add_go_test(lean, 'one')['fuzz'] = 'FuzzOne'
+        lean['properties'].append({'name': 'compareOne', 'kind': 'hold', 'go_test': 'one'})
+        lean['depths']['deep']['fuzz'] = '200m'
         self.assertEqual(self.command('validate'), (0, 'manifest: valid (2 models)\n', ''))
-        lean['depths']['deep']['fuzz'] = '350m1s'
-        self.assert_refused('depths.deep', '21001s, exceeding the 350-minute job limit (21000s)',
+        self.add_go_test(lean, 'two')['fuzz'] = 'FuzzTwo'
+        lean['properties'].append({'name': 'compareTwo', 'kind': 'hold', 'go_test': 'two'})
+        self.assert_refused('depths.deep', '24000s, exceeding the 350-minute job limit (21000s)',
                             model='models[1] (lean)')
 
     def test_depth_without_search_names_depth(self):
         for name in ('ci', 'deep'):
             with self.subTest(depth=name):
                 original = self.model['depths'][name]
-                self.model['depths'][name] = {}
+                self.model['depths'][name] = {key: original[key] for key in ('limit',) if key in original}
                 self.assert_refused(f'depths.{name}', 'needs simulate or exhaustive')
                 self.model['depths'][name] = original
 
+    def declare_temporal_property(self):
+        main = self.root / self.fixture / 'fixture.qnt'
+        source, closing, end = main.read_text().rpartition('}')
+        main.write_text(source + '  temporal live = always(mutex)\n' + closing + end)
+        self.model['properties'].append({'name': 'live', 'kind': 'hold', 'temporal': True})
+        return main
+
     def test_temporal_property_and_fault_require_exhaustive(self):
-        self.model['properties'][0]['temporal'] = True
+        self.declare_temporal_property()
+        self.model['faults'][0]['violates'] = 'live'
         for name in ('ci', 'deep'):
             with self.subTest(depth=name):
                 depth = self.model['depths'][name]
                 bounds = depth.pop('exhaustive')
-                self.assert_refused(f'depths.{name}.exhaustive', 'properties[0].temporal, faults[0].violates')
+                self.assert_refused(f'depths.{name}.exhaustive', 'properties[2].temporal, faults[0].violates')
                 depth['exhaustive'] = bounds
         self.model['faults'] = []
         self.model['depths']['ci'].pop('exhaustive')
-        self.assert_refused('depths.ci.exhaustive', 'required for temporal checks: properties[0].temporal')
+        self.assert_refused('depths.ci.exhaustive', 'properties[2].temporal')
+
+    def test_fault_on_witness_requires_exhaustive(self):
+        self.model['faults'][0]['violates'] = 'bothEntered'
+        self.assertEqual(self.command('validate'), (0, 'manifest: valid (1 models)\n', ''))
+        self.model['depths']['ci'].pop('exhaustive')
+        self.assert_refused('depths.ci.exhaustive', 'faults[0].violates')
+        self.model['faults'] = []
+        self.assertEqual(self.command('validate'), (0, 'manifest: valid (1 models)\n', ''))
+
+    def test_temporal_flag_must_match_declaration(self):
+        self.model['properties'][0]['temporal'] = True
+        self.assert_refused('properties[0].temporal', 'must not be true for a non-temporal declaration')
+        del self.model['properties'][0]['temporal']
+        self.declare_temporal_property()
+        self.assertEqual(self.command('validate'), (0, 'manifest: valid (1 models)\n', ''))
+        temporal = self.model['properties'][-1]
+        del temporal['temporal']
+        self.assert_refused('properties[2].temporal', 'must be true for a temporal declaration')
+        temporal['temporal'] = False
+        self.assert_refused('properties[2].temporal', 'must be true for a temporal declaration')
+
+    def test_stage_override_must_match_temporal_flag(self):
+        main = self.declare_temporal_property()
+        override = main.with_name('override.qnt')
+        override.write_text(main.read_text().replace('temporal live = always(mutex)', 'invariant live = mutex'))
+        self.model['depths']['ci']['exhaustive']['main'] = override.name
+        self.assert_refused('depths.ci.exhaustive.module', 'live does not match its temporal flag')
 
     def test_text_listing_shows_per_kind_bounds(self):
         self.model['depths']['deep']['exhaustive'].update(timeout='1h', timeouts={'hold': '2h', 'fault': '30s'})
@@ -135,20 +241,39 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(depths['deep']['exhaustive']['timeouts'],
                          {'hold': '2h', 'violate': '1h', 'temporal': '1h', 'witness': '1h', 'fault': '30s'})
 
+    def test_text_listing_shows_model_metadata_and_depth_fields(self):
+        self.model['depths']['ci'].update(seeds=['0', '26449'], cases=4000)
+        self.model['depths']['deep']['limit'] = '6m'
+        status, stdout, stderr = self.command('list')
+        self.assertEqual((status, stderr), (0, ''))
+        settings = dict(line.strip().split(': ', 1) for line in stdout.splitlines() if line.startswith('  '))
+        for key in ('protocol', 'owner'):
+            self.assertEqual(json.loads(settings[key]), self.model[key])
+        depths = json.loads(settings['depths'])
+        self.assertEqual(depths['ci']['limit'], self.model['depths']['ci']['limit'])
+        self.assertEqual(depths['ci']['seeds'], ['0', '26449'])
+        self.assertEqual(depths['ci']['cases'], 4000)
+        self.assertEqual(depths['deep']['limit'], '6m')
+
     def test_json_listing_preserves_manifest(self):
         status, stdout, stderr = self.command('list', '--json')
         self.assertEqual((status, stderr), (0, ''))
         self.assertEqual(json.loads(stdout), self.data)
 
-    def add_go_test(self):
+    def add_go_test(self, model=None, name='replay'):
         (self.root / self.fixture / 'go.mod').write_text('module example.com/fixture\n')
-        test = {'name': 'replay', 'module': self.fixture, 'package': '.', 'run': '^TestReplay$'}
-        self.model['go_tests'] = [test]
+        test = {'name': name, 'module': self.fixture, 'package': '.', 'run': '^TestReplay$'}
+        (self.model if model is None else model).setdefault('go_tests', []).append(test)
         return test
 
     def test_go_test_without_property_names_go_tests(self):
         self.add_go_test()
         self.assert_refused('go_tests', 'each Go test must be named by a property')
+
+    def test_quint_go_test_cannot_fuzz(self):
+        self.add_go_test()['fuzz'] = 'FuzzReplay'
+        self.model['properties'].append({'name': 'compare', 'kind': 'hold', 'go_test': 'replay'})
+        self.assert_refused('go_tests[0].fuzz', 'only Lean models can fuzz Go tests')
 
     def test_build_tag_names_invalid_element(self):
         test = self.add_go_test()
@@ -206,14 +331,14 @@ class TlcRunCountTest(unittest.TestCase):
             'exhaustive': {'timeout': '11s', 'timeouts': {'hold': '2s', 'temporal': '5s', 'witness': '7s', 'fault': '3s'}},
             'simulate': {'main': './model.qnt'},
         }
-        backed = {'hold': 1, 'violate': 0, 'temporal': 2, 'witness': 0, 'fault': 2}
+        backed = {'hold': 1, 'violate': 0, 'temporal': 2, 'witness': 0, 'fault': 3}
         unbacked = {'hold': 1, 'violate': 1, 'temporal': 2, 'witness': 1, 'fault': 4}
 
         def check(selected_depth, stages, counts, seconds):
             self.assertEqual(models.tlc_run_count(model, selected_depth, stages), counts)
             self.assertEqual(models.tlc_budget_nanoseconds(model, selected_depth, stages), seconds * 10**9)
 
-        check(depth, models.SEARCH_STAGES, backed, 18)
+        check(depth, models.SEARCH_STAGES, backed, 21)
         check(depth, ('exhaustive',), unbacked, 42)
         for override in ({'main': 'other.qnt'}, {'module': 'other'}):
             with self.subTest(override=override):
@@ -226,8 +351,24 @@ class TlcRunCountTest(unittest.TestCase):
 
 class ToolsTest(unittest.TestCase):
     def test_empty_tools_dir_uses_default(self):
-        with patch.dict(os.environ, MODELS_TOOLS_DIR=''):
-            self.assertEqual(models.tools_dir(), Path(tempfile.gettempdir()).resolve() / 'legion-models-tools')
+        with tempfile.TemporaryDirectory() as scratch, patch.dict(os.environ, MODELS_TOOLS_DIR=''), \
+                patch.object(tempfile, 'gettempdir', return_value=scratch):
+            directory = models.tools_dir()
+            self.assertEqual(directory, Path(scratch).resolve() / 'legion-models-tools')
+            self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
+
+    def test_tools_refuses_group_writable_directory(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            directory = Path(scratch) / 'tools'
+            directory.mkdir()
+            directory.chmod(0o770)
+            self.assertEqual(directory.stat().st_uid, os.geteuid())
+            with patch.dict(os.environ, MODELS_TOOLS_DIR=str(directory)), \
+                    redirect_stderr(io.StringIO()) as stderr, redirect_stdout(io.StringIO()) as stdout:
+                self.assertEqual(models.main(['tools'], root=Path(scratch)), 1)
+            self.assertEqual(stdout.getvalue(), '')
+            self.assertEqual(stderr.getvalue(), f'models: tools directory {str(directory)!r} must be a directory '
+                                                'you own and not writable by group or others\n')
 
     def test_tools_prints_installer_lines_unchanged(self):
         with tempfile.TemporaryDirectory() as scratch:

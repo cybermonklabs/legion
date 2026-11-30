@@ -506,6 +506,8 @@ list check, the changelog fragments' render check, the guides' layout step, and 
 typechecks of scripts/dispatch, scripts/github-apps, scripts/sessions, scripts/approval-eval
 and scripts/e2e/lib. They were steps of the test job, beside its harnesses; this filter names
 what they read and none of the harness groups, which stay on the `test` filter.
+The filter also includes the manifest validator, its tests and the model files the validator reads
+([model manifest check](#what-the-model-manifest-check-runs)).
 
 ## tooling_checks: The guides' layout step's own gate, named here so the job runs
 
@@ -2792,6 +2794,13 @@ percentile (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-
 The job shares ci-job-test.yaml with the test job
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file) and fails open as
 that job does (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken).
+
+## What the model manifest check runs
+
+The `tooling-checks` job runs the Python validator tests and validates the checked-in manifest with Python and Git.
+The check does not install model tools or run the models.
+It is a step of this job because no job of its own runs the models yet, and this job already runs on every pull request whose paths select it.
+The tooling gate includes `tests/models/**` and the fixture and airlock paths the validator checks outside that directory.
 
 ## The harness pool
 

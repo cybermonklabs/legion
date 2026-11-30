@@ -7,7 +7,9 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
+import stat
 import sys
 import tempfile
 
@@ -20,9 +22,8 @@ DURATION_PART = r'([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h)'
 NS_PER_SECOND = 1_000_000_000
 DEFAULT_TLC_TIMEOUT = '1800s'
 TLC_KINDS = ('hold', 'violate', 'temporal', 'witness', 'fault')
-# The deep budget counts only TLC time, not simulation time.
-# Simulation on the same main file and module can spare TLC runs.
 SEARCH_STAGES = ('simulate', 'exhaustive')
+CI_LIMIT_NS = 5 * 60 * NS_PER_SECOND
 # Each model's deep checks must fit within one CI job of this length.
 DEEP_JOB_TIMEOUT_MINUTES = 350
 
@@ -99,7 +100,7 @@ def tlc_run_count(model, depth, stages):
                 counts['hold'] = 1
             elif not backed:
                 counts[kind] += 1
-            if not backed and kind in ('hold', 'witness'):
+            if kind == 'witness' or (kind == 'hold' and not backed):
                 fault_targets.add(prop['name'])
     counts['fault'] = sum(fault['violates'] in fault_targets for fault in model['faults'])
     return counts
@@ -119,7 +120,7 @@ def product(path):
 
 
 def quint_definitions(path, module):
-    # Check declaration names offline; Quint itself checks syntax, types, effects and imports.
+    # Read declaration names and qualifiers offline; Quint checks syntax, types, effects and imports.
     source = re.sub(r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"', ' ', path.read_text())
     tokens = re.findall(rf'{IDENT}(?:::{IDENT})*|[{{}}]', source)
     scope = 0
@@ -128,7 +129,7 @@ def quint_definitions(path, module):
     for i, token in enumerate(tokens):
         if scope == 0 and token == 'module' and tokens[i + 1:i + 3] == [module, '{']:
             active = True
-            definitions = set()
+            definitions = {}
         elif token == '{':
             scope += 1
         elif token == '}':
@@ -136,7 +137,9 @@ def quint_definitions(path, module):
             if active and scope == 0:
                 break
         elif active and scope == 1 and token in {'val', 'def', 'invariant', 'observation', 'temporal'}:
-            definitions.update(tokens[i + 1:i + 2])
+            name = tokens[i + 1:i + 2]
+            if name and matches(rf'{IDENT}(?:::{IDENT})*', name[0]):
+                definitions[name[0]] = token
     return definitions
 
 
@@ -220,7 +223,10 @@ class Validator:
         return definitions
 
     def model(self, model):
-        self.fields(model, '', 'id kind dir code properties faults depths inputs', 'quint lean go_tests')
+        self.fields(model, '', 'id kind protocol owner dir code properties faults depths inputs', 'quint lean go_tests')
+        self.string(model['protocol'], 'protocol')
+        self.require(matches(r'[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*', model['owner']),
+                     'owner', 'expected a Dispatch issue key')
         kind = model['kind']
         self.require(kind in ('quint', 'lean'), 'kind', 'expected quint or lean')
         other = 'lean' if kind == 'quint' else 'quint'
@@ -255,6 +261,7 @@ class Validator:
             self.require(matches(IDENT, config['exe_env']), 'lean.exe_env', 'expected an environment variable name')
 
         go_names = set()
+        fuzz_targets = 0
         for i, test in self.array(model.get('go_tests', []), 'go_tests'):
             field = f'go_tests[{i}]'
             self.fields(test, field, 'name module package run', 'fuzz tags')
@@ -265,6 +272,8 @@ class Validator:
             self.require(not test['package'].startswith('-'), field + '.package', 'expected a Go package path')
             self.string(test['run'], field + '.run')
             if 'fuzz' in test:
+                self.require(kind == 'lean', field + '.fuzz', 'only Lean models can fuzz Go tests')
+                fuzz_targets += 1
                 self.require(matches(r'Fuzz' + IDENT + r'|Fuzz', test['fuzz']), field + '.fuzz', 'expected a Go fuzz target name')
             for j, tag in self.array(test.get('tags', []), field + '.tags'):
                 self.require(matches(r'[A-Za-z0-9_.]+', tag), f'{field}.tags[{j}]', 'expected a Go build tag')
@@ -272,6 +281,7 @@ class Validator:
         names = set()
         fault_targets = set()
         quint_props = set()
+        witness_names = set()
         temporal_fields = {}
         for i, prop in self.array(model['properties'], 'properties'):
             field = f'properties[{i}]'
@@ -281,6 +291,8 @@ class Validator:
             self.require(prop['kind'] in ('hold', 'violate', 'witness'), field + '.kind', 'expected hold, violate or witness')
             if prop['kind'] != 'violate':
                 fault_targets.add(name)
+            if prop['kind'] == 'witness':
+                witness_names.add(name)
             if 'go_test' in prop:
                 self.require(isinstance(prop['go_test'], str) and prop['go_test'] in go_names,
                              field + '.go_test', 'must name one of this model’s go_tests')
@@ -289,6 +301,7 @@ class Validator:
                 theorem = prop.get('theorem')
                 self.require(matches(rf'{IDENT}(?:\.{IDENT})*', theorem) and theorem.rsplit('.', 1)[-1] in definitions,
                              field + '.theorem', 'must name a theorem of lean.proofs')
+                self.require(prop['kind'] == 'hold', field + '.kind', 'a Lean theorem must be a hold property')
             else:
                 self.require('theorem' not in prop, field + '.theorem', 'a Quint property does not name a theorem')
                 self.require(name in definitions, field + '.name', 'no such definition in the main module')
@@ -298,22 +311,27 @@ class Validator:
                              field + '.temporal', 'expected a boolean on a Quint property')
                 self.require(not prop['temporal'] or prop['kind'] != 'witness',
                              field + '.temporal', 'a witness must be a state observation')
-                if prop['temporal']:
+            if name in quint_props:
+                declared_temporal = definitions[name] == 'temporal'
+                self.require(prop.get('temporal', False) == declared_temporal, field + '.temporal',
+                             'must be true for a temporal declaration' if declared_temporal
+                             else 'must not be true for a non-temporal declaration')
+                if declared_temporal:
                     temporal_fields[name] = field + '.temporal'
         self.require(names, 'properties', 'at least one property is required')
         self.require(go_names <= {p.get('go_test') for p in model['properties']},
                      'go_tests', 'each Go test must be named by a property')
 
         faults = set()
-        temporal_fault_fields = []
+        exhaustive_fault_fields = []
         for i, fault in self.array(model['faults'], 'faults'):
             field = f'faults[{i}]'
             self.fields(fault, field, 'name patch violates')
             self.unique(fault['name'], faults, field + '.name')
             self.require(isinstance(fault['violates'], str) and fault['violates'] in fault_targets,
                          field + '.violates', 'must name a hold or witness property of this model')
-            if fault['violates'] in temporal_fields:
-                temporal_fault_fields.append(field + '.violates')
+            if fault['violates'] in temporal_fields or fault['violates'] in witness_names:
+                exhaustive_fault_fields.append(field + '.violates')
             patch = self.path(fault['patch'], field + '.patch', kind='file')
             try:
                 patch_paths(patch)
@@ -327,16 +345,34 @@ class Validator:
         self.fields(model['depths'], 'depths', 'ci deep')
         for name, depth in model['depths'].items():
             field = 'depths.' + name
+            required = 'limit' if name == 'ci' else ''
+            optional = 'seeds cases' if name == 'ci' else 'limit seeds cases'
             if kind == 'lean':
-                self.fields(depth, field, 'fuzz')
+                self.fields(depth, field, f'{required} fuzz', optional)
+            else:
+                self.fields(depth, field, required, f'{optional} simulate exhaustive')
+            if 'limit' in depth:
+                limit_ns = duration_nanoseconds(depth['limit'])
+                self.require(limit_ns > 0, field + '.limit', 'expected a positive Go duration')
+                self.require(name != 'ci' or limit_ns <= CI_LIMIT_NS, field + '.limit', 'must be at most 5 minutes')
+            if 'seeds' in depth:
+                seeds = depth['seeds']
+                entries = self.array(seeds, field + '.seeds')
+                self.require(seeds, field + '.seeds', 'expected a non-empty array')
+                for i, seed in entries:
+                    self.require(seed_ok(seed), f'{field}.seeds[{i}]', 'expected a nonnegative integer string')
+            if 'cases' in depth:
+                self.require(positive(depth['cases']), field + '.cases', 'expected a positive integer')
+            if kind == 'lean':
                 self.require(duration_nanoseconds(depth['fuzz']) > 0, field + '.fuzz', 'expected a positive Go duration')
                 continue
-            self.fields(depth, field, optional='simulate exhaustive')
-            self.require(depth, field, 'a Quint depth needs simulate or exhaustive')
-            if 'exhaustive' not in depth and temporal_fields:
-                fields = ', '.join([*temporal_fields.values(), *temporal_fault_fields])
-                raise self.error(field + '.exhaustive', f'required for temporal checks: {fields}')
-            for stage, bounds in depth.items():
+            stages = [stage for stage in SEARCH_STAGES if stage in depth]
+            self.require(stages, field, 'a Quint depth needs simulate or exhaustive')
+            if 'exhaustive' not in depth and (temporal_fields or exhaustive_fault_fields):
+                fields = ', '.join([*temporal_fields.values(), *exhaustive_fault_fields])
+                raise self.error(field + '.exhaustive', f'required by: {fields}')
+            for stage in stages:
+                bounds = depth[stage]
                 key = field + '.' + stage
                 if stage == 'simulate':
                     self.fields(bounds, key, 'seed samples steps', 'main module')
@@ -357,9 +393,12 @@ class Validator:
                     self.require(positive(bounds[count]), key + '.' + count, 'expected a positive integer')
                 if 'main' in bounds or 'module' in bounds:
                     override = self.quint_main(bounds, key, directory, config)
-                    required = quint_props if stage == 'exhaustive' else quint_props - temporal_fields.keys()
-                    self.require(not required - override, key + '.module',
-                                 'missing definitions: ' + ', '.join(sorted(required - override)))
+                    required_props = quint_props if stage == 'exhaustive' else quint_props - temporal_fields.keys()
+                    missing = required_props - override.keys()
+                    self.require(not missing, key + '.module', 'missing definitions: ' + ', '.join(sorted(missing)))
+                    for prop_name in sorted(required_props):
+                        self.require((override[prop_name] == 'temporal') == (prop_name in temporal_fields),
+                                     key + '.module', f'{prop_name} does not match its temporal flag')
 
         for i, item in self.array(model['inputs'], 'inputs'):
             field = f'inputs[{i}]'
@@ -370,7 +409,7 @@ class Validator:
             self.require(item['depth'] in ('ci', 'deep'), field + '.depth', 'expected ci or deep')
 
         deep = model['depths']['deep']
-        deep_ns = (duration_nanoseconds(deep['fuzz']) if kind == 'lean'
+        deep_ns = (fuzz_targets * duration_nanoseconds(deep['fuzz']) if kind == 'lean'
                    else tlc_budget_nanoseconds(model, deep, SEARCH_STAGES))
         limit = DEEP_JOB_TIMEOUT_MINUTES * 60
         deep_seconds = Decimal(deep_ns) / NS_PER_SECOND
@@ -379,6 +418,8 @@ class Validator:
 
 
 def load_manifest(root):
+    if shutil.which('git') is None:
+        raise RuntimeError('missing prerequisite: git is not on PATH')
     try:
         data = json.loads((root / MANIFEST).read_text())
     except (OSError, ValueError) as err:
@@ -402,6 +443,13 @@ def load_manifest(root):
 def tools_dir():
     override = os.environ.get('MODELS_TOOLS_DIR')
     directory = Path(override) if override else Path(tempfile.gettempdir()) / 'legion-models-tools'
+    try:
+        directory.mkdir(mode=0o700, parents=True)
+    except FileExistsError:
+        pass
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        raise RuntimeError(f'tools directory {str(directory)!r} must be a directory you own and not writable by group or others')
     return directory.resolve()
 
 
