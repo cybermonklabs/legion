@@ -91,7 +91,7 @@ import (
 //   - and, once the run quiesces, the reviewer has taken the approved version and owes no opening.
 //
 // The model's claim store fails a write with a plain error (errModelWrite), which supervise's rule
-// owes (SortClaimWriteFailure): the machine keeps its memory and owes the write (claimWriteFailed),
+// owes under fault.ClaimWrite: the machine keeps its memory and owes the write (claimWriteFailed),
 // and the failed write leaves the claim store behind the machine until the machine's next write of
 // the same delivery, the repair at the head of its next decision (repair) or a later one, finishes
 // it or undoes it (lagging). The store fails only the reviewer's writes, so a store behind any other
@@ -174,7 +174,7 @@ const newsModelCISeed = 35
 const newsModelReplacementSeed = 5
 
 // errModelWrite is a write the model's claim store fails (newsModelStore): a plain error, which
-// supervise's rule owes (SortClaimWriteFailure), so the machine owes the write and makes it again
+// supervise owes under fault.ClaimWrite, so the machine owes the write and makes it again
 // (claimWriteFailed, repair).
 var errModelWrite = errors.New("the claim store refused this write")
 

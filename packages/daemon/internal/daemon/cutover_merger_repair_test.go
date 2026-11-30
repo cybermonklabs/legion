@@ -86,7 +86,7 @@ const cutoverStoredSeq = 5
 // row due, and the row's backoff timer or the outbox's sweep, every outboxLease (30 seconds), runs
 // it. A try of that row that read the gate closed just before the test opened it can still record
 // its retry after the test made the row due, which puts the row back on its backoff, up to the
-// outbox's 64 seconds (record.RetryBackoff), so the bound stays above that. It is the bound a
+// outbox's 64 seconds (fault.Backoff), so the bound stays above that. It is the bound a
 // fault is reported at, so a slow machine is no failure, and a start that never comes fails here
 // rather than at the package's deadline. cutoverPoll is how often a wait asks: most questions are a
 // read of the daemon's claims over its API or of its database.
@@ -327,7 +327,7 @@ func TestTheCutoverStartsTheMergersTheOldBuildLeftStopped(t *testing.T) {
 	putOutboxGate(t, rig.pool, rig.records, record.DesignGate{Issue: rig.e.key, Step: record.DesignStepSpec, ArtifactID: "spec-" + rig.e.key,
 		LatestVersion: 2, ApprovedVersion: &approved, EverOpened: true})
 	// The held start waits on its row's backoff, up to the outbox's 64 seconds
-	// (record.RetryBackoff). Made due here, behind the daemon, it runs when its lane wakes: at the
+	// (fault.Backoff). Made due here, behind the daemon, it runs when its lane wakes: at the
 	// backoff timer the lane armed for the old due time, or at the outbox's next sweep. It then waits
 	// for the news of version 2 to be recorded, which the entry sweep's backstop queues
 	// (cutoverEntrySweep).

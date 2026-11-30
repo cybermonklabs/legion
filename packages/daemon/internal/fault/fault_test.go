@@ -37,7 +37,6 @@ func TestAnErrorNoPolicyKnowsIsTransientAndRecordedUnknown(t *testing.T) {
 		t.Fatal("unclassified errors must not have a class")
 	}
 	checkPostgres(t, fault.ClaimWrite, cause, fault.Transient, "unknown")
-	checkPostgres(t, fault.Transact, cause, fault.Transient, "unknown")
 	checkFault(t, fault.ProcError(fault.ProcSignal, cause), fault.ProcBoundary, fault.ProcSignal, fault.Transient, "unknown", cause)
 	checkFault(t, fault.ProviderTurn(0, "unrecognized", cause), fault.ProviderBoundary, fault.Turn, fault.Transient, "unknown", cause)
 	for _, row := range []struct {
@@ -50,12 +49,12 @@ func TestAnErrorNoPolicyKnowsIsTransientAndRecordedUnknown(t *testing.T) {
 	}
 }
 
-// TestTheBackoffDoublesFromOneSecondToSixtyFour holds record.RetryBackoff's
-// zero-based schedule, including negative counts and counts beyond the cap.
+// TestTheBackoffDoublesFromOneSecondToSixtyFour holds the zero-based schedule
+// for transaction, startup and outbox retries.
 func TestTheBackoffDoublesFromOneSecondToSixtyFour(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ attempt, seconds int }{
-		{math.MinInt, 1}, {-1, 1}, {0, 1}, {1, 2}, {2, 4}, {3, 8}, {4, 16}, {5, 32}, {6, 64}, {7, 64}, {math.MaxInt, 64},
+		{math.MinInt, 1}, {-1, 1}, {0, 1}, {1, 2}, {2, 4}, {3, 8}, {4, 16}, {5, 32}, {6, 64}, {7, 64}, {40, 64}, {math.MaxInt, 64},
 	} {
 		if got := fault.Backoff(row.attempt); got != time.Duration(row.seconds)*time.Second {
 			t.Errorf("Backoff(%d) = %s, want %ds", row.attempt, got, row.seconds)

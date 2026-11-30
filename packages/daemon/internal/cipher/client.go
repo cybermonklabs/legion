@@ -38,8 +38,8 @@ import (
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/httpoutage"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/tlsalert"
 )
 
 // launcherService is the authorization_details "service" this daemon's token logins always
@@ -374,13 +374,13 @@ func (c *Client) serviceToken() (string, error) {
 // Two shapes are read as the standard library leaves them. net/http answers a plain-HTTP port with
 // http.ErrSchemeMismatch in place of the tls.RecordHeaderError it read (net/http/client.go), so
 // both of those are read here. An alert, the far side's or this client's own, is read by
-// tlsalert.In.
+// fault.TLSAlert.
 func daemonSideFault(err error) bool {
 	var verify *tls.CertificateVerificationError
 	var record tls.RecordHeaderError
 	var dns *net.DNSError
 	return errors.As(err, &verify) || errors.As(err, &record) || errors.Is(err, http.ErrSchemeMismatch) ||
-		tlsalert.In(err) || (errors.As(err, &dns) && dns.IsNotFound)
+		fault.TLSAlert(err) || (errors.As(err, &dns) && dns.IsNotFound)
 }
 
 // LoginStatus reports the login as LoginState describes it, from one snapshot.

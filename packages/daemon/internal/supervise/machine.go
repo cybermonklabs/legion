@@ -1443,7 +1443,7 @@ type Deps struct {
 	// decision, once the claim write that records the run's count has landed or failed owed, and
 	// never for a write the store refused (tellOfProviderErrors), so it returns at once.
 	ProviderErrorRunReached func(c Claim, reason string)
-	// ClaimWriteRefused is told of each claim write the rule refuses (SortClaimWriteFailure,
+	// ClaimWriteRefused is told of each claim write the policy refuses (fault.ClaimWrite,
 	// refusedWrite), once for each refusal, with the claim as memory held it and the fields of
 	// RefusedWriteLine: the store, the server or the driver judged the row memory holds, which is
 	// a defect of the daemon or of its schema that a person has to read. Nil tells no one. It is
@@ -1477,7 +1477,7 @@ type Deps struct {
 	// internal/daemon's projectPause.stopped is the implementation, and it owns what the
 	// transaction writes beside the claim and in what order.
 	//
-	// Its error is read by the rule a plain write's is (SortClaimWriteFailure), and the store's
+	// Its error is read by the same policy as a plain write's (fault.ClaimWrite), and the store's
 	// own refusals of the stop's records carry the refusal type it reads (RowRefusedError,
 	// RulePauseStop). A failure the rule owes leaves the stop owed on the machine
 	// (owedClaimWrite.stops), and every later claim write comes back here with that same stop
@@ -1578,7 +1578,7 @@ func (d Deps) check() error {
 // the BEGIN (5.0 s before this retry), and at most two tries of 37 s. A dial, a queue wait or a
 // BEGIN the bound cut is owed at once.
 // The write a second cut leaves is not lost: a bare context deadline is a write the server never
-// answered, which the rule owes (SortClaimWriteFailure), so the claim write is marked and made
+// answered, which the policy owes (fault.ClaimWrite), so the claim write is marked and made
 // again at the claim's next decision (claimWriteFailed, repair).
 //
 // It counts the write and not the wait in the pool's queue (Deps.BoundWrite). Counted from before
@@ -2656,7 +2656,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 // launch's own write leaves the claim stored queued at that generation, which ReleasedLaunch tells
 // apart.
 //
-// A release whose write the rule owes (SortClaimWriteFailure) stands, as every decision whose
+// A release whose write the policy owes (fault.ClaimWrite) stands, as every decision whose
 // write is owed stands: the claim stays queued in memory, the write is owed, and the call answers
 // true with no error, so its caller launches. The launch's own write makes the owed one good, or is
 // owed with it, and the repair at the head of the launch's decision makes it first. A release the
@@ -2687,7 +2687,7 @@ func (m *Machine) ReleaseUncertainLaunch(ctx context.Context) (bool, error) {
 		return false, writesHeldUntil(until)
 	}
 	m.claim.State = StateQueued
-	if err := m.persist(ctx); err != nil && SortClaimWriteFailure(err) == WriteRefused {
+	if err := m.persist(ctx); err != nil && writeFailureOf(err) == WriteRefused {
 		m.claim.State = StateLaunchUncertain
 		return false, err
 	}
@@ -2794,7 +2794,7 @@ const (
 //     UpdateAskDelivered with the store's error: the row stays queued, its next attempt makes the
 //     owed write at its head (repair), finds the mark and publishes nothing, and it answers an
 //     error for as long as the write stays owed. A write the rule refuses is not owed
-//     (SortClaimWriteFailure): the section ends by building the machine again over the claim's
+//     (fault.ClaimWrite): the section ends by building the machine again over the claim's
 //     row read again (settleRefusal), which holds no mark, so the call answers UpdateAskDelivered
 //     with no error, the publish having happened, and the row ends. The machine keeps that the
 //     ask of round reached the role (Machine.askDelivered) across that rebuild, and a later ask of
@@ -2893,7 +2893,7 @@ func (m *Machine) markRound(ctx context.Context, round string, mark **time.Time)
 	}
 	at := m.deps.Clock.Now()
 	*mark = &at
-	if err := m.persist(ctx); err != nil && SortClaimWriteFailure(err) == WriteRefused {
+	if err := m.persist(ctx); err != nil && writeFailureOf(err) == WriteRefused {
 		*mark = nil
 		return false, err
 	}
@@ -4186,7 +4186,7 @@ func (m *Machine) writeTry(starting context.Context, l launchTry) (token string,
 	m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt, m.claim.PodEnd = "", "", time.Time{}, ""
 	if err = m.persist(starting); err != nil {
 		switch {
-		case SortClaimWriteFailure(err) == WriteRefused:
+		case writeFailureOf(err) == WriteRefused:
 			return "", err
 		case errors.Is(err, errWritesWait):
 			if m.previous != nil {
@@ -5824,7 +5824,7 @@ func (m *Machine) forgetSend() {
 // ReleaseNames makes it once under bounded. A second cut is owed as every write the database did
 // not take is (claimWriteFailed, repair). Any other failure is answered at once and is not made
 // again here. What a failure is, owed or refused, is read by the caller of each write, where what
-// the decision does with it is known (SortClaimWriteFailure, sortWriteFailure): write itself reads
+// the decision does with it is known (writeFailureOf, sortWriteFailure): write itself reads
 // no rule.
 //
 // A decision in which the store has refused a claim write makes no other write: while the refusal
@@ -5937,7 +5937,7 @@ func (m *Machine) putClaim(ctx context.Context) error {
 // read, since the decision ends by building the machine again over the claim's row
 // (settleRefusal). A write that landed or is owed publishes what memory holds.
 func (m *Machine) publishAnswered(err error) {
-	if err == nil || SortClaimWriteFailure(err) != WriteRefused {
+	if err == nil || writeFailureOf(err) != WriteRefused {
 		m.publish()
 	}
 }

@@ -715,7 +715,7 @@ func (r *keptRun) seekToldAgain() keptSeekPlan {
 }
 
 // holdBack keeps outbox row id out of every step of the drive: its next attempt moves an hour
-// out, which no step reaches, as a lane's backoff keeps a failed row waiting (record.RetryBackoff)
+// out, which no step reaches, as a lane's backoff keeps a failed row waiting (fault.Backoff)
 // where the run's compressed retry leaves it due at once (retryRow). A drop of its issue's
 // catch-ups deletes it, and quiesce brings it due if one never came (runLeftoverRow).
 func (r *keptRun) holdBack(id int64) {

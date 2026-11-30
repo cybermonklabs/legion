@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -190,7 +191,7 @@ func (r *stepRecordRig) run() {
 	if err := r.runner.RunOnce(context.Background()); err != nil {
 		r.t.Fatalf("drain the outbox: %v", err)
 	}
-	r.clock.advance(2 * record.RetryBackoffMost)
+	r.clock.advance(2 * fault.BackoffMost)
 }
 
 // left is how many rows the issue has left.

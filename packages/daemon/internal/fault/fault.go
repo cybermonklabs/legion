@@ -86,11 +86,17 @@ func Unknown(boundary Boundary, op Op, err error) *Error {
 	return &Error{Boundary: boundary, Op: op, Class: Transient, Code: UnknownCode, Err: err}
 }
 
+// BackoffMost is the longest wait Backoff gives: attempt six's and every later attempt's.
+const BackoffMost = 64 * time.Second
+
+// backoffDoublings is how often Backoff's one second doubles before it reaches BackoffMost.
+const backoffDoublings = 6
+
 // Backoff is the delay after a failed run. Attempt zero waits one second, and
-// each subsequent attempt doubles the delay to a cap of 64 seconds. Negative
+// each subsequent attempt doubles the delay to a cap of BackoffMost. Negative
 // attempts count as zero. There is no jitter.
 func Backoff(attempt int) time.Duration {
-	return time.Second << min(max(attempt, 0), 6)
+	return time.Second << min(max(attempt, 0), backoffDoublings)
 }
 
 // Recipient names who receives a permanent failure of an operation.

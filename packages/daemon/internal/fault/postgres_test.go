@@ -258,6 +258,11 @@ func testPostgresCodes(t *testing.T) {
 	}
 	checkPostgres(t, fault.ClaimWrite, &pgconn.PgError{Code: "4"}, fault.Transient, fault.UnknownCode)
 	checkPostgres(t, fault.ClaimWrite, context.DeadlineExceeded, fault.Transient, "deadline_exceeded")
+	refusal := errors.Join(context.DeadlineExceeded, &pgconn.PgError{Code: "23514"})
+	checkPostgres(t, fault.ClaimWrite, refusal, fault.Permanent, "23514")
+	serialization := &pgconn.PgError{Code: "40001"}
+	checkFault(t, fault.PostgresCode(fault.Transact, fault.NestedAcquire, serialization),
+		fault.PostgresBoundary, fault.Transact, fault.Transient, "40001", serialization)
 	for _, rule := range []string{"int4-fit", "bigint-fit", "other-delivery"} {
 		err := errors.New("the claim writer refused its row")
 		checkFault(t, fault.PostgresCode(fault.ClaimWrite, rule, err), fault.PostgresBoundary, fault.ClaimWrite, fault.CallerFault, rule, err)
@@ -266,7 +271,7 @@ func testPostgresCodes(t *testing.T) {
 	checkPostgres(t, fault.SchemaProbe, &pgconn.PgError{Code: "42703"}, fault.Transient, fault.UnknownCode)
 }
 
-// testPostgresOpenTransport keeps store.OpenRetryable's non-SQL rows, including
+// testPostgresOpenTransport covers non-SQL store-open failures, including
 // both orders of mixed TLS and network refusal. The local refused connection
 // is from pgx, not a constructed ConnectError.
 func testPostgresOpenTransport(t *testing.T) {
@@ -330,7 +335,7 @@ type unsentError struct{}
 func (unsentError) Error() string     { return "nothing reached the server" }
 func (unsentError) SafeToRetry() bool { return true }
 
-// testPostgresCommitReply preserves store.commitErrorKind's distinction between
+// testPostgresCommitReply holds the transaction policy's distinction between
 // an answered but retryable 40001, a safe unsent write, and a lost reply.
 func testPostgresCommitReply(t *testing.T) {
 	for _, row := range []struct {
@@ -342,14 +347,15 @@ func testPostgresCommitReply(t *testing.T) {
 	}{
 		{"ROLLBACK", pgx.ErrTxCommitRollback, fault.CommitAnswered, fault.Permanent, "commit_rollback"},
 		{"ERROR", &pgconn.PgError{Severity: "ERROR", Code: "23505"}, fault.CommitAnswered, fault.Permanent, "23505"},
-		{"wrapped ERROR", fmt.Errorf("commit: %w", &pgconn.PgError{Severity: "ERROR"}), fault.CommitAnswered, fault.Permanent, "server_error"},
-		{"localized ERROR", &pgconn.PgError{Severity: "FEHLER", SeverityUnlocalized: "ERROR"}, fault.CommitAnswered, fault.Permanent, "server_error"},
+		{"wrapped ERROR", fmt.Errorf("commit: %w", &pgconn.PgError{Severity: "ERROR"}), fault.CommitAnswered, fault.Permanent, "ERROR"},
+		{"localized ERROR", &pgconn.PgError{Severity: "FEHLER", SeverityUnlocalized: "ERROR"}, fault.CommitAnswered, fault.Permanent, "ERROR"},
 		{"serialization failure", &pgconn.PgError{Severity: "ERROR", Code: "40001"}, fault.CommitAnswered, fault.Transient, "40001"},
 		{"FATAL", &pgconn.PgError{Severity: "ERROR", SeverityUnlocalized: "FATAL", Code: "57P01"}, fault.CommitAmbiguous, fault.Transient, "57P01"},
-		{"PANIC", &pgconn.PgError{Severity: "PANIC"}, fault.CommitAmbiguous, fault.Transient, "unknown"},
+		{"PANIC without a SQLSTATE", &pgconn.PgError{Severity: "PANIC"}, fault.CommitAmbiguous, fault.Permanent, "PANIC"},
 		{"unsent", unsentError{}, fault.CommitUnsent, fault.Transient, "safe_to_retry"},
-		{"lost connection", io.ErrUnexpectedEOF, fault.CommitAmbiguous, fault.Transient, "unknown"},
-		{"lost to deadline", fmt.Errorf("timeout: %w", context.DeadlineExceeded), fault.CommitAmbiguous, fault.Transient, "unknown"},
+		{"lost connection", io.ErrUnexpectedEOF, fault.CommitAmbiguous, fault.CallerFault, fault.NotPostgres},
+		{"lost to deadline", fmt.Errorf("timeout: %w", context.DeadlineExceeded), fault.CommitAmbiguous, fault.CallerFault, fault.NotPostgres},
+		{"write's own error", errors.New("the write refused the input"), fault.CommitAmbiguous, fault.CallerFault, fault.NotPostgres},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if got := fault.TransactCommitReply(row.err); got != row.reply {
@@ -411,6 +417,22 @@ func testSessionStoreRepair(t *testing.T) {
 	} {
 		if got := fault.SessionCommitAnswered(row.err, row.closed); got != row.answered {
 			t.Errorf("SessionCommitAnswered(%v, %t) = %t, want %t", row.err, row.closed, got, row.answered)
+		}
+	}
+}
+
+func TestTheServerSQLStateSurvivesWrapping(t *testing.T) {
+	t.Parallel()
+	server := &pgconn.PgError{Code: "P0001"}
+	for _, row := range []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("commit: %w", server), "P0001"},
+		{errors.New("no server error, only text: SQLSTATE P0001"), ""},
+	} {
+		if got := fault.SQLState(row.err); got != row.want {
+			t.Errorf("SQLState(%v) = %q, want %q", row.err, got, row.want)
 		}
 	}
 }

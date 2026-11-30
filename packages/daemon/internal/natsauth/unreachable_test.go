@@ -48,7 +48,7 @@ func TestUnreachableClassifiesEachErrorShape(t *testing.T) {
 		{"a plain error with no recognized shape at all", errors.New("boom"), false},
 		// A TLS alert is an answer no wait fixes: the server demands a client certificate, say, or
 		// speaks no TLS version the client does. These rows' alerts end the handshake; an alert on a
-		// later record reads the same (tlsalert.In). Each is built as crypto/tls builds it over TCP
+		// later record reads the same (fault.TLSAlert). Each is built as crypto/tls builds it over TCP
 		// (crypto/tls/conn.go), a *net.OpError naming no network.
 		{"a TLS alert the server sent", &net.OpError{Op: "remote error", Err: errors.New("tls: certificate required")}, false},
 		{"a TLS alert the client sent itself, on a handshake answer it could not take",

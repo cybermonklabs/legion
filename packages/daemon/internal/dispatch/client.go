@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/tlsalert"
 )
 
 const requestTimeout = 10 * time.Second
@@ -857,7 +857,7 @@ func (c *HTTPClient) request(ctx context.Context, method, path string, body, int
 // missing CA, a hostname mismatch, an expired or otherwise invalid certificate — crypto/tls wraps
 // every one of these as *tls.CertificateVerificationError, never a bare x509 error, since
 // httpClient sets no VerifyPeerCertificate or VerifyConnection of its own), a TLS alert, on the
-// handshake or on a later record (tlsalert.In: a front door that demands a client certificate, say,
+// handshake or on a later record (fault.TLSAlert: a front door that demands a client certificate, say,
 // or speaks no TLS version the client does; crypto/tls returns it as a *net.OpError), an https://
 // dispatch_url pointed at a plain-HTTP port (http.ErrSchemeMismatch), or a TLS record the client
 // cannot take (tls.RecordHeaderError, on the handshake or on a later record), most often from a
@@ -872,7 +872,7 @@ func (c *HTTPClient) request(ctx context.Context, method, path string, body, int
 func TransportRefusal(err error) bool {
 	var certErr *tls.CertificateVerificationError
 	var record tls.RecordHeaderError
-	return errors.As(err, &certErr) || errors.As(err, &record) || tlsalert.In(err) ||
+	return errors.As(err, &certErr) || errors.As(err, &record) || fault.TLSAlert(err) ||
 		errors.Is(err, http.ErrSchemeMismatch)
 }
 

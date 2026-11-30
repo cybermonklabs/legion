@@ -1852,7 +1852,7 @@ type SessionStoreFault struct {
 func (f SessionStoreFault) namedIssue() (string, bool) { return f.Issue, true }
 
 // ClaimWriteRefused is a claim write the store refused for good (supervise's refusedWrite and
-// SortClaimWriteFailure): the store, the server or the driver judged the row the daemon's memory
+// fault.ClaimWrite): the store, the server or the driver judged the row the daemon's memory
 // held, so the daemon put the claim back to the row the store holds and asks the agent for its
 // state. It is told to the issue's architect and to the controller once for each claim, generation,
 // SQLSTATE and constraint, which the event id names (the daemon's

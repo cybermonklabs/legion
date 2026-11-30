@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -501,9 +502,9 @@ var claimReleaseShapes = []claimReleaseShape{
 // whatever its shape, is ridden out and the next attempt releases the claim. A wait records
 // nothing, and a release leaves no entry.
 func testReleaseClaimAnswers(t *testing.T) {
-	// A claim release's backoff climbs to record.RetryBackoffMost, so one advance of the cap brings
+	// A claim release's backoff climbs to the cap of fault.Backoff, so one advance of the cap brings
 	// every attempt but the one the hour ends on due again.
-	const capped = record.RetryBackoffMost
+	capped := fault.BackoffMost
 	for _, shape := range claimReleaseShapes {
 		for _, tc := range []struct {
 			name string
@@ -653,7 +654,7 @@ func testReleaseClaimLane(t *testing.T) {
 	runLanes(t, runner, clock)
 
 	commitRows(t, pool, runner.records, "release", mustOutboxRow(t, claimIssue, record.ClaimRelease{}, clock.Now()))
-	backoff := record.RetryBackoff(0)
+	backoff := fault.Backoff(0)
 	testwait.Eventually(t, "the release waited on its holder and its lane armed the backoff", func() bool {
 		live, _ := clock.armed(backoff)
 		return live == 1 && len(client.releases()) == 1

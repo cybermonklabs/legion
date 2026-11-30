@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -308,7 +309,7 @@ func TestACommitCutBeforeItLandedRunsNoHookAndItsRetryDoes(t *testing.T) {
 	}
 }
 
-// The ERROR answer alone: a FATAL or PANIC answer is held at commitErrorKind.
+// The ERROR answer alone: the policy treats a FATAL or PANIC answer as ambiguous.
 func TestARollbackTheServerAnswersRunsNoHook(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
@@ -326,35 +327,6 @@ func TestARollbackTheServerAnswersRunsNoHook(t *testing.T) {
 		t.Fatalf("Transact = %v, want the server's ERROR 23505 at the commit", err)
 	}
 	rig.wantHooks(t, 0)
-}
-
-// unsentError is an error pgx would give for a commit that never reached the server.
-type unsentError struct{}
-
-func (unsentError) Error() string     { return "nothing reached the server" }
-func (unsentError) SafeToRetry() bool { return true }
-
-func TestACommitErrorIsSortedByWhetherTheServerAnswered(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name string
-		err  error
-		want commitError
-	}{
-		{"a commit answered ROLLBACK", pgx.ErrTxCommitRollback, commitAnswered},
-		{"an ERROR", &pgconn.PgError{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: "23505"}, commitAnswered},
-		{"a wrapped ERROR", fmt.Errorf("commit: %w", &pgconn.PgError{Severity: "ERROR"}), commitAnswered},
-		{"an ERROR under a German lc_messages", &pgconn.PgError{Severity: "FEHLER", SeverityUnlocalized: "ERROR"}, commitAnswered},
-		{"a FATAL that ends the connection", &pgconn.PgError{Severity: "FATAL", SeverityUnlocalized: "FATAL", Code: "57P01"}, commitAmbiguous},
-		{"a PANIC", &pgconn.PgError{Severity: "PANIC", SeverityUnlocalized: "PANIC"}, commitAmbiguous},
-		{"an error safe to retry", unsentError{}, commitUnsent},
-		{"a connection that ended", io.ErrUnexpectedEOF, commitAmbiguous},
-		{"a reply the deadline abandoned", fmt.Errorf("timeout: %w", context.DeadlineExceeded), commitAmbiguous},
-	} {
-		if got := commitErrorKind(row.err); got != row.want {
-			t.Errorf("commitErrorKind(%s: %v) = %d, want %d", row.name, row.err, got, row.want)
-		}
-	}
 }
 
 func TestAnUnreachableStoreLeavesTheOutcomeUnknownUntilItAnswers(t *testing.T) {
@@ -521,6 +493,7 @@ func TestARetryRunsAgainOnlyAfterAFailureThatPasses(t *testing.T) {
 		want error
 	}{
 		{"a refused nested acquire", ErrNestedAcquire, 1, ErrNestedAcquire},
+		{"the write's own error", context.Canceled, 1, context.Canceled},
 		{"a unique violation", &pgconn.PgError{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: "23505"}, 1, &pgconn.PgError{}},
 		{"a serialization failure, once", &pgconn.PgError{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: "40001"}, 2, nil},
 	} {
@@ -554,6 +527,31 @@ func TestARetryRunsAgainOnlyAfterAFailureThatPasses(t *testing.T) {
 				t.Fatalf("the write ran %d times in %s, want %d", runs, time.Since(started).Round(time.Millisecond), row.runs)
 			}
 		})
+	}
+}
+
+func TestATransientCommitErrorIsRetriedOnTheFaultBackoff(t *testing.T) {
+	t.Parallel()
+	rig := newCommitRig(t)
+	const failures = 8
+	runs, waits := 0, 0
+	err := transactUntilCommittedOn(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		runs++
+		if runs <= failures {
+			return &pgconn.PgError{Code: "40001"}
+		}
+		return nil
+	}, func(_ context.Context, got time.Duration) bool {
+		if runs != waits+1 || got != fault.Backoff(waits) {
+			t.Fatalf("wait %d after %d runs = %s, want %s after run %d",
+				waits, runs, got, fault.Backoff(waits), waits+1)
+		}
+		waits++
+		return true
+	})
+	if err != nil || runs != failures+1 || waits != failures {
+		t.Fatalf("transactUntilCommitted ran %d times and waited %d times: %v; want %d runs, %d waits and no error",
+			runs, waits, err, failures+1, failures)
 	}
 }
 

@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 // owedClaimWrite is one claim write the store did not take and the machine still owes: the whole
@@ -91,7 +91,7 @@ const repairedWriteLine = "supervise: a claim write the database did not take wa
 
 // RefusedWriteLine is the one message a claim write the rule refuses is logged under, at Error
 // (refusedWrite): the store, the server or the driver judged the row memory holds, so the same
-// write fails again for as long as memory holds it (SortClaimWriteFailure). Its attributes are
+// write fails again for as long as memory holds it (fault.ClaimWrite). Its attributes are
 // the store call, the state the row last held (Machine.rowState), the state memory held at the
 // refusal, the claim's generation, the SQLSTATE (empty for a refusal the store made in Go, and for
 // a retirement it refused over another delivery), the constraint the server names or the store's
@@ -188,13 +188,13 @@ func (m *Machine) writeFailed(method string, err error) error {
 }
 
 // sortWriteFailure is the rule applied to err, a failure of the claim write method: the kind it
-// is (SortClaimWriteFailure), with a refusal logged and told once (refusedWrite). refusedWrite is
+// is under fault.ClaimWrite, with a refusal logged and told once (refusedWrite). refusedWrite is
 // the one place a refusal is logged and told, for this function and for a refused repair
 // (dropOwedWrite), so every refused claim write is logged and told the same way, whichever call
 // made it and whatever its caller does with the kind. Other code reads the kind alone
-// (SortClaimWriteFailure), which logs and tells nothing.
+// (writeFailureOf), which logs and tells nothing.
 func (m *Machine) sortWriteFailure(method string, err error) WriteFailure {
-	kind := SortClaimWriteFailure(err)
+	kind := writeFailureOf(err)
 	if kind == WriteRefused {
 		m.refusedWrite(method, err)
 	}
@@ -361,7 +361,7 @@ func (m *Machine) repairRetirement(ctx context.Context) {
 // repairFailed is a repair whose write failed, by the rule: an owed failure keeps the mark and
 // logs it again, and a refusal drops the mark with what it held (dropOwedWrite).
 func (m *Machine) repairFailed(method string, err error) {
-	if SortClaimWriteFailure(err) == WriteOwed {
+	if writeFailureOf(err) == WriteOwed {
 		m.oweWrite(method, err)
 		return
 	}
@@ -450,7 +450,7 @@ func (m *Machine) makeOwedReports(reports []owedReport) {
 	}
 }
 
-// WriteFailure is the kind of a failed claim write (SortClaimWriteFailure). The zero value is no
+// WriteFailure is the disposition of a failed claim write under fault.ClaimWrite. The zero value is no
 // failure: the kind of a nil error.
 type WriteFailure int
 
@@ -479,7 +479,7 @@ func (f WriteFailure) String() string {
 // RowRefusedError is a claim write the store refused itself, in Go, before it sent a statement:
 // a value that fits no column of its type, a value whose JSON does not encode, and a pause's stop
 // whose records the store does not take. The store judged the row memory holds, as a server's CHECK
-// does, so the rule refuses it (SortClaimWriteFailure); without the type it would carry no
+// does, so fault.ClaimWrite refuses it; without the type it would carry no
 // SQLSTATE, the rule would owe it, and the repair would make the same refused write at every
 // decision of the claim. Rule is a short stable word naming the check (RuleBigintFit, RuleInt4Fit,
 // RuleJSONEncode, RulePauseStop), which stands where a server's refusal names its constraint
@@ -551,146 +551,35 @@ type WriteRefusal struct {
 	Err error
 }
 
-// SortClaimWriteFailure is the one rule that sorts the failure of a claim write: owed, when the
-// failure can end while memory stays as it is, or refused, when the row memory holds is what
-// failed, so the same write would fail again for as long as memory holds it. A claim write is a
-// store call of a machine that writes the claim's row or its pending delivery: PutClaim,
-// PutDelivery, PutClaimAndDelivery, RetireDelivery, AdmitClaim, ReleaseHolds and the pause's stop
-// (Deps.PauseStopped). A nil error is no failure, and sorts as the zero WriteFailure, which is
-// neither kind; every caller sorts an error it has, and sortWriteFailure is reached only with one.
-//
-// This rule decides what is owed once Machine.write has stopped trying, not whether it tries again
-// first: write makes a deadline cut of a write the database was handed once more in the same
-// decision (cutByBound, claimWriteTries), and only a write whose last try still failed comes here.
-// A deadline cut of a write the database was never handed (a dial, a queue's wait, a BEGIN) is
-// owed at once, as the deadline row of TestTheOwedWriteErrorsAreTheOnesNoServerAnsweredAbout reads.
-//
-// The rule reads the error in steps, and their order is the substance of it rather than a style
-// of writing.
-//
-// The wrapper comes first: an error that unwraps to a *pgconn.ConnectError is owed whatever it
-// carries. The connection never opened, so no statement of this write ever reached a server, and
-// nothing in such an error can be a judgement of it. That covers the dial that was refused, which
-// carries no SQLSTATE at all, and equally a connection PostgreSQL itself refused, which pgx
-// answers as the server's own *pgconn.PgError inside that wrapper (newPerDialConnectError in
-// pgconn/pgconn.go, whose Unwrap keeps the chain open) and which can carry any SQLSTATE
-// whatever — a restart's 57P03, and a rotated password's 28P01, whose class the SQLSTATE step
-// would refuse.
-//
-// The store's own refusal comes next: an error that unwraps to a *RowRefusedError is refused.
-// The store judged the row in Go before it sent a statement, so the error carries no SQLSTATE,
-// and the steps below would owe it. Then errWritesWait, a write the machine held back itself, is
-// owed: nothing judged that row.
-//
-// The SQLSTATE comes last, and only then is it the server's answer about a statement it was
-// given: an error that unwraps to a *pgconn.PgError is owed when that code's class, its first two
-// characters, is one of the six a server answers with about something other than the row:
-//
-//   - 08, connection exception: the connection itself is what failed, and the statement went down
-//     with it.
-//   - 40, transaction rollback: the server rolled its own transaction back — a serialization
-//     failure, a deadlock it broke — so the statement was abandoned rather than judged.
-//   - 53, insufficient resources: the memory, the disk or the connection slots the server had not
-//     got for this statement, and will have again.
-//   - 55, object not in prerequisite state: an object another session holds, a lock not available
-//     chief among them, rather than a statement the server read and refused.
-//   - 57, operator intervention: a backend terminated, a query cancelled, a database shutting down
-//     or starting up — the platform's doing or an operator's, not the statement's.
-//   - 58, system error: a file or an input/output error of the server's own, which says nothing
-//     about what was asked of it.
-//
-// Three codes of other classes are owed too, because each stops when the database or the schema
-// comes back, whatever the row holds:
-//
-//   - 25006, read_only_sql_transaction: a server a failover left read-only, or a replica the pool
-//     reached, refuses every write until a writable primary answers again.
-//   - 42703, undefined_column, and 42P01, undefined_table: a binary that runs ahead of its
-//     migration names a column or a table the schema has not got yet, and the same write is
-//     taken once the migration lands.
-//
-// Every other SQLSTATE is the server judging the row memory holds — a CHECK it breaks (23514), a
-// unique index another row holds (23505), a foreign key (23503) — and is refused. A code shorter
-// than two characters has no class to read and judges nothing, so it is owed with the rest rather
-// than taken for a decision about the row. An error that unwraps to none of these types is owed
-// too: the network cut, and a write the claim-write deadline cut short before any answer.
-//
-// Read the other way round — the SQLSTATE first, the wrapper after — the rule refuses every
-// connection the server itself refused, because such an error does carry a PgError and its class
-// is whatever the refusal was: a rotated password's 28P01 would read as a statement judged, and
-// the write of a claim fact only memory holds would be dropped for a statement no server ever
-// read. That is the very fault the rule exists to end, reached through the rule itself. The outbox
-// reads the wrapper first for the same reason when it tells a statement Postgres refused from a
-// connection it refused (refusedStatement in packages/envoy's
-// internal/dispatch/outbox/lookups.go); it is another module, so the two are kept in step by
-// hand rather than one imported by the other.
-//
-// The two no longer sort the codes the same way. refusedStatement takes 25006, 42703 and 42P01
-// for statements Postgres refused, as every code outside its server classes (08, 40, 53, 57, 58),
-// because what it asks is whether a run of its statement over fewer ids may not meet the
-// failure, so that splitting the batch keeps the ids that can still be read; a failure that fails
-// every run alike is the other answer, and what it does with each answer is its own. This rule
-// asks whether the row memory holds is what failed, because a refused claim write is put back to
-// the row the store holds and an owed one is made again: a read-only server, a missing column and a
-// missing table fail whatever the row holds, and end when the database or the migration does, so
-// here they are owed. It owes class 55 as well, which refusedStatement does not name.
-//
-// The identities below are what pgx v5.11.0 returns, measured in this pod on 2026-11-07, and they
-// are the evidence the connection steps of this rule rest on; the server's own refusals of a
-// claim write, 25006, 42703 and 42P01 among them, are measured against the pod's server by
-// TestTheServersRefusalsOfAClaimWriteAreSortedByTheRule in internal/store:
-//
-// |what was done|error|Go type|SQLSTATE|pgconn.SafeToRetry|
-// |---|---|---|---|---|
-// |a pool at 127.0.0.1:1, then Exec|failed to connect to `user=… database=…`: … dial error: … connection refused|*pgconn.ConnectError|none|false|
-// |Exec under a one second context against a listener that accepts and never answers|context deadline exceeded|context.deadlineExceededError|none|false|
-// |pg_terminate_backend of the pool's one backend, then Exec|FATAL: terminating connection due to administrator command (SQLSTATE 57P01)|*pgconn.PgError|57P01|false|
-// |a listener answering the startup message with an ErrorResponse, as a restarting managed instance answers a new connection|failed to connect to `user=… database=…`: … server error: FATAL: the database system is starting up (SQLSTATE 57P03)|*pgconn.PgError inside a *pgconn.ConnectError|57P03|false|
-// |the same listener answering the startup message with the refusal a rotated password draws|failed to connect to `user=… database=…`: … server error: FATAL: password authentication failed for user "…" (SQLSTATE 28P01)|*pgconn.PgError inside a *pgconn.ConnectError|28P01|false|
-//
-// The last two rows are the ones the order is for. Both are owed by the first step, because
-// neither connection opened. Read the SQLSTATE first and the 57P03 row is owed only by the
-// accident of its class being one of the six, while the 28P01 row is refused outright: the
-// write is dropped, and the claim fact only memory holds is lost, for a statement no server
-// ever read.
-//
-// The rows are also why the rule cannot be a list of error types. The first is a pgx type, the
-// second one the standard library returns through a path that reaches no pgx type at all, the
-// third is neither, and the last two are both at once; what the owed ones share is not a type but
-// the absence of a judgement of the row, which no list can be kept in step with. They are also
-// why the rule cannot be pgconn.SafeToRetry: it is false for all five — it reports whether pgx
-// knows the statement never reached the server, not whether the server decided against it — so a
-// rule built on it would drop the dial failure and the cut-short write, the two that are most
-// plainly owed.
-func SortClaimWriteFailure(err error) WriteFailure {
+// claimWriteFault passes the writer's own evidence to the PostgreSQL policy.
+// The policy gives a failed connection precedence over either writer-supplied code.
+func claimWriteFault(err error) *fault.Error {
+	var rowErr *RowRefusedError
+	code := ""
+	switch {
+	case errors.As(err, &rowErr):
+		code = rowErr.Rule
+		if code == "" || code == fault.WritesWait {
+			code = "row_refused"
+		}
+	case errors.Is(err, errWritesWait):
+		code = fault.WritesWait
+	}
+	return fault.PostgresCode(fault.ClaimWrite, code, err)
+}
+
+// writeFailureOf maps the policy's class to the machine's write disposition.
+func writeFailureOf(err error) WriteFailure {
 	if err == nil {
 		return 0
 	}
-	// The wrapper first: a connection that never opened judged no statement, whatever the server
-	// said in refusing the connection itself.
-	var connErr *pgconn.ConnectError
-	if errors.As(err, &connErr) {
+	switch claimWriteFault(err).Class {
+	case fault.Transient:
 		return WriteOwed
-	}
-	var rowErr *RowRefusedError
-	if errors.As(err, &rowErr) {
+	case fault.Permanent, fault.CallerFault:
 		return WriteRefused
 	}
-	if errors.Is(err, errWritesWait) {
-		return WriteOwed
-	}
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || len(pgErr.Code) < 2 {
-		return WriteOwed
-	}
-	switch pgErr.Code[:2] {
-	case "08", "40", "53", "55", "57", "58":
-		return WriteOwed
-	}
-	switch pgErr.Code {
-	case "25006", "42703", "42P01":
-		return WriteOwed
-	}
-	return WriteRefused
+	return 0
 }
 
 // refusalOf is the SQLSTATE and the constraint of a refused claim write, for its line and its
@@ -698,7 +587,7 @@ func SortClaimWriteFailure(err error) WriteFailure {
 // (RowRefusedError), no code and RuleOtherDelivery for a retirement the store refused over another
 // delivery in the claim's row (ErrOtherDelivery, which a repair's retirement meets), and the
 // server's code and the constraint it names for one the server made. The store's type is read
-// first, in the order the rule reads it (SortClaimWriteFailure).
+// first. The server's SQLSTATE comes from the ClaimWrite policy.
 func refusalOf(err error) (sqlstate, constraint string) {
 	var rowErr *RowRefusedError
 	if errors.As(err, &rowErr) {
@@ -707,9 +596,9 @@ func refusalOf(err error) (sqlstate, constraint string) {
 	if errors.Is(err, ErrOtherDelivery) {
 		return "", RuleOtherDelivery
 	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		return pgErr.Code, pgErr.ConstraintName
+	classified := fault.Postgres(fault.ClaimWrite, err)
+	if classified != nil && classified.Class == fault.Permanent {
+		return classified.Code, fault.ClaimWriteConstraint(err)
 	}
-	return "", ""
+	return fault.SQLState(err), fault.ClaimWriteConstraint(err)
 }

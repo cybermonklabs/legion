@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -151,14 +152,14 @@ const (
 )
 
 // storeOpenRetry is the wait between two attempts to open the store whose error the next attempt
-// can clear (store.OpenRetryable): 1 s doubling to 16 s, ten attempts. The waits are 1, 2, 4, 8
-// and five times 16 s, 95 s in all, so with each attempt at its limit (storeOpenAttempt) the start
-// refuses at most 3 min 15 s after its first attempt, naming the last error. The numbers are a
+// can clear (fault.StoreOpen). Ten attempts with fault.Backoff wait 255 s in all, so with
+// each attempt at its limit (storeOpenAttempt) the start refuses at most 5 min 55 s after
+// its first attempt, naming the last error. The numbers are a
 // choice, not a measurement: no production start has met a connection error on this path, and
 // the bound is longer than the 60 s the Cloud SQL proxy sidecar's startup probe lets a restarted
 // proxy take, and shorter than the 14-minute progress deadline of the daemon's Deployment
 // (dispatch://INFRA-2597/spec R3).
-var storeOpenRetry = bootprobe.Retry{Initial: time.Second, Max: 16 * time.Second, Attempts: 10}
+var storeOpenRetry = bootprobe.Retry{Initial: fault.Backoff(0), Max: fault.BackoffMost, Attempts: 10}
 
 // storeOpenLongest is the longest the store's attempts take under retry: every attempt at its
 // limit (storeOpenAttempt), and every wait between two of them as bootprobe.Run waits it
@@ -231,8 +232,7 @@ type overrides struct {
 	// none. With the Agent Sandbox runtime, the probe is always the real one.
 	probe func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error)
 	// storeOpenRetry is the policy of the boot's attempts to open the store; nil is the production
-	// storeOpenRetry. A test of the ten attempts shortens the waits between them, so it waits out
-	// milliseconds rather than 95 s.
+	// storeOpenRetry. A test of the ten attempts shortens the waits between them to milliseconds.
 	storeOpenRetry *bootprobe.Retry
 	// workflowTokens replaces the GitHub App token manager in a workflow integration test. The
 	// production daemon always mints through appauth.New.
@@ -481,7 +481,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 
 	// The store opens on ctx, outside the budget the cluster check spent: a connection error the
-	// next attempt can clear (store.OpenRetryable) is tried again within storeOpenRetry, each
+	// next attempt can clear (fault.StoreOpen) is tried again within storeOpenRetry, each
 	// attempt bounded by storeOpenAttempt, and a stop ends the attempts at once. The steps after
 	// the open get a budget of their own.
 	openRetry := storeOpenRetry
@@ -492,12 +492,14 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		"attempts", openRetry.Attempts, "attemptLimit", storeOpenAttempt.String(), "firstWait", openRetry.Initial.String(),
 		"longestWait", openRetry.Max.String(), "longestTotal", storeOpenLongest(openRetry).String())
 	var st *store.Store
+	var openFault *fault.Error
 	err = bootprobe.Run(store.WithTransactionTracking(ctx), "Postgres store", openRetry, log,
 		readinessAttempt(func(attempt context.Context) error {
 			var err error
 			st, err = store.Open(attempt, cfg.PostgresDSN)
+			openFault = fault.Postgres(fault.StoreOpen, err)
 			return err
-		}, storeOpenAttempt, store.OpenRetryable))
+		}, storeOpenAttempt, func(error) bool { return openFault.Class == fault.Transient }))
 	if err != nil {
 		if st != nil {
 			// The stop came as the attempt that opened the store returned.
@@ -506,6 +508,12 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		if ctx.Err() != nil {
 			log.Info("legion daemon stopped before it opened its store", "project", cfg.Project)
 			return nil
+		}
+		if openFault != nil {
+			log.Error("daemon: could not open the store", "boundary", openFault.Boundary,
+				"class", openFault.Class.String(), "code", openFault.Code, "error", err)
+			return fmt.Errorf("%w [%s/%s: %s (%s)]", err,
+				openFault.Boundary, openFault.Op, openFault.Class, openFault.Code)
 		}
 		return err
 	}
@@ -800,7 +808,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// what it still refuses loud. reconcile's own Postgres transaction is judged by neither: a
 		// design choice, not an inability to tell its failures apart from NATS's or Dispatch's — the
 		// start judges a Postgres it cannot reach earlier, where it opens the store: it tries again
-		// a connection error the next attempt can clear and refuses the rest (store.OpenRetryable,
+		// a connection error the next attempt can clear and refuses the rest (fault.StoreOpen,
 		// TestRunOpensItsStoreOnTheThirdAttemptAfterTwoResets,
 		// TestRunExitsAtOnceWhenPostgresRefusesThePassword,
 		// TestRunRefusesAnUnreachablePostgresByHostAndNotByPassword).

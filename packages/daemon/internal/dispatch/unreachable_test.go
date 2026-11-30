@@ -57,7 +57,7 @@ func TestUnreachableClassifiesEachErrorShape(t *testing.T) {
 }
 
 // transportFailure's five shapes, each reproduced against a real server rather than a synthetic
-// error: a certificate the client does not trust, a TLS alert (tlsalert.In reads one on the
+// error: a certificate the client does not trust, a TLS alert (fault.TLSAlert reads one on the
 // handshake or on a later record alike; this row's ends the handshake), an https:// URL pointed
 // at a plain-HTTP port, and an https:// URL pointed at a port that answers in neither TLS nor
 // HTTP/1.x all stay loud refusals no wait fixes, each one TransportRefusal reads; a dial the

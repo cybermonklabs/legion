@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/puddle/v2"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -341,7 +341,7 @@ func ReadOnly[T any](ctx context.Context, pool TxPool, what string, read func(ct
 //     The outcome read's own transaction has no such grace (readOutcome).
 //   - A commit that succeeded runs the hooks, in order, on this goroutine.
 //   - A commit the server answered as not committed (an ERROR, or a ROLLBACK) returns its error,
-//     and so does one that never reached the server (commitErrorKind). No hook runs.
+//     and so does one that never reached the server (fault.TransactCommitReply). No hook runs.
 //   - Any other failure lost the reply, and the server may have committed. A transaction that
 //     wrote nothing holds the same rows either way, so its hooks run. Otherwise the store is asked
 //     on a fresh connection, under a hold mark of its own, for at most outcomeReadBound
@@ -402,7 +402,7 @@ func TransactWith(ctx context.Context, pool TxPool, options pgx.TxOptions, write
 	case err == nil:
 		runHooks(scope.hooks)
 		return nil
-	case commitErrorKind(err) != commitAmbiguous:
+	case fault.TransactCommitReply(err) != fault.CommitAmbiguous:
 		return err
 	default:
 		return settleLostReply(ctx, pool, xid, scope.hooks, err)
@@ -579,45 +579,6 @@ func runHooks(hooks []func()) {
 	}
 }
 
-// commitError is what a failed commit says of whether the server committed.
-type commitError int
-
-const (
-	commitAmbiguous commitError = iota // the server may or may not have committed: read the outcome
-	commitAnswered                     // the server answered that the transaction did not commit
-	commitUnsent                       // nothing reached the server
-)
-
-// commitErrorKind sorts a failed commit's error. The server's answer that the transaction did not
-// commit is a ROLLBACK tag (pgx.ErrTxCommitRollback) or an ERROR, read from the unlocalized
-// severity where the server sends one. A FATAL or a PANIC is also a *pgconn.PgError, which pgx
-// returns for a server that ends the connection: it says that the connection ended, not whether
-// the transaction committed, so it is ambiguous, as is every error but one pgx marks as sent
-// nothing (pgconn.SafeToRetry).
-func commitErrorKind(err error) commitError {
-	switch {
-	case errors.Is(err, pgx.ErrTxCommitRollback), answeredError(err):
-		return commitAnswered
-	case pgconn.SafeToRetry(err):
-		return commitUnsent
-	default:
-		return commitAmbiguous
-	}
-}
-
-// answeredError reports whether err is the server's ERROR answer.
-func answeredError(err error) bool {
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) {
-		return false
-	}
-	severity := pgErr.SeverityUnlocalized
-	if severity == "" {
-		severity = pgErr.Severity
-	}
-	return severity == "ERROR"
-}
-
 // outcome is what the store says of a transaction whose commit's reply was lost.
 type outcome int
 
@@ -735,16 +696,20 @@ func runWatchedHooks(log *slog.Logger, xid string, hooks []func()) {
 
 // transactUntilCommitted runs write in Transact until one run commits, and returns nil then. A run
 // whose outcome is unknown is waited for (pollOutcome) and taken as that outcome. A run that did
-// not commit runs again after outcomeRetryFirst, the wait doubling up to outcomeRetryMax, only when
-// its failure passes (retryable); any other error, a definite error of write included, is
-// returned at once. When ctx ends first, or the pool closes while it waits for an outcome, it
+// not commit runs again on fault.Backoff only when the Transact policy calls the failure
+// transient. Any other error, a definite error of write included, is returned at once.
+// When ctx ends first, or the pool closes while it waits for an outcome, it
 // returns the last run's error, so a run whose outcome is still unknown answers
 // ErrCommitOutcomeUnknown. write must be safe to run again after a run that did not commit.
 //
 // A run whose outcome was unknown and that the store then says committed returns nil while its
 // hooks are the watcher's (watchOutcome), which may run them after transactUntilCommitted returns.
 func transactUntilCommitted(ctx context.Context, pool TxPool, write func(ctx context.Context, tx pgx.Tx) error) error {
-	for wait := outcomeRetryFirst; ; wait = min(2*wait, outcomeRetryMax) {
+	return transactUntilCommittedOn(ctx, pool, write, waitToRetryTransaction)
+}
+
+func transactUntilCommittedOn(ctx context.Context, pool TxPool, write func(context.Context, pgx.Tx) error, wait func(context.Context, time.Duration) bool) error {
+	for attempt := 0; ; attempt++ {
 		err := Transact(ctx, pool, write)
 		if err == nil {
 			return nil
@@ -758,41 +723,35 @@ func transactUntilCommitted(ctx context.Context, pool TxPool, write func(ctx con
 			case outcomeUnknown:
 				return err
 			}
-		case !retryable(err):
+		case transactFault(err).Class != fault.Transient:
 			return err
 		}
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
+		if !wait(ctx, fault.Backoff(attempt)) {
 			return err
-		case <-timer.C:
 		}
 	}
 }
 
-// retryable reports whether a run that did not commit failed for a reason that passes, so its
-// write is worth running again: the store said a run whose reply was lost did not commit
-// (notCommittedError), nothing reached the server (pgconn.SafeToRetry), or the server refused the
-// run for a reason of its own state: a connection failure (class 08), a serialization failure or
-// a deadlock (class 40), too few resources (class 53), or a server stopping or starting (57P01,
-// 57P02, 57P03). A definite error of the write, ErrNestedAcquire and every other answer are not.
-func retryable(err error) bool {
-	var notCommitted *notCommittedError
-	if errors.As(err, &notCommitted) || pgconn.SafeToRetry(err) {
-		return true
-	}
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) {
+func waitToRetryTransaction(ctx context.Context, delay time.Duration) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
 		return false
-	}
-	switch pgErr.Code[:min(2, len(pgErr.Code))] {
-	case "08", "40", "53":
+	case <-timer.C:
 		return true
 	}
-	switch pgErr.Code {
-	case "57P01", "57P02", "57P03":
-		return true
+}
+
+// transactFault passes the store's own transaction evidence to the policy.
+func transactFault(err error) *fault.Error {
+	var notCommitted *notCommittedError
+	code := ""
+	switch {
+	case errors.As(err, &notCommitted):
+		code = fault.NotCommitted
+	case errors.Is(err, ErrNestedAcquire):
+		code = fault.NestedAcquire
 	}
-	return false
+	return fault.PostgresCode(fault.Transact, code, err)
 }

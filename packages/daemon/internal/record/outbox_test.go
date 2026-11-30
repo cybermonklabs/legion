@@ -1637,23 +1637,6 @@ func TestACarriedCatchUpIsPublishedWithCarriedTrue(t *testing.T) {
 	}
 }
 
-// A row's backoff after a failed run is one second, doubled at each attempt before it, and stops
-// doubling at 64 seconds, RetryBackoffMost; a count below zero, which RetryOutbox never writes,
-// waits as no attempt does. The daemon's outbox and the store's tests read this one rule.
-func TestARowsBackoffDoublesFromOneSecondUpToSixtyFourSeconds(t *testing.T) {
-	for attempts, want := range map[int]time.Duration{
-		-1: time.Second, 0: time.Second, 1: 2 * time.Second, 2: 4 * time.Second, 5: 32 * time.Second,
-		6: 64 * time.Second, 7: 64 * time.Second, 40: 64 * time.Second,
-	} {
-		if got := RetryBackoff(attempts); got != want {
-			t.Errorf("RetryBackoff(%d) = %s, want %s", attempts, got, want)
-		}
-	}
-	if RetryBackoffMost != 64*time.Second {
-		t.Errorf("RetryBackoffMost = %s, want 64s, the backoff of every count past six", RetryBackoffMost)
-	}
-}
-
 // A merge forward holds a role while it waits to land (dispatch://INFRA-2746 R1, the fifth term
 // of what a claim owes): the ask is the open ask of the head the pull request stands at
 // (OpenMergeForward: of that head, not landed, on a pull request that is open), its asked role

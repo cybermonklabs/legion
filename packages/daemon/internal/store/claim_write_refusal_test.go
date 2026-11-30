@@ -19,9 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// wantRefusedRow asserts err is a refusal the store made itself, in Go, under rule: an error of
-// supervise's refusal type (supervise.RowRefusedError), which supervise's rule reads as refused
-// (supervise.SortClaimWriteFailure), so the machine neither owes the write nor makes it again.
+// wantRefusedRow asserts err is a refusal the store made itself before sending a statement.
 func wantRefusedRow(t *testing.T, err error, rule string) {
 	t.Helper()
 	if err == nil {
@@ -33,9 +31,6 @@ func wantRefusedRow(t *testing.T, err error, rule string) {
 	}
 	if refusal.Rule != rule {
 		t.Fatalf("the refusal carries rule %q, want %q: %v", refusal.Rule, rule, err)
-	}
-	if got := supervise.SortClaimWriteFailure(err); got != supervise.WriteRefused {
-		t.Fatalf("the rule sorts the store's own refusal %v as %v, want refused", err, got)
 	}
 }
 
@@ -200,16 +195,11 @@ func readOnlyStore(t *testing.T, st *Store) *Store {
 	return readOnly
 }
 
-// The refusals the pod's own Postgres gives a claim write are sorted by supervise's rule as the
-// rule says: a CHECK the claim's row breaks (23514) and a unique index two claims share (23505) are
-// the server judging the row, and are refused, with the constraint the server names; a server a
-// failover left read-only (25006), a column and a table a binary ahead of its migration names
-// (42703, 42P01), are the database and the schema rather than the row, and are owed. An integer
-// past its column is refused by the store itself, before the statement, so pgx's own refusal of the
-// value is never what the rule reads.
+// The real store's failed writes preserve the server's SQLSTATE and constraint.
+// An integer past its column is refused by the store before it sends a statement.
 //
 // The rows run in order on one database: the last two take the column and then the table away.
-func TestTheServersRefusalsOfAClaimWriteAreSortedByTheRule(t *testing.T) {
+func TestTheStorePreservesTheServersRefusalOfAClaimWrite(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -220,7 +210,6 @@ func TestTheServersRefusalsOfAClaimWriteAreSortedByTheRule(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		write      func(t *testing.T) error
-		want       supervise.WriteFailure
 		sqlstate   string
 		constraint string
 	}{
@@ -231,7 +220,7 @@ func TestTheServersRefusalsOfAClaimWriteAreSortedByTheRule(t *testing.T) {
 				c.State = "napping"
 				return st.PutClaim(ctx, c)
 			},
-			want: supervise.WriteRefused, sqlstate: "23514", constraint: "claims_state_check",
+			sqlstate: "23514", constraint: "claims_state_check",
 		},
 		{
 			name: "a boot token hash another claim carries",
@@ -240,7 +229,7 @@ func TestTheServersRefusalsOfAClaimWriteAreSortedByTheRule(t *testing.T) {
 				c.Role, c.BootTokenHash = claim.RoleTester, seeded.BootTokenHash
 				return st.PutClaim(ctx, c)
 			},
-			want: supervise.WriteRefused, sqlstate: "23505", constraint: "claims_boot_token_hash",
+			sqlstate: "23505", constraint: "claims_boot_token_hash",
 		},
 		{
 			name: "a server a failover left read-only",
@@ -249,7 +238,7 @@ func TestTheServersRefusalsOfAClaimWriteAreSortedByTheRule(t *testing.T) {
 				c.State = supervise.StateWorking
 				return readOnlyStore(t, st).PutClaim(ctx, c)
 			},
-			want: supervise.WriteOwed, sqlstate: "25006",
+			sqlstate: "25006",
 		},
 		{
 			name: "an integer past its column",
@@ -258,7 +247,6 @@ func TestTheServersRefusalsOfAClaimWriteAreSortedByTheRule(t *testing.T) {
 				c.Budgets.LaunchFailures = math.MaxInt32 + 1
 				return st.PutClaim(ctx, c)
 			},
-			want: supervise.WriteRefused,
 		},
 		{
 			name: "a column the schema has not got",
@@ -268,7 +256,7 @@ func TestTheServersRefusalsOfAClaimWriteAreSortedByTheRule(t *testing.T) {
 				}
 				return st.PutClaim(ctx, seeded)
 			},
-			want: supervise.WriteOwed, sqlstate: "42703",
+			sqlstate: "42703",
 		},
 		{
 			name: "a table the schema has not got",
@@ -278,16 +266,13 @@ func TestTheServersRefusalsOfAClaimWriteAreSortedByTheRule(t *testing.T) {
 				}
 				return st.PutDelivery(ctx, seeded.Token, supervise.Delivery{ID: "delivery-1", Task: "test it", QueuedAt: at(1)})
 			},
-			want: supervise.WriteOwed, sqlstate: "42P01",
+			sqlstate: "42P01",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := tc.write(t)
 			if err == nil {
 				t.Fatal("the write landed, want the server's refusal")
-			}
-			if got := supervise.SortClaimWriteFailure(err); got != tc.want {
-				t.Fatalf("the rule sorts %v as %v, want %v", err, got, tc.want)
 			}
 			if tc.sqlstate == "" {
 				wantRefusedRow(t, err, supervise.RuleInt4Fit)

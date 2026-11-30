@@ -143,7 +143,7 @@ func (m *Machine) recorded(ctx context.Context, err error) {
 		m.act(ctx, after)
 	case errors.Is(err, errWritesWait):
 		m.holdAfterRecord(after)
-	case SortClaimWriteFailure(err) == WriteOwed:
+	case writeFailureOf(err) == WriteOwed:
 		m.actOnHeld(ctx)
 		m.act(ctx, after)
 	}

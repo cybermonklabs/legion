@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -108,7 +109,7 @@ func TestTheSetBackSequenceWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) 
 		}
 		state := retryState{attempts: q.attempts, nextAt: stopped, lastError: q.lastError}
 		for attempt := range q.attempts {
-			state.nextAt = state.nextAt.Add(record.RetryBackoff(attempt))
+			state.nextAt = state.nextAt.Add(fault.Backoff(attempt))
 		}
 		if err := store.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ($1, $2, $3, $4, $5, $6) returning id`, string(row.Kind), row.Issue, row.Payload, state.attempts, state.nextAt, state.lastError).Scan(&ids[i]); err != nil {

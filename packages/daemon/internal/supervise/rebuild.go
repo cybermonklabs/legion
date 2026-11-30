@@ -50,7 +50,7 @@ func (m *Machine) refused() error {
 
 // withheld is the answer of a claim write the machine does not send to the store, nil for one it
 // sends: the refusal the decision met (refused), and, in the window after a read of the row that
-// landed (writesWait), errWritesWait. The rule owes that one (SortClaimWriteFailure), so the
+// landed (writesWait), errWritesWait. The policy owes that one (fault.ClaimWrite), so the
 // decision goes on over memory as it stands, and the first decision after the window makes the
 // write (repair). Every claim write asks it first: the writes through writeClaim, revive's
 // admission and ReleaseNames' release.
@@ -64,8 +64,8 @@ func (m *Machine) withheld() error {
 	return nil
 }
 
-// writeClaim is write for a claim write (SortClaimWriteFailure names the seven): a write withheld
-// answers is not made, and every other is made as write makes it.
+// writeClaim is write for a claim write. It skips a write that withheld answers and makes every
+// other write as write does.
 func (m *Machine) writeClaim(ctx context.Context, call func(context.Context) error) error {
 	if err := m.withheld(); err != nil {
 		return err

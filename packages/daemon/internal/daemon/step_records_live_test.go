@@ -38,6 +38,7 @@ import (
 
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -149,9 +150,9 @@ func (l *stepRecordsLive) outage() {
 	l.note("Dispatch started again on the same database and port")
 	want := []stepWant{stepRecordsTen[6], stepRecordsTen[7], stepRecordsTen[8], stepRecordsTen[9]}
 	// A row Dispatch refused while it was stopped waits out its backoff, at most
-	// record.RetryBackoffMost, before it runs again, and the sweep finds a lease that lapsed within
+	// the cap of fault.Backoff, before it runs again, and the sweep finds a lease that lapsed within
 	// one more lease.
-	within := record.RetryBackoffMost + outboxLease
+	within := fault.BackoffMost + outboxLease
 	started := time.Now()
 	var last error
 	var lines []stepLine

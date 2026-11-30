@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -681,10 +682,10 @@ func (r *leftRig) releases() {
 }
 
 // later moves the rig's clock past the longest backoff a waiting release takes
-// (record.RetryBackoffMost) and runs every release due then.
+// (the cap of fault.Backoff) and runs every release due then.
 func (r *leftRig) later() {
 	r.t.Helper()
-	r.clock.advance(record.RetryBackoffMost + time.Second)
+	r.clock.advance(fault.BackoffMost + time.Second)
 	r.releases()
 }
 

@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 // pi-envoy writes a roleClaimEntry for a successful claim unless the session is stopping or
@@ -271,7 +273,7 @@ func Titles(ctx context.Context, conn *Conn) ([]Titled, error) {
 		}
 		return finishRow()
 	})
-	if isUndefinedTable(err) {
+	if err != nil && fault.Postgres(fault.SessionStoreRepair, err).Class == fault.Gone {
 		return nil, nil
 	}
 	if err != nil {

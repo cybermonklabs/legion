@@ -27,7 +27,6 @@ package ompsessions
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -43,6 +42,8 @@ import (
 
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/pgdsn"
+
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 // Oh My Pi's two session-storage variables (session-storage-config.ts): StorageVariable set to
@@ -82,15 +83,6 @@ const tries = 4
 // Terminate is one short message, so a socket that takes longer has a peer that stopped reading,
 // and pgx closes the socket all the same once the bound ends.
 const closeBound = 5 * time.Second
-
-// The SQLSTATEs with which a server connection the client cannot repair answers a statement: a
-// read-only session, which Cloud SQL's cloudsql_session_read_only = locked leaves and no statement
-// undoes, and a role, or a session authorization, another client left that lacks a right the
-// statement needs.
-const (
-	readOnlySQLTransaction = "25006"
-	insufficientPrivilege  = "42501"
-)
 
 // readOnlyCheck is the first statement of a write's work (inTransaction): the value
 // default_transaction_read_only takes when the session resets it, which is the login's or the
@@ -353,7 +345,7 @@ const (
 // stage that met no error the try goes on, but for the read-only default, which rolls back. After
 // one that failed: a context that ended closes the connection; a refused reopen is returned; an
 // error once COMMIT was sent closes the connection and is returned; a failure on a connection the
-// client cannot repair (repairless) is tried again, and on the last try given up; and any other
+// client cannot repair is tried again, and on the last try given up; and any other
 // error rolls back.
 func decide(s step) verdict {
 	if s.at == atStart {
@@ -378,7 +370,7 @@ func decide(s step) verdict {
 		return refuse
 	case s.at == atCommit:
 		return closeAndReturn
-	case !repairless(s):
+	case s.at != atOpening && !s.closed && fault.Postgres(fault.SessionStoreRepair, s.err).Class != fault.Permanent:
 		return rollBack
 	case s.try >= tries:
 		return giveUp
@@ -386,34 +378,10 @@ func decide(s step) verdict {
 	return tryAgain
 }
 
-// repairless reports whether s, a stage before COMMIT that failed, met a server connection the
-// client cannot repair: one that refused the opening, with any error; one that ended, which pgx
-// closed, or which the server ended with a FATAL or PANIC error; or one that answered 25006 or
-// 42501. An error on a connection still open with no such server error is fn's own refusal (a
-// *MovedError), a row the statement did not find, or a value it could not read, and is no fault of
-// the connection.
-func repairless(s step) bool {
-	if s.at == atOpening || s.closed {
-		return true
-	}
-	var pgErr *pgconn.PgError
-	if !errors.As(s.err, &pgErr) {
-		return false
-	}
-	return fatal(pgErr) || pgErr.Code == readOnlySQLTransaction || pgErr.Code == insufficientPrivilege
-}
-
-// fatal reports whether pgErr is an error with which the server ends the connection: FATAL or
-// PANIC.
-func fatal(pgErr *pgconn.PgError) bool {
-	severity := cmp.Or(pgErr.SeverityUnlocalized, pgErr.Severity)
-	return severity == "FATAL" || severity == "PANIC"
-}
-
 // stepError is an error of one of inTransaction's own steps: the reopen, the opening, the
 // read-only check, COMMIT, the bound, or a context that ended. Its text names the SQLSTATE and
 // keeps the server's message where the server gave one, and it does not unwrap to the server's
-// error, so a caller that reads an SQLSTATE (isUndefinedTable's 42P01) reads it only from a
+// error, so the SessionStoreRepair policy sees a missing table only when it comes from a
 // statement of its own fn. It unwraps to the context's error alone, where the context ended, so
 // errors.Is finds that.
 type stepError struct {
@@ -441,7 +409,7 @@ func bounded(err error) error {
 	what := fmt.Sprintf("the transaction failed on each of its %d tries, each on a connection the client then closed: ", tries)
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
-		return failed(what+"the last failed with SQLSTATE "+pgErr.Code, err, nil)
+		return failed(what+"the last failed with SQLSTATE "+fault.SQLState(err), err, nil)
 	}
 	return failed(what+"the server ended the last one's connection and gave no SQLSTATE", err, nil)
 }
@@ -455,13 +423,12 @@ func bounded(err error) error {
 // error, whether the transaction committed is not known. Either way the client runs it no more
 // (decide).
 func commitFailed(err error, closed bool) error {
-	var pgErr *pgconn.PgError
 	switch {
 	case errors.Is(err, pgx.ErrTxCommitRollback):
 		return failed("the server refused COMMIT, answering it with ROLLBACK, so the transaction did not commit, "+
 			"and the client runs it no more", err, nil)
-	case !closed && errors.As(err, &pgErr) && !fatal(pgErr):
-		return failed("the server refused COMMIT with SQLSTATE "+pgErr.Code+", so the transaction did not commit, "+
+	case fault.SessionCommitAnswered(err, closed):
+		return failed("the server refused COMMIT with SQLSTATE "+fault.SQLState(err)+", so the transaction did not commit, "+
 			"and the client runs it no more", err, nil)
 	}
 	return failed("COMMIT was sent, and the connection ended or the server refused it, so whether the "+
@@ -522,9 +489,6 @@ func CreateTables(ctx context.Context, conn *Conn) error {
 	}
 	return nil
 }
-
-// undefinedTable is Postgres's SQLSTATE for a relation that does not exist.
-const undefinedTable = "42P01"
 
 // ReadDSN is the connection URL a DSN file holds, trimmed as Oh My Pi trims it. Every caller reads
 // the session database's: Connect, which opens it, and the launcher's own resume lookup
@@ -627,7 +591,7 @@ func Written(ctx context.Context, conn *Conn, path string) (at time.Time, ok boo
 		mtime = 0
 		return p.queryRow(ctx, "SELECT mtime_ms FROM public.omp_session_files WHERE path = $1", path).Scan(&mtime)
 	})
-	if isUndefinedTable(err) || errors.Is(err, pgx.ErrNoRows) {
+	if err != nil && (fault.Postgres(fault.SessionStoreRepair, err).Class == fault.Gone || errors.Is(err, pgx.ErrNoRows)) {
 		return time.Time{}, false, nil
 	}
 	if err != nil {
@@ -655,7 +619,7 @@ func FindByID(ctx context.Context, conn *Conn, id string) (path string, found bo
 			"SELECT path FROM public.omp_session_files WHERE right(path, $1) = $2 ORDER BY mtime_ms DESC, path ASC LIMIT 1",
 			utf8.RuneCountInString(suffix), suffix).Scan(&path)
 	})
-	if isUndefinedTable(err) || errors.Is(err, pgx.ErrNoRows) {
+	if err != nil && (fault.Postgres(fault.SessionStoreRepair, err).Class == fault.Gone || errors.Is(err, pgx.ErrNoRows)) {
 		return "", false, nil
 	}
 	if err != nil {
@@ -694,7 +658,7 @@ func Read(ctx context.Context, conn *Conn, path string) (content []byte, ok bool
 		}
 		return rows.Err()
 	})
-	if isUndefinedTable(err) {
+	if err != nil && fault.Postgres(fault.SessionStoreRepair, err).Class == fault.Gone {
 		return nil, false, nil
 	}
 	if err != nil {
@@ -912,9 +876,4 @@ func write(ctx context.Context, conn *Conn, path string, saved int64, apply func
 		return fmt.Errorf("write session %s: %w", path, err)
 	}
 	return nil
-}
-
-func isUndefinedTable(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == undefinedTable
 }
