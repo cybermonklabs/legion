@@ -409,6 +409,11 @@ The rules a row follows:
   `bun run gen` in `pmdoc/gen` (`pmdoc/doc.go`), never a string in a spec.
 - A real-stack row takes `@pr`, the pull-request lane's tag, only with a `// @pr: <why>` line
   beside it.
+- A row whose next act sends the request a `page.route` answers adds that route before the load
+  of the page, not between the load and that act. A route first added to a page already loaded
+  can miss a request the page sends straight after it, which then reaches Dispatch: the
+  refused-priority row of `e2e/keyboard-issue.e2e.ts` and the refused Move of
+  `e2e/table-controls.e2e.ts` each lost their refusal so.
 - In an Inbox test, move focus and the pointer off a row before you expect it to leave the list:
   the Inbox keeps the row under the reader's hand drawn (`ViewportAnchor`, `heldRow`), and
   `.check()` and `.click()` leave the pointer on it.
