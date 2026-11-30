@@ -142,6 +142,9 @@ func describeApproval(read approvalRead) string {
 	if approval.Reason != nil {
 		described += fmt.Sprintf(", reason %q", *approval.Reason)
 	}
+	if approval.CarriesVersion != nil {
+		described += fmt.Sprintf(", carrying version %d", *approval.CarriesVersion)
+	}
 	return described
 }
 
@@ -252,7 +255,8 @@ func TestAReopenCarriesAnApprovalToTheApprovedTextAClosedSettlementWroteBack(t *
 	carried := read.Approval
 	if carried == nil || carried.State != "approved" || carried.LatestVersion != closed || carried.Version == nil || *carried.Version != closed ||
 		carried.By == nil || carried.By.ID != "alice" || carried.Reason == nil ||
-		!strings.HasPrefix(*carried.Reason, fmt.Sprintf("Carried forward from the approval of version %d:", approved.Version)) {
+		!strings.HasPrefix(*carried.Reason, fmt.Sprintf("Carried forward from the approval of version %d:", approved.Version)) ||
+		carried.CarriesVersion == nil || *carried.CarriesVersion != approved.Version {
 		t.Fatalf("approval after the reopen = %s, want approved at version %d by alice, carried from her approval of version %d",
 			describeApproval(read), closed, approved.Version)
 	}
@@ -817,10 +821,11 @@ func TestAReopenCarriesAnApprovalOnlyOverTheAsksTheCloseWithdrew(t *testing.T) {
 			}
 			if test.carries {
 				if read.Approval.State != "approved" || *read.Approval.Version != reopened || read.Approval.Reason == nil ||
-					!strings.HasPrefix(*read.Approval.Reason, fmt.Sprintf("Carried forward from the approval of version %d:", closed)) {
+					!strings.HasPrefix(*read.Approval.Reason, fmt.Sprintf("Carried forward from the approval of version %d:", closed)) ||
+					read.Approval.CarriesVersion == nil || *read.Approval.CarriesVersion != closed {
 					t.Fatalf("the spec's approval = %s, want approved at version %d, carried from alice's approval of version %d", describeApproval(read), reopened, closed)
 				}
-			} else if read.Approval.State != "stale" || *read.Approval.Version != closed {
+			} else if read.Approval.State != "stale" || *read.Approval.Version != closed || read.Approval.CarriesVersion != nil {
 				t.Fatalf("the spec's approval = %s, want alice's approval of version %d standing stale: version %d asks a question her approval never covered",
 					describeApproval(read), closed, reopened)
 			}
@@ -880,8 +885,10 @@ func TestAReopenCarriesAnApprovalOfAClosedVersionAnotherRendererVersionStored(t 
 	read := readApproval(t, handler, c.spec)
 	want := fmt.Sprintf("Carried forward from the approval of version %d: this version's text is that version's, with the questions it showed resolved open again.", closed)
 	if carried := read.Approval; carried == nil || carried.State != "approved" || carried.LatestVersion != reopened || carried.Version == nil || *carried.Version != reopened ||
-		carried.By == nil || carried.By.ID != "alice" || carried.Reason == nil || *carried.Reason != want {
-		t.Fatalf("the spec's approval after the reopen's settlement = %s, want approved by alice at version %d with the reason %q", describeApproval(read), reopened, want)
+		carried.By == nil || carried.By.ID != "alice" || carried.Reason == nil || *carried.Reason != want ||
+		carried.CarriesVersion == nil || *carried.CarriesVersion != closed {
+		t.Fatalf("the spec's approval after the reopen's settlement = %s, want approved by alice at version %d with the reason %q, carrying version %d",
+			describeApproval(read), reopened, want, closed)
 	}
 }
 

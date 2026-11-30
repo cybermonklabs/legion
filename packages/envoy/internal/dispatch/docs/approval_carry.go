@@ -10,7 +10,6 @@ import (
 	"maps"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -116,9 +115,13 @@ import (
 // nothing either.
 
 // CarriedReviewReasonPrefix opens the reason of every review Dispatch carries forward to a later
-// version, and is what tells such a review from one a person wrote on the version it names: the
-// number that follows it is the version the person approved. The Legion daemon reads the same
-// words from its own module (intake.CarriedApprovalReasonPrefix), which no import can share.
+// version: the number that follows it is the version the person approved. The reason is for a
+// reader, and no code of Dispatch tells a carry by it: a person's own reason can hold the same
+// words, so the carry is recorded on the review itself (carries_version, writeCarriedReview). The
+// rule of migration 20261130181700 spells the three sentences as the releases before
+// carries_version wrote them, for the rows only those releases write, so a change of their words
+// here changes no row. The Legion daemon reads the same words from its own module
+// (intake.CarriedApprovalReasonPrefix), which no import can share.
 const CarriedReviewReasonPrefix = "Carried forward from the approval of version "
 
 // carryReason is the reason a carried review records, naming the approval it follows.
@@ -128,33 +131,9 @@ const carryReason = CarriedReviewReasonPrefix + "%d: the answer to a decision bl
 // naming the approval it follows.
 const restoreReason = CarriedReviewReasonPrefix + "%d: this version's text is that version's, unchanged."
 
-// CarriedFromVersion reads the version a carried review's reason names, out of the sentence
-// carryReason and restoreReason write, and reports false for every reason a person wrote. It
-// stands beside the two sentences because a reader that took a carried review for a person's
-// own would quote Dispatch's own words back as the reviewer's, and nothing would report it: the
-// writer and its reader are changed together here. A reason that opens with the prefix but
-// names no number there is read as a person's, since the number is all such a line would say.
-// The Legion daemon reads the same sentence in its own module, which no import can share.
-func CarriedFromVersion(reason string) (int, bool) {
-	rest, found := strings.CutPrefix(reason, CarriedReviewReasonPrefix)
-	if !found {
-		return 0, false
-	}
-	digits, _, found := strings.Cut(rest, ":")
-	if !found {
-		return 0, false
-	}
-	version, err := strconv.Atoi(digits)
-	if err != nil || version < 1 {
-		return 0, false
-	}
-	return version, true
-}
-
 // reopenReason is the reason a review carried to a version holding the approved text with
 // questions open again records (reopenedApproval), naming the approval it follows. Like the two
-// above it, it is written from CarriedReviewReasonPrefix rather than spelling that opening
-// itself, so the sentence and its reader (CarriedFromVersion) cannot drift apart.
+// above it, it is written from CarriedReviewReasonPrefix rather than spelling that opening itself.
 const reopenReason = CarriedReviewReasonPrefix + "%d: this version's text is that version's, with the questions it showed resolved open again."
 
 // FormGate is the form gate of The Spec (R49) as a carry asks it: whether the approval the carry
@@ -481,10 +460,15 @@ func withOpenBlocksResolved(node *pmdoc.Node, blocks map[string]model.Ask) *pmdo
 // the kind of the review it carries, since it is that review's approval it follows: a plan version
 // restored to the text its plan review approved stays approved by that plan review, not by the
 // session that wrote the version (ReviewKindPlanReview). A row read from artifact_reviews always
-// names its kind, and a review that names none is a person's, as the column's default says. It
-// holds no document service: every write it makes is a package function over tx and the broker,
-// which is what the restore's own caller outside this package holds (CarryRestoredApproval), and
-// its review's warning goes to logger, the carrying service's (queueReview).
+// names its kind, and a review that names none is a person's, as the column's default says. The
+// carry also records the version of the review it carries (carries_version, review.Version, which
+// reason names too), the one mark that tells Dispatch's carry from a review the person gave: this
+// release sets it here alone (QueueReview's carriesVersion), and a row the release before writes
+// takes it from the insert trigger of migration 20261130181700, by the rule that reads that
+// release's carries. It holds no document service: every write it makes is a package function
+// over tx and the broker, which is what the restore's own caller outside this package holds
+// (CarryRestoredApproval), and its review's warning goes to logger, the carrying service's
+// (queueReview).
 // Every kind of carry writes here, so the form gate judges the approval first - this version, and
 // each other document of the open request the carried review is given against - and an approval
 // that breaks the form carries nothing, and nothing is written or queued in anyone's name. With
@@ -543,8 +527,9 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 	// The carried review keeps the kind of the review it follows, which QueueReview writes into
 	// the row; a review read from a row that names no kind is a person's.
 	kind := cmp.Or(review.Kind, ReviewKindPerson)
+	carries := review.Version
 	if err := write(ctx, tx, func(b *store.WriteBatch) error {
-		return queueReview(logger, b, broker, artifact, number, "approved", kind, review.Actor, &reason, askID, func(_ model.ArtifactReview, event model.Event) {
+		return queueReview(logger, b, broker, artifact, number, "approved", kind, review.Actor, &reason, askID, &carries, func(_ model.ArtifactReview, event model.Event) {
 			sink(event)
 		})
 	}); err != nil {
@@ -562,13 +547,14 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 	// whole transaction, and the insert runs in tx, so the two are one value: a reader before the
 	// write phase names the carry at the time the stored row carries.
 	return recordPendingReview(ctx, tx, artifactID, model.ArtifactReview{
-		ArtifactID: artifactID,
-		Version:    number,
-		State:      "approved",
-		Kind:       kind,
-		Actor:      review.Actor,
-		Reason:     &reason,
-		AskID:      askID,
+		ArtifactID:     artifactID,
+		Version:        number,
+		State:          "approved",
+		Kind:           kind,
+		CarriesVersion: &carries,
+		Actor:          review.Actor,
+		Reason:         &reason,
+		AskID:          askID,
 	})
 }
 
