@@ -12,9 +12,14 @@ import {
 import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { AskApproval, AskRead, InboxRow } from "../../api/types";
+import type { AskApproval, AskApprovalDocument, AskRead, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { borderDefault, textMutedOnSurface } from "../../theme/classes";
+import {
+  activeTabIndicatorBorder,
+  activeTabIndicatorText,
+  borderDefault,
+  textMutedOnSurface,
+} from "../../theme/classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import { getAskThread } from "../ask-body/ask-writes";
 import { EarlierApproval } from "../ask-body/EarlierApproval";
@@ -220,16 +225,66 @@ function useMarkedBlocks(content: RefObject<HTMLDivElement | null>): number {
 
 /** The line over an approval's document that says what is marked in it (dispatch://INFRA-6758;
  *  the design's Part 2, 9.6 row 3): how many blocks changed since the version a person last
- *  approved, and who approved it, or that nothing is marked because no earlier version was. */
-function MarkingLine({ approval, marked }: { approval: AskApproval; marked: number }): ReactNode {
+ *  approved, and who approved it where the request names them, or that nothing is marked
+ *  because no earlier version was approved. */
+function MarkingLine({
+  approved,
+  marked,
+  name,
+}: {
+  approved: { by?: NonNullable<AskApproval["approved"]>["by"]; version: number } | undefined;
+  marked: number;
+  name: string;
+}): ReactNode {
   const agentText = useAgentText();
-  const { approved } = approval;
+  const changes = `${marked} ${marked === 1 ? "change" : "changes"} since v${approved?.version}`;
   return (
     <p className={`mb-2 text-xs ${textMutedOnSurface}`} data-approval-marking="">
       {approved === undefined
-        ? `No change is marked: no earlier version of ${approval.name} was approved`
-        : `${marked} ${marked === 1 ? "change" : "changes"} since v${approved.version}, which ${agentText.label(approved.by)} approved`}
+        ? `No change is marked: no earlier version of ${name} was approved`
+        : approved.by === undefined
+          ? changes
+          : `${changes}, which ${agentText.label(approved.by)} approved`}
     </p>
+  );
+}
+
+/** One tab for each document and version an approval request covers ("spec.md v53",
+ *  "verification.md v17"), which picks the document the column draws (dispatch://INFRA-6758;
+ *  the design's Part 2, 9.6 row 3). Nothing for a request on one document. */
+function DocumentTabs({
+  documents,
+  onPick,
+  shown,
+}: {
+  documents: readonly AskApprovalDocument[];
+  onPick: (artifactId: string) => void;
+  shown: string;
+}): ReactNode {
+  if (documents.length < 2) return null;
+  return (
+    <div aria-label="Documents of the request" className="mb-2 flex flex-wrap gap-2" role="tablist">
+      {documents.map((document) => {
+        const selected = document.artifact_id === shown;
+        return (
+          <button
+            aria-selected={selected}
+            className={`ds-control inline-flex h-7 items-center rounded-md border-b-2 px-2 text-sm max-md:h-9 ${
+              selected
+                ? `font-semibold ${activeTabIndicatorBorder} ${activeTabIndicatorText}`
+                : `border-transparent ${textMutedOnSurface}`
+            }`}
+            data-approval-document-tab={document.artifact_id}
+            key={document.artifact_id}
+            onClick={() => onPick(document.artifact_id)}
+            role="tab"
+            type="button"
+          >
+            {`${document.name} v${document.version}`}
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
@@ -237,13 +292,20 @@ function MarkingLine({ approval, marked }: { approval: AskApproval; marked: numb
  *  every word changed since the last approval marked, and "Next change" stepping the marks. */
 function ApprovalBody({
   approval,
-  artifactId,
+  artifactId: firstArtifactId,
   ask,
   onAnswered,
   onAssignWrite,
   onSnoozeLive,
   viewer,
 }: PaneFlowProps & { approval: AskApproval; artifactId: string }): ReactNode {
+  // The document the column draws: the request's first, or the one the reader picked from its
+  // tabs for this request.
+  const [picked, setPicked] = useState<{ artifactId: string; askId: string } | undefined>();
+  const artifactId =
+    picked !== undefined && picked.askId === ask.id ? picked.artifactId : firstArtifactId;
+  const documents = approval.documents ?? [];
+  const shownDocument = documents.find((document) => document.artifact_id === artifactId);
   const scroller = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
   /** Where "Next change" stands in the marked blocks, and the question it stands in: another
@@ -258,10 +320,20 @@ function ApprovalBody({
    *  until the write below lets it go. */
   const hold = useRef<SectionHold | undefined>(undefined);
   const settled = useSettledOnDocument(artifactId);
-  const approvedVersion = approval.approved?.version;
 
   const user = useQuery(whoAmIQuery()).data;
   const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
+  // The version the shown document is marked against: for the request's first document, the
+  // approval the request follows; for another, the document's own approval where a person
+  // approved it.
+  const shownApproval = artifactQuery.data?.approval;
+  const approvedMark =
+    artifactId === firstArtifactId
+      ? approval.approved
+      : shownApproval?.state === "approved"
+        ? { version: shownApproval.version }
+        : undefined;
+  const approvedVersion = approvedMark?.version;
   // The version the request is marked against: the document's last approval by any person, read
   // under the document page's own version key, as today's card reads it (`EarlierApproval`).
   const baselineQuery = useQuery({
@@ -406,9 +478,20 @@ function ApprovalBody({
     return (
       <>
         {question}
-        {opening ? null : <MarkingLine approval={approval} marked={marked} />}
+        <DocumentTabs
+          documents={documents}
+          onPick={(picking) => setPicked({ artifactId: picking, askId: ask.id })}
+          shown={artifactId}
+        />
+        {opening ? null : (
+          <MarkingLine
+            approved={approvedMark}
+            marked={marked}
+            name={shownDocument?.name ?? approval.name}
+          />
+        )}
         {opening ? (
-          <LoadingSkeleton label={`Opening ${approval.name}`} />
+          <LoadingSkeleton label={`Opening ${shownDocument?.name ?? approval.name}`} />
         ) : (
           <VersionView
             artifactId={artifact.id}
