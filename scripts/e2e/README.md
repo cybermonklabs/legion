@@ -58,6 +58,14 @@ Every stage proof marks each process it starts with `LEGION_E2E_RUN=$work` once 
 a person's shell or `tail -f` working under the run's directory is never signalled or waited on.
 A host that runs them needs GNU findutils 4.9 or later (`find -files0-from`, which Ubuntu 24.04 ships and 22.04's 4.8 does not): with an older `find` the port-holder read (`listening_holders`) and the leftovers check (`refuse_leftovers`) exit 2 at every call.
 
+A proof whose item names no plan an owner gives runs each issue on the project's default steps, `planner implementer tester reviewer acceptance:owner`, or, where its driver seeds an issue with no plan rows, on today's line, which has the same steps in the same order.
+So where a sentence below names a planner, the implementer and its pull request, a tester, a reviewer whose review on GitHub decides its round, the architect's acceptance, the implementer's retro or the merge, it names a step of that plan.
+On those steps the architect's one step of its own is the acceptance, whose App is the review App, the architect's own.
+So where a sentence below names the App a role acts as, it holds of those steps.
+There the implementer and the merger act as the implement App, and every other role as the review App.
+Under another plan the owner can do any step itself, told by an `owner-step` notice and reporting it with `complete_step`, and an issue with no pull request is done when its retro ends, with no merge, as [`owner-does-step.sh`](#owner-does-stepsh) proves.
+A step `acceptance` with no key is a fresh agent of the role `acceptance`.
+
 Each item below names a script, then what it proves.
 
 - `stage1-skeleton.sh`
@@ -625,6 +633,14 @@ Each item below names a script, then what it proves.
   No record may name a model its transcript does not hold.
   `live-at-both-reads` holds a step that another fact ended to the same four things, as a second verdict.
   A deployed Dispatch, the operator's credential, the daemon's JSON log and each agent's transcript, and it starts nothing
+
+- `owner-does-step.sh`
+
+  the owner of an issue does a step of its plan, and a task with no pull request ends with no merge, driven against the real Dispatch server this checkout builds, on a database of its own, and the whole daemon booted with `dispatch_url` at it, as [`owner-steps.sh`](#owner-stepssh) drives them, with three issues of one project:
+  the owner gives `implementer:owner` with `register_plan`, is told the step as one notice `owner-step` with no claim launched for it, and its `complete_step` of step 1 and then of the retro, with a rating and with the task and the run of the `owner-step` it was told, moves the issue to the retro and to merging;
+  an issue given `tester` runs the tester with its task's text, the tester's pass, naming the commit it tested, tells the owner its retro, and the owner's `complete_step` of the retro ends the issue at done with no merger launched, `dispatch steps --issue <KEY>` printing step 1 `tester` and the owner's retro, and `dispatch plans --project <PROJECT>` its rating;
+  controls: an issue given `implementer` launches a fresh implementer and tells the owner nothing, and the check of the end of a task with no pull request fails on the issue given `tester` while its retro runs, naming the issue standing in retro, and on the first issue, which merges, naming its merger's launch.
+  No GitHub, no cluster
 
 - `owner-steps.sh`
 
@@ -6604,6 +6620,75 @@ The stand-in answers every other route `404`, so the daemon's own read of the pu
 The read of the pull request's reviews that applies a review whose webhook never arrived (`readReviews` in `internal/daemon/review_reads.go`) hands the workflow the same review, which records the reviewed commit in the same step when it is the reviewer's own review of the entry that stands: its footer names the entry that the phases row of the reviewer step whose round it is stands at (`review` in `internal/workflow/review.go`); this proof does not drive that read.
 `REVIEW_RANGE_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`) and the driver's output.
 
+## owner-does-step.sh
+
+```sh
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/owner-does-step.sh     # → "owner does step e2e: PASS in <n>s", exit 0
+```
+
+The live proof that the owner of an issue does a step of its plan, and that a task with no pull request ends with no merge:
+a step whose key is `owner`, and the retro of a task whose retro is the owner's, are told to the owner, the issue's own architect, as one notice `owner-step` and start no claim;
+the owner reports each with `complete_step` (`POST /legion/v1/steps/complete`), naming the task and the run of the `owner-step` it was told;
+and a task whose issue has no pull request is done when its retro ends.
+It runs where [`owner-steps.sh`](#owner-stepssh) runs, with the same inputs and refusals:
+`go`, `git`, `jj` 0.38 or later, `awk`, `bun` (after `bun install` at the checkout's root) and `python3`, and a loopback `LEGION_TEST_PG_DSN` whose role may create and drop Dispatch's database, on a server that offers `pgvector`.
+The broker is the run's own, as for [`child-adoption.sh`](#child-adoptionsh).
+Two runs on a shared devbox at `815fc4388df`, with this driver added before its own commit, under load (load average about 900 on 288 cores) and with a warm Go build cache, took 83 s and 249 s: 31 s and 104 s building the driver, and 49 s and 135 s for the proof, whose first 16 s and 7 s build Dispatch.
+The four checks are [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh)'s;
+before them the script refuses a host with no `bun` or no `node_modules` (`require_dispatch_cli`), and the `driver` check builds a test binary of `TestOwnerDoesStepLive` (`internal/daemon/owner_does_step_live_test.go`, `-tags e2e`).
+
+The rig is [`owner-steps.sh`](#owner-stepssh)'s (`newOwnerStepsLive`, in `internal/daemon/owner_steps_live_test.go`):
+the real Dispatch server on a database of its own, the whole daemon booted through `run` with `dispatch_url` at it, and three issues of one project of the run's own (`OS<6 hex>`), each created with a spec and seeded at admitted with no design gate and no pull request.
+The owner writes each `plan.md` with the real `dispatch artifact` command in the architect's session and gives it with `register_plan` before the issue's gate opens, and the reader of the steps and the plans is the same CLI as the person who set the project up, with their personal token.
+The owner's pane is the architect's claimant:
+the driver reads what the owner is told where Envoy's listener takes it (the package's `noticeListener`, on the owner's role topic `notifications.role.<architect token>`), and the owner reports as its `complete_step` does, in a turn of its own, with a grant minted for its session, with the task and the run of the `owner-step` it was told, and with the `implement` handoff of its implementer step written to Dispatch under that session.
+The tester of the plan `tester`, a task with no step of the type implementation, passes with the commit it tested, which such a task's report names, since no pull request's head stands for it.
+The check of a step told to the owner counts the launches of the issue's claims before the move into the step, waits for the notice or for a launch after that move, whichever comes first, then watches 3 s for the other:
+an owner's step starts no claim, so a fresh implementer, or the owner's own claim relaunched as the implementer, fails it whether it is launched before the notice or after it.
+The check of a task's end watches 3 s for the launch of the issue's merger before it reads anything else, so a merge started after the retro fails it.
+Each control runs a check over an issue it must fail on, prints `control: FAIL <check> over <KEY>` with what the check said, and fails the run unless the check failed for the reason it names: the launch of `…-implementer` and no `owner-step`, the issue standing in retro, and the launch of the issue's merger.
+
+| check | driven by | read back as | its control, which must fail the check |
+| :--- | :--- | :--- | :--- |
+| `owner-step` | the first issue given `implementer:owner` and its gate opened; with the pull request open on the issue's branch, the owner's `complete_step` of step 1 naming its commit and its `implement` handoff, which the driver posts itself (an agent's `legion` tool fills the commit in); then its `complete_step` of the retro (step 0) with the rating 4 and a reason | one `owner-step` on the owner's topic, of the role `implementer` in implementing, whose task says ` Task: a.`, ` Step 1 of 1: implementer:owner.` and the text of the task's block, and no claim of the issue launched; `200 {}` and the issue in retro; a second `owner-step`, of no role in retro, and no claim launched; `200 {}`, the issue in merging and its merger launched | `control-owner-step`: the third issue given `implementer`, whose step is a fresh implementer's: the daemon launches `…-implementer`, the owner is told no `owner-step`, and the check fails naming both |
+| `tester-alone` | the second issue given `tester` and its gate opened; the tester takes its task and passes, naming the commit it tested; the owner's `complete_step` of the retro with the rating 4 and a reason | the tester's task says ` Task: a.`, ` Step 1 of 1: tester.` and the text of the task's block; the issue in retro, one `owner-step` of no role in retro and no claim launched after the tester's pass; after the owner's report, no merger launched within 3 s, the issue in done, `dispatch steps --issue <KEY>` printing the header `<KEY>: 2 steps in 1 tasks`, step 1 `tester` by `…-tester` and the retro by the owner, `…-architect`, each ended `passed`, the retro's record in Dispatch's read naming the rating and its reason, and `dispatch plans --project <PROJECT>` listing the issue closed, its plan `owner (1 tasks: tester)`, `ratings 4/5` with the reason, and `failed steps 0` | the same check over the second issue while its retro runs, inside this check: it fails saying the issue stands in retro; and `control-tester-alone`: the same check over the first issue, whose task has a pull request, fails naming the launch of its merger |
+
+Two more controls each plant a fault in the code, and the driver must fail on it; each is run by hand, with the line below changed in a checkout of its own and never committed.
+The first, which CI does not run, takes the owner's branch out of `start` in `packages/daemon/internal/workflow/effects.go`, so that the start of an owner's step enters the step's role as a worker's start does, by changing its test to:
+
+```go
+	if false && w.OwnerAt(w.Place) {
+```
+
+At `fd3adf6becb` the run with that change failed `owner-step` and exited 1, printing after the plan's two lines and the gate's (the task the notice carries cut to `…` here):
+
+```text
+    owner_does_step_live_test.go:90: OS275E1C-1 launched [legion-os275e1c-os275e1c-1-architect as implementer (Resume)] for its step in implementing, and its owner legion-os275e1c-os275e1c-1-architect was told 1 notices owner-step [{Kind:owner-step Role:implementer Phase:implementing Reason:…}]; want the owner told its step and no claim launched for it
+FAIL owner-step (0s)
+owner does step e2e: FAIL at proof after 76s (evidence: <dir>)
+```
+
+The owner is still told its step (the start of every run of the owner's tells it, `startStep` in `internal/workflow/steps.go`), and the owner's own claim is relaunched as the implementer: `owner-step` fails on that launch.
+The second, which CI does not run either, makes the guard of the retro's row into merging in `packages/daemon/internal/workflow/table.go` answer every issue as one with a pull request, so that a task with no pull request waits for a merge, by changing it to:
+
+```go
+func hasPullRequest(s Snapshot) bool { return true }
+```
+
+At `fd3adf6becb` the run with that change passed `owner-step` and `control-owner-step`, then failed `tester-alone` and exited 1, printing after the lines of the tester's step and of the owner's retro:
+
+```text
+   control: FAIL tester-alone over OS9B9726-2 before its retro ends: OS9B9726-2 stands in retro, want done
+   the owner's complete_step of the retro (step 0, rating 4 "The plan fit the work."): 200 {}
+    owner_does_step_live_test.go:98: OS9B9726-2 launched its merger legion-os9b9726-os9b9726-2-merger [Spawn], and stands in merging; want no merge of a task with no pull request
+FAIL tester-alone (6s)
+owner does step e2e: FAIL at proof after 87s (evidence: <dir>)
+```
+
+What the proof stands in for is what [`owner-steps.sh`](#owner-stepssh) stands in for: GitHub's REST API (`stepRecordsGitHub`, which lists the first issue's pull request from the owner's report of its step on), the Apps' tokens, Envoy's listener and the panes.
+`OWNER_DOES_STEP_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`) and the driver's output.
+
 ## owner-steps.sh
 
 ```sh
@@ -6643,7 +6728,6 @@ The owner writes with the real `dispatch` CLI under bun in the architect's sessi
 | `control-default-rows-deleted` | the third issue, given no plan, with its rows deleted from `plan_steps`, `plan_tasks` and `issue_plans` while its planner works; it walks today's line to done | the check of `walk-default-steps`' rows fails on it, saying its `issue_plans` rows are `[]` | that check passes whatever the store holds |
 | `control-refused` | `register_plan` of a plan whose task `a` names `implementer checker` | `409 PLAN_REFUSED` with the reason `step 2 of task a names the role checker, which neither the deployment nor the plan defines.`, and no plan rows | the route takes a role nobody defines |
 | `control-no-plan-rows` | the fourth issue given the plan `implementer reviewer`, with its rows deleted before its spec is registered | it starts a planner, and the check of `walk-implementer-reviewer` fails on it, naming planning as its first step | that check passes on an issue that walks today's line |
-| `control-tester-first` | `register_plan` of the fifth issue's plan whose task `a` names `tester implementer`, while it stands at admitted | `409 PLAN_REFUSED` with the one reason `step 1 of task a names tester, and no step before it names the role implementer, whose pull request tester reads. This release of Legion does not carry it out yet.`, and no plan rows | the route takes a step that reads a pull request no step before it opens |
 | `walk-any-order` | the fifth issue given the plan `implementer reviewer tester`, its spec approved and registered; the walk of the plan: the implementer's completion, a person's approving review, the tester's pass, the retro, GitHub's merge | its implementer, its reviewer and its tester first launched in that order, then its merger; `dispatch steps --issue <KEY>` as the person prints the header `<KEY>: 5 steps in 1 tasks`, task `a`'s step 1 implementer, step 2 reviewer and step 3 tester, then the retro and the merge, each ended `passed` with an agent | the walk runs the steps in the order of the default steps rather than the plan's, or the route refuses a plan in another order |
 
 The control a person can run makes `walk-implementer-reviewer` fail with the code changed.
@@ -9041,7 +9125,7 @@ Every entry script that sources this file differs from the others only in what i
 live_daemon_proof LABEL SLUG TEST EVIDENCE [TIMEOUT [DRIVER [STAMP]]]    # the script's last command, or a subshell's, as above
 ```
 
-An entry script whose driver runs this checkout's `dispatch` CLI (`handoff-records.sh`, `left-session-claims.sh`, `step-records.sh`, `plan-ratings.sh`, `agents.sh`, `plan-roles.sh`) calls `require_dispatch_cli` between the two lines above: it refuses a host with no `bun` on PATH or no `node_modules` at the checkout's root with `FAIL prerequisites: …` and exit 1, before the run builds or starts anything, and exports `LEGION_E2E_REPO_ROOT`, the checkout the driver builds Dispatch from and runs the CLI out of.
+An entry script whose driver runs this checkout's `dispatch` CLI (`handoff-records.sh`, `left-session-claims.sh`, `owner-does-step.sh`, `step-records.sh`, `plan-ratings.sh`, `agents.sh`, `plan-roles.sh`) calls `require_dispatch_cli` between the two lines above: it refuses a host with no `bun` on PATH or no `node_modules` at the checkout's root with `FAIL prerequisites: …` and exit 1, before the run builds or starts anything, and exports `LEGION_E2E_REPO_ROOT`, the checkout the driver builds Dispatch from and runs the CLI out of.
 `left-session-claims.sh --base-commit <rev>` calls it inside the subshell of its base run, once `root` names the base tree, so the base run builds Dispatch and the listener from that tree and runs its CLI.
 
 `build_daemon_driver OUT [STAMP]` builds every proof's driver, the daemon package's `-tags e2e` test binary, from `root`'s `packages/daemon` into `OUT` (`go test -c -tags e2e ./internal/daemon`).
@@ -9079,7 +9163,7 @@ The drivers share their Go harness the same way:
 `internal/daemon/live_proof_test.go` (no build tag, so the package's ordinary `go test` builds it too) holds the broker and log variables (`LEGION_E2E_NATS_URL`, `LEGION_E2E_DAEMON_LOG`);
 the configuration the daemon boots with (`newLiveProof` reads `LEGION_E2E_NATS_URL`, skips when it is unset, and builds the workflow configuration around it);
 the stream the daemon's intake consumes;
-the Dispatch board stand-in (`liveDispatch`, in `internal/daemon/dispatch_board_test.go` beside it, which holds each issue's status, parent and labels and 404s an issue it does not hold), which the drivers of `handoff-records.sh`, `review-range.sh`, `late-completion.sh`, `step-records.sh`, `plan-ratings.sh`, `owner-steps.sh`, `owner-steps-client.sh`, `agents.sh`, `plan-roles.sh` and `approved-version-news.sh` replace with the real Dispatch server;
+the Dispatch board stand-in (`liveDispatch`, in `internal/daemon/dispatch_board_test.go` beside it, which holds each issue's status, parent and labels and 404s an issue it does not hold), which the drivers of `handoff-records.sh`, `review-range.sh`, `late-completion.sh`, `step-records.sh`, `plan-ratings.sh`, `owner-steps.sh`, `owner-steps-client.sh`, `owner-does-step.sh`, `agents.sh`, `plan-roles.sh` and `approved-version-news.sh` replace with the real Dispatch server;
 the store; the seeding of a tree into the next free admission slots (`admit`);
 and the envelope, `processed_events` and notice reads and writes a step makes, the notices read by the issue whose architect they tell (`architectNotices`), and GitHub's merge of a pull request (`publishMergeOf`).
 `register-gate-basis.sh`'s driver takes the two variables alone from that file and runs on the person-handover rig of `internal/daemon/person_handover_scratch_dispatch_test.go` instead, which `newPersonHandoverRigOn` points at the script's broker and checkout.
