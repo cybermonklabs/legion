@@ -34,10 +34,10 @@ The rules behind them: [Admission and the `legion` label](https://cybermonklabs.
 - `phase: awaiting_person` with `waitingOn`: a root waiting on a person's answer or review keeps its slot and is in no line.
   `waitingOn.answeredAt` means the daemon has put it in `admission.waiting` as well, within its priority, among the issues whose work came back, oldest first, where it stands until the pass that resumes it.
 
-- `phase: admitted`, in no list, with a `child_of` parent: a child that has not started.
+- `phase: admitted`, in no list, with a `child_of` parent of its own project: a child that has not started.
   Leave it to its tree.
 
-- `phase: admitted`, `status: todo`, in no list, no parent: a person took its label off.
+- `phase: admitted`, `status: todo`, in no list, no parent or a parent of another project: a person took its label off.
   Nothing to do.
 
 - `phase: done` while `status` is `in_progress`, `testing`, `needs_review` or `retro`:

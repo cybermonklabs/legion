@@ -190,7 +190,8 @@ makes them afresh.
   taking the label off alone does not stop a tree that has started.
 - **To run it again**, set it back to `todo` with the label on, or approve its spec: a person's
   approval of a parked labelled issue's spec is queued by the daemon when the issue has no
-  parent, and the issue moves to `todo` itself; an approval that Dispatch carries in your name from
+  parent or a parent of another project, and the issue moves to `todo` itself; an approval that
+  Dispatch carries in your name from
   an earlier one does not queue it. An approval that Legion applies after the issue's status
   changed again (it reached Legion late, or the operator replayed it) does not queue the issue
   either: set it to `todo`. The tree starts over as a new generation, from its architect.
