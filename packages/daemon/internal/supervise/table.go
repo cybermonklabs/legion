@@ -8,11 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -3372,12 +3372,12 @@ func (m *Machine) readyAnswered(err error) {
 }
 
 // readyRetried is whether the agent's plugin asks a ready again after the ready route answered it
-// err, at the status AnswerStatus gives err: the plugin retries every 5xx, a 408 and a 429 and no
-// other status (`outage` in packages/contracts/src/http-status.ts, which callReadyWithRetry in
-// packages/pi-shared/src/daemon-client.ts reads).
+// err, at the status AnswerStatus gives err: the plugin retries the statuses of `outage` in
+// packages/contracts/src/http-status.ts, which callReadyWithRetry in
+// packages/pi-shared/src/daemon-client.ts reads, and httpoutage.Is is that set's Go twin, so the
+// chain reads the one set the plugin retries.
 func readyRetried(err error) bool {
-	status := AnswerStatus(err)
-	return status >= 500 || status == http.StatusRequestTimeout || status == http.StatusTooManyRequests
+	return httpoutage.Is(AnswerStatus(err))
 }
 
 // readyLine is the message a ready is logged under, at Info, once it is counted (countReady), with
