@@ -51,7 +51,7 @@ leftover_owner() {
 # process's, or one whose process ended during the walk, is no complaint (proc_walk_complaint).
 refuse_leftovers() {
   local prefix=$1 proc=${proc_root:-/proc} name owner created p path target since boot ticks i
-  local err listing complaint status=0
+  local err listing complaint status=0 _unused
   local -a leftover_list=() entries=() args=() environ=() undecided=() cwd_links=()
   local -A owner_of=()
   boot=$(awk '$1 == "btime" { print $2 }' /proc/stat)
@@ -94,13 +94,14 @@ refuse_leftovers() {
       return 2
     }
     # shellcheck disable=SC2185 # find reads its paths from stdin (-files0-from -), not from argv
-    # find's answer goes to a file, since its pairs are NUL-separated. A process substitution's
-    # status read with `wait "$!"` is not reliable: bash 5.2 answers it with -1 about once in 2,000
-    # reads (.github/scripts/release-push.sh, at its shopt line). Read the status on the left side
-    # of `||`, which runs no ERR trap of a caller's (`set -E`). The status is read in this shell,
-    # so an EXIT trap that runs this after `exit 1` reads find's status, not the 1.
-    printf '%s\0' "${undecided[@]}" |
-      LC_ALL=C find -files0-from - -maxdepth 0 -printf '%p\0%l/\0' >"$listing" 2>"$err" || status=$?
+    # Bash prints no job notice when a signal ends find inside a command substitution.
+    # Keep find's NUL-separated pairs in the file, since the substitution cannot carry NUL bytes.
+    # Both `||` guards keep the caller's ERR trap from running. `exit "$?"` preserves find's status
+    # even inside an EXIT trap, where a bare `exit` uses the status from before the trap.
+    _unused=$(
+      printf '%s\0' "${undecided[@]}" |
+        LC_ALL=C find -files0-from - -maxdepth 0 -printf '%p\0%l/\0' >"$listing" 2>"$err" || exit "$?"
+    ) || status=$?
     mapfile -d '' -t cwd_links <"$listing"
     rm -f -- "$listing"
     complaint=
