@@ -31,11 +31,28 @@ import (
 const testStreamMaxBytes = 8 << 20
 
 // startClusterJetStream starts a three-server cluster and returns it with a JetStream context
-// connected to whichever running member answers (testnats.Cluster.JetStream).
+// connected to whichever running member answers (clusterJetStream).
 func startClusterJetStream(t *testing.T) (*testnats.Cluster, nats.JetStreamContext) {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
-	return cluster, cluster.JetStream(t)
+	return cluster, clusterJetStream(t, cluster)
+}
+
+// clusterJetStream is a JetStream context on a connection to whichever running member of cluster
+// answers (clusterConn), closed when the test ends, whose requests wait to the test's give-up
+// (testnats.MaxWait). The row needs each of its requests answered, and testnats.Cluster.JetStream's
+// own wait, 10 s, is a margin a loaded runner can pass: a request the server answers after it
+// would fail a correct row on a timeout nobody made. A request left unanswered ends at the shared
+// give-up, where the row's own wait fails naming what it waited for. testnats' own waits on a
+// stream (AwaitSettledStream and the like) bound each read they send again themselves, whatever
+// this context's wait.
+func clusterJetStream(t *testing.T, cluster *testnats.Cluster) nats.JetStreamContext {
+	t.Helper()
+	js, err := clusterConn(t, cluster).JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream on the cluster: %v", err)
+	}
+	return js
 }
 
 // clusterConn is a connection to cluster, closed when the test ends: EnsureKeyValue and
@@ -48,10 +65,12 @@ func clusterConn(t *testing.T, cluster *testnats.Cluster) *nats.Conn {
 	return conn
 }
 
-// startOnCluster runs a start of a deployed program on cluster: ConnectOwningStream with options.
+// startOnCluster runs a start of a deployed program on cluster: ConnectOwningStream with options,
+// whose JetStream requests wait to the test's give-up (answered) unless options set a wait of
+// their own.
 func startOnCluster(t *testing.T, cluster *testnats.Cluster, options ...ConnectOption) *Client {
 	t.Helper()
-	client, err := ConnectOwningStream(cluster.URLs(), options...)
+	client, err := ConnectOwningStream(cluster.URLs(), answered(t, options...)...)
 	if err != nil {
 		t.Fatalf("start with %d options: %v", len(options), err)
 	}
@@ -324,7 +343,7 @@ func TestAStartGivesItsByteLimitToAStreamWithNone(t *testing.T) {
 func TestAFullStreamRefusesAPublishAndKeepsEveryStoredMessage(t *testing.T) {
 	t.Parallel()
 	const limit = 16 << 10
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithStreamMaxBytes(limit))
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithStreamMaxBytes(limit))...)
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
@@ -492,7 +511,7 @@ func TestTwoStartsRaisingOneStreamAtOnceBothSucceed(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			client, err := ConnectOwningStream(cluster.URLs(), WithReplicas(3))
+			client, err := ConnectOwningStream(cluster.URLs(), answered(t, WithReplicas(3))...)
 			if err != nil {
 				errs[i] = err
 				return
@@ -526,7 +545,7 @@ func TestARefusedRaiseNamesTheReplicaSetting(t *testing.T) {
 	// through the cluster, which comes back only once every member answers for the bucket.
 	cluster.CreateKeyValue(t, clusterConn(t, cluster), &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1})
 
-	client, err := ConnectOwningStream(cluster.URLs(), WithReplicas(5))
+	client, err := ConnectOwningStream(cluster.URLs(), answered(t, WithReplicas(5))...)
 	if err == nil {
 		client.Close()
 		t.Fatal("a start raised the stream to five copies on three servers")
@@ -631,7 +650,7 @@ func TestOneServerStoppedAStartOfAThreeCopyDeploymentWritesNothing(t *testing.T)
 	testnats.AwaitSettledStream(t, js, "KV_"+bucket)
 
 	stopped := stopAFollower(t, cluster)
-	js = cluster.JetStream(t)
+	js = clusterJetStream(t, cluster)
 	testnats.AwaitStreamLeader(t, js, Stream, cluster.Name(stopped))
 	testnats.AwaitStreamLeader(t, js, "KV_"+bucket, cluster.Name(stopped))
 
@@ -674,12 +693,12 @@ func TestOneServerStoppedACreateAtThreeCopiesLandsAndTheStoppedMemberCatchesUp(t
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	stopped := stopAFollower(t, cluster)
-	client, err := ConnectOwningStream(cluster.URLs(), WithReplicas(3))
+	client, err := ConnectOwningStream(cluster.URLs(), answered(t, WithReplicas(3))...)
 	if err != nil {
 		t.Fatalf("start at three copies with %s, a follower in the JetStream meta group, stopped: %v", cluster.Name(stopped), err)
 	}
 	t.Cleanup(client.Close)
-	js := cluster.JetStream(t)
+	js := clusterJetStream(t, cluster)
 	info := testnats.AwaitStreamLeader(t, js, Stream, cluster.Name(stopped))
 	if info.Config.Replicas != 3 || testnats.Copies(info.Cluster) != 3 {
 		t.Fatalf("stream replicas = %d with %d copies assigned, want 3 and 3", info.Config.Replicas, testnats.Copies(info.Cluster))
@@ -693,7 +712,7 @@ func TestOneServerStoppedACreateAtThreeCopiesLandsAndTheStoppedMemberCatchesUp(t
 
 	cluster.Servers[stopped].Start(t)
 	cluster.AwaitReady(t)
-	js = cluster.JetStream(t)
+	js = clusterJetStream(t, cluster)
 	after := testnats.AwaitStreamCopies(t, js, Stream, 3)
 	if after.State.Msgs != 1 {
 		t.Fatalf("stream state = %+v once the stopped member caught up, want the one message", after.State)
@@ -728,13 +747,13 @@ func TestARefusedStreamNamesTheSettingsItCarried(t *testing.T) {
 			t.Parallel()
 			_, uri := testnats.StartConfig(t, boundedStoreConfig, []string{"-js"}, true)
 			if row.deploy {
-				client, err := ConnectOwningStream([]string{uri})
+				client, err := ConnectOwningStream([]string{uri}, answered(t)...)
 				if err != nil {
 					t.Fatalf("deploy the stream: %v", err)
 				}
 				client.Close()
 			}
-			client, err := ConnectOwningStream([]string{uri}, row.options...)
+			client, err := ConnectOwningStream([]string{uri}, answered(t, row.options...)...)
 			if err == nil {
 				client.Close()
 				t.Fatal("the server took the stream")
@@ -759,7 +778,7 @@ var boundedStoreConfig = fmt.Sprintf("jetstream {\n  max_file_store: %d\n  max_m
 func TestASecondStartOnASingleServerWritesNothing(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{uri})
+	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("first start: %v", err)
 	}

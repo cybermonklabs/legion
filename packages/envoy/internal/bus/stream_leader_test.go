@@ -53,7 +53,7 @@ func TestEnsureKeyValueCreatesAThreeCopyBucketWhoseFirstElectionIsSlow(t *testin
 	if _, err := kv.Put("key", []byte("value")); err != nil {
 		t.Fatalf("put into the bucket the start created: %v", err)
 	}
-	if copies := testnats.Copies(testnats.AwaitSettledStream(t, cluster.JetStream(t), "KV_"+bucket).Cluster); copies != 3 {
+	if copies := testnats.Copies(testnats.AwaitSettledStream(t, clusterJetStream(t, cluster), "KV_"+bucket).Cluster); copies != 3 {
 		t.Fatalf("bucket stream has %d copies, want 3", copies)
 	}
 }
@@ -166,7 +166,7 @@ func TestAWaitForTheLeaderEndsOnlyOnceTheLeaderTakesWrites(t *testing.T) {
 func TestAStartThatFindsAJustRaisedBucketAnswersOnceItHasALeader(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	conn, js := memberJetStream(t, cluster, 0)
+	conn, js := setUpJetStream(t, cluster.Servers[0].URL())
 	const bucket = "envoy_found_raised_test"
 	if _, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
@@ -193,7 +193,7 @@ func TestAStartThatFindsAJustRaisedBucketAnswersOnceItHasALeader(t *testing.T) {
 func TestAStartAtOneCopyThatFindsAJustRaisedBucketAnswersOnceItHasALeader(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	conn, js := memberJetStream(t, cluster, 0)
+	conn, js := setUpJetStream(t, cluster.Servers[0].URL())
 	const bucket = "envoy_found_raised_one_copy_test"
 	if _, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
@@ -248,7 +248,7 @@ func (js *missingOnceJetStream) KeyValue(bucket string) (nats.KeyValue, error) {
 func TestAStartAtOneCopyWhoseCreateMeetsAnotherStartsCreateAnswersOnceItHasALeader(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	conn, js := memberJetStream(t, cluster, 0)
+	conn, js := setUpJetStream(t, cluster.Servers[0].URL())
 	const bucket = "envoy_created_elsewhere_test"
 	other, err := jetstream.New(conn)
 	if err != nil {
@@ -405,7 +405,7 @@ func TestAStartWhoseStreamCreateIsAnsweredEarlyAnswersOnceItHasALeader(t *testin
 	if early.sent < 2 {
 		t.Fatalf("creates sent = %d, want the first one's answer lost and the create sent again", early.sent)
 	}
-	if !hasLeader(t, cluster.JetStream(t), Stream) {
+	if !hasLeader(t, clusterJetStream(t, cluster), Stream) {
 		t.Fatal("the start answered while the stream it created had no leader")
 	}
 }
@@ -429,7 +429,7 @@ func TestAReconnectRunThatFindsTheStreamWithNoLeaderRunsTheHooksAfterIt(t *testi
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	cluster.AwaitReady(t)
-	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, WithReplicas(3))
+	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, WithReplicas(3))...)
 	if err != nil {
 		t.Fatalf("connect owning the stream at three copies: %v", err)
 	}
@@ -441,8 +441,17 @@ func TestAReconnectRunThatFindsTheStreamWithNoLeaderRunsTheHooksAfterIt(t *testi
 	})
 	cluster.Servers[1].Stop(t)
 	cluster.Servers[2].Stop(t)
+	// Each read of the row's own wait waits the bus's RequestTimeout, not the client's wait to the
+	// give-up. The row expects the member to leave its reads unanswered until that threshold: a
+	// member that is not the stream's leader and does not yet count the stream's group leaderless
+	// (isGroupLeaderless, server/jetstream_cluster.go:1500-1542) returns with no answer
+	// (jsStreamInfoRequest, nats-server v2.15.1 server/jetstream_api.go:2101-2133), and a wait to
+	// the give-up would hold the row there on its first read. The short wait ends a try, not the
+	// row: a read is sent again only after a wait that drew no answer, or after an answer, judged
+	// at once, that does not yet show the read with no leader the row waits for. A read changes
+	// nothing on the server, and no verdict reads how many reads the wait made.
 	testwait.Until(t, "the remaining member to answer the stream's read with no leader, which this row needs", func() (string, bool) {
-		info, err := client.JS().StreamInfo(Stream)
+		info, err := client.JS().StreamInfo(Stream, nats.MaxWait(RequestTimeout))
 		none := err == nil && leaderless(info)
 		return fmt.Sprintf("read error %v, no leader %t", err, none), none
 	})

@@ -70,7 +70,11 @@ func TestAnEnsureHookAcrossAReconnectDecidesNothingOnTheEmptyVersion(t *testing.
 	looksOnce := make(chan bool, 1)
 	read := make(chan struct{})
 	var reads atomic.Int32
-	client := &Client{streamConfig: &cfg, stopCh: make(chan struct{}), connectedVersion: func(ctx context.Context, conn *nats.Conn) (string, error) {
+	// The client is a struct of the row's own, not a constructor's, so its JetStream requests take
+	// the wait answered gives a constructor's options (parseConnectOptions): the ensure once the
+	// connection is back needs each of its requests answered, and the bus's own RequestTimeout,
+	// which a client that sets no wait takes (jetStreamWait), is a margin a loaded runner can pass.
+	client := &Client{streamConfig: &cfg, stopCh: make(chan struct{}), requestWait: parseConnectOptions(answered(t)).requestWait, connectedVersion: func(ctx context.Context, conn *nats.Conn) (string, error) {
 		if reads.Add(1) == 1 {
 			looksOnce <- ctx.Err() != nil
 			defer close(read)
@@ -149,7 +153,7 @@ func TestAFlapRunsTheSecondDisconnectHookAtOnce(t *testing.T) {
 		}
 		return natsversion.ConnectedVersion(ctx, conn)
 	}
-	client, err := ConnectOwningStream([]string{uri}, WithName(t.Name()), WithReconnectWait(5*time.Millisecond), keptOnFake(), withConnectedVersion(read))
+	client, err := ConnectOwningStream([]string{uri}, answered(t, WithName(t.Name()), WithReconnectWait(5*time.Millisecond), keptOnFake(), withConnectedVersion(read))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

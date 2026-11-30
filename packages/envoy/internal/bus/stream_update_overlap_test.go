@@ -107,7 +107,10 @@ const otherWriterMaxBytes = 7 << 20
 // moving, one pause (bucketAppliedInterval) of the wall clock after the second, and the row fails
 // when it then finds the step ended. The row looks for that end at each poll of its wait for the
 // third send and once more just before it moves the fake; a step that ends after that last look is
-// judged only by the check of the error it returns.
+// judged only by the check of the error it returns. The pause between two sends runs on the real
+// clock at its production value, bucketAppliedInterval, which no test sets or shortens, and it
+// decides no verdict, since the row waits for each send through testwait and only its own move of
+// the fake, after the third send, ends the request.
 func TestAnUpdateTheServerNeverAnswersIsSentAgainUntilTheWaitEnds(t *testing.T) {
 	t.Parallel()
 	js := &scriptedUpdateJetStream{config: nats.StreamConfig{Name: Stream, Replicas: 1}, neverAnswers: true}
@@ -292,7 +295,7 @@ func TestConcurrentUpdatesOfOneStreamEndWithTheStreamHoldingThem(t *testing.T) {
 
 	members := make([]nats.JetStreamContext, 0, len(cluster.URLs()))
 	for i, url := range cluster.URLs() {
-		memberJS, err := testnats.Connect(t, url).JetStream()
+		memberJS, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatalf("member %d JetStream: %v", i, err)
 		}

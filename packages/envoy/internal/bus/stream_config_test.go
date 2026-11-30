@@ -216,7 +216,7 @@ func TestConnectOwningStreamMigratesExistingStreamDuplicatesWindow(t *testing.T)
 	uri := testnats.URL(t)
 	legacyConn := testnats.Connect(t, uri)
 	t.Cleanup(legacyConn.Close)
-	legacyJS, err := legacyConn.JetStream()
+	legacyJS, err := legacyConn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open legacy JetStream: %v", err)
 	}
@@ -226,7 +226,7 @@ func TestConnectOwningStreamMigratesExistingStreamDuplicatesWindow(t *testing.T)
 		t.Fatalf("create legacy stream: %v", err)
 	}
 
-	client, err := ConnectOwningStream([]string{uri})
+	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect and migrate stream: %v", err)
 	}
@@ -291,7 +291,7 @@ func TestConnectOwningStreamPurgesLegacyRoleMessagesBeforeDurableConsumerRestart
 	t.Parallel()
 	uri := testnats.URL(t)
 	legacyConn := testnats.Connect(t, uri)
-	legacyJS, err := legacyConn.JetStream()
+	legacyJS, err := legacyConn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open legacy JetStream: %v", err)
 	}
@@ -332,7 +332,7 @@ func TestConnectOwningStreamPurgesLegacyRoleMessagesBeforeDurableConsumerRestart
 	_ = legacySub
 	legacyConn.Close()
 
-	client, err := ConnectOwningStream([]string{uri})
+	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("migrate stream: %v", err)
 	}
@@ -598,7 +598,7 @@ func TestConnectOwningStreamKeepsTheSubjectsAnotherDeploymentOfTheStreamNeeds(t 
 	}
 	otherConn := testnats.Connect(t, uri)
 	t.Cleanup(otherConn.Close)
-	otherJS, err := otherConn.JetStream()
+	otherJS, err := otherConn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the other deployment's JetStream: %v", err)
 	}
@@ -606,7 +606,7 @@ func TestConnectOwningStreamKeepsTheSubjectsAnotherDeploymentOfTheStreamNeeds(t 
 		t.Fatalf("the other deployment creates the stream: %v", err)
 	}
 
-	client, err := ConnectOwningStream([]string{uri})
+	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("this binary connects: %v", err)
 	}
@@ -684,7 +684,7 @@ func TestEnsureStreamWithConfigStartsWhenADeployedSubjectOverlapsItsOwn(t *testi
 			uri := testnats.URL(t)
 			conn := testnats.Connect(t, uri)
 			t.Cleanup(conn.Close)
-			js, err := conn.JetStream()
+			js, err := conn.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatalf("open JetStream: %v", err)
 			}
@@ -866,12 +866,16 @@ func TestEnsureStreamWithConfigLogsNoReconciliationWhenTheUpdateFails(t *testing
 	}
 }
 
-// streamTestJetStream is a JetStream context in an account of the test's own, with no stream yet.
+// streamTestJetStream is a JetStream context in an account of the test's own, with no stream yet,
+// whose requests wait to the test's give-up (testnats.MaxWait): the row needs each answered, and
+// nats.go's own wait, 5 s, is a margin a loaded runner can pass. A row that loses a request wraps
+// it (unansweredJetStream), which answers a lost one itself and sends it nowhere, so every request
+// that reaches this context is one the row needs answered.
 func streamTestJetStream(t *testing.T) nats.JetStreamContext {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -989,7 +993,7 @@ func TestEnsureStreamWithConfigKeepsTheIDAndMetadataWhenItReconcilesTheStream(t 
 func TestEnsureStreamWithConfigNeverReplacesTheStreamsID(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{uri})
+	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("this binary connects: %v", err)
 	}
@@ -1001,7 +1005,7 @@ func TestEnsureStreamWithConfigNeverReplacesTheStreamsID(t *testing.T) {
 
 	otherConn := testnats.Connect(t, uri)
 	t.Cleanup(otherConn.Close)
-	otherJS, err := otherConn.JetStream()
+	otherJS, err := otherConn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the other deployment's JetStream: %v", err)
 	}
@@ -1014,7 +1018,7 @@ func TestEnsureStreamWithConfigNeverReplacesTheStreamsID(t *testing.T) {
 		t.Fatalf("stream id = %q after the other deployment's start, want %q", got, id)
 	}
 
-	restarted, err := ConnectOwningStream([]string{uri})
+	restarted, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("this binary restarts: %v", err)
 	}

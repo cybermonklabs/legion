@@ -162,7 +162,10 @@ func TestARefusedCreateIsSentOnce(t *testing.T) {
 // (bucketAppliedInterval) of the wall clock after the second, and the row fails when it then finds
 // the start ended. The row looks for that end at each poll of its wait for the third read and once
 // more just before it moves the fake; a start that ends after that last look is judged only by the
-// checks of the error it returns.
+// checks of the error it returns. The pause between two sends runs on the real clock at its
+// production value, bucketAppliedInterval, which no test sets or shortens, and it decides no
+// verdict, since the row waits for each send through testwait and only its own move of the fake,
+// after the third send, ends the request.
 func TestAStreamReadTheServerNeverAnswersIsGivenUpOn(t *testing.T) {
 	t.Parallel()
 	js := streamTestJetStream(t)
@@ -204,7 +207,7 @@ func TestAStreamReadTheServerNeverAnswersIsGivenUpOn(t *testing.T) {
 func TestAStartThatFindsItsBucketSendsTheStreamReadAgain(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	conn, js := memberJetStream(t, cluster, 0)
+	conn, js := setUpJetStream(t, cluster.Servers[0].URL())
 	config := &nats.KeyValueConfig{Bucket: "envoy_found_read_test", Storage: nats.FileStorage, Replicas: 3}
 	if _, err := EnsureKeyValue(t.Context(), conn, js, config); err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
@@ -225,7 +228,7 @@ func TestTheMaxAgeReadTheServerLeavesUnansweredIsSentAgain(t *testing.T) {
 	t.Parallel()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}

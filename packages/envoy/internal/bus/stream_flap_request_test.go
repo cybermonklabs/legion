@@ -56,19 +56,22 @@ func TestAFlapDuringTheEnsuresRequestRunsTheSecondDisconnectHookAtOnce(t *testin
 	testwait.Receive(t, "the second disconnect hook to run once the proxy dropped the ensure's stream request: a run of the reconnect hooks on nats.go's callback goroutine holds that goroutine, and the second disconnect's callback queued behind it, on its unanswered stream request", disconnects)
 }
 
-// flapClientOptions are the options of a client a flap row connects through flapProxy. Its
-// JetStream requests wait longer than the row can run (WithRequestWait, untilGiveUp), and its own
-// clock, which the stream ensure's read limits and hang guard run on, is a clocktest.Fake nobody
-// moves (WithClock), so within the row only the run's context (whileConnected) ends a request the
-// proxy dropped: a run that waits for that request's answer waits for the rest of the row. It
-// redials every few milliseconds (WithReconnectWait), which no verdict reads, and its keeper's
-// period runs on a clock nobody moves (keptOnFake), so no keeper pass sends the stream request the
-// proxy drops.
+// flapClientOptions are the options of a client a flap row connects through flapProxy, through
+// answered, which puts the give-up wait first. The row names its own JetStream request wait after
+// it, untilGiveUp, which wins: the row needs a request the proxy dropped held for longer than the
+// row can run, so that only the run's context ends it, and under -timeout 0 answered puts no wait
+// first and the client would keep the bus's RequestTimeout, which ends that request inside the
+// row, where untilGiveUp is a day. Its own clock, which the stream ensure's read limits and hang
+// guard run on, is a clocktest.Fake nobody moves (WithClock), so within the row only the run's
+// context (whileConnected) ends a request the proxy dropped: a run that waits for that request's
+// answer waits for the rest of the row. It redials every few milliseconds (WithReconnectWait),
+// which no verdict reads, and its keeper's period runs on a clock nobody moves (keptOnFake), so no
+// keeper pass sends the stream request the proxy drops.
 func flapClientOptions(t *testing.T) []ConnectOption {
-	return []ConnectOption{
+	return answered(t,
 		WithName(t.Name()), WithClock(clocktest.New(time.Now())), WithRequestWait(untilGiveUp(t)),
-		WithReconnectWait(5 * time.Millisecond), keptOnFake(),
-	}
+		WithReconnectWait(5*time.Millisecond), keptOnFake(),
+	)
 }
 
 // flapProxy forwards every connection to upstream. cutAndArm closes every open connection and arms

@@ -41,9 +41,9 @@ type infoRead struct {
 
 func (r infoRead) String() string { return fmt.Sprintf("%+v (%v)", r.info, r.err) }
 
-// readOf reads stream once.
-func readOf(js nats.JetStreamContext, stream string) infoRead {
-	info, err := js.StreamInfo(stream)
+// readOf reads stream once, waiting for the answer as long as js, or a wait among opts, says.
+func readOf(js nats.JetStreamContext, stream string, opts ...nats.JSOpt) infoRead {
+	info, err := js.StreamInfo(stream, opts...)
 	return infoRead{info: info, err: err}
 }
 
@@ -82,12 +82,18 @@ func awaitKeptBy(t *testing.T, keepers []*Client, js nats.JetStreamContext, stre
 }
 
 // answeredRead reads stream until the server answers, and returns that answer, an error included:
-// a read the server leaves unanswered within the JetStream wait (unanswered) says nothing of the
-// stream, so it is asked again rather than failing the row on the wait's span.
+// a read the server leaves unanswered (unanswered) says nothing of the stream, so it is asked
+// again rather than failing the row.
 func answeredRead(t *testing.T, js nats.JetStreamContext, stream string) infoRead {
 	t.Helper()
 	return testwait.Until(t, "an answered read of "+stream, func() (infoRead, bool) {
-		read := readOf(js, stream)
+		// Each read waits the bus's RequestTimeout, not js's own wait, which for a context the row
+		// needs answered runs to the test's give-up and would hold the row there on one lost read.
+		// The short wait ends a try, not the row: a read is sent again only after a wait that drew
+		// no answer, and every answer, an error included, is judged at once. The resend is safe: a
+		// read changes nothing on the server, so a read sent again, or an earlier one answered
+		// late, cannot change what the row reads. No verdict reads how many reads it took.
+		read := readOf(js, stream, nats.MaxWait(RequestTimeout))
 		return read, !unanswered(read.err)
 	})
 }
@@ -178,16 +184,33 @@ func TestTheKeeperEndsTheMixedSettingsRaceAtThreeCopiesTheByteLimitAndTheID(t *t
 	}
 	hookBegan := make(chan struct{})
 	setting := make(chan settingStart, 1)
-	defaultStart := &interleavedJetStream{JetStreamContext: js, beforeUpdate: func() {
+	// The default program's start sends through a JetStream context of its own whose wait is the
+	// bus's RequestTimeout, as a deployed program's start waits. The row expects the server may
+	// leave that start's stale replica change unanswered (below): nats-server v2.15.1 drops an
+	// update whose meta proposal fails, as one does once the meta leader stepped down or its term
+	// moved (server/raft.go:1055-1060), with no answer (jsClusteredStreamUpdateRequestLocked,
+	// server/jetstream_cluster.go:11498-11499). A wait to the give-up would hold that send to the
+	// start's hang guard and fail the start. The short wait ends a try, not the row: the start
+	// sends the update again only after a send whose wait drew no answer, and only when the
+	// stream, read after it, does not hold what the start asks for (updateStream). No verdict reads
+	// how many tries it took: the row's count of the start's updates is one whatever the wait,
+	// since the read after a lost send finds the setting program's three copies and byte limit,
+	// which a start never lowers, or the stale write itself once it landed, and either holds what
+	// the start asks for.
+	defaultJS, err := clusterConn(t, cluster).JetStream(nats.MaxWait(RequestTimeout))
+	if err != nil {
+		t.Fatalf("open the default program's JetStream: %v", err)
+	}
+	defaultStart := &interleavedJetStream{JetStreamContext: defaultJS, beforeUpdate: func() {
 		close(hookBegan)
 		var started settingStart
-		started.client, started.err = ConnectOwningStream(cluster.URLs(), WithReplicas(3), WithStreamMaxBytes(keeperByteLimit), keptOnFake(), WithLogger(logs.logger))
+		started.client, started.err = ConnectOwningStream(cluster.URLs(), answered(t, WithReplicas(3), WithStreamMaxBytes(keeperByteLimit), keptOnFake(), WithLogger(logs.logger))...)
 		if started.err == nil {
 			started.left = readOf(js, Stream)
 		}
 		setting <- started
 	}}
-	_, err := ensureStreamWithConfig(t.Context(), logs.logger, defaultStart, &defaults, capsAnUnsetStream, atStart)
+	_, err = ensureStreamWithConfig(t.Context(), logs.logger, defaultStart, &defaults, capsAnUnsetStream, atStart)
 	var settingClient *Client
 	select {
 	case <-hookBegan:
@@ -733,7 +756,7 @@ func TestTheKeeperOfABackgroundClientRunsNoPassBeforeItsFirstReconcile(t *testin
 	const replaced, replacing = "notifications.github.*", "notifications.github.>"
 	srv, uri := testnats.Start(t)
 	deploy := testnats.Connect(t, uri)
-	js, err := deploy.JetStream()
+	js, err := deploy.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream context: %v", err)
 	}
@@ -774,7 +797,7 @@ func TestTheKeeperOfABackgroundClientRunsNoPassBeforeItsFirstReconcile(t *testin
 		}
 	}
 	logs := captureLogs()
-	client, err := ConnectOwningStream([]string{uri}, WithConnectInBackground(), WithReconnectWait(5*time.Millisecond), WithStreamMaxBytes(keeperByteLimit), WithKeepClock(keeps), withConnectedVersion(versionRead), WithLogger(logs.logger))
+	client, err := ConnectOwningStream([]string{uri}, answered(t, WithConnectInBackground(), WithReconnectWait(5*time.Millisecond), WithStreamMaxBytes(keeperByteLimit), WithKeepClock(keeps), withConnectedVersion(versionRead), WithLogger(logs.logger))...)
 	if err != nil {
 		t.Fatalf("connect owning the stream while the server is down: %v", err)
 	}
@@ -784,7 +807,7 @@ func TestTheKeeperOfABackgroundClientRunsNoPassBeforeItsFirstReconcile(t *testin
 
 	reader := testnats.Connect(t, uri)
 	t.Cleanup(reader.Close)
-	if js, err = reader.JetStream(); err != nil {
+	if js, err = reader.JetStream(testnats.MaxWait(t)); err != nil {
 		t.Fatalf("JetStream context: %v", err)
 	}
 	reconciled := func(info *nats.StreamInfo) bool {
@@ -839,7 +862,7 @@ func TestStoppingABackgroundClientBeforeItsFirstConnectionStartsNoKeeper(t *test
 		t.Run(stop.name, func(t *testing.T) {
 			t.Parallel()
 			uri, dials := dialsCounted(t)
-			client, err := ConnectOwningStream([]string{uri}, WithConnectInBackground(), WithReconnectWait(5*time.Millisecond), keptOnFake())
+			client, err := ConnectOwningStream([]string{uri}, answered(t, WithConnectInBackground(), WithReconnectWait(5*time.Millisecond), keptOnFake())...)
 			if err != nil {
 				t.Fatalf("connect owning the stream while no server answers: %v", err)
 			}

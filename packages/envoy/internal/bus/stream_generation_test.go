@@ -62,7 +62,7 @@ func TestAnOwningClientLeavesAStreamANewerGenerationStampedUntouched(t *testing.
 		{"a client that names none", []ConnectOption{WithName("dispatch")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client, err := ConnectOwningStream(urls, tc.options...)
+			client, err := ConnectOwningStream(urls, answered(t, tc.options...)...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -110,7 +110,7 @@ func TestTheResumeLaneSurvivesTheBuildOfTheGenerationBefore(t *testing.T) {
 
 	uri := testnats.URL(t)
 	js := rawJetStream(t, uri)
-	client, err := ConnectOwningStream([]string{uri})
+	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("this build connects: %v", err)
 	}
@@ -149,7 +149,7 @@ func TestAnOwningClientStampsItsGenerationOnAnUnstampedStream(t *testing.T) {
 	if _, err := js.AddStream(&unstamped); err != nil {
 		t.Fatalf("the previous build creates the stream: %v", err)
 	}
-	client, err := ConnectOwningStream([]string{uri})
+	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -166,13 +166,13 @@ func TestAnOwningClientStampsItsGenerationOnAnUnstampedStream(t *testing.T) {
 func TestAStreamDeletedWhileTheClientRunsIsRecreatedOnItsReconnect(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	client, err := ConnectOwningStream([]string{uri}, WithReconnectWait(10*time.Millisecond))
+	client, err := ConnectOwningStream([]string{uri}, answered(t, WithReconnectWait(10*time.Millisecond))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
 	admin := testnats.Connect(t, uri)
-	adminJS, err := admin.JetStream()
+	adminJS, err := admin.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -186,7 +186,7 @@ func TestAStreamDeletedWhileTheClientRunsIsRecreatedOnItsReconnect(t *testing.T)
 
 	checker := testnats.Connect(t, uri)
 	t.Cleanup(checker.Close)
-	checkerJS, err := checker.JetStream()
+	checkerJS, err := checker.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -229,7 +229,7 @@ func TestATopicOnlyTheDeployedStreamCapturesIsPublishedThroughJetStream(t *testi
 			if _, err := js.AddStream(&newer); err != nil {
 				t.Fatalf("the newer build creates the stream: %v", err)
 			}
-			client, err := tc.connect([]string{uri})
+			client, err := tc.connect([]string{uri}, answered(t)...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -301,7 +301,7 @@ func TestAClientFollowsASubjectANewerBuildAddsWhileItRuns(t *testing.T) {
 			}
 			start := time.Now()
 			fake := clocktest.New(start)
-			client, err := tc.connect([]string{uri}, WithClock(fake))
+			client, err := tc.connect([]string{uri}, answered(t, WithClock(fake))...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -379,7 +379,7 @@ func TestABackgroundClientReadsTheDeployedSubjectsAtItsFirstConnection(t *testin
 			}
 			srv.Stop(t)
 
-			client, err := tc.connect([]string{uri}, WithConnectInBackground(), WithReconnectWait(10*time.Millisecond), WithStreamSubjectsRefresh(time.Hour))
+			client, err := tc.connect([]string{uri}, answered(t, WithConnectInBackground(), WithReconnectWait(10*time.Millisecond), WithStreamSubjectsRefresh(time.Hour))...)
 			if err != nil {
 				t.Fatalf("connect while the server is down: %v", err)
 			}
