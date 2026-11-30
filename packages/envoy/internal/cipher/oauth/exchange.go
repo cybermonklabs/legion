@@ -611,7 +611,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
-	if err := p.projectAccess(ctx, subjectTokenType, session); err != nil {
+	if err := p.projectAccess(ctx, session); err != nil {
 		p.writeError(ctx, w, request, err)
 		return
 	}
@@ -1362,7 +1362,7 @@ func (p *Provider) approverKind(ctx context.Context, approver string) (exchange.
 // for read names what the same trade without it would, so it is held to exactly the same rules
 // and answered exactly the same way. A job entry's token is the exception that decide refuses
 // before it comes to any of this: the broker narrows no job's token.
-func (p *Provider) projectAccess(ctx context.Context, subjectTokenType string, session *oauthstore.ExchangeSession) error {
+func (p *Provider) projectAccess(ctx context.Context, session *oauthstore.ExchangeSession) error {
 	person, _ := session.Extra[ClaimPerson].(string)
 	word, _ := session.Extra[ClaimProjectScope].(string)
 	scope := oauthwire.BaseProjectScope(word)
@@ -1379,7 +1379,7 @@ func (p *Provider) projectAccess(ctx context.Context, subjectTokenType string, s
 		return oauth2.ErrServerError.WithWrap(err).WithDebugf("the decided projects %q do not parse: %v", stored, err)
 	}
 	access := p.exchange.Projects
-	if (scope == oauthwire.ProjectScopeNamed && subjectTokenType != tokenTypeAccessToken) || scope == oauthwire.ProjectScopeResults {
+	if scope == oauthwire.ProjectScopeNamed || scope == oauthwire.ProjectScopeResults {
 		if access == nil {
 			return nil
 		}

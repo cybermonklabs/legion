@@ -129,6 +129,10 @@ describe("an older broker's refusals", () => {
       "temporarily_unavailable",
       "The authorization server is currently unable to handle the request due to a temporary overloading or maintenance of the server. Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again.",
     ],
+    [
+      "invalid_request",
+      "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: a restricted member's machine login names exactly one project: ada@example.com is a restricted member, who sees only the projects that name them, and the trade asked for 2; set AGENT_SECRETS_PROJECTS to the one project this session works on.",
+    ],
   ] as const)("a %s refusal of an older broker prints whole", (code, description) => {
     expect(corpus).not.toContain(description);
     expect(isKnownBrokerRefusal(description)).toBe(true);

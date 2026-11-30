@@ -1403,7 +1403,8 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (event.type === "project.access_changed") {
     // What the reader may see of each question map is read again by `questionMapTargets`.
-    // The reader's projects list can gain or lose this project.
+    // A project the reader gains shows here. A project they lose leaves the list at its next read
+    // (on refocus or navigation) because they cannot read the event that took it away.
     return [
       { exact: true, queryKey: projectAccessQuery(event.payload.project).queryKey },
       { exact: true, queryKey: projectAccessTokensQuery(event.payload.project).queryKey },

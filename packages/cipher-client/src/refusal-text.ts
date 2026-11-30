@@ -105,9 +105,9 @@ const POLICY_SENTINELS = {
   // login and Dispatch sign-in take a list of projects under the scope `person`; no broker of that
   // release or later sends them, and they stay so that this client prints an older broker's reason.
   restrictedOneProject: "exchange: a restricted member's machine login names exactly one project",
+  restrictedSignIn: "exchange: a restricted member's Dispatch sign-in is given no token",
   approverKindUnknown:
     "exchange: the machine login's approver is of no member kind the decision was told",
-  restrictedSignIn: "exchange: a restricted member's Dispatch sign-in is given no token",
 } as const;
 
 function policy(sentinel: keyof typeof POLICY_SENTINELS, format: string, ...slots: string[]) {
