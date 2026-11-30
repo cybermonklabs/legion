@@ -32,10 +32,12 @@ const (
 )
 
 // stepDownWait bounds one leader step-down request. Only the current leader of the stream's or the
-// consumer's group answers one, and it answers at once, with no proposal to wait for (nats-server
-// v2.15.1, jsStreamLeaderStepDownRequest and jsConsumerLeaderStepDownRequest); a member that knows
-// the group has a leader and is not that leader answers nothing. So a request sent across a leader
-// change can draw no answer at all, and it is sent again.
+// consumer's group answers it with the step-down, and it answers at once, with no proposal to wait
+// for (nats-server v2.15.1, jsStreamLeaderStepDownRequest and jsConsumerLeaderStepDownRequest). A
+// member that counts the meta group or the stream's or consumer's group as having no leader
+// answers error 503/10008, which fails the row, so each send waits for a settled group first; a
+// member that knows the group has a leader and is not that leader answers nothing. So a request
+// sent across a leader change can draw no answer at all, and it is sent again.
 const stepDownWait = 5 * time.Second
 
 // consumerInfoWait bounds one read of the consumer's info while the test waits for its leader to
@@ -74,14 +76,13 @@ func stepsDown(t *testing.T, client *operatorConn, subject string, leader func()
 			return fmt.Sprintf("%d sends drew no answer, the last sent while %s led", sends, led), false
 		}
 		require.NoError(t, err, "%s", subject)
-		answer := apiAnswer{raw: msg.Data}
-		require.NoError(t, json.Unmarshal(msg.Data, &answer), "%s answered %q", subject, msg.Data)
-		require.Nil(t, answer.Error, "%s, sent while %s led, was answered with an error: %s", subject, led, msg.Data)
-		var stepped struct {
+		var answer struct {
+			apiAnswer
 			Success bool `json:"success"`
 		}
-		require.NoError(t, json.Unmarshal(msg.Data, &stepped), "%s answered %q", subject, msg.Data)
-		require.True(t, stepped.Success, "%s, sent while %s led, was answered with no success: %s", subject, led, msg.Data)
+		require.NoError(t, json.Unmarshal(msg.Data, &answer), "%s answered %q", subject, msg.Data)
+		require.Nil(t, answer.Error, "%s, sent while %s led, was answered with an error: %s", subject, led, msg.Data)
+		require.True(t, answer.Success, "%s, sent while %s led, was answered with no success: %s", subject, led, msg.Data)
 		return "", true
 	})
 	return led
@@ -138,10 +139,6 @@ func TestAStepDownServiceMovesTheNotificationLeadersOnACluster(t *testing.T) {
 	t.Cleanup(admin.Close)
 	js, err := admin.JetStream(nats.MaxWait(answerWait))
 	require.NoError(t, err)
-	testwait.WithinPolling(t, answerWait, 100*time.Millisecond, "JetStream to answer the admin", func() bool {
-		_, err := js.AccountInfo()
-		return err == nil
-	})
 	testnats.CreateStreamOn(t, admin, nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.FileStorage, Replicas: 3})
 	_, err = js.Publish(stepdownStored, []byte("stored"))
 	require.NoError(t, err)
