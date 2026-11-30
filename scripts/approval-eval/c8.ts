@@ -35,7 +35,7 @@ import {
 import { renderChecked } from "./render";
 import { replayCase } from "./replay";
 import { type CachedEvidence, readEvidenceCache } from "./round-io";
-import { compareQuestionAnswers } from "./semantic-score";
+import { compareQuestionAnswers, scoreQuestionBaselines } from "./semantic-score";
 
 export function choiceOf(answer: ProxyResult, row: OwnerCase): string[] | null {
   const line = /^OPTIONS:\s*(\[[^\n]*\])\s*$/m.exec(answer.text);
@@ -465,6 +465,18 @@ export async function runC8(argv: string[]): Promise<number> {
       ids.includes(row.caseId)
   );
   const reportIds = new Set(slices.report.filter((id) => ids.includes(id)));
+  const baselineGrades = await scoreQuestionBaselines(
+    runtime,
+    readCases.filter(
+      (row) =>
+        Date.parse(row.answeredAt) >= Date.parse(values.cut ?? "") &&
+        reportIds.has(row.caseId) &&
+        arms.every((arm) =>
+          votes.some((vote) => vote.caseId === row.caseId && vote.arm === arm && !vote.unknown)
+        )
+    ),
+    concurrency
+  );
   const measured = agreementReading(
     readCases,
     votes,
@@ -472,7 +484,8 @@ export async function runC8(argv: string[]): Promise<number> {
     arms,
     reportIds,
     new Set(fit),
-    new Set(slices.anchor)
+    new Set(slices.anchor),
+    baselineGrades
   );
   const control = packets.find((packet) => packet.control)?.control ?? null;
   const unknownByKindAndArm = c8UnknownCounts(unknownAnswers);

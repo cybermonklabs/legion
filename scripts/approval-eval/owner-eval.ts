@@ -253,7 +253,8 @@ export function agreementReading(
   arms: readonly string[],
   reportIds?: ReadonlySet<string>,
   fitIds?: ReadonlySet<string>,
-  anchorIds?: ReadonlySet<string>
+  anchorIds?: ReadonlySet<string>,
+  baselineGrades?: ReadonlyMap<string, boolean>
 ) {
   const kinds: Record<
     string,
@@ -378,11 +379,16 @@ export function agreementReading(
         baseline.noAnswer++;
         continue;
       }
+      const semantic = kind === "question" && Boolean(row.words?.trim());
+      if (semantic && !baselineGrades?.has(row.caseId))
+        throw new Error(`Missing semantic baseline grade for ${row.caseId}`);
       baseline.answered++;
       if (
         kind === "approval"
           ? row.verdict === "approve"
-          : optionKey(recommendation) === optionKey(row.selected)
+          : semantic
+            ? baselineGrades?.get(row.caseId) === true
+            : optionKey(recommendation) === optionKey(row.selected)
       )
         baseline.agreed++;
     }

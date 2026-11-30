@@ -118,7 +118,7 @@ The fit slice selects a threshold with `stats.ts`'s one-sided 90% Clopper-Pearso
 The report prints counts on each side of the cut, share decided, report bound, anchor agreement, counted-confidence tables and baselines.
 Headline agreement compares the skill, previous version and no-guidance arms and their trivial baseline on the same common scored report cases, with the number dropped from each model arm's scored set printed beside it.
 The skill and previous arm also receive the exact paired McNemar test on that same common set.
-Within that common set, questions with an absent or ambiguous recommendation count as no baseline answer, reported separately. A recommendation disagrees when the owner chose no option, even if his words are available. Counted-confidence tables, UNKNOWN counts and share decided retain their own full-report populations.
+Within that common set, questions with an absent or ambiguous recommendation count as no baseline answer, reported separately. When the owner supplied words, the recommended option's label and description are graded against those words by the same private semantic comparer as the arms; otherwise its option set is compared with the owner's selection. Counted-confidence tables, UNKNOWN counts and share decided retain their own full-report populations.
 A kind with no report cases prints zero and fails.
 The report records each case's principles version and entry count and warns if all counts are zero.
 
@@ -233,7 +233,7 @@ Different repetitions have distinct cache keys and homes.
 
 C6, C7 and C8 exit 0 for their reported pass, 1 for a measured failure and 2 when they cannot run or collect valid judgements.
 A `SMOKE ONLY` result is not evidence that the full check passed.
-`analyze.ts` remains the recipe-arm report and shares the question recommendation baseline.
+`analyze.ts` remains the recipe-arm report; it shares recommendation extraction and uses option-set agreement for its baseline.
 `fresh-agent.ts` retains historical two-arm result readers for `pool-runs.ts`; it has no executable runner. Pooling reads the saved run's single `skills/*/SKILL.md`, regardless of its directory name, for build provenance.
 
 ```bash

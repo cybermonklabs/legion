@@ -262,3 +262,35 @@ test("C8 semantically scores word-only answers in all three arms and counts thei
     "report: word-labelled questions 1; no selected option 1; fewer than two offered 1"
   );
 }, 30000);
+
+test("C8 grades a recommended label against matching owner words when no option was selected", async () => {
+  const answer =
+    'VERDICT: ACT\nOPTIONS: ["A"]\nANSWER: A\nACTION: Written by the owner\'s proxy, an agent that acts for the owner. A.\nBASIS: packet';
+  const run = await fixture(
+    "word-baseline",
+    [
+      {
+        ...item("word-baseline", "Which option? I recommend A."),
+        options: [
+          { id: "a", label: "A", description: null },
+          { id: "b", label: "B", description: null },
+        ],
+        selected: [],
+        words: "A",
+      },
+    ],
+    answer
+  );
+  expect(await runC8(run.args)).toBe(1);
+  const report = await Bun.file(join(run.out, "c8.json")).json();
+  expect(report.kinds.question.baseline).toEqual({
+    name: "recommended-option",
+    answered: 1,
+    noAnswer: 0,
+    agreed: 1,
+    agreement: 1,
+  });
+  expect(report.votes).toHaveLength(9);
+  for (const arm of ["skill", "none", "previous"])
+    expect(report.kinds.question.arms[arm]).toMatchObject({ agreed: 1, cases: 1 });
+}, 30000);

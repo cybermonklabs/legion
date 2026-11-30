@@ -171,8 +171,22 @@ test("the previous arm stages the supplied revision and directory instead of a f
   });
   const request = await runtime.prepare("previous", "generic", 0, "Judge", [], []);
   expect(request.skillName).toBe("owner-proxy");
+  const child = Bun.spawn(
+    [
+      "jj",
+      "--ignore-working-copy",
+      "file",
+      "show",
+      "-r",
+      "c6b8f36d",
+      "skills/owner-proxy/SKILL.md",
+    ],
+    { cwd: new URL("../../..", import.meta.url).pathname, stdout: "pipe", stderr: "pipe" }
+  );
+  const source = await new Response(child.stdout).text();
+  expect(await child.exited).toBe(0);
   expect(await Bun.file(join(request.directory, "skills/owner-proxy/SKILL.md")).text()).toBe(
-    await Bun.file(new URL("../../../skills/owner-proxy/SKILL.md", import.meta.url)).text()
+    source
   );
 }, 30000);
 

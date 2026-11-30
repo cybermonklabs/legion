@@ -1,9 +1,10 @@
-import { proxyVerdict } from "./owner-eval";
+import { pool } from "./corpus-io";
+import { type OwnerCase, proxyVerdict, recommendedOptions } from "./owner-eval";
 import type { OwnerRuntime } from "./owner-runtime";
 
 export interface QuestionComparison {
   question: string | null;
-  options: readonly (string | { label: string | null })[];
+  options: readonly (string | { label?: string | null })[];
   referenceSelected: readonly string[];
   referenceWords: string;
   candidateSelected: readonly string[] | null;
@@ -33,4 +34,37 @@ export async function compareQuestionAnswers(
     agreed: verdict === "ACT",
     failure: score.failure ?? (verdict === null ? "Invalid semantic comparison result" : null),
   };
+}
+
+export async function scoreQuestionBaselines(
+  runtime: Pick<OwnerRuntime, "ask">,
+  rows: readonly OwnerCase[],
+  concurrency = 4
+): Promise<Map<string, boolean>> {
+  const grades = new Map<string, boolean>();
+  await pool(rows, concurrency, async (row) => {
+    if (row.kind !== "question" || !row.words?.trim()) return;
+    const recommendation = recommendedOptions(row);
+    if (recommendation.length === 0) return;
+    const candidateWords = recommendation
+      .map((label) => {
+        const option = row.options.find((option) => option.label === label);
+        return [label, option?.description].filter(Boolean).join(": ");
+      })
+      .join("\n");
+    const score = await compareQuestionAnswers(runtime, {
+      question: row.question,
+      options: row.options,
+      referenceSelected: row.selected,
+      referenceWords: row.words,
+      candidateSelected: recommendation,
+      candidateWords,
+    });
+    if (score.failure)
+      throw new Error(
+        `Cannot score recommended-option baseline for ${row.caseId}: ${score.failure}`
+      );
+    grades.set(row.caseId, score.agreed);
+  });
+  return grades;
 }

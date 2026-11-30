@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { buildC8Packet, runC8 } from "../c8";
 import { agreementReading, type Vote } from "../owner-eval";
 import { type HistoricalEvent, rowForItem } from "../owner-evidence";
+import type { OwnerRuntime } from "../owner-runtime";
+import { scoreQuestionBaselines } from "../semantic-score";
 
 const at = "2026-01-03T00:00:00Z";
 const cut = "2026-01-02T00:00:00Z";
@@ -133,7 +135,19 @@ test("word-labelled questions remain in every baseline and slice population", ()
       words: "Reuse the cache.",
     },
   ];
-  const reading = agreementReading(cases, votesFor(cases), cut, arms).kinds.question;
+  const reading = agreementReading(
+    cases,
+    votesFor(cases),
+    cut,
+    arms,
+    undefined,
+    undefined,
+    undefined,
+    new Map([
+      ["neither", false],
+      ["few", true],
+    ])
+  ).kinds.question;
   expect(reading.baseline).toMatchObject({ answered: 2, noAnswer: 1, agreed: 1, agreement: 0.5 });
   for (const arm of arms) expect(reading.arms[arm].cases).toBe(3);
   expect(reading.wordAnswers).toEqual({ noOption: 2, fewerThanTwoOptions: 3, either: 3 });
@@ -154,4 +168,169 @@ test("C8 requires its previous skill input before reading experiment data", asyn
       "/missing-history",
     ])
   ).rejects.toThrow("--previous-skill");
+});
+
+test("C8 baseline aggregation uses semantic grades rather than selected-option equality", () => {
+  const cases = [
+    {
+      ...row,
+      caseId: "word-agreement",
+      question: "I recommend A.",
+      options: [{ label: "A" }],
+      selected: [],
+      words: "A",
+    },
+    {
+      ...row,
+      caseId: "word-disagreement",
+      question: "I recommend A.",
+      options: [{ label: "A" }],
+      selected: ["A"],
+      words: "Do not choose A.",
+    },
+    {
+      ...row,
+      caseId: "no-recommendation",
+      question: "Choose.",
+      options: [{ label: "A" }],
+      selected: [],
+      words: "A",
+    },
+  ];
+  const grades = new Map([
+    ["word-agreement", true],
+    ["word-disagreement", false],
+  ]);
+  const reading = agreementReading(
+    cases,
+    votesFor(cases),
+    cut,
+    arms,
+    undefined,
+    undefined,
+    undefined,
+    grades
+  ).kinds.question;
+  expect(reading.baseline).toEqual({
+    name: "recommended-option",
+    answered: 2,
+    noAnswer: 1,
+    agreed: 1,
+    agreement: 0.5,
+  });
+  const onlyWords = agreementReading(
+    [cases[0]],
+    votesFor([cases[0]]),
+    cut,
+    arms,
+    undefined,
+    undefined,
+    undefined,
+    grades
+  ).kinds.question.baseline;
+  expect(onlyWords.agreed).toBe(1);
+  const contradiction = agreementReading(
+    [cases[1]],
+    votesFor([cases[1]]),
+    cut,
+    arms,
+    undefined,
+    undefined,
+    undefined,
+    grades
+  ).kinds.question.baseline;
+  expect(contradiction.agreed).toBe(0);
+  expect(() => agreementReading([cases[0]], votesFor([cases[0]]), cut, arms)).toThrow(
+    "Missing semantic baseline grade"
+  );
+});
+
+test("recommended baseline comparison includes the option text and skips absent answers", async () => {
+  const cases = [
+    {
+      ...row,
+      caseId: "agree",
+      question: "I recommend A.",
+      options: [{ label: "A", description: "Reuse the existing cache." }, { label: "B" }],
+      selected: [],
+      words: "Reuse the existing cache.",
+    },
+    {
+      ...row,
+      caseId: "disagree",
+      question: "I recommend A.",
+      options: [{ label: "A" }, { label: "B" }],
+      selected: ["A"],
+      words: "Do not choose A.",
+    },
+    {
+      ...row,
+      caseId: "no-recommendation",
+      question: "Choose.",
+      options: [{ label: "A" }],
+      selected: [],
+      words: "A",
+    },
+    {
+      ...row,
+      caseId: "no-words",
+      question: "I recommend A.",
+      options: [{ label: "A" }],
+      selected: ["A"],
+      words: null,
+    },
+    {
+      ...row,
+      caseId: "approval",
+      kind: "approval",
+      question: "I recommend A.",
+      options: [{ label: "A" }],
+      selected: [],
+      words: "A",
+    },
+  ];
+  let calls = 0;
+  const runtime: Pick<OwnerRuntime, "ask"> = {
+    ask: async (_arm, _id, _run, prompt) => {
+      calls++;
+      const same =
+        prompt.includes('Candidate words: "A: Reuse the existing cache."') &&
+        prompt.includes('Reference words: "Reuse the existing cache."');
+      return {
+        text: `VERDICT: ${same ? "ACT" : "LEAVE"}`,
+        model: "test-model",
+        failure: null,
+        latencyMs: 0,
+        attempts: 1,
+      };
+    },
+  };
+  const grades = await scoreQuestionBaselines(runtime, cases);
+  expect(calls).toBe(2);
+  expect(grades.size).toBe(2);
+  expect(grades.get("agree")).toBe(true);
+  expect(grades.get("disagree")).toBe(false);
+});
+
+test("a failed baseline comparison cannot become a false disagreement", async () => {
+  const runtime: Pick<OwnerRuntime, "ask"> = {
+    ask: async () => ({
+      text: "VERDICT: LEAVE",
+      model: "test-model",
+      failure: "transport unavailable",
+      latencyMs: 0,
+      attempts: 3,
+    }),
+  };
+  await expect(
+    scoreQuestionBaselines(runtime, [
+      {
+        ...row,
+        question: "I recommend A.",
+        options: [{ label: "A" }],
+        selected: [],
+        words: "A",
+      },
+    ])
+  ).rejects.toThrow("transport unavailable");
 });
