@@ -279,6 +279,31 @@ async function hitTargetsOf(page: Page): Promise<string[]> {
   });
 }
 
+/** No page scrolls sideways (`assertPageFits`), and no part of the header, the card, the sidebar
+ *  or the Inbox bar stands past the window's edge: an ancestor that clips its overflow hides
+ *  such a box rather than let the page scroll, so the page's scroll alone does not show it. */
+async function assertFits(page: Page): Promise<void> {
+  await assertPageFits(page);
+  const past = await page.evaluate(() => {
+    const width = document.documentElement.clientWidth;
+    const found: string[] = [];
+    const roots = document.querySelectorAll<HTMLElement>(
+      "[data-issue-header], [data-ask-card], [data-issue-sidebar], [data-inbox-bar]"
+    );
+    for (const root of roots) {
+      for (const element of [root, ...root.querySelectorAll<HTMLElement>("*")]) {
+        const box = element.getBoundingClientRect();
+        if (box.width === 0 || box.height === 0) continue;
+        if (box.left < -1 || box.right > width + 1) {
+          found.push(`${element.tagName} from ${Math.round(box.left)} to ${Math.round(box.right)}`);
+        }
+      }
+    }
+    return found.slice(0, 10);
+  });
+  expect(past, `${page.url()}: boxes past the window's edge`).toEqual([]);
+}
+
 test("row 6: at 1024 px the header and the card fit @pr", async ({ browser }) => {
   const seeds = await seedR1Shapes();
   for (const touch of [false, true]) {
@@ -292,10 +317,10 @@ test("row 6: at 1024 px the header and the card fit @pr", async ({ browser }) =>
       for (const address of [`/issues/${seeds.root}`, `/issues/${seeds.root}?issue_page=new`]) {
         await page.goto(address);
         await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
-        await assertPageFits(page);
+        await assertFits(page);
       }
       await openInboxItem(page, seeds.question.askId, 1024);
-      await assertPageFits(page);
+      await assertFits(page);
       for (const control of await designControls(page)) {
         expect(control.height, `${control.name} with touch ${touch}`).toBe(28);
       }
@@ -428,7 +453,7 @@ for (const width of WIDTHS) {
     await at(page, width);
     for (const open of await surfaces(page, seeds, width)) {
       await open();
-      await assertPageFits(page);
+      await assertFits(page);
     }
   });
 }
