@@ -363,10 +363,10 @@ check "names changes as the job the platform killed" \
 echo "case: a merge_group run whose reporting job its timeout-minutes cancelled"
 # `cancelled` is what a job cut off by its `timeout-minutes` reports (measured on probe run
 # 41869007039), and it decides the group as a failure does. The queue takes the pull request out
-# on the verdict this job posts and dequeued.yaml force-cancels the run, and a force-cancel leaves
-# every `if: always()` step skipped, so no later job of the run reports and the ci-ok job never
-# runs: this reporting job is the run's last chance to post ci-ok, and a group that gets none sits
-# in the queue until GitHub's 180-minute check timeout removes it.
+# on the verdict this job posts and merge-group-removed.yaml force-cancels the run, and a
+# force-cancel leaves every `if: always()` step skipped, so no later job of the run reports and
+# the ci-ok job never runs: this reporting job is the run's last chance to post ci-ok, and a group
+# that gets none sits in the queue until GitHub's 180-minute check timeout removes it.
 jobs typecheck=in_progress lint=in_progress envoy-client=queued
 run_report "$selects" merge_group cancelled
 check "exits 0" "$(is "$status" 0)"
@@ -422,9 +422,9 @@ check "posts nothing" "$(is "$(posted)" 0)"
 echo "case: a decided merge_group run whose reads GitHub refuses posts its verdict all the same"
 # The jobs route is read three times before the script gives up, and so are the check runs it
 # would tell a runner shutdown by. On a decided merge-group run nothing this job waits for can
-# help: the queue takes the pull request out on this verdict and
-# dequeued.yaml force-cancels the run, and a force-cancel leaves every `if: always()` step
-# skipped. A run that waited for a read it could not make would carry no ci-ok at all and hold the
+# help: the queue takes the pull request out on this verdict and merge-group-removed.yaml
+# force-cancels the run, and a force-cancel leaves every `if: always()` step skipped. A run that
+# waited for a read it could not make would carry no ci-ok at all and hold the
 # queue until GitHub's 180-minute check timeout dropped its pull request. So every other job is
 # recorded `unread`, which ci-ok.sh fails on, and the verdict goes up: nothing worse can come of
 # posting a failing verdict on a group that is about to be thrown away. A failure this script
