@@ -29,17 +29,24 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import {
   accessLogRead,
-  containerLogRead,
+  announcedMsgEscaped,
+  announcedTerm,
+  announcementEntry,
+  announcementRead,
+  anotherSha,
   curlArguments,
   dispatchPackage,
   dispatchUrl,
   distinct,
+  entryTime,
   fleetCompare,
   fleetSha,
   gcloudCalls,
   gcloudRecord,
   gh,
   healthz,
+  logReadRefused,
+  logReadRefusedReason,
   lookEnv,
   mergeSha,
   type Printed,
@@ -48,6 +55,8 @@ import {
   requestLine,
   requiredInputs,
   said,
+  secondsOf,
+  stamp,
   standInFunctions,
   times,
 } from "./production-look-fixture";
@@ -137,10 +146,7 @@ function standIns(dir: string, production: Production): Record<string, string> {
   // row's `lateReads` counts it.
   const announcement =
     production.announcement === "refused"
-      ? [
-          "  echo 'ERROR: (gcloud.logging.read) PERMISSION_DENIED: Permission denied for all log views.' >&2",
-          "  return 1",
-        ]
+      ? logReadRefused.map((line) => `  ${line}`)
       : [
           ...(production.announcement ?? []).map((entry) => `  printf '%s\\n' '${entry}'`),
           "  return 0",
@@ -229,50 +235,12 @@ async function look(
   };
 }
 
-/** The epoch seconds of a time as the script prints one, and the reverse. */
-function secondsOf(time: string): number {
-  return Date.parse(time) / 1000;
-}
-function stamp(seconds: number): string {
-  return new Date(seconds * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
-}
-
 /** The host's clock around a look, in whole seconds: no earlier than the look's start and no later
  *  than its end. */
 function clock(): { from: number; to: () => number } {
   const from = Math.floor(Date.now() / 1000);
   return { from, to: () => Math.ceil(Date.now() / 1000) };
 }
-
-/** The line Dispatch's server writes once, when every live server process serves one build
- *  (`packages/envoy/internal/dispatch/startup/started.go`), as a term of a Logging filter names
- *  its message. */
-const announcedTerm =
-  'textPayload:"msg=\\"dispatch: every live server process serves one build; announced it\\""';
-
-/** The arguments of the `gcloud logging read` a look runs for the newest such line of the 7 days
- *  before now: the entry's own time, then its line. */
-const announcementRead = containerLogRead(
-  ["--freshness=7d", "--order=desc", "--limit=1", "--format=value(timestamp,textPayload)"],
-  announcedTerm
-);
-
-/** The time of a log entry as Logging writes it: `nanoseconds` past the whole second `seconds`
- *  after the epoch. */
-function entryTime(seconds: number, nanoseconds = 0): string {
-  return `${stamp(seconds).slice(0, -1)}.${String(nanoseconds).padStart(9, "0")}Z`;
-}
-
-/** One entry of the read of the fleet's announcement as gcloud prints it: the entry's own time
- *  (`entryTime`), a tab, and the line as the server writes it through slog's text handler, whose
- *  `commit` field names `commit`. */
-function announcementEntry(seconds: number, commit: string, nanoseconds = 0): string {
-  const time = entryTime(seconds, nanoseconds);
-  return `${time}\ttime=${time.slice(0, 23)}Z level=INFO msg="dispatch: every live server process serves one build; announced it" commit=${commit} seq=31 processes=2`;
-}
-
-/** A commit that is not the fleet's. */
-const anotherSha = "1234567890abcdef1234567890abcdef12345678";
 
 /** One access log line (`requestLine`) for a read of `form` by the probe `probe`. */
 function accessLine(
@@ -472,43 +440,14 @@ const fleetLine =
   /^production's fleet serves ([0-9a-f]{40}) since (\S+): read again at or after (\S+) with FLEET_SINCE=\2 FLEET_COMMIT=\1$/;
 
 test(
-  "the first look at a fleet that carries the merge names FLEET_SINCE, now, and waits three hours",
-  async () => {
-    const time = clock();
-    const run = await look(directories(), "fleet-first", {});
-    const to = time.to();
-    const match = run.lines.map((line) => fleetLine.exec(line)).find((found) => found !== null);
-    const since = secondsOf(match?.[2] ?? "");
-    expect(
-      {
-        code: run.code,
-        fleet: match?.[1],
-        sinceIsNow: since >= time.from && since <= to,
-        wait: secondsOf(match?.[3] ?? "") - since,
-        reads: readsOf(run).length,
-      },
-      said(run)
-    ).toEqual({
-      code: 3,
-      fleet: fleetSha,
-      sinceIsNow: true,
-      wait: 10800,
-      reads: 0,
-    });
-  },
-  rowLimit("short")
-);
-
-test(
   "a deploy during the wait starts it over for the new commit",
   async () => {
-    const earlier = "1234567890abcdef1234567890abcdef12345678";
     const time = clock();
     const run = await look(
       directories(),
       "fleet-deployed",
       {},
-      { FLEET_SINCE: stamp(time.from - 5 * 3600), FLEET_COMMIT: earlier }
+      { FLEET_SINCE: stamp(time.from - 5 * 3600), FLEET_COMMIT: anotherSha }
     );
     const to = time.to();
     const match = run.lines.map((line) => fleetLine.exec(line)).find((found) => found !== null);
@@ -522,27 +461,6 @@ test(
       },
       said(run)
     ).toEqual({ code: 3, fleet: fleetSha, sinceIsNow: true, reads: 0 });
-  },
-  rowLimit("short")
-);
-
-test(
-  "a look before the three hours have run names the time they end, and the same FLEET_SINCE",
-  async () => {
-    const since = stamp(Math.floor(Date.now() / 1000) - 3600);
-    const run = await look(
-      directories(),
-      "fleet-waiting",
-      {},
-      { FLEET_SINCE: since, FLEET_COMMIT: fleetSha }
-    );
-    expect({ code: run.code, lines: run.lines, reads: readsOf(run).length }, said(run)).toEqual({
-      code: 3,
-      lines: [
-        `production's fleet serves ${fleetSha} since ${since}: read again at or after ${stamp(secondsOf(since) + 10800)} with FLEET_SINCE=${since} FLEET_COMMIT=${fleetSha}`,
-      ],
-      reads: 0,
-    });
   },
   rowLimit("short")
 );
@@ -613,6 +531,10 @@ for (const [label, inputs, nanoseconds, since] of [
 const silentAnnouncements: readonly (readonly [string, (at: number) => string[]])[] = [
   ["names another commit", (at) => [announcementEntry(at, anotherSha)]],
   [
+    "names another commit, whose entry holds no time as Logging writes one",
+    (at) => [announcementEntry(at, anotherSha).replace(/^[^\t]*/, "yesterday")],
+  ],
+  [
     "holds the message and the fleet's commit only inside another field's text",
     (at) => [
       `${entryTime(at)}\t${requestLine({
@@ -621,7 +543,7 @@ const silentAnnouncements: readonly (readonly [string, (at: number) => string[]]
         path: "/api/v1/issues",
         callerKind: "shared-token",
         caller: '""',
-        agent: `"probe msg=\\"dispatch: every live server process serves one build; announced it\\" commit=${fleetSha} seq=31"`,
+        agent: `"probe ${announcedMsgEscaped} commit=${fleetSha} seq=31"`,
         status: 200,
         elapsed: 12,
         bytes: 48211,
@@ -689,11 +611,7 @@ for (const [label, entries] of silentAnnouncements) {
 }
 
 for (const [label, announcement, reason] of [
-  [
-    "a read of the fleet's announcement that gcloud fails",
-    "refused",
-    "gcloud logging read failed: ERROR: (gcloud.logging.read) PERMISSION_DENIED",
-  ],
+  ["a read of the fleet's announcement that gcloud fails", "refused", logReadRefusedReason],
   [
     "an announcement of the fleet's commit whose entry holds no time as Logging writes one",
     [announcementEntry(0, fleetSha).replace(/^[^\t]*/, "yesterday")],

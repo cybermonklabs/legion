@@ -209,8 +209,8 @@ hold_roles() {
 # production's fleet serves a commit that carries MERGE_SHA. A look that cannot measure prints why
 # on stderr and exits 2, as a refusal above does; a look that waits prints its line on stdout and
 # exits 3. `fleet_commit` reads the caller's `base` and `work`, `carries` its `merge` (MERGE_SHA,
-# checked) and `work`, and `container_log`, through which `access_log` reads, its `work` and
-# LOGGING_PROJECT.
+# checked) and `work`, `container_log`, through which `access_log` reads, its `work` and
+# LOGGING_PROJECT, and `announcement`, through which `fleet_since` reads, its `fleet` and `work`.
 
 # cannot_measure WHY: the look cannot measure (exit 2).
 cannot_measure() {
@@ -302,4 +302,54 @@ container_log() {
 # TERM of a Logging filter matches as well, into $work/log (container_log).
 access_log() {
   container_log --format='value(textPayload)' 'textPayload:"msg=\"dispatch: request\""' "$@"
+}
+
+# announcement: the server's newest announcement of a build in production's container logs over
+# the 7 days before now, the entry's own time and its line. The server writes that line once, when
+# every live server process serves one build
+# (packages/envoy/internal/dispatch/startup/started.go). Sets `announced`, the commit the line's
+# `commit` field names, empty where the log holds no such line or the line names no commit; and
+# `announced_s`, the entry's time in seconds since the epoch, a fraction of a second counted as a
+# whole one, so that three hours from it are never less than three hours of the build, and 0 where
+# the line names another commit than the fleet's, whose time no look reads.
+announcement() {
+  local time='' line='' whole fraction
+  local msg='msg="dispatch: every live server process serves one build; announced it"'
+  local commit_field=' commit=([0-9a-f]{40}) '
+  local entry_time='^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?Z$'
+  announced='' announced_s=0
+  container_log --freshness=7d --order=desc --limit=1 --format='value(timestamp,textPayload)' \
+    "textPayload:\"${msg//\"/\\\"}\""
+  IFS=$'\t' read -r time line <"$work/log" || true
+  line=" $line "
+  [[ "$line" == *" $msg "* && "$line" =~ $commit_field ]] || return 0
+  announced="${BASH_REMATCH[1]}"
+  [[ "$announced" == "$fleet" ]] || return 0
+  [[ "$time" =~ $entry_time ]] ||
+    cannot_measure "the log entry of the fleet's announcement of $announced holds the time $time, not one as Logging writes it (YYYY-MM-DDTHH:MM:SS[.fraction]Z)"
+  # shellcheck disable=SC2034 # `epoch` reads `whole` through its name
+  whole="${BASH_REMATCH[1]}Z" fraction="${BASH_REMATCH[2]}"
+  epoch whole
+  announced_s="$epoch_s"
+  [[ "$fraction" != *[1-9]* ]] || announced_s=$((announced_s + 1))
+}
+
+# fleet_since NOW: sets `since_s`, the moment the fleet began to serve its commit, in seconds since
+# the epoch, and `since`, that time as a look prints it. Where the server's newest announcement
+# names the fleet's commit, the fleet began to serve it at that entry's time (`announcement`).
+# Where it names another commit, or the log holds no such line, the fleet began at FLEET_SINCE
+# where FLEET_COMMIT is the fleet's commit, and at NOW otherwise, so a deploy between two looks
+# starts the three hours over.
+# shellcheck disable=SC2034 # $since_s and $since are this function's answer, read by its caller
+fleet_since() {
+  if [[ -n "${FLEET_SINCE:-}" && "${FLEET_COMMIT:-}" == "$fleet" ]]; then
+    epoch FLEET_SINCE
+    since_s="$epoch_s" since="$FLEET_SINCE"
+  else
+    since_s="$1" since="$(stamp "$1")"
+  fi
+  announcement
+  if [[ "$announced" == "$fleet" ]]; then
+    since_s="$announced_s" since="$(stamp "$announced_s")"
+  fi
 }

@@ -2,9 +2,10 @@
  *  the two looks at production whose common steps `e2e/acceptance/lib.sh` holds: the commits and
  *  the Dispatch every row names, the stand-in `gh` and the parts of the stand-ins of `curl` and
  *  `gcloud` both files write alike, the bash functions every stand-in runs as, an access log line,
- *  the `gcloud logging read` a look runs, the reads of what the stand-ins recorded, and the
- *  environment a look runs in. It starts no process; each test file runs its look itself, through
- *  `runBounded`, so `e2e/row-limits.ts` reads every row that waits for one. Each helper that
+ *  the entry of the fleet's announcement and the message it carries, the `gcloud logging read` a
+ *  look runs, the reads of what the stand-ins recorded, and the environment a look runs in. It
+ *  starts no process; each test file runs its look itself, through `runBounded`, so
+ *  `e2e/row-limits.ts` reads every row that waits for one. Each helper that
  *  writes takes a directory of the test file's own `temporaryDirectories`, whose hooks remove it. */
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -222,3 +223,59 @@ export function times<T>(count: number, value: T): T[] {
 
 /** 200 distinct times from 200 down to 1 ms: their p90, the 180th in ascending order, is 180. */
 export const distinct = Array.from({ length: 200 }, (_, index) => 200 - index);
+
+/** The epoch seconds of a time as a look prints one, and the reverse. */
+export function secondsOf(time: string): number {
+  return Date.parse(time) / 1000;
+}
+export function stamp(seconds: number): string {
+  return new Date(seconds * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+/** A commit that is not the fleet's. */
+export const anotherSha = "1234567890abcdef1234567890abcdef12345678";
+
+/** The message Dispatch's server writes once, when every live server process serves one build
+ *  (`packages/envoy/internal/dispatch/startup/started.go`), as slog's text handler writes it. */
+export const announcedMsg =
+  'msg="dispatch: every live server process serves one build; announced it"';
+
+/** That message with each of its quotes escaped: as a term of a Logging filter holds it, and as
+ *  the quoted text of another line's field does. */
+export const announcedMsgEscaped = announcedMsg.replaceAll('"', '\\"');
+
+/** The term of the Logging filter a look reads the newest such line with. */
+export const announcedTerm = `textPayload:"${announcedMsgEscaped}"`;
+
+/** The arguments of the `gcloud logging read` a look runs for the newest such line of the 7 days
+ *  before now: the entry's own time, then its line. */
+export const announcementRead = containerLogRead(
+  ["--freshness=7d", "--order=desc", "--limit=1", "--format=value(timestamp,textPayload)"],
+  announcedTerm
+);
+
+/** The time of a log entry as Logging writes it: the whole second `seconds` after the epoch, and
+ *  the fraction of a second `nanoseconds` after it where that is not 0. */
+export function entryTime(seconds: number, nanoseconds = 0): string {
+  const whole = stamp(seconds);
+  return nanoseconds === 0
+    ? whole
+    : `${whole.slice(0, -1)}.${String(nanoseconds).padStart(9, "0")}Z`;
+}
+
+/** One entry of the read of the fleet's announcement as gcloud prints it: the entry's own time
+ *  (`entryTime`), a tab, and the line as the server writes it through slog's text handler, whose
+ *  own time holds the milliseconds of the entry's and whose `commit` field names `commit`. */
+export function announcementEntry(seconds: number, commit: string, nanoseconds = 0): string {
+  const written = `${stamp(seconds).slice(0, -1)}.${String(Math.floor(nanoseconds / 1e6)).padStart(3, "0")}Z`;
+  return `${entryTime(seconds, nanoseconds)}\ttime=${written} level=INFO ${announcedMsg} commit=${commit} seq=31 processes=2`;
+}
+
+/** The lines of a stand-in `gcloud` whose `logging read` is refused, as one over logs the look's
+ *  account cannot read answers, and the reason the look then prints. */
+export const logReadRefused: readonly string[] = [
+  "echo 'ERROR: (gcloud.logging.read) PERMISSION_DENIED: Permission denied for all log views.' >&2",
+  "return 1",
+];
+export const logReadRefusedReason =
+  "gcloud logging read failed: ERROR: (gcloud.logging.read) PERMISSION_DENIED";

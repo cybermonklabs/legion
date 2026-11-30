@@ -83,11 +83,6 @@ declare -rA title=([page]='the page of 50' [open]='the open list' [whole]='the w
 readonly reads_per_form=200 stop_after=21 slow_read_us=1000000 bound_ms=200
 readonly max_time_s=60 fleet_wait_s=10800 log_window_s=7200 log_pause_s=30 log_pauses=20
 readonly agent_prefix=priority-list-production
-# The line the server writes when every live server process serves one build, and the field of it
-# that names the build.
-readonly announced_msg='msg="dispatch: every live server process serves one build; announced it"'
-readonly commit_field=' commit=([0-9a-f]{40}) '
-readonly entry_time='^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?Z$'
 
 work_dir
 trap 'rm -rf "$work"' EXIT
@@ -113,28 +108,6 @@ fetch() {
   else
     elapsed_us=$((max_time_s * 1000000))
   fi
-}
-
-# announcement: the server's newest announcement of the fleet's build in the deployment's container
-# logs over the 7 days before now, the entry's own time and its line. Sets `announced`, the commit
-# the line's `commit` field names, empty where the log holds no such line or the line names no
-# commit; and `announced_s`, the entry's time in seconds since the epoch, a fraction of a second
-# counted as a whole one, so that three hours from it are never less than three hours of the build.
-announcement() {
-  local time='' line='' whole fraction
-  announced='' announced_s=0
-  container_log --freshness=7d --order=desc --limit=1 --format='value(timestamp,textPayload)' \
-    "textPayload:\"${announced_msg//\"/\\\"}\""
-  IFS=$'\t' read -r time line <"$work/log" || true
-  line=" $line "
-  [[ "$line" == *" $announced_msg "* && "$line" =~ $commit_field ]] || return 0
-  announced="${BASH_REMATCH[1]}"
-  [[ "$time" =~ $entry_time ]] ||
-    cannot_measure "the log entry of the fleet's announcement of $announced holds the time $time, not one as Logging writes it (YYYY-MM-DDTHH:MM:SS[.fraction]Z)"
-  whole="${BASH_REMATCH[1]}Z" fraction="${BASH_REMATCH[2]}"
-  epoch whole
-  announced_s="$epoch_s"
-  [[ "$fraction" != *[1-9]* ]] || announced_s=$((announced_s + 1))
 }
 
 # A look holds that the commit it measures carries MERGE_SHA, and BEFORE_DEPLOY=1 that it does not.
@@ -187,20 +160,8 @@ else
     printf "production's fleet serves %s, which does not carry %s (GitHub's compare: %s): BEFORE_DEPLOY=1 measures it\n" \
       "$fleet" "$merge" "$compared"
   else
-    # The wait starts when the fleet began to serve its commit: at the server's newest announcement
-    # where that names the fleet's commit; else at FLEET_SINCE where FLEET_COMMIT is the fleet's
-    # commit, and now otherwise.
     now_s="$(now)"
-    if [[ -n "${FLEET_SINCE:-}" && "${FLEET_COMMIT:-}" == "$fleet" ]]; then
-      epoch FLEET_SINCE
-      since_s="$epoch_s" since="$FLEET_SINCE"
-    else
-      since_s="$now_s" since="$(stamp "$now_s")"
-    fi
-    announcement
-    if [[ "$announced" == "$fleet" ]]; then
-      since_s="$announced_s" since="$(stamp "$announced_s")"
-    fi
+    fleet_since "$now_s"
     if ((now_s < since_s + fleet_wait_s)); then
       printf "production's fleet serves %s since %s: read again at or after %s with FLEET_SINCE=%s FLEET_COMMIT=%s\n" \
         "$fleet" "$since" "$(stamp $((since_s + fleet_wait_s)))" "$since" "$fleet"
