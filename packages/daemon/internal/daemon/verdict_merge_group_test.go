@@ -46,7 +46,7 @@ func TestLegionVerdictMergeGroup(t *testing.T) {
 		rig.written(t)
 		groupConcluded(t, rig.github, rig.pool, "group-90", "failure")
 	})
-	t.Run("a Legion head, which holds no success yet", func(t *testing.T) {
+	t.Run("a Legion head, which holds no success", func(t *testing.T) {
 		rig := newVerdictRig(t, nil, []config.VerdictRepository{widgetsEntry}, captureInReview)
 		rig.apply(t, mergeGroup("checks_requested", 86, "group-86"))
 		rig.written(t)
