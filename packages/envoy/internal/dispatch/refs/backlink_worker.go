@@ -399,17 +399,8 @@ func (w *BacklinkWorker) count(ctx context.Context, issue string) (bool, error) 
 	if backlinkIssueHeld(issue) {
 		return false, nil
 	}
-	// The claim row, made where none exists, in a statement of its own, so the count's
-	// transaction finds it whichever worker made it first. A mark never touches it. The insert is
-	// made only where the row's committed version is not there: an insert on conflict alone
-	// waits on a row another worker's open claim has updated, so a second worker would wait for
-	// the first's count rather than skip it.
-	if _, err := w.Pool.Exec(ctx, `
-		insert into public.backlink_count_claims (issue_key)
-		select $1 where not exists (select 1 from public.backlink_count_claims where issue_key = $1)
-		on conflict do nothing
-	`, issue); err != nil {
-		return false, fmt.Errorf("make the backlink count claim of %s: %w", issue, err)
+	if err := w.makeClaim(ctx, issue); err != nil {
+		return false, err
 	}
 	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
@@ -439,6 +430,59 @@ func (w *BacklinkWorker) count(ctx context.Context, issue string) (bool, error) 
 	return true, nil
 }
 
+// makeClaim makes issue's claim row where none exists, in a statement of its own, so the
+// transaction that claims it (claimBacklinkIssue) finds it whichever worker made it first. A mark
+// never touches it. The insert is made only where the row's committed version is not there: an
+// insert on conflict alone waits on a row another worker's open claim has updated, so a second
+// worker would wait for the first's count rather than skip it.
+func (w *BacklinkWorker) makeClaim(ctx context.Context, issue string) error {
+	if _, err := w.Pool.Exec(ctx, `
+		insert into public.backlink_count_claims (issue_key)
+		select $1 where not exists (select 1 from public.backlink_count_claims where issue_key = $1)
+		on conflict do nothing
+	`, issue); err != nil {
+		return fmt.Errorf("make the backlink count claim of %s: %w", issue, err)
+	}
+	return nil
+}
+
+// claimBacklinkIssue claims issue in tx, the first statement of tx's REPEATABLE READ transaction:
+// the issue's claim row, skipped where another worker holds it, and updated, so a pass whose
+// snapshot this statement took before another pass's commit is refused here (40001). It answers
+// false for a claim another worker holds.
+func claimBacklinkIssue(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
+	var claimed bool
+	switch err := tx.QueryRow(ctx, `
+		with held as (select c.issue_key from public.backlink_count_claims c where c.issue_key = $1 for update skip locked)
+		update public.backlink_count_claims c set issue_key = held.issue_key from held where c.issue_key = held.issue_key
+		returning true
+	`, issue).Scan(&claimed); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("claim the backlink count of %s: %w", issue, err)
+	}
+	return claimed, nil
+}
+
+// requireCatalog fails, wrapping ErrBacklinkCatalogMoved, unless the catalog reads in tx as the
+// worker's definition was registered over: backlink_count_fingerprint_of over the lists of the
+// build the definition was made of is the definition's catalog fingerprint.
+func (w *BacklinkWorker) requireCatalog(ctx context.Context, tx pgx.Tx, issue string) error {
+	build := w.builtBy()
+	var current bool
+	if err := tx.QueryRow(ctx, `
+		select coalesce((select d.catalog_fingerprint = public.backlink_count_fingerprint_of($2, $3, $4)
+			from public.backlink_count_definitions d where d.id = $1), false)
+	`, w.Definition, build.relations, build.views, build.functions).Scan(&current); err != nil {
+		return fmt.Errorf("read the catalog's fingerprint for the backlink count of %s: %w", issue, err)
+	}
+	if !current {
+		return fmt.Errorf("count the backlinks of %s under definition %s: %w", issue, w.Definition, ErrBacklinkCatalogMoved)
+	}
+	return nil
+}
+
 // backlinkCounted is what one count pass stored.
 type backlinkCounted struct {
 	claimed    bool
@@ -451,34 +495,18 @@ type backlinkCounted struct {
 // to (i) in the order it takes them.
 func (w *BacklinkWorker) countIn(ctx context.Context, tx pgx.Tx, issue string) (backlinkCounted, error) {
 	var counted backlinkCounted
-	// (a) The claim: the issue's row, skipped where another worker holds it, and updated, so a
-	// pass whose snapshot this statement took before another pass's commit is refused here.
-	switch err := tx.QueryRow(ctx, `
-		with held as (select c.issue_key from public.backlink_count_claims c where c.issue_key = $1 for update skip locked)
-		update public.backlink_count_claims c set issue_key = held.issue_key from held where c.issue_key = held.issue_key
-		returning true
-	`, issue).Scan(&counted.claimed); {
-	case errors.Is(err, pgx.ErrNoRows):
-		return counted, nil
-	case err != nil:
-		return counted, fmt.Errorf("claim the backlink count of %s: %w", issue, err)
+	// (a) The claim.
+	claimed, err := claimBacklinkIssue(ctx, tx, issue)
+	if err != nil || !claimed {
+		return counted, err
 	}
-	counted.claimedAt = time.Now()
+	counted.claimed, counted.claimedAt = true, time.Now()
 	if err := w.reach(ctx, backlinkCountAfterClaim, tx, issue); err != nil {
 		return counted, err
 	}
-	// (b) The catalog the definition was registered over, read over the lists of the build the
-	// definition was made of.
-	build := w.builtBy()
-	var current bool
-	if err := tx.QueryRow(ctx, `
-		select coalesce((select d.catalog_fingerprint = public.backlink_count_fingerprint_of($2, $3, $4)
-			from public.backlink_count_definitions d where d.id = $1), false)
-	`, w.Definition, build.relations, build.views, build.functions).Scan(&current); err != nil {
-		return counted, fmt.Errorf("read the catalog's fingerprint for the backlink count of %s: %w", issue, err)
-	}
-	if !current {
-		return counted, fmt.Errorf("count the backlinks of %s under definition %s: %w", issue, w.Definition, ErrBacklinkCatalogMoved)
+	// (b) The catalog the definition was registered over.
+	if err := w.requireCatalog(ctx, tx, issue); err != nil {
+		return counted, err
 	}
 	// (c) The definition's issue marks of the issue, which the commit acknowledges.
 	rows, err := tx.Query(ctx, `

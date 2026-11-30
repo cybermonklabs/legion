@@ -10,9 +10,10 @@
 # extension that PostgreSQL includes, and a migration creates each of the two extensions. A
 # `dispatch-pg` running any other image (an older version of this script created it from
 # postgres:16, then from pgvector on PostgreSQL 16) is refused, naming both images and the commands
-# that dump every database in it, check the dump finished, and restore them into a new container
-# on the pinned image, which works from any image or major and needs no volume. A `dispatch-pg` on
-# the pinned image whose server does not preload pg_stat_statements is refused with the same
+# that dump every database in it, check the dump finished, restore them into a new container on
+# the pinned image and mark every issue's backlink count there for counting again, which works from
+# any image or major and needs no volume. A `dispatch-pg` on the pinned image whose server does
+# not preload pg_stat_statements is refused with the same
 # commands, once it is started (when stopped) and its server read. This script never starts,
 # stops, renames, removes or recreates a stale container itself, beyond that start: the container
 # can hold other work's databases, and moving it is its owner's call.
@@ -114,6 +115,17 @@ fi
 # which pg_dumpall writes only once it has dumped every database, before the old container stops.
 list_databases=(docker exec "$container" psql -U postgres -Atc 'select datname from pg_database where not datistemplate order by 1')
 count_dispatch=(docker exec "$container" psql -U postgres -d dispatch -Atc "select count(*), coalesce(sum((xpath('/row/c/text()', query_to_xml(format('select count(*) as c from %I.%I', schemaname, tablename), false, true, '')))[1]::text::bigint), 0) from pg_tables where schemaname = 'public'")
+# The restore loads every table's rows before it makes the triggers, so no row it loads leaves the
+# mark Dispatch's background backlink count keeps each issue's count by. So once the counts above
+# match, every issue of each restored database is marked for counting again, with the call
+# restore-dispatch-dump.sh makes after its restore (backlink_mark_every_issue): the first psql
+# writes, for each database the listing names, a \connect to it and that call, and the second runs
+# them, stopping at the first that fails. In a database whose migrations have not made the
+# function the call does nothing. It comes after the count, which its mark would move by a row.
+mark_every_issue="do \$\$ begin if to_regprocedure('public.backlink_mark_every_issue(text)') is not null then perform public.backlink_mark_every_issue('restore'); end if; end \$\$"
+sql_quote="'"
+mark_each_database=(docker exec "$container" psql -U postgres -Atc "select format('\\connect %I', datname) || chr(10) || '${mark_every_issue//$sql_quote/$sql_quote$sql_quote};' from pg_database where not datistemplate order by 1")
+run_marks=(docker exec -i "$container" psql -U postgres -q --set=ON_ERROR_STOP=1)
 steps+=(
   "Keep the output of this: the databases the old container holds, every one of which the new container must list after the restore."
   "  $(quote "${list_databases[@]}")"
@@ -135,6 +147,8 @@ steps+=(
   "  $(quote "${list_databases[@]}")"
   "This counts the tables in the new container's dispatch database and the rows they hold, the dispatch database alone. It must print the same two numbers as the old container did; if either differs (a dump that failed or stopped partway, or a write to the old container's dispatch database after its count), stop here and keep the old container and the dump:"
   "  $(quote "${count_dispatch[@]}")"
+  "Then mark every issue's backlink count in each restored database for counting again: the restore wrote every table's rows before it made the triggers, so no row it wrote left the mark Dispatch counts each issue's backlinks again by. In a database Dispatch's migrations have not reached it does nothing:"
+  "  $(quote "${mark_each_database[@]}") | $(quote "${run_marks[@]}")"
   "These print 1 and 18xxxx once the new container serves the restored data:"
   "  $(quote docker exec "$container" psql -U postgres -Atc "select 1 from pg_available_extensions where name = 'vector'")"
   "  $(quote docker exec "$container" psql -U postgres -Atc 'show server_version_num')"

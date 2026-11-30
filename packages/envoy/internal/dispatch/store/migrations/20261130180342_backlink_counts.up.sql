@@ -1032,7 +1032,16 @@ end $$;
 
 -- A mark of every issue, relation '' and op reason: every key of issues, and every issue_key with
 -- a stored count, so a key a bulk load removed from issues is marked too and its count pass
--- deletes its counts. A restore, or a bulk load with the triggers off, ends by calling it.
+-- deletes its counts. A restore, or a bulk load with the triggers off, ends by calling it
+-- (refs.MarkEveryIssue, `envoy-dispatch mark-backlink-counts`, scripts/restore-dispatch-dump.sh).
+-- A later migration that replaces or rewrites a counted relation rather than writing it row by
+-- row calls it twice in its own transaction: once before its first change, while the old
+-- relations hold every key they can name, and once as its last statement. No worker takes either
+-- mark before the migration commits, so together they name every key the old or the new relation
+-- can name, a key the migration removed that was never counted among them: a count of it that a
+-- worker made in a snapshot before the commit and stored after it is counted again, and deleted.
+-- The store's TestEveryMigrationThatRewritesACountedRelationMarksEveryIssue holds every such
+-- migration to both calls.
 create function public.backlink_mark_every_issue(reason text) returns void
 language plpgsql as $$
 begin

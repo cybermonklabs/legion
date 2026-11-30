@@ -3,8 +3,9 @@
 #
 # Restores a Dispatch dump (pg_dump -Fc) into a database of its own on the server
 # DISPATCH_ADMIN_URL names (default: dispatch-pg's postgres database), dropping and creating that
-# database first, and prints its DATABASE_URL. psql and pg_restore are given each URL without its
-# password, and the password in PGPASSWORD (lib/pg-url.sh).
+# database first, marks every issue's backlink count there for counting again, and prints its
+# DATABASE_URL. psql and pg_restore are given each URL without its password, and the password in
+# PGPASSWORD (lib/pg-url.sh).
 # The printed DATABASE_URL leaves out any password DISPATCH_ADMIN_URL carries, which its operator
 # already holds; the default URL's password is the fixed dev password `dispatch`, and stays.
 set -euo pipefail
@@ -64,6 +65,13 @@ pg_url_run "$admin_url" psql --quiet --set=ON_ERROR_STOP=1 \
   -c "drop database if exists \"${database_name}\" with (force)" \
   -c "create database \"${database_name}\""
 pg_url_run "$database_url" restore_into
+# pg_restore loads every table's rows before it makes the triggers, so no row it loads leaves the
+# mark Dispatch's background backlink count keeps each issue's count by. Every issue is marked
+# instead (backlink_mark_every_issue, migration 20261130180342), and a server's worker counts each
+# one again, a key the restore removed losing its stored count. A dump made before that migration
+# holds no stored count and no such function, and is restored as before. A mark that fails fails
+# the script, which then prints no DATABASE_URL.
+pg_url_run "$database_url" psql --quiet --set=ON_ERROR_STOP=1 -c "do \$\$ begin if to_regprocedure('public.backlink_mark_every_issue(text)') is not null then perform public.backlink_mark_every_issue('restore'); end if; end \$\$"
 if [[ -n "${DISPATCH_ADMIN_URL:-}" ]]; then
   printed_url="$(pg_url_without_password "$database_url")"
 else

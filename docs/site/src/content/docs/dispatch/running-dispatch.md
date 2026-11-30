@@ -340,8 +340,9 @@ with Docker, Bun, and Go installed:
    Dispatch's tests and dev databases run), and starts or reuses that container when it is already
    there. The migrations also need `btree_gin`, a contrib extension that PostgreSQL includes, and a
    migration creates each of the two extensions. A `dispatch-pg` made from another image or
-   PostgreSQL major is refused, with the commands that dump its databases and restore them into a
-   new container on the right one.
+   PostgreSQL major is refused, with the commands that dump its databases, restore them into a
+   new container on the right one, and mark every issue's backlink count in each restored
+   database for counting again ([The backlink count](#the-backlink-count)).
 
 2. Build the web app:
 
@@ -718,8 +719,8 @@ A server that closed an idle connection first could close it at the instant the 
 Each server keeps the number of things that reference each issue, the count the issue pages show
 beside "Referenced by", in the background. Every write to what that count reads leaves a mark in
 its own transaction, and each server counts the issues the marks name again after the write and
-stores the counts. These loops run in every server, with no lease: two servers never count one
-issue at once, since each count takes that issue's own claim row.
+stores the counts. These loops run in every server, and all but the daily sweep take no lease:
+two servers never count one issue at once, since each count takes that issue's own claim row.
 
 - **The definition.** The stored counts belong to a count definition: a hash of what the server's
   build counts with (the count's statement, the tables, columns and functions it reads, and the
@@ -759,10 +760,42 @@ issue at once, since each count takes that issue's own claim row.
   that no server has reported for seven days, such as an older version's after a roll, is
   removed with its counts, and the marks only it still needed are deleted. A server of that
   version that starts again registers it again and fills it.
+- **The sweep.** Once each day (UTC), under one lease across the servers: a server sweeps as it
+  starts and every 24 hours after, unless a server has swept that day already. The sweep finds a
+  mark that was lost after its write committed. It compares every stored count of every issue,
+  the issues with the most links first, with the count made now under that issue's claim, each
+  author's part included, and marks each issue a part of which differs, so the mark loop counts it
+  again; it stores nothing itself. Each part that differs is
+  logged, at WARN, as
+  `msg="dispatch: backlink count differs" definition=<id> issue=<key> part=<part> stored=<n> counted=<n>`,
+  `none` for a part that is not there. It leaves an issue the server already owes a count, and,
+  while the fill runs, an issue the fill has not reached. `backlink_count_definitions` records when
+  the last sweep started and ended, and when the first one that ended started and ended; each
+  sweep logs `dispatch: backlink count sweep started` and `dispatch: backlink count sweep ended`,
+  the second with its `length`.
 
 So while two versions with two definitions serve one database, each keeps its own counts and
 marks, and neither deletes a mark the other still needs. A rollback to a version without this
 count leaves the marks in place; the next version with it counts them.
+
+A write that fires no trigger leaves no mark, so the counts it changed are not counted again:
+
+- **A restore.** `pg_restore` and a plain dump's SQL load every table's rows before they make its
+  triggers. `packages/envoy/scripts/restore-dispatch-dump.sh` ends by marking every issue, after its
+  restore and before it prints the new database's `DATABASE_URL`, and fails, printing none, when
+  that mark fails; a dump made before the backlink count existed holds no stored count, and is
+  restored as before, its counts filled once a server migrates it. After a restore of your own, run
+  `psql "$DATABASE_URL" -c "select backlink_mark_every_issue('restore')"` on the restored database.
+- **A bulk load with the triggers off**, under `session_replication_role = replica` or with
+  `alter table … disable trigger`: end it by running
+  `DATABASE_URL='<your database URL>' envoy-dispatch mark-backlink-counts`.
+- **A migration that replaces or rewrites a table the count reads**, rather than writing its rows:
+  such a migration marks every issue twice in its own transaction, before its first change and as
+  its last statement, and a test of the build fails on one that does not.
+
+Each mark names every issue and every key with a stored count, so every server counts every issue
+again, and an issue the write removed loses its stored count. Logical replication into the tables
+the count reads is not supported: its apply fires no statement trigger, so it leaves no mark.
 
 ## Running more than one copy
 
@@ -795,7 +828,7 @@ one. Three things have to be true first; Dispatch checks the first for you.
   database while it lasts.
 
 A second server also costs connections, and Postgres counts them per server. Each server opens up
-to 64 connections for requests, up to 30 for the work it runs once across the servers, the
+to 64 connections for requests, up to 31 for the work it runs once across the servers, the
 intakes' holds and the keyword fill's hold, up to 8 for saving what people type in documents,
 up to 4 for loading
 documents, up to 2 for compacting documents, up to 2 for the background fill of documents'
@@ -809,7 +842,7 @@ background work when the rows that work reads change included. The other servers
 database find each server by the name of that shared connection. The fifth sends the cursors of
 the server's document sessions and its questions and answers to the other servers about a
 document. It opens the first time the server has one to send. A document edit's own notification
-goes out in the transaction that writes the edit, and needs no connection of its own. That is 121
+goes out in the transaction that writes the edit, and needs no connection of its own. That is 122
 connections for one server at its ceiling, and twice that for two, past a default Postgres's
 limit of 100. Check the database's connection limit before you start the second server: a limit
 sized for one server, with whatever else uses that database counted in, is the thing that runs

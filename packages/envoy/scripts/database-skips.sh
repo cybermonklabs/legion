@@ -112,7 +112,9 @@ github.com/sjawhar/envoy/internal/dispatch/api TestRelatedTermsRefreshTiming is 
 github.com/sjawhar/envoy/internal/dispatch/api TestSearchReadSplitScript writes the psql scripts of the search read split, run only with DISPATCH_SEARCH_SPLIT_OUT (scripts/README.md, the search split section)
 github.com/sjawhar/envoy/internal/dispatch/api TestSearchReadSplitReport reads the plans the psql run of that split wrote, run only with DISPATCH_SEARCH_SPLIT_IN
 github.com/sjawhar/envoy/internal/dispatch/api TestGrowsLinearlyRejectsQuadraticFinalRungHelper is a subprocess helper, which its parent test starts with GROWS_LINEARLY_SLOW_FIRST set
-github.com/sjawhar/envoy/internal/dispatch/api TestTheLegionReadMatchesACapturedDaemonState needs LEGION_STATE_CAPTURE, a capture of GET /legion/v1/state from a Legion daemon, which CI does not have'
+github.com/sjawhar/envoy/internal/dispatch/api TestTheLegionReadMatchesACapturedDaemonState needs LEGION_STATE_CAPTURE, a capture of GET /legion/v1/state from a Legion daemon, which CI does not have
+github.com/sjawhar/envoy/internal/dispatch/api TestTheBaseServersWritesAreCountedAfterRedeploy needs DISPATCH_BASE_BINARY, the Dispatch server binary of the base the backlink count kept in the background stands on, which CI does not build
+github.com/sjawhar/envoy/internal/dispatch/refs TestTheRestoreScriptEndsByMarkingEveryIssue needs pg_dump, pg_restore and psql on PATH, pg_dump no older than the PostgreSQL 18 server CI runs, which no envoy-go runner carries (Ubuntu 24.04 ships 16, whose pg_dump refuses a newer server)'
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT

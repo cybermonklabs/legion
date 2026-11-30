@@ -24,17 +24,21 @@ import (
 // count, so its end takes in every issue made before it, and an issue made after it is the mark
 // loop's alone and leaves the fill's start and end as they were.
 
-// backlinkFillRankSQL is the issues definition $1 holds no stored count of, the issues with the
-// most rows in refs and block_refs that point at them first, then by key, so the issues with none
-// come last in key order.
-const backlinkFillRankSQL = `
+// backlinkIssueLinksSQL is the number of rows in refs and block_refs that point at each issue that
+// has any (links), the order the fill and the sweep take the issues in, most first.
+const backlinkIssueLinksSQL = `
 	with links (key, n) as (
 		select l.to_id, pg_catalog.count(*) from (
 			select r.to_id from public.refs r where r.to_kind = 'issue'
 			union all
 			select b.to_id from public.block_refs b where b.to_kind = 'issue'
 		) l (to_id) group by l.to_id
-	)
+	)`
+
+// backlinkFillRankSQL is the issues definition $1 holds no stored count of, the issues with the
+// most rows in refs and block_refs that point at them first, then by key, so the issues with none
+// come last in key order.
+const backlinkFillRankSQL = backlinkIssueLinksSQL + `
 	select i.key from public.issues i
 	left join links on links.key = i.key
 	where not exists (select 1 from public.issue_backlink_counts c where c.issue_key = i.key and c.definition_id = $1 and c.part = '')

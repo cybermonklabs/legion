@@ -130,6 +130,11 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 			t.Errorf("%s reads the graph for a viewer and the census records no call of it, so no statement it issues was checked", function)
 		}
 	}
+	for _, function := range slices.Sorted(maps.Keys(readsOfStoredCounts)) {
+		if !slices.Contains(viewing, function) {
+			t.Errorf("readsOfStoredCounts names %s, which is no exported read of this package that takes a viewer", function)
+		}
+	}
 	t.Logf("the package's reads of the store that take no acting person are %v", without)
 	for _, function := range without {
 		if _, named := readsWithoutAViewer[function]; !named {
@@ -143,6 +148,48 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 			t.Errorf("readsWithoutAViewer names %s, which is no exported read of this package that takes no acting person: "+
 				"a read that takes one is held to the predicates above, and a read that is gone needs no reason", function)
 		}
+	}
+}
+
+// readsOfStoredCounts names each read of the graph for a viewer that reads no node and so binds
+// no predicate of the registry's, with the reason that holds. Such a read answers a count the
+// backlink worker stored, which the worker counted with the issue read's own statement for each
+// reader its links tell apart (BacklinkCounts' statement, which the census above holds to the
+// registry), and it picks the viewer's own part of that count by the bound side of the author
+// rule over the viewer's credential (graphstore.BoundAuthorSQL), the side the visibility
+// predicate binds the credential by, so the stored sum is the count that statement gives the
+// viewer. requireAReadOfStoredCounts holds each statement of such a read to that.
+var readsOfStoredCounts = map[string]string{
+	"QueueStoredBacklinkCount": storedBacklinkCountReason,
+	"ReadStoredBacklinkCount":  storedBacklinkCountReason,
+}
+
+// storedBacklinkCountReason is why the stored read of an issue's backlink count binds no
+// predicate.
+const storedBacklinkCountReason = "it reads the issue's stored backlink count, counted by the worker with the issue read's own statement, " +
+	"and picks the viewer's own part by the bound side of the author rule"
+
+// requireAReadOfStoredCounts holds read, a read readsOfStoredCounts names, which binds marks
+// predicates and makes tests tests of `visibility` in all, to its rule: it issues at least one
+// statement, each reads issue_backlink_counts and finds the viewer's part by
+// graphstore.BoundAuthorSQL over $3, the viewer's credential as every predicate binds it, and none
+// binds a predicate or tests a node's visibility, which would make it a read of the graph the
+// registry's rule holds.
+func requireAReadOfStoredCounts(t *testing.T, read graphRead, marks, tests int) {
+	t.Helper()
+	if len(read.statements) == 0 {
+		t.Errorf("the %s read issued no statement, so nothing of it was checked", read.call)
+	}
+	bound := graphstore.BoundAuthorSQL("$3")
+	for index, statement := range read.statements {
+		if !strings.Contains(statement, "public.issue_backlink_counts") || !strings.Contains(statement, bound) {
+			t.Errorf("statement %d of the %s read does not read issue_backlink_counts by the bound side of the author rule over $3 (graphstore.BoundAuthorSQL), which readsOfStoredCounts says it does (%s)\n%s",
+				index+1, read.call, readsOfStoredCounts[read.function], statement)
+		}
+	}
+	if marks != 0 || tests != 0 {
+		t.Errorf("the %s read binds %d predicate of the registry's and makes %d test of `visibility`: it reads the graph, so the registry's rule holds it rather than readsOfStoredCounts",
+			read.call, marks, tests)
 	}
 }
 
@@ -328,7 +375,12 @@ func checkGraphRead(t *testing.T, read graphRead, declared []string) {
 	// read's and not each statement's, because a read may filter one statement's rows by
 	// another's: BlockLinks lists its links out of block_refs with no predicate and keeps
 	// only those whose two blocks the block loader, which binds the block predicate,
-	// resolves for the viewer.
+	// resolves for the viewer. A read of stored counts binds none, and is held to its own rule
+	// instead (readsOfStoredCounts).
+	if _, storedCounts := readsOfStoredCounts[read.function]; storedCounts {
+		requireAReadOfStoredCounts(t, read, marks, tests)
+		return
+	}
 	if marks == 0 || tests == 0 {
 		t.Errorf("the %s read binds %d predicate of the registry's and makes %d test of `visibility` in all of its %d statements: a read of the graph that binds no visibility rule answers every node to everyone\n%s",
 			read.call, marks, tests, len(read.statements), strings.Join(read.statements, "\n----\n"))
@@ -574,6 +626,25 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 		record("IssueDescendants", "IssueDescendants of CORE-1", func() error {
 			_, err := IssueDescendants(ctx, recorder, who, "CORE-1")
 			return err
+		})
+	})
+	family("StoredBacklinkCount", func(recorder *recordingQueryer, record recordCall) {
+		// The stored read of an issue's backlink count (backlink_store.go), sent alone and
+		// queued, under a definition no row names, so it answers none: the statement is what the
+		// census reads. The queued half's statement is recorded as QueueBacklinkCounts' is, and
+		// the batch sent.
+		record("ReadStoredBacklinkCount", "ReadStoredBacklinkCount of CORE-1", func() error {
+			_, err := ReadStoredBacklinkCount(ctx, recorder, "CORE-1", "no-such-definition", who)
+			return err
+		})
+		record("QueueStoredBacklinkCount", "QueueStoredBacklinkCount of CORE-1", func() error {
+			batch := &pgx.Batch{}
+			var stored StoredBacklinkCount
+			QueueStoredBacklinkCount(batch, "CORE-1", "no-such-definition", who, &stored)
+			for _, queued := range batch.QueuedQueries {
+				recorder.statements = append(recorder.statements, queued.SQL)
+			}
+			return database.Pool.SendBatch(ctx, batch).Close()
 		})
 	})
 	return families

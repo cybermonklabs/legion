@@ -65,6 +65,9 @@ var subcommands = []subcommand{
 		}
 		return rebuildRefs(ctx, env.get("DATABASE_URL"), serverURL, origins, stdout)
 	}},
+	{"mark-backlink-counts", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return markBacklinkCounts(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
 	{"redeliver-webhooks", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return redeliverWebhooks(ctx, args, env, stdout)
 	}},
@@ -567,6 +570,39 @@ func rebuildRefs(ctx context.Context, databaseURL, serverURL string, origins tex
 func writeRebuildRefsReport(out io.Writer, report refs.Rebuild) {
 	fmt.Fprintf(out, "rebuild-refs: documents=%d asks=%d comments=%d messages=%d orphans=%d edges=%d blocks_owed=%d items_owed=%d\n",
 		report.Documents, report.Asks, report.Comments, report.Messages, report.Orphans, report.Edges, report.BlocksOwed, report.ItemsOwed)
+}
+
+// markBacklinkCountsReason is the op of the raw mark `envoy-dispatch mark-backlink-counts` writes.
+const markBacklinkCountsReason = "mark-backlink-counts"
+
+// markBacklinkCounts runs `envoy-dispatch mark-backlink-counts`, which a bulk load that fired no
+// trigger ends with (a load under session_replication_role = replica, or with a counted table's
+// triggers disabled): one raw mark naming every issue (refs.MarkEveryIssue), so each server's mark
+// loop counts every issue's backlink count again, as it is now, and a key the load removed from
+// issues loses its stored counts. It takes no argument. It opens the database without migrating
+// it, since it writes nothing a migration makes: a database the backlink count's migration has not
+// reached holds no stored count, and the mark is refused there, naming the missing function.
+func markBacklinkCounts(ctx context.Context, args []string, databaseURL string, stdout, stderr io.Writer) int {
+	if len(args) > 0 {
+		fmt.Fprintf(stderr, "mark-backlink-counts: takes no argument, and was given %q\n", args)
+		return 2
+	}
+	if strings.TrimSpace(databaseURL) == "" {
+		fmt.Fprintln(stderr, "mark-backlink-counts: DATABASE_URL is required")
+		return 1
+	}
+	database, err := store.Open(ctx, databaseURL)
+	if err != nil {
+		fmt.Fprintf(stderr, "mark-backlink-counts: open database: %v\n", err)
+		return 1
+	}
+	defer database.Pool.Close()
+	if err := refs.MarkEveryIssue(ctx, database.Pool, markBacklinkCountsReason); err != nil {
+		fmt.Fprintf(stderr, "mark-backlink-counts: %v\n", err)
+		return 1
+	}
+	fmt.Fprintln(stdout, "mark-backlink-counts: marked every issue's backlink count for counting again; each server's mark loop counts them")
+	return 0
 }
 
 func writeAnchorBlockBackfillReport(out io.Writer, result docs.AnchorBlockBackfill) {
