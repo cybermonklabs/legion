@@ -19,6 +19,7 @@ import type { ReactNode } from "react";
 import { api } from "../api/client";
 import { useEventFeed, WHOLE_CACHE_REFRESH_MS } from "../api/event-feed";
 import { liveSocketFor } from "../api/live-socket";
+import { GITHUB } from "../api/queries";
 import * as queryClientModule from "../api/query-client";
 import { DispatchQueryClient } from "../api/query-client";
 import type { AuthenticatedUser, DispatchEvent, LiveServerFrame } from "../api/types";
@@ -162,7 +163,7 @@ function signIn(queryClient: QueryClient, eventHead = "0"): void {
   queryClient.setQueryData(["whoami"], user);
 }
 
-test("a drop resumes from the cursor and, when the replay misses the gap, refreshes everything", async () => {
+test("a drop resumes from the cursor and a missed gap refreshes Dispatch, not GitHub", async () => {
   jest.useFakeTimers();
   // No jitter below the base: the first retry waits 750 ms.
   const random = spyOn(Math, "random").mockReturnValue(0);
@@ -171,13 +172,14 @@ test("a drop resumes from the cursor and, when the replay misses the gap, refres
   const fetches = { checks: 0, issues: 0 };
 
   // An infinite `staleTime` keeps TanStack's own refetch-on-reconnect out of the result: these
-  // queries are never stale by time, so any refetch below is the feed's doing. The checks key is
-  // one no hand-maintained list of keys ever named - a pull request's check rows on an open issue.
+  // queries are never stale by time, so any refetch below is the feed's doing. GitHub's answer
+  // is independent of Dispatch's log and must stay out of the catch-all refresh.
   function Probe(): ReactNode {
     useEventFeed();
     useQuery({
+      meta: GITHUB.meta,
       queryFn: async () => ++fetches.checks,
-      queryKey: ["github-link-checks", "https://github.com/sjawhar/legion/pull/1", "c0ffee"],
+      queryKey: ["github-link-checks", "https://github.com/acme/widgets/pull/1", "c0ffee"],
       staleTime: Number.POSITIVE_INFINITY,
     });
     useQuery({
@@ -219,10 +221,9 @@ test("a drop resumes from the cursor and, when the replay misses the gap, refres
     });
     // While no socket carried the feed, Dispatch's log was reset: the resume is above its head, so
     // Dispatch starts at the head and replays nothing the page missed. Once the feed starts again
-    // every query the app holds refreshes - not only the ones some list names - each within a
-    // second of its own last fetch.
+    // Dispatch queries refresh within a second of their last fetch; GitHub's answer stays fresh.
     receive(again, { type: "events_start", sub, since: "3", replay_complete: false });
-    await waitFor(() => expect(fetches).toEqual({ checks: 2, issues: 2 }));
+    await waitFor(() => expect(fetches).toEqual({ checks: 1, issues: 2 }));
     expect(wholeCache.count()).toBe(1);
   } finally {
     view.unmount();
@@ -433,7 +434,7 @@ test("repeated gaps cost one refresh plus a trailing one", async () => {
     openFeed();
     // Dispatch restarting node by node closes the socket again and again (1012), and every
     // socket after it reports a gap whose replay Dispatch does not say is complete (`openFeed`);
-    // each gap's refresh is unfiltered and reaches the GitHub proxy queries.
+    // each gap asks the scheduler for a whole-cache refresh.
     for (let index = 0; index < 6; index += 1) {
       act(() => sockets.latest().restart());
       await advance(RESTART_RECONNECT_MS);
@@ -561,7 +562,7 @@ test("the first subscription resumes from the sign-in check's event head", async
   signIn(queryClient, "41");
   queryClient.setQueryData(["issue", "CORE-1"], { key: "CORE-1" });
   // A key no event below names: only a whole-cache refresh would reach it.
-  const unnamed = ["github-link-checks", "https://github.com/sjawhar/legion/pull/1", "c0ffee"];
+  const unnamed = ["unrelated-query"];
   queryClient.setQueryData(unnamed, { loaded: true });
   const wholeCache = countWholeCacheRefreshes(queryClient);
   const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
