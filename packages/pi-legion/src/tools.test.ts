@@ -1032,7 +1032,12 @@ test("register_gate takes the document reference the Dispatch tools take, and re
     expect(JSON.stringify(result.content)).toContain(message);
   }
   expect(calls).toHaveLength(sent);
-  expect(paths).toEqual(["/api/v1/issues/LEGION-208", "/api/v1/issues/LEGION-208"]);
+  // The missing slug ("notes") reads the issue's deleted documents once so a deleted one answers 410.
+  expect(paths).toEqual([
+    "/api/v1/issues/LEGION-208",
+    "/api/v1/issues/LEGION-208",
+    "/api/v1/issues/LEGION-208/artifacts?include_deleted=true",
+  ]);
 });
 
 // A basis names the ancestor's document for the same step (dispatch://INFRA-3320, R1). Its
@@ -1160,10 +1165,12 @@ test("register_gate refuses a basis reference whose artifact id is no document o
     isError: true,
   });
   expect(calls).toEqual([]);
+  // The missing id reads the issue's deleted documents once so a deleted one answers 410.
   expect(paths).toEqual([
     "/api/v1/issues/LEGION-208",
     `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
     "/api/v1/issues/LEGION-100",
+    "/api/v1/issues/LEGION-100/artifacts?include_deleted=true",
   ]);
 
   await expect(register(`dispatch://LEGION-100/artifact/${ANCESTOR_SPEC}`)).resolves.toMatchObject({

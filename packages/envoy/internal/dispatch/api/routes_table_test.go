@@ -178,9 +178,9 @@ func TestRoutesTablePinsEveryRegisteredRoute(t *testing.T) {
 			t.Fatalf("route %q has auth %q", key, route.Auth)
 		}
 	}
-	// Fifteen hooks, each mounted at its /api/v1 path and at its /api/v2/_test path.
-	if got := len((&server{deps: Deps{TestHooksEnabled: true}}).routes()); got != len(routes)+2*15 {
-		t.Fatalf("test hooks add fifteen rows at two paths each: got %d, want %d", got, len(routes)+2*15)
+	// Sixteen hooks, each mounted at its /api/v1 path and at its /api/v2/_test path.
+	if got := len((&server{deps: Deps{TestHooksEnabled: true}}).routes()); got != len(routes)+2*16 {
+		t.Fatalf("test hooks add sixteen rows at two paths each: got %d, want %d", got, len(routes)+2*16)
 	}
 }
 
@@ -848,9 +848,7 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		// The title correction is this change's own row: a document's title is what every
 		// reader sees it by, so the person whose credential it is corrects one.
 		"PATCH /api/v1/artifacts/{id}",
-		// The removal is this change's own row: a document made by mistake is removed by the
-		// person whose credential it is, as that person's title correction is.
-		"DELETE /api/v1/artifacts/{id}",
+		// DELETE /api/v1/artifacts/{id} dropped the person scope under R6 of dispatch://INFRA-6650/spec: any credential that may write the owner deletes.
 		"GET /api/v1/me/state",
 		"PUT /api/v1/me/issues/{key}/state",
 		"GET /api/v1/me/agents/state",
