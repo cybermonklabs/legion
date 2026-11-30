@@ -200,8 +200,7 @@ func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst b
 // (recordBound). deployed is the durable as takeOver read it, and resumeAt the sequence after its
 // ack floor: where the durable is created again if it is lost outside a take-over, until check
 // reads its floor again (heldDurable.resumeAt). Nothing is recorded in the hold's token before the
-// update, since the durable is never absent meanwhile and there is no start for a next holder to
-// read.
+// update, since a keep deletes nothing, so it leaves no start for a next holder to read.
 //
 // The update changes the durable's config to kept and keeps its acknowledgement state. nats-server
 // keeps every acknowledgement the durable had, its floor and those above it, and moves every

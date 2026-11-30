@@ -778,10 +778,9 @@ const testHooksListenerConnections = 1
 
 // ConnectionsPerTestProcess is the most connections one Dispatch process a test starts opens at
 // production's pool sizes: ConnectionsPerProcess and the test hooks' listener
-// (testHooksListenerConnections), which a process started with DISPATCH_TEST_HOOKS=1 holds. The
-// memory harness starts its processes without the hooks, so for them it is one more than they
-// open, an upper bound. It is the smallest connection budget that keeps production's sizes
-// (ScaledPoolSizes).
+// (testHooksListenerConnections), which a process started with DISPATCH_TEST_HOOKS=1 holds. For a
+// process started without the hooks it is one more than it opens, an upper bound. It is the
+// smallest connection budget that keeps production's sizes (ScaledPoolSizes).
 const ConnectionsPerTestProcess = ConnectionsPerProcess + testHooksListenerConnections
 
 // unscaledConnections is what a process given a connection budget opens outside PoolSizes,

@@ -17,14 +17,14 @@ import (
 //
 // The holder is cut off as a node that loses its network leaves it: its lease pool fails every
 // statement, so its hold lapses, and its NATS connection is frozen (testnats.StallRelay.Freeze),
-// open on the server's side with nothing moving on it. The server keeps the holder's interest in
-// the durable's deliver subject until its pings to that connection go unanswered, two minutes
-// apart at the server's default, so the durable still reads push-bound to the holder when the
-// standby takes it over at the hold's lapse. nats-server refuses to move a deliver subject that
-// still has interest, so the take-over creates the durable again at the sequence after its floor
-// (takeOver, takeOverStart). The cut runs the instant a renewal of the holder's hold has landed
-// (cuttableLeases.afterNextRenewal), so no renewal lands after it, and the hold's row, read after
-// it, says when the holder's last renewal landed.
+// open on the server's side: past a read already waiting in each direction, nothing moves on it.
+// The server keeps the holder's interest in the durable's deliver subject until its pings to that
+// connection go unanswered, two minutes apart at the server's default, so the durable still reads
+// push-bound to the holder when the standby takes it over at the hold's lapse. nats-server refuses
+// to move a deliver subject that still has interest, so the take-over creates the durable again at
+// the sequence after its floor (takeOver, takeOverStart). The cut runs the instant a renewal of the
+// holder's hold has landed (cuttableLeases.afterNextRenewal), so no renewal lands after it, and the
+// hold's row, read after it, says when the holder's last renewal landed.
 //
 // The holder handles and acknowledges pull requests 1 to 3, so the floor reaches pull request 3.
 // Its GitHub holds the fetch of pull request 4, stored right after pull request 3, and it handles

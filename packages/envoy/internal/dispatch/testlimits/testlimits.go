@@ -29,7 +29,7 @@ const MaxProcessesAtOnce = 8
 // RequiredConnections is what MaxProcessesAtOnce Dispatch processes would open together at
 // production's pool sizes as a deployment runs them, store.ConnectionsPerProcess each: without the
 // test hooks' listener a process started with DISPATCH_TEST_HOOKS=1 holds besides
-// (store.ConnectionsPerTestProcess), which the memory harness's processes do not hold.
+// (store.ConnectionsPerTestProcess).
 const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess
 
 // SuiteHeadroom is the connections a test suite opens outside any Dispatch process: each
