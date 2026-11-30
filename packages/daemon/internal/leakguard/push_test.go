@@ -873,8 +873,9 @@ func TestAPushReadsACommitOnlyAnotherRemoteHolds(t *testing.T) {
 // one for-each-ref, one pattern for each held remote, and with none where no remote is held;
 // rev-list reads them on its standard input, each as ^ and a full commit id, with the
 // destination's commit where the repository holds it. The commits read are, in order, those that
-// `git rev-list <tip> --not [<destination's commit>] --remotes=<held>…` answers, which is the
-// read the guard made before. The rows read through pushRecords, which runs no shared check.
+// `git rev-list <tip> --not [<destination's commit>] --remotes=<held>…` answers: git's own walk of
+// the commits the held remotes do not hold. The rows read through pushRecords, which runs no
+// shared check.
 func TestPushReadsOnlyHeldRemoteRefs(t *testing.T) {
 	git := realGit(t)
 	home, repo := t.TempDir(), filepath.Join(t.TempDir(), "repo")
@@ -964,9 +965,9 @@ func TestPushReadsOnlyHeldRemoteRefs(t *testing.T) {
 				Updates: []Update{{LocalRef: "refs/heads/work", LocalSHA: own, RemoteRef: "refs/heads/work", RemoteSHA: tc.remoteSHA}},
 			})
 
-			// The read the guard made before, run by the test in the same repository; and, where a
-			// remote is held, the same read of every remote's refs, which the fixture makes answer
-			// other commits.
+			// git's own walk of the commits the held remotes do not hold, run by the test in the
+			// same repository; and, where a remote is held, the same walk of every remote's refs,
+			// which the fixture makes answer other commits.
 			walk := []string{"git", "rev-list", "--reverse", "--parents", own, "--not"}
 			if tc.remoteSHA != noSHA {
 				walk = append(walk, tc.remoteSHA)
