@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    `gh run watch` in a Legion pane or pod polls at most once a minute.
+    `legion gh` adds `--interval 60` where the call gives no interval or one under 60 seconds, and keeps every other argument as given; an interval of 60 seconds or more stays.
+    When it raises the interval, it prints one line saying so, which names the GitHub App's hourly API limit the floor spares.
+    At gh's default of 3 seconds one watch polls up to 1,200 times an hour, each poll at least 3 GitHub REST calls; at 60 seconds it polls at most 60 times.
+time: 2026-11-29T19:22:36Z
+custom:
+    Issue: gh-run-watch-interval-floor
