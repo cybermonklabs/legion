@@ -710,8 +710,8 @@ test("review_verdict is refused to every session but a review step's agent's, an
     ],
     [
       reviewing,
-      { ...call, testedCommit: "7".repeat(40) },
-      'review_verdict does not accept field "testedCommit"; it takes issue, verdict, commit, summary',
+      { ...call, reviewedHead: "7".repeat(40) },
+      'review_verdict does not accept field "reviewedHead"; it takes issue, verdict, commit, summary',
     ],
     [reviewing, { ...call, issue: 44 }, "review_verdict's issue is an issue key, as LEGION-208 is"],
     [
@@ -740,13 +740,13 @@ test("the description says who sends which verdict word, and review_verdict's se
     "on the head your record names, which the call reports as `commit`",
     "its sign_off is its approve, and its move of the issue back to an earlier phase is its changes",
     "REVIEWER_VERDICT_REQUIRED",
+    "a reviewer's completion with no verdict is its technical handoff at a confirmed conflict, which decides no round",
     "VERDICT_COMMIT_REQUIRED",
     "VERDICT_CALLER_FORBIDDEN",
     "VERDICT_ROLE_FORBIDDEN",
   ]);
   expect(missing).toEqual([]);
   expect(description).not.toContain("from the tester alone");
-  expect(description).not.toContain("testedCommit");
   expect(description).not.toContain("VERDICT_NOT_TAKEN");
   expect(
     namesMissing(PHASE_OP_SENTENCES.reviewVerdict, [
@@ -759,7 +759,6 @@ test("the description says who sends which verdict word, and review_verdict's se
       "VERDICT_HEAD_NOT_CURRENT",
     ])
   ).toEqual([]);
-  expect(PHASE_OP_SENTENCES.reviewVerdict).not.toContain("testedCommit");
   expect(
     namesMissing(PHASE_OP_SENTENCES.requestBackwardMove, [
       "names in `commit` the head it sends back",

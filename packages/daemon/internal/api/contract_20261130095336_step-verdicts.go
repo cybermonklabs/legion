@@ -6,10 +6,11 @@ package api
 //
 //   - `POST /legion/v1/handoff/complete`: a reviewer's completion names `verdict`, `approve` (the
 //     head may merge) or `changes` (the head needs changes), and `commit`, the head it reviewed. A
-//     reviewer's completion with no verdict, or another word, is refused `400
-//     REVIEWER_VERDICT_REQUIRED`, and a review step's verdict that names no commit `400
-//     VERDICT_COMMIT_REQUIRED`; the workflow takes it only from the claim the step's record names
-//     (`403 VERDICT_CALLER_FORBIDDEN`, unspent). The tester keeps `pass` and `fail`. Every other
+//     reviewer's completion with another word is refused `400 REVIEWER_VERDICT_REQUIRED`, and a
+//     review step's verdict that names no commit `400 VERDICT_COMMIT_REQUIRED`; one with no
+//     verdict is its technical handoff, taken as before. The workflow takes a verdict only from the
+//     claim the step's record names (`403 VERDICT_CALLER_FORBIDDEN`, unspent). The tester keeps
+//     `pass` and `fail`. Every other
 //     role's verdict is refused `400 VERDICT_ROLE_FORBIDDEN` with a sentence that names who sends
 //     which word. A reviewer whose claim is served at a contract below this entry (staleClaim)
 //     knows the tester's words alone, so its `pass` is taken as `approve` and its `fail` as

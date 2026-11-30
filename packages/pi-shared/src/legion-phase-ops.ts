@@ -467,7 +467,8 @@ export function legionToolDescription(host: {
     "and the checking role's report that gives `check_opened_at` and `look_id`, or the report of the retro Legion runs after the close, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
     "architect), `verdict` on a phase completion is the tester's pass|fail and the reviewer's approve|changes (approve: the head you " +
     "reviewed may merge; changes: it needs changes), on the head your record names, which the call reports as `commit`. The daemon " +
-    "refuses a reviewer's completion with no verdict or another word (REVIEWER_VERDICT_REQUIRED) or with no head (VERDICT_COMMIT_REQUIRED), " +
+    "refuses a reviewer's verdict that is another word (REVIEWER_VERDICT_REQUIRED) or names no head (VERDICT_COMMIT_REQUIRED); a reviewer's " +
+    "completion with no verdict is its technical handoff at a confirmed conflict, which decides no round. The daemon " +
     "takes a review step's verdict only from the claim its step record names (VERDICT_CALLER_FORBIDDEN), and refuses a verdict on a phase " +
     "completion from any other role (VERDICT_ROLE_FORBIDDEN). The architect that owns an issue runs its acceptance step and completes no " +
     "phase: its sign_off is its approve, and its move of the issue back to an earlier phase is its changes. `verdict` is " +

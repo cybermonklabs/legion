@@ -17,7 +17,9 @@ import (
 // an update round (staleClaim), so its pass is approve and its fail is changes, and its refusal
 // names those two words as the verdict they are taken as: the old reviewer learns the words from
 // this answer, since nothing else it reads names a verdict for it. Its pending, a check report's
-// word, is refused as no verdict is.
+// word, is refused. No word is refused only where a verdict is asked for (reviewVerdict): a
+// reviewer's completion with no verdict is its technical handoff, which the completion route takes
+// without asking this (handoffComplete).
 func reviewerVerdictOf(sent string, contract int) (verdict, refusal string) {
 	approve, changes := string(store.VerdictApprove), string(store.VerdictChanges)
 	old := contract < entryNumber(stepVerdictsContract)

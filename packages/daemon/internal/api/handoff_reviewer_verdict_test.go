@@ -24,11 +24,15 @@ func reviewCompletion(t *testing.T, reviewer liveClaim, verdict, commit string) 
 // reviewer's completion of reviewing carries approve or changes at the head its review record
 // names, and the route hands each to the workflow as the reviewer sent it, which takes it only from
 // the claim the step's record names (workflow's TestReviewStepVerdictFromItsOwnClaim). A reviewer's
-// word that is not one of the two is refused REVIEWER_VERDICT_REQUIRED, and a reviewer's verdict
-// that names no commit VERDICT_COMMIT_REQUIRED. The tester keeps pass and fail, and is refused
-// TESTER_VERDICT_REQUIRED for a reviewer's word. The agent of every step of another type, or of no
-// step, gets VERDICT_ROLE_FORBIDDEN: the implementer, the planner, the merger and the architect,
-// whose acceptance is its sign_off. Each refusal is written before the fact, so nothing is recorded.
+// completion with no verdict is its technical handoff, which the route takes too: at a confirmed
+// conflict it is what has the daemon ask the implementer to merge the base (classify's
+// ConflictNeedsMerge and ReviewedConflictingHead), and elsewhere it leaves the round stuck
+// undecided (workflow's stuckUndecided). A reviewer's word that is neither verdict is refused
+// REVIEWER_VERDICT_REQUIRED, and a reviewer's verdict that names no commit VERDICT_COMMIT_REQUIRED.
+// The tester keeps pass and fail, and is refused TESTER_VERDICT_REQUIRED for a reviewer's word. The
+// agent of every step of another type, or of no step, gets VERDICT_ROLE_FORBIDDEN: the implementer,
+// the planner, the merger and the architect, whose acceptance is its sign_off. Each refusal is
+// written before the fact, so nothing is recorded.
 func TestHandoffReviewerVerdict(t *testing.T) {
 	for _, verdict := range []string{"approve", "changes"} {
 		t.Run(verdict+" at a commit", func(t *testing.T) {
@@ -40,6 +44,19 @@ func TestHandoffReviewerVerdict(t *testing.T) {
 			fact := lastCompletion(t, facts)
 			if fact.Role != claim.RoleReviewer || fact.Claim != reviewer.token || fact.Verdict != verdict || fact.Commit != headSHA {
 				t.Fatalf("the reviewer's completion = %+v, want %s's verdict %s at %s", fact, reviewer.token, verdict, headSHA)
+			}
+		})
+	}
+	for _, commit := range []string{headSHA, ""} {
+		t.Run("the technical handoff, naming commit "+commit, func(t *testing.T) {
+			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+			seedIssueAt(t, h, "LEGION-208", phase.Reviewing)
+			reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
+
+			completion(t, h.complete(reviewCompletion(t, reviewer, "", commit)))
+			fact := lastCompletion(t, facts)
+			if fact.Role != claim.RoleReviewer || fact.Claim != reviewer.token || fact.Verdict != "" || fact.Commit != commit {
+				t.Fatalf("the reviewer's technical handoff = %+v, want %s's completion with no verdict at %q", fact, reviewer.token, commit)
 			}
 		})
 	}
@@ -99,11 +116,6 @@ func TestHandoffReviewerVerdict(t *testing.T) {
 			},
 			status: http.StatusBadRequest, code: "REVIEWER_VERDICT_REQUIRED", says: []string{"approve", "changes", `not "maybe"`},
 		},
-		{
-			name: "a reviewer's completion with no verdict", role: claim.RoleReviewer, at: phase.Reviewing,
-			send:   func(t *testing.T, c liveClaim) HandoffCompleteRequest { return reviewCompletion(t, c, "", headSHA) },
-			status: http.StatusBadRequest, code: "REVIEWER_VERDICT_REQUIRED", says: []string{"approve", "changes", "names none"},
-		},
 		{name: "an implementer's verdict", role: claim.RoleImplementer, at: phase.Implementing, send: otherVerdict("implement"),
 			status: http.StatusBadRequest, code: "VERDICT_ROLE_FORBIDDEN", says: roleForbidden},
 		{name: "a planner's verdict", role: claim.RolePlanner, at: phase.Planning, send: otherVerdict("plan"),
@@ -154,10 +166,11 @@ func (h *harness) makeStaleInRound(t *testing.T, token claim.Token, session, sec
 // A reviewer whose plugin is from before the step verdicts (stepVerdictsContract) knows the
 // tester's words alone, and the daemon serves its claim while its turn runs and while its pod is in
 // an update round (staleClaim). So its pass is recorded as approve and its fail as changes, at the
-// head its record names, and its pending, or a completion with no verdict, is refused
-// REVIEWER_VERDICT_REQUIRED in words that name the two words it has: pass for approve and fail for
-// changes, since nothing else the old reviewer reads names a verdict for it. A reviewer on the
-// contract that has the verdict is held to approve and changes, and its pass is refused.
+// head its record names; its completion with no verdict is its technical handoff, taken as a
+// current reviewer's is; and its pending is refused REVIEWER_VERDICT_REQUIRED in words that name the
+// two words it has: pass for approve and fail for changes, since nothing else the old reviewer reads
+// names a verdict for it. A reviewer on the contract that has the verdict is held to approve and
+// changes, and its pass is refused.
 func TestAStaleReviewerPassIsApproveAndFailIsChanges(t *testing.T) {
 	stale := entryNumber(stepVerdictsContract) - 1
 	for _, served := range []struct {
@@ -198,20 +211,25 @@ func TestAStaleReviewerPassIsApproveAndFailIsChanges(t *testing.T) {
 					}
 				})
 			}
-			for _, verdict := range []string{"pending", ""} {
-				t.Run("verdict "+verdict, func(t *testing.T) {
-					h, facts, reviewer := reviewerAt(t)
-					message := refused(t, h.complete(reviewCompletion(t, reviewer, verdict, headSHA)), http.StatusBadRequest, "REVIEWER_VERDICT_REQUIRED")
-					for _, want := range []string{"pass, which this daemon takes as approve", "fail, which it takes as changes", "nothing was recorded"} {
-						if !strings.Contains(message, want) {
-							t.Fatalf("the refusal of the stale reviewer's verdict %q says %q, want it to say %q", verdict, message, want)
-						}
+			t.Run("no verdict", func(t *testing.T) {
+				h, facts, reviewer := reviewerAt(t)
+				completion(t, h.complete(reviewCompletion(t, reviewer, "", headSHA)))
+				if fact := lastCompletion(t, facts); fact.Role != claim.RoleReviewer || fact.Verdict != "" || fact.Commit != headSHA {
+					t.Fatalf("the stale reviewer's technical handoff = %+v, want a completion with no verdict at %s", fact, headSHA)
+				}
+			})
+			t.Run("verdict pending", func(t *testing.T) {
+				h, facts, reviewer := reviewerAt(t)
+				message := refused(t, h.complete(reviewCompletion(t, reviewer, "pending", headSHA)), http.StatusBadRequest, "REVIEWER_VERDICT_REQUIRED")
+				for _, want := range []string{"pass, which this daemon takes as approve", "fail, which it takes as changes", "nothing was recorded"} {
+					if !strings.Contains(message, want) {
+						t.Fatalf("the refusal of the stale reviewer's verdict pending says %q, want it to say %q", message, want)
 					}
-					if got := facts.recorded(); len(got) != 0 {
-						t.Fatalf("facts after the refusal = %#v, want none applied", got)
-					}
-				})
-			}
+				}
+				if got := facts.recorded(); len(got) != 0 {
+					t.Fatalf("facts after the refusal = %#v, want none applied", got)
+				}
+			})
 		})
 	}
 

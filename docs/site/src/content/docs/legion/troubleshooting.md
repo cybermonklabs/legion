@@ -1899,10 +1899,12 @@ These arrive as messages on the Dispatch issue:
   holds the merge under the base branch's own required checks.
 - **A review round that no verdict decides.** Legion's reviewer decides its round by its verdict,
   `approve` or `changes` on the head it reviewed, sent with its completion of reviewing; the daemon
-  refuses a completion of reviewing with no verdict (`REVIEWER_VERDICT_REQUIRED`) or naming no head
+  refuses a verdict that is another word (`REVIEWER_VERDICT_REQUIRED`) or names no head
   (`VERDICT_COMMIT_REQUIRED`), and takes the verdict only from the claim the reviewer's step record
-  names (`VERDICT_CALLER_FORBIDDEN`). A reviewer of a release before the verdict that completes with
-  none leaves the issue in `needs_review`, and the architect asks it for a verdict. No GitHub review
+  names (`VERDICT_CALLER_FORBIDDEN`). A completion of reviewing with no verdict is the reviewer's
+  technical handoff: at a confirmed conflict it has the daemon ask the implementer to merge the
+  base, and anywhere else it leaves the issue in `needs_review`, and the architect asks the
+  reviewer for a verdict. No GitHub review
   decides a round of a pull request Legion owns but a person's request for changes from an account
   with write access, delivered by its webhook: a review of the review App, a person's approval and
   a `COMMENT` decide nothing, logged as `workflow: a review decides nothing: …` with the reason, and

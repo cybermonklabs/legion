@@ -2,7 +2,8 @@ kind: Changed
 body: |-
     Each review step's verdict decides its round. The reviewer's completion of reviewing names its
     verdict, `approve` or `changes`, on the head its review handoff names
-    (`REVIEWER_VERDICT_REQUIRED`, `VERDICT_COMMIT_REQUIRED`); a reviewer whose plugin is older
+    (`REVIEWER_VERDICT_REQUIRED`, `VERDICT_COMMIT_REQUIRED`); a completion with no verdict stays
+    the reviewer's technical handoff. A reviewer whose plugin is older
     sends `pass` or `fail`, which the daemon takes as `approve` or `changes`. The owner's `sign_off`
     and its `request_backward_move` out of accepting are its acceptance's `approve` and `changes`
     at the head they name (`VERDICT_HEAD_NOT_CURRENT` for another), and the new `review_verdict`

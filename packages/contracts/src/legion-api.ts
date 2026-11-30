@@ -2783,8 +2783,8 @@ export function legionPlanRatingLoneField(
  * `verdict` is `pass`
  * or `fail` for the tester's completion, `approve` or `changes` for the reviewer's completion of
  * reviewing (`LEGION_REVIEWER_VERDICTS`; since entry 20261130095336 (step-verdicts) a reviewer's
- * completion with no verdict or another word is refused `REVIEWER_VERDICT_REQUIRED`, and the daemon
- * takes a review step's verdict only from the claim its step record names,
+ * completion with another word is refused `REVIEWER_VERDICT_REQUIRED`, one with no verdict is its
+ * technical handoff, and the daemon takes a review step's verdict only from the claim its step record names,
  * `VERDICT_CALLER_FORBIDDEN`), `pass`, `pending` or `fail` for a check report
  * (`CHECK_VERDICT_REQUIRED`), and the empty string for every other completion
  * (`VERDICT_ROLE_FORBIDDEN`); it stays a string on the wire, as the Go field is. A reviewer's

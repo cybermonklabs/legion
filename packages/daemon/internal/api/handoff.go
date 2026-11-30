@@ -251,10 +251,14 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// (reviewerVerdictOf, which takes a reviewer on a contract before the step verdicts at that
 	// contract's words), a verdict on the head its handoff record names, which the completion
 	// reports as its commit (VERDICT_COMMIT_REQUIRED, past the record below), and which the
-	// workflow takes only from the claim the step's record names (VERDICT_CALLER_FORBIDDEN).
-	// Every other role's verdict is refused VERDICT_ROLE_FORBIDDEN: no step of another type takes
-	// one, the architect's acceptance is its sign_off, and the merger runs no step of a plan. Each
-	// refusal is written before anything is recorded.
+	// workflow takes only from the claim the step's record names (VERDICT_CALLER_FORBIDDEN). A
+	// reviewer's completion with no verdict is its technical handoff, taken as it is: at a
+	// confirmed conflict it is what has the daemon ask the implementer to merge the base
+	// (classify.ConflictNeedsMerge, ReviewedConflictingHead), and elsewhere the round stays stuck
+	// undecided until a verdict comes (workflow's stuckUndecided). Every other role's verdict is
+	// refused VERDICT_ROLE_FORBIDDEN: no step of another type takes one, the architect's acceptance
+	// is its sign_off, and the merger runs no step of a plan. Each refusal is written before
+	// anything is recorded.
 	verdict := req.Verdict
 	switch stepType := stepRoles[string(grant.Role)].Type; {
 	case stepType == plan.TypeTesting:
@@ -262,12 +266,13 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			s.writeFailure(w, r, http.StatusBadRequest, "TESTER_VERDICT_REQUIRED", "tester verdict must be pass or fail")
 			return
 		}
-	case stepType == plan.TypeReview:
+	case stepType == plan.TypeReview && verdict != "":
 		var refusal string
 		if verdict, refusal = reviewerVerdictOf(req.Verdict, c.PluginContract); refusal != "" {
 			s.writeFailure(w, r, http.StatusBadRequest, "REVIEWER_VERDICT_REQUIRED", refusal)
 			return
 		}
+	case stepType == plan.TypeReview:
 	case verdict != "":
 		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN", verdictRoleForbidden(grant.Role))
 		return
@@ -354,9 +359,9 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// completion reports as its commit. It is held to one past every fence above and past the
 	// record itself, so a completion those refuse is told what they say rather than to name a head
 	// first, and a record read back as this completion's own is what is missing that head. The
-	// tester's pass or fail stays as it was before the step verdicts: a record naming no head
-	// reports none.
-	if stepRoles[string(grant.Role)].Type == plan.TypeReview && req.Commit == "" {
+	// reviewer's technical handoff, with no verdict, and the tester's pass or fail stay as they were
+	// before the step verdicts: a record naming no head reports none.
+	if stepRoles[string(grant.Role)].Type == plan.TypeReview && verdict != "" && req.Commit == "" {
 		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_COMMIT_REQUIRED", fmt.Sprintf(
 			"the %s's verdict is a verdict on one head, and this completion names no commit: name that head as `head` in the body of your handoff record, write the record again with `dispatch handoff-write`, and complete again; nothing was recorded", grant.Role))
 		return
