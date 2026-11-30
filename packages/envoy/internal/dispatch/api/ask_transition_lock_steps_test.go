@@ -42,7 +42,7 @@ import (
 // answer is a person's no write has recorded, whose node is held as a row another transaction
 // inserted and has not committed. Every other write of a step is the path's first of its table,
 // held as that table. The Keep of an agent's decision, the other half of the name, is driven here
-// once the Decisions read and its Keep land (slice 6 of cybermonklabs/legion#4173).
+// once the Decisions read and its Keep land.
 func TestEveryAskTransitionAndKeepTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

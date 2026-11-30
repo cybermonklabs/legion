@@ -19,11 +19,11 @@ import { ySyncPluginKey } from "y-prosemirror";
  * landing after a reading another writer added at the same place) can leave a shared document
  * holding a node its rule refuses. y-prosemirror builds each node through `createChecked`, and
  * when that throws it deletes the whole element from the shared Yjs document, so every editor and
- * the server lose the ask's or the decision's text, its readings with it (sjawhar/legion#2433).
- * Only `validContent` changes, which is what `createChecked`, a step's own check and `Node.check`
- * read; content matching (`contentMatch`, `canReplace`, `createAndFill`) keeps the rule, so every
- * command, input rule, paste and markdown parse still holds a local edit to it, and the
- * typed-block drawing's fit check is untouched.
+ * the server lose the ask's or the decision's text, its readings with it. Only `validContent`
+ * changes, which is what `createChecked`, a step's own check and `Node.check` read; content
+ * matching (`contentMatch`, `canReplace`, `createAndFill`) keeps the rule, so every command, input
+ * rule, paste and markdown parse still holds a local edit to it, and the typed-block drawing's fit
+ * check is untouched.
  */
 export function relaxAskContentCheck(schema: Schema): void {
   const parentsOf = (type: NodeType) => (type.spec.parents as readonly string[] | undefined) ?? [];
