@@ -1,6 +1,7 @@
 # The reviewer's prompt files and the tool and skill texts it reads, at the pinned main commit.
 file 91be99d7ce574e3befc05583bf6e5f4df7208314 packages/daemon/internal/prompts/roles/reviewer.md
 file 91be99d7ce574e3befc05583bf6e5f4df7208314 packages/daemon/internal/prompts/roles/core/reviewer.md
+replace packages/daemon/internal/prompts/go/reviewer.md controls/drops/attester-commit-main-reviewer-go-head.txt controls/drops/attester-commit-main-reviewer-go-main.txt
 file 91be99d7ce574e3befc05583bf6e5f4df7208314 packages/daemon/internal/prompts/go/worker-common.md
 file 91be99d7ce574e3befc05583bf6e5f4df7208314 packages/pi-shared/src/legion-phase-ops.ts
 file 91be99d7ce574e3befc05583bf6e5f4df7208314 skills/legion-worker/SKILL.md

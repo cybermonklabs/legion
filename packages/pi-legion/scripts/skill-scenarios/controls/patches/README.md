@@ -84,3 +84,12 @@ since `label_tree` refuses a drop it finds other than once.
 D strict removes `plan.md:77-79` at the pinned #4902 head, so it does not apply to the older main
 version. The manifests leave the Dispatch CLI's `plans` help unchanged. `../pr-4902-head/README.md`
 names what else must change with these lines.
+
+The `attester-commit-main-reviewer` control uses `replace` to restore main's sentence in the Go
+reviewer prompt. The old text occurs once in the head's file. The new text is main's sentence
+from `git show cafc84bebac127bad948eebda632e842ba4353d6:packages/daemon/internal/prompts/go/reviewer.md`.
+Neither text has a final newline.
+
+| Replace texts (old → new) | Their file | What the line replaces | Count of old text at head |
+| --- | --- | --- | --- |
+| `attester-commit-main-reviewer-go-head.txt` → `attester-commit-main-reviewer-go-main.txt` | `packages/daemon/internal/prompts/go/reviewer.md` | the `REQUEST_CHANGES` sentence that requires a change to behavior, with main's sentence that requires a change to code or behavior | 1 |
