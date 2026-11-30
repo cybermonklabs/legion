@@ -24,8 +24,8 @@ const (
 )
 
 // RoleSubOwner is the role of a task's sub-owner: the agent that writes the parts of a task whose
-// plan block names an `owner`. It is none of Roles, so no pod's role list holds it, and NewToken
-// never builds a token of it.
+// plan block names an `owner`. It is none of Roles, so no pod's role list holds it, and IsRole
+// refuses it as it refuses RoleController, so NewToken never builds a token of it.
 const RoleSubOwner Role = "sub-owner"
 
 // RoleController is the project controller's role. Its claim holds no issue and no tree, so it is

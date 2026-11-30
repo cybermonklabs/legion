@@ -502,6 +502,11 @@ list is fixed for the session's life. `agent-secrets self` prints it as a `proje
 request for a private project's secret from a session that does not name the project is denied
 `project-not-named`, and the denial says how to name it.
 
+A limited member's machine login still trades for a `person` token even though it cannot enroll a secrets session.
+The trade can list zero, one or more projects, and Dispatch must say the member can see each listed project.
+A limited member's Dispatch sign-in can also trade and receive a token with its approved scopes.
+Both traded tokens live at most 270 seconds.
+
 A Kubernetes pod or a Google Cloud VM does not use the helper or a person's approval: the Legion
 daemon enrolls its pods with their service-account tokens, and a VM enrolls itself (above). The
 docs site's [Log a machine in](https://cybermonklabs.github.io/legion/broker/guides/log-a-machine-in/)

@@ -30,10 +30,11 @@ import (
 // row or advisory lock waits for a connection only the callers queued behind that lock can
 // release, and they are waiting for the lock. Two anchored writes and two document
 // settlements on one issue closed that cycle on a four-connection pool, and nothing but
-// pg_terminate_backend recovered it. Rationing connections cannot fix it, and neither can
-// systemPoolSize's size: the queue behind one writer's issue lock is unbounded - a
-// settlement per document, every issue-owned event append, the architecture importer - so a
-// bigger pool only moves the number of callers it takes.
+// pg_terminate_backend recovered it. Rationing connections cannot fix it, and neither can the
+// size of the request pool every request's transactions run on (requestPoolSize): the queue
+// behind one writer's issue lock is unbounded - a settlement per document, every issue-owned
+// event append, the architecture importer - so a bigger pool only moves the number of callers it
+// takes.
 //
 // So work that genuinely needs a connection of its own while a transaction is open takes it
 // from a pool of its own - the rooms pool (Pool.Rooms) for a document load, the health pool
@@ -596,10 +597,11 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // for a connection behind a compaction pass, which holds its lease for minutes, would see its hold
 // reported lost at the loss deadline and the durable's delivery stop, so the next caller added
 // here - a leased loop, or another hold - takes a connection of its own in this count. They
-// cannot come from the shared pool: a lease is held for the whole pass, which is minutes for the
-// compaction, and the shared pool's systemPoolSize connections are what every request reads
-// through. The document compaction holds only its lease here: each document it compacts reads and
-// writes on the compaction pool (Pool.Compaction).
+// cannot come from the request pool or the system pool: a lease is held for the whole pass, which
+// is minutes for the compaction, and the request pool's requestPoolSize connections are what every
+// request reads through, as the system pool's systemPoolSize are what each request resolves its
+// caller on. The document compaction holds only its lease here: each document it compacts reads
+// and writes on the compaction pool (Pool.Compaction).
 //
 // The Legion state intake (legion.Intake) is six of those callers - for each of its two durables,
 // the public form's and the private form's (dispatch://INFRA-6179, D14), the consumer lease, the
@@ -1368,8 +1370,8 @@ type trackedTx struct {
 	beforeCommit BeforeCommit
 	// settings is the settings statement this transaction began with, nil on a pool that sends
 	// none: AsOwner reads from it what the transaction's own settings say (viewerSettings.runsAsRequestRole,
-	// viewerSettings.readsEveryRow), so it decides on the strings the database was given, and
-	// sends no statement to ask.
+	// viewerSettings.readsEveryRow), so it decides on the form of the statement the database was
+	// given, and sends no statement to ask.
 	settings *viewerSettings
 	// inOwner is true while AsOwner runs a rule as the owner on this transaction, so a rule that
 	// reads through AsOwner again keeps the owner role the outer call set instead of switching

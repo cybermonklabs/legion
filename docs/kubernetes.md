@@ -12193,7 +12193,7 @@ An issued token carries these claims and no others:
   Every other kind of subject token carries none.
 
 - `developer_box` — `true` on every token the exchange mints from a machine login's trade or a person's sign-in on a machine (`exchange.Claims.DeveloperBox`).
-  This includes a full member's `person` token, a Dispatch sign-in's `consented` token, and a limited member's `named` token, whether or not the trade narrows the token to `read`.
+  This includes a full or limited member's `person` token and a Dispatch sign-in's `consented` token, a limited member's with `RestrictedLifetime`, whether or not the trade narrows the token to `read`.
   Every other token, including an operator entry's `named` token, carries none.
   The exchange refuses to mint a token carrying this claim if Dispatch answers `closed_to_developer_boxes` for any project it names.
   The broker reads this claim when it counts live developer-box tokens (`GET /v1/admin/machine-tokens`).

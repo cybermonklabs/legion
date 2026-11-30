@@ -32,11 +32,10 @@ const maxIntrospectionBytes = 64 << 10
 // Project scopes an Introspection's Projects is read under: the broker's own wire names, carried
 // here so a reader of a Caller this package decides reads one package (internal/dispatch/api).
 const (
-	// ProjectScopeNamed means Projects is the one project the token is held to: the one an
-	// operator's entry gave it, or none for an account entry that names none, whether it names a
-	// person or acts as its account (a service, no person), or the one a restricted member's
-	// machine login asked for. A job's named token, which names a service and no person, names
-	// exactly one.
+	// ProjectScopeNamed means Projects is the project the operator's entry gave the token,
+	// or none for an account entry naming no project. A job's named token carries its service,
+	// no person and exactly one project. Older brokers also minted restricted members'
+	// machine-login trades as named.
 	ProjectScopeNamed = oauthwire.ProjectScopeNamed
 	// ProjectScopePerson means the token acts as its person, and Projects is what its trade
 	// asked for.

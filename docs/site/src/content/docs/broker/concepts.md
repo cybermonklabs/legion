@@ -54,9 +54,11 @@ in on one machine hold one each. Revoking a sign-in on Dispatch ends its machine
 every session it enrolled ends, and the box signs in again to work on.
 
 A machine login's trade or a person's sign-in on a machine mints a **developer-box token** when
-the token acts as that person. This includes a Dispatch sign-in's trade and a limited member's
-machine login, even though the limited member's token uses `named` scope for one project.
-An operator entry's `named` token is not a developer-box token.
+the token acts as that person. This includes a Dispatch sign-in's trade, and a limited member's
+machine login and Dispatch sign-in, whose tokens live at most 270 seconds. The broker marks each
+such token whatever its project scope, and the refusal and the count below read that mark and the
+token's project list, never its scope. An operator entry's `named` token is not a developer-box
+token.
 
 The broker refuses a developer-box trade with `invalid_target` if its project list
 (`AGENT_SECRETS_PROJECTS`) includes a project that Dispatch reports as closed to developer boxes
@@ -559,8 +561,11 @@ A credential enrolls sessions only for its own operator: an enrollment naming an
 `OPERATOR_MISMATCH`. Where `BROKER_PROJECT_ACCESS_URL` is set, a machine login or a pod login
 whose person Dispatch calls a restricted member, someone an access list admitted from outside the
 deployment's sign-in domain, enrolls nothing (`403 RESTRICTED_MEMBER_ENROLLS_NOTHING`), so that
-person's agents are released no secret; the login still trades for a token that names their
-projects. A session such a person already had is denied every secret `restricted-member`, every
+person's agents are released no secret. A limited member's machine login can still trade for a
+`person` token listing zero, one or more projects. The broker checks each listed project against
+Dispatch. The member's Dispatch sign-in can trade a list under the same rules and gets a token with
+its approved scopes. Both tokens live at most 270 seconds. A session such a person already had is
+denied every secret `restricted-member`, every
 name the profiles file answers included, before the file says anything of it, and its grants end
 at their next use ([Operating the broker](/legion/broker/operate/)). Nor is such a
 person any secret's approver, even of a secret they own, of a secret a Google group they are in

@@ -4,7 +4,7 @@ body: |-
   project the token's person can see, with `invalid_target` naming the project; a person who
   cannot see the project is refused `invalid_request`, as before. The rule covers tokens that act
   as a person from a machine login or a sign-in on a machine, including a Dispatch sign-in. A
-  limited member's `named` machine-login token follows the same rule. An operator entry's
+  limited member's machine login and Dispatch sign-in follow the same rule. An operator entry's
   `named` token does not.
   The broker uses Dispatch's `closed_to_developer_boxes` membership answer, and reads an absent
   key, as an earlier Dispatch sends, as false. It stores a developer-box token only on membership

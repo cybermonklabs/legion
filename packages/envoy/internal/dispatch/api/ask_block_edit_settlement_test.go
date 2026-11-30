@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -30,6 +31,7 @@ func blockAskHandlerWithDocuments(t *testing.T) (http.Handler, *store.Store, *do
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{
 			Store: database, Identity: headerIdentity(database), Settle: 20 * time.Millisecond,
+			Request: storetest.Request(t, database),
 		})
 		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
 		return documentService
@@ -1075,6 +1077,7 @@ func TestEditOfAnAskWhoseBlockHoldsASecondListKeepsTheRowsOptions(t *testing.T) 
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{
 			Store: database, Settle: 20 * time.Millisecond, Identity: headerIdentity(database),
+			Request: storetest.Request(t, database),
 		})
 		t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
 		return documentService

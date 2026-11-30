@@ -408,7 +408,9 @@ func componentID(address string) string {
 // view whose from end is an artifact's, an ask's, a comment's, a message's or a component's and
 // every arm whose to end is an ask's, a comment's, a message's or a component's is here, keyed on
 // that end: a read keyed there unions these with graph_edge_links, the view's arms whose kinds are
-// columns, and so reads every arm of graph_edges that can end at its node (edgesAt).
+// columns, and so reads every arm of graph_edges that can end at its node (edgesAt). It is the one
+// table of the view's typed arms: the backlink count reads its arms with a typed to end from it
+// (typedBacklinkArm), and TestTheTypedEdgeArmsAreTheViewsArmsWithATypedEnd holds it to the view.
 var typedEdgeArms = []typedEdgeArm{
 	{fromKind: "artifact", kind: "attached_to", toKind: "issue", table: `artifacts x`, where: `x.issue_key is not null`,
 		fromID: `x.id::text`, toID: `x.issue_key`, createdAt: `x.created_at`, fromKey: uuidEnd(`x.id`)},

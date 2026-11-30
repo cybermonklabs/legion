@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A limited member's machine login can trade for a `person` token listing zero, one or more projects.
+  A limited member's Dispatch sign-in also gets a token with the scopes the member approved.
+  The broker checks each listed project against Dispatch and limits both tokens to 270 seconds.
+time: 2026-11-30T17:41:00Z
+custom:
+    Issue: INFRA-6170

@@ -24,7 +24,7 @@ const renamedRepositoriesSeed = `
 		('SJawhar/Legion', 'INFRA', '{"kind":"user","id":"alice"}', 'CybermonkLabs/Legion'),
 		('sjawhar/legion-smoke', 'SMOKE', '{"kind":"user","id":"alice"}', null);
 	insert into issues (key, project_key, number, title, created_by, rank, repo, updated_at) values
-		('INFRA-1', 'INFRA', 1, 'One', '{"kind":"user","id":"alice"}', 'U1', 'SJawhar/Legion', '2026-01-01T00:00:00Z'),
+		('INFRA-1', 'INFRA', 1, 'One', '{"kind":"user","id":"alice"}', 'U1', 'sjawhar/legion', '2026-01-01T00:00:00Z'),
 		('INFRA-2', 'INFRA', 2, 'Two', '{"kind":"user","id":"alice"}', 'U2', 'sjawhar/legion', '2026-01-01T00:00:00Z'),
 		('INFRA-3', 'INFRA', 3, 'Three', '{"kind":"user","id":"alice"}', 'U3', 'sjawhar/legion-smoke', '2026-01-01T00:00:00Z'),
 		('INFRA-4', 'INFRA', 4, 'Four', '{"kind":"user","id":"alice"}', 'U4', 'sjawhar/dotfiles', '2026-01-01T00:00:00Z');
@@ -502,7 +502,7 @@ func TestARenamePassOutOfTimeStillCountsWhatItLeft(t *testing.T) {
 		insert into repo_projects (repo, project, created_by, renamed_to)
 			values ('sjawhar/legion', 'INFRA', '{"kind":"user","id":"alice"}', 'cybermonklabs/legion');
 		insert into issues (key, project_key, number, title, created_by, rank, repo) values
-			('INFRA-1', 'INFRA', 1, 'One', '{"kind":"user","id":"alice"}', 'U1', 'SJawhar/Legion'),
+			('INFRA-1', 'INFRA', 1, 'One', '{"kind":"user","id":"alice"}', 'U1', 'sjawhar/legion'),
 			('INFRA-2', 'INFRA', 2, 'Two', '{"kind":"user","id":"alice"}', 'U2', 'sjawhar/legion');
 		insert into issue_external_links (issue_key, url, kind)
 			values ('INFRA-1', 'https://github.com/sjawhar/legion/issues/5', 'github_issue');
@@ -555,7 +555,7 @@ func TestTheRenamePassWritesNothingOnceRepoProjectsIsDropped(t *testing.T) {
 	if pass != (RepoRenamePass{Left: noneLeft}) || pass.Err() != nil {
 		t.Fatalf("the pass with no pairs = %+v (%v), want nothing done and no error", pass, pass.Err())
 	}
-	if got := readText(t, store, `select string_agg(coalesce(repo, ''), ' ' order by key) from issues`); got != "SJawhar/Legion sjawhar/legion sjawhar/legion-smoke sjawhar/dotfiles" {
+	if got := readText(t, store, `select string_agg(coalesce(repo, ''), ' ' order by key) from issues`); got != "sjawhar/legion sjawhar/legion sjawhar/legion-smoke sjawhar/dotfiles" {
 		t.Errorf("issues.repo with no pairs = %s, want each as the seed wrote it", got)
 	}
 }
