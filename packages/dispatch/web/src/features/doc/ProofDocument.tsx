@@ -18,7 +18,7 @@ import {
   isDocumentSchemaError,
   isDocumentUnloadable,
 } from "../../api/client";
-import { artifactBlocksQuery, issueAsksQuery, issueViewOfQuery } from "../../api/queries";
+import { artifactBlocksQuery, issueViewOfQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type {
   Artifact,
@@ -59,7 +59,12 @@ import { useMargin } from "../margin/margin-context";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { blockFragment } from "../refs/block-reference";
 import { PlainText } from "../refs/plain-text";
-import { watchPicturePath } from "../refs/reference-target";
+import {
+  type EVENT_FRESH,
+  issueAsksQueryOnPage,
+  useNewIssuePageFreshness,
+  watchPicturePath,
+} from "../refs/reference-target";
 import {
   buildDispatchReference,
   buildIssuePath,
@@ -127,23 +132,25 @@ export const liveTextQueryOptions = (artifactId: string) =>
  *  open-decision link draws (`document-open-decision`). */
 type OwnerAsk = Ask & Pick<AskWithTrees, "question_tree">;
 
-/** The asks of the document `artifactId`'s owner, in every state: the issue's, under the key and
- * with the read today's issue page takes them from (`issueAsksQuery`; the new page's outline
- * reads `issueAskThreadsQuery`, under a key of its own), or, where `issueKey` is null,
- * the document's own, as a project document's are. A rendered ask block reads who asked from
- * these, and the server's read of its ask (`servedAskOfBlock`). The issue's read answers rows that
- * carry more than an ask, so the options take either read's key and fetch and read both as asks,
- * each with its question's reading. */
-export const ownerAsksQueryOptions = (artifactId: string, issueKey: string | null) => {
-  const { queryKey, queryFn } =
+/** The asks of the document `artifactId`'s owner, in every state: the issue's, as the page whose
+ * `freshness` is what `useNewIssuePageFreshness` gives there reads them (`issueAsksQueryOnPage`),
+ * or, where `issueKey` is null, the document's own, as a project document's are. A rendered ask
+ * block reads who asked from these, and the server's read of its ask (`servedAskOfBlock`). Either
+ * issue read answers rows that carry more than an ask (a thread row is a plain row with its
+ * thread), so the options read its rows as asks, each with its question's reading. */
+export const ownerAsksQueryOptions = (
+  artifactId: string,
+  issueKey: string | null,
+  freshness?: typeof EVENT_FRESH
+) =>
+  queryOptions<OwnerAsk[], Error, OwnerAsk[], string[]>(
     issueKey === null
       ? {
           queryKey: ["artifact", artifactId, "asks"],
           queryFn: () => api.listArtifactAsks(artifactId),
         }
-      : issueAsksQuery(issueKey);
-  return queryOptions<OwnerAsk[], Error, OwnerAsk[], string[]>({ queryKey, queryFn });
-};
+      : issueAsksQueryOnPage(issueKey, freshness)
+  );
 
 /** Why an admission left the live editor closed, from its own `/text` read: a tree outside the
  * Proof schema the page offers to repair from markdown, a stored history that cannot load the page
@@ -477,8 +484,9 @@ export function ProofDocument({
     queryKey: ["artifact", artifact.id, "version", version],
     queryFn: () => api.getArtifactVersion(artifact.id, version ?? 0),
   });
+  const freshness = useNewIssuePageFreshness();
   const asksQuery = useQuery(
-    ownerAsksQueryOptions(artifact.id, owner.kind === "issue" ? owner.key : null)
+    ownerAsksQueryOptions(artifact.id, owner.kind === "issue" ? owner.key : null, freshness)
   );
   /** Every ask indexed from a typed block of this document, in every state — the rendered blocks
    * read who asked from these, and an answered block still names its asker. */

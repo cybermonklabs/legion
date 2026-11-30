@@ -15,7 +15,13 @@ import { useContext } from "react";
 
 import { ApiError, api, artifactVersionPath } from "../../api/client";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
-import { issueCollaboratorsQuery, issueQuery, usersQuery } from "../../api/queries";
+import {
+  issueAsksQuery,
+  issueAskThreadsQuery,
+  issueCollaboratorsQuery,
+  issueQuery,
+  usersQuery,
+} from "../../api/queries";
 import type {
   ArchitectureComponentRead,
   Artifact,
@@ -112,6 +118,27 @@ export const EVENT_FRESH = {
  */
 export function useNewIssuePageFreshness(): typeof EVENT_FRESH | undefined {
   return useMarginDrawer() === undefined ? undefined : EVENT_FRESH;
+}
+
+/**
+ * The issue's asks as a reader on a page reads them, where `freshness` is what
+ * `useNewIssuePageFreshness` gives on that page: the key and the fetch of one read, with how it is
+ * kept fresh. On the new issue page the outline holds the issue's asks with their threads
+ * (`issueAskThreadsQuery`) and events keep them fresh, so a reader there takes that read, under its
+ * key and with that freshness, and adds no asks read of its own. On every other page it takes the
+ * plain read (`issueAsksQuery`) with the app's defaults. The margin (`useAnsweredAsks`) and a
+ * document's ask blocks (`ownerAsksQueryOptions`) both take the issue's asks from here, so they
+ * read the same asks on every page. It takes only the key and the fetch of either read's options,
+ * whose other fields are typed by that read's rows, so a reader that reads the rows as plain asks
+ * can take what it returns.
+ */
+export function issueAsksQueryOnPage(key: string, freshness: typeof EVENT_FRESH | undefined) {
+  if (freshness === undefined) {
+    const { queryKey, queryFn } = issueAsksQuery(key);
+    return { queryKey, queryFn };
+  }
+  const { queryKey, queryFn } = issueAskThreadsQuery(key);
+  return { queryKey, queryFn, ...freshness };
 }
 
 /**

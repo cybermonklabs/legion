@@ -9,6 +9,7 @@ import type { Artifact, ArtifactText, DocumentRead, IssueAskRow } from "../api/t
 import type { DocumentComposerAnchor } from "../features/conversation/composer-model";
 import { type DocumentToolbar, ProofDocument } from "../features/doc/ProofDocument";
 import { DocumentRuntime } from "../features/doc/runtime";
+import { type MarginDrawer, MarginSlotProvider } from "../features/issue-page/margin-slot";
 import { MarginProvider, useMargin } from "../features/margin/margin-context";
 import type { MarginOwner, MarkPlacement } from "../features/margin/useMarginItems";
 import { RefPreviewHost } from "../features/refs/RefPreview";
@@ -137,6 +138,7 @@ function CurrentRoute() {
 
 export function renderProofDocument({
   document = artifact,
+  drawer,
   fake = fakeDocumentRuntime({ text: "The live document" }),
   highlightTerm,
   isClosed = false,
@@ -149,6 +151,10 @@ export function renderProofDocument({
   version,
 }: {
   document?: Artifact;
+  /** The Details drawer, which the new issue page's shell hands the margin and no other page does.
+   *  Where given, the page is drawn inside a slot provider that holds it; where not, inside none,
+   *  since a provider with no drawer still installs a fill registry of its own. */
+  drawer?: MarginDrawer;
   fake?: FakeDocumentRuntime;
   highlightTerm?: string;
   isClosed?: boolean;
@@ -203,34 +209,45 @@ export function renderProofDocument({
   };
   const renderDocument = (
     next: { highlightTerm?: string; isClosed?: boolean; showDiff?: boolean; version?: number } = {}
-  ) => (
-    <MemoryRouter>
-      <QueryClientProvider client={queryClient}>
-        <DocumentRuntime.Provider value={fake.runtime}>
-          <MarginProvider>
-            <CurrentRoute />
-            <MarginProbe />
-            <ProofDocument
-              artifact={document}
-              highlight={undefined}
-              highlightTerm={next.highlightTerm ?? highlightTerm}
-              isClosed={next.isClosed ?? isClosed}
-              onAskAnswered={onAskAnswered}
-              onToolbarChange={onToolbarChange}
-              onUnavailable={onUnavailable}
-              owner={owner}
-              onVersionChange={onVersionChange}
-              showDiff={next.showDiff ?? showDiff}
-              surface={surface}
-              user={{ event_head: "0", kind: "user", login: "alice" }}
-              version={next.version ?? version}
-            />
-            <RefPreviewHost />
-          </MarginProvider>
-        </DocumentRuntime.Provider>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
+  ) => {
+    const page = (
+      <>
+        <CurrentRoute />
+        <MarginProbe />
+        <ProofDocument
+          artifact={document}
+          highlight={undefined}
+          highlightTerm={next.highlightTerm ?? highlightTerm}
+          isClosed={next.isClosed ?? isClosed}
+          onAskAnswered={onAskAnswered}
+          onToolbarChange={onToolbarChange}
+          onUnavailable={onUnavailable}
+          owner={owner}
+          onVersionChange={onVersionChange}
+          showDiff={next.showDiff ?? showDiff}
+          surface={surface}
+          user={{ event_head: "0", kind: "user", login: "alice" }}
+          version={next.version ?? version}
+        />
+        <RefPreviewHost />
+      </>
+    );
+    return (
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <DocumentRuntime.Provider value={fake.runtime}>
+            <MarginProvider>
+              {drawer === undefined ? (
+                page
+              ) : (
+                <MarginSlotProvider drawer={drawer}>{page}</MarginSlotProvider>
+              )}
+            </MarginProvider>
+          </DocumentRuntime.Provider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+  };
   const cachedText = queryClient.getQueryData<Partial<ArtifactText>>([
     "artifact",
     document.id,

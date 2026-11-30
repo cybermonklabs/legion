@@ -20,7 +20,7 @@ import {
   artifact as spec,
 } from "../../__tests__/proof-document";
 import { ApiError, api } from "../../api/client";
-import { issueViewOfQuery } from "../../api/queries";
+import { issueAskThreadsQuery, issueViewOfQuery } from "../../api/queries";
 import type {
   Artifact,
   ArtifactText,
@@ -30,6 +30,8 @@ import type {
   Version,
 } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
+import type { MarginDrawer } from "../issue-page/margin-slot";
+import { appClient } from "../issue-page/window-focus-fixture";
 import { marginComposeSendKey } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
@@ -1864,5 +1866,73 @@ test("a hash change on the page already open focuses the block it names, whole a
   } finally {
     window.history.replaceState(null, "", originalHash || "/");
     view.unmount();
+  }
+});
+
+/** The Details drawer, which the new issue page's shell hands the margin and no other page does. */
+const DETAILS_DRAWER: MarginDrawer = { open: true, setOpen: () => {}, setPage: () => {} };
+
+// On the new issue page the outline already holds the issue's asks with their threads and events
+// keep them fresh (`issueAskThreadsQuery`), so an editor opened there reads its ask blocks' asks
+// from that read and sends no asks read of its own. Every other page reads them with the plain
+// read (`issueAsksQuery`).
+test("on the new issue page the editor reads the issue's asks from the outline's thread read, and on every other page from the plain read", async () => {
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([
+    { ...openDecision, last_reply: null },
+  ]);
+  const listIssueAskThreads = spyOn(api, "listIssueAskThreads").mockResolvedValue([]);
+  try {
+    // The outline's read answered 31 s ago, past the app's 30 s `staleTime` (`appClient`), so only
+    // the new page's freshness keeps the editor from reading it again.
+    const newPageClient = appClient();
+    newPageClient.setQueryData(
+      issueAskThreadsQuery("CORE-1").queryKey,
+      [
+        {
+          ...openDecision,
+          last_reply: null,
+          thread: {
+            answers: [],
+            claimant: null,
+            edits: [],
+            followers: [],
+            replies: [],
+            route: null,
+            route_holder: null,
+            route_status: null,
+            route_status_reason: null,
+          },
+        },
+      ],
+      { updatedAt: Date.now() - 31_000 }
+    );
+    const newPage = renderProofDocument({ drawer: DETAILS_DRAWER, queryClient: newPageClient });
+    try {
+      await newPage.sync();
+      await waitFor(() => expect(newPage.editors).toHaveLength(1));
+      // The outline's read is held, so the editor reads it from the cache and asks for it no more.
+      expect(listIssueAskThreads).not.toHaveBeenCalled();
+      // The open decision the navigator draws is the outline's row, the only read of it held.
+      expect(
+        await within(newPage.view.container).findByRole("navigation", { name: "Open decisions" })
+      ).toBeDefined();
+      expect(listIssueAsks).not.toHaveBeenCalled();
+    } finally {
+      newPage.view.unmount();
+    }
+
+    const otherPage = renderProofDocument();
+    try {
+      await otherPage.sync();
+      await waitFor(() => expect(otherPage.editors).toHaveLength(1));
+      await waitFor(() => expect(listIssueAsks).toHaveBeenCalledTimes(1));
+      expect(listIssueAsks).toHaveBeenCalledWith("CORE-1", "all");
+      expect(listIssueAskThreads).not.toHaveBeenCalled();
+    } finally {
+      otherPage.view.unmount();
+    }
+  } finally {
+    listIssueAsks.mockRestore();
+    listIssueAskThreads.mockRestore();
   }
 });

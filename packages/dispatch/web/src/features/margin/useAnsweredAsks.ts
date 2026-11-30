@@ -3,9 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
-import { issueAskThreadsQuery } from "../../api/queries";
 import type { AskWithTrees } from "../../api/types";
-import { useNewIssuePageFreshness } from "../refs/reference-target";
+import { issueAsksQueryOnPage, useNewIssuePageFreshness } from "../refs/reference-target";
 import type { MarginOwner } from "./useMarginItems";
 
 /**
@@ -14,12 +13,10 @@ import type { MarginOwner } from "./useMarginItems";
  */
 export function useAnsweredAsks(owner: MarginOwner | undefined, artifactID: string | undefined) {
   const freshness = useNewIssuePageFreshness();
-  // On the new issue page, watch the same ask threads the outline reads.
-  const threads =
-    freshness !== undefined && owner?.kind === "issue"
-      ? issueAskThreadsQuery(owner.key)
-      : undefined;
-  const readThreads = threads?.queryFn;
+  // The issue's asks are the read the page takes them by, which a document's ask blocks take too.
+  const issueRead =
+    owner?.kind === "issue" ? issueAsksQueryOnPage(owner.key, freshness) : undefined;
+  const readIssueAsks = issueRead?.queryFn;
   const query = useQuery({
     enabled: owner !== undefined,
     queryFn: () => {
@@ -35,11 +32,11 @@ export function useAnsweredAsks(owner: MarginOwner | undefined, artifactID: stri
         ? ["artifact", owner.artifactId, "asks"]
         : ["asks", owner?.kind === "issue" ? owner.key : undefined],
     ...freshness,
-    ...(threads !== undefined && typeof readThreads === "function"
+    ...(issueRead !== undefined && typeof readIssueAsks === "function"
       ? {
-          queryKey: threads.queryKey,
+          queryKey: issueRead.queryKey,
           queryFn: (context: QueryFunctionContext): AskWithTrees[] | Promise<AskWithTrees[]> =>
-            readThreads({ ...context, queryKey: threads.queryKey }),
+            readIssueAsks({ ...context, queryKey: issueRead.queryKey }),
         }
       : {}),
   });

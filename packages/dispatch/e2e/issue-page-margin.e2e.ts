@@ -2135,9 +2135,13 @@ async function lineWords(line: Locator, quote: string): Promise<WordsBox> {
   return words;
 }
 
-/** The control "Comment" that stands beside a selection's end (`SelectionComment.tsx`). */
+/** The control "Comment" that stands beside a selection's end: the button of that name inside the
+ *  control's box (`SelectionComment.tsx`'s `CONTROL_ATTRIBUTE`), since the composer at the foot of
+ *  the outline draws a kind named "Comment" too (`MentionComposer.tsx`). */
 function commentControl(page: Page): Locator {
-  return page.getByRole("button", { exact: true, name: MARGIN_WORDS.comment });
+  return page
+    .locator("[data-selection-comment]")
+    .getByRole("button", { exact: true, name: MARGIN_WORDS.comment });
 }
 
 /** The box a composer of this part stands in, in the column or in a node's sheet. */
@@ -3627,43 +3631,46 @@ test("a card that takes the focus in the column stands in the window", async ({ 
   });
 });
 
-// c-margin (1), R2: a thread stands beside its own node. The Verification view cuts a statement
-// at six lines (`CutWords`). On the running build of 3a39e128e8cb a thread on words past that cut
-// stood at the top of its hidden words in the Spec view, which cut a statement with no focus then,
-// beside the statement after it, and its quoted words were hidden; part J's Spec view, under this
-// part's base since, draws every statement whole, and the Verification view still cuts.
-test("a thread on words a view's cut hides stands beside its own statement", async ({
-  browser,
-}) => {
+// c-margin (1), R2: a thread stands beside its own node. The Decisions view cuts an agent's
+// decision that is no entry of the review list at six lines (`DecisionsRow.tsx`), and the column
+// places a thread on words past that cut level with its row's first line (`TextMargin.tsx`'s
+// `cutOff`), not beside the row after it. The decision is written over the agent bearer, so it is
+// an agent's, and it is tied to no statement; alice's comment on its closing words is a Change of
+// it (`decision-review.ts`), so it stands among her own decisions, where the view cuts it.
+test("a thread on words a view's cut hides stands beside its own row", async ({ browser }) => {
   test.setTimeout(300_000);
-  if (!onBase("a thread on words a view's cut hides stands beside its own statement", "COMPOSER")) {
+  if (!onBase("a thread on words a view's cut hides stands beside its own row", "COMPOSER")) {
     return;
   }
   await phase(browser, seedNoThreads, async (page, seeded) => {
     const sentence = (index: number) =>
-      `Sentence ${index} of the long statement keeps the reader on the same page for a while.`;
+      `Sentence ${index} of the long decision keeps the reader on the same page for a while.`;
     const words = [
       ...Array.from({ length: 16 }, (_, index) => sentence(index + 1)),
       "The closing marker ends it.",
     ];
-    await editArtifact(seeded.specArtifactId, {
-      ops: [
-        {
-          after: `block:${seeded.orphanStatement}`,
-          markdown: `:::requirement{#r-long}\n${words.join(" ")}\n:::`,
-          op: "insert",
-        },
-      ],
-    });
+    await editArtifact(
+      seeded.specArtifactId,
+      {
+        ops: [
+          {
+            after: "end",
+            markdown: `:::decision{#d-long}\n${words.join(" ")}\n:::`,
+            op: "insert",
+          },
+        ],
+      },
+      { as: "agent" }
+    );
     const comment = await createComment(seeded.key, {
-      anchor: { artifact: seeded.specArtifactId, block_id: "r-long", quote: "closing marker" },
-      body: "A comment on the closing words of the long statement.",
+      anchor: { artifact: seeded.specArtifactId, block_id: "d-long", quote: "closing marker" },
+      body: "A comment on the closing words of the long decision.",
     });
     const traffic = watchApiRequests(page);
-    await openView(page, traffic, seeded.key, "verification");
-    const node = blockNode(seeded.specSlug, "r-long");
+    await openView(page, traffic, seeded.key, "decisions");
+    const node = blockNode(seeded.specSlug, "d-long");
     const row = page.getByTestId("issue-column").locator(`[data-node-row][data-node-id="${node}"]`);
-    await expect(row, "the Verification view draws the long statement as one row").toHaveCount(1);
+    await expect(row, "the Decisions view draws the long decision as one row").toHaveCount(1);
     // The view measures a row's cut while the row stands within one screen of the window but
     // wholly outside it (`useClamp`), so the window comes down to it as a reader's scroll does:
     // first to one screen above it, then to it.
@@ -3678,12 +3685,12 @@ test("a thread on words a view's cut hides stands beside its own statement", asy
     await framesPass(page);
     await expect(
       row.locator("[data-node-more]"),
-      "the Verification view cuts the long statement, with its control that says how many words are left"
+      "the Decisions view cuts the long decision, with its control that says how many words are left"
     ).toBeVisible();
     const box = threadBox(page, comment.id);
     await expect(
       box,
-      "the thread on the closing words stands by the long statement"
+      "the thread on the closing words stands by the long decision"
     ).toHaveAttribute("data-text-thread-node", node);
     await framesPass(page);
     const [rowBox, threadTop] = await Promise.all([
@@ -3695,12 +3702,11 @@ test("a thread on words a view's cut hides stands beside its own statement", asy
     ]);
     expect(
       threadTop,
-      "the thread on words the cut hides stands beside its own statement's row, not past its end"
+      "the thread on words the cut hides stands beside its own decision's row, not past its end"
     ).toBeLessThanOrEqual(rowBox.bottom);
-    expect(
-      threadTop,
-      "the thread stands no higher than its statement's row"
-    ).toBeGreaterThanOrEqual(rowBox.top - 2);
+    expect(threadTop, "the thread stands no higher than its decision's row").toBeGreaterThanOrEqual(
+      rowBox.top - 2
+    );
   });
 });
 
