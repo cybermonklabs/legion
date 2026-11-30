@@ -508,8 +508,7 @@ func awaitReadHeld(t *testing.T, held <-chan struct{}, answered <-chan *httptest
 // go; armed through holdBegin, it holds the begin of a transaction of a request startRead sent
 // instead (readOfTheTest).
 type closureReadTrace struct {
-	mu    sync.Mutex
-	armed bool
+	mu sync.Mutex
 	// conn is the read's connection; budgets are what its budget statements gave, in order;
 	// rolledBack is whether its rollback started, and err the first error a statement on conn
 	// answered.
@@ -539,7 +538,7 @@ func (s *closureReadTrace) holdRead(t *testing.T) (held <-chan struct{}, release
 	hold, held, release := newReadHold(t)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.armed, s.hold = true, hold
+	s.hold = hold
 	return held, release
 }
 
@@ -551,7 +550,7 @@ func (s *closureReadTrace) holdBegin(t *testing.T) (held <-chan struct{}, releas
 	hold, held, release := newReadHold(t)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.armed, s.beginHold = true, hold
+	s.beginHold = hold
 	return held, release
 }
 
@@ -572,7 +571,7 @@ func (s *closureReadTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, 
 	reading := s.conn != nil && conn == s.conn && !s.rolledBack
 	var hold *readHold
 	switch {
-	case budget && s.armed && (s.conn == nil || reading):
+	case budget && (s.hold != nil || s.beginHold != nil) && (s.conn == nil || reading):
 		gave := ""
 		if len(data.Args) == 1 {
 			gave, _ = data.Args[0].(string)

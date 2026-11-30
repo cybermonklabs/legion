@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -140,7 +141,6 @@ func newCountedRelay(t *testing.T, deps Deps) (*eventStreamRelay, chan struct{},
 // the test then waits for it, and fails at the shared wait's give-up rather than passing.
 type relayClock struct {
 	*clocktest.Fake
-	pingWait time.Duration
 
 	mu sync.Mutex
 	// statements and idle are the deadlines of the listener's statements in flight and of its wait
@@ -158,7 +158,6 @@ type relayClock struct {
 func newRelayClock(relay *eventStreamRelay) *relayClock {
 	c := &relayClock{
 		Fake:       clocktest.New(time.Now()),
-		pingWait:   pglisten.DefaultPingTimeout,
 		statements: map[time.Time]int{},
 		idle:       map[time.Time]int{},
 		own:        map[time.Time]int{},
@@ -168,13 +167,13 @@ func newRelayClock(relay *eventStreamRelay) *relayClock {
 }
 
 // WithTimeout is the fake's, at the moment d after the present the call reads, recorded as a
-// statement of the listener's when d is its ping timeout and as its wait for a notification
-// otherwise, from before the deadline is armed until the context's cancel returns: the relay's own
-// code arms no context on its clock.
+// statement of the listener's when d is its ping timeout (pglisten.DefaultPingTimeout, which the
+// relay's listener runs) and as its wait for a notification otherwise, from before the deadline is
+// armed until the context's cancel returns: the relay's own code arms no context on its clock.
 func (c *relayClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
 	at := c.Now().Add(d)
 	waits := c.idle
-	if d == c.pingWait {
+	if d == pglisten.DefaultPingTimeout {
 		waits = c.statements
 	}
 	release := c.hold(waits, at)
@@ -640,7 +639,8 @@ func TestOutOfOrderCommitsOnAnotherProcessReachAnOpenSubscriptionInIDOrder(t *te
 // holding it stays open. That re-read asks only the horizon, on the horizon's own connections, and
 // reads the shared pool once the horizon has moved past the generation's cursor, so a gap a long
 // transaction holds open takes no connection a request needs. The reset check, a shared-pool
-// query, runs on the reads a notification wakes.
+// query, runs on the reads a notification wakes. Each fallback re-read is armed for its delay: the
+// first delay, then each one doubled, while the horizon stands still.
 func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -674,19 +674,31 @@ func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *tes
 	default:
 	}
 	before := acquires(deps.Store)
-	const gapRereads = 3
-	for n := range gapRereads {
+	// The fallback's delays while the gap stays held and the horizon stands still: its first delay
+	// (eventRelayGapMin where the relay leaves gapFallback zero), then each one doubled, all three
+	// under eventRelayGapMax.
+	first := cmp.Or(relay.gapFallback, eventRelayGapMin)
+	delays := []time.Duration{first, 2 * first, 4 * first}
+	for n, delay := range delays {
 		// The listener stays connected, so the one timer armed beside its wait for a notification
 		// and the relay's sleeps is the gap's fallback re-read, which the held read just scheduled.
-		what := fmt.Sprintf("the relay's gap re-read %d of %d timer", n+1, gapRereads)
-		fake.moveTo(t, what, fake.awaitOneTimer(t, what))
-		read := testwait.Receive(t, fmt.Sprintf("the relay's gap re-read %d of %d to report", n+1, gapRereads), held)
+		// The fake stands still between moves, so the read that scheduled it reported at the fake's
+		// present, and the fallback is armed delay past it.
+		what := fmt.Sprintf("the relay's gap re-read %d of %d timer", n+1, len(delays))
+		scheduled := fake.Now()
+		armed := fake.awaitOneTimer(t, what)
+		if want := scheduled.Add(delay); !armed.Equal(want) {
+			t.Fatalf("the relay armed gap re-read %d of %d at %s, %s after the read that scheduled it, want %s, %s after it",
+				n+1, len(delays), armed.Format(time.RFC3339Nano), armed.Sub(scheduled), want.Format(time.RFC3339Nano), delay)
+		}
+		fake.moveTo(t, what, armed)
+		read := testwait.Receive(t, fmt.Sprintf("the relay's gap re-read %d of %d to report", n+1, len(delays)), held)
 		if read.gap != events.GapHeld || read.safe >= low {
-			t.Fatalf("gap re-read %d of %d reported %+v, want GapHeld with safe < %d", n+1, gapRereads, read, low)
+			t.Fatalf("gap re-read %d of %d reported %+v, want GapHeld with safe < %d", n+1, len(delays), read, low)
 		}
 	}
 	if got := acquires(deps.Store); got != before {
-		t.Fatalf("the relay's %d gap re-reads took %d shared-pool connections while %d stayed open, want none", gapRereads, got-before, low)
+		t.Fatalf("the relay's %d gap re-reads took %d shared-pool connections while %d stayed open, want none", len(delays), got-before, low)
 	}
 	if len(reads) != 0 {
 		t.Fatalf("the relay read the event log %d times while the gap below %d stood open, want none", len(reads), high)
