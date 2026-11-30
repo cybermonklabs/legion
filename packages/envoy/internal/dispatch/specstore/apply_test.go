@@ -8,8 +8,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specchange"
+	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -42,18 +46,51 @@ func check(id, serves, claim, attributes string) string {
 // apply runs Apply for issue in a transaction of its own and commits it. It answers every failure,
 // so a goroutine of a test may call it.
 func apply(store *store.Store, issue string, blocks ...string) (Applied, error) {
+	return applyChecks(store, issue, true, blocks...)
+}
+
+// applyChecks is apply of an approval request that names the issue's Verification document where
+// checksIncluded, and does not otherwise.
+func applyChecks(store *store.Store, issue string, checksIncluded bool, blocks ...string) (Applied, error) {
 	ctx := context.Background()
 	tx, err := store.Pool.Begin(ctx)
 	if err != nil {
 		return Applied{}, err
 	}
 	defer tx.Rollback(ctx)
-	applied, err := Apply(ctx, tx, Input{Project: "CORE", Repo: "acme/app", Request: request(issue, blocks...), ChecksIncluded: true,
+	applied, err := Apply(ctx, tx, Input{Project: "CORE", Repo: "acme/app", Request: request(issue, blocks...), ChecksIncluded: checksIncluded,
 		Provenance: Provenance{Act: ActApproval, Issue: issue, Person: person}, Who: person}, RunNow(ctx, tx))
 	if err != nil {
 		return Applied{}, err
 	}
 	return applied, tx.Commit(ctx)
+}
+
+// hold writes blocks into the approved spec as issue's nodes, each as the version after its last,
+// with none of Apply's judgments: a fault the approved spec already holds.
+func hold(t *testing.T, database *store.Store, issue string, blocks ...string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		state, err := Read(ctx, tx, "CORE", "acme/app")
+		if err != nil {
+			return err
+		}
+		var plan []planned
+		for _, proposal := range request(issue, blocks...).Proposals {
+			plan = append(plan, planned{id: proposal.ID, node: withoutPosition(proposal.Node)})
+		}
+		nodes, tuples, _, err := writesOf(state, plan, Provenance{Act: ActApproval, Issue: issue, Person: person}, person, time.Now().UTC())
+		if err != nil {
+			return err
+		}
+		return RunNow(ctx, tx)(func(b *store.WriteBatch) error {
+			graphstore.QueueWrite(b, nodes, tuples)
+			return nil
+		})
+	}); err != nil {
+		t.Fatalf("hold %s: %v", issue, err)
+	}
 }
 
 func mustApply(t *testing.T, store *store.Store, issue string, blocks ...string) Applied {
@@ -125,7 +162,7 @@ func TestTheApprovedSpecKeepsEachVersionOfANode(t *testing.T) {
 }
 
 // An approved text that breaks a rule of the form of The Spec, which an approval does not refuse
-// (a check with no failing example, R9), is a version the next request reads at its base: a later
+// (a check with no failing example), is a version the next request reads at its base: a later
 // approval that holds it as context, changes it or removes it is judged against it, and none of them
 // fails on reading it.
 func TestAnApprovedTextThatBreaksARuleOfTheFormIsReadAtItsBase(t *testing.T) {
@@ -151,8 +188,8 @@ func TestAnApprovedTextThatBreaksARuleOfTheFormIsReadAtItsBase(t *testing.T) {
 	}
 }
 
-// A request that brings back an earlier text of a statement brings back the checks of that text
-// (R25): each check that served it while that text stood, at the text it held then, and the
+// A request that brings back an earlier text of a statement brings back the checks of that text:
+// each check that served it while that text stood, at the text it held then, and the
 // removal of each check that serves it now and did not then.
 func TestAnEarlierTextBringsBackItsChecks(t *testing.T) {
 	database := storetest.Open(t)
@@ -184,7 +221,7 @@ func TestAnEarlierTextBringsBackItsChecks(t *testing.T) {
 }
 
 // A check a later approval removed comes back when a request restores the text of its statement it
-// served (R25), as a version written after its removal, and goes again when a request restores the
+// served, as a version written after its removal, and goes again when a request restores the
 // text that removed it. Its id stays retired for any other write: a request that writes it as a new
 // node, and not as a check of a restored text, is refused, before the restore and after it.
 func TestRestoringAnEarlierTextBringsBackARemovedCheck(t *testing.T) {
@@ -231,7 +268,7 @@ func TestRestoringAnEarlierTextBringsBackARemovedCheck(t *testing.T) {
 	}
 }
 
-// A request that restores an earlier text of a statement brings back the checks of that text (R25)
+// A request that restores an earlier text of a statement brings back the checks of that text
 // whether or not it shows the statement's current checks unchanged beside it: a check the request
 // holds as context, at the current version its base names, is no write of the request's, so it
 // neither keeps its current text nor keeps a check the earlier text did not have. Only a check the
@@ -343,5 +380,146 @@ func TestTheSecondApprovalAtOneBaseWaitsAndIsStale(t *testing.T) {
 	}
 	if text := current(t, database)["a-bill-is-sent"]; !strings.Contains(text, "A bill is sent today.") {
 		t.Errorf("a-bill-is-sent reads %q, want the first approval's text", text)
+	}
+}
+
+// Each refusal of an approval, in the order Apply judges them: a stale node; a block that gives no
+// node the approved spec can hold - a schema fault of a node the request adds or changes, an id two
+// blocks hold, a removal of a node never approved; a check written without the Verification
+// document, a check a restored text brings back or removes among them; and, on the approved spec
+// the write would leave, a removed id written again, a missing parent and a loop. A fault the
+// approved spec already held refuses nothing, and neither does a check with no failing example or
+// a structure statement about nothing.
+func TestEachRefusalOfAnApprovalInItsOrder(t *testing.T) {
+	sent := statement("a-bill-is-sent", "A bill is sent.", "")
+	kept := statement("a-bill-is-kept", "A bill is kept.", "")
+	retireKept := []string{sent, kept}
+	keptRemoved := statement("a-bill-is-kept", "A bill is kept.", ` base="1" removes="true"`)
+	keptAgain := statement("a-bill-is-kept", "A bill is kept again.", "")
+	readsSent := check("a-sent-bill-reads-sent", "a-bill-is-sent", "A sent bill reads sent.", "")
+	// noKind is a requirement block with no kind.
+	noKind := func(id, text, attributes string) string {
+		return id + "|:::requirement{#" + id + attributes + "}\n" + text + "\n:::\n"
+	}
+	under := func(id, parent string) string { return statement(id, "A bill is "+id+".", ` under="`+parent+`"`) }
+	for _, row := range []struct {
+		name string
+		// approved is the requests approved before, in order, and held the blocks written into
+		// the approved spec after them with no judgment.
+		approved [][]string
+		held     []string
+		blocks   []string
+		// noChecks is an approval request that does not name the Verification document.
+		noChecks bool
+		// code is the refusal, "" for an approval, and names a text its detail holds.
+		code, names string
+	}{
+		{name: "a stale node", approved: [][]string{{sent}},
+			blocks: []string{statement("a-bill-is-sent", "A bill is sent today.", "")},
+			code:   RefusalStale, names: "a-bill-is-sent (written against no version; the approved spec holds version 1)"},
+		{name: "a requirement with no kind",
+			blocks: []string{noKind("a-bill-is-paid", "A bill is paid.", "")},
+			code:   RefusalNodeInvalid, names: "a-bill-is-paid: schema: node: missing property 'kind'"},
+		{name: "a program check with no test part", approved: [][]string{{sent}},
+			blocks: []string{"a-sent-bill-reads-sent|:::check{#a-sent-bill-reads-sent statement=\"a-bill-is-sent\" subject=\"code\" procedure=\"program\"}\n" +
+				"Claim: A sent bill reads sent.\n\nProcedure: A test reads it.\n\nFailing example: A build that breaks it.\n:::\n"},
+			code: RefusalNodeInvalid, names: "a-sent-bill-reads-sent: schema: node: missing property 'test'"},
+		{name: "a change that keeps a schema fault the approved spec held", held: []string{noKind("a-bill-is-paid", "A bill is paid.", "")},
+			blocks: []string{noKind("a-bill-is-paid", "A bill is paid at once.", ` base="1"`)},
+			code:   RefusalNodeInvalid, names: "a-bill-is-paid: schema: node: missing property 'kind'"},
+		{name: "an id two blocks hold",
+			blocks: []string{sent, statement("a-bill-is-sent", "A bill is sent twice.", "")},
+			code:   RefusalNodeInvalid, names: "doubled-id: the request holds a-bill-is-sent in two blocks"},
+		{name: "a removal of a node never approved",
+			blocks: []string{statement("a-bill-is-paid", "A bill is paid.", ` removes="true"`)},
+			code:   RefusalNodeInvalid, names: "removes-nothing: the approved spec holds no node a-bill-is-paid to remove"},
+		{name: "a check without the Verification document", approved: [][]string{{sent}}, noChecks: true,
+			blocks: []string{readsSent},
+			code:   RefusalChecksNotIncluded, names: "a-sent-bill-reads-sent"},
+		{name: "a restore that removes a check without the Verification document", noChecks: true,
+			approved: [][]string{{sent, readsSent}, {
+				statement("a-bill-is-sent", "A bill is sent by mail.", ` base="1"`),
+				check("a-mailed-bill-has-a-stamp", "a-bill-is-sent", "A mailed bill has a stamp.", ""),
+			}},
+			blocks: []string{statement("a-bill-is-sent", "A bill is sent.", ` base="2"`)},
+			code:   RefusalChecksNotIncluded, names: "a-mailed-bill-has-a-stamp"},
+		{name: "a restore that changes no check without the Verification document", noChecks: true,
+			approved: [][]string{{sent, readsSent}, {statement("a-bill-is-sent", "A bill is sent by mail.", ` base="1"`)}},
+			blocks:   []string{statement("a-bill-is-sent", "A bill is sent.", ` base="2"`)}},
+		{name: "a removed id written again", approved: [][]string{retireKept, {keptRemoved}},
+			blocks: []string{keptAgain},
+			code:   RefusalNodeInvalid, names: "a-bill-is-kept: retired-id"},
+		{name: "a statement under a missing parent",
+			blocks: []string{under("a-bill-is-paid", "a-bill-is-owed")},
+			code:   RefusalParentMissing, names: `no-parent: the files hold no statement "a-bill-is-owed"`},
+		{name: "a loop",
+			blocks: []string{under("a-bill-is-paid", "a-bill-is-owed"), under("a-bill-is-owed", "a-bill-is-paid")},
+			code:   RefusalLoop, names: "loop: "},
+		{name: "a missing parent the approved spec held", held: []string{under("a-bill-is-paid", "a-bill-is-owed")},
+			blocks: []string{sent}},
+		{name: "a schema fault of a node held as context", held: []string{noKind("a-bill-is-paid", "A bill is paid.", "")},
+			blocks: []string{noKind("a-bill-is-paid", "A bill is paid.", ` base="1"`), sent}},
+		{name: "a check with no failing example", approved: [][]string{{sent}},
+			blocks: []string{"a-sent-bill-reads-sent|:::check{#a-sent-bill-reads-sent statement=\"a-bill-is-sent\" subject=\"code\" procedure=\"agent\"}\n" +
+				"Claim: A sent bill reads sent.\n\nProcedure: An agent reads it.\n:::\n"}},
+		{name: "a structure statement about nothing",
+			blocks: []string{"a-bill-has-one-owner|:::requirement{#a-bill-has-one-owner kind=\"structure\"}\nA bill has one owner.\n:::\n"}},
+		{name: "a stale node before a schema fault", approved: [][]string{{sent}},
+			blocks: []string{statement("a-bill-is-sent", "A bill is sent today.", ""), noKind("a-bill-is-paid", "A bill is paid.", "")},
+			code:   RefusalStale, names: "a-bill-is-sent"},
+		{name: "a schema fault before a check without the Verification document", noChecks: true,
+			blocks: []string{noKind("a-bill-is-paid", "A bill is paid.", ""), check("a-paid-bill-reads-paid", "a-bill-is-paid", "A paid bill reads paid.", "")},
+			code:   RefusalNodeInvalid, names: "missing property 'kind'"},
+		{name: "a check without the Verification document before a removed id", approved: [][]string{retireKept, {keptRemoved}}, noChecks: true,
+			blocks: []string{keptAgain, readsSent},
+			code:   RefusalChecksNotIncluded, names: "a-sent-bill-reads-sent"},
+		{name: "a removed id before a missing parent", approved: [][]string{retireKept, {keptRemoved}},
+			blocks: []string{keptAgain, under("a-bill-is-paid", "a-bill-is-owed")},
+			code:   RefusalNodeInvalid, names: "retired-id"},
+		{name: "a missing parent before a loop",
+			blocks: []string{under("a-bill-is-paid", "a-bill-is-owed"), under("a-bill-is-owed", "a-bill-is-paid"), under("a-bill-is-due", "a-bill-is-late")},
+			code:   RefusalParentMissing, names: "a-bill-is-late"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			for index, blocks := range row.approved {
+				mustApply(t, database, issue(index+1), blocks...)
+			}
+			if len(row.held) > 0 {
+				hold(t, database, issue(len(row.approved)+1), row.held...)
+			}
+			before := current(t, database)
+			applied, err := applyChecks(database, "<the request>", !row.noChecks, row.blocks...)
+			if row.code == "" {
+				if err != nil {
+					t.Fatalf("the approval answers %v, want it approved", err)
+				}
+				return
+			}
+			var refusal *Refusal
+			if !errors.As(err, &refusal) || refusal.Code != row.code || !strings.Contains(refusal.Detail, row.names) {
+				t.Fatalf("the approval answers %v, want %s naming %q", err, row.code, row.names)
+			}
+			if len(applied.Written) != 0 || fmt.Sprint(current(t, database)) != fmt.Sprint(before) {
+				t.Errorf("the refused approval wrote %+v, want nothing", applied.Written)
+			}
+		})
+	}
+}
+
+// Each rule an approval refuses a node of the merged approved spec for (invalidRules) is a rule of
+// a problem specgraph gives, so none of them is a name nothing produces, which would let through
+// the nodes it was meant to refuse.
+func TestEachRefusedRuleIsOneSpecgraphGives(t *testing.T) {
+	t.Parallel()
+	given := map[string]bool{}
+	for _, kind := range specgraph.ProblemKinds() {
+		rule, _, _ := strings.Cut(kind.Format, ":")
+		given[rule] = true
+	}
+	for _, rule := range invalidRules {
+		if !given[rule] {
+			t.Errorf("invalidRules names %q, which is the rule of no problem specgraph gives", rule)
+		}
 	}
 }

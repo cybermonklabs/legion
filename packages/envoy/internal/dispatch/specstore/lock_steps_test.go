@@ -50,17 +50,17 @@ func holdNodeRow(t *testing.T, database *store.Store, kind, id string) *lockstep
 	}, `select 1 from graph_nodes where kind = $1 and id = $2 for update`, kind, id)
 }
 
-// holdNewNodeRow holds the row of a node the store does not hold yet: its insert through the
+// holdNewNodeRow holds the row of a spec_node the store does not hold yet: its insert through the
 // store's own writer, left uncommitted, so the node write's insert of the same key waits to learn
 // whether it commits, and on the rollback that lets it go inserts the row itself.
-func holdNewNodeRow(t *testing.T, database *store.Store, kind, id string) *lockstep.Hold {
+func holdNewNodeRow(t *testing.T, database *store.Store, id string) *lockstep.Hold {
 	t.Helper()
 	hold := &lockstep.Hold{
-		Name: kind + " " + id + "'s new row", Step: lockstep.StepNode, Taken: true, Kind: kind, ID: id,
+		Name: KindNode + " " + id + "'s new row", Step: lockstep.StepNode, Taken: true, Kind: KindNode, ID: id,
 		Statement: nodeWriteStatement,
 	}
 	lockstep.Begin(t, database, hold)
-	if err := graphstore.Write(context.Background(), hold.Tx, []graphstore.Node{specNode(kind, id, "CORE", person, time.Now().UTC())}, nil); err != nil {
+	if err := graphstore.Write(context.Background(), hold.Tx, []graphstore.Node{specNode(id, "CORE", person, time.Now().UTC())}, nil); err != nil {
 		t.Fatalf("hold %s: %v", hold.Name, err)
 	}
 	return hold
@@ -95,7 +95,7 @@ func TestAnApprovalOfAChangeRequestTakesTheStoreLockOrder(t *testing.T) {
 	holds := []*lockstep.Hold{
 		holdTheSpecLock(t, database),
 		holdNodeRow(t, database, KindNode, address("a-bill-is-kept")),
-		holdNewNodeRow(t, database, KindNode, address("a-bill-is-owned")),
+		holdNewNodeRow(t, database, address("a-bill-is-owned")),
 		holdNodeRow(t, database, KindNode, address("a-bill-is-sent")),
 	}
 	done := make(chan error, 1)
