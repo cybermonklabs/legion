@@ -1,4 +1,5 @@
 import type { CaseRow } from "./build-corpus";
+import type { OwnerWords } from "./owner-history";
 import { principleEntries } from "./owner-principles";
 import {
   chooseThreshold,
@@ -17,6 +18,7 @@ export type OwnerCase = Pick<
   verdict?: string | null;
   askId?: string;
   issueKey?: string | null;
+  replies?: readonly OwnerWords[];
 };
 export interface Vote {
   caseId: string;
@@ -70,6 +72,9 @@ export function ownerPacket(
       options: n.options,
       selected: n.selected,
       words: n.words,
+      replies: (n.replies ?? []).filter(
+        (reply) => options.datingRule === false || Date.parse(reply.at) < Date.parse(row.answeredAt)
+      ),
     }));
   const entries =
     options.datingRule === false || options.principlesAreCut

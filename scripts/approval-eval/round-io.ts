@@ -184,7 +184,7 @@ export interface CachedNearest {
   pages: number;
   summary?: string;
   ownerWordSources?: string[];
-  neighbours: { caseId: string; place: number; score: number }[];
+  neighbours: { caseId: string; place: number; score: number; replySources?: string[] }[];
 }
 
 /** What the evidence cache holds for one case. It holds no judgement and no answer. */
@@ -223,14 +223,21 @@ function nearestOf(value: unknown): CachedNearest | null | undefined {
   const route = stringOf(record?.route);
   if (record === null || (route !== "search" && route !== "lexical")) return undefined;
   if (!Array.isArray(record.neighbours)) return undefined;
-  const neighbours: { caseId: string; place: number; score: number }[] = [];
+  const neighbours: CachedNearest["neighbours"] = [];
   for (const one of record.neighbours) {
     const neighbour = recordOf(one);
     const caseId = stringOf(neighbour?.caseId);
     const place = numberOf(neighbour?.place);
     const score = numberOf(neighbour?.score);
     if (caseId === null || place === null || score === null) return undefined;
-    neighbours.push({ caseId, place, score });
+    neighbours.push({
+      caseId,
+      place,
+      score,
+      replySources: Array.isArray(neighbour?.replySources)
+        ? neighbour.replySources.filter((value): value is string => typeof value === "string")
+        : undefined,
+    });
   }
   return {
     route,

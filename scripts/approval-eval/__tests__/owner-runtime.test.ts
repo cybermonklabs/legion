@@ -8,6 +8,7 @@ import { askAgent } from "../agent-process";
 import { askClaude } from "../models";
 import { prepareOwnerRun } from "../owner-runtime";
 import { historicalSkillFixture } from "./historical-skill-fixture";
+import { yqFixture } from "./runtime-tools";
 
 const directory = temporaryDirectory("owner-eval-runtime-", { removeInBackground: true });
 restoreEnvironment(["ANTHROPIC_BASE_URL", "MODEL_GATEWAY_KEY_FILE"]);
@@ -19,6 +20,7 @@ test("skill startup gets the case's config, dated principles and a writable loca
     out: join(directory, "run"),
     model: "claude-opus-5-5",
     omp: process.execPath,
+    yq: await yqFixture(directory),
     modelsFile,
     homesRoot: join(directory, "separate-homes"),
   });
@@ -91,6 +93,7 @@ test("the process disables no-guidance discovery and filters the guided arm to i
     out: join(directory, "isolation"),
     model: "test-model",
     omp: executable,
+    yq: await yqFixture(directory),
     modelsFile: join(directory, "models.yml"),
     homesRoot: join(directory, "isolated-homes"),
   });
@@ -114,6 +117,7 @@ async function runtimeFixture(mode: "fault" | "escape" | "ledger" | "malformed")
     out: join(root, "results"),
     model: "test-model",
     omp: executable,
+    yq: await yqFixture(root),
     modelsFile,
   });
 }
@@ -168,6 +172,7 @@ test("the previous arm stages the supplied revision and directory instead of a f
     out: join(directory, "generic-previous"),
     model: "test-model",
     omp: process.execPath,
+    yq: await yqFixture(directory),
     modelsFile: join(directory, "no-models"),
     previousSkill: `${history.revision}:${history.otherPath}`,
     repository: history.repository,
@@ -208,6 +213,7 @@ test("explicit historical input preserves staged bytes, directory and the legacy
     out: join(directory, "legacy-previous"),
     model: "test-model",
     omp: process.execPath,
+    yq: await yqFixture(directory),
     modelsFile: join(directory, "no-models"),
     previousSkill: `${revision}:${path}`,
     repository,

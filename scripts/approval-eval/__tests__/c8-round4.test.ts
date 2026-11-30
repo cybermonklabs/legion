@@ -8,6 +8,7 @@ import { rowForItem } from "../owner-evidence";
 import { digest } from "../owner-runtime";
 import { cachePath } from "../round-io";
 import { historicalSkillFixture } from "./historical-skill-fixture";
+import { yqFixture } from "./runtime-tools";
 
 const directory = temporaryDirectory("c8-round4-", { removeInBackground: true });
 const unknown =
@@ -140,6 +141,8 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',model:'
       out,
       "--omp",
       executable,
+      "--yq",
+      await yqFixture(root),
       "--model",
       "test-model",
       "--concurrency",

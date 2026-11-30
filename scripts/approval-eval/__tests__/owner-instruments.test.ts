@@ -569,7 +569,7 @@ test("C6 and C8 retrieve cross-issue owner answers and their dated replies, with
           event(
             "ACME-2",
             "comment.created",
-            "2026-01-02T01:00:00Z",
+            "2026-01-02T23:00:00Z",
             { id: "reply", ask_id: "bbbb", body: "EARLIER_SETTLING_REPLY" },
             2
           ),
@@ -597,8 +597,16 @@ test("C6 and C8 retrieve cross-issue owner answers and their dated replies, with
   });
   const cache = (await readEvidenceCache(cacheRoot, target.caseId)).cache;
   if (!cache) throw new Error("Missing sealed history cache");
+  const cachedC8 = buildC8Packet(target, cache, [prior], [], true, events);
   const c8 = await prepareC8Packet(target, cache, [prior], [], source, "owner@example.com");
-  for (const text of [packetText(sealed), c8.packet]) {
+  expect(sealed.newestAt).toBe("2026-01-02T23:00:00Z");
+  expect(sealed.recordTimes).toContain("2026-01-02T23:00:00Z");
+  expect(c8.ownerWords.some((word) => word.text === "EARLIER_SETTLING_REPLY")).toBe(true);
+  const citedWords = sealed.evidence
+    .split("Directly cited owner's words:")[1]
+    .split("Nearest answered decisions:")[0];
+  expect(citedWords).not.toContain("EARLIER_SETTLING_REPLY");
+  for (const text of [packetText(sealed), cachedC8.packet, c8.packet]) {
     expect(text).toContain("Offline lexical approximation");
     expect(text).toContain("Repair proofs?");
     expect(text).toContain("Repair at the same time");
@@ -606,6 +614,28 @@ test("C6 and C8 retrieve cross-issue owner answers and their dated replies, with
     expect(text).toContain("dispatch://ACME-2/ask/bbbb");
     expect(text).toContain("dispatch://ACME-2/comment/reply");
     expect(text).not.toContain("AT_CUT_REPLY");
+    const ownIssueWords = text
+      .split("Owner's words on this issue:")[1]
+      .split(/Directly cited owner's words:|Offline lexical approximation/)[0];
+    expect(ownIssueWords).not.toContain("EARLIER_SETTLING_REPLY");
+    const decision = text
+      .split("\n")
+      .find(
+        (line) => line.startsWith("[{") && line.includes('"source":"dispatch://ACME-2/ask/bbbb"')
+      );
+    if (!decision) throw new Error("Missing retrieved decision record");
+    expect(JSON.parse(decision)).toContainEqual(
+      expect.objectContaining({
+        source: "dispatch://ACME-2/ask/bbbb",
+        replies: [
+          expect.objectContaining({
+            source: "dispatch://ACME-2/comment/reply",
+            at: "2026-01-02T23:00:00Z",
+            text: "EARLIER_SETTLING_REPLY",
+          }),
+        ],
+      })
+    );
   }
   const empty = await prepareC8Packet(target, { ...cache }, [], [], source, "owner@example.com");
   expect(empty.packet).toContain("No relevant prior owner decision found.");

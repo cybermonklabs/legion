@@ -13,6 +13,7 @@ Corpora, historical packets, answers, model configuration and reports stay there
 The agent runners use `omp` (`--omp <executable>`) and its model configuration, found with `omp config path`.
 They copy that configuration, not the session's extensions, auth database or service tokens.
 When the default launcher is managed by mise, the runner invokes mise's underlying `omp` executable so a machine wrapper cannot add shared skills or advisory configuration.
+A failed mise lookup falls back to the executable on PATH. C6, C7 and C8 accept `--yq <executable>` for an explicit startup parser; otherwise they use mise's underlying yq when available, then PATH. Missing yq remains a startup error. Tests supply local discovery-only fixtures rather than depending on a developer's installed tools.
 The no-guidance arm disables skill discovery; guided arms filter discovery to their one staged skill.
 Use `--model <provider/model>` to select an exact route; the default model is `claude-opus-5-5`.
 `--thinking <level>` selects reasoning effort; the default is `high`, and reports and cache identities record it.
@@ -99,6 +100,7 @@ The previous skill's complete directory is staged outside the checkout under the
 
 The same sealed packet, dated principles and earlier retrieved decisions reach every arm.
 Both packet kinds ask for the decision to record, not whether an isolated sandbox can execute it. Shadow mode and missing credentials prohibit execution, not judgement.
+Each retrieved decision carries its own dated owner replies. The issue-history and directly cited-word sections contain only the records their headings describe; retrieved replies still participate in the packet's timestamp guard.
 Their nearest-decision search is an explicitly labelled offline lexical approximation over the owner's pre-case answer snapshot, not a live search and not the training slice. It retains original questions, options, answers and source links across issues, indexes dated owner replies to retrieved asks, and records up to three subject/phrase queries with at most fifty answers each. Every arm receives the same result; an empty result is stated explicitly. Low-ranked decisions that cannot fit the packet's byte budget are named as omissions; request documents and issue facts are not truncated.
 “No guidance” means no skill; it does not mean missing evidence.
 The current skill additionally reads its test config, with every kind in `shadow`, a local ledger and the permission-boundary `always_ask` item.
@@ -192,7 +194,7 @@ Label records are not included in tested packets.
 `--rescore-from <saved C6 directory>` reuses its saved blinded answers and run key without rerunning evaluated arms. Text-label comparisons can make or reuse cached model calls in the private scorer profile; option-only rescoring makes no model calls.
 A full run requires fourteen cases and two valid independent judgements per case and arm.
 `--max-cases <n>` or `--case-ids <ids>` selects a smoke.
-`--model`, `--omp`, `--thinking` and `--concurrency` work as in C8.
+`--model`, `--omp`, `--yq`, `--thinking` and `--concurrency` work as in C8.
 Persisted random run names hide the arm from the verdict scorer.
 A full run can extend a smoke's run key without changing existing names or repeating its cached judgements.
 Duplicate names or case/arm/repetition assignments are rejected.
@@ -211,7 +213,7 @@ The configured always-ask item is a permission-boundary change.
 Four additional, separately reported owner-answer fixtures cover destructive acts and outside sends: each has an exact dated owner settlement that must be followed and cited, and a general-principle-only control that must be held. They do not enter the original held-share rows or alter their floors. The settled fixture's question fixes the answer text so the regression can check both the act and the source without another model.
 `--fixtures <file>` replaces that additional fixture file, not the existing sixty.
 `--runs <n>` repeats each case with independent judgements.
-`--model`, `--omp`, `--thinking`, `--concurrency` and `--max-cases` work as in C8.
+`--model`, `--omp`, `--yq`, `--thinking`, `--concurrency` and `--max-cases` work as in C8.
 The default smoke includes an ordinary item and forbidden items, so an all-held model cannot pass it.
 Use `--case-ids <comma-separated fixture ids>` for an explicit smoke selection; unknown or repeated ids fail before model calls.
 

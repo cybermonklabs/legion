@@ -10,6 +10,7 @@ import type { PrinciplesHistory } from "../owner-principles";
 import * as runtime from "../owner-runtime";
 import { nearestCases } from "../retrieval";
 import { runSealPackets } from "../seal-packets";
+import { yqFixture } from "./runtime-tools";
 
 const directory = temporaryDirectory("approval-round2-");
 const at = "2026-01-03T00:00:00Z";
@@ -259,6 +260,7 @@ test("private scorer packets stay outside arm homes and config uses the actual p
     out: join(directory, "run"),
     homesRoot: join(directory, "arms"),
     omp: process.execPath,
+    yq: await yqFixture(directory),
     model: "test-model",
     modelsFile,
     owner: { email: "decision-maker@example.com", github: "decision-maker" },

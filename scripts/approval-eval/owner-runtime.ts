@@ -15,6 +15,7 @@ export interface RuntimeOptions {
   out: string;
   model: string;
   omp: string;
+  yq?: string;
   modelsFile?: string;
   thinking?: string;
   homesRoot?: string;
@@ -78,6 +79,13 @@ async function command(args: string[], trim = true, cwd = ROOT): Promise<string>
   ]);
   if (code !== 0) throw new CannotRunError(`${args[0]} exited ${code}: ${scrubSecrets(error)}`);
   return trim ? out.trim() : out;
+}
+
+async function installedTool(name: string): Promise<string | null> {
+  const managed = Bun.which("mise")
+    ? await command(["mise", "which", name]).catch(() => null)
+    : null;
+  return managed || Bun.which(name);
 }
 async function skillBytes(path: string): Promise<string> {
   const parts: string[] = [];
@@ -199,8 +207,8 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
   const out = await outDirectory(options.out);
   await mkdir(out, { recursive: true });
   const omp =
-    options.omp === Bun.which("omp") && Bun.which("mise")
-      ? await command(["mise", "which", "omp"])
+    options.omp === "omp" || options.omp === Bun.which("omp")
+      ? ((await installedTool("omp")) ?? options.omp)
       : options.omp;
   const thinking = options.thinking ?? "high";
   if (!["minimal", "low", "medium", "high", "xhigh", "max"].includes(thinking))
@@ -252,7 +260,7 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
     models,
     executable: [omp, executable.size, executable.mtimeMs],
   });
-  const yq = Bun.which("mise") ? await command(["mise", "which", "yq"]) : Bun.which("yq");
+  const yq = options.yq ?? (await installedTool("yq"));
   if (!yq) throw new CannotRunError("yq is required for owner-proxy startup");
   const armsRoot = join(
     await outDirectory(options.homesRoot ?? join(dirname(dirname(out)), ".owner-arms")),

@@ -5,6 +5,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { extendBlindRunKey, runC6, SettledLabels } from "../c6";
 import { SIGNATURE } from "../owner-eval";
 import type { SealedPacket } from "../owner-evidence";
+import { yqFixture } from "./runtime-tools";
 
 const directory = temporaryDirectory("c6-text-labels-", { removeInBackground: true });
 const labels = {
@@ -176,6 +177,8 @@ console.log(JSON.stringify({type:'message_end', message:{role:'assistant',model:
       "test-model",
       "--omp",
       executable,
+      "--yq",
+      await yqFixture(directory),
       "--max-cases",
       "4",
       "--concurrency",
@@ -248,6 +251,8 @@ console.log(JSON.stringify({type:'message_end', message:{role:'assistant',model:
       "test-model",
       "--omp",
       executable,
+      "--yq",
+      await yqFixture(directory),
       "--case-ids",
       "C7",
     ])

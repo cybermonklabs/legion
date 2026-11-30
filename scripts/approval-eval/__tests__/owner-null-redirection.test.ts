@@ -3,6 +3,7 @@ import { chmod } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { outsideReads, prepareOwnerRun } from "../owner-runtime";
+import { yqFixture } from "./runtime-tools";
 
 const directory = temporaryDirectory("owner-null-redirection-", { removeInBackground: true });
 const transcript = (command: string) =>
@@ -94,6 +95,7 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',model:'
     out: join(root, "out"),
     model: "model-gateway/test-model",
     omp: executable,
+    yq: await yqFixture(root),
   });
   for (const [caseId, command, model, expectedCalls] of [
     ["null-output", "yq -r . packet.md >/dev/null 2>/dev/null", "test-model", 0],

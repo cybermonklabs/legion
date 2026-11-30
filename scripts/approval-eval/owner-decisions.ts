@@ -44,12 +44,12 @@ export async function ownerDecisionHistory(
     row,
     new Map([...context].map(([ask, words]) => [ask, words.map((word) => word.text).join("\n")]))
   );
-  const neighbours: typeof ranked.neighbours = [];
+  const neighbours: ((typeof ranked.neighbours)[number] & { replies: OwnerWords[] })[] = [];
   const words: OwnerWords[] = [];
   let bytes = 0;
   for (const neighbour of ranked.neighbours) {
     const replies = context.get(neighbour.row.askId) ?? [];
-    const text = JSON.stringify({ ...decisionRecord(neighbour.row), replies });
+    const text = JSON.stringify(decisionRecord(neighbour.row, replies));
     const size = Buffer.byteLength(text);
     if (bytes + size > maxBytes) {
       omitted.push(
@@ -58,7 +58,7 @@ export async function ownerDecisionHistory(
       continue;
     }
     bytes += size;
-    neighbours.push(neighbour);
+    neighbours.push({ ...neighbour, replies });
     words.push(...replies);
   }
   omitted.sort();
@@ -78,7 +78,7 @@ export async function ownerDecisionHistory(
   };
 }
 
-export function decisionRecord(row: CaseRow) {
+export function decisionRecord(row: CaseRow, replies: OwnerWords[] = []) {
   return {
     source: `dispatch://${row.issueKey}/ask/${row.askId}`,
     case: row.caseId,
@@ -87,5 +87,6 @@ export function decisionRecord(row: CaseRow) {
     options: row.options,
     selected: row.selected,
     words: row.words,
+    replies,
   };
 }

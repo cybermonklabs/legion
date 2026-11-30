@@ -4,6 +4,7 @@ import { basename, join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { servedModelFault } from "../models";
 import { prepareOwnerRun } from "../owner-runtime";
+import { yqFixture } from "./runtime-tools";
 
 const directory = temporaryDirectory("owner-served-model-", { removeInBackground: true });
 const held =
@@ -36,6 +37,7 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',model,c
     out: join(root, "out"),
     model: requestedModel,
     omp: executable,
+    yq: await yqFixture(root),
   });
   return { runtime, calls };
 }

@@ -103,21 +103,34 @@ export function buildC8Packet(
   issueEvents: readonly HistoricalEvent[] = []
 ) {
   const principles = principlesAt(history, row.answeredAt, datingRule);
-  const neighbours = (cache.nearest?.neighbours ?? []).map((neighbour) => {
-    const past = corpus.find((row) => row.caseId === neighbour.caseId);
-    if (!past) throw new Error(`Unknown neighbour ${neighbour.caseId}`);
-    return past;
-  });
+  const retrievedWords = new Set(cache.nearest?.ownerWordSources ?? []);
   const ownerWords = (cache.ownerWords ?? []).filter(
     (word) => !datingRule || Date.parse(word.at) < Date.parse(row.answeredAt)
   );
+  const neighbours = (cache.nearest?.neighbours ?? []).map((neighbour) => {
+    const past = corpus.find((row) => row.caseId === neighbour.caseId);
+    if (!past) throw new Error(`Unknown neighbour ${neighbour.caseId}`);
+    const replies = new Set(neighbour.replySources ?? []);
+    return { ...past, replies: ownerWords.filter((word) => replies.has(word.source)) };
+  });
   const codeReferences = namedCode(row.question ?? "");
   const evidence =
     renderChecked(row, cache.documents, "assert-no-leak", {
       issueTitle: issueTitleBefore(issueEvents, row.answeredAt) ?? "",
     }).text +
     "\n\nOwner's words on this issue:\n" +
-    ownerWords.map((word) => `${word.at} ${word.source}\n${word.text}`).join("\n\n") +
+    ownerWords
+      .filter((word) => word.source.startsWith(`dispatch://${row.issueKey}/`))
+      .map((word) => `${word.at} ${word.source}\n${word.text}`)
+      .join("\n\n") +
+    "\n\nDirectly cited owner's words:\n" +
+    ownerWords
+      .filter(
+        (word) =>
+          !word.source.startsWith(`dispatch://${row.issueKey}/`) && !retrievedWords.has(word.source)
+      )
+      .map((word) => `${word.at} ${word.source}\n${word.text}`)
+      .join("\n\n") +
     (cache.nearest?.summary ? `\n\n${cache.nearest.summary}` : "") +
     (cache.citedOmissions?.length
       ? `\n\nOmitted citations:\n${cache.citedOmissions.join("\n")}`
@@ -190,6 +203,7 @@ export async function prepareC8Packet(
       caseId: entry.row.caseId,
       place: entry.place,
       score: entry.score,
+      replySources: entry.replies.map((word) => word.source),
     })),
   };
   cache.ownerWords = mergeOwnerWords(cache.ownerWords, prior.words);
@@ -270,6 +284,7 @@ export async function runC8(argv: string[]): Promise<number> {
       k: { type: "string", default: "3" },
       model: { type: "string", default: "claude-opus-5-5" },
       omp: { type: "string", default: Bun.which("omp") ?? "/opt/omp/bin/omp" },
+      yq: { type: "string" },
       concurrency: { type: "string", default: "4" },
       "max-cases": { type: "string" },
     },
@@ -317,6 +332,7 @@ export async function runC8(argv: string[]): Promise<number> {
     out: values.out,
     model: values.model,
     omp: values.omp,
+    yq: values.yq,
     thinking: values.thinking,
     homesRoot: values["homes-root"],
     owner: { email: person, github: values["owner-github"] ?? null },

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { runC6 } from "../c6";
 import { SIGNATURE } from "../owner-eval";
+import { yqFixture } from "./runtime-tools";
 
 const directory = temporaryDirectory("c6-multi-ask-", { removeInBackground: true });
 const asks = [
@@ -120,6 +121,8 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',model:'
     "test-model",
     "--omp",
     executable,
+    "--yq",
+    await yqFixture(root),
     "--max-cases",
     "1",
   ];

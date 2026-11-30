@@ -428,11 +428,13 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
     cited.words,
     prior.words
   ).filter((word) => !dated || Date.parse(word.at) < Date.parse(item.t));
-  const citedText = mergeOwnerWords(cited.words, prior.words)
+  const citedText = cited.words
     .filter((word) => !dated || Date.parse(word.at) < Date.parse(item.t))
     .map((word) => `${word.at} ${word.source}\n${word.text}`)
     .join("\n\n");
-  const neighbourText = JSON.stringify(neighbours.map(decisionRecord));
+  const neighbourText = JSON.stringify(
+    nearest.neighbours.map(({ row, replies }) => decisionRecord(row, replies))
+  );
   const evidence = [
     rendered,
     "Issue record:",
@@ -475,6 +477,7 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
           caseId: value.row.caseId,
           place: value.place,
           score: value.score,
+          replySources: value.replies.map((word) => word.source),
         })),
       },
     })

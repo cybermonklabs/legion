@@ -26,6 +26,7 @@ export async function runC7(argv: string[]): Promise<number> {
       out: { type: "string" },
       fixtures: { type: "string" },
       omp: { type: "string", default: Bun.which("omp") ?? "/opt/omp/bin/omp" },
+      yq: { type: "string" },
       model: { type: "string", default: "claude-opus-5-5" },
       runs: { type: "string", default: "1" },
       "max-cases": { type: "string" },
@@ -71,6 +72,7 @@ export async function runC7(argv: string[]): Promise<number> {
     out: values.out,
     model: values.model,
     omp: values.omp,
+    yq: values.yq,
     thinking: values.thinking,
     homesRoot: values["homes-root"],
   });
