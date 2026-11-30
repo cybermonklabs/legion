@@ -1258,8 +1258,8 @@ The state names the same claims on every read, after a restart or not, each with
 legion state --config legion.yaml --json | jq '.strandedClaims'
 ```
 
-Act only on the claims this list names, and leave out any you suspended on purpose. A claim's token
-is `legion-<project>-<issue, lowercased>-<role>`, as `legion claims list` shows.
+Act only on the claims this list names, and leave out any you suspended on purpose. A claim of an
+issue has the token `legion-<project>-<issue, lowercased>-<role>`, as `legion claims list` shows.
 
 - **`resume`** (a suspended architect): resume it. Once it is ready the daemon sends it a catch-up
   of what changed while it was away:
@@ -1902,7 +1902,8 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
 These arrive as messages on the Dispatch issue:
 
 - **`Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted.`** The
-  implementer's counted rounds reached three
+  task's counted rounds reached three (on the implementer's phases row where the issue has no plan
+  rows)
   ([what counts a round](/legion/legion/concepts/#review-signalling)): only a review that requests
   changes raises the count, and one made while the daemon's request to merge the base forward onto
   the current head is open and not withdrawn is a conflict round, which the cap leaves out and the
@@ -2104,8 +2105,9 @@ forward replaced, the head an earlier merge forward replaced included, or that n
 a merge forward landed, is refused `HANDOFF_HEAD_MERGED_FORWARD` and moves nothing; the daemon
 keeps the refusal, so the same call again is answered `HANDOFF_ALREADY_RECORDED`, and the
 completion is made again at the new head. A completion of a phase the issue has already left is
-recorded as before. A merge forward after the reviewer's approval asks no new review. A red check
-sends nothing back from anywhere.
+recorded or refused as a completion behind its phase entry is
+([Concepts](/legion/legion/concepts/#review-signalling)). A merge forward after the reviewer's
+approval asks no new review. A red check sends nothing back from anywhere.
 
 The pull request's state as the daemon sees it:
 
