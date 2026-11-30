@@ -362,6 +362,51 @@ func TestASequenceWithAMissingMiddleChunkIsDroppedOnce(t *testing.T) {
 	}
 }
 
+// A chunk of the sequence being built that Push refuses on its own - a payload that is not
+// canonical base64, an empty or oversized payload, or numbers no chunk may carry - breaks that
+// sequence as a gap does (TestASequenceWithAMissingMiddleChunkIsDroppedOnce): the sequence is
+// dropped and named once, at that chunk. The rest of its chunks pass over quietly, since their
+// sequence's start was on the stream and none of them may be named as a sequence joined after
+// its start, and the next sequence reassembles whole.
+func TestASequenceWhoseOwnChunkIsRefusedIsDroppedOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		refuse func(RPCChunk) RPCChunk
+		want   error
+	}{
+		{"a payload that is not canonical base64", func(c RPCChunk) RPCChunk { c.Data = "not base64!"; return c }, ErrChunkData},
+		{"an empty payload", func(c RPCChunk) RPCChunk { c.Data = ""; return c }, ErrChunkData},
+		{"a payload over the transport limit", func(c RPCChunk) RPCChunk {
+			c.Data = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("x"), ChunkPayloadBytes+1))
+			return c
+		}, ErrChunkData},
+		{"a count of one", func(c RPCChunk) RPCChunk { c.Count = 1; return c }, ErrChunkMetadata},
+		{"an index at its count", func(c RPCChunk) RPCChunk { c.Index = c.Count; return c }, ErrChunkMetadata},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chunks := mustSplit(t, "agent-end-1", agentEnd(t, 3<<20))
+			var reassembler Reassembler
+			for _, chunk := range chunks[:5] {
+				if frame, err := reassembler.Push(chunk); frame != nil || err != nil {
+					t.Fatalf("Push(chunk %d) = %d bytes, %v, want nil, nil", chunk.Index, len(frame), err)
+				}
+			}
+			if frame, err := reassembler.Push(tc.refuse(chunks[5])); frame != nil || !errors.Is(err, tc.want) {
+				t.Fatalf("Push(the refused chunk 5) = %d bytes, %v, want %v", len(frame), err, tc.want)
+			}
+			for _, chunk := range chunks[6:] {
+				if frame, err := reassembler.Push(chunk); frame != nil || err != nil {
+					t.Fatalf("Push(chunk %d of the dropped sequence) = %d bytes, %v, want nil, nil: its start was on the stream", chunk.Index, len(frame), err)
+				}
+			}
+			next := agentEnd(t, MaxFrameBytes+5)
+			if got := pushSequence(t, &reassembler, mustSplit(t, "agent-end-2", next)); !bytes.Equal(got, next) {
+				t.Fatalf("the sequence after the skip reassembled to %d bytes, want the %d sent", len(got), len(next))
+			}
+		})
+	}
+}
+
 // A sequence's chunk 0 always starts it. A sequence it cuts short was abandoned by its sender and
 // is named once, as Interrupt names one; one being passed over ends quietly. Either way the new
 // sequence is read whole rather than dropped beside the old one.
