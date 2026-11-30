@@ -522,45 +522,51 @@ func TestItemsOwedWindowsPagesTheOwedItemsByID(t *testing.T) {
 // none - is owed its windows and their semi-join drops it, which is the defect the marker read
 // fixes, so holding the two equal over it would hold the fix to the bug. The listing test
 // writes them.
+//
+// Each kind is read in a parallel subtest of its own over the one fixture, which every subtest
+// only reads: the listing and both shapes are statements that read the database and write none.
 func TestItemsOwedWindowsAnswersWhatTheShapesBeforeTheMarkerAnswered(t *testing.T) {
 	t.Parallel()
 	fixture := newOwedWindowFixture(t, windowStatesTheShapesBeforeAnswer())
-	ctx := context.Background()
 	for _, kind := range []ItemKind{ItemComment, ItemMessage, ItemAsk} {
-		tables, err := kind.tables()
-		if err != nil {
-			t.Fatalf("tables of %s: %v", kind, err)
-		}
-		oracles := map[string]string{
-			"two-not-exists": itemsOwedWindowsTwoNotExists(kind, tables),
-			"anti-join":      itemsOwedWindowsAntiJoins(kind, tables),
-		}
-		cursors := []string{""}
-		for _, item := range fixture.items[kind] {
-			cursors = append(cursors, item.id)
-		}
-		for _, after := range cursors {
-			for _, limit := range []int{1, 2, 1000} {
-				listed, err := ItemsOwedWindows(ctx, fixture.database.Pool, kind, after, limit)
-				if err != nil {
-					t.Fatalf("list the %ss owed windows after %q: %v", kind, after, err)
-				}
-				for shape, oracle := range oracles {
-					rows, err := fixture.database.Pool.Query(ctx, oracle, uuidAfter(after), limit)
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			tables, err := kind.tables()
+			if err != nil {
+				t.Fatalf("tables of %s: %v", kind, err)
+			}
+			oracles := map[string]string{
+				"two-not-exists": itemsOwedWindowsTwoNotExists(kind, tables),
+				"anti-join":      itemsOwedWindowsAntiJoins(kind, tables),
+			}
+			cursors := []string{""}
+			for _, item := range fixture.items[kind] {
+				cursors = append(cursors, item.id)
+			}
+			for _, after := range cursors {
+				for _, limit := range []int{1, 2, 1000} {
+					listed, err := ItemsOwedWindows(ctx, fixture.database.Pool, kind, after, limit)
 					if err != nil {
-						t.Fatalf("read the %s shape over %ss after %q: %v", shape, kind, after, err)
+						t.Fatalf("list the %ss owed windows after %q: %v", kind, after, err)
 					}
-					want, err := pgx.CollectRows(rows, pgx.RowTo[string])
-					if err != nil {
-						t.Fatalf("read the %s shape over %ss after %q: %v", shape, kind, after, err)
-					}
-					if !slices.Equal(listed, want) {
-						t.Errorf("the %ss owed windows after %q, %d at a time, are %v, where the %s shape this replaced answers %v:\n%s",
-							kind, after, limit, listed, shape, want, fixture.describe(kind, listed))
+					for shape, oracle := range oracles {
+						rows, err := fixture.database.Pool.Query(ctx, oracle, uuidAfter(after), limit)
+						if err != nil {
+							t.Fatalf("read the %s shape over %ss after %q: %v", shape, kind, after, err)
+						}
+						want, err := pgx.CollectRows(rows, pgx.RowTo[string])
+						if err != nil {
+							t.Fatalf("read the %s shape over %ss after %q: %v", shape, kind, after, err)
+						}
+						if !slices.Equal(listed, want) {
+							t.Errorf("the %ss owed windows after %q, %d at a time, are %v, where the %s shape this replaced answers %v:\n%s",
+								kind, after, limit, listed, shape, want, fixture.describe(kind, listed))
+						}
 					}
 				}
 			}
-		}
+		})
 	}
 }
 
