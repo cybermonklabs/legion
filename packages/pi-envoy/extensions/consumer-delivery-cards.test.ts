@@ -102,17 +102,19 @@ describe("consumer delivery", () => {
         };
 
         // The frame is held from its relay to its nak, so it is relayed on the test's clock
-        // (`onPassClock`), as the header of `consumer-delivery.test.ts` says. Beside what it lists,
-        // the read of the body and the host's move inside it are answered in process, and each
-        // bound they run under (the read's `WHOLE_BODY_TIMEOUT_MS` among them) ends only once the
-        // clock moves.
+        // (`onPassClock`), as the header of `consumer-delivery.test.ts` says. The read of its body
+        // first reads the session's envoy.json files from disk (`readEnvoyConfig`), work no count
+        // of turns measures, so the row waits for the nak with `wait`, which ends at the row's
+        // deadline, read in real time. The rest of the read and the host's move inside it are
+        // answered in process, and each bound they run under (the read's `WHOLE_BODY_TIMEOUT_MS`
+        // among them) ends only once the clock moves, which it never does here.
         await onPassClock(async (clock) => {
           const inbox = session.relay(
             9,
             targetedDispatchEnvelope("btw", "late-btw-moved", { bodyTruncated: true }),
             { delivered: 2 }
           );
-          await clock.hold("the late BTW's nak", () => session.replies(inbox).includes("nak"));
+          await clock.wait("the late BTW's nak", () => session.replies(inbox).includes("nak"));
 
           expect(moved).toBe(true);
           expect(session.cards("dispatch-late-btw-moved")).toHaveLength(0);

@@ -17,12 +17,16 @@
 // is armed and ends only once the clock moves, which it never does there. Nothing such a row waits
 // for needs it to: the relay subject stays open, so no redial or resubscribe delay comes into it,
 // the host writes each card after a microtask, and the stand-in listener answers each call at
-// once. Everything between runs in process, on real turns, so each wait holds the clock for its
-// count of turns (`hold`, `run`). The row boots before, on the real clock: the boot holds no
-// frame, so it arms no interval. Most consumer rows boot so; the refused-registration rows boot on
-// the test's clock instead. What can hang in such a row is the boot's wait for its first
-// registration (`bootConsumer`, on the real clock), which ends at the row's deadline; every wait
-// on the test's clock ends by its own count of turns (`onPassClock`).
+// once. Work answered in process runs on real turns, so a wait for it holds the clock for its
+// count of turns (`hold`, `run`). A row whose work reads a file from disk waits with `wait`,
+// which ends at the row's deadline, read in real time: in `consumer-delivery-cards.test.ts`, the
+// late-BTW row, whose read of the body first reads the session's envoy.json files
+// (`readEnvoyConfig`). The row boots before, on the real clock: the boot holds no frame, so it
+// arms no interval. Most consumer rows boot so; the refused-registration rows boot on the test's
+// clock instead. What can hang in such a row is the boot's wait for its first registration
+// (`bootConsumer`, on the real clock) or the late-BTW row's `wait`, each of which ends at the
+// row's deadline; every other wait on the test's clock ends by its own count of turns
+// (`onPassClock`).
 import { describe, expect, test } from "bun:test";
 import { legacyDispatchIssueSubject } from "@legion/contracts";
 import { deliverSubject, RelayHeader } from "@legion/envoy-client/consumer-delivery";
