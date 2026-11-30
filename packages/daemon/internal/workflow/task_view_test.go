@@ -16,15 +16,17 @@ import (
 )
 
 // planTask is one task of a plan these tests write through the store: its id, each of its steps
-// as `role` or `role:key` with the name of the step's agent beside it, the tasks it needs, and
-// where it stands. The agents are named as given: this release names one agent of each role of an
-// issue (record.NameAgents), and a plan of several tasks of one role needs one agent for each,
-// whose name a test runs on a deployment that defines (definingAgents).
+// as `role` or `role:key` with the name of the step's agent beside it, its needs, `merges` and
+// `part_of` attributes, and where it stands. The agents are named as given: this release names
+// one agent of each role of an issue (record.NameAgents). A plan of several tasks of one role
+// needs one agent for each, whose name a test runs on a deployment that defines (definingAgents).
 type planTask struct {
 	id     string
 	steps  []string
 	agents []claim.Agent
 	needs  []string
+	merges bool
+	partOf string
 	state  record.TaskState
 	place  record.TaskPlace
 }
@@ -41,7 +43,7 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	var steps []record.PlanStep
 	for _, task := range tasks {
 		rows = append(rows, record.PlanTask{Issue: key, Generation: generation, Task: task.id, PlanVersion: 1, BlockText: "Do " + task.id + ".",
-			Needs: task.needs, State: task.state, Place: task.place})
+			Needs: task.needs, Merges: task.merges, PartOf: task.partOf, State: task.state, Place: task.place})
 		for i, word := range task.steps {
 			role, agentKey, _ := strings.Cut(word, ":")
 			steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: task.id, Position: i + 1, Role: role, AgentKey: agentKey,

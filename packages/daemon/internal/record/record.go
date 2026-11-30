@@ -941,11 +941,11 @@ func RunningOf(issue Issue, planned bool, rows []pods.RunningRow) []RunningStep 
 	var steps []RunningStep
 	for _, row := range rows {
 		step := stepOfRow(row)
-		late := step.Phase == phase.Retro || step.Phase == phase.Merging
+		late := AcceptedPhase(step.Phase)
 		if issue.Phase == phase.Admitted && !late {
 			continue
 		}
-		step.Held = row.Held || held && (!late || step.Phase == at)
+		step.Held = row.Held || (held && (!late || step.Phase == at))
 		steps = append(steps, step)
 	}
 	return steps
@@ -4506,7 +4506,7 @@ func (i Issue) HoldsQueued(role claim.Role, queuedFor phase.Phase) bool {
 	if i.Phase == queuedFor {
 		return i.StepIsOf(role)
 	}
-	if queuedFor != phase.Retro && queuedFor != phase.Merging {
+	if !AcceptedPhase(queuedFor) {
 		return false
 	}
 	return slices.ContainsFunc(i.Running, func(step RunningStep) bool {

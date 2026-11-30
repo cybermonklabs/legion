@@ -353,8 +353,7 @@ func TestAVersionThatChangesTheStoppedTaskStartsItAgain(t *testing.T) {
 // which needs it, starts. c keeps its branch and its pull request, and the issue's merge pull
 // request is d's once d has one.
 //
-// The fault it catches is the blanket refusal of a need on a running task that merges (its control:
-// mergeMovedFromRunning as before part 3, under which the version is refused).
+// The control refuses any new need on a running task that merges, including c at its step.
 func TestAVersionThatAddsANeedOnATaskAtAStepIsTaken(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

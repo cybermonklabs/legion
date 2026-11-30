@@ -238,12 +238,10 @@ func (e *Engine) scopes(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]T
 	return scopesOn(issue, stored), nil
 }
 
-// mergingScope is the scope of the task of issue's plan whose work is the issue's that merges
-// (record.StoredPlan.MergingTask), read in tx: the task a fact that names no task of its own and
-// reaches none by its claim or its branch acts on, and the one whose retro, merge and pull request
-// are the issue's own (record.Store.MergePullRequest). This fallback needs a single task until
-// merge handling uses each task's own pull request. A run with no plan rows is its issue
-// (noPlanScope). A plan with no unique task for the issue's merge is an error.
+// mergingScope reads the scope of the fallback (StoredPlan.MergingTask) in tx: the task a fact
+// acts on when it names no task and reaches none by its claim or branch. Its retro, merge and
+// pull request are the issue's own (record.Store.MergePullRequest). A run with no plan rows
+// is its issue (noPlanScope). A plan with no unique task for the issue's merge is an error.
 func (e *Engine) mergingScope(ctx context.Context, tx pgx.Tx, issue record.Issue) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
@@ -501,11 +499,10 @@ func factClaim(issue record.Issue, role claim.Role, token claim.Token) claim.Tok
 // completion of a step the task has left), else the held or stopped task whose step has that claim
 // (heldOrStoppedOf: the report of the run a stop ended), the claim and its agent read as factClaim
 // and factAgent read them. A completion of the role's own claim (claim.NewToken) that none of them
-// reaches is of the plan's merging task (record.StoredPlan.MergingTask, the issue's one merge
-// until each task has its own pull request): the claim of a row raised before the plan, or of a
-// step a later version took off the task's line. A keyed agent's claim that none of them reaches
-// runs no step of the plan, and ok is false: the completion is of no step, and moves no task. A run
-// with no plan rows is its issue.
+// reaches is of the fallback (StoredPlan.MergingTask): the claim of a row raised before the plan,
+// or of a step a later version took off the task's line. A keyed agent's claim that none of them reaches
+// runs no step of the plan, and ok is false: the completion is of no step, and moves no task.
+// A run with no plan rows is its issue.
 func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.HandoffComplete) (TaskScope, bool, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {

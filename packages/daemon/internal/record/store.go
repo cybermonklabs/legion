@@ -2540,8 +2540,7 @@ func (s *Postgres) clearGates(ctx context.Context, tx pgx.Tx, where, key, descri
 
 // scanPullRequest reads one row of pullRequestColumns, its task derived from the plan of its issue
 // and its branch (StoredPlan.TaskOfBranch), and whether it is a row of the issue's merge
-// (PullRequest.merges) from the same plan. The issue's merge read still selects a single task
-// until merge handling uses each task's own pull request.
+// (PullRequest.merges) from the fallback (StoredPlan.MergingTask).
 func scanPullRequest(row scanner) (*PullRequest, error) {
 	var pr PullRequest
 	var tasks, failing, cancelled, checkRuns, statuses, pushes, moves, run, conflictRead, mergeForward []byte

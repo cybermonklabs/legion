@@ -19,7 +19,7 @@ func assertActs(t *testing.T, pool *pgxpool.Pool, key string, agent claim.Agent,
 	token := string(agentClaim(t, key, agent))
 	var got []string
 	for _, write := range stepWrites(t, pool, key) {
-		if write.Agent == token && write.StartedAt != nil && write.EndedAt == nil {
+		if write.Agent == token && isStart(write) {
 			got = append(got, fmt.Sprintf("%s %s %d", write.Task, write.Kind, write.Step))
 		}
 	}
@@ -116,7 +116,7 @@ func TestTwoMergesOfOneIssueAreOneAtATime(t *testing.T) {
 	engine, _ := waitEngine()
 	definingAgents(engine)
 	root := stepRoot(t, pool, phase.Retro)
-	seedMergingPair(t, pool, root, atRetro, atRetro)
+	seedMergingPair(t, pool, root, atRetro, atRetro, false)
 
 	completeTaskAct(t, pool, engine, root.Key, "a", TriggerRetroCompleted)
 	completeTaskAct(t, pool, engine, root.Key, "b", TriggerRetroCompleted)

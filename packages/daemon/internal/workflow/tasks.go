@@ -37,7 +37,7 @@ func (e *Engine) lastToFinish(ctx context.Context, tx pgx.Tx, s TaskScope) (bool
 
 func otherTasksFinished(stored *record.StoredPlan, task string) bool {
 	return stored == nil || !slices.ContainsFunc(stored.Tasks, func(row record.PlanTask) bool {
-		return row.Task != task && row.State != record.TaskDone && row.State != record.TaskLeft
+		return row.Task != task && !row.State.Over()
 	})
 }
 
@@ -51,8 +51,7 @@ func acceptsIssue(s TaskScope) bool {
 }
 
 func pastWorkingSteps(state record.TaskState, place record.TaskPlace) bool {
-	return state == record.TaskDone || state == record.TaskLeft ||
-		place.Kind == record.PlaceRetro || place.Kind == record.PlaceMerge
+	return state.Over() || place.AfterSteps()
 }
 
 // tasksWaitingOn is each task of stored, the plan of a run, that needs task, directly or through
@@ -73,7 +72,7 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 	}
 	var waiting []string
 	for _, row := range stored.Tasks {
-		if row.Task != task && needing[row.Task] && row.State != record.TaskDone && row.State != record.TaskLeft {
+		if row.Task != task && needing[row.Task] && !row.State.Over() {
 			waiting = append(waiting, row.Task)
 		}
 	}

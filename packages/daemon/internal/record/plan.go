@@ -71,6 +71,9 @@ const (
 // one.
 func (state TaskState) RunningOrHeld() bool { return state == TaskRunning || state == TaskHeld }
 
+// Over reports whether a task is done or left the workflow.
+func (state TaskState) Over() bool { return state == TaskDone || state == TaskLeft }
+
 // StepWait is what the step at a running task's place waits for before its start is delivered
 // (PlanTask.StepWait): nothing, or its agent, which runs a step of another task of the issue. A step
 // that waits is no running step (Issue.Running): nothing of it has started.
@@ -178,6 +181,9 @@ func (p TaskPlace) StepPlace(task string) StepPlace {
 func (p TaskPlace) Started() bool {
 	return p != TaskPlace{}
 }
+
+// AfterSteps reports whether the task stands at its retro or merge.
+func (p TaskPlace) AfterSteps() bool { return p.Kind == PlaceRetro || p.Kind == PlaceMerge }
 
 // Rank orders the places of one task's line: no place first, then each step by its place, then
 // the retro, then the merge. A move back goes to a place of a lower rank, and a step that ran
@@ -382,7 +388,7 @@ func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
 func (p *StoredPlan) MergingTask() (string, bool) {
 	tasks := make([]plan.Task, len(p.Tasks))
 	for i, row := range p.Tasks {
-		tasks[i] = plan.Task{ID: row.Task, Needs: row.Needs}
+		tasks[i] = row.Block()
 	}
 	if sinks := plan.Sinks(tasks); len(sinks) == 1 {
 		return sinks[0], true
@@ -521,7 +527,7 @@ func LineSteps(line []phase.Phase) []phase.Phase {
 // derives no phase. The workflow writes an issue's phase from it (moveTask, putScope), and
 // Running reads the role of a running task's act from it.
 func PhaseAt(line []phase.Phase, place TaskPlace, state TaskState) phase.Phase {
-	if state == TaskDone || state == TaskLeft {
+	if state.Over() {
 		return phase.Done
 	}
 	switch place.Kind {

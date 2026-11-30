@@ -185,7 +185,7 @@ func waitAgentOf(w *Walk, place record.TaskPlace) claim.Agent {
 		return ""
 	}
 	if place.Kind == record.PlaceMerge {
-		return claim.Agent(w.RoleAt(place))
+		return agentOf(*w, place)
 	}
 	if step, ok := w.stepAt(place); ok {
 		return step.AgentName()
@@ -277,9 +277,11 @@ func issuePhaseOfTasks(tasks []Walk) (phase.Phase, *record.Hold) {
 	return at, hold
 }
 
-// standingOfTasks is issuePhaseOfTasks with the index of the task whose standing decides it:
-// the first task if all are done or left, and -1 for no task. A refusal of a write that disagrees
-// with the tasks names that task (WriteIssue).
+// standingOfTasks is issuePhaseOfTasks with the index of the task whose standing decides it.
+// It returns the running task not past its steps, else the held or stopped task not past them,
+// else the first waiting task, else the running, then the held or stopped task past its steps.
+// It returns the first done or left task when all are done or left, and -1 for no task.
+// A refusal of a write that disagrees with the tasks names that task (WriteIssue).
 func standingOfTasks(tasks []Walk) (phase.Phase, *record.Hold, int) {
 	running, holding := -1, -1
 	runner, holder, waiter, done := -1, -1, -1, -1

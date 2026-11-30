@@ -3716,7 +3716,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	issue, w = s.issue, s.walk
 	// A move into retro or merging that accepts the issue ends every wait of another root on
 	// its approval request (dispatch://INFRA-3320). A step that stands open on it stays open (R3).
-	if (row.To == phase.Retro || row.To == phase.Merging) && acceptsIssue(s) {
+	if record.AcceptedPhase(row.To) && acceptsIssue(s) {
 		if err := e.endPendingOn(ctx, tx, issue.Key, movedAccepted(issue.Key, row.To)); err != nil {
 			return err
 		}

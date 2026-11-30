@@ -72,33 +72,28 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 // or releasing a hold. If a retro or merge is now the acceptance, no later entry is needed to
 // end the waits on the issue's approval.
 func (e *Engine) acceptWherePastSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan) error {
-	for _, row := range stored.Tasks {
-		if row.State != record.TaskRunning && row.State != record.TaskHeld {
-			continue
-		}
-		if row.Place.Kind != record.PlaceRetro && row.Place.Kind != record.PlaceMerge {
-			continue
-		}
-		s := scopeOfRow(issue, stored, row, stored.Merging())
-		if !acceptsIssue(s) {
-			return nil
-		}
-		walks := walksOf(issue.Key, stored)
-		at, hold := derivedStanding(issue, walks, heldBeforeOver(walks))
-		if issue.Phase != at || !sameHold(issue.Hold, hold) {
-			// Use the aggregate as the old standing, so putStanding writes the new status too.
-			s.issue = issue
-			if _, err := e.putStanding(ctx, tx, &s, at, hold, stored); err != nil {
-				return err
-			}
-		}
-		acceptedAt := phase.Retro
-		if row.Place.Kind == record.PlaceMerge {
-			acceptedAt = phase.Merging
-		}
-		return e.endPendingOn(ctx, tx, issue.Key, movedAccepted(issue.Key, acceptedAt))
+	i := slices.IndexFunc(stored.Tasks, func(row record.PlanTask) bool {
+		return row.State.RunningOrHeld() && row.Place.AfterSteps()
+	})
+	if i < 0 {
+		return nil
 	}
-	return nil
+	row := stored.Tasks[i]
+	s := scopeOfRow(issue, stored, row, stored.Merging())
+	if !acceptsIssue(s) {
+		return nil
+	}
+	walks := walksOf(issue.Key, stored)
+	at, hold := derivedStanding(issue, walks, heldBeforeOver(walks))
+	if issue.Phase != at || !sameHold(issue.Hold, hold) {
+		// Use the aggregate as the old standing, so putStanding writes the new status too.
+		s.issue = issue
+		if _, err := e.putStanding(ctx, tx, &s, at, hold, stored); err != nil {
+			return err
+		}
+	}
+	acceptedAt := record.PhaseAt(s.walk.Line, row.Place, row.State)
+	return e.endPendingOn(ctx, tx, issue.Key, movedAccepted(issue.Key, acceptedAt))
 }
 
 func sameHold(a, b *record.Hold) bool {
@@ -117,7 +112,8 @@ func (e *Engine) leaveWhereDone(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return err
 	}
 	s.issue.Status = status
-	closed, err := e.putScope(ctx, tx, &s)
+	at, hold := tasksStandingOn(s, stored)
+	closed, err := e.putStanding(ctx, tx, &s, at, hold, stored)
 	if err != nil {
 		return err
 	}
@@ -371,13 +367,12 @@ func (e *Engine) mergeChangeRefusals(ctx context.Context, tx pgx.Tx, fact intake
 	var prs []record.PullRequest
 	var readPRs bool
 	for _, task := range stored.Tasks {
-		_, mergedByOldPlan := slices.BinarySearch(was, task.Task)
-		_, mergesByNewPlan := slices.BinarySearch(will, task.Task)
+		mergedByOldPlan, mergesByNewPlan := slices.Contains(was, task.Task), slices.Contains(will, task.Task)
 		if mergedByOldPlan == mergesByNewPlan || slices.ContainsFunc(refused, func(r plan.Refusal) bool { return r.Task == task.Task }) {
 			continue
 		}
 		switch {
-		case task.State.RunningOrHeld() && (task.Place.Kind == record.PlaceRetro || task.Place.Kind == record.PlaceMerge):
+		case task.State.RunningOrHeld() && task.Place.AfterSteps():
 			refused = append(refused, intake.MergeOfStartedActChanged(task.Task, task.Place.Kind, task.State == record.TaskHeld))
 		case task.State == record.TaskDone && mergesByNewPlan:
 			if !readPRs {

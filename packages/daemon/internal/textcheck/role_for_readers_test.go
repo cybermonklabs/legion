@@ -175,9 +175,6 @@ var roleForReaders = map[readerSite]roleForReader{
 		"TestTwoTasksOfOneIssueKeepTheirOwnCounts", "TestTheIssuesMessagesOfATasksCountsNameTheTask"}},
 	// The retro's role, the merge's, and the role a step's role runs as.
 	{file: "internal/workflow/line.go", fn: "Walk.RoleAt"}: {calls: 3, tests: []string{"TestADeploymentRoleOfAnyTypeStartsAndReports"}},
-	// A stored merge waits for the merger. The role is read only at a merge place, never at
-	// admitted or at a step the architect owns.
-	{file: "internal/workflow/line.go", fn: "waitAgentOf"}: {calls: 1, tests: []string{"TestTwoMergesOfOneIssueAreOneAtATime"}},
 	// The role whose step a move ends (Engine.transition, Engine.arrive, Engine.holdBeforeRetro and
 	// endOfTransition read it), read by the place on a task with plan rows and by the phase on an
 	// issue with none.
@@ -235,9 +232,11 @@ var roleForReaders = map[readerSite]roleForReader{
 	// merge, which admitted never is: an entry the walk places nowhere names its role's agent instead,
 	// and no step stands at admitted (TestAnIssueAtAdmittedRunsNoStep). At accepting it answers the
 	// architect for an issue with no plan rows, the agent record.RunningOf names for that step.
+	// A stored merge waits for the merger through this same read (waitAgentOf).
 	{file: "internal/workflow/steps.go", fn: "agentOf"}: {calls: 1, tests: []string{
 		"TestAMoveIntoAcceptingWritesTheRecordOfTheAcceptingStepsAgent", "TestAnIssueAtAdmittedRunsNoStep",
-		"TestALaterEntryKeepsTheHolderRowItsFirstEntryWrote", "TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask"}},
+		"TestALaterEntryKeepsTheHolderRowItsFirstEntryWrote", "TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask",
+		"TestTwoMergesOfOneIssueAreOneAtATime"}},
 	// The role of the first step of each task whose needs are done, the step the ready start moves
 	// the task into (Walk.RoleAt of step 1), never admitted.
 	{file: "internal/workflow/tasks.go", fn: "Engine.startReady"}: {calls: 1, tests: []string{

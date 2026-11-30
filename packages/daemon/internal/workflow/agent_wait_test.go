@@ -21,14 +21,16 @@ import (
 )
 
 // keyedTask is one task of a plan these tests write through the store: its id, each of its steps
-// as `role` or `role:key`, the tasks it needs, and where it stands. No agent is named beside the
-// steps: seedKeyed names each from the steps' keys alone.
+// as `role` or `role:key`, its needs, `merges` and `part_of` attributes, and where it stands.
+// No agent is named beside the steps: seedKeyed names each from the steps' keys alone.
 type keyedTask struct {
-	id    string
-	steps []string
-	needs []string
-	state record.TaskState
-	place record.TaskPlace
+	id     string
+	steps  []string
+	needs  []string
+	merges bool
+	partOf string
+	state  record.TaskState
+	place  record.TaskPlace
 }
 
 // seedKeyed writes version 1 of the owner's plan of key at generation, holding tasks (seedTasks),
@@ -52,7 +54,8 @@ func seedKeyed(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	named := record.NameAgents(nil, steps, held)
 	seeded := make([]planTask, len(tasks))
 	for i, task := range tasks {
-		seeded[i] = planTask{id: task.id, steps: task.steps, needs: task.needs, state: task.state, place: task.place}
+		seeded[i] = planTask{id: task.id, steps: task.steps, needs: task.needs, merges: task.merges,
+			partOf: task.partOf, state: task.state, place: task.place}
 		for _, step := range named {
 			if step.Task == task.id {
 				seeded[i].agents = append(seeded[i].agents, step.Agent)

@@ -16,7 +16,7 @@ import (
 
 // A later version changes whether task c merges in three ways: its own merges, a new need on it,
 // or the removal of the last task that needs it. Each row is one place c can stand, and each way is
-// taken or refused as part 3's state table says: taken where c has not started or is stopped;
+// taken or refused as follows: taken where c has not started or is stopped;
 // refused for its own merges once it runs or is done (RunningTaskChanged, TASK_DONE); refused for a
 // need while its retro or its merge has started or is held (MergeOfStartedActChanged); and refused
 // where c is done, its work did not merge, and no task would need it (DoneTaskWouldMerge). Whether
@@ -30,8 +30,6 @@ import (
 func TestAVersionThatChangesWhetherATaskMergesFollowsItsState(t *testing.T) {
 	t.Parallel()
 	step := stepPlace(1)
-	retro := record.TaskPlace{Kind: record.PlaceRetro}
-	merge := record.TaskPlace{Kind: record.PlaceMerge}
 	var noPlace record.TaskPlace
 	const runningChange = "task c is running, so a later version can change only its text"
 	const unmerged = "task c is done and its work did not merge"
@@ -46,14 +44,14 @@ func TestAVersionThatChangesWhetherATaskMergesFollowsItsState(t *testing.T) {
 		{"stopped", record.TaskStopped, step, "", "", "", ""},
 		{"step running", record.TaskRunning, step, "", runningChange, "", ""},
 		{"step held", record.TaskHeld, step, "", runningChange, "", ""},
-		{"retro started", record.TaskRunning, retro, "", runningChange, "task c stands at its retro, which has started", "task c stands at its retro, which has started"},
-		{"retro held", record.TaskHeld, retro, "", runningChange, "task c stands at its retro, which is held", "task c stands at its retro, which is held"},
-		{"merge started", record.TaskRunning, merge, "", runningChange, "task c stands at its merge, which has started", "task c stands at its merge, which has started"},
-		{"merge held", record.TaskHeld, merge, "", runningChange, "task c stands at its merge, which is held", "task c stands at its merge, which is held"},
-		{"done merged", record.TaskDone, merge, record.PullRequestMerged, "TASK_DONE", "", ""},
+		{"retro started", record.TaskRunning, atRetro, "", runningChange, "task c stands at its retro, which has started", "task c stands at its retro, which has started"},
+		{"retro held", record.TaskHeld, atRetro, "", runningChange, "task c stands at its retro, which is held", "task c stands at its retro, which is held"},
+		{"merge started", record.TaskRunning, atMerge, "", runningChange, "task c stands at its merge, which has started", "task c stands at its merge, which has started"},
+		{"merge held", record.TaskHeld, atMerge, "", runningChange, "task c stands at its merge, which is held", "task c stands at its merge, which is held"},
+		{"done merged", record.TaskDone, atMerge, record.PullRequestMerged, "TASK_DONE", "", ""},
 		{"done unmerged at last step", record.TaskDone, step, "", "TASK_DONE", "", unmerged},
-		{"done at merge with open PR", record.TaskDone, merge, record.PullRequestOpen, "TASK_DONE", "", unmerged},
-		{"done at merge without PR", record.TaskDone, merge, "", "TASK_DONE", "", unmerged},
+		{"done at merge with open PR", record.TaskDone, atMerge, record.PullRequestOpen, "TASK_DONE", "", unmerged},
+		{"done at merge without PR", record.TaskDone, atMerge, "", "TASK_DONE", "", unmerged},
 	} {
 		for _, change := range []struct {
 			name, refusal string
@@ -61,15 +59,16 @@ func TestAVersionThatChangesWhetherATaskMergesFollowsItsState(t *testing.T) {
 			{"own merges", at.a}, {"new need", at.b}, {"last needer removed", at.c},
 		} {
 			t.Run(at.name+"/"+change.name, func(t *testing.T) {
+				t.Parallel()
 				pool := migratedPool(t)
 				engine := definingAgents(returnEngine())
 				standing := phase.Implementing
 				switch {
 				case at.state == record.TaskWaiting:
 					standing = phase.Admitted
-				case at.place == retro:
+				case at.place == atRetro:
 					standing = phase.Retro
-				case at.place == merge:
+				case at.place == atMerge:
 					standing = phase.Merging
 				}
 				root := stepRoot(t, pool, standing)
@@ -173,12 +172,8 @@ func TestANeedDoesNotChangeTheMergeOfATaskThatSaysItMerges(t *testing.T) {
 	pool := migratedPool(t)
 	engine := definingAgents(returnEngine())
 	root := stepRoot(t, pool, phase.Retro)
-	at := record.TaskPlace{Kind: record.PlaceRetro}
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, state: record.TaskRunning, place: at})
-	if _, err := pool.Exec(t.Context(), `update plan_tasks set merges = true where issue = $1 and generation = $2 and task = 'c'`, root.Key, root.Generation); err != nil {
-		t.Fatal(err)
-	}
+		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, state: record.TaskRunning, place: atRetro, merges: true})
 	c := keyed(t, "c", "", []string{"implementer:c"})
 	c.Merges = true
 	d := keyed(t, "d", "", []string{"tester:d"}, "c")
@@ -187,7 +182,7 @@ func TestANeedDoesNotChangeTheMergeOfATaskThatSaysItMerges(t *testing.T) {
 	assertTask(t, tasksOf(t, pool, engine, root.Key), "d", record.TaskWaiting, record.TaskPlace{})
 	mustTake(t, "remove the last need on c at its retro", apply("version-3", laterVersion(t, root.Key, root.Generation, 3, c)))
 	stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
-	assertTask(t, tasksIn(stored), "c", record.TaskRunning, at)
+	assertTask(t, tasksIn(stored), "c", record.TaskRunning, atRetro)
 	if _, ok := stored.TaskOf("d"); ok || !slices.Equal(stored.Merging(), []string{"c"}) {
 		t.Fatalf("after removing d, tasks = %+v, merging = %v; want c alone, still merging", stored.Tasks, stored.Merging())
 	}

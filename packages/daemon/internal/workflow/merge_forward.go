@@ -965,7 +965,7 @@ func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, deployme
 		return nil, nil, "", err
 	}
 	view := *issue
-	if pr != nil && record.InWorkflow(view) {
+	if pr != nil && pr.Task != "" && record.InWorkflow(view) {
 		stored, err := store.Plan(ctx, tx, key, issue.Generation)
 		if err != nil {
 			return nil, nil, "", err
@@ -982,10 +982,10 @@ func lateMergeForwardView(issue record.Issue, stored *record.StoredPlan, pr reco
 		return issue
 	}
 	s, ok := pullRequestScopeOn(issue, stored, pr)
-	if !ok || s.walk.State != record.TaskRunning && s.walk.State != record.TaskHeld {
+	if !ok || !s.walk.State.RunningOrHeld() {
 		return issue
 	}
-	if at := record.StandsAt(s.issue); at == phase.Retro || at == phase.Merging {
+	if record.AcceptedPhase(record.StandsAt(s.issue)) {
 		return s.issue
 	}
 	return issue
@@ -1033,15 +1033,13 @@ func pullRequestOfTaskIn(prs []record.PullRequest, task string) *record.PullRequ
 // dispatch://INFRA-6524. An agent that holds no running step - an implementer whose ask is owed,
 // or whose claim failed, while its task stands at a later step - is read on the task of the step
 // whose entry wrote its claim on role's phases row (record.PhaseRow.StepTask, the step
-// record.WorkerClaim reads that claim from), else on the task that merges
-// (record.StoredPlan.MergingTask). That fallback uses the single task of the issue's merge until
-// merge handling uses each task's own pull request. stored is the plan of issue's run, read from
-// the caller's scope (TaskScope.plan) or read by the caller where it has no scope. A run with no
-// plan rows (stored nil) reads "", whose row is the issue's own, and each reading of a plan of one
-// task reads its one task, which holds the issue's branch (record.StoredPlan.TaskOfBranch), so
-// either reads the pull request every reader read before tasks had pull requests of their own. It
-// reads through store, since askAgain runs in the daemon's executor with no engine
-// (MergeForwardAskEnded).
+// record.WorkerClaim reads that claim from), else on the fallback (StoredPlan.MergingTask).
+// stored is the plan of issue's run, read from the caller's scope (TaskScope.plan) or read
+// by the caller where it has no scope. A run with no plan rows (stored nil) reads "", whose
+// row is the issue's own. A plan of one task reads its one task, which holds the issue's
+// branch (record.StoredPlan.TaskOfBranch). Either reads the same pull request as before tasks
+// had their own. It reads through store, since askAgain runs in the daemon's executor with
+// no engine (MergeForwardAskEnded).
 func agentTask(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token) (string, error) {
 	if stored == nil {
 		return "", nil

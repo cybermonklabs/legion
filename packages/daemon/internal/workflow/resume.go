@@ -279,10 +279,9 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 }
 
 // sweepMerged closes every issue of the project that awaits a merge GitHub already reported
-// (booted): the merge of the pull request of its task that merges
-// (record.Store.MergePullRequestRow), whose close is that task's (pullRequestScope), so a merged
-// pull request of another task of its plan closes nothing. Each is re-read before its close: a
-// child's close may have closed the merged issues above it (closeAwaitingMerge), and a root's close
+// (booted). It reads the merged pull request of the task still at its merge
+// (mergedPullRequestForClose). Each issue is re-read before its close: a child's close may
+// have closed the merged issues above it (closeAwaitingMerge), and a root's close
 // lingers the tree its children then close under. A root whose tree still runs is left where it
 // stands by closeMerged, which owns that rule, and the sweep tells nobody of the wait: a restart
 // must not repeat the architect's notice, and a root can now wait for days across many boots.
@@ -295,13 +294,6 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		if !awaitsMerge(listed) {
 			continue
 		}
-		pr, err := e.store.MergePullRequestRow(ctx, tx, listed.Key)
-		if err != nil || pr == nil || pr.State != record.PullRequestMerged {
-			if err != nil {
-				return err
-			}
-			continue
-		}
 		issue, err := e.store.Issue(ctx, tx, listed.Key)
 		if err != nil || issue == nil || !awaitsMerge(*issue) {
 			if err != nil {
@@ -309,9 +301,12 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 			}
 			continue
 		}
-		s, err := e.pullRequestScope(ctx, tx, *issue, *pr)
+		s, pr, err := e.mergedPullRequestForClose(ctx, tx, *issue)
 		if err != nil {
 			return err
+		}
+		if pr == nil {
+			continue
 		}
 		waiting, err := e.closeMerged(ctx, tx, s, pr)
 		if err != nil {

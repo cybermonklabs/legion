@@ -442,24 +442,18 @@ func (e *Engine) closeCheckOfARunThatLeft(ctx context.Context, tx pgx.Tx, issue 
 }
 
 // closeAwaitingMerge closes merged when its own merge was waiting on the issues beneath it: an
-// issue whose merge, the pull request of its task that merges (record.Store.MergePullRequestRow),
-// merged stands in merging (or held from it) while any issue beneath it is in the workflow
-// (closeMerged), and closes, as its merge would have, once the last of them leaves. The close is
-// that task's, on the scope of the pull request (pullRequestScope), as the merge's own close is
-// (merged). Which issues still hold it is closeMerged's to judge, so this runs on every merged
-// ancestor of an issue that leaves the workflow and changes nothing for any other. It tells
-// nobody: the architect heard the wait when the close entered it (merged), and this path is walked
-// at every departure.
+// merged task stays at its merge while any issue beneath it is in the workflow (closeMerged).
+// Once the last one leaves, the close acts on the scope of the pull request, as the merge's
+// own close does (mergedPullRequestForClose). Which issues still hold it is closeMerged's to
+// judge, so this runs on every merged ancestor of an issue that leaves the workflow and changes
+// nothing for any other. It tells nobody: the architect heard the wait when the close entered it
+// (merged), and this path is walked at every departure.
 func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged record.Issue) error {
 	if !awaitsMerge(merged) {
 		return nil
 	}
-	pr, err := e.store.MergePullRequestRow(ctx, tx, merged.Key)
-	if err != nil || pr == nil || pr.State != record.PullRequestMerged {
-		return err
-	}
-	s, err := e.pullRequestScope(ctx, tx, merged, *pr)
-	if err != nil {
+	s, pr, err := e.mergedPullRequestForClose(ctx, tx, merged)
+	if err != nil || pr == nil {
 		return err
 	}
 	waiting, err := e.closeMerged(ctx, tx, s, pr)
@@ -468,6 +462,38 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 	}
 	e.logOnCommit(ctx, "workflow: a merged issue closes once the last issue beneath it left the workflow", "issue", merged.Key, "pullRequest", pr.Number)
 	return nil
+}
+
+// mergedPullRequestForClose finds a merged pull request whose task is running or held at its
+// merge. A task already done and a pull request whose branch no task holds close nothing.
+// A run with no plan rows uses the issue's own merge pull request.
+func (e *Engine) mergedPullRequestForClose(ctx context.Context, tx pgx.Tx, issue record.Issue) (TaskScope, *record.PullRequest, error) {
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return TaskScope{}, nil, err
+	}
+	if stored == nil {
+		pr, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
+		if err != nil || pr == nil || pr.State != record.PullRequestMerged {
+			return TaskScope{}, nil, err
+		}
+		return noPlanScope(issue), pr, nil
+	}
+	prs, err := e.store.TaskPullRequestRows(ctx, tx, issue.Key)
+	if err != nil {
+		return TaskScope{}, nil, err
+	}
+	for i := range prs {
+		pr := &prs[i]
+		if pr.State != record.PullRequestMerged {
+			continue
+		}
+		s, ok := pullRequestScopeOn(issue, stored, *pr)
+		if ok && s.walk.Place.Kind == record.PlaceMerge && s.walk.State.RunningOrHeld() {
+			return s, pr, nil
+		}
+	}
+	return TaskScope{}, nil, nil
 }
 
 // awaitsMerge says whether issue awaits its merge: in merging, or held from merging (a failed

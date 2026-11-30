@@ -25,31 +25,24 @@ func TestEachTaskThatMergesWalksToItsRetroAndItsMerge(t *testing.T) {
 	waiting := func(id string, needs ...string) keyedTask {
 		return keyedTask{id: id, steps: steps, needs: needs, state: record.TaskWaiting}
 	}
+	aMerges, bMerges := waiting("a"), waiting("b")
+	aMerges.merges = true
+	bMerges.merges, bMerges.partOf = true, "a"
 	for _, tc := range []struct {
-		name     string
-		tasks    []keyedTask
-		explicit string
-		partOf   string
-		merging  []string
+		name    string
+		tasks   []keyedTask
+		merging []string
 	}{
 		{name: "one task", tasks: []keyedTask{waiting("a")}, merging: []string{"a"}},
-		{name: "a needed task says merges", tasks: []keyedTask{waiting("a"), waiting("b"), waiting("c", "a", "b")},
-			explicit: "a", merging: []string{"a", "c"}},
+		{name: "a needed task says merges", tasks: []keyedTask{aMerges, waiting("b"), waiting("c", "a", "b")}, merging: []string{"a", "c"}},
 		{name: "two tasks no task needs", tasks: []keyedTask{waiting("a"), waiting("b")}, merging: []string{"a", "b"}},
-		{name: "a part says merges", tasks: []keyedTask{waiting("a"), waiting("b")}, explicit: "b", partOf: "a", merging: []string{"a", "b"}},
+		{name: "a part says merges", tasks: []keyedTask{waiting("a"), bMerges}, merging: []string{"a", "b"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine, _ := waitEngine()
 			root := stepRoot(t, pool, phase.Admitted)
 			seedKeyed(t, pool, root.Key, root.Generation, tc.tasks...)
-			if tc.explicit != "" {
-				tag, err := pool.Exec(t.Context(), `update plan_tasks set merges = true, part_of = $4
-					where issue = $1 and generation = $2 and task = $3`, root.Key, root.Generation, tc.explicit, tc.partOf)
-				if err != nil || tag.RowsAffected() != 1 {
-					t.Fatalf("set merges for task %s: %v (%d rows)", tc.explicit, err, tag.RowsAffected())
-				}
-			}
 
 			var stored *record.StoredPlan
 			onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {

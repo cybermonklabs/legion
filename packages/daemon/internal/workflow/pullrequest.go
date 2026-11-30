@@ -798,16 +798,14 @@ func taskMergingAt(stored *record.StoredPlan, pr *record.PullRequest, number int
 // taskPlaceWords describes the place where a planned task stands.
 func taskPlaceWords(stored *record.StoredPlan, task record.PlanTask) string {
 	switch task.Place.Kind {
-	case record.PlaceRetro:
-		return "its retro"
-	case record.PlaceMerge:
-		return "its merge"
+	case record.PlaceRetro, record.PlaceMerge:
+		return "its " + placeWords(task.Place)
 	case record.PlaceStep:
 		position := task.Place.Position
 		if steps := stored.Steps[task.Task]; position >= 1 && position <= len(steps) {
-			return fmt.Sprintf("step %d (%s)", position, steps[position-1].Role)
+			return fmt.Sprintf("%s (%s)", placeWords(task.Place), steps[position-1].Role)
 		}
-		return fmt.Sprintf("step %d", position)
+		return placeWords(task.Place)
 	default:
 		return "no act"
 	}

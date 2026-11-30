@@ -2,7 +2,6 @@ package record
 
 import (
 	"slices"
-	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
@@ -14,20 +13,11 @@ func (p *StoredPlan) Merging() []string {
 }
 
 // WorkMerged reports whether a task's pull request is recorded merged in the issue's rows
-// (TaskPullRequestRows, in task order). An open, closed unmerged or missing row says no.
+// (TaskPullRequestRows). An open, closed unmerged or missing row says no.
 func WorkMerged(task string, prs []PullRequest) bool {
-	if task == "" || len(prs) == 0 {
-		return false
-	}
-	at, _ := slices.BinarySearchFunc(prs, task, func(pr PullRequest, id string) int {
-		return strings.Compare(pr.Task, id)
+	return task != "" && slices.ContainsFunc(prs, func(pr PullRequest) bool {
+		return pr.Task == task && pr.State == PullRequestMerged
 	})
-	for ; at < len(prs) && prs[at].Task == task; at++ {
-		if prs[at].State == PullRequestMerged {
-			return true
-		}
-	}
-	return false
 }
 
 // TasksThatMerge returns the sorted merge slots of the plan: its merge rule over every row,

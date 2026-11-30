@@ -623,18 +623,8 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 	runs := slices.IndexFunc(running, func(step record.RunningStep) bool { return step.Agent == agent && step.Task != w.Task })
 	behind := ""
 	if runs < 0 {
-		waiter, err := e.store.AgentWaiter(ctx, tx, issue.Key, issue.Generation, agent)
-		if err != nil {
+		if behind, err = e.waiterAhead(ctx, tx, s, agent); err != nil {
 			return false, err
-		}
-		if waiter != "" && waiter != w.Task {
-			follows, err := e.retroFollowsItsStep(ctx, tx, s, agent)
-			if err != nil {
-				return false, err
-			}
-			if !follows {
-				behind = waiter
-			}
 		}
 	}
 	if runs < 0 && behind == "" {
@@ -665,6 +655,19 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 	return true, nil
 }
 
+// waiterAhead returns the longest waiter ahead of s, unless s's retro follows its own step.
+func (e *Engine) waiterAhead(ctx context.Context, tx pgx.Tx, s *TaskScope, agent claim.Agent) (string, error) {
+	waiter, err := e.store.AgentWaiter(ctx, tx, s.issue.Key, s.issue.Generation, agent)
+	if err != nil || waiter == "" || waiter == s.walk.Task {
+		return "", err
+	}
+	follows, err := e.retroFollowsItsStep(ctx, tx, s, agent)
+	if err != nil || follows {
+		return "", err
+	}
+	return waiter, nil
+}
+
 // retroFollowsItsStep reports whether the task stands at its retro and the latest act started
 // on that agent was a step of this task. It compares the latest start at each place the
 // agent works. Once another act starts on the agent, an earlier step gives no priority.
@@ -672,34 +675,33 @@ func (e *Engine) retroFollowsItsStep(ctx context.Context, tx pgx.Tx, s *TaskScop
 	if s.walk.Place.Kind != record.PlaceRetro || s.plan == nil {
 		return false, nil
 	}
+	runs, err := e.store.StepRuns(ctx, tx, []string{s.issue.Key})
+	if err != nil {
+		return false, err
+	}
+	startedAt := make(map[record.StepPlace]time.Time, len(runs))
+	for _, run := range runs {
+		startedAt[run.Place] = run.StartedAt
+	}
 	var newest record.StepPlace
 	var at time.Time
-	readStart := func(w *Walk, place record.TaskPlace) error {
+	readStart := func(w *Walk, place record.TaskPlace) {
 		if waitAgentOf(w, place) != agent {
-			return nil
+			return
 		}
 		where := place.StepPlace(w.Task)
-		start, err := e.store.StepStarts(ctx, tx, s.issue.Key, where)
-		if err != nil {
-			return err
+		if started := startedAt[where]; started.After(at) {
+			newest, at = where, started
 		}
-		if start.StartedAt.After(at) {
-			newest, at = where, start.StartedAt
-		}
-		return nil
 	}
 	walks := walksOf(s.issue.Key, s.plan)
 	for i := range walks {
 		w := &walks[i]
 		for _, place := range [...]record.TaskPlace{{Kind: record.PlaceRetro}, {Kind: record.PlaceMerge}} {
-			if err := readStart(w, place); err != nil {
-				return false, err
-			}
+			readStart(w, place)
 		}
-		for i := range w.Steps {
-			if err := readStart(w, record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}); err != nil {
-				return false, err
-			}
+		for step := range w.Steps {
+			readStart(w, record.TaskPlace{Kind: record.PlaceStep, Position: step + 1})
 		}
 	}
 	return newest.Task == s.walk.Task && newest.Kind == record.PlaceStep, nil

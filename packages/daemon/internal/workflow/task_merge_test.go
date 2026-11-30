@@ -23,13 +23,13 @@ var (
 	atMerge = record.TaskPlace{Kind: record.PlaceMerge}
 )
 
-// seedMergingPair puts two independent tasks on their own branches. Task a takes the issue's
-// branch and existing pull request, and b gets pull request #45.
-func seedMergingPair(t *testing.T, pool *pgxpool.Pool, issue record.Issue, a, b record.TaskPlace, others ...planTask) {
+// seedMergingPair puts two merging tasks on their own branches. Task a takes the issue's branch
+// and existing pull request, and b gets pull request #45. bMerges sets b's explicit merge flag.
+func seedMergingPair(t *testing.T, pool *pgxpool.Pool, issue record.Issue, a, b record.TaskPlace, bMerges bool, others ...planTask) {
 	t.Helper()
 	seedTasks(t, pool, issue.Key, issue.Generation, append([]planTask{
 		{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting},
-		{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting},
+		{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting, merges: bMerges},
 	}, others...)...)
 	var branch string
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -126,7 +126,7 @@ func TestTheMergeOfOneTaskMakesItDoneAndTheIssueGoesOn(t *testing.T) {
 				issue = stepRoot(t, pool, phase.Implementing)
 				stepChild(t, pool, heldParentChild, phase.Implementing, nil)
 			}
-			seedMergingPair(t, pool, issue, atMerge, stepPlace(1))
+			seedMergingPair(t, pool, issue, atMerge, stepPlace(1), false)
 			before := tasksOf(t, pool, engine, issue.Key)["b"]
 			mustTake(t, "merge a's pull request", applyFacts(t, pool, engine)("merged-a",
 				intake.PullRequestMerged{Repo: issue.GitHubRepo, Number: number, MergeSHA: "merge-a"}))
@@ -151,41 +151,59 @@ func TestTheMergeOfOneTaskMakesItDoneAndTheIssueGoesOn(t *testing.T) {
 	}
 }
 
-// Only the merge that finishes an issue waits for the issues beneath it. The controls are a
-// wait on every merge, which leaves a at its merge, and no wait, which finishes b too soon.
+// Only the merge that finishes an issue waits for the issues beneath it. A wait on every merge
+// leaves a at its merge, and no wait finishes b too soon. Reading the plan's single merging
+// task leaves b at its merge even after the child leaves, both at departure and at boot.
 func TestOnlyTheLastMergeWaitsForTheIssuesBeneath(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	engine := definingAgents(returnEngine())
-	root := stepRoot(t, pool, phase.Retro)
-	stepChild(t, pool, heldParentChild, phase.Implementing, nil)
-	seedMergingPair(t, pool, root, atMerge, atRetro)
-	apply := applyFacts(t, pool, engine)
+	for _, path := range []string{"child leaves", "boot sweep"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := definingAgents(returnEngine())
+			root := stepRoot(t, pool, phase.Retro)
+			stepChild(t, pool, heldParentChild, phase.Implementing, nil)
+			seedMergingPair(t, pool, root, atMerge, atRetro, false)
+			apply := applyFacts(t, pool, engine)
 
-	mustTake(t, "merge a's pull request", apply("merged-a", intake.PullRequestMerged{Repo: root.GitHubRepo, Number: 42, MergeSHA: "merge-a"}))
-	tasks := tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "a", record.TaskDone, atMerge)
-	assertTask(t, tasks, "b", record.TaskRunning, atRetro)
-	if notices := noticesOfKind(t, pool, root.Key, "pr-merged"); len(notices) != 0 {
-		t.Fatalf("pr-merged notices after a's merge = %+v, want none", notices)
+			mustTake(t, "merge a's pull request", apply("merged-a", intake.PullRequestMerged{Repo: root.GitHubRepo, Number: 42, MergeSHA: "merge-a"}))
+			tasks := tasksOf(t, pool, engine, root.Key)
+			assertTask(t, tasks, "a", record.TaskDone, atMerge)
+			assertTask(t, tasks, "b", record.TaskRunning, atRetro)
+			if notices := noticesOfKind(t, pool, root.Key, "pr-merged"); len(notices) != 0 {
+				t.Fatalf("pr-merged notices after a's merge = %+v, want none", notices)
+			}
+
+			completeTaskAct(t, pool, engine, root.Key, "b", TriggerRetroCompleted)
+			assertPassedAct(t, pool, root.Key, "b", record.PlaceRetro)
+			assertTask(t, tasksOf(t, pool, engine, root.Key), "b", record.TaskRunning, atMerge)
+			mustTake(t, "merge b's pull request", apply("merged-b", intake.PullRequestMerged{Repo: root.GitHubRepo, Number: 45, MergeSHA: "merge-b"}))
+
+			assertTask(t, tasksOf(t, pool, engine, root.Key), "b", record.TaskRunning, atMerge)
+			if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Merging {
+				t.Fatalf("%s after b's merge stands in %s, want merging while its child runs", root.Key, got.Phase)
+			}
+			if notices := noticesOfKind(t, pool, root.Key, "pr-merged"); len(notices) != 1 {
+				t.Fatalf("pr-merged notices after b's merge = %+v, want one for the wait", notices)
+			}
+
+			if path == "boot sweep" {
+				// Plant the departed child without running the departure's close.
+				leave(t, pool, heldParentChild, phase.Done, record.DoneStatus)
+				factTx(t, pool, engine, engine.sweepMerged)
+			} else {
+				childLeavesDone(t, pool, engine)
+			}
+			assertTask(t, tasksOf(t, pool, engine, root.Key), "b", record.TaskDone, atMerge)
+			if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Done || got.Status != record.DoneStatus || !got.Lingers() {
+				t.Fatalf("%s stands in %s with status %q (lingers %t), want done and lingering", root.Key, got.Phase, got.Status, got.Lingers())
+			}
+			assertPassedAct(t, pool, root.Key, "b", record.PlaceMerge)
+			if notices := noticesOfKind(t, pool, root.Key, "pr-merged"); len(notices) != 1 {
+				t.Errorf("pr-merged notices after close = %+v, want only the original wait", notices)
+			}
+		})
 	}
-
-	completeTaskAct(t, pool, engine, root.Key, "b", TriggerRetroCompleted)
-	assertPassedAct(t, pool, root.Key, "b", record.PlaceRetro)
-	assertTask(t, tasksOf(t, pool, engine, root.Key), "b", record.TaskRunning, atMerge)
-	mustTake(t, "merge b's pull request", apply("merged-b", intake.PullRequestMerged{Repo: root.GitHubRepo, Number: 45, MergeSHA: "merge-b"}))
-
-	assertTask(t, tasksOf(t, pool, engine, root.Key), "b", record.TaskRunning, atMerge)
-	if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Merging {
-		t.Fatalf("%s after b's merge stands in %s, want merging while its child runs", root.Key, got.Phase)
-	}
-	if notices := noticesOfKind(t, pool, root.Key, "pr-merged"); len(notices) != 1 {
-		t.Fatalf("pr-merged notices after b's merge = %+v, want one for the wait", notices)
-	}
-
-	childLeavesDone(t, pool, engine)
-	// closeAwaitingMerge still reads the issue's single merging pull request. This plan has two.
-	assertTask(t, tasksOf(t, pool, engine, root.Key), "b", record.TaskRunning, atMerge)
 }
 
 // When the last merge would close the tree, an admitted child with its own merge under way
@@ -200,11 +218,8 @@ func TestALastMergeWaitsForAnAdmittedChildThatStillRunsItsMerge(t *testing.T) {
 			root := stepRoot(t, pool, phase.Merging)
 			child := stepChild(t, pool, heldParentChild, phase.Admitted, nil)
 			seedTasks(t, pool, child.Key, child.Generation,
-				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: state, place: atMerge},
+				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: state, place: atMerge, merges: true},
 				planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, needs: []string{"b"}, state: record.TaskWaiting})
-			if _, err := pool.Exec(t.Context(), `update plan_tasks set merges = true where issue = $1 and generation = $2 and task = 'b'`, child.Key, child.Generation); err != nil {
-				t.Fatal(err)
-			}
 
 			mustTake(t, "merge the root while its child is admitted", applyFacts(t, pool, engine)("merged-root",
 				intake.PullRequestMerged{Repo: root.GitHubRepo, Number: 42, MergeSHA: "merge-root"}))
@@ -226,7 +241,7 @@ func TestAnEarlyRetroAndMergeKeepRunningWhileTheIssueIsHeldOrAdmitted(t *testing
 		pool := migratedPool(t)
 		engine := definingAgents(returnEngine())
 		root := stepRoot(t, pool, phase.Implementing)
-		seedMergingPair(t, pool, root, stepPlace(1), stepPlace(1))
+		seedMergingPair(t, pool, root, stepPlace(1), stepPlace(1), false)
 		apply := applyFacts(t, pool, engine)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			return engine.store.HoldTask(t.Context(), tx, root.Key, root.Generation, "a", "")
@@ -253,12 +268,9 @@ func TestAnEarlyRetroAndMergeKeepRunningWhileTheIssueIsHeldOrAdmitted(t *testing
 		pool := migratedPool(t)
 		engine := definingAgents(returnEngine())
 		root := stepRoot(t, pool, phase.Implementing)
-		seedMergingPair(t, pool, root, atMerge, stepPlace(1),
+		// Task c needs b, so b must explicitly set merges.
+		seedMergingPair(t, pool, root, atMerge, stepPlace(1), true,
 			planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, needs: []string{"b"}, state: record.TaskWaiting})
-		// A task another one needs merges only if its plan says so explicitly.
-		if _, err := pool.Exec(t.Context(), `update plan_tasks set merges = true where issue = $1 and generation = $2 and task = 'b'`, root.Key, root.Generation); err != nil {
-			t.Fatal(err)
-		}
 		apply := applyFacts(t, pool, engine)
 		mustTake(t, "merge a before b's retro", apply("merged-a", intake.PullRequestMerged{Repo: root.GitHubRepo, Number: 42, MergeSHA: "merge-a"}))
 		completeTaskAct(t, pool, engine, root.Key, "b", TriggerImplementationReady)
@@ -396,7 +408,7 @@ func TestOnlyTheLastTasksRetroIsTheIssuesAcceptance(t *testing.T) {
 		engine := definingAgents(gatedStepEngine(config.DesignGateRootIssues, nil))
 		root := stepRoot(t, pool, phase.Implementing)
 		if pair {
-			seedMergingPair(t, pool, root, aAt, stepPlace(1))
+			seedMergingPair(t, pool, root, aAt, stepPlace(1), false)
 		} else {
 			seedTasks(t, pool, root.Key, root.Generation,
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)})
@@ -528,7 +540,7 @@ func TestAQueueRemovalOfOneTasksPullRequestReachesItsMerger(t *testing.T) {
 	pool := migratedPool(t)
 	engine := definingAgents(returnEngine())
 	root := stepRoot(t, pool, phase.Implementing)
-	seedMergingPair(t, pool, root, stepPlace(1), atMerge)
+	seedMergingPair(t, pool, root, stepPlace(1), atMerge, false)
 	apply := applyFacts(t, pool, engine)
 
 	for _, pr := range []record.MergeQueueRead{{Number: 45, Head: "head-b"}, {Number: 42, Head: "head"}} {
@@ -570,7 +582,7 @@ func TestTheMergersMoveBackReturnsItsTaskAlone(t *testing.T) {
 	pool := migratedPool(t)
 	engine := definingAgents(returnEngine())
 	root := stepRoot(t, pool, phase.Merging)
-	seedMergingPair(t, pool, root, atMerge, atMerge)
+	seedMergingPair(t, pool, root, atMerge, atMerge, false)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		since := stepClock
 		return engine.store.SetStepWait(t.Context(), tx, root.Key, root.Generation, "a", record.StepWaitAgent, &since)

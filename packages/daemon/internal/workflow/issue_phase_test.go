@@ -30,12 +30,10 @@ func standsAt(id string, state record.TaskState, place record.TaskPlace, reason 
 // The fault it catches is an issue whose slot or status follows the wrong task (its control:
 // issuePhaseOfTasks answering the last running task's phase, which answers reviewing for the first
 // case, and the issue would give its slot back while task a implements).
-// The previous rule also fails the held and admitted rows by always taking a running act first.
 func TestTheIssueStandsAtTheFirstPhaseOfItsRunningTasks(t *testing.T) {
 	t.Parallel()
 	noAct := record.TaskPlace{}
 	stepLine := []phase.Phase{phase.Step, phase.Testing, phase.Retro, phase.Merging}
-	retro, merge := record.TaskPlace{Kind: record.PlaceRetro}, record.TaskPlace{Kind: record.PlaceMerge}
 	for _, tc := range []struct {
 		name  string
 		tasks []Walk
@@ -70,7 +68,7 @@ func TestTheIssueStandsAtTheFirstPhaseOfItsRunningTasks(t *testing.T) {
 			[]Walk{standsAt("a", record.TaskHeld, stepPlace(3), ""), standsAt("b", record.TaskDone, stepPlace(5), "")},
 			phase.Held, &record.Hold{From: phase.Testing}},
 		{"a done and b left",
-			[]Walk{standsAt("a", record.TaskDone, record.TaskPlace{Kind: record.PlaceMerge}, ""), standsAt("b", record.TaskLeft, stepPlace(2), "")},
+			[]Walk{standsAt("a", record.TaskDone, atMerge, ""), standsAt("b", record.TaskLeft, stepPlace(2), "")},
 			phase.Done, nil},
 		{"a and b waiting",
 			[]Walk{standsAt("a", record.TaskWaiting, noAct, ""), standsAt("b", record.TaskWaiting, noAct, "")},
@@ -80,19 +78,19 @@ func TestTheIssueStandsAtTheFirstPhaseOfItsRunningTasks(t *testing.T) {
 				standsAt("b", record.TaskRunning, stepPlace(3), "")},
 			phase.Step, nil},
 		{"b running at retro with a held at a step",
-			[]Walk{standsAt("a", record.TaskHeld, stepPlace(2), record.HoldEscalated), standsAt("b", record.TaskRunning, retro, "")},
+			[]Walk{standsAt("a", record.TaskHeld, stepPlace(2), record.HoldEscalated), standsAt("b", record.TaskRunning, atRetro, "")},
 			phase.Held, &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}},
 		{"b running at merge with c waiting",
-			[]Walk{standsAt("b", record.TaskRunning, merge, ""), standsAt("c", record.TaskWaiting, noAct, "")},
+			[]Walk{standsAt("b", record.TaskRunning, atMerge, ""), standsAt("c", record.TaskWaiting, noAct, "")},
 			phase.Admitted, nil},
 		{"b running at retro with a running at merge",
-			[]Walk{standsAt("a", record.TaskRunning, merge, ""), standsAt("b", record.TaskRunning, retro, "")},
+			[]Walk{standsAt("a", record.TaskRunning, atMerge, ""), standsAt("b", record.TaskRunning, atRetro, "")},
 			phase.Retro, nil},
 		{"b running at retro with a running at a step",
-			[]Walk{standsAt("a", record.TaskRunning, stepPlace(4), ""), standsAt("b", record.TaskRunning, retro, "")},
+			[]Walk{standsAt("a", record.TaskRunning, stepPlace(4), ""), standsAt("b", record.TaskRunning, atRetro, "")},
 			phase.Reviewing, nil},
 		{"one task running at retro",
-			[]Walk{standsAt("a", record.TaskRunning, retro, "")}, phase.Retro, nil},
+			[]Walk{standsAt("a", record.TaskRunning, atRetro, "")}, phase.Retro, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, hold := issuePhaseOfTasks(tc.tasks)
