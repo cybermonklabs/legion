@@ -1,0 +1,24 @@
+kind: Changed
+body: |-
+  The merger acts on a merge queue entry that GitHub keeps as `UNMERGEABLE` without a removal.
+  Its watch reads the entry's merge group commit and the commit that group is built on, and at
+  each read that gives `UNMERGEABLE` it decides the cause in this order. A head that conflicts
+  with the tip of the base, which the merger fetches alone with an explicit refspec: the merger
+  takes the entry out, merges the base forward and queues the new head once the required checks
+  pass. A required check that failed on the entry's own merge group, read in both its check runs
+  and its commit statuses: it takes the entry out and decides it as a check that failed. A head
+  with no merge group that conflicts only with an entry ahead: it makes no forward merge while
+  that entry is queued, and then queues the same head once more; where the head has used that
+  enqueue already, it keeps the entry in the queue and tells the architect once. An entry with
+  a merge group, a clean merge onto the base and no failed required check: it keeps the entry in
+  the queue and tells the architect once. It counts a `git merge-tree` exit status 1 as a conflict
+  only where the first line is a tree id, since git also exits 1 for a revision it cannot read,
+  and a fetch or any other read that fails decides nothing. It records each removal it makes,
+  and the further enqueue, in a comment whose first line starts
+  `Merge queue entry UNMERGEABLE at <head>:`, and a removal that such a comment records is its
+  own act, not a person's dequeue. After its forward merge, the merger also asks the reviewer for
+  an approval where the base's rules require an approving review and drop an approval on a push,
+  and the reviewer's prompt names that ask. The daemon adds no read, wake or timer.
+time: 2026-11-30T13:03:29Z
+custom:
+    Issue: INFRA-5218
