@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The route of the comparison of a pushed commit's spec files with the approved spec, and its
+  answer `SpecComparison`, in the API document.
+time: 2026-11-30T05:01:20Z
+custom:
+    Issue: pr6379
