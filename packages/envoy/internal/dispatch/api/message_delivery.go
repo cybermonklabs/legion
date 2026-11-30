@@ -1038,8 +1038,11 @@ type messageReplyInput struct {
 	Attempt int          `json:"attempt" required:"true"`
 	Body    *string      `json:"body"`
 	Error   *string      `json:"error"`
-	// InReplyToBlock is the id of the block of message {id} the reply answers ("b2").
+	// InReplyToBlock is the id of the block of message {id} the reply answers ("b2"), and Quote
+	// and Occurrence the words of that block the reply quotes, as createMessageInput's.
 	InReplyToBlock *string `json:"in_reply_to_block"`
+	Quote          *string `json:"quote"`
+	Occurrence     *int    `json:"occurrence"`
 }
 
 // messageReplyPlan is everything a session's reply to a message delivery is decided on, read
@@ -1066,10 +1069,11 @@ type messageReplyPlan struct {
 }
 
 // planMessageReply plans one session reply above every row lock the route takes but one: the
-// block the reply names with the index its message owes, the reply's node, its own index and
-// references, and last its record in its thread, whose plan takes the thread's root first where
-// the message is on no issue (inboxwrite.PlanRecord), for an id and a created_at reserved here.
-// Nothing it plans is written here.
+// block the reply names, with the words of it the reply quotes (quote, occurrence), and the index
+// its message owes, the reply's node, its own index and references, and last its record in its
+// thread, whose plan takes the thread's root first where the message is on no issue
+// (inboxwrite.PlanRecord), for an id and a created_at reserved here. Nothing it plans is written
+// here.
 //
 // The reply row is not inserted yet, so the document its `#id`s resolve against is handed over,
 // named by the fields that row will hold (planPendingItem, refs.PendingSource), as
@@ -1079,11 +1083,11 @@ type messageReplyPlan struct {
 // message writes no mention, so its blocks hold none and it moves nothing. who is the session
 // replying, which a block it may not see is refused to.
 func (s *server) planMessageReply(
-	ctx context.Context, tx pgx.Tx, who model.Actor, message model.Message, body string, inReplyToBlock *string,
+	ctx context.Context, tx pgx.Tx, who model.Actor, message model.Message, body string, inReplyToBlock, quote *string, occurrence *int,
 ) (messageReplyPlan, error) {
 	plan := messageReplyPlan{body: body, parent: message.ID}
 	if inReplyToBlock != nil {
-		repair, block, err := s.planReplyBlock(ctx, tx, who, refs.ItemMessage, message.ID, *inReplyToBlock, "in_reply_to_block", "INVALID_MESSAGE")
+		repair, block, err := s.planReplyBlock(ctx, tx, who, refs.ItemMessage, message.ID, *inReplyToBlock, "in_reply_to_block", "INVALID_MESSAGE", quote, occurrence)
 		if err != nil {
 			plan.refusal, err = deferredRefusal(err)
 			return plan, err
@@ -1169,6 +1173,10 @@ func (s *server) replyMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, "INVALID_MESSAGE", http.StatusBadRequest, "in_reply_to_block names the block a reply's body answers; an error report has none")
 		return
 	}
+	if err := replyQuoteRefusal("INVALID_MESSAGE", "in_reply_to_block", input.InReplyToBlock, input.Quote, input.Occurrence); err != nil {
+		s.writeHandlerError(w, err)
+		return
+	}
 
 	followUp, err := followUpRequested(r)
 	if err != nil {
@@ -1241,7 +1249,7 @@ func (s *server) replyMessage(w http.ResponseWriter, r *http.Request) {
 	// route with a write phase.
 	var plan messageReplyPlan
 	if input.Body != nil {
-		if plan, err = s.planMessageReply(r.Context(), tx, actor, message, *input.Body, input.InReplyToBlock); err != nil {
+		if plan, err = s.planMessageReply(r.Context(), tx, actor, message, *input.Body, input.InReplyToBlock, input.Quote, input.Occurrence); err != nil {
 			s.writeHandlerError(w, err)
 			return
 		}
@@ -1484,13 +1492,13 @@ func followUpRequested(r *http.Request) (bool, error) {
 // naming a block of parent stores it and previews that block's text in place of the parent's.
 //
 // plan carries the row: its id and created_at, written explicitly because its index and its
-// references were planned for them before this insert ran, the body, the block it names, the
-// step that writes its index, the write of its node and its record in its thread
-// (planMessageReply). A follow-up names no block, and its thread and issue are the first reply's,
-// so the plan's index serves both rows the route can insert; its node's facts and its record
-// name the message it answers, so a follow-up plans those two again under the first reply
-// (planSessionReplyNode, planSessionReplyRecord). Nothing of the body and nothing of the reply's own
-// row is read here.
+// references were planned for them before this insert ran, the body, the block it names with the
+// words of it the reply quotes (replyQuote), the step that writes its index, the write of its node
+// and its record in its thread (planMessageReply). A follow-up names no block, and its thread and
+// issue are the first reply's, so the plan's index serves both rows the route can insert; its
+// node's facts and its record name the message it answers, so a follow-up plans those two again
+// under the first reply (planSessionReplyNode, planSessionReplyRecord). Nothing of the body and
+// nothing of the reply's own row is read here.
 func (s *server) insertSessionReply(
 	ctx context.Context, tx pgx.Tx, parent model.Message, actor model.Actor, plan messageReplyPlan,
 ) (model.Message, model.Event, error) {
@@ -1516,16 +1524,18 @@ func (s *server) insertSessionReply(
 	// where the index of a reply this route wrote has always run, right after its row.
 	fails := failpoint.Planned(ctx, failpoint.DirectReply)
 	nodeKind, nodeAddress := stored.rowNode()
+	quote, occurrence := replyQuote(plan.replyBlock)
 	var reply model.Message
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, stored.written)
 		failpoint.Queue(b, fails)
 		// kept for one release: user-threads-triggers
 		b.Queue("", `
-			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, created_at, node_kind, node_address, threads_recorded)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, true)
+			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at,
+			                      node_kind, node_address, threads_recorded)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, true)
 			returning `+messageColumns+`
-		`, plan.id, parent.IssueKey, author, plan.body, parent.Target, parent.ID, plan.block.nodeID(), plan.createdAt, nodeKind, nodeAddress,
+		`, plan.id, parent.IssueKey, author, plan.body, parent.Target, parent.ID, plan.block.nodeID(), quote, occurrence, plan.createdAt, nodeKind, nodeAddress,
 		).QueryRow(func(row pgx.Row) error {
 			var err error
 			reply, err = scanMessage(row)

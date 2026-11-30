@@ -173,6 +173,14 @@ func (r ItemRepair) Block(blockID string) (nodeID, excerpt string, found bool) {
 	return r.indexing.Block(blockID)
 }
 
+// BlockText is the whole text of block blockID of the item as the repair leaves it, where Block
+// gives its excerpt: the text a reply's quote of that block is checked against, in place of the
+// one the index recorded (CurrentItemBlockText). found is false when the repaired body holds no
+// such block.
+func (r ItemRepair) BlockText(blockID string) (text string, found bool) {
+	return r.indexing.BlockText(blockID)
+}
+
 // CurrentItemBlock is block blockID of comment, message or ask itemID while a current revision of
 // the item holds it: its node id and stored excerpt. found is false when the item holds no such
 // block now, a removed one included, and when who may not see the item the block is part of,
@@ -225,6 +233,12 @@ func ItemBlockRef(kind ItemKind, issueKey *string, project, slug, itemID, blockI
 // delete clears every excerpt (TombstoneItem), and carries the post's delete mark, read from the
 // same row.
 //
+// Quote and Occurrence are the words of the block the reply quotes, as its row stores them
+// (replies_to_quote, replies_to_occurrence), and are left out of the block of a post its author
+// deleted: they are words of that post, which no read gives once it is deleted. The row keeps
+// them, and the delete writes nothing to its replies, so the store still holds what the reply
+// quoted, and the event log the payloads written before the delete.
+//
 // It answers for who: a block of an item who may not see is answered as no block, so the reply
 // that names it reads as one that names none, and neither the block's id nor its text nor its
 // post's marks are answered. That test is of the item's own node, as CurrentItemBlock's is.
@@ -274,7 +288,7 @@ func ReplyBlocksStatement(kind ItemKind) (string, error) {
 	}
 	return `
 		select r.id::text, b.node_id, b.block_id, b.excerpt, b.position is null, b.` + tables.item + `::text,
-		       r.issue_key, ` + owner + `, ` + kind.postMarkColumns("post") + `
+		       r.issue_key, ` + owner + `, r.replies_to_quote, r.replies_to_occurrence, ` + kind.postMarkColumns("post") + `
 		from ` + replies.items + ` r
 		join ` + tables.blocks + ` b on b.node_id = r.replies_to_block
 		join ` + tables.items + ` post on post.id = b.` + tables.item + joins + `
@@ -283,17 +297,22 @@ func ReplyBlocksStatement(kind ItemKind) (string, error) {
 }
 
 // ScanReplyBlock reads one row of ReplyBlocksStatement(kind): the reply's id and the block it
-// names, its reference addressed under the reply's owner, with the marks of the post it belongs to.
+// names, its reference addressed under the reply's owner, with the marks of the post it belongs to
+// and the words of the block the reply quotes, which a post its author deleted gives none of.
 func ScanReplyBlock(row pgx.Row, kind ItemKind) (replyID string, block *model.ReplyBlock, err error) {
 	var itemID, project, slug string
-	var issueKey *string
+	var issueKey, quote *string
+	var occurrence *int
 	var marks postMarks
 	block = &model.ReplyBlock{}
-	if err := row.Scan(append([]any{&replyID, &block.Node, &block.BlockID, &block.Text, &block.Removed, &itemID, &issueKey, &project, &slug}, marks.targets()...)...); err != nil {
+	if err := row.Scan(append([]any{&replyID, &block.Node, &block.BlockID, &block.Text, &block.Removed, &itemID, &issueKey, &project, &slug, &quote, &occurrence}, marks.targets()...)...); err != nil {
 		return "", nil, fmt.Errorf("scan the block a %s reply names: %w", kind, err)
 	}
 	if block.DeletedAt, block.DeletedBy, err = marks.deleted(); err != nil {
 		return "", nil, fmt.Errorf("the %s block %s: %w", kind, block.Node, err)
+	}
+	if block.DeletedAt == nil {
+		block.Quote, block.Occurrence = quote, occurrence
 	}
 	block.EditedAt = marks.editedAt
 	block.Ref = ItemBlockRef(kind, issueKey, project, slug, itemID, block.BlockID)
