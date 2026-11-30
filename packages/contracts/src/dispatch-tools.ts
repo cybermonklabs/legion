@@ -2929,9 +2929,14 @@ export const dispatchToolSpecs = [
       "for nothing. The check's words must be unchanged and the result unretracted. " +
       "A before_merge check with an open pull request prints `- <id> (before_merge). Compared " +
       "with the heads of <n> open pull requests. A pass stands: <answer>.`, where the answer is " +
-      "`yes, from <roles>`, or `no` or `not known`, as <k> of <n> heads read yes. A pass stands " +
+      "`yes, from <roles>`; `no, as <k> of <h> heads read yes`; `not known, as <k> of <h> heads " +
+      "read yes` where a pass and a fail count at one head; or `not known` alone where Dispatch " +
+      "gives no reason, such as a pass at a commit it could not place. A head is one commit, so " +
+      "pull requests at one commit are one head, and <h> can be less than <n>. A pass stands " +
       "only where each head reads yes. One line for each head follows, `  - #<number> at " +
-      "<commit>: <state>`: `yes, from <roles>. Pass <id> decides it.`; `no, as fail <id> counts " +
+      "<commit> (<when Dispatch learned it>): <state>`, the time as `Dispatch read it <time>` " +
+      "or `GitHub updated it <time>`, or no time where Dispatch names none, and the state as " +
+      "`yes, from <roles>. Pass <id> decides it.`; `no, as fail <id> counts " +
       "there.`; `no, as it holds no result.`; `not known, as pass <id> and fail <id> count at " +
       "this commit.`, which a later pass does not end and a retraction of the wrong one does; " +
       "`not known, as Dispatch could not read CI run <run> there.`. A merged pull request's " +

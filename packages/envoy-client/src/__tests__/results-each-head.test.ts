@@ -396,6 +396,72 @@ describe("dispatch results: the state at each head", () => {
     );
   });
 
+  // Each head's line names when Dispatch learned that head, as the head line named each basis
+  // before the heads had lines of their own: a reader tells a stale head from a fresh one by it.
+  // #21's head is Dispatch's own read of it, and #22's is GitHub's update time as an event carried
+  // it; a head with no time names none.
+  test("names when Dispatch learned each head, on that head's line", () => {
+    const [h21, h22, h23] = [hex("1"), hex("2"), hex("3")];
+    const heads = [
+      { ...openHead(21, h21), learned_at: { kind: "read_at", at: "2026-11-30T18:28:45.990859Z" } },
+      { ...openHead(22, h22), learned_at: { kind: "updated_at", at: "2026-11-30T18:30:00Z" } },
+      openHead(23, h23),
+    ];
+    const lines = printed(
+      answer(
+        check("c1", "before_merge", {
+          compared_with: heads,
+          pass_stands: {
+            answer: "no",
+            subjects: heads.map((basis) => ({ basis, answer: "no", reason: "no_result" })),
+          },
+        })
+      )
+    );
+    expect(checkBlock(lines, "c1").slice(1, 4)).toEqual([
+      `  - #21 at ${h21} (Dispatch read it 2026-11-30T18:28:45.990859Z): no, as it holds no result.`,
+      `  - #22 at ${h22} (GitHub updated it 2026-11-30T18:30:00Z): no, as it holds no result.`,
+      `  - #23 at ${h23}: no, as it holds no result.`,
+    ]);
+  });
+
+  // The server answers a check with heads unknown with no reason where a pass it could not place
+  // may stand at a head that holds no pass, or where a head's read did not answer. How many heads
+  // read yes explains a no, not such an unknown, so the pass line says not known alone, as any
+  // check's unknown with no reason does. The control: the same heads unknown for pass_and_fail, a
+  // reason the server names, count the heads.
+  test("counts the heads for an unknown only where the server names its reason", () => {
+    const h31 = hex("1");
+    const subjects = [{ basis: openHead(31, h31), answer: "no", reason: "no_result" }];
+    const unplaced = result(
+      "bbbbbbbb-0000-4000-8000-000000000001",
+      "tester",
+      "pass",
+      hex("9"),
+      { answer: "unknown", reason: "read_failed" },
+      "2026-11-17T12:00:00Z"
+    );
+    const read = (pass: Record<string, unknown>) =>
+      checkBlock(
+        printed(
+          answer(
+            check("c1", "before_merge", {
+              compared_with: [openHead(31, h31)],
+              results: [unplaced],
+              pass_stands: { ...pass, subjects },
+            })
+          )
+        ),
+        "c1"
+      )[0];
+    expect(read({ answer: "unknown" })).toBe(
+      "- c1 (before_merge). Compared with the heads of 1 open pull request. A pass stands: not known."
+    );
+    expect(read({ answer: "unknown", reason: "pass_and_fail" })).toBe(
+      "- c1 (before_merge). Compared with the heads of 1 open pull request. A pass stands: not known, as 0 of 1 heads read yes."
+    );
+  });
+
   // ACME-1's repository is acme/app. #70 is its own open pull request, and #9 is an open pull
   // request of acme/infra that ACME-1 links, whose basis names its repository. Each head has a line
   // of its own; the line of #9 names acme/infra#9, and the line of #70 names #70.

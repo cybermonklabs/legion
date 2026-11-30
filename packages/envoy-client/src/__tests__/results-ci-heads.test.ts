@@ -2,20 +2,21 @@ import { expect, test } from "bun:test";
 import type { CheckBasis, CheckBlock, CheckCI, CheckResult } from "@legion/contracts";
 import { formatCheckResults } from "../dispatch-commands/check-results";
 
-// A check CI proves, read at two open pull request heads of one issue (#6125's rows, on this
-// branch's renderer). Dispatch's `ci` member is the read at the newest head, and pass_stands
-// carries the read at each head. These rows hold the printed lines to the head each outcome is at:
-// the derived result printed with the check is the one its own `ci` read derived, never another
-// head's result beside that read's case, and each head a pass must stand at has a line of its own
-// with its pull request, its commit and its state, then the pull-request body line Dispatch wrote
-// for that head, which names its run's case. Each fixture is in the shape the server answers: a
-// head's `line` names its case, and a pass and a fail at one head name both results.
+// A check CI proves, read at two open pull request heads of one issue. Dispatch's `ci` member is
+// the read at the newest head, and pass_stands carries the read at each head. These rows hold the
+// printed lines to the head each outcome is at: the derived result printed with the check is the
+// one its own `ci` read derived, never another head's result beside that read's case, and each
+// head a pass must stand at has a line of its own with its pull request, its commit and its state,
+// then the pull-request body line Dispatch wrote for that head, which names its run's case. Each
+// fixture is in the shape the server answers: a head's `line` names its case, and a pass and a
+// fail at one head name both results.
 
 const repo = "acme/widgets";
 const run = "unit-tests-2 / test";
 const older = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const newer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const learned_at = { at: "2026-11-28T20:40:25Z", kind: "read_at" } as const;
+const learned = `(Dispatch read it ${learned_at.at})`;
 const olderHead: CheckBasis = { kind: "pull_request", commit: older, pull_request: 7, learned_at };
 const newerHead: CheckBasis = { kind: "pull_request", commit: newer, pull_request: 8, learned_at };
 const line = `- Check gone (before_merge): CI run ${run} has no result (absent)`;
@@ -102,9 +103,9 @@ test("a pass at one head prints on that head's line, and the head with no pass i
   expect(block(render({})).slice(0, 6)).toEqual([
     `- gone (before_merge): no result: No CI run named ${run} is on ${newer}, the head of ${repo}#8. The unit tests pass.`,
     "  A pass stands: no, as 1 of 2 heads read yes.",
-    `  - #8 at ${newer}: no, as it holds no result.`,
+    `  - #8 at ${newer} ${learned}: no, as it holds no result.`,
     `    Pull request line: ${line}`,
-    `  - #7 at ${older}: yes, from ci. Pass ci-run:9 decides it.`,
+    `  - #7 at ${older} ${learned}: yes, from ci. Pass ci-run:9 decides it.`,
     `    Pull request line: - Check gone (before_merge): pass at ${older}, from CI run ${run}.`,
   ]);
 });
@@ -133,9 +134,9 @@ test("each head with no pass is named with its own commit, pull request and case
   ).toEqual([
     `- gone (before_merge): no result: No CI run named ${run} is on ${newer}, the head of ${repo}#8. The unit tests pass.`,
     "  A pass stands: no, as 0 of 2 heads read yes.",
-    `  - #8 at ${newer}: no, as it holds no result.`,
+    `  - #8 at ${newer} ${learned}: no, as it holds no result.`,
     `    Pull request line: ${line}`,
-    `  - #7 at ${older}: no, as it holds no result.`,
+    `  - #7 at ${older} ${learned}: no, as it holds no result.`,
     `    Pull request line: ${notCompleted.line}`,
   ]);
 });
@@ -163,7 +164,7 @@ test("a head that is not known is named apart from a head with no pass, with the
       })
     ).slice(4)
   ).toEqual([
-    `  - #7 at ${older}: not known, as Dispatch could not read CI run ${run} there.`,
+    `  - #7 at ${older} ${learned}: not known, as Dispatch could not read CI run ${run} there.`,
     `    Pull request line: ${unreadAtOlder.line}`,
   ]);
 });
@@ -200,13 +201,13 @@ test("a pass and a fail at one head make one reason, named by both results", () 
   ).toEqual([
     `- gone (before_merge): pass at ${older} by ci (CI run ${run}, success), that commit is the head of pull request #7. The unit tests pass.`,
     "  A pass stands: not known, as 0 of 1 heads read yes.",
-    `  - #7 at ${older}: not known, as pass ci-run:9 and fail ci-run:10 count at this commit. A later pass does not end this. A retraction of the wrong one ends it, and so does a change of the check's words. A new head of the pull request gets a state of its own.`,
+    `  - #7 at ${older} ${learned}: not known, as pass ci-run:9 and fail ci-run:10 count at this commit. A later pass does not end this. A retraction of the wrong one ends it, and so does a change of the check's words. A new head of the pull request gets a state of its own.`,
   ]);
 });
 
-// #6125's fourth row as it wrote it: a pass-and-fail head whose answer names no result. No server
-// sends such an answer (subjectState names the newest pass and the newest fail), and the head's
-// line then says what holds without the ids, as the yes and no paths of subjectStateWords do.
+// A pass-and-fail head whose answer names no result. No server sends such an answer (subjectState
+// names the newest pass and the newest fail), and the head's line then says what holds without
+// the ids, as the yes and no paths of subjectStateWords do.
 test("a pass and a fail at one head that names no result read as both, with no id", () => {
   const lines = block(
     render({
@@ -222,6 +223,6 @@ test("a pass and a fail at one head that names no result read as both, with no i
     })
   );
   expect(lines[2]).toBe(
-    `  - #7 at ${older}: not known, as a pass and a fail count at this commit. A later pass does not end this. A retraction of the wrong one ends it, and so does a change of the check's words. A new head of the pull request gets a state of its own.`
+    `  - #7 at ${older} ${learned}: not known, as a pass and a fail count at this commit. A later pass does not end this. A retraction of the wrong one ends it, and so does a change of the check's words. A new head of the pull request gets a state of its own.`
   );
 });

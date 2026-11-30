@@ -857,10 +857,16 @@ else
     --role tester --verdict pass --commit "$commit_two" --surface cli \
     --run "bash e2e/acceptance/verification.sh" --observed "the last of the three results"
   run reading "read the results of $root" results --issue "$root"
-  grep -qE "^- c1 \(before_merge\)\. Compared with the head of pull request #7 at ${commit_two}.*\. A pass stands: yes, from tester\.$" \
+  # The head line counts the open pull requests, and the line under it names pull request 7's
+  # head, all forty characters of it, with when Dispatch learned it and the tester's pass there.
+  grep -qxF -- "- c1 (before_merge). Compared with the heads of 1 open pull request. A pass stands: yes, from tester." \
     "$work/out" ||
-    fail reading "c1 names the head it compares with, and a pass of it standing from the tester" "$(<"$work/out")"
-  pass reading "c1 names the head of pull request 7, all forty characters of it, as what its results are compared with, and a pass of it stands from the tester"
+    fail reading "c1 counts the one open pull request it compares with, and a pass of it standing from the tester" "$(<"$work/out")"
+  pass reading "c1 counts the one open pull request its results are compared with, and a pass of it stands from the tester"
+  grep -qE "^  - #7 at ${commit_two} \((Dispatch read|GitHub updated) it [^)]+\): yes, from tester\. Pass [0-9a-f-]+ decides it\.$" \
+    "$work/out" ||
+    fail reading "c1's line of pull request 7 names its head and the tester's pass there" "$(<"$work/out")"
+  pass reading "c1's line of pull request 7 names its head, all forty characters of it, when Dispatch learned it, and the tester's pass that decides it"
   [[ "$(grep -cE "^  - pass by tester at (${commit_two}|${commit_lookalike})\. " "$work/out")" == 3 ]] ||
     fail reading "the read prints all three results" "$(<"$work/out")"
   pass reading "the read prints every result of c1, each at all forty characters of its commit"

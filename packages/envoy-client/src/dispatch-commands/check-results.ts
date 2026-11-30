@@ -248,13 +248,16 @@ function branchPassStandsText(
   }
 }
 
-/** Whether a pass of one check stands, and from which roles. A check with
- *  subjects, the heads a pass must stand at, says how many of the heads read yes where the answer
- *  is not yes (`headsReadYes`); each subject's own line follows (`subjectLines`). A check compared
- *  with a branch names the fact that decides it (`branchPassStandsText`). Any other answer that
- *  names the result that decided it, such as a branch check read at a commit you named, names that
- *  result, or the one Dispatch could not place, at its commit. A check whose answer names no
- *  `pass_stands` gets no such words at all (`checkLines`). */
+/** Whether a pass of one check stands, and from which roles. A check with subjects, the heads a
+ *  pass must stand at, says how many of the heads read yes where the answer is no, or not known
+ *  for a reason the server names (`headsReadYes`); each subject's own line follows
+ *  (`subjectLines`). An unknown the server gives no reason for, such as a pass held up only by a
+ *  commit Dispatch could not place, is no matter of how many heads read yes, so it keeps the words
+ *  any check's unknown gets. A check compared with a branch names the fact that decides it
+ *  (`branchPassStandsText`). Any other answer that names the result that decided it, such as a
+ *  branch check read at a commit you named, names that result, or the one Dispatch could not
+ *  place, at its commit. A check whose answer names no `pass_stands` gets no such words at all
+ *  (`checkLines`). */
 function passStandsText(check: CheckBlock, pass: CheckPassStands, repository?: string): string {
   const from = passFromWords(pass);
   const yes = `A pass stands: yes${from === "" ? "" : `, ${from}`}`;
@@ -262,9 +265,8 @@ function passStandsText(check: CheckBlock, pass: CheckPassStands, repository?: s
   if (subjects.length > 0) {
     if (pass.answer === "yes") return yes;
     const read = headsReadYes(subjects);
-    return pass.answer === "no"
-      ? `A pass stands: no, as ${read}`
-      : `A pass stands: not known, as ${read}`;
+    if (pass.answer === "no") return `A pass stands: no, as ${read}`;
+    if ((pass.reason ?? "") !== "") return `A pass stands: not known, as ${read}`;
   }
   if (comparedWithBranch(check)) {
     const branch = branchPassStandsText(check, pass, yes, repository);
@@ -296,16 +298,21 @@ function passStandsText(check: CheckBlock, pass: CheckPassStands, repository?: s
 }
 
 /** Under a check's head line: the line of each head a pass of the check must stand at,
- *  `  - <place> at <commit>: <state>` in the words the Verification tab shows too
- *  (`subjectStateWords`), each followed, on a check CI proves, by the pull-request body line of
- *  that head; then, where an open pull request's head is one, the line that counts the merged pull
+ *  `  - <place> at <commit> (<when Dispatch learned it>): <state>` in the words the Verification
+ *  tab shows too (`subjectStateWords`), the time as the head line names a basis's
+ *  (`learnedText`), each followed, on a check CI proves, by the pull-request body line of that
+ *  head; then, where an open pull request's head is one, the line that counts the merged pull
  *  requests the check compared with, which decide nothing while one is open and get no line of
  *  their own. */
 function subjectLines(check: CheckBlock): string[] {
-  const lines = (check.pass_stands?.subjects ?? []).flatMap((subject) => [
-    `  - ${subjectPlace(subject.basis)} at ${subject.basis.commit ?? "an unnamed commit"}: ${subjectStateWords(subject)}`,
-    ...(subject.ci === undefined ? [] : [`    Pull request line: ${subject.ci.line}`]),
-  ]);
+  const lines = (check.pass_stands?.subjects ?? []).flatMap((subject) => {
+    const { basis } = subject;
+    const learned = basis.learned_at === undefined ? "" : ` (${learnedText(basis.learned_at)})`;
+    return [
+      `  - ${subjectPlace(basis)} at ${basis.commit ?? "an unnamed commit"}${learned}: ${subjectStateWords(subject)}`,
+      ...(subject.ci === undefined ? [] : [`    Pull request line: ${subject.ci.line}`]),
+    ];
+  });
   const merged = mergedPullRequestsWords(check);
   return merged === undefined ? lines : [...lines, `  ${merged}`];
 }

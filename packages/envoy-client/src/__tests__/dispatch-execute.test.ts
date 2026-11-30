@@ -9313,7 +9313,7 @@ describe("executeDispatchTool", () => {
     };
     const line = `\n\nPull request body line:\n- Check k1 (before_merge): pass at ${commit}, recorded by tester.`;
 
-    // This build's answer names the stored result's id after the recorder (`Result <id>.`).
+    // The answer names the stored result's id after the recorder (`Result <id>.`).
     expect(await record({ role: "tester", session: "ses-tester" })).toBe(
       `Recorded pass for check k1 of DSP-40 at ${commit}, as tester. Result res-1.${line}`
     );
@@ -13383,7 +13383,7 @@ describe("executeDispatchTool", () => {
         const preflight = uploadPreflight(url, init);
         if (preflight !== undefined) return preflight;
         requests.push(init ?? {});
-        // The route's whole answer, as its neighbours give it: this branch's client reads a write's
+        // The route's whole answer, as its neighbours give it: the client reads a write's
         // 2xx into the route's row (`WRITE_ROWS`), which an answer with no `slug` does not fill.
         return response(
           routeAnswer("POST /api/v1/issues/{key}/artifacts", {
