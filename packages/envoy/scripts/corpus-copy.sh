@@ -8,13 +8,15 @@
 # --source: DIR holds the dump files directly or in YYYY-MM-DD subdirectories.
 # --account EMAIL: required for a bucket; must match the metadata server's account.
 # --night YYYY-MM-DD: require this dated folder instead of choosing the newest whole night.
+# A bucket source with --night lists only that night's prefix.
 # --pg-data DIR: an empty directory (or a path initdb can create).
 # --pg-bin DIR: PostgreSQL 18 binaries (otherwise use PG_BIN, or find pg_config on PATH).
 # --migrations-dir DIR: internal/dispatch/store/migrations from the run's main tree.
 # --rewrite-identity ID: rename the active embedder's vectors before rebuilding indexes.
 # --omit-table TABLE: test only; hide TABLE from the chosen night's listing and refuse it.
 # --no-textsearch: test only; skip preload so the final extension probe fails without the library.
-# The report is replaced on each run. The last stdout line on success is DATABASE_URL=… .
+# The report is replaced on each run. COPY and unknown migration version refusals name the
+# file and the reason. The last stdout line on success is DATABASE_URL=… .
 set -euo pipefail
 set +x
 umask 077
@@ -29,15 +31,17 @@ fail() {
 }
 usage_error() { printf 'corpus-copy: %s\nSee the usage in corpus-copy.sh.\n' "$*" >&2; exit 2; }
 
-# schema_migrations supplies versions, not data. Keep the two inventories in sync by construction.
-tables=(schema_migrations projects issues artifacts artifact_versions comments asks messages
-  document_blocks document_block_texts document_search comment_block_texts ask_block_texts
-  message_blocks embeddings embedder_active embedding_issue_sources embeddings_project_key_backfill
-  search_term_stats search_term_totals search_term_queue comment_blocks ask_blocks comment_block_state
-  message_block_state ask_block_state document_block_versions)
+# schema_migrations supplies versions, not data. Both callers read the same inventory.
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+table_list="$here/corpus-copy-tables.txt"
+[[ -f $table_list && -r $table_list ]] && mapfile -t tables < "$table_list" &&
+  ((${#tables[@]})) || fail 'cannot read a nonempty corpus-copy-tables.txt'
 data_tables=("${tables[@]:1}")
 declare -A listed=()
-for table in "${tables[@]}"; do listed["$table"]=1; done
+for table in "${tables[@]}"; do
+  [[ $table =~ ^[a-z_]+$ ]] || fail 'invalid table name in corpus-copy-tables.txt'
+  listed["$table"]=1
+done
 
 source_path= account= night= pg_data= port= migrate= migrations_dir= rewrite= report= omit=
 pg_bin=${PG_BIN:-}
@@ -65,10 +69,12 @@ while (($#)); do
   esac
   shift 2
 done
-for flag in source pg-data port dispatch-migrate migrations-dir report; do
-  case $flag in source) value=$source_path ;; dispatch-migrate) value=$migrate ;; *) var=${flag//-/_}; value=${!var} ;; esac
-  [[ -n $value ]] || usage_error "--$flag is required"
-done
+[[ -n $source_path ]] || usage_error '--source is required'
+[[ -n $pg_data ]] || usage_error '--pg-data is required'
+[[ -n $port ]] || usage_error '--port is required'
+[[ -n $migrate ]] || usage_error '--dispatch-migrate is required'
+[[ -n $migrations_dir ]] || usage_error '--migrations-dir is required'
+[[ -n $report ]] || usage_error '--report is required'
 [[ $port =~ ^[0-9]{1,5}$ ]] && ((10#$port > 0 && 10#$port <= 65535)) || usage_error 'invalid --port'
 port=$((10#$port))
 night_pattern='^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
@@ -159,23 +165,26 @@ remember() {
   objects["$day/$name"]=$3
 }
 list_bucket() {
-  local found page= item object tail day name
+  local found page= object generation created tail day name list_prefix=$prefix
   found=$(metadata email)
   json --arg email "$found" '{kind:"account",$email}'
   [[ $found == "$account" ]] || fail "metadata account '$found'; evaluation account '$account' required"
   printf 'Evaluation account: %s\n' "$found" >&2
   storage_url="https://storage.googleapis.com/storage/v1/b/$bucket/o"
+  if [[ -n $night ]]; then list_prefix+="$night/"; fi
   while :; do
-    storage_get "$storage_url" --get --data-urlencode "prefix=$prefix" --data-urlencode "pageToken=$page" \
+    storage_get "$storage_url" --get --data-urlencode "prefix=$list_prefix" --data-urlencode "pageToken=$page" \
       --data-urlencode 'fields=items(name,generation,timeCreated),nextPageToken' > "$work/page.json"
-    jq -c '.items[]?' "$work/page.json" > "$work/items"
-    while IFS= read -r item; do
-      object=$(jq -er '.name' <<< "$item")
-      [[ $object == "$prefix"* ]] || continue
+    jq -j '.items[]? |
+      (if .name == null or .name == false then "" | halt_error(1) else .name end), "\u0000",
+      (.generation | strings // ""), "\u0000", (.timeCreated | strings // ""), "\u0000"' \
+      "$work/page.json" > "$work/items"
+    while IFS= read -r -d '' object && IFS= read -r -d '' generation && IFS= read -r -d '' created; do
+      [[ $object == "$list_prefix"* ]] || continue
       tail=${object#"$prefix"}
       day=${tail%%/*} name=${tail#*/}
       [[ $day =~ $night_pattern && $name != */* && $name == ?*.sql.gz ]] || continue
-      remember "$day" "${name%.sql.gz}" "$item"
+      remember "$day" "${name%.sql.gz}" "$generation"$'\n'"$created"
     done < "$work/items"
     page=$(jq -r '.nextPageToken // empty' "$work/page.json")
     [[ -n $page ]] || break
@@ -253,9 +262,9 @@ choose_files() {
   for table in "${tables[@]}"; do
     item=${objects[$chosen/$table]}
     if [[ $source_path == gs://* ]]; then
-      object=$(jq -er '.name' <<< "$item")
-      generation=$(jq -er '.generation | strings | select(test("^[0-9]+$"))' <<< "$item")
-      created=$(jq -er '.timeCreated | strings | select(length > 0)' <<< "$item")
+      object=$prefix$chosen/$table.sql.gz
+      generation=${item%%$'\n'*} created=${item#*$'\n'}
+      [[ $generation =~ ^[0-9]+$ && -n $created ]] || return 4
       storage_get "$storage_url/$(uri "$object")?alt=media&generation=$generation" --output "$work/$table.sql.gz"
       dumps[$table]=$work/$table.sql.gz
       json --arg name "$object" --arg generation "$generation" --arg timeCreated "$created" \
@@ -278,7 +287,7 @@ filter_dump() {
       nul = sprintf("%c", 0)
     }
     function refuse(reason) {
-      print "corpus-copy: " table ".sql.gz: " reason > "/dev/stderr"
+      print table ".sql.gz: " reason > "/dev/fd/3"
       bad = 1
       exit 1
     }
@@ -295,7 +304,10 @@ filter_dump() {
       next
     }
     /^[[:space:]]*COPY([[:space:]]|$)/ {
-      if ($2 != "public." table) refuse("COPY targets another table: " $2)
+      if ($2 != "public." table) {
+        if ($2 ~ ("^" ident "\\." ident "$")) refuse("COPY targets another table: " $2)
+        refuse("COPY targets another table")
+      }
       if (seen++ || $0 !~ header) refuse("unexpected COPY statement")
       if (mode == "versions" && $0 !~ /\(version(,|\))/) refuse("COPY does not list version first")
       if (mode == "rows") print
@@ -309,13 +321,36 @@ filter_dump() {
     }
     END {
       if (!bad && (!seen || copying)) refuse("missing or incomplete COPY block")
-    }'
+    }' 3> "$work/copy-refusal"
+}
+
+report_copy_refusal() {
+  # Only the filter's own refusal goes in the report, not raw tool diagnostics.
+  if [[ -s $work/copy-refusal ]]; then fail "$(<"$work/copy-refusal")"; fi
+}
+
+read_versions() {
+  if ! filter_dump schema_migrations versions > "$work/versions"; then
+    report_copy_refusal
+    return 1
+  fi
 }
 
 apply_migrations() {
   "$pg_bin/createdb" --no-password --maintenance-db="$admin_url" dispatch_corpus >&2
+  local status=0 line
+  local unknown='^dispatch-migrate: (no migration in the supplied set carries these versions: \[[0-9]+( [0-9]+)*\] \(none applied\))$'
   "$migrate" --database-url "$database_url" --versions-file "$work/versions" \
-    --migrations-dir "$migrations_dir" > "$work/applied"
+    --migrations-dir "$migrations_dir" > "$work/applied" 2> "$work/migrate-error" || status=$?
+  cat "$work/migrate-error" >&2
+  if ((status != 0)); then
+    while IFS= read -r line; do
+      if [[ $line =~ $unknown ]]; then
+        fail "schema_migrations.sql.gz: ${BASH_REMATCH[1]}"
+      fi
+    done < "$work/migrate-error"
+    return "$status"
+  fi
   jq -ncR '[inputs|tonumber] | {kind:"versions",versions:.}' < "$work/applied" >> "$report"
 }
 
@@ -388,9 +423,11 @@ load_rows() {
   for table in "${data_tables[@]}"; do
     # Commit only if the whole gzip stream and its COPY block passed the filter. A COPY error
     # can quote a row, so report the file by name and keep psql's original diagnostic off stdout/stderr.
-    if ! { printf 'BEGIN; SET LOCAL session_replication_role = replica;\n';
+    # PostgreSQL skips COPY's WAL only if this transaction truncates the table first.
+    if ! { printf 'BEGIN; SET LOCAL session_replication_role = replica;\nTRUNCATE public.%s CASCADE;\n' "$table";
        filter_dump "$table" rows && printf 'COMMIT;\n'; } |
        psql_copy > /dev/null 2> "$pg_data/corpus-copy-psql.log"; then
+      report_copy_refusal
       fail "could not load $table.sql.gz (psql diagnostics are in the data directory)"
     fi
   done
@@ -517,6 +554,7 @@ UPDATE public.embedder_active SET identity = :'identity';
 TRUNCATE public.search_coverage_counts, public.search_coverage_deltas,
   public.search_coverage_issues, public.search_coverage_filled;
 COMMIT;
+VACUUM public.embeddings;
 SQL
 }
 
@@ -524,6 +562,7 @@ rebuild_indexes() {
   # 2.25M * 1536 float32 values take about 13 GiB before the HNSW graph and its tuples.
   psql_copy >/dev/null <<'SQL'
 SET maintenance_work_mem = '20GB';
+SET max_parallel_maintenance_workers = 7;
 SELECT definition FROM corpus_restore.indexes ORDER BY idx::text
 \gexec
 DROP SCHEMA corpus_restore CASCADE;
@@ -555,7 +594,7 @@ SQL
 declare -A dumps=()
 run_stage start start_postgres
 run_stage download choose_files
-run_stage read_versions filter_dump schema_migrations versions > "$work/versions"
+run_stage read_versions read_versions
 run_stage migrate apply_migrations
 run_stage prepare prepare_tables
 run_stage load load_rows

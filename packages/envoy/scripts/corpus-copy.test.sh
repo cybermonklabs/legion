@@ -31,13 +31,15 @@ case $name in
   dispatch-migrate)
     [[ $# == 6 && $1 == --database-url && $3 == --versions-file && $5 == --migrations-dir ]]
     cp -- "$4" "$work/requested"
-    for version in $(<"$4"); do
-      if [[ ! -f $6/$version.up.sql ]]; then
-        printf 'No migration carries version %s\n' "$version" >&2
-        exit 1
-      fi
-      printf '%s\n' "$version"
-    done ;;
+    missing=()
+    while IFS= read -r version; do
+      if [[ ! -f $6/$version.up.sql ]]; then missing+=("$version"); fi
+    done < "$4"
+    if ((${#missing[@]})); then
+      printf 'dispatch-migrate: no migration in the supplied set carries these versions: [%s] (none applied)\n' "${missing[*]}" >&2
+      exit 1
+    fi
+    cat "$4" ;;
   psql)
     [[ ${*: -2:1} != -c ]] || exit 0
     sql=$(cat)
@@ -65,12 +67,14 @@ case $name in
         IFS= read -r auth <&3
         [[ $auth == 'Authorization: Bearer fixture-token' ]]
         if [[ $url == */o ]]; then
-          [[ $prefix == 'dump/' ]]
+          [[ $prefix == 'dump/' || $prefix == 'dump/2026-01-01/' ]]
           case $page in
-            '') jq '.[0]' "$COPY_TEST_FIXTURE/gcs-list.json" ;;
-            'second+=page') jq '.[1]' "$COPY_TEST_FIXTURE/gcs-list.json" ;;
+            '') index=0 ;;
+            'second+=page') index=1 ;;
             *) exit 2 ;;
           esac
+          jq --arg prefix "$prefix" --argjson index "$index" \
+            '.[$index] | .items |= map(select(.name | startswith($prefix)))' "$COPY_TEST_FIXTURE/gcs-list.json"
         else
           [[ $url == *'/o/dump%2F2026-01-01%2F'*.sql.gz\?alt=media\&generation=1729000000000017 ]]
           file=${url##*%2F}
@@ -107,13 +111,23 @@ cp -R -- "$whole" "$foreign"
 printf 'COPY public.embedding_sets (id) FROM stdin;\nforbidden-row\n\\.\n' | gzip -n > "$foreign/embedding_sets.sql.gz"
 unknown="$work/unknown"
 cp -R -- "$whole" "$unknown"
-make_versions "$unknown" 1 3 999
+make_versions "$unknown" 1 3 998 999
 wrong_copy="$work/wrong_copy"
 cp -R -- "$whole" "$wrong_copy"
 cp -- "$whole/issues.sql.gz" "$wrong_copy/comments.sql.gz"
 bad_row="$work/bad_row"
 cp -R -- "$whole" "$bad_row"
 printf 'COPY public.projects (key) FROM stdin;\nACME\r\n\\.\n' | gzip -n > "$bad_row/projects.sql.gz"
+bad_setval="$work/bad_setval"
+cp -R -- "$whole" "$bad_setval"
+printf 'COPY public.projects (key) FROM stdin;\nACME\n\\.\nSELECT pg_catalog.setval(NULL);\n' |
+  gzip -n > "$bad_setval/projects.sql.gz"
+incomplete_copy="$work/incomplete_copy"
+cp -R -- "$whole" "$incomplete_copy"
+printf 'COPY public.projects (key) FROM stdin;\nACME\n' | gzip -n > "$incomplete_copy/projects.sql.gz"
+bad_version="$work/bad_version"
+cp -R -- "$whole" "$bad_version"
+make_versions "$bad_version" 1 not-a-version
 
 status=0
 run_copy() {
@@ -156,18 +170,41 @@ run_copy --source "$whole" --no-textsearch
 [[ $status == 0 ]] && grep -q '^COPY public.issues ' "$work/loads" &&
   grep -q $'^ACME-1\tACME\t1\tExample issue\t' "$work/loads" &&
   grep -Eq '^SELECT pg_catalog\.setval\(.*search_term_queue.*\);$' "$work/loads" &&
+  [[ $(<"$work/loads") == *$'BEGIN; SET LOCAL session_replication_role = replica;\nTRUNCATE public.issues CASCADE;\nCOPY public.issues ('* ]] &&
   ! grep -Eq '^((CREATE|ALTER|COMMENT|COPY public.schema_migrations) |\\(un)?restrict|SET statement_timeout)' "$work/loads" || fail
 pass
 
 case_name='a COPY of another table is refused'
 run_copy --source "$wrong_copy" --no-textsearch
-[[ $status == 1 ]] && grep -Fq 'comments.sql.gz: COPY targets another table: public.issues' "$work/err" || fail
+[[ $status == 1 ]] && grep -Fq 'comments.sql.gz: COPY targets another table: public.issues' "$work/err" &&
+  report_has '.kind == "refused" and .message == "comments.sql.gz: COPY targets another table: public.issues"' || fail
 pass
 
 case_name='a malformed COPY row never reaches psql and the file is not committed'
 run_copy --source "$bad_row" --no-textsearch
 [[ $status == 1 ]] && grep -Fq 'projects.sql.gz: unexpected byte in COPY data' "$work/err" &&
+  report_has '.kind == "refused" and .message == "projects.sql.gz: unexpected byte in COPY data"' &&
   ! grep -Eq '^ACME|^COMMIT;' "$work/loads" || fail
+pass
+
+case_name='a malformed setval is refused and the file is not committed'
+run_copy --source "$bad_setval" --no-textsearch
+[[ $status == 1 ]] &&
+  report_has '.kind == "refused" and .message == "projects.sql.gz: unexpected setval statement"' &&
+  ! grep -Eq '^SELECT pg_catalog.setval|^COMMIT;' "$work/loads" || fail
+pass
+
+case_name='an incomplete COPY block is refused and the file is not committed'
+run_copy --source "$incomplete_copy" --no-textsearch
+[[ $status == 1 ]] &&
+  report_has '.kind == "refused" and .message == "projects.sql.gz: missing or incomplete COPY block"' &&
+  ! grep -q '^COMMIT;' "$work/loads" || fail
+pass
+
+case_name='an invalid migration version is refused before migrating'
+run_copy --source "$bad_version" --no-textsearch
+[[ $status == 1 && ! -s $work/loads && ! -e $work/requested ]] &&
+  report_has '.kind == "refused" and .message == "schema_migrations.sql.gz: invalid migration version"' || fail
 pass
 
 case_name='a file outside the list is ignored and named'
@@ -185,7 +222,10 @@ pass
 
 case_name='an export version the tree lacks is refused'
 run_copy --source "$unknown" --no-textsearch
-[[ $status == 1 && ! -s $work/loads ]] && grep -Fq 'No migration carries version 999' "$work/err" || fail
+[[ $status == 1 && ! -s $work/loads ]] &&
+  grep -Fq 'dispatch-migrate: no migration in the supplied set carries these versions: [998 999] (none applied)' "$work/err" &&
+  report_has '.kind == "refused" and .message == "schema_migrations.sql.gz: no migration in the supplied set carries these versions: [998 999] (none applied)"' ||
+  fail
 pass
 
 case_name='a listed table the schema lacks is refused'
@@ -226,4 +266,13 @@ run_copy --source gs://example-bucket/dump --account eval@example.invalid --no-t
   report_has '.kind == "ignored" and (.name | endswith("/embedding_sets.sql.gz"))' &&
   [[ $(jq -s '[.[] | select(.kind == "file")] | length' "$work/report") == 27 ]] &&
   ! grep -Eq 'fixture-token|embedding_sets.sql.gz\?' "$work/calls" || fail
+pass
+
+case_name='a bucket with a named night lists only that prefix'
+run_copy --source gs://example-bucket/dump --account eval@example.invalid --night 2026-01-01 --no-textsearch
+[[ $status == 0 ]] &&
+  [[ $(grep -c 'prefix=dump/2026-01-01/' "$work/calls") == 2 ]] &&
+  ! grep -Fq 'prefix=dump/ ' "$work/calls" &&
+  report_has '.kind == "night" and .night == "2026-01-01" and .status == "selected"' &&
+  [[ $(jq -s '[.[] | select(.kind == "file")] | length' "$work/report") == 27 ]] || fail
 pass

@@ -766,16 +766,22 @@ func WriteDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID, markdown s
 	if err != nil {
 		return err
 	}
-	nodes, _, _ := uniqueBlocks(blocks)
 	// The state is read from document_block_versions inside the statement, which also clears the
 	// marker that listed the document, so the clear and the windows it stands for cannot come
 	// apart (DocumentsOwedWindows).
 	return writeWindows(ctx, tx, DocumentWindowKind, artifactID,
-		itemblocks.DocumentWindows(title, documentBlockTexts(markdown, nodes)), blockState{
+		DocumentWindows(title, markdown, blocks), blockState{
 			query: `update document_block_versions v set windows_owed_at = null
 			          where v.artifact_id = $5::uuid returning ` + documentBlockState + ` as block_state`,
 			args: []any{artifactID},
 		})
+}
+
+// DocumentWindows builds the windows for a document in the same order as its block index.
+// Blocks with ids the index does not use are omitted.
+func DocumentWindows(title, markdown string, blocks []model.ArtifactBlock) []itemblocks.Window {
+	nodes, _, _ := uniqueBlocks(blocks)
+	return itemblocks.DocumentWindows(title, documentBlockTexts(markdown, nodes))
 }
 
 // documentTitle is the name document artifactID's artifacts row holds, which the windows of its

@@ -19,14 +19,12 @@ import (
 	"io/fs"
 	"os"
 	"os/signal"
-	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/pgdsn"
@@ -48,7 +46,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	versionsFile := flags.String("versions-file", "", "read the migration versions to apply from this file (default: apply all migrations)")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
-			fmt.Fprintf(stderr, "dispatch-migrate: %s; the argument is not printed, since it can be a database URL and its password\n", flagRefusal(err))
+			fmt.Fprintf(stderr, "dispatch-migrate: %s; the argument is not printed, since it can be a database URL and its password\n", pgdsn.FlagRefusal(flags.Name(), err))
 		}
 		flags.SetOutput(stderr)
 		flags.PrintDefaults()
@@ -58,7 +56,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "dispatch-migrate: %d unexpected argument(s), not printed, since one can be a database URL and its password; the command takes flags alone: give the database as --database-url\n", flags.NArg())
 		return 2
 	}
-	if err := checkDatabaseURL(*databaseURL); err != nil {
+	if err := pgdsn.CheckFlag("--database-url", *databaseURL); err != nil {
 		fmt.Fprintf(stderr, "dispatch-migrate: %v\n", err)
 		return 2
 	}
@@ -86,43 +84,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
-}
-
-func checkDatabaseURL(databaseURL string) error {
-	if strings.TrimSpace(databaseURL) == "" {
-		return errors.New("--database-url is required")
-	}
-	// Report the flag the operator set, not the store's DATABASE_URL setting.
-	if err := pgdsn.Refusal("--database-url", databaseURL); err != nil {
-		return err
-	}
-	if _, err := pgxpool.ParseConfig(databaseURL); err != nil {
-		return pgdsn.ConnectError("--database-url", databaseURL, err)
-	}
-	return nil
-}
-
-var flagNameShape = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*$`)
-
-// As in dispatch-seed, print only the name, and only if it has a flag name's shape. A URL
-// preceded by a dash can itself be the name the flag package refused.
-func flagRefusal(err error) string {
-	text := err.Error()
-	for prefix, why := range map[string]string{
-		"flag needs an argument: ":        "needs a value, and none follows it",
-		"flag provided but not defined: ": "is no flag dispatch-migrate takes",
-		"bad flag syntax: ":               "has no flag's syntax",
-	} {
-		if word, ok := strings.CutPrefix(text, prefix); ok {
-			name, _, _ := strings.Cut(strings.TrimLeft(word, "-"), "=")
-			if flagNameShape.MatchString(name) {
-				dashes := word[:len(word)-len(strings.TrimLeft(word, "-"))]
-				return fmt.Sprintf("%q %s", dashes+name, why)
-			}
-			return "an argument beginning with \"-\" " + why
-		}
-	}
-	return "an argument cannot be read as a flag"
 }
 
 func readVersions(path string) ([]int, error) {

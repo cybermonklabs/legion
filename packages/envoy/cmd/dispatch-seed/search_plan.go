@@ -108,19 +108,7 @@ func planSearch(ctx context.Context, scale float64) (searchPlan, error) {
 }
 
 func documentWindowCount(document drawnDocument) int {
-	blocks := make([]itemblocks.WindowBlock, 0, len(document.blocks))
-	end := 0
-	for _, block := range document.blocks {
-		// As in refs.WriteDocumentWindows, a parent already carries its children's text.
-		if block.To <= block.From || block.From < end {
-			continue
-		}
-		end = block.To
-		blocks = append(blocks, itemblocks.WindowBlock{
-			ID: block.ID, Type: block.Type, Text: document.latest[block.From:block.To],
-		})
-	}
-	return countEmbeddingWindows(itemblocks.DocumentWindows(document.title, blocks))
+	return countEmbeddingWindows(refs.DocumentWindows(document.title, document.latest, document.blocks))
 }
 
 func askWindowCount(ask askText) int {
@@ -129,12 +117,7 @@ func askWindowCount(ask askText) int {
 }
 
 func itemWindowCount(context string, blocks []itemblocks.Block) int {
-	windowBlocks := make([]itemblocks.WindowBlock, len(blocks))
-	for index, block := range blocks {
-		// Block ids label windows but do not affect the text or where it splits.
-		windowBlocks[index] = itemblocks.WindowBlock{Type: block.Type, Text: block.Text}
-	}
-	return countEmbeddingWindows(itemblocks.Windows(context, windowBlocks))
+	return countEmbeddingWindows(refs.ItemWindows(context, blocks, nil))
 }
 
 func countEmbeddingWindows(windows []itemblocks.Window) int {

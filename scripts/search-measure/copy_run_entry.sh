@@ -68,7 +68,7 @@ bootstrap() {
         printf '%s\n' '2ef1f8ea3d9bdef638e64cd844d37790ad27dc53e6bebdb2ad36e549fc5e671f  pg_textsearch.tar.gz' \
             | sha256sum --check --strict
         tar -xzf pg_textsearch.tar.gz
-        make -C pg_textsearch-1.3.1 PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config
+        make -j"$(nproc)" -C pg_textsearch-1.3.1 PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config
         make -C pg_textsearch-1.3.1 PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config install
     fi
 
