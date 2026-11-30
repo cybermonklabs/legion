@@ -88,10 +88,10 @@ const (
 	LastSeenBucket = "envoy_last_seen"
 	// PrivateProjectsBucket holds one key per private project, its value the repositories
 	// Dispatch names for it, and a key exists exactly while its project is private: Dispatch writes
-	// it and the listeners read it to hold each session to its token's projects
-	// (dispatch://INFRA-3862). It is deliberately in no list of the buckets a static grant
-	// reaches (ListenerBuckets): only the auth service grants its calls, so a hub that runs none
-	// refuses both its write and its read, which both sides read as no project being private.
+	// it and the listeners read it to hold each session to its token's projects. It is deliberately
+	// in no list of the buckets a static grant reaches (ListenerBuckets): only the auth service
+	// grants its calls, so a hub that runs none refuses both its write and its read, which both
+	// sides read as no project being private.
 	PrivateProjectsBucket = "envoy_private_projects"
 )
 
@@ -204,7 +204,7 @@ const ExceptionTopicPrefix = NotificationTopicPrefix + "envoy.exceptions."
 // (packages/envoy/natsgrant, listenerGrant's publish deny, which a hub's users and the auth
 // service's answers both carry). A session on a host user it shares with the host's listener can
 // still have a message stored under it, by a stream update that adds a subject transform, until
-// the host's sessions connect through the auth service (dispatch://INFRA-840).
+// the host's sessions connect through the auth service.
 const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 
 // LegionWakeTopic is the one topic the listener reports a wake of a released Legion issue pod
@@ -632,12 +632,11 @@ func NamesControllerNoticeLane(topics []string) bool {
 // form contracts.LegacyTwin reads back), and the controller notice lane of a project whose
 // controller role roles names (ControllerNoticeRole), which its holder registers because a session
 // receives what its own consumer delivers and nothing else, the lane's core subscription having
-// gone with the rest of that receive path (INFRA-771). roles is what the session holds, as each
-// controller role's own claim record says (store.Registry's controllerLaneRoles, which reads the
-// record of every lane's role from the claim bucket rather than the listener's copy of the
-// claims), so a session that lost the role loses the lane at its next registration. A session id
-// holding `*` or `>` makes a wildcard of its "own" agent subject, which is no session's alone and
-// counts too.
+// gone with the rest of that receive path. roles is what the session holds, as each controller
+// role's own claim record says (store.Registry's controllerLaneRoles, which reads the record of
+// every lane's role from the claim bucket rather than the listener's copy of the claims), so a
+// session that lost the role loses the lane at its next registration. A session id holding `*` or
+// `>` makes a wildcard of its "own" agent subject, which is no session's alone and counts too.
 func ReachesPrivateStreamSubject(sessionID, topic string, roles []string) bool {
 	if !OverlapsPrivateStreamSubject(topic) {
 		return false
@@ -787,9 +786,9 @@ const streamGenerationKey = "dispatch.stream-generation"
 // their last registration - about 60 to 85 at the rates above - plus the consumers a hub still
 // holds from before the sweep existed.
 //
-// dispatch://INFRA-514's capacity gate asks for at least twice the larger of the stream's consumer
-// count and that measured population, so the gate's own number is 9,102 to 12,894 across the two
-// readings. 24000 is 1.9 to 2.6 times the gate's number and 3.7 to 5.3 times that population. The
+// The stream's capacity gate asks for at least twice the larger of the stream's consumer count and
+// that measured population, so the gate's own number is 9,102 to 12,894 across the two readings.
+// 24000 is 1.9 to 2.6 times the gate's number and 3.7 to 5.3 times that population. The
 // reading sets it: at the fleet's growth between the two, a cap only 1.2 to 1.3 times the gate's
 // own number would need raising again within a release or two, and the cap costs nothing while it
 // is not reached, since the server allocates per live consumer. It costs what its consumers cost
@@ -818,27 +817,41 @@ const (
 )
 
 // connectedDefaultsAnUnsetCap is serverDefaultsAnUnsetCap of the version conn's server reports,
-// read as natsversion.ConnectedVersion reads it: only once the connection reports one. A
-// connection that is reconnecting or draining answers "" for its server's version. A bus
-// connection buffers nothing while it reconnects (ReconnectBufSize -1, internal/bus Connect), so
-// an ensure's request on it then fails at once; but a reconnect that lands between an empty read
-// and the ensure's first request let the ensure write the stream with an older server's answer:
-// on nats-server 2.15 a stream with no consumer cap, capped at 1000, was left as it is. A
-// connection that reports no version before ctx is done or the wait passes answers the error, and
-// the caller decides nothing; a ctx already done looks once
+// read through the client's read (versionRead), as natsversion.ConnectedVersion reads
+// it: only once the connection reports one. A connection that is reconnecting or draining answers
+// "" for its server's version. A bus connection buffers nothing while it reconnects
+// (ReconnectBufSize -1, internal/bus Connect), so an ensure's request on it then fails at once; but
+// a reconnect that lands between an empty read and the ensure's first request let the ensure write
+// the stream with an older server's answer: on nats-server 2.15 a stream with no consumer cap,
+// capped at 1000, was left as it is. A connection that reports no version before ctx is done or the
+// wait passes answers the error, and the caller decides nothing; a ctx already done looks once
 // (TestAnEnsureHookAcrossAReconnectDecidesNothingOnTheEmptyVersion).
-func connectedDefaultsAnUnsetCap(ctx context.Context, conn *nats.Conn) (bool, error) {
-	version, err := connectedVersion(ctx, conn)
+func (c *Client) connectedDefaultsAnUnsetCap(ctx context.Context, conn *nats.Conn) (bool, error) {
+	version, err := c.versionRead()(ctx, conn)
 	if err != nil {
 		return false, err
 	}
 	return serverDefaultsAnUnsetCap(version), nil
 }
 
-// connectedVersion is the read connectedDefaultsAnUnsetCap makes, natsversion.ConnectedVersion; a
-// test replaces it to put a second outage exactly between a reconnect and that read
-// (TestAFlapRunsTheSecondDisconnectHookAtOnce).
-var connectedVersion = natsversion.ConnectedVersion
+// versionRead is the read of the connected server's version the client's stream ensure and keeper
+// decide by (connectedDefaultsAnUnsetCap): withConnectedVersion's, or natsversion.ConnectedVersion
+// for a client that set none and a zero-value Client.
+func (c *Client) versionRead() func(context.Context, *nats.Conn) (string, error) {
+	if c.connectedVersion == nil {
+		return natsversion.ConnectedVersion
+	}
+	return c.connectedVersion
+}
+
+// withConnectedVersion replaces natsversion.ConnectedVersion, the read of the connected server's
+// version that one client's stream ensure and keeper decide by (versionRead), with read: a test
+// puts a second outage exactly between a reconnect and that read
+// (TestAFlapRunsTheSecondDisconnectHookAtOnce). nil keeps natsversion.ConnectedVersion. No program
+// sets it.
+func withConnectedVersion(read func(context.Context, *nats.Conn) (string, error)) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.connectedVersion = read })
+}
 
 // serverDefaultsAnUnsetCap reports whether serverVersion is the version of a server that applies
 // its own default consumer cap to a stream that sets none: nats-server

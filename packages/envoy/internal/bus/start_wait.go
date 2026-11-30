@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // streamStep is the step of a start a wait on a stream follows (awaitStream). It names the step
@@ -82,12 +84,34 @@ const startHangGuard = 36 * time.Second
 // fact it waits on holds (hangGuard).
 var errHangGuard = errors.New("the start's hang guard passed")
 
-// hangGuard is ctx bounded by guard as well. When guard passes first, ctx's cause is an error that
-// wraps both errHangGuard, naming guard, and context.DeadlineExceeded, so a caller that reads a
-// deadline off a start's error reads one whichever of the two ended the wait, and one that reads
+// hangGuard is ctx bounded by guard as well, armed on the clock ctx carries (withWaitClock): the
+// client's own (WithClock), or the wall clock. When guard passes first, ctx's cause is an error
+// that wraps both errHangGuard, naming guard, and context.DeadlineExceeded, so a caller that reads
+// a deadline off a start's error reads one whichever of the two ended the wait, and one that reads
 // errHangGuard is told it was the guard.
 func hangGuard(ctx context.Context, guard time.Duration) (context.Context, context.CancelFunc) {
-	return context.WithTimeoutCause(ctx, guard, fmt.Errorf("%w after %s: %w", errHangGuard, guard, context.DeadlineExceeded))
+	return waitClockOf(ctx).WithTimeoutCause(ctx, guard, fmt.Errorf("%w after %s: %w", errHangGuard, guard, context.DeadlineExceeded))
+}
+
+// waitClockKey is the context key of the clock a start's own waits on the cluster arm on
+// (withWaitClock): its hang guard (hangGuard) and the limit of each read of its run of reads
+// (withReadLimit, limitedRead).
+type waitClockKey struct{}
+
+// withWaitClock is ctx carrying c as the clock the waits made under it arm their hang guard and
+// their run of reads on: the clock of the client whose connection they wait on (WithClock), which
+// EnsureKeyValue and SetKeyValueMaxAge find through the connection (clockOwning), and the client's
+// stream ensure and its keeper's passes through the client.
+func withWaitClock(ctx context.Context, c clock.Clock) context.Context {
+	return context.WithValue(ctx, waitClockKey{}, c)
+}
+
+// waitClockOf is the clock ctx carries (withWaitClock), or clock.Real when it carries none.
+func waitClockOf(ctx context.Context) clock.Clock {
+	if c, ok := ctx.Value(waitClockKey{}).(clock.Clock); ok {
+		return c
+	}
+	return clock.Real()
 }
 
 // A create a clustered server answers is committed to the JetStream metadata group, not applied
@@ -359,28 +383,33 @@ func firstReadLimitOf(ctx context.Context) time.Duration {
 // in its context (withReadLimit), so that a delay one step's reads measured holds for the next
 // step's first read and a slow server is not learnt again at every step. The reads of a run are made
 // one after the other, never two at once. A read made under a context that carries no run, such as
-// a keeper pass's, starts a run of its own (readLimitOf).
+// a keeper pass's, starts a run of its own (readLimitOf). clock is the clock each read's limit is
+// armed on: the start's (withWaitClock) for a run a start made, and the wall clock for a run a read
+// started for itself.
 type readLimit struct {
 	first, limit time.Duration
+	clock        clock.Clock
 }
 
 // readLimitKey is the context key of the run of reads withReadLimit puts in a context.
 type readLimitKey struct{}
 
 // withReadLimit is ctx carrying a new run of reads, starting at ctx's first read limit
-// (firstReadLimitOf). Each call makes a new run, so two calls under one parent context never share.
+// (firstReadLimitOf), whose limits are armed on the clock ctx carries (waitClockOf). Each call makes
+// a new run, so two calls under one parent context never share.
 func withReadLimit(ctx context.Context) context.Context {
 	first := firstReadLimitOf(ctx)
-	return context.WithValue(ctx, readLimitKey{}, &readLimit{first: first, limit: first})
+	return context.WithValue(ctx, readLimitKey{}, &readLimit{first: first, limit: first, clock: waitClockOf(ctx)})
 }
 
-// readLimitOf is the run of reads ctx carries (withReadLimit), or a new one when it carries none.
+// readLimitOf is the run of reads ctx carries (withReadLimit), or a new one on the wall clock when
+// it carries none, as a keeper pass's reads do, whatever clock the pass's hang guard runs on.
 func readLimitOf(ctx context.Context) *readLimit {
 	if run, ok := ctx.Value(readLimitKey{}).(*readLimit); ok {
 		return run
 	}
 	first := firstReadLimitOf(ctx)
-	return &readLimit{first: first, limit: first}
+	return &readLimit{first: first, limit: first, clock: clock.Real()}
 }
 
 // lost records a read the server left unanswered within the limit: the next one waits twice as
@@ -395,23 +424,23 @@ func (r *readLimit) answered(took time.Duration) {
 	r.limit = min(max(r.first, 3*took), RequestTimeout)
 }
 
-// limitedRead is one send of read, a read of a stream's state, waited for up to limit's limit and
-// then abandoned, its answer dropped (Bounded), and it sets limit for the next read of the run
-// from what this one came to: a read the server left unanswered (lost) or one it answered
-// (answered), an error of the server's included. answered is false when the limit or ctx passed
-// first, and wait is the limit the read had, so a caller's error names it. Its callers are the
-// reads a start makes of one request, sent again while unanswered (readAgain), and the reads of a
-// wait on a stream (awaitStream).
+// limitedRead is one send of read, a read of a stream's state, waited for up to limit's limit on
+// limit's clock and then abandoned, its answer dropped (Bounded), and it sets limit for the next
+// read of the run from what this one came to: a read the server left unanswered (lost) or one it
+// answered (answered), an error of the server's included, its time read on the same clock. answered
+// is false when the limit or ctx passed first, and wait is the limit the read had, so a caller's
+// error names it. Its callers are the reads a start makes of one request, sent again while
+// unanswered (readAgain), and the reads of a wait on a stream (awaitStream).
 func limitedRead[T any](ctx context.Context, limit *readLimit, read func() (T, error)) (value T, wait time.Duration, answered bool, err error) {
 	wait = limit.limit
-	readCtx, cancel := context.WithTimeout(ctx, wait)
+	readCtx, cancel := limit.clock.WithTimeout(ctx, wait)
 	defer cancel()
-	sent := time.Now()
+	sent := limit.clock.Now()
 	value, answered, err = Bounded(readCtx, nil, read)
 	if !answered || unanswered(err) {
 		limit.lost()
 	} else {
-		limit.answered(time.Since(sent))
+		limit.answered(limit.clock.Now().Sub(sent))
 	}
 	return value, wait, answered, err
 }
