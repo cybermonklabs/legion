@@ -1,6 +1,6 @@
 package modelreplay
 
-//ci:reads .github/ci-tools.yaml readPin reads the Quint and evaluator versions when the installer environment is absent
+//ci:reads .github/ci-tools.yaml readQuintPins reads the Quint and evaluator versions
 
 import (
 	"context"
@@ -44,8 +44,7 @@ func findQuint(ctx context.Context) (QuintRunner, error) {
 	if err != nil {
 		return QuintRunner{}, err
 	}
-	pins := toolPins{path: filepath.Join(root, pinsPath)}
-	version, err := pins.readPin("QUINT_VERSION", "quint")
+	version, evaluator, err := readQuintPins(filepath.Join(root, pinsPath))
 	if err != nil {
 		return QuintRunner{}, err
 	}
@@ -64,10 +63,6 @@ func findQuint(ctx context.Context) (QuintRunner, error) {
 	home, err = filepath.Abs(home)
 	if err != nil {
 		return QuintRunner{}, fmt.Errorf("resolve QUINT_HOME: %w", err)
-	}
-	evaluator, err := pins.readPin("QUINT_EVALUATOR_VERSION", "quint-evaluator")
-	if err != nil {
-		return QuintRunner{}, err
 	}
 	path := filepath.Join(home, "rust-evaluator-v"+evaluator, "quint_evaluator")
 	if _, err := exec.LookPath(path); err != nil {
@@ -95,31 +90,35 @@ func repoRoot() (string, error) {
 	}
 }
 
-type toolPins struct {
-	path  string
-	Tools []struct{ Name, Version string }
-}
-
-// readPin uses the installer's version when set, or loads ci-tools.yaml on first use.
-func (pins *toolPins) readPin(env, row string) (string, error) {
-	if version := os.Getenv(env); version != "" {
-		return version, nil
+func readQuintPins(path string) (version, evaluator string, err error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", "", err
 	}
-	if pins.Tools == nil {
-		content, err := os.ReadFile(pins.path)
-		if err != nil {
-			return "", err
-		}
-		if err := yaml.Unmarshal(content, pins); err != nil {
-			return "", fmt.Errorf("read %s: %w", pins.path, err)
-		}
+	var pins struct {
+		Tools []struct {
+			Name    string `yaml:"name"`
+			Version string `yaml:"version"`
+		} `yaml:"tools"`
+	}
+	if err := yaml.Unmarshal(data, &pins); err != nil {
+		return "", "", fmt.Errorf("read %s: %w", path, err)
 	}
 	for _, tool := range pins.Tools {
-		if tool.Name == row && tool.Version != "" {
-			return tool.Version, nil
+		switch tool.Name {
+		case "quint":
+			version = tool.Version
+		case "quint-evaluator":
+			evaluator = tool.Version
 		}
 	}
-	return "", fmt.Errorf("%s has no version for %s", pins.path, row)
+	if version == "" {
+		return "", "", fmt.Errorf("%s has no version for quint", path)
+	}
+	if evaluator == "" {
+		return "", "", fmt.Errorf("%s has no version for quint-evaluator", path)
+	}
+	return version, evaluator, nil
 }
 
 // RunOptions sets the seed and bounds of a single-threaded Quint simulation.

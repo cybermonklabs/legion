@@ -30,6 +30,8 @@ esac
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/ci-tools.sh
 source "$script_dir/../../scripts/ci-tools.sh"
+# Only the checkout's manifest pins this install. The helper's override is for tests.
+export CI_TOOLS_MANIFEST="$script_dir/../../ci-tools.yaml"
 stage=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/elan-init.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 tarball="$stage/$(basename "$(ci_tools_field "$row" primary)")"

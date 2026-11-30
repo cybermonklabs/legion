@@ -29,6 +29,7 @@ shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 check_script="$script_dir/check-ci-tools.sh"
 repo_paths_script="$script_dir/repo-paths.sh"
+model_tools=.github/actions/install-model-tools
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -581,6 +582,48 @@ check "fails" "$(is "$status" 1)"
 check "names the file and the line it lacks" \
   "$(contains "$out" "^packages/envoy/loadtest/cluster/render-nats.sh${colon}1: this file declares no HELM=helm.sh/helm/v<major>/cmd/helm@v<version> line, and the helm row of .github/ci-tools.yaml carries what it pins\$")"
 
+echo "case: rule 2 — only the quint row's version moves"
+root=$(fixture pin-quint-version)
+mkdir -p "$root/$model_tools"
+ln -s "$script_dir/../../$model_tools/quint_bundles.py" "$root/$model_tools/quint_bundles.py"
+ln -s "$script_dir/../../$model_tools/install.sh" "$root/$model_tools/install.sh"
+PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir/../ci-tools.yaml" "$root" "$model_tools" <<'PY'
+from pathlib import Path
+import runpy
+import sys
+
+import yaml
+
+manifest, root, model_tools = map(Path, sys.argv[1:])
+fixture = root / ".github/ci-tools.yaml"
+names = runpy.run_path(str(root / model_tools / "quint_bundles.py"))["ROW_VERSIONS"]
+document = yaml.safe_load(fixture.read_text())
+document["tools"].extend(row for row in yaml.safe_load(manifest.read_text())["tools"] if row["name"] in names)
+fixture.write_text(yaml.safe_dump(document, sort_keys=False))
+PY
+run_gate "$root"
+check "passes with the matching Quint bundle" "$(is "$status" 0)"
+sed -i '/^- .*name: quint$/,/^  version:/s/^  version: .*/  version: 999.0.0/' "$root/.github/ci-tools.yaml"
+run_gate "$root"
+check "refuses the Quint version change" "$(is "$status" 1)"
+check "names the quint row and the pairing file" \
+  "$(contains "$out" "the quint row's version is '999\\.0\\.0', but $model_tools/quint_bundles.py pins")"
+
+echo "case: the model tools installer refuses when curl is missing"
+bin="$work/missing-curl"
+mkdir -p "$bin"
+for command_name in bash dirname python3 tar uname; do
+  ln -s "$(command -v "$command_name")" "$bin/$command_name"
+done
+# Fail visibly if the installer sources the shared helper before the prerequisite check.
+printf '%s\n' 'echo "sourced ci-tools.sh too early" >&2' 'return 99' > "$root/.github/scripts/ci-tools.sh"
+status=0
+out=$(PATH="$bin" bash "$root/$model_tools/install.sh" "$work/not-installed" 2>&1) || status=$?
+check "exits 1" "$(is "$status" 1)"
+check "prints only the missing curl diagnostic" \
+  "$(is "$out" 'install-model-tools: missing prerequisites: curl')"
+check "does not create an installation directory" "$(is "$([[ -e $work/not-installed ]] && echo yes || echo no)" no)"
+
 echo "case: rule 1 — a second_url that does not hold its row's version"
 # The rule that holds a URL to the row's version reads every URL the row writes, so a second
 # source at another version is refused where a primary at another version is.
@@ -957,7 +1000,7 @@ YAML
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the built URL" \
-  "$(contains "$out" 'this file builds the address of a release asset of example/mise (https://github.com/example/mise/releases/download/${MISE_VERSION}/mise.tar.gz)')"
+  "$(contains "$out" "this file builds the address of a release asset of example/mise (https://github.com/example/mise/releases/download/\${MISE_VERSION}/mise.tar.gz)")"
 check "and says a built URL cannot be compared with a row" \
   "$(contains "$out" 'a built URL cannot be compared with a row')"
 
@@ -993,7 +1036,7 @@ YAML
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the file, the line and the address the job builds" \
-  "$(contains "$out" '^.github/workflows/uv.yaml:8: this file builds the address of a release asset of example/uv (https://github.com/example/uv/releases/download/$version/uv.tar.gz)')"
+  "$(contains "$out" "^.github/workflows/uv.yaml:8: this file builds the address of a release asset of example/uv (https://github.com/example/uv/releases/download/\$version/uv.tar.gz)")"
 
 echo "case: rule 3 — release-asset addresses the gate's one spelling misses"
 # GitHub serves one release asset at more than one address, and this rule compares text against
@@ -1121,7 +1164,7 @@ check "names the upper-case scheme" \
 check "names the address that carries userinfo" \
   "$(contains "$out" '^.github/workflows/spellings-more.yaml:11: this file fetches a release asset of other/thing at https://user@github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
 check "names the expression standing where the repository stands, as an address the job builds" \
-  "$(contains "$out" '^.github/workflows/spellings-more.yaml:12: this file builds the address of a release asset of ${{ inputs.repo }} (https://github.com/${{ inputs.repo }}/releases/download/v3.0.0/thing-3.0.0.tar.gz)')"
+  "$(contains "$out" "^.github/workflows/spellings-more.yaml:12: this file builds the address of a release asset of \${{ inputs.repo }} (https://github.com/\${{ inputs.repo }}/releases/download/v3.0.0/thing-3.0.0.tar.gz)")"
 check "names the API endpoint written with no scheme" \
   "$(contains "$out" '^.github/workflows/spellings-more.yaml:13: this file fetches a release asset of other/thing at api.github.com/repos/other/thing/releases/assets/183937293, and no row of .github/ci-tools.yaml names that URL')"
 check "and refuses those five and nothing else" \
@@ -1279,7 +1322,7 @@ YAML
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the address the job builds" \
-  "$(contains "$out" '^.github/workflows/bun-built.yaml:8: this file builds the address of an npm package under @oven (https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-${VERSION}.tgz)')"
+  "$(contains "$out" "^.github/workflows/bun-built.yaml:8: this file builds the address of an npm package under @oven (https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-\${VERSION}.tgz)")"
 check "sends the reader to the row, and says no entry can decline this address" \
   "$(contains "$out" 'Read the address from the row with .github/scripts/ci-tools.sh instead. No no_second_source entry can decline this address: an entry takes a GitHub release-asset URL and nothing else.$')"
 check "and does not advise writing an entry, which the entry shape rule would refuse" \
@@ -1332,7 +1375,7 @@ check "fails" "$(is "$status" 1)"
 check "names the asset of the repository no row covers" \
   "$(contains "$out" '^.github/workflows/tools.yaml:12: this file fetches a release asset of other/thing at https://github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
 check "names the address the job builds" \
-  "$(contains "$out" '^.github/workflows/tools.yaml:13: this file builds the address of a release asset of other/built (https://github.com/other/built/releases/download/${VERSION}/built.tar.gz)')"
+  "$(contains "$out" "^.github/workflows/tools.yaml:13: this file builds the address of a release asset of other/built (https://github.com/other/built/releases/download/\${VERSION}/built.tar.gz)")"
 check "and refuses those two alone, so the three the rows name still pass" \
   "$(contains "$out" '^::error::2 problem(s) between .github/ci-tools.yaml and the tools CI installs$')"
 

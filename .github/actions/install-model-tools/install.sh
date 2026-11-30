@@ -2,6 +2,7 @@
 # .github/actions/install-model-tools/install.sh [--java] <tools dir>
 #
 # The action beside this script runs it in CI. To install the tools yourself, pass a directory of your choice.
+# Requires bash, curl, tar, and python3 with PyYAML (import yaml).
 # This script installs Quint and its Rust evaluator. With --java, it also installs the Temurin JRE and Apalache.
 # Each tool comes from its row of .github/ci-tools.yaml through ci_tools_fetch, which checks the pinned digest.
 # Quint downloads its evaluator and Apalache without checking a checksum when it cannot find them.
@@ -24,6 +25,20 @@ if [[ $# != 1 || -z ${1:-} || $1 == --* || $1 == *$'\n'* || $1 == *$'\r'* ]]; th
   exit 2
 fi
 
+missing=()
+for command_name in bash curl tar python3; do
+  if ! command -v "$command_name" >/dev/null 2>&1; then
+    missing+=("$command_name")
+  fi
+done
+if command -v python3 >/dev/null 2>&1 && ! python3 -B -c 'import yaml' >/dev/null 2>&1; then
+  missing+=('PyYAML (python3 import yaml)')
+fi
+if (( ${#missing[@]} )); then
+  printf 'install-model-tools: missing prerequisites: %s\n' "${missing[*]}" >&2
+  exit 1
+fi
+
 machine=$(uname -m)
 case "$machine" in
   x86_64)
@@ -44,6 +59,10 @@ esac
 apalache_row=apalache
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# Check and fetch from the same checkout manifest, not from the helper's test override.
+export CI_TOOLS_MANIFEST="$script_dir/../../ci-tools.yaml"
+python3 -B "$script_dir/quint_bundles.py" "$CI_TOOLS_MANIFEST"
+
 # shellcheck source=.github/scripts/ci-tools.sh
 source "$script_dir/../../scripts/ci-tools.sh"
 

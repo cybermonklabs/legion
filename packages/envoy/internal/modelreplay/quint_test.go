@@ -9,10 +9,19 @@ import (
 	"testing"
 )
 
-func TestFindQuintUsesInstallerVersion(t *testing.T) {
-	const actual = "99.1.2"
-	const other = "99.3.4"
-	const evaluatorVersion = "99.5.6"
+func TestFindQuintRefusesVersionNotPinnedInYAML(t *testing.T) {
+	root, err := repoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned, evaluatorVersion, err := readQuintPins(filepath.Join(root, pinsPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	actual := "99.1.2"
+	if actual == pinned {
+		actual = "99.1.3"
+	}
 
 	bin := t.TempDir()
 	binary := filepath.Join(bin, "quint")
@@ -20,7 +29,7 @@ func TestFindQuintUsesInstallerVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
-	t.Setenv("QUINT_VERSION", other)
+	t.Setenv("QUINT_VERSION", actual)
 	home := t.TempDir()
 	evaluatorDir := filepath.Join(home, "rust-evaluator-v"+evaluatorVersion)
 	if err := os.Mkdir(evaluatorDir, 0o755); err != nil {
@@ -30,20 +39,10 @@ func TestFindQuintUsesInstallerVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("QUINT_HOME", home)
-	t.Setenv("QUINT_EVALUATOR_VERSION", evaluatorVersion)
 
-	_, err := findQuint(t.Context())
-	if err == nil || !strings.Contains(err.Error(), `--version gave "`+actual+`", want pinned Quint `+other) {
-		t.Fatalf("findQuint with QUINT_VERSION=%s: %v; want a mismatch naming %s and %s", other, err, actual, other)
-	}
-
-	t.Setenv("QUINT_VERSION", actual)
-	runner, err := findQuint(t.Context())
-	if err != nil {
-		t.Fatalf("findQuint with QUINT_VERSION=%s: %v", actual, err)
-	}
-	if runner.binary != binary || runner.home != home {
-		t.Fatalf("findQuint returned binary %q and home %q; want %q and %q", runner.binary, runner.home, binary, home)
+	_, err = findQuint(t.Context())
+	if err == nil || !strings.Contains(err.Error(), `--version gave "`+actual+`", want pinned Quint `+pinned) {
+		t.Fatalf("findQuint with QUINT_VERSION=%s: %v; want a mismatch naming %s and %s", actual, err, actual, pinned)
 	}
 }
 
