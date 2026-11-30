@@ -3,6 +3,7 @@ package workspace
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -197,4 +198,145 @@ func TestRemoveStaleGitLocksSaysNothingOfAWorkspaceNotYetMade(t *testing.T) {
 	if len(lines) != 1 || !strings.HasPrefix(lines[0], "removed the stale git lock "+stale) {
 		t.Fatalf("the sweep of a clone whose workspace is not made yet wrote:\n%s\nwant its removal line alone", strings.Join(lines, "\n"))
 	}
+}
+
+// A git killed while it wrote packed-refs leaves packed-refs.new beside it, and every later write
+// of packed-refs then fails on it (`unable to create file …/packed-refs.new: File exists`). The
+// init container's sweep removes one as it removes a lock, with the same line; a ref named
+// refs/heads/packed-refs.new is a ref, and it stays. One the sweep cannot remove fails the
+// provisioning with an error naming it, as a lock does.
+func TestRemoveStaleGitLocksRemovesALeftPackedRefsNew(t *testing.T) {
+	t.Parallel()
+	clone := func(t *testing.T) (located Workspace, left, ref string) {
+		t.Helper()
+		located, err := Location(t.TempDir(), ghrepo.MustParse("acme/widgets"), "infra-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		gitDir := filepath.Join(located.Clone, ".git")
+		heads := filepath.Join(gitDir, "refs", "heads")
+		if err := os.MkdirAll(heads, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		left, ref = filepath.Join(gitDir, "packed-refs.new"), filepath.Join(heads, "packed-refs.new")
+		if err := os.WriteFile(left, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(ref, []byte(strings.Repeat("1", 40)+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return located, left, ref
+	}
+
+	located, left, ref := clone(t)
+	var lines []string
+	if err := RemoveStaleGitLocks(located, time.Now(), func(line string) { lines = append(lines, line) }); err != nil {
+		t.Fatalf("the sweep failed the provisioning: %v", err)
+	}
+	if _, err := os.Lstat(left); !os.IsNotExist(err) {
+		t.Fatalf("the sweep left %s (%v); its lines:\n%s", left, err, strings.Join(lines, "\n"))
+	}
+	if _, err := os.Lstat(ref); err != nil {
+		t.Fatalf("the sweep removed the ref %s (%v); its lines:\n%s", ref, err, strings.Join(lines, "\n"))
+	}
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], "removed the stale git lock "+left+",") {
+		t.Fatalf("the sweep wrote:\n%s\nwant the removal line of %s alone", strings.Join(lines, "\n"), left)
+	}
+
+	t.Run("one it cannot remove fails the provisioning naming it", func(t *testing.T) {
+		t.Parallel()
+		if os.Geteuid() == 0 {
+			t.Skip("root removes a file from a directory it may not write, so no removal fails here")
+		}
+		located, left, _ := clone(t)
+		gitDir := filepath.Dir(left)
+		if err := os.Chmod(gitDir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(gitDir, 0o755) })
+		err := RemoveStaleGitLocks(located, time.Now(), func(string) {})
+		if err == nil || !strings.Contains(err.Error(), "remove the stale git lock "+left) {
+			t.Fatalf("a packed-refs.new the sweep could not remove answered %v, want an error naming it", err)
+		}
+	})
+}
+
+// PackRefsCommand, the launcher's pack of the loose refs under refs/jj, answers its command only
+// once the layout guard holds the workspace and its clone to the layout, and a clone's .git to a
+// directory git made: a symlink at any of them is refused before anything is answered, so no pack
+// runs in a directory a role pointed it at. A sound layout answers the arguments after the
+// program, the configuration git reads (none of the system's or the user's), and the clone.
+func TestPackRefsCommandRefusesASymlinkedLayout(t *testing.T) {
+	t.Parallel()
+	layout := func(t *testing.T) Workspace {
+		t.Helper()
+		located, err := Location(t.TempDir(), ghrepo.MustParse("acme/widgets"), "infra-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, dir := range []string{filepath.Join(located.Clone, ".git"), located.Dir} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return located
+	}
+	// linked moves path aside and leaves a symlink to it in its place, as a role that can write
+	// the volume could, and answers the link.
+	linked := func(t *testing.T, path string) string {
+		t.Helper()
+		moved := filepath.Join(t.TempDir(), "moved")
+		if err := os.Rename(path, moved); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(moved, path); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	t.Run("a sound layout answers the command", func(t *testing.T) {
+		t.Parallel()
+		ws := layout(t)
+		args, env, dir, err := PackRefsCommand(ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantArgs := []string{"--git-dir=" + filepath.Join(ws.Clone, ".git"), "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "pack-refs", "--include", "refs/jj/*"}
+		wantEnv := []string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}
+		if !slices.Equal(args, wantArgs) || !slices.Equal(env, wantEnv) || dir != ws.Clone {
+			t.Fatalf("PackRefsCommand = %q, %q, %q; want %q, %q, %q", args, env, dir, wantArgs, wantEnv, ws.Clone)
+		}
+		// The environment is the caller's to append to: a change to it reaches no later command.
+		env[0] = "GIT_CONFIG_GLOBAL=" + filepath.Join(t.TempDir(), "gitconfig")
+		if _, again, _, err := PackRefsCommand(ws); err != nil || !slices.Equal(again, wantEnv) {
+			t.Fatalf("PackRefsCommand after a caller changed its environment answered %q (%v), want %q", again, err, wantEnv)
+		}
+	})
+
+	for name, plant := range map[string]func(*testing.T, Workspace) string{
+		"a clone that is a symlink":     func(t *testing.T, ws Workspace) string { return linked(t, ws.Clone) },
+		"a workspace that is a symlink": func(t *testing.T, ws Workspace) string { return linked(t, ws.Dir) },
+		"a .git that is a symlink":      func(t *testing.T, ws Workspace) string { return linked(t, filepath.Join(ws.Clone, ".git")) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ws := layout(t)
+			link := plant(t, ws)
+			args, env, dir, err := PackRefsCommand(ws)
+			if err == nil || !strings.Contains(err.Error(), link+" is a symlink") {
+				t.Fatalf("PackRefsCommand over %s answered %v, want a refusal naming the link", link, err)
+			}
+			if args != nil || env != nil || dir != "" {
+				t.Fatalf("a refused PackRefsCommand answered %q, %q, %q beside its refusal", args, env, dir)
+			}
+		})
+	}
+
+	t.Run("no workspace at all", func(t *testing.T) {
+		t.Parallel()
+		if _, _, _, err := PackRefsCommand(Workspace{}); err == nil {
+			t.Fatal("PackRefsCommand answered a command for no workspace, which no guard held")
+		}
+	})
 }

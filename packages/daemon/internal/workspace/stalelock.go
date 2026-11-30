@@ -6,19 +6,27 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
 
 // GitLocksOf is every git lock file in workspace's clone that git or jj could take: the
 // `<file>.lock` git's lockfile API and jj's git backend create beside a file they are about to
-// replace and rename over it once it is written. A process killed or interrupted mid-write leaves
-// its lock, and every later write of that file fails on it until someone deletes it. It walks the
-// clone's git directory, apart from its worktrees subtree, and then each worktree entry under
-// .git/worktrees whose gitdir names workspace.Dir, in the order gitWorktreeEntries lists them;
-// another workspace's entry keeps its locks, and one whose gitdir cannot be read is passed over.
-// A directory that does not exist holds no locks and is no error. A .git or .git/worktrees that
-// is a symlink is refused before anything is answered, as gitWorktreeEntries refuses it.
+// replace and rename over it once it is written, and the clone's own packed-refs.new, the file
+// git writes a new packed-refs to while it holds packed-refs.lock and renames over packed-refs
+// once it is written. A process killed or interrupted mid-write leaves its lock, and every later
+// write of that file fails on it until someone deletes it; a git killed by a signal it cannot
+// catch while it writes packed-refs leaves packed-refs.new, and every later write of packed-refs
+// fails on that (`unable to create file …/packed-refs.new: File exists`) the same way, while
+// packed-refs.lock is gone with its holder. Only <clone>/.git/packed-refs.new counts, when it is
+// there and no directory: a ref named refs/heads/packed-refs.new is a ref, and is never answered.
+// It walks the clone's git directory, apart from its worktrees subtree, and then each worktree
+// entry under .git/worktrees whose gitdir names workspace.Dir, in the order gitWorktreeEntries
+// lists them, and answers packed-refs.new last; another workspace's entry keeps its locks, and
+// one whose gitdir cannot be read is passed over. A directory that does not exist holds no locks
+// and is no error. A .git or .git/worktrees that is a symlink is refused before anything is
+// answered, as gitWorktreeEntries refuses it.
 //
 // When no entry's gitdir names the workspace of a clone that has a git directory, unswept says
 // why, by the case of gitWorktreeEntries' table: the workspace's .git cannot be read or names no
@@ -50,11 +58,11 @@ import (
 //
 // It answers the paths alone, because its two callers decide a lock differently:
 // RemoveStaleGitLocks, the issue pod's `workspace-init provision`, removes every lock it is
-// answered and fails its init container on one it cannot remove. Its second caller,
-// the launcher of the pod's roles container, removes a lock only when no process of the container
-// holds it open and it is older than a guard, and fails the container for nothing. A lock some
-// process still holds must never be removed: two writers would then replace one file, so a
-// caller that cannot rule a holder out must rule it out per lock.
+// answered, packed-refs.new among them, and fails its init container on one it cannot remove. Its
+// second caller, the launcher of the pod's roles container, removes a lock only when no process
+// of the container holds it open and it is older than a guard, and fails the container for
+// nothing. A lock some process still holds must never be removed: two writers would then replace
+// one file, so a caller that cannot rule a holder out must rule it out per lock.
 func GitLocksOf(workspace Workspace) (locks []string, unswept error, err error) {
 	if _, err := guardWorkspace(workspace.Dir, workspace.Clone, false); err != nil {
 		return nil, nil, err
@@ -74,21 +82,32 @@ func GitLocksOf(workspace Workspace) (locks []string, unswept error, err error) 
 			return nil, nil, err
 		}
 	}
+	// The packed-refs.new a git killed mid-write left: that one path, and no directory, so a ref
+	// named refs/heads/packed-refs.new, which the walk above never answers either, stays a ref.
+	left := filepath.Join(gitDir, "packed-refs.new")
+	switch info, err := os.Lstat(left); {
+	case err == nil && !info.IsDir():
+		locks = append(locks, left)
+	case err != nil && !errors.Is(err, fs.ErrNotExist):
+		return nil, nil, fmt.Errorf("look for a left packed-refs.new in %s: %w", gitDir, err)
+	}
 	return locks, unswept, nil
 }
 
 // RemoveStaleGitLocks removes every git lock file in workspace's clone that git or jj could take
 // (GitLocksOf, which runs the layout guard and refuses a symlinked .git or .git/worktrees before
 // anything is removed): the ones under the clone's git directory, apart from its worktree
-// entries, and the ones under the clone's worktree entries for workspace, another workspace's
-// entry keeping its locks. Each removal is logged with the lock's path and age, and a lock it
-// cannot remove is an error naming it, which fails the provisioning. No entry whose gitdir names
-// the workspace (GitLocksOf's unswept) is a line saying why after the removals, and fails
-// nothing: the git directory's locks are gone, and every entry's are left where they are. A
-// workspace whose directory does not exist yet is no line at all: that is the disk of a first
-// attempt the kubelet retries, killed after it made the clone and before it added the workspace,
-// where unswept would say the workspace's .git cannot be read for no reason but that the
-// workspace is not made yet (the row above the last of gitWorktreeEntries' table).
+// entries, the ones under the clone's worktree entries for workspace, another workspace's entry
+// keeping its locks, and the clone's top-level packed-refs.new, which a git killed while it wrote
+// packed-refs leaves and which blocks every later write of packed-refs as a lock does. Each
+// removal is logged with the file's path and age, and a file it cannot remove is an error naming
+// it, which fails the provisioning. No entry whose gitdir names the workspace (GitLocksOf's
+// unswept) is a line saying why after the removals, and fails nothing: the git directory's locks
+// are gone, and every entry's are left where they are. A workspace whose directory does not exist
+// yet is no line at all: that is the disk of a first attempt the kubelet retries, killed after it
+// made the clone and before it added the workspace, where unswept would say the workspace's .git
+// cannot be read for no reason but that the workspace is not made yet (the row above the last of
+// gitWorktreeEntries' table).
 //
 // A lock some process still holds must never be removed: two writers would then replace one file.
 // This caller removes each lock unasked because no process of the issue can hold one yet: it is a
@@ -117,6 +136,51 @@ func RemoveStaleGitLocks(workspace Workspace, now time.Time, log func(string)) e
 		log(fmt.Sprintf("swept only the git directory of the workspace %s's clone: %v", workspace.Dir, unswept))
 	}
 	return nil
+}
+
+// PackRefsCommand is the command the roles container's launcher packs the loose refs under
+// refs/jj/ of workspace's clone with (internal/launcher's gitLockSweep, gitpack.go): args, the
+// arguments that follow the program, which is git; env, what git's environment adds to the
+// caller's; and dir, the directory git runs in, the clone. jj writes one loose keep ref per
+// commit and moves none of them, and on a slow volume a clone with thousands of loose refs makes
+// every full listing of its refs slow; one sorted packed-refs reads in one go.
+//
+// The arguments pin what the leak guard pins for its own git (internal/leakguard's gitPins):
+// core.hooksPath=/dev/null, since pack-refs runs the reference-transaction hook, which a role
+// can write, and core.fsmonitor=false. --include refs/jj/* is git's own pattern, one argument for
+// no shell to read, and it keeps every tag and every other ref loose as well: an --include
+// precludes the tags pack-refs packs by default, and the refs outside refs/jj are few and the ones
+// the roles move, each move a write of packed-refs.lock a pack would wait beside. env is
+// isolatedGitConfig, so neither the launcher's global configuration nor the system's is read; it
+// is a copy, the caller's to append to.
+//
+// It answers only once the layout guard has held the workspace and its clone to the directories
+// Location names (guardWorkspace, refuseSymlinkedLayout) and found the clone's .git a directory
+// that is no symlink, which git never creates (as GitLocksOf's walk refuses one,
+// gitWorktreeEntries): git follows --git-dir wherever it points, and a pack removes every loose
+// ref it packed. This is the only way to the command, for the reason GitLocksOf is the only way
+// to the walk, and the launcher asks here right before each start, so the guard holds the path at
+// that start and not only at its pass's walk. What is left open runs from this guard to git's own
+// opens, the limit GitLocksOf names.
+func PackRefsCommand(workspace Workspace) (args, env []string, dir string, err error) {
+	if workspace.Dir == "" || workspace.Clone == "" {
+		return nil, nil, "", errors.New("refusing to pack the refs of no workspace and clone: no layout guard can hold an empty path")
+	}
+	if _, err := guardWorkspace(workspace.Dir, workspace.Clone, false); err != nil {
+		return nil, nil, "", err
+	}
+	gitDir := filepath.Join(workspace.Clone, ".git")
+	info, err := os.Lstat(gitDir)
+	switch {
+	case err != nil:
+		return nil, nil, "", fmt.Errorf("refusing to pack the refs of %s: %w", workspace.Clone, err)
+	case info.Mode()&fs.ModeSymlink != 0:
+		return nil, nil, "", fmt.Errorf("refusing to pack the refs of %s: %s is a symlink, which git never creates", workspace.Clone, gitDir)
+	case !info.IsDir():
+		return nil, nil, "", fmt.Errorf("refusing to pack the refs of %s: %s is no directory", workspace.Clone, gitDir)
+	}
+	args = []string{"--git-dir=" + gitDir, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "pack-refs", "--include", "refs/jj/*"}
+	return args, slices.Clone(isolatedGitConfig), workspace.Clone, nil
 }
 
 // RemoveStaleCacheLocks removes every git lock file in the repository cache's bare repository

@@ -1,0 +1,296 @@
+package launcher
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
+)
+
+// The sweep's pack of the loose refs under refs/jj of the issue clone (INFRA-3873). jj writes one
+// keep ref under refs/jj/keep for each commit it makes and moves none of them, each a loose file
+// of its own, and on the pod's 9p volume every full listing of refs reads each such file: over
+// 4,625 of them one `git for-each-ref` took 0.31 to 0.60 s, and every role's git and jj list them.
+// One sorted packed-refs reads in one go. The pack is `git pack-refs --include refs/jj/*`
+// (workspace.PackRefsCommand), run inside the sweep's own pass (gitLockSweep.sweep): one clock,
+// one derivation of the clone, one layout guard, and no other pass while it runs.
+//
+// git writes the new packed-refs as packed-refs.new while it holds packed-refs.lock, renames it
+// over packed-refs, and deletes a loose ref only once packed-refs holds it, so a pack stopped at
+// any point leaves every ref readable at its commit. What a stopped pack can leave is its
+// packed-refs.lock, its packed-refs.new and the lock of a loose ref it was pruning, each of which
+// fails later writes of the roles' git and jj; the sweep's 15-minute rule would leave them that
+// long, so the pass that stopped the pack removes them itself (cleanUpAfter).
+
+// gitPackThreshold is the loose count under refs/jj at which a clock pass packs. It is in the
+// range Gitaly, GitLab's git service, packs at for a packed-refs of 100 kB to 1 MB, about 1,000 to
+// 10,000 refs (ShouldRepackReferences: max(16, log(packed size / 100) / log(1.15)) loose refs, 49
+// to 66 there). 64 loose refs list in about 8 ms on the pod's volume, and a pack of 64 beside
+// 4,625 packed ones took 0.061 s, well inside the 1 s git and jj wait for packed-refs.lock.
+const gitPackThreshold = 64
+
+// gitPackBound is how long a pack that is no part of the launcher's own first pass may run: a
+// clock pass's, and the one learn's pass runs inside a role start. A pack that hangs on the 9p
+// volume would otherwise hold packed-refs.lock, and the sweep's mu, for as long as it hangs. It is
+// the first pass's own bound, 30 s: the slowest measured pack, 4,625 loose refs in 9.0 s, packs
+// about 15,000 in it, and the clock keeps the count near gitPackThreshold.
+const gitPackBound = 30 * time.Second
+
+// gitPackMargin is how much older than the pack's start a file the pack left may look: file times
+// come from a coarse clock, which can date a file written just after the start a tick before it.
+const gitPackMargin = 2 * time.Second
+
+// gitPackEndBound is how long the cleanup after a pack the container's end stopped may take, so
+// the launcher's stop waits at most that long for it. A file it cannot decide in that time stays
+// for the next container's first pass, which removes every lock and packed-refs.new no process
+// holds, at any age.
+const gitPackEndBound = 5 * time.Second
+
+// gitPackSaid is how much of what a failed pack printed its line carries: the last 4 KiB, where
+// git's fatal line is.
+const gitPackSaid = 4 << 10
+
+// gitPassKind is which of the sweep's passes runs: the rule its locks are decided by, the count
+// it packs at, and the bound its pack runs under.
+type gitPassKind int
+
+const (
+	// clockPass is a pass of the sweep's clock: each lock by its three conditions, and a pack at
+	// gitPackThreshold loose refs, or at one after a pack that did not succeed, under a bound of
+	// its own (packBound).
+	clockPass gitPassKind = iota
+	// firstRulePass is a pass under the first pass's rule that is not the launcher's own first
+	// pass: learn's, inside the first role start that names the workspace, and a test's. It packs
+	// at one loose ref, under a bound of its own (packBound).
+	firstRulePass
+	// bootPass is the launcher's own first pass (serve), before it serves any role: the first
+	// pass's rule, a pack at one loose ref, and one bound over its locks and its pack (firstBound).
+	bootPass
+)
+
+// bounded is ctx bounded at d, the bound of a pass or of a pack: context.WithTimeout, or a test's
+// own end of it where expire is set.
+func (s *gitLockSweep) bounded(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if s.expire != nil {
+		return s.expire(ctx, d)
+	}
+	return context.WithTimeout(ctx, d)
+}
+
+// pack packs the loose refs under refs/jj of the clone where this pass asks for it, at the end of
+// a pass whose walk answered (sweep), with mu held: a pass under the first pass's rule at one loose
+// ref or more, "whatever their count", and a clock pass at gitPackThreshold, or at one after a
+// pack that did not succeed (packFailed). A pass with nothing loose starts no git and writes
+// nothing. ctx is the container's context; bounded is the pass's, which the launcher's own first
+// pass packs under (gitLockFirstPassBound), while every other pack gets a bound of its own,
+// packBound, from ctx. A pack whose bound has ended before it could start does not start, and is a
+// pack that did not succeed.
+//
+// The command is workspace.PackRefsCommand's, asked for right before the start, so the layout
+// guard holds the clone at that start; the program is the sweep's git. It starts through the
+// sweep's start, the launcher's pid guard (newGitLockSweep), in a process group of its own, whose
+// stop at its bound's end is SIGTERM to the group, then SIGKILL after procgroup.StopGrace where
+// the group is still there (procgroup.Configure): git removes its own locks on a SIGTERM, and
+// SIGKILL runs no handler.
+//
+// Each end writes a line, quoted as the sweep quotes its lines, since the clone's path is the
+// layout's and git's output names files a role wrote: a pack that lowered the count says by how
+// much and how long it took; one that exited 0 and left the count as it was (refs git does not
+// pack: a broken ref, a file that is no ref) says so once while that lasts (packSame); and every
+// pack that did not succeed says how, each time — it did not start, it exited non-zero (with the
+// end of what it printed), its bound or the container's end stopped it, or a signal the launcher
+// did not send ended it (the kernel's out-of-memory kill). Each of those sets packFailed, so the
+// next pass packs whatever the count, and a signal's end is followed by the removal of the files
+// that pack left (cleanUpAfter); an exit of 0 clears it.
+func (s *gitLockSweep) pack(ctx, bounded context.Context, kind gitPassKind) {
+	gitDir := filepath.Join(s.ws.Clone, ".git")
+	before := looseRefsUnder(filepath.Join(gitDir, "refs", "jj"))
+	if before == 0 || kind == clockPass && before < gitPackThreshold && !s.packFailed {
+		return
+	}
+	bound, packCtx := s.firstBound, bounded
+	if kind != bootPass {
+		var cancel context.CancelFunc
+		bound = s.packBound
+		packCtx, cancel = s.bounded(ctx, bound)
+		defer cancel()
+	}
+	failed := func(format string, args ...any) {
+		s.packFailed, s.packSame = true, false
+		s.log("launcher: the pack of the refs under refs/jj of the clone %q "+format, append([]any{s.ws.Clone}, args...)...)
+	}
+	if packCtx.Err() != nil {
+		why := fmt.Sprintf("its bound of %s ended before it", bound)
+		switch {
+		case ctx.Err() != nil:
+			why = "the container's end came before it"
+		case kind == bootPass:
+			why = fmt.Sprintf("the first pass's bound of %s ended before it", bound)
+		}
+		failed("did not start: %q", why)
+		return
+	}
+	args, env, dir, err := workspace.PackRefsCommand(s.ws)
+	if err != nil {
+		failed("did not start: %q", err.Error())
+		return
+	}
+	// What the cleanup after a stop reads ownership from (leftByPack): the moment of the start and
+	// packed-refs as it stood right before it.
+	started, packedBefore := s.now(), lstatOrNil(filepath.Join(gitDir, "packed-refs"))
+	cmd := exec.CommandContext(packCtx, s.git, args...)
+	cmd.Env, cmd.Dir = append(os.Environ(), env...), dir
+	var said bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &said, &said
+	killed := procgroup.Configure(cmd)
+	err = procgroup.Run(cmd, s.start)
+	took := s.now().Sub(started).Round(time.Millisecond)
+	ending := procgroup.Ended(err)
+	switch {
+	case killed() && ctx.Err() != nil:
+		failed("was stopped at the container's end (SIGTERM, then SIGKILL after %s), which ended it with %q", procgroup.StopGrace, ending)
+		s.cleanUpAfter(ctx, kind, true, gitDir, started, packedBefore)
+	case killed():
+		failed("was stopped at its bound of %s (SIGTERM, then SIGKILL after %s), which ended it with %q", bound, procgroup.StopGrace, ending)
+		s.cleanUpAfter(ctx, kind, false, gitDir, started, packedBefore)
+	case ending.Signal != "":
+		failed("was ended by a signal the launcher did not send: %q", ending.Signal)
+		s.cleanUpAfter(ctx, kind, false, gitDir, started, packedBefore)
+	case procgroup.Err(err) != nil:
+		failed("did not start: %q", err.Error())
+	case cmd.ProcessState.ExitCode() != 0:
+		tail, _ := redact.Tail(strings.TrimSpace(said.String()), gitPackSaid)
+		failed("exited %d: %q", cmd.ProcessState.ExitCode(), tail)
+	default:
+		s.packFailed = false
+		after := looseRefsUnder(filepath.Join(gitDir, "refs", "jj"))
+		if after < before {
+			s.packSame = false
+			s.log("launcher: packed the refs under refs/jj of the clone %q: %d loose before, %d after, in %s", s.ws.Clone, before, after, took)
+			return
+		}
+		if !s.packSame {
+			s.packSame = true
+			s.log("launcher: the pack of the refs under refs/jj of the clone %q exited 0 and left the count as it was: %d loose before, %d after, in %s; git packs no broken ref and no file that is no ref, and this is said once until a pack ends otherwise",
+				s.ws.Clone, before, after, took)
+		}
+	}
+}
+
+// cleanUpAfter removes the files a pack a signal ended left that no process holds (leftByPack),
+// with the sweep's own reads and lines and no age guard (decide with a guard of none): under the
+// first pass's rule at once, since no role runs, and at a clock pass after the second read
+// (recheck) finds the same file and no holder, since roles run. It runs under the container's
+// context, ctx, and not the pack's bound, which has ended and which decide would stop on at once.
+// A pack the container's end stopped (ended) is cleaned up by the clock pass's rule, since roles
+// can still be running while the container stops, under a context of its own bounded at
+// gitPackEndBound, so the launcher's stop waits at most that long. A /proc that cannot be read
+// removes nothing and writes the sweep's refusal line; packFailed stays set, so the next pass
+// packs and decides again, and every file left stays for decide's 15-minute rule.
+func (s *gitLockSweep) cleanUpAfter(ctx context.Context, kind gitPassKind, ended bool, gitDir string, started time.Time, packedBefore fs.FileInfo) {
+	left := leftByPack(gitDir, started, packedBefore)
+	if len(left) == 0 {
+		return
+	}
+	first := kind != clockPass
+	if ended {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), gitPackEndBound)
+		defer cancel()
+		first = false
+	}
+	if reason, _ := s.decide(ctx, first, 0, left); reason != "" {
+		s.refuse(reason)
+	}
+}
+
+// leftByPack is each file under gitDir that a pack started at started may have left, packedBefore
+// being packed-refs as it stood right before that start (nil where there was none).
+//
+// git holds packed-refs.lock with no open descriptor (git 2.47.3 refs/packed-backend.c,
+// packed_refs_lock: it closes the lockfile at once, since it writes the new content to
+// packed-refs.new), so the sweep's /proc read cannot tell a role's live packed-refs.lock from the
+// pack's, and ownership is read from packed-refs itself. packed-refs.lock and packed-refs.new are
+// the pack's when they are no older than its start less gitPackMargin, and packed-refs is as the
+// start found it or newer than the file. While the pack holds packed-refs.lock no other git can
+// take it or replace packed-refs, so an unchanged packed-refs is a pack that never let its lock
+// go; a packed-refs newer than the lock is the pack's own commit, a pack stopped between its
+// commit and its unlock (files_pack_refs: commit, then unlock, then prune). A packed-refs.lock
+// taken after the pack's commit and unlock is newer than packed-refs, a role's, and stays for
+// decide's 15-minute rule. Each lock under refs/jj no older than the start less the margin is the
+// pack's prune lock or a role's keep-ref lock, which jj holds for the length of one ref write,
+// and which the /proc read and a clock pass's second read keep.
+//
+// Two cases this misreads, each needing a pack its bound or another signal stopped: a role that
+// rewrote packed-refs between the read of packedBefore and the pack's own lock (the pack's lock
+// then stays 15 minutes), and a signal the launcher did not send ending the pack in its 1 s wait
+// for a role's lock that the role then holds past the second read.
+func leftByPack(gitDir string, started time.Time, packedBefore fs.FileInfo) []string {
+	since := started.Add(-gitPackMargin)
+	packed := lstatOrNil(filepath.Join(gitDir, "packed-refs"))
+	var left []string
+	for _, name := range []string{"packed-refs.lock", "packed-refs.new"} {
+		path := filepath.Join(gitDir, name)
+		info, err := os.Lstat(path)
+		if err != nil || info.IsDir() || info.ModTime().Before(since) {
+			continue
+		}
+		if samePackedRefs(packedBefore, packed) || packed != nil && packed.ModTime().After(info.ModTime()) {
+			left = append(left, path)
+		}
+	}
+	// A directory the walk cannot read holds nothing it answers, as a missing refs/jj holds
+	// nothing: what it leaves stays for decide's rule.
+	_ = filepath.WalkDir(filepath.Join(gitDir, "refs", "jj"), func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || !strings.HasSuffix(entry.Name(), ".lock") {
+			return nil
+		}
+		if info, err := entry.Info(); err == nil && !info.ModTime().Before(since) {
+			left = append(left, path)
+		}
+		return nil
+	})
+	return left
+}
+
+// samePackedRefs says packed-refs now is packed-refs as it was: the same file by device and inode,
+// size and mtime, or absent both times.
+func samePackedRefs(was, now fs.FileInfo) bool {
+	if was == nil || now == nil {
+		return was == nil && now == nil
+	}
+	return os.SameFile(was, now) && was.Size() == now.Size() && was.ModTime().Equal(now.ModTime())
+}
+
+// lstatOrNil is path's FileInfo, or nil where it cannot be read.
+func lstatOrNil(path string) fs.FileInfo {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil
+	}
+	return info
+}
+
+// looseRefsUnder is the count of loose refs under dir: each regular file whose name does not end
+// in .lock, read with filepath.WalkDir, which follows no symlink. A missing dir holds none, and a
+// directory the walk cannot read counts none: the count decides only whether a pass packs, and
+// git's own read of the refs is what packs them.
+func looseRefsUnder(dir string) int {
+	count := 0
+	_ = filepath.WalkDir(dir, func(_ string, entry fs.DirEntry, err error) error {
+		if err == nil && entry.Type().IsRegular() && !strings.HasSuffix(entry.Name(), ".lock") {
+			count++
+		}
+		return nil
+	})
+	return count
+}

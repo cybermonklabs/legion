@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -27,13 +28,17 @@ import (
 // the issue are running, so it decides each lock for itself rather than removing what it finds:
 // a lock some process still holds must never be removed, since two writers would then replace one
 // file. It runs only where that launcher is the container's first process, the one that sees
-// every process that may hold a lock (serveGitLockSweep).
+// every process that may hold a lock (serveGitLockSweep). Each of its passes also packs the loose
+// refs under refs/jj of the clone where their count asks for it (gitpack.go), since the pass
+// already holds the clone, its layout guard and its clock.
 
 // gitLockInterval is how often a pass runs. A minute is short against the hours a wedged clone
 // would otherwise cost the issue — nothing else removes such a lock while the pod runs — and long
 // against one pass, which walks the clone's git directory once and reads the container's /proc
 // only where that walk found a lock: once for the locks it found, and a second time on a clock
-// pass that reaches the recheck before it removes any of them (holders).
+// pass that reaches the recheck before it removes any of them (holders). It then counts the loose
+// refs under refs/jj, and packs them only at gitPackThreshold of them or after a pack that did not
+// succeed (gitpack.go), so most passes of a pod's life start no git at all.
 var gitLockInterval = time.Minute
 
 // gitLockGuard is the age under which a lock is kept: a lock younger than this is taken for one
@@ -77,18 +82,23 @@ var gitLockProc = "/proc"
 var gitLockServed = func(<-chan struct{}) {}
 
 // gitLockFirstPassBound is how long the launcher's first pass may spend between the locks it
-// decides. It exists for the reason testPGBound exists: the first pass runs before the launcher
-// serves any role, the daemon's boot timeout for a pod is 120 s by default, and a pass that goes
-// on and on must not take the pod's whole boot with it. A pod whose locks were left where they
-// are, with a line in the container's log, is better than a pod the daemon gives up on.
+// decides and on its pack of the loose refs under refs/jj. It exists for the reason testPGBound
+// exists: the first pass runs before the launcher serves any role, the daemon's boot timeout for
+// a pod is 120 s by default, and a pass that goes on and on must not take the pod's whole boot
+// with it. A pod whose locks were left where they are, or whose refs were left loose, with a line
+// in the container's log, is better than a pod the daemon gives up on.
 //
-// What it bounds is the loop over the locks, which is where a pass reads its context (decide).
-// The recheck wait between a clock pass's two reads is no part of it: a first pass decides every
-// lock where it stands (case first), leaves none for a second read and returns before that wait.
-// The walk of the clone (workspace.GitLocksOf), the walk of /proc, os.Lstat and os.Remove take no
-// context of their own, so a volume that hangs inside one of them holds the launcher's start for
-// as long as it hangs, and this bound does not cover that. The first pass is run in the
-// launcher's own goroutine all the same, rather than in one of its own the launcher stops
+// What it bounds is the loop over the locks, which is where a pass reads its context (decide),
+// and the pack that follows it in the same pass, which starts only while the bound has time left
+// and is stopped at its end (gitLockSweep.pack): a pack's git runs under this bound's context
+// itself. The recheck wait between a clock pass's two reads is no part of it: a first pass
+// decides every lock where it stands (case first), leaves none for a second read and returns
+// before that wait. The walk of the clone (workspace.GitLocksOf), the walk of /proc, the count of
+// refs/jj, os.Lstat and os.Remove take no context of their own, so a volume that hangs inside
+// one of them holds the launcher's start for as long as it hangs, and this bound does not cover
+// that. The removal of what a stopped pack left is no part of it either: it runs under the
+// container's context, after the bound has ended the pack (cleanUpAfter). The first pass is run
+// in the launcher's own goroutine all the same, rather than in one of its own the launcher stops
 // waiting for at the bound, because the first pass's rule — every lock no process holds goes,
 // whatever its age and with no second read — holds only while no process of the container can
 // hold a lock. A pass still walking the clone once the launcher serves its roles would sweep a
@@ -113,8 +123,18 @@ const gitLockFirstPassBound = 30 * time.Second
 // gave the sweep its workspace, and held in ws. log is the launcher's own log line,
 // roleLog.linef, which carries no role prefix: the sweep belongs to no role.
 //
-// mu serializes the passes and the learning, so the pod's roles never sweep one clone twice at
-// once and a role start that arrives while the first pass runs waits for it.
+// git, start, firstBound, packBound and expire are the pack's (gitpack.go): the program it runs,
+// "git" from the launcher's PATH, where a test puts a stand-in; the start it runs through, the
+// launcher's pid guard's, so PID 1's reaper leaves its exit to its own wait, which no default
+// stands in for (newGitLockSweep); the bound of the launcher's first pass and that of every other
+// pack, which a test shortens; and the clock that ends each bound, context.WithTimeout unless a
+// test ends it at a fact of its own. packFailed and packSame are what the pack remembers from one
+// pass to the next: the pack of the pass before did not succeed, so this one packs whatever the
+// count; and the pack before left the count as it was, whose line was written.
+//
+// mu serializes the passes, each with its pack, and the learning, so the pod's roles never sweep
+// or pack one clone twice at once and a role start that arrives while the first pass runs waits
+// for it.
 type gitLockSweep struct {
 	proc     string
 	guard    time.Duration
@@ -123,6 +143,16 @@ type gitLockSweep struct {
 	remove   func(string) error
 	now      func() time.Time
 	log      func(format string, args ...any)
+
+	git        string
+	start      procgroup.Starter
+	firstBound time.Duration
+	packBound  time.Duration
+	// expire makes the bound of the launcher's first pass and of every other pack, d from ctx
+	// (gitLockSweep.bounded): nil is context.WithTimeout's clock. Only a test sets it, to end a
+	// bound at a fact of a stand-in pack's run, which no load can move
+	// (testwait.StandInDeadline), as pluginGate.expire does in internal/daemon.
+	expire func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
 
 	// fromWorkDir says the launcher's own working directory gave the sweep its workspace. It is
 	// settled before the launcher serves any role and never written again, so learn reads it
@@ -180,6 +210,14 @@ type gitLockSweep struct {
 	// than once a minute for the pod's life. Only a pass that made every read it meant to and
 	// was not stopped forgets it (sweep), so a clone that breaks again is reported again.
 	refusal string
+	// packFailed says the last pack did not end with exit 0, or that a first pass's pack, which
+	// R2 asks for, did not happen because the pass was refused: the next pass that gets past the
+	// layout guard packs whatever the count (gitLockSweep.pack). It is false at the start.
+	packFailed bool
+	// packSame says the last pack exited 0 and left the count under refs/jj as it was, and wrote
+	// its line, so the next such pack writes none: refs git does not pack, a broken one or a file
+	// that is no ref, would otherwise be a line a minute for the pod's life.
+	packSame bool
 }
 
 // serveGitLockSweep is the pod's one sweep of the clone's stale git locks: it builds the sweep
@@ -193,7 +231,9 @@ type gitLockSweep struct {
 // anywhere else (by hand inside a role) sees that role's processes alone and would remove a lock
 // another role's git or jj holds. Any other launcher logs one line, sweeps nothing, and answers a
 // channel already closed. No manager then holds a sweep (manager.gitLocks), so a role start
-// learns nothing (learn) and starts its role on the clone as the clone stands.
+// learns nothing (learn) and starts its role on the clone as the clone stands. The sweep's pack
+// starts through the launcher's pid guard (pidGuard.starter), which every manager holds, so PID
+// 1's orphan reaper leaves the pack's exit to the pack's own wait.
 func serveGitLockSweep(ctx context.Context, managers []*manager) <-chan struct{} {
 	if !containerInit() {
 		managers[0].log.linef("launcher: git lock sweep: off reason=the launcher is pid %d, not the container's first process, so it cannot see every process that may hold a lock",
@@ -202,7 +242,7 @@ func serveGitLockSweep(ctx context.Context, managers []*manager) <-chan struct{}
 		close(done)
 		return done
 	}
-	sweep := newGitLockSweep(managers[0].log.linef)
+	sweep := newGitLockSweep(managers[0].log.linef, managers[0].guard.starter())
 	for _, m := range managers {
 		m.gitLocks = sweep
 	}
@@ -236,12 +276,19 @@ func serveGitLockSweep(ctx context.Context, managers []*manager) <-chan struct{}
 // /proc a test points the sweep at are read here, in the caller's own goroutine, and never inside
 // the ticker's: they are package variables, and a goroutine still reading one after the test
 // restored it is a data race the race detector fails the test for (serveTestPG reads its
-// interval the same way). The guard and the first pass's bound are constants nothing writes; a
-// test that varies the guard writes the sweep's own field.
-func newGitLockSweep(log func(format string, args ...any)) *gitLockSweep {
+// interval the same way). The guard and the two bounds of the pack, the first pass's and every
+// other pack's, are constants nothing writes; a test that varies one writes the sweep's own field.
+//
+// The pack's start is the caller's, start, and has no default: the launcher's is its pid guard's
+// (serveGitLockSweep) and a test's procgroup.NoReaper. A default here would be a start the
+// launcher's process reaches without having chosen it, which is what
+// TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt reads every start for
+// (procgroup.Starter). The pack's program is git from the launcher's PATH, the image's own.
+func newGitLockSweep(log func(format string, args ...any), start procgroup.Starter) *gitLockSweep {
 	s := &gitLockSweep{
 		proc: gitLockProc, guard: gitLockGuard, interval: gitLockInterval, recheck: gitLockRecheck,
 		remove: gitLockRemove, now: time.Now, log: log,
+		git: "git", start: start, firstBound: gitLockFirstPassBound, packBound: gitPackBound,
 	}
 	dir, err := os.Getwd()
 	if err != nil {
@@ -266,18 +313,20 @@ func newGitLockSweep(log func(format string, args ...any)) *gitLockSweep {
 //
 // The first pass is this call's, before the launcher serves any role: its rule is that no process
 // of the container can hold a lock yet, which holds only while that is true. It runs under
-// gitLockFirstPassBound, which ends it between two of the clone's locks rather than inside a
-// syscall the kernel owns, and which covers that much of a pass and no more
-// (gitLockFirstPassBound). A pass the bound stopped writes one line and the launcher goes on to
-// serve its roles; a pass that took longer than the bound and finished all the same writes
-// nothing, since it left nothing undecided.
+// firstBound (gitLockFirstPassBound), which ends it between two of the clone's locks rather than
+// inside a syscall the kernel owns, stops its pack at the same moment (gitLockSweep.pack), and
+// covers that much of a pass and no more (gitLockFirstPassBound). A pass the bound stopped with
+// locks undecided writes one line and the launcher goes on to serve its roles; a pass that took
+// longer than the bound and finished all the same writes nothing, since it left nothing
+// undecided. A pack the bound stopped writes a line of its own (pack) and not this one, which is
+// the lock loop's: the pass left no lock undecided for it.
 func (s *gitLockSweep) serve(ctx context.Context) <-chan struct{} {
 	interval := s.interval
-	bounded, cancel := context.WithTimeout(ctx, gitLockFirstPassBound)
-	stopped := s.pass(bounded, true)
-	cancel()
+	s.mu.Lock()
+	stopped := s.sweep(ctx, bootPass)
+	s.mu.Unlock()
 	if stopped && ctx.Err() == nil {
-		s.log("launcher: the git lock sweep's first pass stopped at its bound of %s with locks it had not decided; the launcher serves its roles", gitLockFirstPassBound)
+		s.log("launcher: the git lock sweep's first pass stopped at its bound of %s with locks it had not decided; the launcher serves its roles", s.firstBound)
 	}
 	done := make(chan struct{})
 	go func() {
@@ -305,7 +354,8 @@ func (s *gitLockSweep) serve(ctx context.Context) <-chan struct{} {
 //
 // This pass carries no gitLockFirstPassBound: that bound is the pod's boot, which the launcher's
 // own first pass runs inside, and this one runs inside a role's start instead. It runs under the
-// container's context, so the container's stop ends it.
+// container's context, so the container's stop ends it, and its pack under a bound of its own
+// (gitPackBound), so a pack that hangs holds the start, and mu, no longer than that.
 //
 // A nil sweep learns nothing and sweeps nothing, and the start goes on over the clone as it
 // stands, which is what a launcher that runs no sweep must do: a manager built without one is a
@@ -313,12 +363,12 @@ func (s *gitLockSweep) serve(ctx context.Context) <-chan struct{} {
 // not the container's first process runs none (serveGitLockSweep).
 //
 // A sweep the launcher's own working directory gave its workspace learns nothing either, and
-// answers so before it takes mu: mu is held for a whole pass, the recheck wait inside it, and in
-// the ordinary pod — where that working directory is the issue's workspace — a start would
-// otherwise wait a pass out to find there was nothing to learn. fromWorkDir is settled before any
-// role is served and never written again, so reading it unlocked races nothing, and the locked
-// body it skips provably does nothing: newGitLockSweep sets learned wherever it sets fromWorkDir,
-// and learned is what that body tests.
+// answers so before it takes mu: mu is held for a whole pass, the recheck wait and the pack
+// inside it, and in the ordinary pod — where that working directory is the issue's workspace — a
+// start would otherwise wait a pass out, a pack of up to gitPackBound among it, to find there was
+// nothing to learn. fromWorkDir is settled before any role is served and never written again, so
+// reading it unlocked races nothing, and the locked body it skips provably does nothing:
+// newGitLockSweep sets learned wherever it sets fromWorkDir, and learned is what that body tests.
 //
 // The clone is derived here, once, from the workspace's own path (workspace.WorkspaceOf), and
 // the workspace's files are not read for it at all, which is what makes the moment this runs no
@@ -347,26 +397,43 @@ func (s *gitLockSweep) learn(ctx context.Context, dir string) {
 	}
 	s.ws = ws
 	s.log("launcher: the git lock sweep works the workspace %q, which the first role start named, and its clone %q", dir, ws.Clone)
-	s.sweep(ctx, true)
+	s.sweep(ctx, firstRulePass)
 }
 
-// pass runs one pass of the sweep: the launcher's first (first), which removes every lock no
-// process holds, or a clock pass, which decides each lock by its three conditions. It answers
-// what sweep answers, whether the pass stopped on ctx with locks left undecided.
+// pass runs one pass of the sweep: one under the first pass's rule (first), which removes every
+// lock no process holds, or a clock pass, which decides each lock by its three conditions; its
+// pack runs under a bound of its own (gitPackBound). The launcher's own first pass, whose pack
+// runs under that pass's bound, is serve's. It answers what sweep answers, whether the pass
+// stopped on ctx with locks left undecided.
 func (s *gitLockSweep) pass(ctx context.Context, first bool) bool {
+	kind := clockPass
+	if first {
+		kind = firstRulePass
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.sweep(ctx, first)
+	return s.sweep(ctx, kind)
 }
 
 // sweep is one pass with the lock held, and answers whether the pass stopped on ctx with locks
-// left undecided, which is what the launcher's first pass reads its bound from (serve).
+// left undecided, which is what the launcher's first pass reads its bound from (serve). kind is
+// which pass it is (gitPassKind): a clock pass, or one under the first pass's rule, the
+// launcher's own first pass among them, which alone decides its locks, and packs, under one bound
+// of its own (firstBound), made here before the walk. ctx is the container's context in every
+// case, which the pack's cleanup runs under (gitLockSweep.pack).
 //
 // A pass that cannot list the clone's locks or read the container's processes writes one line and
 // ends there; it fails nothing, since this runs in PID 1 of the container and a launcher that
 // failed its container would cost the issue every role it serves. A sweep with no workspace has
 // nothing to sweep and ends here without a line: either it never learned a workspace, or the one
 // derivation it made failed and wrote its reason where it was made (newGitLockSweep, learn).
+//
+// The pack of the loose refs under refs/jj runs after the locks are decided, in the same pass and
+// under mu, and only where the walk answered without an error: the walk is the layout guard, so a
+// pass it refused starts no git. Such a pass under the first pass's rule is a pack R2 asks for
+// that did not happen, so it sets packFailed and the next pass that gets past the guard packs
+// whatever the count; a refused clock pass leaves packFailed as it was. A pass whose /proc read
+// failed still packs: the pack reads no lock, and its own cleanup reads /proc again.
 //
 // A pass that found no worktree entry whose gitdir names this workspace (workspace.GitLocksOf's
 // unswept, one of the cases of internal/workspace's gitWorktreeEntries table) decides the locks
@@ -382,16 +449,26 @@ func (s *gitLockSweep) pass(ctx context.Context, first bool) bool {
 // reason once, rather than once a minute for the pod's life — would hold for no pass at all. A
 // reason that ends is therefore forgotten by the first pass that finds an own entry, and written
 // again if it comes back.
-func (s *gitLockSweep) sweep(ctx context.Context, first bool) bool {
+func (s *gitLockSweep) sweep(ctx context.Context, kind gitPassKind) bool {
 	if s.ws.Dir == "" {
 		return false
+	}
+	first := kind != clockPass
+	bounded := ctx
+	if kind == bootPass {
+		var cancel context.CancelFunc
+		bounded, cancel = s.bounded(ctx, s.firstBound)
+		defer cancel()
 	}
 	paths, unswept, err := workspace.GitLocksOf(s.ws)
 	if err != nil {
 		s.refuse(fmt.Sprintf("the clone of %s: %v", s.ws.Dir, err))
+		if first {
+			s.packFailed = true
+		}
 		return false
 	}
-	reason, stopped := s.decide(ctx, first, paths)
+	reason, stopped := s.decide(bounded, first, s.guard, paths)
 	switch {
 	case reason != "":
 		s.refuse(reason)
@@ -400,6 +477,7 @@ func (s *gitLockSweep) sweep(ctx context.Context, first bool) bool {
 	case !stopped:
 		s.refusal = ""
 	}
+	s.pack(ctx, bounded, kind)
 	return stopped
 }
 
@@ -408,7 +486,12 @@ func (s *gitLockSweep) sweep(ctx context.Context, first bool) bool {
 // The clock is read once, so every line of one pass dates the locks it found from the same
 // instant. No lock at all is no line: a pass a minute for a pod's life has nothing to say about a
 // clone nobody wedged.
-func (s *gitLockSweep) decide(ctx context.Context, first bool, paths []string) (string, bool) {
+//
+// guard is the age under which a clock pass keeps a lock whatever /proc said: the sweep's own for
+// the locks the walk listed, and none (0) for the files a stopped pack left (cleanUpAfter), which
+// a clock pass removes after the second read alone. It is one body for both, so the two removals
+// read /proc, recheck and write their lines the same way.
+func (s *gitLockSweep) decide(ctx context.Context, first bool, guard time.Duration, paths []string) (string, bool) {
 	if len(paths) == 0 {
 		return "", false
 	}
@@ -434,8 +517,8 @@ func (s *gitLockSweep) decide(ctx context.Context, first bool, paths []string) (
 			s.kept(lock, now, why)
 		case first:
 			s.removed(lock, now)
-		case now.Sub(lock.info.ModTime()) < s.guard:
-			s.kept(lock, now, fmt.Sprintf("it is younger than the %s guard", s.guard))
+		case guard > 0 && now.Sub(lock.info.ModTime()) < guard:
+			s.kept(lock, now, fmt.Sprintf("it is younger than the %s guard", guard))
 		default:
 			again = append(again, lock)
 		}
