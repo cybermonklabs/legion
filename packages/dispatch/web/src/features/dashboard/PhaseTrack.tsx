@@ -25,12 +25,13 @@ export function PhaseTrack({
   handoffs,
   legion,
 }: {
-  handoffs: readonly Pick<HandoffSummary, "phase">[] | undefined;
+  handoffs: readonly Pick<HandoffSummary, "created_at" | "id" | "phase" | "version">[] | undefined;
   legion: LegionIssueResponse | undefined;
 }): ReactNode {
   const track = phaseTrack(legion);
   if (track === undefined) return null;
-  const rounds: Readonly<Partial<Record<TrackStep, number>>> = roundCounts(handoffs);
+  const rounds: Readonly<Partial<Record<TrackStep, { count: number; latestId: string }>>> =
+    roundCounts(handoffs);
   return (
     <section aria-label={DASHBOARD_WORDS.parts.phase} className="space-y-2">
       <h2
@@ -43,7 +44,7 @@ export function PhaseTrack({
         <ol className="flex flex-wrap gap-1.5">
           {TRACK_STEPS.map((step) => {
             const marked = track.marked === step;
-            const count = rounds[step];
+            const count = rounds[step]?.count;
             return (
               <li
                 aria-current={marked ? "step" : undefined}
