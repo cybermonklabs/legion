@@ -330,9 +330,10 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // the rows the release before cannot decode and keeps every other. Block B leaves the store exactly
 // as the release before migrated it, which is the store that release boots on: each column,
 // constraint, function, index and version recorded. The release before applies every embedded
-// migration but this one. So the check the release before leaves on the outbox is the removal of the
-// merge holds' of 20261129041016, which block B puts back whole, and a difference is what the block
-// leaves of this migration, or what it takes of the release before.
+// migration but this one and the merged-new-work one above it, whose way back runs first and which
+// changes this migration's table of defects. So the check the release before leaves on the outbox
+// is the removal of the merge holds' of 20261129041016, which block B puts back whole, and a
+// difference is what the block leaves of this migration, or what it takes of the release before.
 //
 // The negative control is block B without its drop of pending_task_deliveries.start_at: the store
 // then holds that column besides the release before's.
@@ -342,6 +343,9 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
+	if _, err := conn.run(t, wayBackOf(t, mergedNewWorkVersion, mergedNewWorkRelease), ""); err != nil {
+		t.Fatalf("run the way back of %s, which runs before this one: %v", mergedNewWorkRelease, err)
+	}
 
 	notices, err := conn.run(t, blockA, "ACME")
 	if err != nil {
@@ -369,7 +373,7 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	}
 
 	before := emptyStore(t)
-	migrateAllBut(t, before, doneByChecksVersion)
+	migrateAllBut(t, before, doneByChecksVersion, mergedNewWorkVersion)
 	if got, want := schemaShape(t, store), schemaShape(t, before); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the store after the way back is not the store the release before migrated:\nit holds besides: %q\nit lacks: %q", extra, missing)
@@ -470,7 +474,7 @@ func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
 	t.Parallel()
 	fresh := migratedStore(t)
 	upgraded := emptyStore(t)
-	migrateAllBut(t, upgraded, doneByChecksVersion)
+	migrateAllBut(t, upgraded, doneByChecksVersion, mergedNewWorkVersion)
 	if _, err := upgraded.Migrate(t.Context()); err != nil {
 		t.Fatalf("upgrade the database main migrated: %v", err)
 	}
@@ -515,7 +519,7 @@ func TestAKindListWithoutTheKindOfAWaitingRowFailsItsMigration(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := emptyStore(t)
-			migrateAllBut(t, store, doneByChecksVersion)
+			migrateAllBut(t, store, doneByChecksVersion, mergedNewWorkVersion)
 			if tc.waiting {
 				if err := queueRowOfKind(store, "retro_bound"); err != nil {
 					t.Fatalf("queue the waiting retro_bound row: %v", err)

@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  The daemon's schema takes the shape an issue's next change after a merged close reads, which
+  changes no behaviour on its own: no code of this release reads or writes it. Store migration
+  `20261130081102_merged_new_work` adds the defect kind `request`, the reason of a next change
+  asked for on a closed issue whose work merged; the outbox kind `merge_read`, the read of whether
+  such an issue's work merged where the record shows no merge that proves it; and the column
+  `issues.never_merged_confirmed`, false on every issue the upgrade finds. docs/kubernetes.md gives
+  its way back, under "Rolling back the release that adds the request kind, the merge read kind and
+  the never-merged column".
+time: 2026-11-30T21:45:32Z
+custom:
+    Issue: schema-merged-new-work
