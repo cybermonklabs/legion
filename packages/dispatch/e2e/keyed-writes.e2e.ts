@@ -748,7 +748,7 @@ test("a retried upload survives a reload with its file @webkit @firefox", async 
     // both windows the product closes are held open at once: the one at the press
     // (`Writes.run`) and the one at the Retry (`Writes.retry`). The delay is paid by each of
     // the three loads, and by the resumed read after the last of them, which the 10 s bound
-    // below absorbs; the row runs in 10 to 12 s (2026-11-22) against the suite's 60 s budget.
+    // below absorbs; the row runs in 10 to 12 s against the suite's 60 s budget.
     //
     // What the hook needs to be true is not in this file: that `kept-files.ts` opens the
     // database by that name and sets its handler by assignment (`request.onsuccess = …`).

@@ -14,8 +14,6 @@ function headingAtReach(eventAt: number, seededAt: number): string {
 }
 
 describe("a visual seed keeps its day headings on the day it was written", () => {
-  // Run 44641726709 (job 135974266127): its reverse-order seed was written at 23:59:46Z, and its
-  // priority and issue-activity shots each read the seed's own events under "Yesterday".
   test("the seed of run 44641726709 is written again after its midnight", () => {
     const startedAt = at("2026-11-19T23:59:40Z");
     const seededAt = at("2026-11-19T23:59:46Z");

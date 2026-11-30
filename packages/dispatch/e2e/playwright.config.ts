@@ -868,13 +868,12 @@ export default defineConfig({
     // trace is recorded on every first attempt and kept for the few that fail, so
     // what recording costs, every row pays, and the shard machines are CPU-bound, so that CPU is
     // the lane's machine time. The screencast: inbox.e2e.ts's 28 rows in the chromium project, on
-    // one worker in an issue pod at a8a344b7 (dispatch://INFRA-1109/artifact/measurement-md),
-    // took 450 s with the screencast, 379 s without it and 357 s with no trace at all, and the
-    // browser's CPU went from 73 s to 31 s, Playwright's own processes from 83 s to 55 s. The DOM
-    // snapshots: the 46 rows of inbox.e2e.ts, board.e2e.ts and issue-page-q.e2e.ts in the
-    // chromium project, on 3 workers on the tree of 1fe87cb2, took 145.8 s and 157.0 s of row
-    // time, summed over the rows, in two rounds with the snapshots, and 138.4 s and 139.1 s
-    // without them (dispatch://INFRA-1109/artifact/r24-cost-diagnosis-tgz).
+    // one worker in an issue pod at a8a344b7, took 450 s with the screencast, 379 s without it and
+    // 357 s with no trace at all, and the browser's CPU went from 73 s to 31 s, Playwright's own
+    // processes from 83 s to 55 s. The DOM snapshots: the 46 rows of inbox.e2e.ts, board.e2e.ts and
+    // issue-page-q.e2e.ts in the chromium project, on 3 workers on the tree of 1fe87cb2, took
+    // 145.8 s and 157.0 s of row time, summed over the rows, in two rounds with the snapshots, and
+    // 138.4 s and 139.1 s without them.
     //
     // Playwright 1.64.1 applies one `snapshots` value to every attempt it records, so recording
     // DOM snapshots on a retry alone would take a fixture of our own, and the suite has none. A
@@ -885,12 +884,11 @@ export default defineConfig({
     // (node_modules/.bun/playwright@1.64.1/node_modules/playwright/lib/common/index.js:583-585).
     //
     // Recording every first attempt leaves each worker's trace files in its artifacts directory
-    // (`<outputDir>/.playwright-artifacts-<n>/traces`) until the worker exits: about 5,500 files
-    // after a hundred rows while the traces held the screencast's frames, and fewer since
-    // `screenshots: false` left them none. Playwright 1.64.1's runner removed them before it let the
-    // worker's stop end, and timed that wait by heartbeats of a worker that had already exited, so
-    // a slow disk printed "worker-<n> process did not exit within 300000ms after stop" for a
-    // worker that had exited. patches/playwright@1.64.1.patch removes them in the background
+    // (`<outputDir>/.playwright-artifacts-<n>/traces`) until the worker exits, with no screencast
+    // frames among them (`screenshots: false`). Playwright 1.64.1's runner removed them before it
+    // let the worker's stop end, and timed that wait by heartbeats of a worker that had already
+    // exited, so a slow disk printed "worker-<n> process did not exit within 300000ms after stop"
+    // for a worker that had exited. patches/playwright@1.64.1.patch removes them in the background
     // instead, and e2e/__tests__/playwright-worker-exit.test.ts holds that.
     trace: {
       mode: "retain-on-first-failure",

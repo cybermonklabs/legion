@@ -192,8 +192,8 @@ async function openInApp(page: Page, key: string): Promise<void> {
 // `packages/dispatch/AGENTS.md` tags `@phone` for: the header's height limit there, the 24 px
 // targets, the page no wider than the window, the navigation's control first on row one and the
 // dialog it opens, and the 44 px buttons and 16 px type of the dialog a header control opens.
-// SLOW(>=2s): 27.6 s on chromium and 11.4 s on iphone (one worker on the two CPUs of the
-// INFRA-1109 pod, at 19112b9c): ten loads of the issue and two resizes on
+// SLOW(>=2s): 27.6 s on chromium and 11.4 s on iphone (one worker on the two CPUs of an issue
+// pod, at 19112b9c): ten loads of the issue and two resizes on
 // chromium, five loads on iphone, and at each of its widths every part of the header read whole
 // and Details opened and closed three times.
 test("the header holds its list and its limits at every width @phone", async ({ browser }) => {
@@ -844,8 +844,8 @@ test("the approval entries stay in the header and read the document each step ap
 // in the fallback, as row (1) reads it in the face, a layout claim "Phone acceptance" in
 // `packages/dispatch/AGENTS.md` tags `@phone` for: the header's height limit and the 24 px
 // targets at 390 px, and the page no wider than the window at 390 and 320 px.
-// SLOW(>=2s): 18.9 s on chromium and 19.8 s on iphone (one worker on the two CPUs of the
-// INFRA-1109 pod, at 19112b9c): ten loads of the issue in two signed-in
+// SLOW(>=2s): 18.9 s on chromium and 19.8 s on iphone (one worker on the two CPUs of an issue
+// pod, at 19112b9c): ten loads of the issue in two signed-in
 // contexts, each waiting for the typeface to load or fail, two resizes, and the header's limits
 // measured at twelve widths.
 test("the header holds its limits when the typeface does not load @phone", async ({ browser }) => {
@@ -1268,8 +1268,8 @@ test("a press on the status straight out of the title's editor lands on the stat
 // `packages/dispatch/AGENTS.md` tags `@phone` for. A tap's mouse events come after its touch
 // events: the order `IssueTitleRow.tsx` holds the title's height by until the press is
 // delivered, at 390 px.
-// SLOW(>=2s): 20.4 s on chromium and 11.9 s on iphone (one worker on the two CPUs of the
-// INFRA-1109 pod, at 16b96e0b): at each width both titles built a word at a time in one page
+// SLOW(>=2s): 20.4 s on chromium and 11.9 s on iphone (one worker on the two CPUs of an issue
+// pod, at 16b96e0b): at each width both titles built a word at a time in one page
 // function, then for each two loads of the issue and the presses out of its edit: nine loads and
 // a resize on chromium, five loads on iphone.
 test("the press that ends a title edit reaches the control under it @phone", async ({
@@ -1363,7 +1363,7 @@ test("the press that ends a title edit reaches the control under it @phone", asy
 // a key ends finds the press under way, and a title of three lines stays drawn whole at 1440 px
 // instead of clamped to two. A drag of selected words is a press of the mouse, so the row runs at
 // the desktop width and on no phone.
-// SLOW(>=2s): 6.5 s (one worker on the two CPUs of the INFRA-1109 pod, at 16b96e0b): two loads, a
+// SLOW(>=2s): 6.5 s (one worker on the two CPUs of an issue pod, at 16b96e0b): two loads, a
 // three-line title built a word at a time in one page function, and a drag of the selected words
 // in eight steps, polled until its dragend and the title's clamp.
 test("the title is clamped again after a key ends an edit whose words the reader dragged", async ({

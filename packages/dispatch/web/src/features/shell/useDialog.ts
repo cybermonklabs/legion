@@ -283,8 +283,8 @@ export function useDialog<T extends HTMLElement>({
   // The focus moves in the commit that opens the dialog, before the browser handles another
   // event, so no key typed straight after the press that opened it reaches the control that
   // opened it: a Space on Approve, behind Request changes that Shift+R opens from it, would
-  // approve the document (in CI a space typed 32 ms after Shift+R did). Where it moves turns on
-  // what the dialog names as the control it opens on (`initialFocusRef`):
+  // approve the document. Where it moves turns on what the dialog names as the control it opens
+  // on (`initialFocusRef`):
   // - A named text field (`isTextField`) takes the focus at once. It is the control the dialog is
   //   for the reader to type into first - the search bar's box, the list of keys' filter, Create
   //   issue's title, Request changes' reason - so the keys typed straight after opening are text

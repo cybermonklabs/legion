@@ -526,14 +526,10 @@ export function historyDaysNotOpen(page: Page): Promise<string[]> {
 export interface StepsReads {
   /** Whether read `index` has its answer. */
   answered(index: number): boolean;
-  /** When read `index` was answered, by the row's clock, or undefined while it is out. */
-  answeredAt(index: number): number | undefined;
   /** Whether no read is out and none has been sent or answered for the last `ms`. */
   quietFor(ms: number): boolean;
   /** How many reads the page has sent. */
   sent(): number;
-  /** When read `index` was sent, by the row's clock. */
-  sentAt(index: number): number | undefined;
 }
 
 /** Watches the page's reads of issue `key`'s steps (`GET /api/v1/issues/<key>/steps`) from the
@@ -541,14 +537,10 @@ export interface StepsReads {
  *  as answered, as one with a status does: either way it is no longer out. */
 export function watchStepsReads(page: Page, key: string): StepsReads {
   const path = `/api/v1/issues/${key}/steps`;
-  const reads: {
-    answeredAt: number | undefined;
-    readonly request: Request;
-    readonly sentAt: number;
-  }[] = [];
+  const reads: { answeredAt: number | undefined; readonly request: Request }[] = [];
   page.on("request", (request) => {
     if (request.method() === "GET" && new URL(request.url()).pathname === path) {
-      reads.push({ answeredAt: undefined, request, sentAt: Date.now() });
+      reads.push({ answeredAt: undefined, request });
     }
   });
   const answer = (request: Request) => {
@@ -559,11 +551,9 @@ export function watchStepsReads(page: Page, key: string): StepsReads {
   page.on("requestfailed", answer);
   return {
     answered: (index) => reads[index]?.answeredAt !== undefined,
-    answeredAt: (index) => reads[index]?.answeredAt,
     quietFor: (ms) =>
       reads.every((read) => read.answeredAt !== undefined && Date.now() - read.answeredAt >= ms),
     sent: () => reads.length,
-    sentAt: (index) => reads[index]?.sentAt,
   };
 }
 

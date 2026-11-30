@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { focusableIn } from "../../components/focus-place";
 import { dangerText, secondaryButtonCompact, textSecondaryOnSurface } from "../../theme/classes";
 import { useWriteSelection, useWrites, type Write } from "./write-store";
 
@@ -24,9 +25,7 @@ function nextControlAfterDiscard(button: HTMLButtonElement): HTMLElement | null 
   if (sibling !== undefined) return sibling;
   const scope = section.parentElement?.closest("main") ?? section.parentElement;
   if (scope === null) return null;
-  const controls = [
-    ...scope.querySelectorAll<HTMLElement>("a[href], button:not([disabled])"),
-  ].filter((control) => !section.contains(control));
+  const controls = focusableIn(scope).filter((control) => !section.contains(control));
   const after = controls.find(
     (control) => (section.compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
   );

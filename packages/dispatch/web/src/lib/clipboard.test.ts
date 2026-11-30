@@ -63,9 +63,7 @@ test("a reader who moves to a field before the clipboard refuses keeps the focus
 // focus and the page's selection, and leaving the page drops the focus to the body. The copy then
 // gives both back: the focus to the control that asked for the copy, and the reader's selection
 // to the words it held, so a keyboard reader's next key acts where they were. Chromium does what
-// the mock below does (INFRA-1109's tester read it on a page with a focused Copy button, a field's
-// caret and a selection of words: after the fallback the focus was on the body and the selection
-// empty).
+// the mock below does.
 test("a copy through the fallback gives the focus back to the control that asked for it and the selection back to the reader", async () => {
   const originalClipboard = navigator.clipboard;
   const originalExecCommand = document.execCommand;
@@ -117,10 +115,10 @@ test("a copy through the fallback gives the focus back to the control that asked
   }
 });
 
-// The tester's third starting state: a field held the focus, its caret after the second letter,
-// when the clipboard refused and the reader had not acted. The fallback's text box takes the focus
-// and the page's selection, and the copy gives the field back its focus and its caret, so the
-// reader's next key types where they left off.
+// A field holds the focus, its caret after the second letter, when the clipboard refuses and the
+// reader has not acted. The fallback's text box takes the focus and the page's selection, and the
+// copy gives the field back its focus and its caret, so the reader's next key types where they
+// left off.
 test("a copy through the fallback gives a field that held the focus its focus and its caret back", async () => {
   const originalClipboard = navigator.clipboard;
   const originalExecCommand = document.execCommand;

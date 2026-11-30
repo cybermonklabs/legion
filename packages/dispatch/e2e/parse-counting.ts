@@ -120,13 +120,16 @@ async function fetchCounted(route: Route): Promise<CountedAsset> {
 /**
  * The rewrite of what `route` asks for: the one kept for an `/assets/` file fetched before, else
  * a fetch of its own, which an `/assets/` file keeps. A fetch that fails, or an answer other than
- * 200, is not the file, so it is not kept: the next request for that file fetches it again.
+ * 200, is not the file, so it is not kept: the next request for that file fetches it again. A
+ * kept fetch goes through the route of the context that asked for the file first, and fails
+ * where that context closes before the answer; each route that took the kept fetch then fetches
+ * the file for itself, unkept, rather than fail with the context that closed.
  */
 function countedAsset(route: Route): Promise<CountedAsset> {
   const url = route.request().url();
   const kept = countedAssets.get(url);
   if (kept !== undefined) {
-    return kept;
+    return kept.catch(() => fetchCounted(route));
   }
   const asset = fetchCounted(route);
   if (new URL(url).pathname.startsWith("/assets/")) {

@@ -121,9 +121,7 @@ function ApproveOrRequestChanges({ onApprove }: { onApprove: () => void }): Reac
 }
 
 // The dialog takes the focus in the commit that opens it, so the keys typed straight after the
-// press that opened it are its own. A key that still reached the opener pressed it: in CI a space
-// typed into Request changes, 32 ms after Shift+R on Approve had opened it, pressed Approve and
-// approved the request instead.
+// press that opened it are its own. A key that still reached the opener pressed it.
 test("keys typed straight after a dialog opens land in its initial focus and none in its opener", async () => {
   // No wait between two keys, so Shift+R and the keys after it run in one task; and no frame
   // runs, so nothing a frame would do has happened by the time they are typed.

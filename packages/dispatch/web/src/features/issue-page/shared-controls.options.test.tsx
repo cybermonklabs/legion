@@ -5369,7 +5369,7 @@ test("a copy leaves a focus the reader moved elsewhere where it is", async () =>
 // on, which takes no focus. Inside `NoTooltips` the copy then gives the focus back to its button,
 // the last element the focus held since the press that is still on the page; `returnFocus` is
 // what does it, once the copy settles. Outside `NoTooltips` the press records nothing and the
-// focus stays on the body, as on `main`.
+// focus stays on the body.
 test("inside NoTooltips a copy whose reader's new focus left the page while the copy was out gives the focus back to its button", async () => {
   const user = userEvent.setup();
   // A browser's `focus()` on the body, which is no focusable area, does nothing; happy-dom's
