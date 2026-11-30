@@ -657,8 +657,9 @@ get "/api/v1/references?from=$(q "$reply_ref")"
 want_status 200 R12 "?from=<reply> answers"
 expect R12 "?from=<reply>'s replies_to node is the comment as its own reference reads it" \
   "[$node]" "$defs"'[.edges[] | select(.kind == "replies_to") | .node | same]'
-# A session has no reference of its own to read it by: the edge's other end carries the facts
-# its row in the node and tuple store records, its maker and making time and no parent.
+# A session's own reference, dispatch://agent/<session id>, names no node the reference graph
+# holds (refs.TargetOf), so /api/v1/references refuses it: the check reads the session as the
+# other end of the ask's followed_by edge.
 get "/api/v1/references?from=$(q "$ask_ref")&kind=followed_by"
 want_status 200 R12 "?from=<ask>&kind=followed_by answers"
 expect R12 "the session following the ask carries its store row's facts: made by itself, no parent" \
