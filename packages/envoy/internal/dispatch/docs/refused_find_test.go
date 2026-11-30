@@ -14,8 +14,10 @@ import (
 type refusedFindCase struct {
 	shape, name, markdown, op, find string
 	occurrence                      *int
-	// with is what a replace writes, NEW where the row names none.
+	// with is what a replace writes: NEW where the row names none, and nothing where empty says so.
 	with string
+	// empty says the replace's with is empty, which writes no text.
+	empty bool
 	// takes is the document a find that is taken leaves; refusal is the refusal's whole text
 	// after the operation's index, and leaves the document the find it names leaves, "" where
 	// it names none.
@@ -388,6 +390,12 @@ func refusedFindCases() []refusedFindCase {
 				`where markdown cannot write the bold span's delimiters; move that space out of the bold span`,
 		},
 		{
+			// The with writes its first character bold, so the part the find leaves joins it and
+			// the bold span stays whole.
+			shape: "a bold span's end, spelled", name: "cut after a space, with written bold", markdown: "Intro **Sami said bold** now.\n", op: "replace",
+			find: "**bold** now", with: "**X** later", takes: "Intro **Sami said X** later.\n",
+		},
+		{
 			shape: "a bold span's start, spelled", name: "cut before a space", markdown: "Then **Sami said bold**.\n", op: "replace", find: "Then **Sami**",
 			refusal: `find "Then **Sami**" crosses the edge of the bold span "Sami said bold": it covers text inside the bold span and text outside it, and ` +
 				`the part of the bold span it leaves, " said bold", would meet the text written over it at a space, ` +
@@ -418,6 +426,54 @@ func refusedFindCases() []refusedFindCase {
 			refusal: `find "**said**" lies inside the bold span "Sami said bold" and spells its markup, so text written over it lands outside the bold span, and ` +
 				`the parts of the bold span it leaves, "Sami " and " bold", would meet the text written over it at a space, ` +
 				`where markdown cannot write the bold span's delimiters; move those spaces out of the bold span`,
+		},
+		{
+			// The with writes its first character bold and its last one plain, so the part before
+			// the find joins it, and the part after it would meet plain text at a space.
+			shape: "a bold span, spelled inside it", name: "between two spaces, with written bold on its first word alone", markdown: "See **Sami said bold** now.\n",
+			op: "replace", find: "**said**", with: "**X** y",
+			refusal: `find "**said**" lies inside the bold span "Sami said bold" and spells its markup, so text written over it lands outside the bold span, and ` +
+				`the part of the bold span it leaves, " bold", would meet the text written over it at a space, ` +
+				`where markdown cannot write the bold span's delimiters; move that space out of the bold span`,
+		},
+		{
+			// An empty with writes no text for a part to meet, so the two parts the find leaves
+			// meet each other inside the one bold span.
+			shape: "a bold span, spelled inside it", name: "between two spaces, with an empty with", markdown: "See **Sami said bold** now.\n",
+			op: "replace", find: "**said**", empty: true, takes: "See **Sami  bold** now.\n",
+		},
+		{
+			// Bold and italic written over the find keep the bold span whole: the renderer writes
+			// italic inside bold, so it opens no mark outside bold between a part and the with.
+			shape: "a bold span, spelled inside it", name: "between two spaces, with written bold and italic", markdown: "See **Sami said bold** now.\n",
+			op: "replace", find: "**said**", with: "***X***", takes: "See **Sami *X* bold** now.\n",
+		},
+		{
+			// The renderer writes a link outside bold, so a with written bold under a link the
+			// parts do not carry closes the bold span at each part's space.
+			shape: "a bold span, spelled inside it", name: "between two spaces, with written bold under a link", markdown: "See **Sami said bold** now.\n",
+			op: "replace", find: "**said**", with: "[**X**](https://x.example/1)",
+			refusal: `find "**said**" lies inside the bold span "Sami said bold" and spells its markup, so text written over it lands outside the bold span, and ` +
+				`the parts of the bold span it leaves, "Sami " and " bold", would meet the text written over it at a space, ` +
+				`where markdown cannot write the bold span's delimiters; move those spaces out of the bold span`,
+		},
+		{
+			// The same text written as a link inside bold carries the same two marks, which the
+			// renderer writes in one order whatever order the with spells them in.
+			shape: "a bold span, spelled inside it", name: "between two spaces, with written as a link under bold", markdown: "See **Sami said bold** now.\n",
+			op: "replace", find: "**said**", with: "**[X](https://x.example/1)**",
+			refusal: `find "**said**" lies inside the bold span "Sami said bold" and spells its markup, so text written over it lands outside the bold span, and ` +
+				`the parts of the bold span it leaves, "Sami " and " bold", would meet the text written over it at a space, ` +
+				`where markdown cannot write the bold span's delimiters; move those spaces out of the bold span`,
+		},
+		{
+			// The renderer writes bold outside italic, so a with written bold and italic closes the
+			// italic span at each part's space.
+			shape: "an italic span, spelled inside it", name: "between two spaces, with written bold and italic", markdown: "Say *keep this text* now.\n",
+			op: "replace", find: "*this*", with: "***that***",
+			refusal: `find "*this*" lies inside the italic span "keep this text" and spells its markup, so text written over it lands outside the italic span, and ` +
+				`the parts of the italic span it leaves, "keep " and " text", would meet the text written over it at a space, ` +
+				`where markdown cannot write the italic span's delimiters; move those spaces out of the italic span`,
 		},
 		{
 			shape: "a bold span, spelled inside it", name: "at its start, before a space", markdown: "See **Sami said bold** now.\n", op: "replace", find: "**Sami**", with: "X",
@@ -455,12 +511,20 @@ func refusedFindCases() []refusedFindCase {
 // removes the paragraph and no text besides; and a replace whose with is blocks, which drops the
 // whitespace beside its find; then each shape of a replace's find across a span's edge: a link's,
 // a code span's, a struck span's, and a bold or an italic span's end and start, cut inside a word
-// or at a space, the find spelling the span's markup over the part it covers or none; then a
-// replace's find inside a bold span that spells its markup, whose with lands outside the span and
-// splits it: at the span's end, between two spaces and at its start, where a part it leaves meets
-// the with at a space, which is refused with the advice to move that space, and cut inside a word
-// at each end, which is taken; and a find past an italic span's end inside a bold span, whose find
-// named leaves the bold span unspelled, so its with lands inside it. A link the
+// or at a space, the find spelling the span's markup over the part it covers or none, and that
+// find at a bold span's end under a with that writes its first character bold, which the part the
+// find leaves joins, so it is taken; then a replace's find inside a bold span that spells its
+// markup, whose with lands outside the span and splits it: at the span's end, between two spaces
+// and at its start, where a part it leaves meets the with at a space, which is refused with the
+// advice to move that space, and cut inside a word at each end, which is taken; between two spaces
+// under a with that writes its first character bold and its last one plain, which is refused for
+// the part after it alone; under an empty with, which writes no text for a part to meet and is
+// taken; under a with written bold and italic, which the renderer writes inside the bold span, so
+// it is taken; and under a with written bold and as a link, in either order, which the renderer
+// writes outside the bold span, so it is refused for both parts; then the same find inside an
+// italic span under a with written bold and italic, which the renderer writes outside the italic
+// span, so it is refused for both parts; and a find past an italic span's end inside a bold span,
+// whose find named leaves the bold span unspelled, so its with lands inside it. A link the
 // edit removes whole must be spelled as it is wherever the find spells it, since the edit would
 // remove a link another writer may have changed, so a find that spells such a link otherwise is
 // refused, even one over part of the link whose edit removes the rest of it. An edit that removes
@@ -487,7 +551,7 @@ func TestARefusedFindNamesTheFindThatKeepsItsRange(t *testing.T) {
 	for _, test := range refusedFindCases() {
 		t.Run(test.op+" of "+test.shape+", "+test.name, func(t *testing.T) {
 			with := test.with
-			if with == "" {
+			if with == "" && !test.empty {
 				with = "NEW"
 			}
 			edit := func(find string, occurrence *int) []model.EditOp {
@@ -1023,7 +1087,7 @@ func TestEveryFindARefusalNamesIsTakenWithNoCharacterReferenceAndKeepsUnnamedLin
 			continue
 		}
 		with := tc.with
-		if with == "" && tc.op == "replace" {
+		if with == "" && tc.op == "replace" && !tc.empty {
 			with = "NEW"
 		}
 		rows = append(rows, row{
@@ -1109,7 +1173,7 @@ func TestEveryFindARefusalNamesIsTakenWithNoCharacterReferenceAndKeepsUnnamedLin
 					if remaining := pmdoc.WithoutWholeLinkWrittenAsItsText(beforeTree, pmdoc.WithoutQuotedMarkup([]pmdoc.Mark{another.Mark}, ownSpelled), matchRange); len(remaining) > 0 {
 						t.Errorf("%s named find %+v (from %q) in %q does not spell link %q as it is", tc.op, crossed.Own, tc.find, tc.markdown, another.Text)
 					}
-				} else if span, crossing := origAt.CrossedSpan(matchRange, matchRemoved, ownSpelled, true); crossing != pmdoc.CrossesNoSpan && span.Range == another.Range {
+				} else if span, crossing := origAt.CrossedSpan(matchRange, matchRemoved, ownSpelled, &pmdoc.Written{}); crossing != pmdoc.CrossesNoSpan && span.Range == another.Range {
 					t.Errorf("%s named find %+v (from %q) in %q does not spell link %q as it is (%v)", tc.op, crossed.Own, tc.find, tc.markdown, another.Text, crossing)
 				}
 			}
