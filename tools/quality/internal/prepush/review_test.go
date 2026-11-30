@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
@@ -174,5 +175,26 @@ func TestPullRequestLookupEscapesTheBranch(t *testing.T) {
 	pr, err := ReadPullRequest(context.Background(), gh, "acme/repo", "feat/a+b", "main")
 	if err != nil || pr == nil || pr.Number != 3 {
 		t.Fatalf("ReadPullRequest = %+v, %v; want #3", pr, err)
+	}
+}
+
+// A selected call of a reusable workflow that holds a job with no check ends: the job with no
+// check is never started, so the call waits only for the jobs it runs.
+func TestACallWithAJobOfNoCheckEnds(t *testing.T) {
+	workflow := routerWorkflow + `  call:
+    needs: changes
+    uses: ./.github/workflows/called.yaml
+`
+	called := "on:\n  workflow_call:\njobs:\n  checks:\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Called check\n        run: echo ok\n  suite:\n    runs-on: x\n    steps:\n      # prepush: out-of-scope: behavior\n      - name: Suite\n        run: exit 1\n"
+	root, plan := fixture(t, map[string]string{".github/workflows/ci.yaml": workflow, ".github/workflows/called.yaml": called})
+	done := make(chan run.CIResult, 1)
+	go func() { done <- execute(t, root, plan, map[string]string{"fast": "true", "slow": "false"}, nil, 2) }()
+	select {
+	case res := <-done:
+		if res.Verdict != run.StepPassed {
+			t.Fatalf("verdict %s: %v", res.Verdict, res.Reasons)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the run of a call with a job of no check did not end in 30 s")
 	}
 }

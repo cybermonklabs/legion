@@ -423,6 +423,10 @@ func (n *node) markDecided() {
 func callResult(ctx context.Context, n *node) string {
 	result := ResultSuccess
 	for _, c := range n.callees {
+		if !c.needed {
+			// A called job the run never starts (it holds no check, and no needed job needs it).
+			continue
+		}
 		select {
 		case <-c.done:
 		case <-ctx.Done():
