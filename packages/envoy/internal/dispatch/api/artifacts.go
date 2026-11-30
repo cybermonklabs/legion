@@ -388,7 +388,8 @@ func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 
 // jsonArtifactUpload reads an inline upload's JSON body. As decodeJSON does, it ignores a member
 // jsonArtifactUpload does not declare and logs it at debug with the route; it keeps its own size
-// refusal for the artifact cap.
+// refusal for the artifact cap, which a body past the cap gets whether the value or the white
+// space after it runs past. Anything after the value but white space is refused as a second value.
 func (s *server) jsonArtifactUpload(w http.ResponseWriter, r *http.Request) (artifactUploadInput, bool) {
 	var body jsonArtifactUpload
 	var read bytes.Buffer
@@ -403,7 +404,12 @@ func (s *server) jsonArtifactUpload(w http.ResponseWriter, r *http.Request) (art
 		return artifactUploadInput{}, false
 	}
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		writeError(w, r, apicode.InvalidJSON, "request body must contain one JSON value")
+		var maxBytesError *http.MaxBytesError
+		if errors.As(err, &maxBytesError) {
+			s.writeHandlerError(w, r, errUploadTooLarge)
+		} else {
+			writeError(w, r, apicode.InvalidJSON, "request body must contain one JSON value")
+		}
 		return artifactUploadInput{}, false
 	}
 	if refusal := unstorableJSON("", read.Bytes()); refusal != nil {

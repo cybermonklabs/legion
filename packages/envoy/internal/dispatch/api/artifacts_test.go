@@ -353,6 +353,43 @@ func TestUploadArtifactJSONRejectsOversizedContent(t *testing.T) {
 	}
 }
 
+// A JSON artifact upload accepts trailing white space within the cap and returns 413 without
+// storing the artifact when that white space pushes the body past the cap.
+func TestJSONArtifactUploadRefusesWhiteSpacePastItsCapAsTooLarge(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createArtifactIssue(t, handler)
+	path := "/api/v1/issues/" + issue.Key + "/artifacts"
+	const body = `{"name":"notes.md","content":"# Notes\n"}`
+	send := func(suffix string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, path, io.MultiReader(strings.NewReader(body), strings.NewReader(suffix)))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("X-Dispatch-User", "alice")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+
+	over := send(strings.Repeat(" ", maxArtifactBlobSize+(1<<20)+1-len(body)))
+	if over.Code != http.StatusRequestEntityTooLarge || !strings.Contains(over.Body.String(), `"code":"CAP_EXCEEDED"`) {
+		t.Fatalf("trailing white space past the upload cap: status=%d body=%s, want 413 CAP_EXCEEDED", over.Code, over.Body.String())
+	}
+	list := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+	if list.Code != http.StatusOK {
+		t.Fatalf("list artifacts after refusal: status=%d body=%s", list.Code, list.Body.String())
+	}
+	for _, artifact := range decodeBody[[]model.Artifact](t, list) {
+		if artifact.Name == "notes.md" {
+			t.Fatalf("refused upload created artifact %#v", artifact)
+		}
+	}
+
+	within := send(" \n \n")
+	if within.Code != http.StatusCreated {
+		t.Fatalf("trailing white space within the upload cap: status=%d body=%s, want 201", within.Code, within.Body.String())
+	}
+}
+
 // A markdown document is bounded at 1 MiB, the bound an issue's spec and every edit already have
 // (maxJSONRequestBytes), and three times the largest document ever stored; a binary artifact keeps
 // 25 MiB (LEGION-465, D6).
