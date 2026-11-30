@@ -9,12 +9,14 @@ body: |-
   holder fields) and the code `role_not_kept`, its `error` names the role and says that nothing was
   kept because the send names no `source_session`, the request's log line names the outcome
   `role_no_source_session`, and the listener raises the role's wake report. On that code Dispatch
-  keeps a message or comment mention attempt pending. The delivery sweep retries the same attempt
-  about once a minute. If the listener still refuses after the hour, Dispatch records the attempt
-  as failed with the listener's reason. The daemon hand-off requires the project's answering
-  record. The listener still keeps sends that name a source session or whose new holder is live.
-  A kept role copy that names no source session and
-  that Dispatch does not answer for tells no one when its walk drops it. The walk logs an ERROR
+  keeps a message or comment mention attempt pending. The delivery sweep retries it about once a
+  minute. A later event that the listener kept for the role can reach the new holder before the
+  retry. Separate retries can also arrive out of order. If the listener still refuses after the
+  hour, Dispatch records the attempt as failed with the listener's reason.
+  The daemon hand-off requires the project's answering record. The listener still keeps sends
+  that name a source session or whose new holder is live.
+  A kept role copy that names no source session and that Dispatch does not answer for tells no
+  one when its walk drops it. The walk logs an ERROR
   and increments `envoy_role_kept_expired_unaccounted_total` at its hour, for a delivery mode the
   live holder does not take, or at a terminal key conflict. The line names `forward_unconfirmed`
   if the forward may have reached the holder.
