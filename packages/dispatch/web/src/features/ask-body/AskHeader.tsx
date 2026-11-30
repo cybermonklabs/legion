@@ -557,7 +557,9 @@ function CardAskHeader({
           asked wherever the header is drawn, and the label never pushes it down. Its gaps are
           4 px and the label's padding 4 px, so a margin card's 297 px holds the whole line with
           any time its short form says in its first year ("45m ago", "23h ago", "1d ago", "1mo
-          ago").
+          ago"). Under 32rem the label follows who asked and when where they fit beside it
+          (`justify-start`), and stands at the line's end only where they take the rest of it, so
+          its dot never stands apart from the time it follows.
 
           From 20rem of body who asked and when stand beside the kind, laid out from the least
           they take (`basis-[min-content]`) and grown to what they hold (`max-w-max`): the
@@ -581,7 +583,7 @@ function CardAskHeader({
           order a screen reader reads is the page's: the kind, who asked, when, the label, the
           copy control. */}
       <div
-        className={`flex min-w-0 max-w-[75%] items-start justify-end gap-x-1 text-xs leading-6 @max-[32rem]/ask-body:max-w-full @max-[32rem]/ask-body:basis-full @max-[32rem]/ask-body:justify-between ${leads ? "@max-[20rem]/ask-body:flex-wrap" : ""} ${tooltips ? `shrink-0 whitespace-nowrap ${textMutedOnSurface}` : ON_PAGE.quiet}`}
+        className={`flex min-w-0 max-w-[75%] items-start justify-end gap-x-1 text-xs leading-6 @max-[32rem]/ask-body:max-w-full @max-[32rem]/ask-body:basis-full @max-[32rem]/ask-body:justify-start ${leads ? "@max-[20rem]/ask-body:flex-wrap" : ""} ${tooltips ? `shrink-0 whitespace-nowrap ${textMutedOnSurface}` : ON_PAGE.quiet}`}
         data-ask-card-end=""
       >
         <span
