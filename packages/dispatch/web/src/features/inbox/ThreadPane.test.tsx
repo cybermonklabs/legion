@@ -11,6 +11,7 @@ import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { installInboxApiMocks } from "./inbox-fixture";
+import { DOCUMENT_SETTLE_MS } from "./PaneDocument";
 import { ThreadPane } from "./ThreadPane";
 
 /**
@@ -26,9 +27,6 @@ beforeAll(async () => {
 });
 
 installInboxApiMocks();
-
-/** How long the pane waits for the selection to stand still (`DOCUMENT_SETTLE_MS`). */
-const SETTLE_MS = 200;
 
 let getArtifact: Mock<typeof api.getArtifact>;
 let getIssue: Mock<typeof api.getIssue>;
@@ -99,7 +97,7 @@ test("an anchor that names no block draws the quote and the changed-text sentenc
     </MemoryRouter>
   );
   try {
-    await tick(SETTLE_MS * 2);
+    await tick(DOCUMENT_SETTLE_MS * 2);
     const pane = screen.getByTestId("inbox-pane");
     const body = pane.querySelector<HTMLElement>('[data-inbox-pane-body="document"]');
     if (body === null) throw new Error("the pane drew no document body");

@@ -26,7 +26,7 @@ import { holdSection, type SectionHold } from "./pane-placement";
  * another document. Each document mount opens a websocket, a Y.Doc and an editor, so a reader
  * holding `j` down a list of thirty questions opens one room, not thirty.
  */
-const DOCUMENT_SETTLE_MS = 200;
+export const DOCUMENT_SETTLE_MS = 200;
 
 /** The document the column shows, under the document page's own key. */
 export const artifactQueryOptions = (artifactId: string) =>
