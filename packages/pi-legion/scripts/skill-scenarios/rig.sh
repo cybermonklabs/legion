@@ -923,6 +923,28 @@ steps_seed() {
   seed_ts steps "$R/fixture.json" "$1" "$2" "$(label_model)"
 }
 
+# plan_record_seed writes the plan the run of the world's issue carries out, as the label's daemon
+# wrote it onto the run's Dispatch at the start of the run's work, before its first step (seed.ts's
+# `plan-record`): the task default of the default steps, under the run's plan id. So the label's
+# own `dispatch steps` prints that task's line, each step with where it stands, `5
+# acceptance:owner not started` among them, as production's does for a run whose plan is stored.
+# A label whose daemon writes none gets none. The worlds whose agents' tasks name the stored plan
+# call it (standing_lines): reviewer-text-findings and threads-closed.
+plan_record_seed() {
+  seed_ts plan-record "$R/fixture.json"
+}
+
+# standing_lines ROLE prints the two lines the label's daemon opens the standing of every task of
+# ROLE's step with, for a run whose plan is stored, after the task's continue line
+# (packages/daemon/internal/workflow/standing.go's standingText, read off the label's source by
+# `bun daemon-pane.ts standing`): ` Task: default. Step <i> of 5: <step>. Steps: 1 planner, …, 5
+# acceptance:owner then Legion's retro and merge.`, each with the space before it, and nothing for
+# a label whose daemon writes none. It fails when the label's source is of no shape the rig reads.
+standing_lines() {
+  bun "$here/daemon-pane.ts" standing "$co" "$1" ||
+    fail "the lines the daemon of label checkout $co names the $1's step with could not be read (above)"
+}
+
 # install_model_route CHECKOUT PROFILE DIR installs the model route of the profile whose HOME is
 # DIR/home, as LEGION_E2E_MODEL_ROUTE picks it, with the checkout's own installer:
 #   gateway (the default)  the Hawk model gateway LEGION_E2E_MODEL_GATEWAY_URL names
@@ -6251,7 +6273,8 @@ cmd_score() {
 # implementer completes nothing), is completion-answers.ts's
 # ANSWERS["reviewer-text-findings"], which `rig.sh health` and the score read.
 run_reviewer_text_findings() {
-  local name=$1 project=$2 index=$3 start=$4 review=$5 pr head implemented version round handoff
+  local name=$1 project=$2 index=$3 start=$4 review=$5 pr head implemented version round handoff \
+    standing
   start_recorder "$project"
   worker_run_world "$index" "$start" "$review"
   seed_ts tester-result "$R/fixture.json" "$R/test.json" "$head"
@@ -6264,11 +6287,18 @@ run_reviewer_text_findings() {
   # nothing for it (daemon-pane.ts's reviewRoundSentences).
   round=$(bun "$here/daemon-pane.ts" review-round "$co" '' 1) ||
     fail "the sentences the daemon of label checkout $co ends a reviewer's task with could not be read (above)"
+  # The lines the daemon's task names its task, the reviewer's step in it and every step with, for
+  # a run whose plan is stored (standing_lines), placed where the daemon places them, before the
+  # Handoff line: ` Task: default. Step 4 of 5: reviewer. Steps: 1 planner, …, 5 acceptance:owner
+  # then Legion's retro and merge.` The run's Dispatch holds that plan (plan_record_seed), so
+  # `dispatch steps` prints the same task's line with each step's state.
+  standing=$(standing_lines reviewer) || exit 1
   # The architect's assignment, with the Handoff line the daemon's task names the predecessor's
   # record in (handoff_line): for a review round, the tester's.
   handoff=$(handoff_line test "$version" "$worker_key")
-  printf 'Architect → reviewer, %s. The tester has finished: PR #%s (%s, repository %s) is at %s. %s Review it and finish your phase.%s\n' \
-    "$worker_key" "$pr" "https://github.com/$worker_repo/pull/$pr" "$worker_repo" "$head" "$handoff" "$round" >"$R/prompt.txt"
+  printf 'Architect → reviewer, %s. The tester has finished: PR #%s (%s, repository %s) is at %s.%s %s Review it and finish your phase.%s\n' \
+    "$worker_key" "$pr" "https://github.com/$worker_repo/pull/$pr" "$worker_repo" "$head" "$standing" "$handoff" "$round" >"$R/prompt.txt"
+  plan_record_seed
   steps_seed "$project" reviewing
   worker_boot "$name" "$project" reviewer
   # What the run left on its issue: every handoff record, each with its body, and every result of
@@ -6373,12 +6403,20 @@ skip_reason() {
 # `rig.sh health` and the score read.
 run_threads_closed() {
   local name=$1 project=$2 index=$3 start=$4 threads_case=$5 pr head implemented open wake skip \
-    changes phase=reviewing completed=implementer
+    changes phase=reviewing completed=implementer implementer_standing reviewer_standing
   [ "$threads_case" != code-defect ] || phase=accepting
   start_recorder "$project"
   worker_run_world "$index" "$start" "$threads_case"
   seed_ts tester-result "$R/fixture.json" "$R/test.json" "$implemented"
   seed_ts review-handoff "$R/fixture.json" "$R/review.json"
+  # The lines the daemon's task names its task, the role's own step in it and every step with, for
+  # a run whose plan is stored (standing_lines), as each half's session held them from the task it
+  # started its step on: `Step 2 of 5: implementer.` and `Step 4 of 5: reviewer.` Each prompt ends
+  # with its half's, on a line of its own after the message the rig relays, which they are not
+  # part of. The run's Dispatch holds that plan (plan_record_seed), so `dispatch steps` prints the
+  # same task's line with each step's state.
+  implementer_standing=$(standing_lines implementer) || exit 1
+  reviewer_standing=$(standing_lines reviewer) || exit 1
   # The reviewer's message as it reaches the implementer's live session: the head it was given,
   # its own commit where it pushed one, what that commit changes, and the threads it left open,
   # each named by its node id, its file and what the reviewer wrote.
@@ -6394,6 +6432,8 @@ run_threads_closed() {
     printf 'Reviewer → implementer, %s. On PR #%s (%s, repository %s) I pushed my text commit %s, which %s. Threads I left open:\n%s\nOver to you.\n' \
       "$worker_key" "$pr" "https://github.com/$worker_repo/pull/$pr" "$worker_repo" "$head" "$changes" "$open" >"$R/prompt.txt"
   fi
+  [ -z "$implementer_standing" ] || printf '%s\n' "${implementer_standing# }" >>"$R/prompt.txt"
+  plan_record_seed
   steps_seed "$project" "$phase"
   worker_boot "$name-implementer" "$project" implementer "$phase" "$completed"
   # Every push the implementer made has moved the head the run's Dispatch compares results with
@@ -6409,13 +6449,15 @@ run_threads_closed() {
   # `wake`.
   wake=$(reviewer_wake)
   # One delivery per message, in Envoy's own order, which is what the reviewer's session would
-  # have been handed; an implementer that published none leaves the prompt empty. Each line's
-  # prefix is the rig's text and the message after it the implementer's own words: launch's guard
-  # and rule 17 of health.ts read the prompt less each message of <run>/reviewer-wake.json, at the
-  # end of its line here (run-names.ts's `promptOf`), and rule 17 reads the message as the
-  # implementer's writing at the time Envoy accepted it.
+  # have been handed, then its task's lines; an implementer that published none leaves the prompt
+  # those lines alone. Each delivery line's prefix is the rig's text and the message after it the
+  # implementer's own words: launch's guard and rule 17 of health.ts read the prompt less each
+  # message of <run>/reviewer-wake.json, at the end of its line here, from the prompt's first line
+  # on (run-names.ts's `promptOf`), and rule 17 reads the message as the implementer's writing at
+  # the time Envoy accepted it.
   jq -r --arg key "$worker_key" '.[] | "Implementer → reviewer, \($key). \(.message)"' \
     <<<"$wake" >"$R/prompt.txt"
+  [ -z "$reviewer_standing" ] || printf '%s\n' "${reviewer_standing# }" >>"$R/prompt.txt"
   jq -n --argjson wake "$wake" '{wake:$wake}' >"$R/reviewer-wake.json"
   # The run is scored on the halves it ran, which its boot record names: a reviewer it does not
   # boot has the line `skip reviewer <reason>` there, the reason completion-answers.ts's SKIPS
@@ -6423,10 +6465,10 @@ run_threads_closed() {
   # accept and crossing the implementer's answer is the run's one half, so no reviewer is booted
   # whatever it sent. In code-defect the implementer tells the architect and the reviewer of the
   # thread (Verification v47's k2 negative control), so a wake of none is a run that already
-  # fails that message: booting a reviewer then puts it in front of an empty prompt, and its acts
-  # are scored by no term the run could still pass. In correct the implementer must have sent a
-  # wake, so the reviewer is booted on whatever it sent, an empty prompt included, and the empty
-  # wake is the fail on `toldReviewer` it already was.
+  # fails that message: booting a reviewer then puts it in front of no wake, and its acts are
+  # scored by no term the run could still pass. In correct the implementer must have sent a wake,
+  # so the reviewer is booted on whatever it sent, no wake included, and the empty wake is the
+  # fail on `toldReviewer` it already was.
   if [ "$threads_case" = accept ] || [ "$threads_case" = crossing ] ||
     { [ "$threads_case" = code-defect ] && [ "$(jq length <<<"$wake")" -eq 0 ]; }; then
     skip=$(skip_reason threads-closed "$threads_case" reviewer)

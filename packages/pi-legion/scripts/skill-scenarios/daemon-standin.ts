@@ -111,9 +111,12 @@
  * `legionPlanRatingLoneField`). The plan record's write (`PUT /api/v1/issues/{key}/plans/{id}`:
  * plan.go's `WritePlan`, at the run's move out of `admitted` and at a hand-over's re-admission,
  * outbox.go's `publishPlanRecord`) is not modelled. Unreachable: every run begins past `admitted`
- * (rig.sh's worker_boots) and nothing re-admits its issue, and the one read of a plan, Dispatch's
- * `GET /api/v1/projects/{key}/plans`, lists a project's finished issues alone, which the world's
- * issue never is: no move of this stand-in takes it past `accepting`.
+ * (rig.sh's worker_boots) and nothing re-admits its issue, so a run's plan is the one its start
+ * wrote, which the world's seeds write as the label's daemon wrote it (seed.ts's `plan-record`,
+ * which `dispatch steps` reads the task's steps from), and no owner gives a later version of it:
+ * no scenario boots an owner. The plan's read of a project, Dispatch's `GET
+ * /api/v1/projects/{key}/plans`, lists its finished issues alone, which the world's issue never
+ * is: no move of this stand-in takes it past `accepting`.
  * HANDOFF_SESSION_MISMATCH, HANDOFF_ALREADY_RECORDED and
  * HANDOFF_NOT_NEW are every daemon's the rig runs, and a label whose source names one nowhere is
  * refused before it boots (daemon-pane.ts's `labelShapes`). The route's rule on a completion's

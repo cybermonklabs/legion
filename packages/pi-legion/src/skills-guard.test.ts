@@ -97,8 +97,8 @@ test("no Go file of the daemon reads a review thread's state", () => {
 // Only a review that requests changes counts a review round (the daemon's recordRound): a tester's
 // fail and a move back, the architect's from `accepting` among them, count none, as the architect's
 // prompt parts say (`go/architect-common.md`). The two guides that say what the cap counts say so
-// too, and each sentence that counted every move back is gone. A move made at a conflicting head
-// raises no pair, whoever made it (recordPass), so the concepts page says that of any such move.
+// too, and each sentence that counted every move back is gone. Only an open, unwithdrawn
+// merge request at the head excuses a review round or the work-back pair.
 // The guides are read where they live in the repository.
 test("the guides say only a review that requests changes counts a round", () => {
   const guide = (relative: string, duties: RegExp[]) => {
@@ -108,8 +108,9 @@ test("the guides say only a review that requests changes counts a round", () => 
   expect([
     ...guide("concepts.md", [
       /Only a review that requests changes counts a round: a tester's fail and a move back by a worker or the architect count none\./,
-      /A request for changes made while the record holds the head conflicting with its base is a conflict round/,
-      /a move made while the head conflicts with its base raises no pair/,
+      /A request for changes made while the daemon's request to merge the base forward onto the current head is open and not withdrawn is a conflict round/,
+      /A move made while the daemon's request to merge the base forward onto the current head is open and not withdrawn raises no pair/,
+      /a move at a head that only conflicts with its base raises its pair as any other/,
       /^(?![\s\S]*Every move back to an earlier phase counts a round)/,
     ]),
     ...guide("troubleshooting.md", [

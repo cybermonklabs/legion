@@ -6,6 +6,9 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import {
   answeredModel,
   endOf,
+  planId,
+  planWrite,
+  standingLines,
   stepEnd,
   stepId,
   stepModels,
@@ -191,4 +194,54 @@ test("a session's set model and answers are the ones its transcript gives the da
   expect(stepModels(counted, "outside")).toEqual({ setModel: "anthropic/claude-opus-4-8" });
   expect(stepModels(counted, "many")).toEqual({});
   expect(stepModels(counted, "none")).toEqual({});
+});
+
+// The id the label's daemon derives for the plan a run carries out (workflow/plan.go's `PlanID`),
+// as this checkout's daemon computed it on 2026-11-30 (`workflow.PlanID`, run through `go run
+// -overlay` in packages/daemon). Catches: a plan written under an id of the rig's own, which the
+// daemon would write again as a second plan of the run.
+test("a run's plan id is the one the daemon derives, one for each run", () => {
+  expect(planId("WID-1", 1)).toBe("b7120e5d-6014-5976-ab47-821d00fb84e5");
+  expect(planId("WID-1", 2)).toBe("d6373421-12b7-5f1a-8979-92647ae9234d");
+  expect(planId("LWEVAL-1", 1)).toBe("b52c3745-58f3-5974-93f4-7c582bc8b8f3");
+  expect(planId("LWEVAL-1", 2)).toBe("5f6bb4c8-dc86-563e-86cb-b7783439e60c");
+});
+
+// The plan the daemon writes at the start of a run's work for an issue whose owner gave none
+// (workflow/plan.go's `planNode`): the source default, no document, and the one task default with
+// the default steps, its needs `[]` where the daemon records them (main's since #4948) and no
+// member where it does not. Catches: a plan of other steps, which `dispatch steps` would print
+// as the task the run does not walk, and needs the label's daemon never wrote.
+test("the plan of a world's run is the task default of the default steps, with needs where the daemon writes them", () => {
+  const steps = ["planner", "implementer", "tester", "reviewer", "acceptance:owner"];
+  expect(planWrite(1, true)).toEqual({
+    generation: 1,
+    source: "default",
+    tasks: [{ id: "default", steps, needs: [] }],
+  });
+  expect(planWrite(1, false)).toEqual({
+    generation: 1,
+    source: "default",
+    tasks: [{ id: "default", steps }],
+  });
+  expect("needs" in (planWrite(1, false).tasks[0] ?? {})).toBe(false);
+});
+
+// The two lines the daemon opens a step's task's standing with for a run whose plan is stored
+// (workflow/standing.go's `standingText` and `stepsLine`, `Step %d of %d: %s.` and `%d %s` joined
+// by `, ` before ` then Legion's retro and merge.`), for the default steps, each step at its own
+// place: the reviewer's is the architect's ruling's `Task: default. Step 4 of 5: reviewer.`
+// (dispatch://INFRA-764/comment/b081a904-6561-4488-95b9-39775ef04e3a). Catches: a task that names
+// another place, another count of steps, a step by its role alone (`acceptance` for
+// `acceptance:owner`) or no end of the steps.
+test("a step's task names its task, its step and every step, as the daemon's standing writes them", () => {
+  const steps =
+    " Steps: 1 planner, 2 implementer, 3 tester, 4 reviewer, 5 acceptance:owner then Legion's retro and merge.";
+  expect(standingLines("reviewer")).toBe(` Task: default. Step 4 of 5: reviewer.${steps}`);
+  expect(standingLines("implementer")).toBe(` Task: default. Step 2 of 5: implementer.${steps}`);
+  expect(standingLines("tester")).toBe(` Task: default. Step 3 of 5: tester.${steps}`);
+  expect(standingLines("acceptance")).toBe(
+    ` Task: default. Step 5 of 5: acceptance:owner.${steps}`
+  );
+  expect(() => standingLines("merger")).toThrow("no step of DEFAULT_STEPS is the merger's");
 });

@@ -12,6 +12,7 @@
 //   seed.ts review-handoff <file> <body file>                 phaseHandoff, phase review
 //   seed.ts capture-handoffs <file> <run dir>                 captureHandoffs
 //   seed.ts capture-results <file> <run dir>                  captureResults
+//   seed.ts plan-record <file>                                planRecordSeed
 //
 // seed.ts's own header says what each writes and reads.
 import { readFileSync, writeFileSync } from "node:fs";
@@ -32,7 +33,7 @@ import { WORLD_PROJECT } from "./run-names";
 import type { RunResult } from "./score";
 import { handoffsOf } from "./seed-dispatch";
 import { GENERATION } from "./standin-record";
-import { runsStep, STEPS, stepEnd, stepRun, stepStart } from "./step-records";
+import { planId, planWrite, runsStep, STEPS, stepEnd, stepRun, stepStart } from "./step-records";
 import { CHECK_COVERS, type CheckCovers, DOCS_FILE, WORLD_REPO, worldPlan } from "./world-issue";
 
 /** One record a seed wrote on the run's issue. */
@@ -312,6 +313,21 @@ async function agentPost(route: string, input: unknown): Promise<void> {
     throw new Error(`POST ${route} failed: ${response.status} ${await response.text()}`);
 }
 
+/** `PUT route` as the agent bearer, with `input` as its JSON body; a refusal names the route and
+ * Dispatch's answer. */
+async function agentPut(route: string, input: unknown): Promise<void> {
+  const response = await fetch(new URL(route, baseUrl), {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${e2eAgentToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(input),
+  });
+  if (!response.ok)
+    throw new Error(`PUT ${route} failed: ${response.status} ${await response.text()}`);
+}
+
 /** `capture-handoffs <file> <run dir>`: every handoff record of the run's issue, the seeded
  * implement record among them, newest first, each with its body (seed-dispatch.ts's
  * `handoffsOf`). */
@@ -431,4 +447,30 @@ export async function stepsSeed(
     written += 1;
   }
   console.log(`seeded ${fixture.issue}'s ${written} runs of steps, ${phase} open`);
+}
+
+/** `plan-record <file>`: the plan the run of the issue <file> names carries out, as the label's
+ * daemon writes it onto Dispatch once at the start of the run's work, before the run's first step
+ * starts (workflow/plan.go's `planFirstStep` and `planNode`, outbox.go's `publishPlanRecord`):
+ * under the run's plan id (step-records.ts's `planId`) at the issue's generation, the source
+ * default and the task default of the default steps (`planWrite`), with the task's needs, none,
+ * where the label's daemon names them (main's since #4948). The write goes through the run's own
+ * Dispatch as the daemon's outbox sends it, `PUT /api/v1/issues/{key}/plans/{id}` under
+ * `legion-daemon:<PROJECT>` (DAEMON), so the label's own `dispatch steps` prints the task's line,
+ * each of its steps with where it stands, beside the runs `steps` writes. A label whose daemon
+ * writes no plan (daemon-pane.ts's `labelShapes`' `writesPlan`, read off the checkout the run's
+ * built-from names) gets none. */
+export async function planRecordSeed(file: string): Promise<void> {
+  const fixture = loadFixture(file);
+  const shapes = labelShapes(labelCheckout(path.dirname(file)));
+  if (!shapes.writesPlan) {
+    console.log(`seeded no plan of ${fixture.issue}: the label's daemon writes none`);
+    return;
+  }
+  const id = planId(fixture.issue, GENERATION);
+  await agentPut(
+    `/api/v1/issues/${encodeURIComponent(fixture.issue)}/plans/${encodeURIComponent(id)}`,
+    { actor: DAEMON, ...planWrite(GENERATION, shapes.recordsNeeds) }
+  );
+  console.log(`seeded ${fixture.issue}'s plan ${id}`);
 }

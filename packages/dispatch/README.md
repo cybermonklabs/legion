@@ -1365,9 +1365,12 @@ page does not, and on a page whose own region drew fewer than 100 elements (or t
 `minElements`). Nothing lets a breach through: a page that breaks the rule is fixed in the change
 that finds it. `e2e/__tests__/layout-routes.test.ts` holds the routes to every reviewed page.
 
-Point 5 of the layout rule in `web/src/AGENTS.md` moves a header's properties into Details; a list
-row, a card, a table cell, a settings row and a status bar keep the marks they show, because a
-reader chooses an item by them (dispatch://INFRA-5200/artifact/decisions-md).
+Point 5 of the layout rule in `web/src/AGENTS.md` sends a header's other properties into Details,
+removes one the page already shows at every width outside a closed disclosure, and leaves a
+property that seems to serve no reader in place until that page's owner decides otherwise and the
+decision is recorded. A list row, a card, a table cell, a settings row and a status bar keep the
+marks they show, because a reader chooses an item by them
+(dispatch://INFRA-5200/artifact/decisions-md).
 
 ## Phone check
 

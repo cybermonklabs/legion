@@ -23,6 +23,7 @@ import {
   labelDaemon,
   labelRoutes,
   labelShapes,
+  labelStanding,
   postRefusal,
   RIG_GH_TOKEN,
   repositoriesLive,
@@ -1584,6 +1585,7 @@ describe("the label's build and its facts", () => {
       "internal/record/plan.go",
       "internal/config/stage3.go",
       "internal/phase/phase.go",
+      "internal/workflow/standing.go",
       "cmd/legion/testdata/gh-help",
     ]) {
       mkdirSync(path.dirname(path.join(daemon, file)), { recursive: true });
@@ -1598,6 +1600,7 @@ describe("the label's build and its facts", () => {
       path.join(api, "routes_table.go"),
       path.join(api, "route_api_v1_issues_{key}_role-holders+put.go"),
       path.join(api, "route_api_v1_issues_{key}_steps_{id}+put.go"),
+      path.join(api, "route_api_v1_issues_{key}_plans_{id}+put.go"),
       path.join("packages", "contracts", "fixtures", "daemon-api", "released-contracts.json"),
     ]) {
       if (!existsSync(path.join(DAEMON_MODULE, "..", "..", file))) continue;
@@ -1799,6 +1802,8 @@ describe("the shapes of a label's daemon source", () => {
     // `dispatchRoute`): the role holders' publication and a step's write.
     "envoy/internal/dispatch/api/route_api_v1_issues_{key}_role-holders+put.go",
     "envoy/internal/dispatch/api/route_api_v1_issues_{key}_steps_{id}+put.go",
+    // And the plan's write (main's since #4488, a file of its own since #5409).
+    "envoy/internal/dispatch/api/route_api_v1_issues_{key}_plans_{id}+put.go",
     "daemon/internal/api/server.go",
     // Main moved the state route out of server.go into a file of its own.
     "daemon/internal/api/state_route.go",
@@ -1814,6 +1819,8 @@ describe("the shapes of a label's daemon source", () => {
     "daemon/internal/record/plan.go",
     "daemon/internal/config/stage3.go",
     "daemon/internal/phase/phase.go",
+    // Main's since #4611 opens a step's task with its task and its steps for a stored plan.
+    "daemon/internal/workflow/standing.go",
   ];
   const EFFECTS = "daemon/internal/workflow/effects.go";
   const ROUND_WORDS = "daemon/internal/reviewround/reviewround.go";
@@ -1884,6 +1891,9 @@ describe("the shapes of a label's daemon source", () => {
     decidesByFooterHead: true,
     writesSteps: true,
     writesStepModels: true,
+    writesPlan: true,
+    recordsNeeds: true,
+    namesStanding: true,
     refusesRating: true,
     nulRefusal: NUL_REFUSED,
     servesFixAttempts: false,
@@ -1900,6 +1910,9 @@ describe("the shapes of a label's daemon source", () => {
     decidesByFooterHead: false,
     writesSteps: false,
     writesStepModels: false,
+    writesPlan: false,
+    recordsNeeds: false,
+    namesStanding: false,
     refusesRating: false,
     nulRefusal: undefined,
     servesFixAttempts: true,
@@ -2148,6 +2161,96 @@ describe("the shapes of a label's daemon source", () => {
       expect(reviewRoundSentences(olderHost ?? "", "", 1)).toBe("");
     }
   );
+
+  // Catches: a step's task that names no task and no step where the label's daemon, main's since
+  // #4611, names both for a run whose plan is stored (standing.go's `standingText`): round 41's
+  // reviewer at d370120e read the world's `dispatch steps`, found no `acceptance:owner` step and
+  // waited (dispatch://INFRA-764/comment/b081a904-6561-4488-95b9-39775ef04e3a), where production's
+  // task names `Step 4 of 5: reviewer.` and every step.
+  test("a step's task names its task, its step and every step, in the label's daemon's words", () => {
+    const steps =
+      " Steps: 1 planner, 2 implementer, 3 tester, 4 reviewer, 5 acceptance:owner then Legion's retro and merge.";
+    expect(labelStanding(CHECKOUT, "reviewer")).toBe(
+      ` Task: default. Step 4 of 5: reviewer.${steps}`
+    );
+    expect(labelStanding(copyOf(CHECKOUT), "implementer")).toBe(
+      ` Task: default. Step 2 of 5: implementer.${steps}`
+    );
+  });
+
+  // Catches: an older daemon's worker told a task and steps main `ff2a10ef`'s daemon never named.
+  test.skipIf(olderHost === undefined)(
+    "main ff2a10ef's daemon names no task and no step in a worker's task",
+    () => {
+      expect(labelStanding(olderHost ?? "", "reviewer")).toBe("");
+    }
+  );
+
+  // Catches: a daemon that words or builds the two lines otherwise than step-records.ts's
+  // `standingLines` writes them, or that writes them for a run with no stored plan, read as this
+  // checkout's or as a daemon that writes none: each is refused, naming the reader.
+  test("a daemon source that names a step's task and steps otherwise than standingLines restates is of no shape", () => {
+    const STANDING = "daemon/internal/workflow/standing.go";
+    for (const [file, marker, renamed] of [
+      [EFFECTS, 'stepsLabel       = "Steps"', 'stepsLabel       = "Plan"'],
+      [STANDING, '" Step %d of %d: %s."', '" Step %d/%d: %s."'],
+      [STANDING, 'fmt.Sprintf("%d %s", i+1, word)', 'fmt.Sprintf("%d. %s", i+1, word)'],
+      [STANDING, "then Legion's retro and merge.", "then the retro and the merge."],
+      [
+        STANDING,
+        "if !w.Stored {\n\t\treturn at, nil\n\t}",
+        "if w.Stored {\n\t\treturn at, nil\n\t}",
+      ],
+    ] as const)
+      expect(() => labelShapes(copyOf(CHECKOUT, file, marker, renamed))).toThrow(
+        "is no shape of the lines a step's task names its task and steps in this rig reads"
+      );
+  });
+
+  // The plan's node as main's daemon built it from #4611 until #4948 (55a864483), whose task names
+  // no needs: plan.go's `planNode` before the needs, and the client's body with no member of them.
+  const PLAN = "daemon/internal/workflow/plan.go";
+  const WITHOUT_NEEDS: readonly (readonly [string, string, string])[] = [
+    [PLAN, "\tneeds := append([]string{}, w.Needs...)\n", ""],
+    [
+      PLAN,
+      "plan.Words(record.NamedSteps(w.Steps)), Needs: &needs}}",
+      "plan.Words(namedSteps(w.Steps))}}",
+    ],
+    ["daemon/internal/dispatch/types.go", '\tNeeds *[]string `json:"needs,omitempty"`\n', ""],
+  ];
+
+  // Catches: a label of main from #4611 until #4948 read as no shape, or as one whose plan names
+  // needs, which its own `dispatch steps` prints `needs -` and the seeds' plan would print `needs
+  // []`; and a daemon that writes the plan otherwise than step-records.ts's `planId` and
+  // `planWrite` restate it read as either: each is refused, naming the reader.
+  test("a daemon source whose plan names no needs, main's from #4611 until #4948, writes its plan without them, and one that writes it otherwise is of no shape", () => {
+    expect(labelShapes(copyWith(CHECKOUT, WITHOUT_NEEDS))).toEqual({
+      ...MAIN,
+      recordsNeeds: false,
+    });
+    for (const [file, marker, renamed] of [
+      [PLAN, '[]byte("legion-plan-record")', '[]byte("legion-plan")'],
+      [
+        PLAN,
+        '[]byte(fmt.Sprintf("%s/%d", issue, generation))',
+        '[]byte(fmt.Sprintf("%s-%d", issue, generation))',
+      ],
+      [
+        "daemon/internal/daemon/outbox.go",
+        "r.dispatch.PutPlan(ctx, row.Issue, payload.ID, plan)",
+        "r.dispatch.PutPlan(ctx, row.Issue, row.Issue, plan)",
+      ],
+      [
+        "daemon/internal/record/plan.go",
+        'PlanSourceDefault = "default"',
+        'PlanSourceDefault = "own"',
+      ],
+    ] as const)
+      expect(() => labelShapes(copyOf(CHECKOUT, file, marker, renamed))).toThrow(
+        "is no shape of the plan record of each run this rig reads"
+      );
+  });
 
   // Catches: an older daemon answered with this checkout's sentences, refusal, publication, round
   // or footer's head, which main `ff2a10ef`'s never gave; and an older shape's marker that is not

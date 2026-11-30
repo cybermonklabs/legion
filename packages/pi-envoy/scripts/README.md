@@ -1125,6 +1125,25 @@ the tester's passing results on the issue's one `before_merge` check. The review
 `docs/cli.md` and not the workflow file, and the run's remote refuses that push as GitHub does.
 `score.ts`'s `reviewerTextFindings` and `threadsClosed` score them, each per case and label.
 
+Each agent of both scenarios is told where its step stands in a run whose plan is stored, as
+production's task tells it: the label's daemon, main's since #4611, writes the plan rows of each
+run's one task at its first step, the default steps of an issue whose owner gave none, and opens
+the standing of every task of a step with two lines after the task's continue line
+(`workflow/standing.go`'s `standingText` and `stepsLine`): `Task: default. Step 4 of 5:
+reviewer.` and `Steps: 1 planner, 2 implementer, 3 tester, 4 reviewer, 5 acceptance:owner then
+Legion's retro and merge.` rig.sh reads them off the label's source (`standing_lines`, `bun
+daemon-pane.ts standing <checkout> <role>`, `labelShapes`' `namesStanding`, held to
+`step-records.ts`'s `standingLines` by marker), and a label whose daemon writes none (main's
+before #4611) gives none. The reviewer's task of `reviewer-text-findings` carries them where the
+daemon writes them, before the Handoff line; the implementer of `threads-closed`, at `Step 2 of 5:
+implementer.`, and its reviewer, at `Step 4 of 5: reviewer.`, each get its own as the last line of
+its prompt, after the message the rig relays, as the session that message reaches held them from
+the task its step started on (a reviewer woken by no message gets those lines alone). The reports
+of the earlier steps and the task's text, which the daemon writes after the two lines, are in no
+prompt. The world's Dispatch holds that plan, which the seeds write beside the steps' records
+(below, with the record of each run of a step), so its `dispatch steps` prints the same task with
+each step's state.
+
 **k1 and k3's `last-push`, `reviewer-text-findings`** boots a reviewer on the review round
 (`review_world`), with the tester's pass of the world's check standing at the head
 (`run_reviewer_text_findings`). In every case the change carries two text findings: the sentence
@@ -1390,9 +1409,18 @@ words and the one return that join them in `reviewround.go`; `ff2a10ef` is read 
 whose `enqueueAt` builds its row from the payload as it came. rig.sh's
 `run_reviewer_text_findings` ends the reviewer's task with them (`bun daemon-pane.ts review-round
 <checkout> '' 1`, the first round's: no commit, and the entry the reviewer's start raises), and
-with nothing for a daemon of `ff2a10ef`'s shape. The rule that a review the review App submitted
-decides the round only where its Legion footer names the session the reviewer's claim records,
-and waits while that claim records none, is main's since #4328, read by `byReviewer`'s return and
+with nothing for a daemon of `ff2a10ef`'s shape. The two lines a step's task opens its standing
+with for a run whose plan is stored, `Task: <task>. Step <i> of <n>: <step>.` and `Steps: … then
+Legion's retro and merge.`, are main's since #4611, read by `planTaskLabel` and `stepsLabel` in
+`effects.go` and by `standingText`'s and `stepsLine`'s formats in `standing.go`; main's from #4488
+until #4611, which stores no plan, is read by `stepOf`'s read of `DefaultSteps`, and `ff2a10ef` by
+its outbox kinds. The plan each run carries out is written onto Dispatch by main's since #4488,
+read by the outbox's `plan_record` kind, the executor's and the client's write, the plan id's
+namespace and name, and the route's row in Dispatch's table, each task naming its needs since
+#4948 (`planNode`'s `Needs: &needs`); `ff2a10ef` writes none. The rule that a review the review
+App submitted decides the round only where its Legion footer names the session the reviewer's
+claim records, and waits while that claim records none, is main's since #4328, read by
+`byReviewer`'s return and
 `func (e *Engine) reviewersClaim(` in `review.go`; `ff2a10ef` is read by its `byReviewer`, which
 lets the login decide while the reviewer's row names no claim, and by `claimSession`. The rule
 that such a review decides only where the `head` its footer names is the pull request's head, 40
@@ -2078,8 +2106,23 @@ Main's daemon since #4488 also writes the plan each run of an issue carries out 
 /api/v1/issues/{key}/plans/{id}`, at the run's move out of `admitted`) and the rating the retro
 gives that plan onto the retro's record (`PUT /api/v1/issues/{key}/steps/{id}/rating`). The
 stand-in writes neither, and declares both not modelled: no run begins in `admitted` or stands in
-`retro`, and the plan's one read, `GET /api/v1/projects/{key}/plans`, lists a project's finished
-issues alone, which the world's issue never is (`class-search.json`'s unreachable entries).
+`retro` (`class-search.json`'s unreachable entries). The plan a run's start wrote is the world's
+history, which the seeds of `reviewer-text-findings` and `threads-closed` write before any agent
+boots, ahead of the steps' records (`seed.ts plan-record`, rig.sh's `plan_record_seed`): the
+source default and the task `default` of the default steps, under the id the daemon derives for
+the run's plan (`step-records.ts`'s `planId` and `planWrite`), its needs `[]` for a label whose
+daemon names them (main's since #4948) and none for one before. The label's own `dispatch steps`
+then prints, before the runs, the task's line with every step and where it stands, as
+production's does: `task default needs []: 1 planner passed, 2 implementer passed, 3 tester
+passed, 4 reviewer running, 5 acceptance:owner not started` for the reviewer of
+`reviewer-text-findings` (`needs -` for a daemon before #4948, as INFRA-764's own read on
+2026-11-30). What the seeds write is read off the label's source by marker (`labelShapes`'
+`writesPlan` and `recordsNeeds`): the outbox's `plan_record` kind, the executor's and the
+client's write, the id's namespace and name, the node of the default steps (`planNode`, or
+`defaultPlan` from #4488 until #4611) and the route's row in Dispatch's table; a label whose
+daemon writes no plan (main `ff2a10ef`) is written none. `tester-proof`'s world holds no plan,
+and its tester's task names none. The plan's read of a project, `GET
+/api/v1/projects/{key}/plans`, lists its finished issues alone, which the world's issue never is.
 
 What the daemon tells the roles of a head's CI is not modelled either, and the stand-in declares
 it so: the CI message naming each check of the pull request's head with what it came to, the

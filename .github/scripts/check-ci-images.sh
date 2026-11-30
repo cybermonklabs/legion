@@ -345,8 +345,12 @@ REACH = (
     "packages/pi-legion/scripts/skill-scenarios/rig.sh",
     "scripts/e2e/stage1-skeleton.sh",
     "packages/envoy/deploy/scripts/compose-2.12.2_test.sh",
-    "scripts/e2e/shared-clone-kind.sh",
+    "scripts/e2e/issue-pod-start-kind.sh",
     "scripts/e2e/lib/kind-sandbox.sh",
+    # The quality report's two image constants, ShellCheckImage and SqruffImage, which the lint
+    # job's report runs with docker.
+    "tools/quality/internal/tools/shellcheck.go",
+    "tools/quality/internal/tools/sqruff.go",
 )
 
 # A docker command whose image is a variable, and where that variable's value comes from. The
@@ -366,7 +370,7 @@ IMAGE_FROM = {
         "packages/envoy/internal/testnats/nats.go declares, which is in the reach above and whose "
         "reference this check reads (scripts/e2e/lib/nats-image.test.ts holds the helper to it)"
     ),
-    ("scripts/e2e/shared-clone-kind.sh", "kind_busybox"): (
+    ("scripts/e2e/issue-pod-start-kind.sh", "kind_busybox"): (
         "scripts/e2e/lib/kind-sandbox.sh, which the script sources, assigns it the busybox copy of "
         ".github/ci-images.yaml by digest; that file is in the reach above, and this check reads "
         "the reference in it"
@@ -419,7 +423,6 @@ EXCEPTIONS = {
     "scripts/e2e/stage4a-sandbox-runtime.sh": NO_CI_JOB,
     "scripts/e2e/stage4b-sandbox-tree.sh": NO_CI_JOB,
     "scripts/e2e/verifiers-staging-token.sh": NO_CI_JOB,
-    "packages/daemon/internal/testpg/testdb/testdb.go": FETCHES_NOTHING,
     "packages/envoy/scripts/dev-postgres.sh": FETCHES_NOTHING,
     "packages/envoy/scripts/dev-postgres.test.sh": FETCHES_NOTHING,
     "packages/envoy/loadtest/cluster/cluster.sh": FETCHES_NOTHING,

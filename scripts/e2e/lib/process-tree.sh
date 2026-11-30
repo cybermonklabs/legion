@@ -518,11 +518,10 @@ procs_naming() {
     return 2
   }
   for name in "${names[@]}"; do naming_patterns+=(-e "$name=$dir"); done
-  # `|| exit "$?"` ends the substitution with xargs's status, which the wait below reads, and keeps a
-  # caller's ERR trap (`set -E`) from firing inside the substitution for the batches every walk has
-  # with no match. A bare `exit` would not keep it: in a substitution forked while an EXIT trap runs,
-  # as a driver's sweep is, bash (5.2.37) exits with the status the shell is exiting with, the
-  # `exit 1` of a failed run, not with xargs's.
+  # `|| exit "$?"` keeps xargs's status for the wait below, and keeps a caller's ERR trap (`set -E`)
+  # from firing inside the substitution for the batches every walk has with no match. It names the
+  # status, since inside an EXIT trap a bare `exit` exits with the status from before the trap: in
+  # a sweep that an EXIT trap runs after `exit 1`, the walk read 1 and the sweep stopped no process.
   mapfile -t naming_files < <(printf '%s\0' "${entries[@]}" | xargs -0 grep -lzsF "${naming_patterns[@]}" || exit "$?")
   wait "$!" || status=$?
   case $status in

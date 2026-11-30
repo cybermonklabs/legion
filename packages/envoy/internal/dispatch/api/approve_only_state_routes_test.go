@@ -20,6 +20,7 @@ import (
 // /api/v2 route takes a keep alone, which the list names, so the token needs no
 // other state of it.
 func TestAnApproveOnlyTokenKeepsADecisionOnBothVersions(t *testing.T) {
+	t.Parallel()
 	rig := newApproveOnlyRig(t, testServerOptions{})
 	createReferenceAPIProject(t, rig.handler, "KEP")
 	issue := createSpecIssue(t, rig.handler, "KEP", "A spec to decide about.\n")
@@ -67,6 +68,7 @@ func TestAnApproveOnlyTokenKeepsADecisionOnBothVersions(t *testing.T) {
 // APPROVE_ONLY_TOKEN on both versions before the broker is asked anything: on /api/v2 the route
 // takes the dismissal as a state, which the state check holds the token out of.
 func TestAnApproveOnlyTokenDecidesACredentialRequestAndDismissesNone(t *testing.T) {
+	t.Parallel()
 	broker := newFakeBrokerRig(t)
 	rig := newApproveOnlyRig(t, testServerOptions{agentSecretsURL: broker.server.URL})
 	const record = "rec1"

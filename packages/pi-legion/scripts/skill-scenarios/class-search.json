@@ -174,7 +174,7 @@
       "name": "the plan record's write",
       "check": "stand-ins: a behaviour a stand-in declares not modelled",
       "at": "daemon-standin\\.ts:\\d+ The plan record's write \\(`PUT /api/v1/issues/\\{key\\}/plans/\\{id\\}`.* is not modelled\\. Unreachable: every run begins past `admitted`",
-      "reason": "the daemon writes the plan at the run's move out of admitted and at a hand-over's re-admission, and no run begins in admitted or is re-admitted (rig.sh's worker_boots); the plan's one read, GET /api/v1/projects/{key}/plans, lists a project's finished issues alone, and no move of the stand-in takes the world's issue past accepting"
+      "reason": "the daemon writes the plan at the run's move out of admitted and at a hand-over's re-admission, and no run begins in admitted or is re-admitted (rig.sh's worker_boots), so a run's plan is the one its start wrote, which the seeds of the worlds whose tasks name it write as the label's daemon wrote it (seed.ts's plan-record, rig.sh's plan_record_seed); no scenario boots an owner, who alone gives a later version; the plan's read of a project, GET /api/v1/projects/{key}/plans, lists a project's finished issues alone, and no move of the stand-in takes the world's issue past accepting"
     },
     {
       "name": "what the daemon tells of a head's CI",

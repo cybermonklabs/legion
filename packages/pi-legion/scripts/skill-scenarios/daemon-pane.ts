@@ -26,7 +26,10 @@
  * checkout's daemon ends a reviewer's task in `reviewing` with, for the commit its row holds (""
  * for none) and the entry it stands at (0 for none), and nothing for a daemon that writes none
  * (`reviewRoundSentences`, rig.sh's run_reviewer_text_findings), exiting 1 when its source is of
- * no shape this reads.
+ * no shape this reads. `bun daemon-pane.ts standing <checkout> <role>` prints the two lines the
+ * checkout's daemon opens the standing of every task of the step `role` works with, for a run
+ * whose plan is stored, and nothing for a daemon that writes none (`labelStanding`, rig.sh's
+ * standing_lines), exiting 1 when its source is of no shape this reads or no step is the role's.
  */
 import { createHash, randomInt, randomUUID } from "node:crypto";
 import {
@@ -56,11 +59,16 @@ import { Refused } from "./run-records";
 import {
   DEFAULT_STEPS,
   FAILED_TRIGGERS,
+  PLAN_NAMESPACE_NAME,
   STEP_MODEL_FIELDS,
   STEP_NAMESPACE_NAME,
   STEP_TASK,
   STEP_WRITE_FIELDS,
   STEPS,
+  STEPS_END,
+  STEPS_LABEL,
+  standingLines,
+  TASK_LABEL,
 } from "./step-records";
 
 /** This checkout's daemon module, the one the rig reads unless a run names another checkout's. */
@@ -944,6 +952,30 @@ export interface LabelShapes {
    * step. A source whose write is neither is of no shape, so this is also where the fields of a
    * step write are held to the label's source. */
   readonly writesStepModels: boolean;
+  /** The daemon writes the plan each run of an issue carries out onto its Dispatch, once at the
+   * start of the run's work: an outbox `plan_record` row whose executor sends `PUT
+   * /api/v1/issues/{key}/plans/{id}` under the daemon's own session, under the id
+   * step-records.ts's `planId` restates, for an issue whose owner gave no plan the source default
+   * and the one task default with the default steps (outbox.go's `publishPlanRecord`,
+   * workflow/plan.go's `PlanID` and `planNode`, main's since #4488, a16c218ee3, its
+   * `defaultPlan` until #4611), as step-records.ts's `planWrite` restates it (`WRITES_PLAN`).
+   * `dispatch steps` prints each step of that task from it. False for main `ff2a10ef`'s daemon,
+   * whose outbox has no such kind. */
+  readonly writesPlan: boolean;
+  /** Each task of that plan names the tasks it needs, `[]` for the task default (`planNode`'s
+   * `Needs: &needs`, main's since #4948, 55a864483), so `dispatch steps` prints its task line
+   * `needs []`. False for main's from #4488 until #4948, whose plan names no needs, which
+   * `dispatch steps` prints `needs -`, and for a daemon that writes no plan. */
+  readonly recordsNeeds: boolean;
+  /** For a run whose plan is stored, which the first step of each run writes the rows of
+   * (workflow/plan.go's `planFirstStep`), every task of a step names its task, that step in it
+   * and the task's steps, ` Task: <task>. Step <i> of <n>: <step>.` and ` Steps: 1 <step>, …
+   * then Legion's retro and merge.` (workflow/standing.go's `standingText` and `stepsLine`,
+   * effects.go's `planTaskLabel` and `stepsLabel`, main's since #4611, 5dfd9cdbb0a), in the words
+   * step-records.ts's `standingLines` restates (`NAMES_STANDING`), which `labelStanding` writes.
+   * False for main's from #4488 until #4611, which reads a phase's step off `DefaultSteps` and
+   * stores no plan, and for main `ff2a10ef`'s. */
+  readonly namesStanding: boolean;
   /** A completion that carries a rating of the plan (`planRating` with `planReason`) and does not
    * end the retro is refused 400 PLAN_RATING_UNEXPECTED, in the words `PLAN_RATING_UNEXPECTED`
    * restates, by the workflow past HANDOFF_NOT_NEW, its fact left unspent (workflow/plan.go's
@@ -1511,6 +1543,101 @@ const STEP_ROUTE: Marker = dispatchRoute(
   "/api/v1/issues/{key}/steps/{id}"
 );
 
+/** The file the daemon writes where a worker's work stands in its task (main's since #4611). */
+const STANDING_GO = "daemon/internal/workflow/standing.go";
+/** What a daemon whose step's task names its task, its step and the task's steps for a run whose
+ * plan is stored holds (main's since #4611, 5dfd9cdbb0a), in the words step-records.ts's
+ * `standingLines` restates: the two labels as effects.go declares them; a run with no stored plan
+ * told its working copy alone; the task's line; the task's steps named as its plan writes them
+ * (`record.NamedSteps` since #5204, `namedSteps` before it); the step's line at its place among
+ * them, then the steps' line; and that line's every step at its place and its end (`stepsLine`).
+ * Every run of the world stores its plan, the default steps' rows its first step writes
+ * (`STEPS_ON_WALK`'s `planSteps`). */
+const NAMES_STANDING: readonly Marker[] = [
+  {
+    file: EFFECTS,
+    text: `\tplanTaskLabel    = "${TASK_LABEL}"\n\tstepsLabel       = "${STEPS_LABEL}"`,
+  },
+  { file: STANDING_GO, text: "if !w.Stored {\n\t\treturn at, nil\n\t}" },
+  { file: STANDING_GO, text: 'fmt.Sprintf(" %s: %s.", planTaskLabel, w.Task)' },
+  {
+    file: STANDING_GO,
+    text: "words := plan.Words(record.NamedSteps(w.Steps))",
+    or: { file: STANDING_GO, text: "words := plan.Words(namedSteps(w.Steps))" },
+  },
+  {
+    file: STANDING_GO,
+    text: 'lines += fmt.Sprintf(" Step %d of %d: %s.", place.Position, len(w.Steps), words[place.Position-1])\n\tlines += stepsLine(words)',
+  },
+  { file: STANDING_GO, text: 'named[i] = fmt.Sprintf("%d %s", i+1, word)' },
+  {
+    file: STANDING_GO,
+    text: `return fmt.Sprintf(" %s: %s ${STEPS_END}", stepsLabel, strings.Join(named, ", "))`,
+  },
+];
+/** The client's call of the plan's route (client.go's `PutPlan`) under the daemon's actor, as
+ * `STEP_PUT` spells it: `c.actor(key)` since #4682, `daemonActor(key)` before it. */
+const putPlan = (actor: string): Marker => ({
+  file: "daemon/internal/dispatch/client.go",
+  text: `return c.request(ctx, http.MethodPut, "/api/v1/issues/"+url.PathEscape(key)+"/plans/"+url.PathEscape(id), planWrite{\n\t\tPlanWrite: plan,\n\t\tActor:     ${actor},\n\t}, nil)`,
+});
+/** What every daemon that writes the plan of each run onto its Dispatch holds (main's since #4488,
+ * a16c218ee3): the outbox's kind, the executor's write through the client's route and the
+ * client's call of it, the plan id's namespace and name as step-records.ts's `planId` restates
+ * them, and Dispatch's route. Each shape adds how its node of the default steps is built. */
+const WRITES_PLAN: readonly Marker[] = [
+  {
+    file: "daemon/internal/record/outbox.go",
+    text: 'OutboxKindPlanRecord OutboxKind = "plan_record"',
+  },
+  {
+    file: DAEMON_OUTBOX,
+    text: "if err := r.dispatch.PutPlan(ctx, row.Issue, payload.ID, plan); err != nil {",
+  },
+  { ...putPlan("c.actor(key)"), or: putPlan("daemonActor(key)") },
+  {
+    file: PLAN_GO,
+    text: `var planRecordNamespace = uuid.NewSHA1(uuid.NameSpaceOID, []byte("${PLAN_NAMESPACE_NAME}"))`,
+  },
+  {
+    file: PLAN_GO,
+    text: 'return uuid.NewSHA1(planRecordNamespace, []byte(fmt.Sprintf("%s/%d", issue, generation))).String()',
+  },
+  dispatchRoute(
+    '{http.MethodPut, "/api/v1/issues/{key}/plans/{id}", authAny,',
+    "PUT",
+    "/api/v1/issues/{key}/plans/{id}"
+  ),
+];
+/** The node of the plan the walk of a run stores (`planNode`, main's since #4611): the source
+ * default where no owner gave a version, and the walk's one task with its steps' words. */
+const PLAN_ON_WALK: readonly Marker[] = [
+  {
+    file: PLAN_GO,
+    text: "node := record.PlanRecord{ID: PlanID(issue.Key, issue.Generation), Generation: issue.Generation, Source: record.PlanSourceDefault}",
+  },
+  { file: RECORD_PLAN_GO, text: 'PlanSourceDefault = "default"' },
+];
+/** The same node since #4948 (55a864483): its task names the tasks it needs, `[]` where it needs
+ * none (`record.NamedSteps` its steps since #5204, `namedSteps` before it), and the client's body
+ * carries the member. */
+const PLAN_NEEDS: readonly Marker[] = [
+  { file: PLAN_GO, text: "needs := append([]string{}, w.Needs...)" },
+  { file: PLAN_GO, text: "(w.Steps)), Needs: &needs}}" },
+  { file: "daemon/internal/dispatch/types.go", text: 'Needs *[]string `json:"needs,omitempty"`' },
+];
+/** The same node from #4611 until #4948, whose task names no needs. */
+const PLAN_WITHOUT_NEEDS: Marker = {
+  file: PLAN_GO,
+  text: "node.Tasks = []record.PlanRecordTask{{ID: w.Task, Steps: plan.Words(namedSteps(w.Steps))}}",
+};
+/** The plan of main's daemon from #4488 until #4611 (`defaultPlan`): the source default and the
+ * task default of `DefaultSteps`, with no needs. */
+const PLAN_OF_DEFAULT_STEPS: Marker = {
+  file: PLAN_GO,
+  text: 'return record.PlanRecord{ID: PlanID(issue.Key, issue.Generation), Generation: issue.Generation, Source: "default",\n\t\tTasks: []record.PlanRecordTask{{ID: defaultTask, Steps: DefaultSteps()}}}',
+};
+
 /** The refusal of a completion that rates the plan and does not end the retro, as main's daemon
  * since #4488 words it: its code, the description of the completion the workflow fills with the
  * phase it is of and the issue (workflow/plan.go's `planRatingRefusal`), and the message the
@@ -1999,15 +2126,20 @@ export function repositoriesLive(checkout: string): boolean {
  * names `lookId` before the rating and so aligns the rating's members anew (`RATING_MEMBERS`), and
  * the record of each run of a step, main's from #4488 until
  * #4611, which read the step of a phase off `DefaultSteps` (`STEPS_OF_PHASE`) where main's since
- * reads it off the walk of the run (`STEPS_ON_WALK`). The refusal of a body holding U+0000 has
- * four: main's words since #4463 written through the answer writer since #3659 and as a body of
- * their own before it, #4488's words before them, and main `ff2a10ef`'s store in their place
- * (`STORES_NUL`). The state's repositories block is main's since #4493 or the mapping every daemon
- * before it serves (`REPOSITORIES_MAPPED`). The completion refusals have one shape, every daemon
- * the rig runs holding them, and the route's verdict rule one in each writer of a refusal
- * (`FAILURE_WRITERS`). Throws, naming each marker and its file, for a source of no shape or of
- * more than one (`sourceShape`), which refuses the batch at rig.sh's label_facts and a stand-in's
- * boot. */
+ * reads it off the walk of the run (`STEPS_ON_WALK`). The plan each run carries out has a node of
+ * three shapes, main's since #4948, whose task names its needs (`PLAN_NEEDS`), main's from #4611
+ * until #4948, the walk's with none (`PLAN_WITHOUT_NEEDS`), and main's from #4488 until #4611,
+ * `DefaultSteps` with none (`PLAN_OF_DEFAULT_STEPS`); and a step's task names its task and its
+ * steps for a stored plan as main's since #4611 does (`NAMES_STANDING`), main's from #4488 until
+ * #4611 storing none, read by its `stepOf`'s read of `DefaultSteps`. The refusal of a body
+ * holding U+0000 has four: main's words since #4463 written through the answer writer since #3659
+ * and as a body of their own before it, #4488's words before them, and main `ff2a10ef`'s store in
+ * their place (`STORES_NUL`). The state's repositories block is main's since #4493 or the mapping
+ * every daemon before it serves (`REPOSITORIES_MAPPED`). The completion refusals have one shape,
+ * every daemon the rig runs holding them, and the route's verdict rule one in each writer of a
+ * refusal (`FAILURE_WRITERS`). Throws, naming each marker and its file, for a source of no shape
+ * or of more than one (`sourceShape`), which refuses the batch at rig.sh's label_facts and a
+ * stand-in's boot. */
 export function labelShapes(checkout: string): LabelShapes {
   for (const [code, file] of COMPLETION_REFUSALS)
     sourceShape(checkout, `the completion refusal ${code}`, [
@@ -2051,6 +2183,28 @@ export function labelShapes(checkout: string): LabelShapes {
   );
   if (nulRefusal !== undefined)
     sourceShape(checkout, "the 400 a body holding U+0000 is refused in", NUL_WRITERS);
+  const plan = sourceShape(checkout, "the plan record of each run", [
+    {
+      name: "main's daemon since #4948, whose plan names each task's needs",
+      markers: [...WRITES_PLAN, ...PLAN_ON_WALK, ...PLAN_NEEDS],
+      value: { writesPlan: true, recordsNeeds: true },
+    },
+    {
+      name: "main's daemon from #4611 until #4948, whose plan names no needs",
+      markers: [...WRITES_PLAN, ...PLAN_ON_WALK, PLAN_WITHOUT_NEEDS],
+      value: { writesPlan: true, recordsNeeds: false },
+    },
+    {
+      name: "main's daemon from #4488 until #4611, whose plan is DefaultSteps",
+      markers: [...WRITES_PLAN, PLAN_OF_DEFAULT_STEPS],
+      value: { writesPlan: true, recordsNeeds: false },
+    },
+    {
+      name: "main ff2a10ef's daemon, whose outbox kinds end at gated_steps_publish",
+      markers: [OUTBOX_WITHOUT_HOLDERS],
+      value: { writesPlan: false, recordsNeeds: false },
+    },
+  ]);
   return {
     postsBackward: posted("a backward move's sentence", "#4309", "func backwardMoveReason("),
     refusesReason: posted(
@@ -2175,6 +2329,20 @@ export function labelShapes(checkout: string): LabelShapes {
         value: false,
       },
     ]),
+    ...plan,
+    namesStanding: sourceShape(checkout, "the lines a step's task names its task and steps in", [
+      { name: "main's daemon since #4611", markers: NAMES_STANDING, value: true },
+      {
+        name: "main's daemon from #4488 until #4611, which reads a phase's step off DefaultSteps and stores no plan",
+        markers: [{ file: STEPS_GO, text: "\treturn stepIn(DefaultSteps(), p)\n}" }],
+        value: false,
+      },
+      {
+        name: "main ff2a10ef's daemon, whose outbox kinds end at gated_steps_publish",
+        markers: [OUTBOX_WITHOUT_HOLDERS],
+        value: false,
+      },
+    ]),
     refusesRating: sourceShape(checkout, "the refusal of a rating the completion does not take", [
       {
         name: "main's daemon since #5894, whose request names lookId before the rating",
@@ -2222,6 +2390,17 @@ export function labelShapes(checkout: string): LabelShapes {
 export function reviewRoundSentences(checkout: string, commit: string, entry: number): string {
   if (!labelShapes(checkout).namesReviewRound) return "";
   return ` ${ROUND_COMMIT}: ${commit === "" ? ROUND_NONE : commit}. ${ROUND_ENTRY}: ${entry > 0 ? entry : ROUND_NONE}.`;
+}
+
+/** The two lines the daemon of `checkout` opens the standing of every task of the step `role`
+ * works with, for a run whose plan is stored, after the task's continue line: its task, that step
+ * in it and the task's steps, ` Task: default. Step <i> of 5: <step>. Steps: 1 planner, … then
+ * Legion's retro and merge.` (standing.go's `standingText`, step-records.ts's `standingLines`).
+ * "" for a daemon that writes none, main's before #4611 (`labelShapes`' `namesStanding`). Throws
+ * for a source of no shape this reads, naming each marker and its file, and for a role no step
+ * names. */
+export function labelStanding(checkout: string, role: string): string {
+  return labelShapes(checkout).namesStanding ? standingLines(role) : "";
 }
 
 /** `read()`, or an error naming `fact` of the daemon of `checkout` and why it could not be read. */
@@ -2482,9 +2661,23 @@ if (import.meta.main) {
     }
     process.exit(0);
   }
+  if (command === "standing" && checkout !== undefined && rest.length === 1) {
+    const role = rest[0] ?? "";
+    if (!isLegionRole(role)) {
+      console.error(`daemon-pane standing: ${JSON.stringify(role)} names no Legion role`);
+      process.exit(2);
+    }
+    try {
+      process.stdout.write(labelStanding(checkout, role));
+    } catch (error) {
+      console.error(`daemon-pane standing: ${message(error)}`);
+      process.exit(1);
+    }
+    process.exit(0);
+  }
   if (command !== "facts" || checkout === undefined || rest.length === 0) {
     console.error(
-      "usage: bun daemon-pane.ts facts <checkout> <role>[:<phase>]... | gh-selectors <checkout> <file> | review-round <checkout> <commit> <entry>"
+      "usage: bun daemon-pane.ts facts <checkout> <role>[:<phase>]... | gh-selectors <checkout> <file> | review-round <checkout> <commit> <entry> | standing <checkout> <role>"
     );
     process.exit(2);
   }

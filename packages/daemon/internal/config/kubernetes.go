@@ -1172,7 +1172,7 @@ func readSandbox(value *yaml.Node, storageClass string) (SandboxConfig, error) {
 			switch {
 			case !claim.IsIssueKey(issue):
 				return SandboxConfig{}, fmt.Errorf("%s is not an issue key, such as LEGION-208", entryNamed(key, index, issue))
-			case earlier >= 0 && tokenShapedInAnyCase(issue):
+			case earlier >= 0 && tokenShaped(issue):
 				// An issue key takes capitals and no bound on its length, so an upper-case token
 				// with a "-" and a number after it fits it: such an entry is named by its place.
 				return SandboxConfig{}, fmt.Errorf("%s entry %d names the issue entry %d names: an issue is named once", key, index+1, earlier+1)
@@ -2249,7 +2249,7 @@ func requestsUnderLimits(prefix string, settled Reservation) error {
 		if request.Cmp(limit) > 0 {
 			// A quantity of many digits holds a token's run, which a refusal never prints.
 			named := func(quantity string) string {
-				if tokenShapedInAnyCase(quantity) {
+				if tokenShaped(quantity) {
 					return ""
 				}
 				return " " + quantity
@@ -2574,7 +2574,7 @@ func readResources(value *yaml.Node) (PodResources, bool, error) {
 			into = &resources.Issue
 		case name == string(claim.RoleController):
 			into = &resources.Controller
-		case claim.IsRole(claim.Role(name)):
+		case claim.IsBuiltin(claim.Role(name)):
 			return resources, false, fmt.Errorf("%s.%s is gone: an issue pod has one reservation, %s.issue", key, name, key)
 		case !keyShape(name):
 			return resources, false, fmt.Errorf("%s: it must be issue or controller", unknownKeyAt(value.Content[i], key))

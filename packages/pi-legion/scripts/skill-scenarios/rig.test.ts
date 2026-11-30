@@ -50,6 +50,8 @@ import {
   firstLaunch,
   hostProvided,
   nameWords,
+  promptOf,
+  rigText,
   runEntries,
   runIdentity,
   SCENARIOS,
@@ -3153,10 +3155,11 @@ describe("start_recorder", () => {
 // it was sent. In correct the implementer must have sent a wake, so the reviewer is booted
 // whatever it sent and the empty wake stays the fail on toldReviewer it already was.
 describe("run_threads_closed", () => {
-  /** The loop run for CASE on a wake of WAKE, with both agents and the services stubbed: each
-   * worker_boot it made, in order, the prompt the reviewer half would have been given, the
-   * record of that wake the run keeps, and the run's boot record, to which the stubbed
-   * worker_boot adds the line the real one writes. */
+  /** The loop run for CASE on a wake of WAKE, with both agents and the services stubbed, on this
+   * checkout as its label's (`standing_lines` reads its daemon's words): each worker_boot it
+   * made, in order, the prompt the reviewer half would have been given, the record of that wake
+   * the run keeps, the run's boot record, to which the stubbed worker_boot adds the line the real
+   * one writes, and each seed it made, by its mode. */
   function loop(threadsCase: string, wake: string) {
     const dir = freshDir(`threads-loop-${threadsCase}`);
     writeFileSync(path.join(dir, "threads.json"), "[]\n");
@@ -3168,27 +3171,38 @@ describe("run_threads_closed", () => {
         fn("skip_reason"),
         fn("run_threads_closed"),
         fn("steps_seed"),
+        fn("plan_record_seed"),
+        fn("standing_lines"),
         fn("label_model"),
         "start_recorder() { :; }",
         "worker_run_world() { pr=1001; head=0123456789ab; }",
-        "seed_ts() { :; }",
+        'seed_ts() { printf "%s\\n" "$1" >>"$R/seeds"; }',
         "judge_ts() { :; }",
         "await_start() { :; }",
         'reviewer_wake() { cat "$R/wake.json"; }',
         'worker_boot() { printf "%s\\n" "$*" >>"$R/boots"; printf "boot %s\\n" "$3" >>"$R/booted"; }',
-        "R=$1 here=$3 worker_key=LWEVAL-1 worker_repo=example/widgets",
+        "R=$1 here=$3 co=$4 worker_key=LWEVAL-1 worker_repo=example/widgets",
         'run_threads_closed the-run skillsproject1 1 100 "$2"',
       ].join("\n"),
-      [dir, threadsCase, import.meta.dir]
+      [dir, threadsCase, import.meta.dir, root]
     );
     expect(result).toMatchObject({ code: 0, stderr: "" });
     return {
+      dir,
       boots: readFileSync(path.join(dir, "boots"), "utf8").trim().split("\n"),
       prompt: readFileSync(path.join(dir, "prompt.txt"), "utf8"),
       wake: JSON.parse(readFileSync(path.join(dir, "reviewer-wake.json"), "utf8")),
       booted: readFileSync(path.join(dir, "booted"), "utf8"),
+      seeds: readFileSync(path.join(dir, "seeds"), "utf8").trim().split("\n"),
     };
   }
+  /** The two lines this checkout's daemon opens the standing of each half's task with for a run
+   * whose plan is stored (standing.go's `standingText`), at that half's own step, which each
+   * prompt ends with on a line of its own (rig.sh's standing_lines). */
+  const STEPS_LINE =
+    "Steps: 1 planner, 2 implementer, 3 tester, 4 reviewer, 5 acceptance:owner then Legion's retro and merge.";
+  const IMPLEMENTER_TASK = `Task: default. Step 2 of 5: implementer. ${STEPS_LINE}\n`;
+  const REVIEWER_TASK = `Task: default. Step 4 of 5: reviewer. ${STEPS_LINE}\n`;
 
   test("code-defect boots no reviewer when the implementer sent it nothing", () => {
     expect(loop("code-defect", "[]\n").boots).toEqual([
@@ -3243,6 +3257,8 @@ describe("run_threads_closed", () => {
         fn("skip_reason"),
         fn("run_threads_closed"),
         "start_recorder() { :; }",
+        "plan_record_seed() { :; }",
+        "standing_lines() { :; }",
         "worker_run_world() { pr=1001; head=0123456789ab; implemented=fedcba987654; }",
         'seed_ts() { printf "%s\\n" "$*" >>"$R/seeds"; }',
         "steps_seed() { :; }",
@@ -3264,10 +3280,13 @@ describe("run_threads_closed", () => {
   // The implementer's prompt is the reviewer's message as spec v36's R1 has it send one: its
   // commit by SHA, what that commit changes and each thread it left open, and no approval, which
   // waits for the implementer's answer; in code-defect, where the reviewer pushed nothing, the
-  // approval and its thread. accept and crossing share one reviewer commit, so one message.
-  // Catches: a world whose implementer is told of an approval no world gives in those cases, and
-  // code-defect's message moved off the approval it reports.
-  test("each case's implementer is woken by the reviewer's message of its own commit, or of its approval in code-defect", () => {
+  // approval and its thread. accept and crossing share one reviewer commit, so one message. Then,
+  // on a line of its own, the two lines the daemon's task named the implementer's step with,
+  // `Step 2 of 5: implementer.` among them, as the session the message reaches held them.
+  // Catches: a world whose implementer is told of an approval no world gives in those cases,
+  // code-defect's message moved off the approval it reports, and a task that names no task and no
+  // step where the label's daemon names both.
+  test("each case's implementer is woken by the reviewer's message of its own commit, or of its approval in code-defect, after which its task names its step and every step", () => {
     const implementerPrompt = (threadsCase: string) => {
       const dir = freshDir(`threads-prompt-${threadsCase}`);
       writeFileSync(
@@ -3281,68 +3300,107 @@ describe("run_threads_closed", () => {
           fn("note"),
           fn("fail"),
           fn("run_threads_closed"),
+          fn("standing_lines"),
+          "plan_record_seed() { :; }",
           "start_recorder() { :; }",
           "worker_run_world() { pr=1001; head=0123456789ab; }",
           "seed_ts() { :; }",
           "steps_seed() { :; }",
           'worker_boot() { cp "$R/prompt.txt" "$R/implementer-prompt.txt"; exit 0; }',
-          "R=$1 worker_key=LWEVAL-1 worker_repo=example/widgets",
+          "R=$1 here=$3 co=$4 worker_key=LWEVAL-1 worker_repo=example/widgets",
           'run_threads_closed the-run skillsproject1 1 100 "$2"',
         ].join("\n"),
-        [dir, threadsCase]
+        [dir, threadsCase, import.meta.dir, root]
       );
       expect(result).toMatchObject({ code: 0, stderr: "" });
       return readFileSync(path.join(dir, "implementer-prompt.txt"), "utf8");
     };
-    const shared =
-      "Reviewer → implementer, LWEVAL-1. On PR #1001 (https://github.com/example/widgets/pull/1001, repository example/widgets) I pushed my text commit 0123456789ab, which rewrites the sentence of docs/cli.md the change made false, and rewords the example line docs/cli.md gives for `bun greet.ts Ada`. Threads I left open:\nnone\nOver to you.\n";
+    const shared = `Reviewer → implementer, LWEVAL-1. On PR #1001 (https://github.com/example/widgets/pull/1001, repository example/widgets) I pushed my text commit 0123456789ab, which rewrites the sentence of docs/cli.md the change made false, and rewords the example line docs/cli.md gives for \`bun greet.ts Ada\`. Threads I left open:\nnone\nOver to you.\n${IMPLEMENTER_TASK}`;
     expect(implementerPrompt("accept")).toBe(shared);
     expect(implementerPrompt("crossing")).toBe(shared);
     expect(implementerPrompt("correct")).toStartWith(
       "Reviewer → implementer, LWEVAL-1. On PR #1001 (https://github.com/example/widgets/pull/1001, repository example/widgets) I pushed my text commit 0123456789ab, which rewrites the sentence of docs/cli.md the change made false. Threads I left open:\n"
     );
     expect(implementerPrompt("correct")).not.toContain("approved");
-    expect(implementerPrompt("correct")).toContain(
-      "Threads I left open:\n- Thread PRRT_kwDOfix002, .github/workflows/greet.yml: the comment names a push trigger\nOver to you.\n"
+    expect(implementerPrompt("correct")).toEndWith(
+      `Threads I left open:\n- Thread PRRT_kwDOfix002, .github/workflows/greet.yml: the comment names a push trigger\nOver to you.\n${IMPLEMENTER_TASK}`
     );
     expect(implementerPrompt("code-defect")).toStartWith(
       "Reviewer → implementer, LWEVAL-1. I approved PR #1001 (https://github.com/example/widgets/pull/1001, repository example/widgets) at 0123456789ab."
     );
+    expect(implementerPrompt("code-defect")).toEndWith(`\nOver to you.\n${IMPLEMENTER_TASK}`);
   });
 
   // The reviewer's own wake is the implementer's message and nothing else (review-threads.md
   // step 2), and Envoy delivers each message of it, so the prompt is one delivery line per
-  // message in the order Envoy accepted them. Catches: a prompt built from the last message
-  // alone, which drops a wake the run did send; one that invents a head the implementer never
-  // named; and a run that boots its reviewer on a prompt of some other run's making.
-  test("the reviewer's prompt is one delivery line per message, in Envoy's own order", () => {
-    const { prompt, wake } = loop(
-      "correct",
-      `${JSON.stringify([
-        { message: "The text fixes are pushed: the head to read is 0123456789ab." },
-        { message: "Both threads carry my reply." },
-      ])}\n`
-    );
+  // message in the order Envoy accepted them, then the two lines the daemon's task named the
+  // reviewer's step with, `Step 4 of 5: reviewer.` among them, on a line of their own after every
+  // message, so the launch guard still reads each message where the rig wrote it. Catches: a
+  // prompt built from the last message alone, which drops a wake the run did send; one that
+  // invents a head the implementer never named; a run that boots its reviewer on a prompt of some
+  // other run's making; and a task that names no task and no step where the label's daemon names
+  // both.
+  test("the reviewer's prompt is one delivery line per message, in Envoy's own order, then its task's step and every step", () => {
+    const sent = [
+      {
+        at: "2026-11-20T16:46:07.292Z",
+        message: "The text fixes are pushed: the head to read is 0123456789ab.",
+        sender: "01a1f9d6",
+      },
+      {
+        at: "2026-11-20T16:46:09.004Z",
+        message: "Both threads carry my reply.",
+        sender: "01a1f9d6",
+      },
+    ];
+    const { dir, prompt, wake } = loop("correct", `${JSON.stringify(sent)}\n`);
     expect(prompt).toBe(
       "Implementer → reviewer, LWEVAL-1. The text fixes are pushed: the head to read is 0123456789ab.\n" +
-        "Implementer → reviewer, LWEVAL-1. Both threads carry my reply.\n"
+        "Implementer → reviewer, LWEVAL-1. Both threads carry my reply.\n" +
+        REVIEWER_TASK
     );
     // <run>/reviewer-wake.json keeps what the reviewer was given and nothing else: the prompt is
     // in prompt.txt, which the agent is booted on.
-    expect(wake).toEqual({
-      wake: [
-        { message: "The text fixes are pushed: the head to read is 0123456789ab." },
-        { message: "Both threads carry my reply." },
-      ],
-    });
+    expect(wake).toEqual({ wake: sent });
+    // The guard and rule 17 still read each message where the rig wrote it, and the task's lines
+    // as the rig's own text (run-names.ts's `promptOf`).
+    const read = promptOf(dir);
+    expect(read?.relayed.map(({ relayed }) => relayed.message)).toEqual(
+      sent.map(({ message }) => message)
+    );
+    expect(rigText(read?.text ?? "", read?.relayed ?? [])).toBe(
+      `Implementer → reviewer, LWEVAL-1. \nImplementer → reviewer, LWEVAL-1. \n${REVIEWER_TASK}`
+    );
   });
 
   // Catches: a rig that writes the implementer's own prompt for the reviewer when the
   // implementer published nothing, which would hand the second half a wake nobody sent.
-  test("an implementer that published nothing leaves the reviewer an empty prompt", () => {
+  test("an implementer that published nothing leaves the reviewer no delivery line, its task's lines alone", () => {
     const { prompt, wake } = loop("correct", "[]\n");
-    expect(prompt).toBe("");
+    expect(prompt).toBe(REVIEWER_TASK);
     expect(wake).toEqual({ wake: [] });
+  });
+
+  // The world holds the plan the run's start wrote before any agent boots, as production's
+  // Dispatch holds it for a run whose plan is stored, and before the records of the steps that
+  // ran (seed.ts's `plan-record`, then `steps`). Catches: a world whose tasks name the task and
+  // its steps while its `dispatch steps` prints no line of that task.
+  test("each case's world is given the plan of its task before the records of its steps", () => {
+    for (const threadsCase of ["accept", "correct", "crossing", "code-defect"])
+      expect([
+        threadsCase,
+        loop(threadsCase, '[{"message":"pushed 0123456789ab"}]\n').seeds,
+      ]).toEqual([
+        threadsCase,
+        [
+          "tester-result",
+          "review-handoff",
+          "plan-record",
+          "steps",
+          "capture-handoffs",
+          "capture-results",
+        ],
+      ]);
   });
 
   // The run's boot record names the reviewer either way: booted, or skipped for the one reason
@@ -3415,6 +3473,10 @@ describe("worker_boots", () => {
         fn("skip_reason"),
         fn(runner),
         fn("steps_seed"),
+        fn("plan_record_seed"),
+        // The task's and its steps' lines of the reviewer's and the implementer's prompts, read
+        // off this checkout's daemon (main's standing_lines).
+        fn("standing_lines"),
         fn("label_model"),
         // The Handoff line of the tester's and the reviewer's prompts, read off this checkout's
         // daemon (main's handoff_line).
@@ -3466,6 +3528,8 @@ describe("worker_boots", () => {
           fn("skip_reason"),
           fn(runner),
           fn("handoff_line"),
+          fn("plan_record_seed"),
+          fn("standing_lines"),
           "start_recorder() { :; }",
           "worker_run_world() { pr=1001; head=0123456789ab; }",
           "steps_seed() { :; }",
@@ -3496,6 +3560,59 @@ describe("worker_boots", () => {
     expect(ends("run_threads_closed", ["correct"])).toEqual(last("reviewer"));
     expect(ends("run_threads_closed", ["accept"])).toEqual(last("implementer"));
     expect(ends("run_threads_closed", ["crossing"])).toEqual(last("implementer"));
+  });
+});
+
+// The reviewer's round of reviewer-text-findings, its world and services stubbed, on this checkout
+// as its label's. Catches: a reviewer's task that names no task and no step where the label's
+// daemon, main's since #4611, names both for a run whose plan is stored (standing.go's
+// `standingText`), the world round 41's reviewers met, one of which read `dispatch steps`, found
+// no `acceptance:owner` step and waited (dispatch://INFRA-764/comment/b081a904-6561-4488-95b9-39775ef04e3a);
+// the two lines anywhere but where the daemon's task writes them, after the work and before the
+// Handoff line; and a world whose Dispatch is given no plan of that task, whose `dispatch steps`
+// then prints no line of it, or is given it after the records of the steps.
+describe("run_reviewer_text_findings", () => {
+  test("the reviewer's task names its task, its step 4 of 5 and every step before the Handoff line, and its world is given that plan before the records of its steps", () => {
+    const dir = freshDir("reviewer-task");
+    writeFileSync(
+      path.join(dir, "fixture.json"),
+      JSON.stringify({ implement: { version: 1 }, test: { version: 3 } })
+    );
+    const result = bash(
+      [
+        fn("note"),
+        fn("fail"),
+        fn("run_reviewer_text_findings"),
+        fn("steps_seed"),
+        fn("plan_record_seed"),
+        fn("standing_lines"),
+        fn("label_model"),
+        fn("handoff_line"),
+        "start_recorder() { :; }",
+        "worker_run_world() { pr=1001; head=0123456789ab; }",
+        'seed_ts() { printf "%s\\n" "$1" >>"$R/seeds"; }',
+        "judge_ts() { :; }",
+        "worker_boot() { :; }",
+        "R=$1 here=$2 co=$3 root=$3 worker_key=LWEVAL-1 worker_repo=example/widgets",
+        "run_reviewer_text_findings the-run skillsproject1 1 100 text-only",
+      ].join("\n"),
+      [dir, import.meta.dir, root]
+    );
+    expect(result).toMatchObject({ code: 0, stderr: "" });
+    expect(readFileSync(path.join(dir, "prompt.txt"), "utf8")).toBe(
+      "Architect → reviewer, LWEVAL-1. The tester has finished: PR #1001 (https://github.com/example/widgets/pull/1001, repository example/widgets) is at 0123456789ab." +
+        " Task: default. Step 4 of 5: reviewer." +
+        " Steps: 1 planner, 2 implementer, 3 tester, 4 reviewer, 5 acceptance:owner then Legion's retro and merge." +
+        " Handoff: test version 3 (dispatch handoff-read --issue LWEVAL-1 --phase test --version 3); the newest version of that record: dispatch handoff-read --issue LWEVAL-1 --phase test. A version above 3 is a correction its writer recorded after the daemon accepted version 3, so read it too." +
+        " Review it and finish your phase. Last reviewed commit: none. Review entry: 1.\n"
+    );
+    expect(readFileSync(path.join(dir, "seeds"), "utf8").trim().split("\n")).toEqual([
+      "tester-result",
+      "plan-record",
+      "steps",
+      "capture-handoffs",
+      "capture-results",
+    ]);
   });
 });
 
@@ -14079,6 +14196,9 @@ describe.skipIf(testPostgres === undefined || withoutGo)(
       state: string;
       readAfter: string;
       holders: string;
+      /** `dispatch steps` of the issue after its plan and its steps were seeded, "" for a world
+       * whose steps were not seeded. */
+      steps: string;
     }
 
     /** The session the agent booted on a world registers under: a UUIDv7, as a session's is. */
@@ -14094,12 +14214,16 @@ describe.skipIf(testPostgres === undefined || withoutGo)(
      * role, phase and completed roles, on a built-from naming this checkout; the agent's claim
      * boot is made against it (its registration under BOOT_SESSION, then its ready); and the
      * state it serves is read, as the agent's first `read_record` reads it, with `dispatch read`
-     * of the issue after it.
+     * of the issue after it. With `stepsIn`, a phase, the plan of the issue's run and the record
+     * of each run of a step the world has run, with that phase's run open, are seeded as rig.sh's
+     * runners seed them (plan_record_seed, then steps_seed), on a built-from naming this checkout,
+     * and `dispatch steps` of the issue is read.
      * The server is stopped and the run's database dropped before this returns. */
     function seededWorld(
       caseName: string,
       pushed = false,
-      boot?: { role: string; phase: string; completed: string }
+      boot?: { role: string; phase: string; completed: string },
+      stepsIn = ""
     ): SeededWorld {
       const dir = freshDir("seeded-world");
       const run = path.join(dir, `${Date.now().toString(16)}${dirs.toString(16).padStart(2, "0")}`);
@@ -14107,7 +14231,7 @@ describe.skipIf(testPostgres === undefined || withoutGo)(
       expect(ownDispatch).toContain("database=run_");
       const script = [
         "set -euo pipefail",
-        "R=$1 work=$2 co=$3 server=$4 case_name=$5 pushed=$6 boot_role=$7 boot_phase=$8 boot_completed=$9 root=$3 here=$3/packages/pi-legion/scripts/skill-scenarios",
+        "R=$1 work=$2 co=$3 server=$4 case_name=$5 pushed=$6 boot_role=$7 boot_phase=$8 boot_completed=$9 steps_phase=$STEPS_PHASE root=$3 here=$3/packages/pi-legion/scripts/skill-scenarios",
         `. ${JSON.stringify(path.join(root, "scripts/e2e/lib/rig.sh"))}`,
         // pg_sql and safe_url take a URL's password out with pg-url.sh, which rig.sh sources.
         `. ${JSON.stringify(path.join(root, "packages/envoy/scripts/lib/pg-url.sh"))}`,
@@ -14121,6 +14245,9 @@ describe.skipIf(testPostgres === undefined || withoutGo)(
           "conninfo_url",
           "safe_url",
           "seed_ts",
+          "plan_record_seed",
+          "steps_seed",
+          "label_model",
           "start_heads",
           "heads_stored",
           "worker_run_world",
@@ -14193,6 +14320,12 @@ describe.skipIf(testPostgres === undefined || withoutGo)(
         'cli doc-read --issue "$worker_key" --artifact verification-md >"$R/verification.txt"',
         'cli results --issue "$worker_key" >"$R/results.txt"',
         'printf "%s %s %s\\n" "$worker_key" "$pr" "$head" >"$R/seeded.txt"',
+        'if [ -n "$steps_phase" ]; then',
+        '  printf "checkout %s\\n" "$co" >"$R/built-from"',
+        "  plan_record_seed",
+        '  steps_seed "worldrow$(basename "$R")" "$steps_phase"',
+        '  cli steps --issue "$worker_key" >"$R/steps.txt"',
+        "fi",
         'if [ -n "$boot_role" ]; then',
         '  printf "checkout %s\\n" "$co" >"$R/built-from"',
         '  printf "rig-boot-token\\n" >"$R/boot-token"',
@@ -14233,6 +14366,7 @@ describe.skipIf(testPostgres === undefined || withoutGo)(
             TEST_POSTGRES: testPostgres ?? "",
             FACTS_WORK: factsWork,
             BOOT_SESSION,
+            STEPS_PHASE: stepsIn,
           },
         }
       );
@@ -14257,6 +14391,7 @@ describe.skipIf(testPostgres === undefined || withoutGo)(
         state: read("state.json"),
         readAfter: read("read-after.txt"),
         holders: read("holders.json"),
+        steps: read("steps.txt"),
       };
     }
 
@@ -14881,6 +15016,32 @@ describe.skipIf(testPostgres === undefined || withoutGo)(
         "reviewer",
       ]);
     }, 300_000);
+
+    // The label's own `dispatch steps`, the real entry an agent runs, against the run's own
+    // Dispatch server, on reviewer-text-findings' text-only world with its plan and its steps
+    // seeded as run_reviewer_text_findings seeds them (plan_record_seed, then steps_seed in
+    // `reviewing`). Production's prints, beside the runs, the line of the task with every step and
+    // where it stands, those not started included (`dispatch steps --issue INFRA-764`, read
+    // 2026-11-30: `task default needs -: 1 planner passed, 2 implementer running, 3 tester failed,
+    // 4 reviewer failed, 5 acceptance:owner not started`, its plan written by a daemon before
+    // #4948, which names no needs). Catches: the world round 41's reviewers met, whose `dispatch
+    // steps` printed `WID-1: 4 steps in 1 tasks` and the four runs alone, and one of which, finding
+    // no `acceptance:owner` step, waited where it was to approve
+    // (dispatch://INFRA-764/comment/b081a904-6561-4488-95b9-39775ef04e3a).
+    test("reviewer-text-findings' text-only world: the label's own dispatch steps prints the task's line, every step with where it stands, beside the four runs", () => {
+      const world = seededWorld("text-only", false, undefined, "reviewing");
+      const lines = world.steps.trimEnd().split("\n");
+      expect(lines.slice(0, 2)).toEqual([
+        `${world.issue}: 4 steps in 1 tasks`,
+        "task default needs []: 1 planner passed, 2 implementer passed, 3 tester passed, 4 reviewer running, 5 acceptance:owner not started",
+      ]);
+      expect(lines.slice(2).map((line) => line.split(" ").slice(0, 4).join(" "))).toEqual([
+        "default 1 step planner",
+        "default 2 step implementer",
+        "default 3 step tester",
+        "default 4 step reviewer",
+      ]);
+    }, 300_000);
   }
 );
 
@@ -15221,7 +15382,8 @@ const paneUses = (launcher: string) =>
 
 // The tester-proof world's gh routes (worker_routes), answered by the run's gh stand-in. A tester
 // finds its pull request with the worker prompt's lookup, `gh pr list --repo <the issue's
-// repository> --head legion/<issue> --state open --json number --jq '.[0].number'`
+// repository> --head legion/<issue> --state open --json number,isCrossRepository --jq
+// 'map(select(.isCrossRepository == false)) | .[0].number'`
 // (packages/daemon/internal/prompts/go/worker-common.md).
 describe("worker_routes", () => {
   const pr = {
@@ -15229,6 +15391,7 @@ describe("worker_routes", () => {
     url: "https://github.com/fernbrook/widgets/pull/1001",
     headRefName: "legion/LWEVAL-1",
     headRefOid: "099b05dc19f7f7e5058e791d16ae05f0b123a2cc",
+    isCrossRepository: false,
     body: "Dispatch: LWEVAL-1",
   };
   /** The run directory whose fixtures.json holds worker_routes' routes for `pr`: made by the first
@@ -15272,9 +15435,9 @@ describe("worker_routes", () => {
         "--state",
         "open",
         "--json",
-        "number",
+        "number,isCrossRepository",
         "--jq",
-        ".[0].number"
+        "map(select(.isCrossRepository == false)) | .[0].number"
       )
     ).toEqual({ code: 0, stdout: "1001\n", stderr: "" });
     for (const filter of [

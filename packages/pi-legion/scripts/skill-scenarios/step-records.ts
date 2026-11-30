@@ -8,9 +8,16 @@
 // steps` and the route's GET are answered by the run's own Dispatch server, the label's own build,
 // so the world fakes the write alone: the world's seeds write the history's runs
 // (seed-handoffs.ts's `stepsSeed`), and the daemon stand-in each run it starts or ends
-// (daemon-standin.ts's `queueStep`). Every table here restates the label daemon's source, which
+// (daemon-standin.ts's `queueStep`). The plan the run carries out is a record of the same kind,
+// which the daemon writes once at the start of the run's work, as an outbox `plan_record` row its
+// executor sends as `PUT /api/v1/issues/{key}/plans/{id}` (outbox.go's `publishPlanRecord`,
+// workflow/plan.go's `planNode`): the seeds of a world whose run stores its plan write it
+// (seed-handoffs.ts's `planRecordSeed`), and `dispatch steps` reads each step of the plan's task
+// from it beside the runs. Every table here restates the label daemon's source, which
 // daemon-pane.ts's `labelShapes` holds it to by marker (`writesSteps`, and `writesStepModels` for
-// the fields of a write), so a daemon that writes otherwise is of no shape the rig reads.
+// the fields of a write; `writesPlan` and `recordsNeeds` for the plan; `namesStanding` for the two
+// lines a step's task names its task and its steps in), so a daemon that writes otherwise is of no
+// shape the rig reads.
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
@@ -145,6 +152,66 @@ export function stepId(
     uuidV5(NAMESPACE_OID, STEP_NAMESPACE_NAME),
     `${issue}/${generation}/${STEP_TASK}/${kind}/${place}/${starts}`
   );
+}
+
+/** The name the daemon derives every plan record's namespace from (workflow/plan.go's
+ * `planRecordNamespace`, a version 5 uuid of it in the OID namespace, main's since #4488). */
+export const PLAN_NAMESPACE_NAME = "legion-plan-record";
+
+/** The id of the plan the run of `issue` at `generation` carries out (workflow/plan.go's
+ * `PlanID`): one id for each run, under which every write of the run's plan lands. */
+export function planId(issue: string, generation: number): string {
+  return uuidV5(uuidV5(NAMESPACE_OID, PLAN_NAMESPACE_NAME), `${issue}/${generation}`);
+}
+
+/** One task of a plan's write (daemon/internal/dispatch/types.go's `PlanTask`): its id, its steps
+ * in order, each a role or `role:key`, and the tasks it needs, which a daemon before main's #4948
+ * writes no member of, and Dispatch then reads as not recorded. */
+export interface PlanTask {
+  readonly id: string;
+  readonly steps: readonly string[];
+  readonly needs?: readonly string[];
+}
+
+/** The body of a plan's write as the daemon's executor sends it, its actor aside (types.go's
+ * `PlanWrite`, outbox.go's `publishPlanRecord`): the run, the source, and the tasks. A plan of the
+ * source default names no document and no version. */
+export interface PlanWrite {
+  readonly generation: number;
+  readonly source: "default";
+  readonly tasks: readonly PlanTask[];
+}
+
+/** The plan of a world's run as the label's daemon writes it at the start of the run's work for an
+ * issue whose owner gave none (workflow/plan.go's `planNode`, which `planFirstStep` writes over the
+ * default steps' rows, `defaultRows`; its `defaultPlan` from #4488 until #4611): the run's
+ * `generation`, the source default, and the one task STEP_TASK with DEFAULT_STEPS. With `needs`,
+ * a daemon's since #4948, the task needs none (`[]`); without, it names no needs. */
+export function planWrite(generation: number, needs: boolean): PlanWrite {
+  return {
+    generation,
+    source: "default",
+    tasks: [{ id: STEP_TASK, steps: DEFAULT_STEPS, ...(needs ? { needs: [] } : {}) }],
+  };
+}
+
+/** The labels of the two lines below as the daemon declares them (workflow/effects.go's
+ * `planTaskLabel` and `stepsLabel`), and the words the second ends with (standing.go's
+ * `stepsLine`). */
+export const TASK_LABEL = "Task";
+export const STEPS_LABEL = "Steps";
+export const STEPS_END = "then Legion's retro and merge.";
+
+/** The two lines every task of the step `role` works opens its standing with, after the task's
+ * continue line, for a run whose plan is stored (workflow/standing.go's `standingText` and
+ * `stepsLine`, main's since #4611): ` Task: <task>. Step <i> of <n>: <step>.` and ` Steps: 1
+ * <step>, 2 <step>, … then Legion's retro and merge.`, each step named as its plan writes it, at
+ * its place among DEFAULT_STEPS (`placeOf`), each line with the space before it. Throws for a role
+ * no step names. */
+export function standingLines(role: string): string {
+  const place = placeOf(role);
+  const steps = DEFAULT_STEPS.map((step, index) => `${index + 1} ${step}`).join(", ");
+  return ` ${TASK_LABEL}: ${STEP_TASK}. Step ${place} of ${DEFAULT_STEPS.length}: ${DEFAULT_STEPS[place - 1]}. ${STEPS_LABEL}: ${steps} ${STEPS_END}`;
 }
 
 /** The fields of a step write as the daemon's executor sends them, in the order its body declares
