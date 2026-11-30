@@ -311,3 +311,7 @@ docs/site/media/.work/
 
 # Python bytecode (any script run or imported locally).
 __pycache__/
+
+# The quality report's command, which the lint job's step "Build the quality report" writes with
+# `go -C tools/quality/cmd/quality build .` (.github/ci-notes/ci.md#the-quality-report-in-the-lint-job).
+/tools/quality/cmd/quality/quality

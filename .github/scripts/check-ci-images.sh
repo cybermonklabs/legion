@@ -356,6 +356,10 @@ REACH = (
     "scripts/e2e/issue-pod-start-kind.sh",
     "scripts/e2e/lib/kind-sandbox.sh",
     "packages/daemon/internal/runtime/sandbox/testdata/agent-sandbox-v1.0.3.yaml",
+    # The quality report's two image constants, ShellCheckImage and SqruffImage, which the lint
+    # job's report runs with docker.
+    "tools/quality/internal/tools/shellcheck.go",
+    "tools/quality/internal/tools/sqruff.go",
 )
 
 # A docker command whose image is a variable, and where that variable's value comes from. The
