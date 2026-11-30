@@ -132,8 +132,8 @@ func TestTheReplacedAccountsApprovalPageEndsWithTheRevoke(t *testing.T) {
 // misses only when each of its four rounds misses, so blocks = ⌈ln α / ln m⌉, with
 // m = ∏ₖ(1 − pₖ) over the four head starts and pₖ the Wilson 95 % lower bound of the control's
 // catch rate at head start k, read on the worst of five runs; rounds = 4 × blocks. The
-// measurement, on 2026-11-30, by race-measure.sh of dispatch://INFRA-6811 in a build Job of 4 CPUs
-// with CI's Postgres image (five runs of 1000 rounds, 250 at each head start):
+// measurement, in a build Job of 4 CPUs with CI's Postgres image (five runs of 1000 rounds, 250 at
+// each head start):
 //
 //   - store.HoldBrowserSessionTx taking no lock caught [139 2 1 0], [138 2 1 0], [95 9 3 6],
 //     [153 3 0 2] and [160 1 0 0] of 250 at head starts 0/1/2/3 ms: worst m = 0.655, 33 blocks,

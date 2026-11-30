@@ -266,26 +266,21 @@ func (r *rig) checking(ctx context.Context, person string) <-chan error {
 }
 
 // askEndsAfter starts a check (check) whose ask must end at its bound, span on from the ask clock's
-// present. It waits until the gate has armed that bound and, given calls, the stand-in's count of
-// questions, until the check's question has reached the stand-in, so the check is answered while
-// Dispatch holds that question and no question of it comes after; calls is nil for a stand-in whose
-// count is not read. It then fails t if the check returned before the bound, moves the ask clock
-// span on, and receives the check's error. what names the ask and its bound, for a wait that
-// fails: an ask armed at any other moment, or none, fails the wait for the arm.
+// present. It waits until the gate has armed that bound and, by the stand-in's count of questions
+// (calls), until the check's question has reached the stand-in, so the check is answered while
+// Dispatch holds that question and no question of it comes after. It then fails t if the check
+// returned before the bound, moves the ask clock span on, and receives the check's error. what
+// names the ask and its bound, for a wait that fails: an ask armed at any other moment, or none,
+// fails the wait for the arm.
 func (r *rig) askEndsAfter(t *testing.T, what string, span time.Duration, calls func() int, check func() <-chan error) error {
 	t.Helper()
-	var asked int
-	if calls != nil {
-		asked = calls()
-	}
+	asked := calls()
 	done := check()
 	r.ask.AwaitArmedAt(t, what, r.ask.Now().Add(span))
-	if calls != nil {
-		testwait.Until(t, "the question of "+what+" to reach Dispatch", func() (int, bool) {
-			n := calls()
-			return n, n > asked
-		})
-	}
+	testwait.Until(t, "the question of "+what+" to reach Dispatch", func() (int, bool) {
+		n := calls()
+		return n, n > asked
+	})
 	select {
 	case err := <-done:
 		t.Fatalf("the check returned (%v) before the ask clock reached the bound of %s", err, what)
@@ -418,18 +413,18 @@ func TestHeldWhenDispatchCannotBeAsked(t *testing.T) {
 // hold.ErrUncheckable for every person, one kept held among them, logged at ERROR.
 //
 // The gate bounds each failure's ask on an ask clock of its own (hold.Config.Clock). A Dispatch
-// that never answers is answered once the ask clock reaches the gate's AskTimeout, the moment the
-// ask armed, and not before. Every other failure is answered with that clock unmoved, so none
-// waits the ask's bound, and each whose stand-in is a server asked it one question, so the client
-// asked no second one before the gate answered.
+// that never answers is answered once its question has reached it and the ask clock reaches the
+// gate's AskTimeout, the moment the ask armed, and not before. Every other failure is answered
+// with that clock unmoved, so none waits the ask's bound. The check of each failure whose stand-in
+// is a server, the one that never answers among them, asked it one question, so the client asked
+// no second one before the gate answered.
 func TestHoldGateReadsEachFailureAsCannotBeAsked(t *testing.T) {
 	ctx := t.Context()
 	st := storetest.Open(t)
 	kept := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	asOf := time.Now().UTC().Truncate(time.Microsecond)
-	// Each failure's stand-in gives its URL and the number of questions it was asked, nil where that
-	// is not read: no server is asked, or the stand-in hangs (hangs), whose check ends at the ask's
-	// bound alone, before its question may have reached it.
+	// Each failure's stand-in gives its URL and the number of questions it was asked, nil where no
+	// server is asked. The check of a stand-in that hangs (hangs) ends at the ask's bound.
 	failures := []struct {
 		name     string
 		hangs    bool
@@ -437,7 +432,7 @@ func TestHoldGateReadsEachFailureAsCannotBeAsked(t *testing.T) {
 	}{
 		// A port the test holds and nothing listens on, so every dial is refused.
 		{"a refused connection", false, func(t *testing.T) (string, func() int) { return "http://" + testport.Refused(t), nil }},
-		{"a timeout", true, func(t *testing.T) (string, func() int) { url, _ := never(t); return url, nil }},
+		{"a timeout", true, never},
 		{"a 500", false, func(t *testing.T) (string, func() int) {
 			return answeringCounted(t, http.StatusInternalServerError, `{"code":"INTERNAL","error":"boom"}`)
 		}},
@@ -472,7 +467,7 @@ func TestHoldGateReadsEachFailureAsCannotBeAsked(t *testing.T) {
 			check := func() <-chan error { return r.checking(t.Context(), person) }
 			var err error
 			if c.hangs {
-				err = r.askEndsAfter(t, "the ask of "+c.name+"'s Dispatch, at the gate's AskTimeout", hold.AskTimeout, nil, check)
+				err = r.askEndsAfter(t, "the ask of "+c.name+"'s Dispatch, at the gate's AskTimeout", hold.AskTimeout, calls, check)
 			} else {
 				err = testwait.Receive(t, "Check("+person+") against "+c.name+" with the ask clock unmoved", check())
 			}

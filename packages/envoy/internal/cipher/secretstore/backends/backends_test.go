@@ -5,7 +5,6 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -113,25 +112,6 @@ func TestEachRegistryFileIsBehindItsStoresTag(t *testing.T) {
 // moduleRoot is the envoy module's root, from this package.
 const moduleRoot = "../../../.."
 
-// readModulePath is the module path moduleRoot's go.mod declares.
-func readModulePath() (string, error) {
-	modFile := filepath.Join(moduleRoot, "go.mod")
-	body, err := os.ReadFile(modFile)
-	if err != nil {
-		return "", fmt.Errorf("UNKNOWN: read %s: %w", modFile, err)
-	}
-	for line := range strings.Lines(string(body)) {
-		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "module"); ok && rest != "" && (rest[0] == ' ' || rest[0] == '\t') {
-			spelled, _, _ := strings.Cut(rest, "//")
-			if path, err := strconv.Unquote(strings.TrimSpace(spelled)); err == nil {
-				return path, nil
-			}
-			return strings.TrimSpace(spelled), nil
-		}
-	}
-	return "", fmt.Errorf("UNKNOWN: %s holds no module directive", modFile)
-}
-
 // under reports whether path is prefix or a package below it.
 func under(path, prefix string) bool {
 	return path == prefix || strings.HasPrefix(path, prefix+"/")
@@ -155,7 +135,7 @@ type listedPackage struct {
 	hasDeps    bool
 }
 
-// listing is the module's path, from its go.mod, and its packages, from the shared go list call.
+// listing is the module's path and its packages, both from the shared go list call.
 type listing struct {
 	modulePath string
 	pkgs       []listedPackage
@@ -165,19 +145,17 @@ type listing struct {
 // share one walk of the module graph rather than spawning separate go list processes.
 var sharedListing = sync.OnceValues(loadListing)
 
-// loadListing reads the module's path from its go.mod, then walks the module's packages once from
-// the module root, requesting each package's direct imports and, for the store binaries, their
-// transitive dependencies in a separate tab-delimited column so .Deps is never read as imports.
+// loadListing walks the module's packages once from the module root, requesting each package's
+// module path, its direct imports and, for the store binaries, their transitive dependencies in a
+// separate tab-delimited column so .Deps is never read as imports. The module's path is the one
+// its rows name; rows that name none, or more than one, fail the listing, since every package the
+// walk reads from the module root is that module's.
 func loadListing() (listing, error) {
-	modulePath, err := readModulePath()
-	if err != nil {
-		return listing{}, err
-	}
 	binaries := make([]string, 0, len(storeBinaries))
 	for _, rel := range storeBinaries {
-		binaries = append(binaries, fmt.Sprintf("(eq .ImportPath %q)", modulePath+"/"+rel))
+		binaries = append(binaries, fmt.Sprintf("(eq .ImportPath (print .Module.Path %q))", "/"+rel))
 	}
-	format := "{{.ImportPath}}\t{{join .Imports \" \"}}{{if or " + strings.Join(binaries, " ") + "}}\t{{join .Deps \" \"}}{{end}}"
+	format := "{{.Module.Path}}\t{{.ImportPath}}\t{{join .Imports \" \"}}{{if or " + strings.Join(binaries, " ") + "}}\t{{join .Deps \" \"}}{{end}}"
 	args := []string{"-f", format, "./..."}
 	cmd := exec.Command("go", append([]string{"list"}, args...)...)
 	cmd.Dir = moduleRoot
@@ -189,27 +167,38 @@ func loadListing() (listing, error) {
 		}
 		return listing{}, fmt.Errorf("go list %s: %v: %s", strings.Join(args, " "), err, stderr)
 	}
-	trimmed := strings.TrimRight(string(out), "\r\n")
-	if trimmed == "" {
-		return listing{modulePath: modulePath}, nil
-	}
-	lines := strings.Split(trimmed, "\n")
+	lines := strings.Split(strings.TrimRight(string(out), "\r\n"), "\n")
 	pkgs := make([]listedPackage, 0, len(lines))
+	var modulePath string
 	for _, line := range lines {
 		line = strings.TrimRight(line, "\r")
 		if line == "" {
 			continue
 		}
 		parts := strings.Split(line, "\t")
-		pkg := listedPackage{importPath: parts[0]}
+		switch module := parts[0]; {
+		case module == "":
+			return listing{}, fmt.Errorf("go list ./... listed a row naming no module path: %q", line)
+		case modulePath == "":
+			modulePath = module
+		case module != modulePath:
+			return listing{}, fmt.Errorf("go list ./... listed rows naming the module paths %s and %s, want one", modulePath, module)
+		}
+		var pkg listedPackage
 		if len(parts) >= 2 {
-			pkg.imports = strings.Fields(parts[1])
+			pkg.importPath = parts[1]
 		}
 		if len(parts) >= 3 {
-			pkg.deps = strings.Fields(parts[2])
+			pkg.imports = strings.Fields(parts[2])
+		}
+		if len(parts) >= 4 {
+			pkg.deps = strings.Fields(parts[3])
 			pkg.hasDeps = true
 		}
 		pkgs = append(pkgs, pkg)
+	}
+	if modulePath == "" {
+		return listing{}, fmt.Errorf("go list ./... listed no row, so no module path")
 	}
 	return listing{modulePath: modulePath, pkgs: pkgs}, nil
 }
