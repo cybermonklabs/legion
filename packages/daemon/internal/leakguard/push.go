@@ -652,12 +652,12 @@ func (g *Guard) commitRecords(ctx context.Context, dir, commit string, emit func
 // publishes of its own and what no other record of this push holds. Everything else the merge
 // carries came from one of its parents, and a parent is either a commit this same push adds —
 // read as records of its own, since Guard.commits lists every commit the update's bound does not
-// reach — or a commit inside that bound: one the destination says it holds, or, where neither of
-// its reads answers or none is made, one a remote-tracking ref or the update's remote commit
-// reaches (pushRecords). --cc, the dense form, drops more than this
-// (a hunk whose result matches one parent exactly), and -m, the diff against each parent in
-// turn, reads whole branches the destination already has; between the three, -c is the one that
-// reads the resolution and nothing the destination can already read.
+// reach — or a commit inside that bound: one the destination says it holds or the update's remote
+// commit reaches, or, where neither of its reads answers or none is made, one a remote-tracking ref
+// reaches (pushRecords). --cc, the dense form, drops more than this (a hunk whose result matches
+// one parent exactly), and -m, the diff against each parent in turn, reads whole branches the
+// destination already has; between the three, -c is the one that reads the resolution and nothing
+// the destination can already read.
 //
 // A git that refuses the option answers a non-zero status, which Guard.git makes an error of and
 // Guard.Push a setup failure: a diff that could not be read refuses the push, and is never a

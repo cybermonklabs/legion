@@ -423,7 +423,7 @@ func (g *Guard) urlNamesARemote(ctx context.Context, dir, config, url string) bo
 // (--filter=blob:none), a sha dir lacks is answered missing rather than fetched from the promisor
 // remote. An empty answer, a repository with no branch and no tag, holds nothing, and so does an
 // answer whose every sha dir lacks: where the negotiation fails, such an answer bounds nothing,
-// and every commit of the push is read (destinationHolds). A git that cannot be run, that exits
+// and the push reads every commit it sends (destinationHolds). A git that cannot be run, that exits
 // other than 0, or that its bound stops is an error, as Guard.git's is, and destinationHolds reads
 // it as a read that failed.
 func (g *Guard) advertised(ctx context.Context, dir, url string) ([]string, error) {
