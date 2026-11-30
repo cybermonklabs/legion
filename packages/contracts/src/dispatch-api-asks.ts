@@ -251,6 +251,12 @@ export const askFields = {
    *  `block_artifact`: its current slug and primary flag, not a snapshot from when the request
    *  opened. Present only alongside `approval`. */
   approval_artifact: AskAnchorArtifactSchema.optional(),
+  /** The ask's rewrite where one runs, was written or failed (`TextRewriteSchema`): from its
+   *  newest `ask.edited` where that edit is a rewrite, or from a person's Rewrite that runs or
+   *  failed. Present on ask reads (inbox rows, ask lists, the ask detail, the issue detail's
+   *  `open_asks`) alone; absent on `ask.*` event payloads, where `ask.edited`'s own `rewrite` is
+   *  the record of the edit instead. */
+  rewrite: TextRewriteSchema.optional(),
 };
 
 export const AskSchema = z.strictObject(askFields).readonly();
@@ -338,11 +344,26 @@ export const WrittenAskEditEventPayloadSchema = z
      *  `requested_version` moves with the version. A version a route writes (a named version, an
      *  upload, an edit) moves the request to its agent whatever text it stores. A quiet move
      *  changes only the version the request names, so its event, like a human's unnamed
-     *  `artifact.version`, carries `notify: false` and reaches no follower. Absent on every other
-     *  edit, the first move after an opening or a hand-back included, even when a thread reply
-     *  left the request waiting on its agent, unless that move keeps the request waiting on the
-     *  human. */
+     *  `artifact.version`, carries `notify: false` and reaches no follower. Every rewrite's edit is
+     *  quiet too, so a rewrite starts no turn of any agent. Absent on every other edit, the first
+     *  move after an opening or a hand-back included, even when a thread reply left the request
+     *  waiting on its agent, unless that move keeps the request waiting on the human. */
     quiet: z.literal(true).optional(),
+    /** On the `ask.edited` of a rewrite (INFRA-3231's Decision 23): whose rewrite it is (`by`: a
+     *  person's Rewrite), who asked for it and why, whether it read the asking session's answer to
+     *  Dispatch's side question (`agent_answer`), and the message that keeps that question and its
+     *  answer on the session's own conversation (`question_message`, absent where none was sent).
+     *  `previous` holds the original wording; the edit is Dispatch's own. Absent on every other
+     *  edit. This key replaces the read-only `rewrite` of the ask row, which no payload carries. */
+    rewrite: z
+      .strictObject({
+        by: z.enum(TEXT_REWRITE_BY),
+        asked_by: ActorSchema,
+        reason: z.string(),
+        agent_answer: z.boolean().optional(),
+        question_message: z.string().optional(),
+      })
+      .optional(),
   })
   .readonly();
 
