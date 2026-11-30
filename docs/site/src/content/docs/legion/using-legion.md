@@ -30,7 +30,8 @@ questions, approve the spec, and review the pull request. Everything happens in
 2. For a new issue (status `triage`), that is the whole handover: your label is queued by the
    daemon, and the issue moves to `todo` itself. For a parked issue (`backlog` or `icebox`), set
    its status to **`todo`**, or approve its spec: your approval queues it the same way when the
-   issue has no parent. An approval that Dispatch carries in your name from an earlier one does
+   issue has no parent or a parent of another project. An approval that Dispatch carries in your
+   name from an earlier one does
    not queue it. An approval that Legion applies after the issue's status changed again (it reached
    Legion late, or the operator replayed it) does not queue the issue either: set its status to
    `todo` instead.
