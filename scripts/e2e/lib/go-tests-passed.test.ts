@@ -68,10 +68,15 @@ const noTestsRan = ["testing: warning: no tests to run", "PASS"];
 describe("go_tests_passed", () => {
   const name = "TestAFixtureLive";
 
-  /** go_tests_passed, sourced as each proof sources it, on a log holding LINES. */
-  function passed(lines: readonly string[], ...names: string[]) {
-    const log = join(scratch(), "go-test.log");
-    writeFileSync(log, text(lines));
+  /**
+   * go_tests_passed, sourced as each proof sources it, called with LOG as given and NAMES;
+   * OPTIONS name the child's working directory and give its stdin.
+   */
+  function call(
+    log: string,
+    names: readonly string[],
+    options: { cwd?: string; stdin?: Buffer } = {}
+  ) {
     const run = Bun.spawnSync(
       [
         "bash",
@@ -81,9 +86,16 @@ describe("go_tests_passed", () => {
         log,
         ...names,
       ],
-      { env: { PATH: process.env.PATH ?? "" } }
+      { env: { PATH: process.env.PATH ?? "" }, ...options }
     );
     return { code: run.exitCode, out: run.stdout.toString(), err: run.stderr.toString() };
+  }
+
+  /** go_tests_passed, sourced as each proof sources it, on a log holding LINES. */
+  function passed(lines: readonly string[], ...names: string[]) {
+    const log = join(scratch(), "go-test.log");
+    writeFileSync(log, text(lines));
+    return call(log, names);
   }
 
   test("refuses a run whose -run matched no test, which exits 0, naming the test alone", () => {
@@ -145,6 +157,27 @@ describe("go_tests_passed", () => {
 
   test("refuses an empty name beside a name whose PASS line the run printed", () => {
     expect(passed([`--- PASS: ${name} (0.01s)`, "PASS"], name, "").code).not.toBe(0);
+  });
+
+  // awk reads an operand of the form name=value as a variable to set and then reads its stdin, so
+  // a LOG handed to awk as an operand would be judged by the caller's stdin.
+  test("refuses a log at a path awk reads as an assignment while its stdin holds the PASS line", () => {
+    const cwd = scratch();
+    mkdirSync(join(cwd, "run=1"));
+    writeFileSync(join(cwd, "run=1", "proof.log"), text(noTestsRan));
+    const stdin = Buffer.from(text([`--- PASS: ${name} (0.01s)`]));
+    expect(call("run=1/proof.log", [name], { cwd, stdin })).toEqual({
+      code: 1,
+      out: `${name}\n`,
+      err: "",
+    });
+  });
+
+  test("refuses a log that does not exist, naming the test, and the shell names the log", () => {
+    const log = join(scratch(), "go-test.log");
+    const { code, out, err } = call(log, [name]);
+    expect({ code, out }).toEqual({ code: 1, out: `${name}\n` });
+    expect(err).toContain(log);
   });
 });
 
