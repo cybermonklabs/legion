@@ -1,6 +1,9 @@
+import { GOING_MODEL_CALL_MAX } from "@legion/contracts";
+
 import { createIssue, createProject, getIssueEvents, patchIssue } from "./api";
 import {
   callTool,
+  chatCalls,
   decided,
   modelsLane,
   prose,
@@ -23,8 +26,8 @@ import {
   searchBox,
   sidePanel,
 } from "./going-locators";
-import { countAskedRuns, countStartedRuns, plainWords, runFrames } from "./going-panel";
-import { expect, type Locator, test } from "./test";
+import { countAskedRuns, countStartedRuns, plainWords, runFrames, seedIssues } from "./going-panel";
+import { expect, type Locator, type Page, test } from "./test";
 import { withAlice } from "./users";
 
 // Check c3 (spec R3): a pause streams a
@@ -43,6 +46,16 @@ import { withAlice } from "./users";
 // The card is Ask's alone (R3): under the line Do no card shows, not even the answer the bar keeps
 // on the screen for words the person typed past. Negative control: a bar that draws the card under
 // Do as well keeps that answer under the line Do, which fails that row's card.
+//
+// An answer the card streamed is held to the server's check all the same (R3): to words that name
+// an issue list, whose card streams, the first reply says Dispatch holds no answer after other
+// words, before any read, and the card shows those words as they come; the check refuses it
+// (noAnswerBeforeRead), the server sends a replace frame and asks again, and the model reads CORE's
+// progress and answers from it. The card ends on that answer alone and says Dispatch replaced the
+// first, and the short answer stays inside GOING_MODEL_CALL_MAX model calls. Negative controls: a
+// check that passes a reply some of whose words streamed (`|| r.answered()` in `answerRun.check`)
+// leaves the first answer on the card and no line saying it was replaced; a page that ignores the
+// replace frame keeps the first answer's words beside the second's.
 
 /** The value the chart draws for the point of `status`, whether the chart writes it as stored
  *  (`in_progress`) or in words (`In progress`). */
@@ -52,6 +65,27 @@ function chartValue(chart: Locator, status: string): Locator {
     .filter({ hasText: new RegExp(status.replaceAll("_", "[_ ]"), "i") })
     .locator("td")
     .nth(1);
+}
+
+/** Records, in the page, each text the answer card shows from here on, in order, so a row reads
+ *  afterwards what the card showed while its answer streamed. */
+async function recordCardTexts(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const shown: string[] = [];
+    Reflect.set(window, "__cardTexts", shown);
+    new MutationObserver(() => {
+      const text = document.querySelector('[data-testid="going-answer-text"]')?.textContent ?? "";
+      if (text !== "" && shown.at(-1) !== text) shown.push(text);
+    }).observe(document.body, { characterData: true, childList: true, subtree: true });
+  });
+}
+
+/** The texts `recordCardTexts` saw the card show, oldest first. */
+function cardTexts(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const shown: unknown = Reflect.get(window, "__cardTexts");
+    return Array.isArray(shown) ? shown.map(String) : [];
+  });
 }
 
 /** The brief reply and the longer one the card previews: the card shows at most 3 lines of
@@ -284,5 +318,53 @@ test("each number of a chart is the server's count over the read, and the number
     await expect(chartValue(chart, unstarted)).toHaveText("1");
     await expect(chart).not.toContainText("83");
     expect(started.bodies).toHaveLength(1);
+  });
+});
+
+// SLOW(>=2s): three seeded issues, a first reply paced over seconds, a read and the answer from it.
+test("an answer the card streamed and the server's check then refused gives way to the corrected answer, and the card says Dispatch replaced the first", async ({
+  browser,
+}) => {
+  modelsLane();
+  test.setTimeout(90_000);
+  const keys = await seedIssues(["Grind the lens", "Silver the mirror", "Align the finder"]);
+  // The words name an issue list, which the read of CORE's progress fills, and no chart, table or
+  // count: the card streams their answer as it comes.
+  const words = "list the open issues of CORE";
+  const corrected = "CORE holds three open issues.";
+  await scriptChat({
+    replies: [
+      // Its first words are not the no-answer words, so they stream: four characters a frame, a
+      // tenth of a second apart, so they reach the card well before the reply ends and is checked.
+      prose("For CORE, Dispatch holds no answer.", { chunk: 4, delayMs: 100 }),
+      // Asked again with the check's refusal, the model reads CORE's progress and answers from it.
+      {
+        final: { answer: corrected },
+        toolCalls: [{ arguments: { project: "CORE" }, name: "read_progress" }],
+      },
+    ],
+  });
+  await withAlice(browser, async (page) => {
+    const asked = countAskedRuns(page);
+    await openBarOver(page, "/projects/CORE/issues");
+    await recordCardTexts(page);
+    await askAndWait(page, words);
+    // The first reply's words were on the card before the check refused the reply: all but its
+    // last word, which the server holds until a space completes it, drawn as Markdown or not yet.
+    expect(await cardTexts(page)).toContainEqual(expect.stringContaining("Dispatch holds no"));
+    // The card ends on the answer from the read alone, and says the first was replaced.
+    await expect(answerText(page)).toHaveText(corrected);
+    await expect(answerPanel(page).getByTestId("going-answer-replaced")).toHaveText(
+      "Dispatch checked the first answer and replaced it."
+    );
+    await expect(answerPanel(page)).not.toContainText("no answer");
+    // One question, whose short answer made its model calls inside the bound: the refused reply,
+    // the read, and the answer, which the call carrying that read's result wrote.
+    expect(asked.words).toEqual([words]);
+    const calls = (await chatCalls()).received;
+    expect(calls.length).toBeLessThanOrEqual(GOING_MODEL_CALL_MAX);
+    const read = calls.at(-1)?.toolResults ?? [];
+    expect(read).toHaveLength(1);
+    for (const key of keys) expect(read[0]).toContain(key);
   });
 });

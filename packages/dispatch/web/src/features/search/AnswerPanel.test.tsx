@@ -584,6 +584,85 @@ test("each frame of the stream is drawn as its own line, and the item frames are
     );
     expect(screen.getByTestId("going-answer-roster")).toHaveTextContent("roster 4 s old");
     expect(screen.queryByTestId("going-answer-no-source")).not.toBeInTheDocument();
+    // A stream with no replace frame says nothing of a replaced answer.
+    expect(screen.queryByTestId("going-answer-replaced")).not.toBeInTheDocument();
+  } finally {
+    bar.unmount();
+  }
+});
+
+// The server's check may refuse an answer some of whose words had already streamed (R3): its
+// replace frame voids every frame of the answer before it - the text, the items, the cut and the
+// changed lines - and the frames after it are the answer from its first word, under a line that
+// says Dispatch replaced the first.
+test("a replace frame voids every frame of the answer before it, and the card draws the answer after it alone, saying Dispatch replaced the first", async () => {
+  await warmMarkdownRenderer();
+  const user = userOnFakeClock();
+  const bar = renderBar();
+
+  try {
+    await type(user, "astrolabe");
+    await tick(pauseRest);
+    await waitFor(() => expect(streams).toHaveLength(1));
+    send(
+      streams[0],
+      { data: { text: "For LEGION\\-3\\, Dispatch holds no answer\\." }, event: "text" },
+      {
+        data: { href: "/issues/LEGION-3", id: "LEGION-3", kind: "issue", title: "Instruments" },
+        event: "item",
+      },
+      { data: { words: 120 }, event: "cut" },
+      { data: { dropped: 1 }, event: "changed" }
+    );
+    await tick(0);
+    const first = await screen.findByTestId("going-answer-text");
+    await waitFor(() =>
+      expect(within(first).getByTestId("item-chip")).toHaveTextContent("LEGION-3TodoInstruments")
+    );
+    expect(screen.getByTestId("going-answer-cut")).toBeInTheDocument();
+    expect(screen.getByTestId("going-answer-changed")).toBeInTheDocument();
+    expect(screen.queryByTestId("going-answer-replaced")).not.toBeInTheDocument();
+
+    // The replace frame alone: nothing of the first answer stays, and the card says it was
+    // replaced.
+    send(streams[0], { data: {}, event: "replace" });
+    await waitFor(() => expect(screen.getByTestId("going-answer-replaced")).toBeInTheDocument());
+    const replaced = screen.getByTestId("going-answer");
+    expect(within(replaced).queryByTestId("going-answer-text")).not.toBeInTheDocument();
+    expect(replaced.querySelectorAll("a")).toHaveLength(0);
+    expect(within(replaced).queryByTestId("going-answer-cut")).not.toBeInTheDocument();
+    expect(within(replaced).queryByTestId("going-answer-changed")).not.toBeInTheDocument();
+
+    // The frames after it are the answer, from its first word.
+    send(
+      streams[0],
+      { data: { text: "The astrolabe is kept in the tower\\." }, event: "text" },
+      {
+        data: { href: "/issues/LEGION-9", id: "LEGION-9", kind: "issue", title: "Instruments" },
+        event: "item",
+      },
+      { data: { items: 1, words: 7 }, event: "end" }
+    );
+    await waitFor(() =>
+      expect(
+        within(screen.getByTestId("going-answer-item")).getByTestId("item-chip")
+      ).toHaveTextContent("LEGION-9TodoInstruments")
+    );
+    const card = screen.getByTestId("going-answer");
+    expect(card).toHaveAttribute("data-state", "ended");
+    expect(within(card).getByTestId("going-answer-text").textContent).toBe(
+      "The astrolabe is kept in the tower."
+    );
+    expect([...card.querySelectorAll("a")].map((link) => link.getAttribute("href"))).toEqual([
+      "/issues/LEGION-9",
+    ]);
+    expect(card.textContent).not.toContain("holds no answer");
+    expect(card.textContent).not.toContain("LEGION-3");
+    expect(within(card).queryByTestId("going-answer-cut")).not.toBeInTheDocument();
+    expect(within(card).queryByTestId("going-answer-changed")).not.toBeInTheDocument();
+    expect(within(card).getByTestId("going-answer-replaced")).toHaveTextContent(
+      /^Dispatch checked the first answer and replaced it\.$/u
+    );
   } finally {
     bar.unmount();
   }
