@@ -453,7 +453,7 @@ func disarmLegacyConfig(jjDir, repo string) error {
 // WorkspaceOf makes (layoutWorkspace). Where a fix's working copy stands beside dir (FixDir, a
 // `.jj` there), the workspace read runs jj in it too (ReadWork), so it is held to the same guards
 // as a workspace of the same clone. The Kubernetes issue pod's launcher calls it before its
-// workspace read (R6 of #5285). An error is a workspace in which no jj command is to run.
+// workspace read. An error is a workspace in which no jj command is to run.
 func GuardJJ(dir string) error {
 	located, err := layoutWorkspace(dir)
 	if err != nil {

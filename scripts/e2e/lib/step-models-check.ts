@@ -290,8 +290,10 @@ function answersOf(text: string): Answer[] | null | undefined {
  * its record holds a commit, each the commit's first 10 hex digits or `-` for one not recorded
  * yet; then ` fix of <check>` for a fix of a failed CI check, the rest of the line: a plain word,
  * with no space, quotation mark, backslash or control character, or one JSON string. The daemon's
- * drivers read a run by the same pattern (`runLine`,
- * packages/daemon/internal/daemon/step_line_test.go).
+ * drivers read a run by the same pattern, `runLine` in
+ * packages/daemon/internal/daemon/step_line_test.go, which `runFields` matches. Go's `\s` is
+ * `[\t\n\f\r ]` alone, and this one's also holds the vertical tab, U+FEFF and each Unicode space
+ * and line separator, so a line holding one of those reads otherwise there.
  */
 const RUN_LINE =
   /^(\S+(?: \S+){15})(?: at (?:-|[0-9a-f]{10})\.\.(?:-|[0-9a-f]{10}))?(?: fix of (?:[^\s"\\\p{Cc}]+|"(?:[^"\\\p{Cc}]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*"))?$/u;

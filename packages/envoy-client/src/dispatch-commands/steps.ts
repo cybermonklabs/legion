@@ -9,37 +9,19 @@ function orDash(value: string | null): string {
   return value === null || value === "" ? "-" : value;
 }
 
-/** The characters that show nothing, as the contents of a character class: each combining mark
- *  (`\p{Mn}`, such as the variation selector U+FE0F or U+034F), each default-ignorable character
- *  (the zero-width joiner U+200D, and the Hangul fillers U+115F, U+1160, U+3164 and U+FFA0, which
- *  are letters, among them), and the blank Braille pattern U+2800. Each makes `k-ci` followed by
- *  it read as `k-ci`. `plainWord` and `BLANK` are both written from it. */
-const SHOWS_NOTHING = String.raw`\p{Mn}\p{Default_Ignorable_Code_Point}\u2800`;
+/** The characters that show nothing: each combining mark (`\p{Mn}`, such as the variation selector
+ *  U+FE0F or U+034F), each default-ignorable character (the zero-width joiner U+200D, and the
+ *  Hangul fillers U+115F, U+1160, U+3164 and U+FFA0, which are letters, among them), and the blank
+ *  Braille pattern U+2800. Each makes `k-ci` followed by it read as `k-ci`. `oneLineJson` may write
+ *  each of them as it stands: JSON escapes none of them, and `printableJson` escapes only those
+ *  that are format characters, such as U+200D, since a mark is a letter's own in the prose other
+ *  commands print through it. In a check id it is no prose, so a quoted id writes each of them as
+ *  its `\u` escape (`quotedCheck`). */
+const BLANK = /[\p{Mn}\p{Default_Ignorable_Code_Point}\u2800]/gu;
 
-/** A check id the line prints as it stands: a plain word, holding no space of any kind, no
- *  quotation mark, no backslash, no control character, no format character, no combining mark, no
- *  character that shows nothing, no lone surrogate and no `##[`. A check id is a Dispatch block id,
- *  which holds whatever the writer of the check wrote, so anything else prints as a JSON string
- *  (`quotedCheck`), which escapes each such character and the `[` of a `##[`. A line break in an id
- *  would otherwise print a line of a run nobody ran, a space would hide where the id begins, a
- *  format character such as a bidi override would show the line in another order, a character
- *  that shows nothing (`SHOWS_NOTHING`) would make an id read as another, and a `##[` would start a
- *  workflow command in a runner's log. */
-const plainWord = new RegExp(
-  String.raw`^(?!.*##\[)[^\s"\\\p{Cc}\p{Cf}\p{Cs}${SHOWS_NOTHING}]+$`,
-  "u"
-);
-
-/** A character that shows nothing (`SHOWS_NOTHING`) that `oneLineJson` may write as it stands:
- *  JSON escapes none of them, and `printableJson` escapes only those that are format characters,
- *  such as U+200D, since a mark is a letter's own in the prose other commands print through it.
- *  In a check id it is no prose, so a quoted id writes each of them as its `\u` escape
- *  (`quotedCheck`). */
-const BLANK = new RegExp(`[${SHOWS_NOTHING}]`, "gu");
-
-/** A check id that is no plain word, as one JSON string: `oneLineJson`, with each character that
- *  shows nothing written as its own `\u` escape (`jsonEscape`), so the id a reader sees is the id
- *  Dispatch holds, character for character. It reads back as the same string. */
+/** A check id as one JSON string: `oneLineJson`, with each character that shows nothing (`BLANK`)
+ *  written as its own `\u` escape (`jsonEscape`), so the id a reader sees is the id Dispatch holds,
+ *  character for character. It reads back as the same string. */
 function quotedCheck(check: string): string {
   return oneLineJson(check).replace(BLANK, jsonEscape);
 }
@@ -47,9 +29,14 @@ function quotedCheck(check: string): string {
 /** What a run's line ends with after the models that answered it: ` at <start>..<end>`, the
  *  commits its task's head was at when the run started and when it ended, where the record holds
  *  either, each cut to its first ten characters, or `-` for one the record does not hold yet; then,
- *  for a fix, ` fix of <check>`, the CI check it fixes, as it stands or quoted (`plainWord`), which
- *  is the rest of the line. A record that holds neither field, as an older Dispatch answers one,
- *  ends at its answers. */
+ *  for a fix, ` fix of <check>`, the CI check it fixes, which is the rest of the line. A check id
+ *  is a Dispatch block id, which holds whatever the writer of the check wrote, so it prints as it
+ *  stands only where it holds no whitespace and quoting it (`quotedCheck`) escapes nothing, and
+ *  quoted otherwise. A line break in an id would otherwise print a line of a run nobody ran, a
+ *  space would hide where the id begins, a format character such as a bidi override would show
+ *  the line in another order, a character that shows nothing (`BLANK`) would make an id read as
+ *  another, and a `##[` would start a workflow command in a runner's log. A record that holds
+ *  neither field, as an older Dispatch answers one, ends at its answers. */
 function commitsAndFix(record: StepRecord): string[] {
   const words: string[] = [];
   if (record.start_commit || record.end_commit) {
@@ -57,7 +44,10 @@ function commitsAndFix(record: StepRecord): string[] {
     words.push("at", `${start}..${record.end_commit?.slice(0, 10) || "-"}`);
   }
   const check = record.fix_check;
-  if (check) words.push("fix of", plainWord.test(check) ? check : quotedCheck(check));
+  if (check) {
+    const quoted = quotedCheck(check);
+    words.push("fix of", /\s/u.test(check) || quoted !== `"${check}"` ? quoted : check);
+  }
   return words;
 }
 

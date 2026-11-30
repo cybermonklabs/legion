@@ -1866,7 +1866,7 @@ func (r *outbox) publishPlanRecord(ctx context.Context, row record.OutboxRow, pa
 // recordRefused is whether Dispatch refused a step record, a rating, a record's commits, a variant
 // or a plan in a way no retry changes: an issue it does not have (404 ISSUE_NOT_FOUND), a body it
 // will never take (a coded 400 the shared rule calls final, which leaves out the refusal of a field
-// this daemon added by a Dispatch from before #2461; a refusal naming the rating is no such
+// this daemon added by a Dispatch too old to hold it; a refusal naming the rating is no such
 // refusal, since no Dispatch refused the rating by name), a writer its route refuses (403
 // STEP_WRITER, which the step, the rating, the commits, the experiment and the plan routes all
 // answer: the daemon names its own session on every write, so the route's rule and the daemon's

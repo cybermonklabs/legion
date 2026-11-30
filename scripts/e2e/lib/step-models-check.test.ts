@@ -322,15 +322,31 @@ describe("step-models-check.sh", () => {
   });
 
   // Any other end after the 16 words is no run: a word the command never prints there, a commit
-  // cut to another length, a check of two words, a JSON string followed by more, or the two in
-  // the other order. The comparison is UNKNOWN, naming the line.
+  // with no end or of another length or case, a check that is missing, of two words or with a
+  // backslash, a JSON string that is cut, followed by more or holding an escape JSON has not, the
+  // two in the other order, either one twice, or a second space before them. The comparison is
+  // UNKNOWN, naming the line.
   test("a run's line that ends with anything else after its 16 words is no run: UNKNOWN, exit 2", () => {
     for (const tail of [
       " more",
+      " at",
+      " at a1b2c3d4e5",
+      " at a1b2c3d4e5..b2c3d4e5f6 again",
       " at a1b2c3..b2c3d4e5f6",
+      " at a1b2c3..b2",
+      " at A1B2C3D4E5..-",
+      " at a1b2c3d4e5f6..-",
+      " fix of",
       " fix of k ci",
+      " fix of k\\ci",
+      ' fix of "k-ci',
+      ' fix of "k ci',
       ' fix of "k-ci" more',
+      ' fix of "k\\qci"',
       " fix of k-ci at a1b2c3d4e5..-",
+      " at a1b2c3d4e5..- at a1b2c3d4e5..-",
+      " fix of k-ci fix of k-ci",
+      "  at a1b2c3d4e5..-",
     ]) {
       const line = `${A1}${tail}`;
       const run = check({ [A]: [line, A0] }, agentsFile("implementer"));

@@ -218,10 +218,10 @@ func TestAFailStateBeforeTheTesterCompletesStartsNothing(t *testing.T) {
 // type implementation before it. A check that a CI job runs, k3 here, is left out of the testing
 // step, since the end of its task holds it, so a fail of k3 fails no testing step. Each case runs
 // on each testing step of two walks: the steps of the task default on today's line (todaysWalk),
-// for an issue with no plan rows, and the steps the issue's owner picked in a plan
-// (cybermonklabs/legion#4611), `implementer tester acceptance:owner`, for an issue whose plan rows
-// pick them. There a pass moves the task to the owner's acceptance, which no review comes before,
-// and the task stands where its plan rows say it moved.
+// for an issue with no plan rows, and the steps the issue's owner picked in a plan,
+// `implementer tester acceptance:owner`, for an issue whose plan rows pick them. There a pass
+// moves the task to the owner's acceptance, which no review comes before, and the task stands
+// where its plan rows say it moved.
 func TestATestingStepPassesWhenItsChecksPass(t *testing.T) {
 	t.Parallel()
 	owners := []string{"implementer", "tester", "acceptance:owner"}

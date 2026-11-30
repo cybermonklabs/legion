@@ -18,17 +18,16 @@ import (
 
 func init() { addTourSteps("steps", stepsTourSteps) }
 
-// stepsTourSteps are the route tour's steps of an issue's step records, #4400's routes, the
-// rating #4488 added, the experiment #5014 added and the commits #6129 added: the read of the runs
-// of an issue, the end of a run its start has made, as the issue's daemon writes it, the rating of
-// a retro its start has made, the experiment and the variant of a run its start has made, and the
-// commits of a run its start has made. A run's {id} names a stored record only to a write that
-// cannot make one, so the write's missing step is a write that names no identity, the end, the
-// rating, the experiment or the commits, sent to an id no record has. It holds #4488's plans too:
-// the plan of a run, whose write makes the plan whatever id it names, so its {id} names no missing
-// object, and the read of a project's finished issues, one closed with its plan. And it holds the
-// read of an issue's tasks #4948 gave their needs: a plan of two tasks, b needing a, a run of a,
-// and b unrun.
+// stepsTourSteps are the route tour's steps of an issue's step records, their rating, their
+// experiment and their commits: the read of the runs of an issue, the end of a run its start has
+// made, as the issue's daemon writes it, the rating of a retro its start has made, the experiment
+// and the variant of a run its start has made, and the commits of a run its start has made. A
+// run's {id} names a stored record only to a write that cannot make one, so the write's missing
+// step is a write that names no identity, the end, the rating, the experiment or the commits, sent
+// to an id no record has. It holds the plans too: the plan of a run, whose write makes the plan
+// whatever id it names, so its {id} names no missing object, and the read of a project's finished
+// issues, one closed with its plan. And it holds the read of an issue's tasks with their needs: a
+// plan of two tasks, b needing a, a run of a, and b unrun.
 func stepsTourSteps() []tourStep {
 	issueMissing := tourMissing{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}
 	return []tourStep{

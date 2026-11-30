@@ -269,15 +269,15 @@ func (s *server) putIssueStepExperimentFrom(w http.ResponseWriter, r *http.Reque
 }
 
 // putIssueStepCommits answers PUT /issues/{key}/steps/{id}/commit-set, one row that /api/v1 and
-// /api/v2 serve and answer alike (R2 of dispatch://INFRA-4071/spec: a row a later change adds is
-// served in both versions by one declaration): the commits of a run, and the check a fix run
-// fixes, with the run's identity the body states, written as putIssueStep writes its fields: each
-// is set once, by the first write that names it, and the record is made where the run's start and
-// end have not landed yet. Any run takes its commits, and only a run of kind step a fix_check
-// (workflowstore.PutStep). The issue is held to exist first (404 ISSUE_NOT_FOUND), the writer to
-// the issue's daemon (requireIssueDaemon), and a write that names no identity to an id no record
-// has is 404 STEP_NOT_FOUND (R7); a body every member of which the record holds as sent answers the
-// record and writes nothing (R8, commitsHeld).
+// /api/v2 serve and answer alike (a row a later change adds is served in both versions by one
+// declaration): the commits of a run, and the check a fix run fixes, with the run's identity the
+// body states, written as putIssueStep writes its fields: each is set once, by the first write
+// that names it, and the record is made where the run's start and end have not landed yet. Any run
+// takes its commits, and only a run of kind step a fix_check (workflowstore.PutStep). The issue is
+// held to exist first (404 ISSUE_NOT_FOUND), the writer to the issue's daemon
+// (requireIssueDaemon), and a write that names no identity to an id no record has is 404
+// STEP_NOT_FOUND; a body every member of which the record holds as sent answers the record and
+// writes nothing (commitsHeld).
 func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
@@ -300,10 +300,9 @@ func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 // answered as the read lists it. A write of an id no record has that names no identity to make one
 // is refused unmade: 400 STEP_INPUT on the routes of the /api/v1 table, as any other value outside
 // its form, and 404 STEP_NOT_FOUND on /api/v2 and on both paths of the commits row. unchanged is
-// /api/v2's no-op rule (dispatch://INFRA-4071/spec R8), asked of the record the issue already
-// holds under the id, read on the pool before the write: where it answers true, the record is
-// answered as it stands and nothing is written. The routes of the /api/v1 table pass nil, and
-// write.
+// /api/v2's no-op rule, asked of the record the issue already holds under the id, read on the pool
+// before the write: where it answers true, the record is answered as it stands and nothing is
+// written. The routes of the /api/v1 table pass nil, and write.
 func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write workflowstore.StepWrite, actor model.Actor, key string, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
 	if unchanged != nil {
 		if id, err := uuid.Parse(r.PathValue("id")); err == nil {

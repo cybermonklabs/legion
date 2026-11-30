@@ -579,9 +579,9 @@ var (
 )
 
 // The refusals of a row served in both versions that no route of c8a44f97 answered. /api/v1
-// answers each at that row's /api/v1 path as /api/v2 answers it at the row's /api/v2 path (R2 of
-// dispatch://INFRA-4071/spec: a new row is served in both versions by one declaration), while
-// every route of the /api/v1 table keeps the answer it gave.
+// answers each at that row's /api/v1 path as /api/v2 answers it at the row's /api/v2 path (a new
+// row is served in both versions by one declaration), while every route of the /api/v1 table
+// keeps the answer it gave.
 var (
 	// StepNotFound is a step record's {id} that no record holds, under a write that does not
 	// name the run's identity and so cannot make one (StepMissing). The step, rating and

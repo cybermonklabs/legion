@@ -688,9 +688,9 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // - the worker holding the issue's phase, the implementer, whose code the checks ran on, and the
 // architect that owns the issue (owningArchitect) - each on its own role topic, the way the daemon
 // reaches a role holder with a message. In merging the implementer is not told: the merge and what
-// breaks it are the merger's to decide, and the merger asks the implementer when it needs it
-// (cybermonklabs/legion#4979). A held issue keeps the worker of Hold.From (record.StandsAt). A role
-// named twice, the implementer holding the phase, is told once, and a phase no worker holds names
+// breaks it are the merger's to decide, and the merger asks the implementer when it needs it. A
+// held issue keeps the worker of Hold.From (record.StandsAt). A role named twice, the implementer
+// holding the phase, is told once, and a phase no worker holds names
 // none (addressRoles). Each role message is settlementMessage's, its sentence and the values it is
 // written from, and once they are queued the line `workflow: a CI settlement is told` names, from
 // those rows, the pull request, the head, the checks, the statuses and each role told. Linger

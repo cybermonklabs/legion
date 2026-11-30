@@ -41,7 +41,7 @@ import (
 // keeps a repository's configuration by id (0.38 and later), so after the guards no file a role
 // wrote loads. A workspace the guards refuse, or whose legacy file cannot be removed, is not read,
 // and the daemon keeps its pod as it keeps one whose read cannot be made. The snapshots still run,
-// so a change in either working copy is counted (R5).
+// so a change in either working copy is counted.
 
 // launcherReadEnv is the whole environment of the read's jj: the launcher's PATH, and a home of the
 // read's own, home, for every place jj reads a configuration or a state from. No other variable of

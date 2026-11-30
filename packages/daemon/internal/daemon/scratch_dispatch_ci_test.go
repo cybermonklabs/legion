@@ -232,12 +232,13 @@ func scratchCIHead(issue, word string) string {
 	return hex.EncodeToString(sum[:])[:40]
 }
 
-// stageHead stores the rig's pull request in Dispatch's database, open at head, as #4940's live
-// proof stages one (check_states_live_drive_test.go's stageHead): one pull_request_heads row at
-// the head, attributed to the issue and read just now, so Dispatch's reconcile has no reason to
-// read it from GitHub. A second call moves the row to the new head, as a push does. The table's
-// triggers mark the issue's check states owed, as the envelope's own write does. It answers the
-// moment before the write, which a bound on what the write causes is measured from.
+// stageHead stores the rig's pull request in Dispatch's database, open at head, as the live proof
+// of the check states stages one (check_states_live_drive_test.go's stageHead): one
+// pull_request_heads row at the head, attributed to the issue and read just now, so Dispatch's
+// reconcile has no reason to read it from GitHub. A second call moves the row to the new head, as
+// a push does. The table's triggers mark the issue's check states owed, as the envelope's own
+// write does. It answers the moment before the write, which a bound on what the write causes is
+// measured from.
 func (r *scratchCIRig) stageHead(head string) time.Time {
 	r.t.Helper()
 	written := time.Now()
