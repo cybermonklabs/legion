@@ -1026,6 +1026,17 @@ test("a spec node shows the decisions that shaped it at every version", async ({
     await expect(yours, "the person's decision is not drawn once").toHaveCount(1);
     // Nothing is focused and nothing is hovered: the lines are drawn by the page itself.
     await focusThePage(page);
+    await expect
+      .poll(
+        async () => {
+          const drawn = await drawnRows(page);
+          return seeded.requirements.filter(
+            (requirement) => rowOf(drawn, blockNodeId(specSlug, requirement)) !== undefined
+          );
+        },
+        { message: "the Spec view does not draw every statement of the query" }
+      )
+      .toEqual(seeded.requirements);
 
     // The person's decision draws the three statements its ties point to, once, under one
     // cell, in the words it came from: the person's own answer to its first sentence end, the

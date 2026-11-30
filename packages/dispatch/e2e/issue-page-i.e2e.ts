@@ -3133,6 +3133,11 @@ test("a row draws its face whatever the focus, and nothing opens on hover", asyn
     // With the keyboard focus on no control the rows draw the faces they drew as the page
     // opened, and the pointer opens nothing either.
     await focusThePage(page);
+    await expect
+      .poll(() => rowsWithBodies(page), {
+        message: "Conversation does not draw every row's face again after Spec",
+      })
+      .toEqual(faces);
     expect(
       await rowsWithBodies(page),
       "the rows draw other bodies with the keyboard focus on no control"
@@ -3271,6 +3276,11 @@ test("a row draws its face whatever the focus, and nothing opens on hover", asyn
 test("the tree's keys move, fold, zoom and open the focused node", async ({ browser }) => {
   const { context, page, seeded } = await openTree(browser);
   try {
+    await expect
+      .poll(async () => rowsByKind(await drawnRows(page)), {
+        message: "the tree does not draw a row for every node the seed wrote",
+      })
+      .toEqual(rowsOfTheWholeIssue(seeded));
     const order = await visibleIds(page);
     expect(
       order.length,
@@ -3854,8 +3864,13 @@ test("Tab from the focused row stops on its code block and its table, then leave
 
 // SLOW(>=2s): the whole issue seeded and loaded in a context of its own, for one read of its rows.
 test("the tree answers the WAI-ARIA tree pattern's roles and properties", async ({ browser }) => {
-  const { context, page } = await openTree(browser);
+  const { context, page, seeded } = await openTree(browser);
   try {
+    await expect
+      .poll(async () => rowsByKind(await drawnRows(page)), {
+        message: "the tree does not draw a row for every node the seed wrote",
+      })
+      .toEqual(rowsOfTheWholeIssue(seeded));
     const rows = await drawnRows(page);
     expect(
       rows.length,
