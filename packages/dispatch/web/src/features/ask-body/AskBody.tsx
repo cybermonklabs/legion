@@ -340,16 +340,15 @@ export function AskBody({
       : sessionAuthor === undefined
         ? agentText.label(displayedAsk.author)
         : `${agentText.label(sessionAuthor)} · ${sessionAuthor.id}`;
-  // The asker's name, cut with its tooltip where one is drawn, and never cut to nothing: the
-  // first line holds the kind and the time beside it. A name never breaks inside itself:
-  // "Legion architect · INFRA-1196" is no place for a line to end after "INFRA-"
-  // (dispatch://INFRA-6758). In a narrow body, where each part of that line takes a line of its
-  // own before it gives up width (`firstLine`), the name and the time wrap apart, and only a name
-  // wider than the whole line is cut, its whole text in the tooltip. Inside `NoTooltips`, where
-  // no tooltip gives back what an ellipsis cut, it is a value that breaks anywhere instead.
+  // The asker's name gives up width to the time. In a narrow body it can wrap onto a second
+  // line before it is cut, and the tooltip shows the full name. Inside `NoTooltips`, the name
+  // wraps anywhere instead of being cut.
   const askerName = (name: ReactNode) =>
     tooltips ? (
-      <TruncatedText className="min-w-8" title={askerTitle}>
+      <TruncatedText
+        className="min-w-8 @max-[32rem]/ask-body:line-clamp-2 @max-[32rem]/ask-body:whitespace-normal @max-[32rem]/ask-body:[overflow-wrap:anywhere]"
+        title={askerTitle}
+      >
         {name}
       </TruncatedText>
     ) : (
@@ -599,18 +598,14 @@ export function AskBody({
   // and when. Above an open ask's words it stands on a line of its own, from the words' left edge
   // beside the bullet, so the words take the body's whole width at every width of the body
   // (dispatch://INFRA-6757/spec#b-r-source-line): beside the words it took up to three quarters
-  // of the row and left the words the left half of the Inbox's card. Outside `NoTooltips` it is
-  // one line, and the asker's name is what gives up width, cut with its tooltip; inside it no
-  // title gives back what an ellipsis cut, and a name and an instant are values, which wrap. In a
-  // body narrower than 32rem - the comments margin at its default 384 px, the Inbox's drawer, a
-  // phone - each of its parts moves to a line of its own before it gives up width, the time
-  // included: it moves under the asker's name rather than break the name (`askerName`). The rule
-  // reads the body's own box (`@container/ask-body` on its root), never the window's. In a wider
-  // body who asked and when keep one line: outside `NoTooltips` the time is held whole and the
-  // asker's name gives up the width the time needs; inside, the time is a value that breaks
-  // anywhere as the name does. Each word of the body's on it, and each
-  // dot between two parts, carries the mark of the body's words on its own element
-  // (`AskBodyProps.marks`); the line itself carries none.
+  // of the row and left the words the left half of the Inbox's card. In a body narrower than
+  // 32rem, a part can move to a line of its own, in the same order. The rule reads the body's
+  // own box (`@container/ask-body` on its root), never the window's. Who asked and when stay one
+  // part at every width: the time never opens a line of its own. Outside `NoTooltips` the time
+  // stays whole and the name gives up the width the time needs (`askerName`). Inside, both the
+  // name and the time can wrap. Each word of the body's on the line, and each dot between two
+  // parts, carries the mark of the body's words on its own element (`AskBodyProps.marks`).
+  // The line itself carries none.
   //
   // In a document's ask block the block's frame draws the question and its kind, so the line
   // holds who asked and when alone, at the right end of a row of its own, as before: up to three
@@ -644,7 +639,7 @@ export function AskBody({
           {dot}
         </>
       )}
-      <span className="flex min-w-0 items-center gap-x-1.5 @max-[32rem]/ask-body:flex-wrap">
+      <span className="flex min-w-0 items-center gap-x-1.5">
         {asker}
         {dot}
         <Timestamp at={displayedAsk.created_at} className={tooltips ? "shrink-0" : undefined} />
