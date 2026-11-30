@@ -169,7 +169,10 @@ func TestARoomsParkedOnlyCommitIsStoredAndReplaysFromItsLog(t *testing.T) {
 
 func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 	t.Helper()
-	service, artifactID := newResidentTestService(t)
+	service, artifactID := newTestService(t)
+	// The test holds the room's document from its load to its last read, so ygo's idle sweep must
+	// not retire the room under it (holdRoomsResident).
+	holdRoomsResident(t, service)
 	// Each write to the peer's socket, and ygo's wait for its first frame (its handshake deadline),
 	// ends at the test's give-up, not at ygo's ten and thirty seconds.
 	service.srv.PeerWriteTimeout, service.srv.HandshakeTimeout = socketGiveUp(t), socketGiveUp(t)

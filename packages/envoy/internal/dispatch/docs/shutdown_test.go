@@ -461,28 +461,12 @@ func newShutdownTestService(t *testing.T, database *store.Store, appends Version
 // (Deps.Logger), or where the default logger points when nil.
 func newShutdownTestServiceOn(t *testing.T, database *store.Store, appends VersionedStore, serviceClock clock.Clock, logger *slog.Logger) *Service {
 	t.Helper()
-	return newShutdownTestServiceIdleFor(t, database, appends, serviceClock, logger, 0)
-}
-
-// newResidentShutdownTestService is newShutdownTestService whose rooms stay resident until the
-// test closes them (newResidentTestService).
-func newResidentShutdownTestService(t *testing.T, database *store.Store, appends VersionedStore) *Service {
-	t.Helper()
-	return newShutdownTestServiceIdleFor(t, database, appends, nil, nil, stagedAhead)
-}
-
-// newShutdownTestServiceIdleFor is newShutdownTestServiceOn with each room idle for roomIdle
-// before ygo's idle sweep evicts it (Deps.RoomIdleTimeout); zero means roomIdleTimeout, as it does
-// for New.
-func newShutdownTestServiceIdleFor(t *testing.T, database *store.Store, appends VersionedStore, serviceClock clock.Clock, logger *slog.Logger, roomIdle time.Duration) *Service {
-	t.Helper()
 	service := New(Deps{
 		Store: database, Persistence: appends, Events: events.NewBroker(),
-		Identity:        identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
-		Settle:          time.Hour,
-		Clock:           serviceClock,
-		Logger:          logger,
-		RoomIdleTimeout: roomIdle,
+		Identity: identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
+		Settle:   time.Hour,
+		Clock:    serviceClock,
+		Logger:   logger,
 	})
 	// A test that already called Shutdown runs this one a second time; it logs its own
 	// "left to resume" line but does no second settlement attempt (settleRoomWithin's

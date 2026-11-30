@@ -229,7 +229,10 @@ func TestAWriteAfterItsTransactionStoredTheRoomsLingeringUpdateForksTheRoom(t *t
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	appends := &heldStore{VersionedStore: NewPgVersioned(database), room: artifactID, entered: make(chan struct{}), release: make(chan struct{})}
-	service := newResidentShutdownTestService(t, database, appends)
+	service := newShutdownTestService(t, database, appends)
+	// The test edits the room's document and reads its cursor directly, so ygo's idle sweep must
+	// not retire the room under it (holdRoomsResident).
+	holdRoomsResident(t, service)
 	// Registered after the service, it runs before the service's shutdown (cleanups run last in
 	// first out), so a row that fails while the room's batch is held lets the batch go rather than
 	// leave the shutdown waiting on it.

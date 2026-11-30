@@ -118,6 +118,9 @@ func TestHeldVersionBlocksMatchesEveryBlockOfAVersionBehindOnlyInAskStates(t *te
 	t.Parallel()
 	// On a fake nothing moves, the cold read's bound (coldReadTimeout) never ends the test's folds.
 	database, service := blockIndexServiceOnClock(t, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)))
+	// The test closes the document's room itself, so ygo's idle sweep must not retire it first
+	// (holdRoomsResident).
+	holdRoomsResident(t, service)
 	ctx := context.Background()
 	spec := createOwedDocument(t, database, service, "CORE-1", "", "spec", closedSpec, "")
 	if _, err := database.Pool.Exec(ctx, `update issues set closed_at = now() where key = 'CORE-1'`); err != nil {
@@ -179,6 +182,9 @@ func TestHeldVersionBlocksGivesAnEditedUntypedBlockItsRowWithTheVersionsText(t *
 	t.Parallel()
 	// On a fake nothing moves, the cold read's bound (coldReadTimeout) never ends the test's folds.
 	database, service := blockIndexServiceOnClock(t, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)))
+	// The test closes the document's room itself, so ygo's idle sweep must not retire it first
+	// (holdRoomsResident).
+	holdRoomsResident(t, service)
 	spec := createOwedDocument(t, database, service, "CORE-1", "", "spec", "Ship it after dispatch://CORE-2.\n\nPlain paragraph.\n", "")
 	if tick := reconcileBlockIndex(t, service, ""); tick.Documents != 1 || tick.OwedDocuments != 0 {
 		t.Fatalf("indexing version 1: tick = %#v", tick)
@@ -217,6 +223,9 @@ func TestHeldVersionBlocksGivesIdenticalParagraphsTheirOwnRows(t *testing.T) {
 	t.Parallel()
 	// On a fake nothing moves, the cold read's bound (coldReadTimeout) never ends the test's folds.
 	database, service := blockIndexServiceOnClock(t, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)))
+	// The test closes the document's room itself, so ygo's idle sweep must not retire it first
+	// (holdRoomsResident).
+	holdRoomsResident(t, service)
 	ctx := context.Background()
 	spec := createOwedDocument(t, database, service, "CORE-1", "", "spec", "Same.\n\nSame.\n\nOther.\n\nSame.\n", "")
 	if tick := reconcileBlockIndex(t, service, ""); tick.Documents != 1 || tick.OwedDocuments != 0 {
@@ -335,6 +344,9 @@ func TestHeldVersionBlocksMatchesAVersionAcrossCrossedEdits(t *testing.T) {
 			t.Parallel()
 			// On a fake nothing moves, the cold read's bound (coldReadTimeout) never ends the test's folds.
 			database, service := blockIndexServiceOnClock(t, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)))
+			// The test closes the document's room itself, so ygo's idle sweep must not retire it
+			// first (holdRoomsResident).
+			holdRoomsResident(t, service)
 			ctx := context.Background()
 			spec := createOwedDocument(t, database, service, "CORE-1", "", "spec",
 				"Intro.\n\nMoved.\n\nSame.\n\nSame.\n\nRetyped.\n\nMiddle.\n\nSame.\n\nEnd.\n", "")

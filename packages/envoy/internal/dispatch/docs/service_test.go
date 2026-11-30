@@ -114,14 +114,6 @@ func newTestServiceOnDatabaseOnClock(t *testing.T, database *store.Store, logger
 	t.Helper()
 	deps := testServiceDeps(database)
 	deps.Logger, deps.Clock = logger, serviceClock
-	return newTestServiceOnDeps(t, deps)
-}
-
-// newTestServiceOnDeps is the service newTestServiceOnDatabaseOnClock builds, on deps instead of
-// testServiceDeps: New, a form gate that finds no break (formKept), and a shutdown through
-// docstest.Shutdown when the test ends.
-func newTestServiceOnDeps(t *testing.T, deps Deps) *Service {
-	t.Helper()
 	service := New(deps)
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
@@ -150,20 +142,6 @@ func newTestServiceOnClock(t *testing.T, logger *slog.Logger, serviceClock clock
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	return newTestServiceOnDatabaseOnClock(t, database, logger, serviceClock), artifactID
-}
-
-// newResidentTestService is newTestService whose rooms stay resident until the test closes them:
-// a room idles for stagedAhead before ygo's idle sweep evicts it (Deps.RoomIdleTimeout), not for
-// roomIdleTimeout's minute, which a loaded machine's run outlasts. That sweep reads the wall clock
-// inside ygo, which no clock of the test's reaches, so the test hands a window that never ends,
-// and hands it at New, before the service's first room starts the sweeper.
-func newResidentTestService(t *testing.T) (*Service, string) {
-	t.Helper()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "# First")
-	deps := testServiceDeps(database)
-	deps.RoomIdleTimeout = stagedAhead
-	return newTestServiceOnDeps(t, deps), artifactID
 }
 
 // socketGiveUp is the span New gives a socket deadline that ends at the test's give-up
