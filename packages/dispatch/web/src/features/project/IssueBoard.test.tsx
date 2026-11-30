@@ -23,15 +23,17 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, api, issuePatchRequest, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { boardMoveMutationKey } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
   DispatchEvent,
   Issue,
+  IssueDetails,
   IssueSummary,
   StatusChangeAnswer,
+  UpdateIssueInput,
   UserState,
 } from "../../api/types";
 import {
@@ -40,12 +42,15 @@ import {
   fixtureRefusal,
 } from "../issue/parent-status/status-change-fixtures";
 import { stoppedStatusChangeNote } from "../issue/parent-status/useParentStatusMove";
+import { useIssueFieldWrite } from "../issue/useIssueFieldWrite";
+import { issue as issueDetails } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { useDialog } from "../shell/useDialog";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { plainWrite, writesOf } from "../writes/write-store";
 import { issueStatuses } from "./board-model";
 import { staleBoardMessage, useBoardMoves } from "./board-moves";
 import { IssueBoard } from "./IssueBoard";
@@ -2954,6 +2959,7 @@ test("board: writing - a lane drop whose chosen write lands after the question c
   const write = Promise.withResolvers<StatusChangeAnswer>();
   const statusChanges = answerTheQuestion(() => write.promise);
   const patchIssue = answerIssuePatches().mockResolvedValue(patched);
+  const reads = spyOn(api, "getIssue").mockResolvedValue(core1Read());
   const hook = renderMoves(queryClient);
   try {
     let moved: Promise<void> = Promise.resolve();
@@ -2992,6 +2998,318 @@ test("board: writing - a lane drop whose chosen write lands after the question c
     ).toMatchObject({ priority: 0, status: "in_progress" });
     await waitFor(() => expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(true));
     expect(hook.result.current.error).toBeUndefined();
+  } finally {
+    hook.unmount();
+    reads.mockRestore();
+    patchIssue.mockRestore();
+    statusChanges.mockRestore();
+  }
+});
+
+/** CORE-1 as Dispatch answers a read of it (`api.getIssue`), as the late place reads it at the
+ *  landing: as the list holds it, but for `fields`. */
+function core1Read(fields: Partial<IssueDetails> = {}): IssueDetails {
+  return {
+    ...issueDetails,
+    key: "CORE-1",
+    priority: null,
+    priority_from: null,
+    rank: "a",
+    resolved_priority: null,
+    ...fields,
+  };
+}
+
+/** A lane drop whose question closed with its chosen change out, on a board of `queryClient`:
+ *  CORE-1 dropped into the P0 lane's In progress, which Charlie, at P0, holds; Move them with it
+ *  chosen, and the question closed while that change is out (`write`, which `land` answers).
+ *  Dispatch answers the read of CORE-1 the late place makes at the landing (`reads`) with CORE-1
+ *  as the list holds it, unless a row answers it otherwise. */
+async function laneDropLeftOut(queryClient: QueryClient) {
+  const queryKey = ["issues", "project", "CORE"] as const;
+  queryClient.setQueryData(
+    queryKey,
+    parentIssues.map((entry) =>
+      entry.key === "CORE-3" ? { ...entry, priority: 0, resolved_priority: 0 } : entry
+    )
+  );
+  const write = Promise.withResolvers<StatusChangeAnswer>();
+  const statusChanges = answerTheQuestion(() => write.promise);
+  const reads = spyOn(api, "getIssue").mockImplementation(async () => core1Read());
+  const hook = renderMoves(queryClient);
+  let moved: Promise<void> = Promise.resolve();
+  await act(async () => {
+    moved = hook.result.current.moveCardToLane("CORE-1", "in_progress", 0, 1);
+    await settle();
+  });
+  await act(async () => {
+    hook.result.current.question?.choose("include_children");
+    await settle();
+  });
+  await act(async () => {
+    hook.result.current.question?.close();
+    await moved;
+  });
+  const land = () =>
+    act(async () => {
+      write.resolve(fixtureAnswer("changed"));
+      await settle();
+    });
+  const leave = () => {
+    hook.unmount();
+    reads.mockRestore();
+    statusChanges.mockRestore();
+  };
+  return { land, leave, queryKey, reads };
+}
+
+/** A write of CORE-1's fields made through the page's store on the issue's line, as a surface
+ *  other than the board makes one - the issue page's header, a List action. */
+function writeOnTheIssueLine(queryClient: QueryClient, input: UpdateIssueInput) {
+  act(() => {
+    void writesOf(queryClient)
+      .run({
+        detail: null,
+        kind: plainWrite,
+        label: "CORE-1 changed on the issue page",
+        presentation: "indicator",
+        request: issuePatchRequest("CORE-1", input),
+        target: "issue:CORE-1",
+      })
+      .catch(() => undefined);
+  });
+}
+
+// INFRA-5613 R1: once a lane drop's question has closed with its chosen change out, the card is
+// drawn where it stood, and the reader can write it again before that change lands. A field the
+// reader set after the drop keeps what they set: the card's late place leaves it out, and writes
+// the drop's other fields. At c9b00bf5 the late place yields only to a newer board move of the
+// card (`newestPlansOf`), so it writes the dropped lane's priority over the reader's.
+test("board: writing - a priority picked on the card after a lane drop whose question closed with the change out is kept once the change lands, and the drop's rank is still written", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const patchIssue = answerIssuePatches().mockResolvedValue(patched);
+  const drop = await laneDropLeftOut(queryClient);
+  const picker = renderHook(() => useIssueFieldWrite("CORE-1", "priority", null), {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    ),
+  });
+  try {
+    // The reader picks P2 on the card: the pick waits on the issue's line behind the change.
+    act(() => picker.result.current.submit(2));
+    expect(patchIssue).not.toHaveBeenCalled();
+
+    await drop.land();
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(boardMovesPending(queryClient)).toBe(0));
+    expect(
+      patchIssue.mock.calls.map(([, input]) => input),
+      "the drop's late place wrote its lane over the priority the reader picked after it"
+    ).toEqual([{ priority: 2 }, { rank: { after: "CORE-3" } }]);
+  } finally {
+    picker.unmount();
+    drop.leave();
+    patchIssue.mockRestore();
+  }
+});
+
+// INFRA-5613 R1: the same for a priority another surface of the page sets after the drop - the
+// issue page's header, a List action - through the store's line of the issue.
+test("board: writing - a priority another surface writes to the issue's line after the drop is kept once the change lands", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const patchIssue = answerIssuePatches().mockResolvedValue(patched);
+  const drop = await laneDropLeftOut(queryClient);
+  try {
+    writeOnTheIssueLine(queryClient, { priority: 2 });
+    expect(patchIssue).not.toHaveBeenCalled();
+
+    await drop.land();
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(boardMovesPending(queryClient)).toBe(0));
+    expect(
+      patchIssue.mock.calls.map(([, input]) => input),
+      "the drop's late place wrote its lane over the priority set after it"
+    ).toEqual([{ priority: 2 }, { rank: { after: "CORE-3" } }]);
+  } finally {
+    drop.leave();
+    patchIssue.mockRestore();
+  }
+});
+
+// INFRA-5613 R1: a priority set from elsewhere - another tab, a person, an agent - that the page
+// learned before the change landed, by a read or a live update: the list reads it otherwise than
+// at the drop. Where the late place's own read of the issue fails, the list stands for it, and the
+// late place keeps that priority, in its PATCH and on the card drawn until the read that follows.
+test("board: writing - a priority that changed from elsewhere, read into the list before the change landed, is kept by the late place where its read of the issue fails", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const patchIssue = answerIssuePatches().mockResolvedValue(patched);
+  const drop = await laneDropLeftOut(queryClient);
+  try {
+    // A read brings CORE-1 at P2, set in another tab.
+    act(() => {
+      queryClient.setQueryData<IssueSummary[]>(drop.queryKey, (list) =>
+        list?.map((entry) =>
+          entry.key === "CORE-1" ? { ...entry, priority: 2, resolved_priority: 2 } : entry
+        )
+      );
+    });
+    drop.reads.mockRejectedValue(
+      new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
+    );
+
+    await drop.land();
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    expect(
+      patchIssue,
+      "the drop's late place wrote its lane over the priority set elsewhere"
+    ).toHaveBeenCalledWith("CORE-1", { rank: { after: "CORE-3" } }, keyedAttempt);
+    expect(
+      queryClient
+        .getQueryData<IssueSummary[]>(drop.queryKey)
+        ?.find((entry) => entry.key === "CORE-1")
+    ).toMatchObject({ priority: 2, status: "in_progress" });
+  } finally {
+    drop.leave();
+    patchIssue.mockRestore();
+  }
+});
+
+// INFRA-5613 R1: a priority set from elsewhere - another tab of the reader's, a person, an agent -
+// that has landed on Dispatch, but that the page has not read by the landing: no read or live
+// update has brought it, so the list still holds the drop's value. The late place reads the issue
+// at the landing, and keeps the priority Dispatch answers there; it still writes the drop's rank.
+test("board: writing - a priority set elsewhere that the page has not read by the landing is kept, as the late place's read of the issue answers it, and the drop's rank is still written", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const patchIssue = answerIssuePatches().mockResolvedValue(patched);
+  const drop = await laneDropLeftOut(queryClient);
+  try {
+    drop.reads.mockResolvedValue(core1Read({ priority: 2, resolved_priority: 2 }));
+
+    await drop.land();
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    expect(
+      patchIssue,
+      "the drop's late place wrote its lane over a priority the page had not read"
+    ).toHaveBeenCalledWith("CORE-1", { rank: { after: "CORE-3" } }, keyedAttempt);
+    expect(drop.reads).toHaveBeenCalledWith("CORE-1");
+    expect(
+      queryClient
+        .getQueryData<IssueSummary[]>(drop.queryKey)
+        ?.find((entry) => entry.key === "CORE-1")
+    ).toMatchObject({ priority: 2, status: "in_progress" });
+  } finally {
+    drop.leave();
+    patchIssue.mockRestore();
+  }
+});
+
+// INFRA-5613 R1: where the reader set every field the late place would write after the drop -
+// here the priority through the issue's line, and the rank from elsewhere - it has nothing left
+// to write, and sends no PATCH.
+test("board: writing - a late place whose every field was set after the drop sends no PATCH", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const patchIssue = answerIssuePatches().mockResolvedValue(patched);
+  const drop = await laneDropLeftOut(queryClient);
+  try {
+    writeOnTheIssueLine(queryClient, { priority: 2 });
+    // Another tab ranked CORE-1 anew, and a read brought it.
+    act(() => {
+      queryClient.setQueryData<IssueSummary[]>(drop.queryKey, (list) =>
+        list?.map((entry) => (entry.key === "CORE-1" ? { ...entry, rank: "z" } : entry))
+      );
+    });
+    drop.reads.mockResolvedValue(core1Read({ rank: "z" }));
+
+    await drop.land();
+    await waitFor(() => expect(patchIssue).toHaveBeenCalled());
+    await act(() => settle());
+    await waitFor(() => expect(boardMovesPending(queryClient)).toBe(0));
+    expect(
+      patchIssue.mock.calls.map(([, input]) => input),
+      "a late place went with every field set after the drop"
+    ).toEqual([{ priority: 2 }]);
+  } finally {
+    drop.leave();
+    patchIssue.mockRestore();
+  }
+});
+
+/** CORE-1 among the cards of the P0 lane's In progress, which Charlie, at P0, holds: the list a
+ *  lane drop of CORE-1 into that cell moves over. */
+const laneDropIssues = parentIssues.map((entry) =>
+  entry.key === "CORE-3" ? { ...entry, priority: 0, resolved_priority: 0 } : entry
+);
+
+// INFRA-5613 R1: a move of a card with an open child waits on the rule's dry run before its PATCH
+// goes, and the card is drawn where it stood meanwhile, so the reader can set its priority before
+// that PATCH. Once the dry run answers that the rule asks nothing, the PATCH keeps the priority
+// the reader set, and still writes the drop's status and rank.
+test("board: checking - a priority picked on the card while a lane drop's dry run is out is kept by that move's PATCH, which still writes the status and the rank", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["issues", "project", "CORE"], laneDropIssues);
+  const dryRun = Promise.withResolvers<StatusChangeAnswer>();
+  const statusChanges = answerStatusChanges().mockImplementation(() => dryRun.promise);
+  const patchIssue = answerIssuePatches().mockResolvedValue(patched);
+  const hook = renderMoves(queryClient);
+  const picker = renderHook(() => useIssueFieldWrite("CORE-1", "priority", null), {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    ),
+  });
+  try {
+    let moved: Promise<void> = Promise.resolve();
+    await act(async () => {
+      moved = hook.result.current.moveCardToLane("CORE-1", "in_progress", 0, 1);
+      await settle();
+    });
+    // The reader picks P2 on the card while the dry run is out.
+    act(() => picker.result.current.submit(2));
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+
+    await act(async () => {
+      dryRun.resolve(fixtureAnswer("dry-run"));
+      await moved;
+    });
+    expect(
+      patchIssue.mock.calls.map(([, input]) => input),
+      "the move's PATCH wrote its lane over the priority the reader picked during its dry run"
+    ).toEqual([{ priority: 2 }, { rank: { after: "CORE-3" }, status: "in_progress" }]);
+  } finally {
+    picker.unmount();
+    hook.unmount();
+    patchIssue.mockRestore();
+    statusChanges.mockRestore();
+  }
+});
+
+// INFRA-5613 R1: while the rule's question is open, another surface of the page can write the
+// card's priority to the issue's line. A choice that lands with the question open places the card
+// after it, and keeps that priority: its PATCH writes the drop's rank alone.
+test("board: writing - a priority written to the issue's line while the question is open is kept by the place after a choice that lands with the question open, which still writes the rank", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["issues", "project", "CORE"], laneDropIssues);
+  const statusChanges = answerTheQuestion(async () => fixtureAnswer("changed"));
+  const patchIssue = answerIssuePatches().mockResolvedValue(patched);
+  const hook = renderMoves(queryClient);
+  try {
+    let moved: Promise<void> = Promise.resolve();
+    await act(async () => {
+      moved = hook.result.current.moveCardToLane("CORE-1", "in_progress", 0, 1);
+      await settle();
+    });
+    expect(hook.result.current.question).toBeDefined();
+    writeOnTheIssueLine(queryClient, { priority: 2 });
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+
+    await act(async () => {
+      hook.result.current.question?.choose("include_children");
+      await moved;
+    });
+    expect(
+      patchIssue.mock.calls.map(([, input]) => input),
+      "the place after the choice wrote its lane over the priority written while the question was open"
+    ).toEqual([{ priority: 2 }, { rank: { after: "CORE-3" } }]);
+    expect(hook.result.current.question).toBeUndefined();
   } finally {
     hook.unmount();
     patchIssue.mockRestore();
@@ -3132,6 +3450,7 @@ test("board: writing - a place that lands once its question closed leaves the re
   const patchIssue = answerIssuePatches()
     .mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "not your project" }))
     .mockResolvedValue(patched);
+  const reads = spyOn(api, "getIssue").mockResolvedValue(core1Read());
   const hook = renderMoves(queryClient);
   try {
     let moved: Promise<void> = Promise.resolve();
@@ -3168,6 +3487,7 @@ test("board: writing - a place that lands once its question closed leaves the re
     );
   } finally {
     hook.unmount();
+    reads.mockRestore();
     patchIssue.mockRestore();
     statusChanges.mockRestore();
   }
@@ -3184,6 +3504,7 @@ test("board: writing - a chosen write that lands once the board has gone and its
   const statusChanges = answerTheQuestion(() => write.promise);
   const patchIssue = answerIssuePatches().mockResolvedValue(patched);
   const listIssues = spyOn(api, "listIssues").mockResolvedValue(parentIssues);
+  const reads = spyOn(api, "getIssue").mockResolvedValue(core1Read());
   const hook = renderMoves(queryClient);
   try {
     let moved: Promise<void> = Promise.resolve();
@@ -3216,6 +3537,7 @@ test("board: writing - a chosen write that lands once the board has gone and its
     expect(listIssues).toHaveBeenCalledWith({ project: "CORE" });
   } finally {
     hook.unmount();
+    reads.mockRestore();
     listIssues.mockRestore();
     patchIssue.mockRestore();
     statusChanges.mockRestore();
