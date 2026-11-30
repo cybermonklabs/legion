@@ -5,22 +5,25 @@ each number there that is not a count of the model's own text is measured here, 
 the GitHub job) that measured it. A build Job has 4 CPUs and 16 GiB, TLC runs with 4 workers and a 12 GiB heap, and
 the tools are Quint 0.35.0, its Rust evaluator 0.8.0 and Apalache 0.62.4, as `.github/ci-tools.yaml` pins them.
 
-`997cc243` holds the model's files that this file reports on; the commit that adds this file changes only
-README.md, corpus/README.md and this file. Each run below names its head. From `be044c86` to `7ef94cc0` the deeper
-run gained its own scope of the reduction; `ci` and every corpus plan read the same reduction as before by
-construction (`REDUCE_OUTSIDE = REDUCE_ALL`, the empty set), and the `ci` module's and INFRA-1232 normal's state
-counts are equal at `be044c86` and at `997cc243` (32,978 and 69,776; 13,082 and 18,478). From `7ef94cc0` to
-`997cc243` only `gen/report.py` changed.
+`f1a663d5` holds the model's files that this file reports on; the commit after it changes only README.md and this
+file. Each run below names its head. From `be044c86` to `7ef94cc0` the deeper run gained its own scope of the
+reduction; `ci` and every corpus plan read the same reduction as before by construction (`REDUCE_OUTSIDE =
+REDUCE_ALL`, the empty set), and INFRA-1232 normal's state counts are equal at `be044c86` and at `997cc243` (13,082
+and 18,478). From `7ef94cc0` to `997cc243` only `gen/report.py` changed. From `997cc243` to `f1a663d5` the planted
+fault `fix-step-order` got a new fixture (README.md, "Reductions"), so the modules that run the fixtures (`ci`,
+`deep`, `sim_deep`) were measured again; a corpus plan alone runs no fixture and is the same model at both heads.
 
 ## The runs of this file
 
 | What | Command | Head | Where |
 | --- | --- | --- | --- |
-| Each text of `ci`, `deep`, `sim_deep`, INFRA-1232 normal and INFRA-4681 normal | `MODELS_JAVA=1 python3 tests/models/plan-workflow/gen/report.py <out> <unit>` | `997cc243` | one build Job for each unit (`infra6542-quint-4h228`, `-m4scb`, `-27mfv`, `-mwqwf`, `-gthcz`) |
+| Each text of `ci`, `deep` and `sim_deep` | `MODELS_JAVA=1 python3 tests/models/plan-workflow/gen/report.py <out> <unit>` | `f1a663d5` | one build Job for each unit (`infra6542-quint-5dg9l`, `-l22w2`, `-9dkhl`) |
+| Each text of INFRA-1232 normal and INFRA-4681 normal | the same | `997cc243` | one build Job for each unit (`infra6542-quint-mwqwf`, `-gthcz`) |
 | Each text of every other corpus plan | the same | `be044c86` | one build Job for each plan (`rp2-<plan>`) |
-| The `ci` depth | `MODELS_JAVA=1 python3 tests/models/models.py run plan-workflow --depth ci` | `7ef94cc0` | build Job `infra6542-quint-jczz8`, 928 s, 0 FAIL |
-| The `deep` depth | `MODELS_JAVA=1 python3 tests/models/models.py run plan-workflow --depth deep` | `4553860080a4`, before the deeper run read `chains+uncoded` | build Job `infra6542-quint-s9ctc`, 7,526 s, 1,051 PASS, 0 FAIL |
-| Each planted fault's trace, and the witness control | Quint's simulator and TLC on each fault applied alone | `7ef94cc0` | build Job `infra6542-quint-5mbjm` |
+| The `ci` depth | `MODELS_JAVA=1 python3 tests/models/models.py run plan-workflow --depth ci` | `f1a663d5` | build Job `infra6542-quint-4lmkz`, 1,482 s, 278 PASS, 0 FAIL |
+| The `deep` depth | `MODELS_JAVA=1 python3 tests/models/models.py run plan-workflow --depth deep` | `f1a663d5` | build Job `infra6542-quint-2kflp`, 5,077 s, 1,007 PASS, 0 FAIL |
+| The `deep` depth before the fixture of `fix-step-order` changed | the same | `7ef94cc0` | build Job `infra6542-quint-zllkl`, 8,289 s, 1,006 PASS, 1 FAIL: TLC on `deep.qnt` found no violation of `onlyAllowedStartsOnFixtures` with the fault `fix-step-order` applied (README.md, "Reductions") |
+| Each planted fault's trace, and the witness control | Quint's simulator and TLC on each fault applied alone | `f1a663d5` | build Job `infra6542-quint-dgc6b` |
 | The simulator's traces of the corpus counterexamples | Quint's simulator, as `gen/report.py` runs it, with `--out-itf` | `7ef94cc0` | build Job `infra6542-quint-pvwf8` |
 | The dead-end witness of R1 and R2 | `MODELS_JAVA=1 python3 tests/models/plan-workflow/gen/deadends.py` | `be044c86` | build Job `infra6542-quint-h8zqg` |
 
@@ -135,7 +138,7 @@ one variant the root's architect can take to the person: it removes findings 3, 
 
 ## The `ci` depth: `models.py run plan-workflow --depth ci`
 
-The run exited 0 after 928 s, with 278 PASS, 0 FAIL, 0 NORESULT and 0 NOTRUN lines.
+The run exited 0 after 1,482 s, with 278 PASS, 0 FAIL, 0 NORESULT and 0 NOTRUN lines.
 
 | Stage | Checks | Planted faults |
 | --- | --- | --- |
@@ -158,7 +161,6 @@ A `violate` property passes when the checker breaks it, as the manifest expects 
 | `noLostWork` | simulate | PASS | no violation of noLostWork found |
 | `oneFixPerHead` | simulate | PASS | no violation of oneFixPerHead found |
 | `fixAlone` | simulate | PASS | no violation of fixAlone found |
-| `oneRetroPerMerge` | simulate | PASS | oneRetroPerMerge was violated |
 | `closeOnlyWhenDone` | simulate | PASS | no violation of closeOnlyWhenDone found |
 | `completion` | simulate | PASS | completion was violated |
 | `noSilentStuck` | simulate | PASS | noSilentStuck was violated |
@@ -183,6 +185,7 @@ A `violate` property passes when the checker breaks it, as the manifest expects 
 | `didAgentWait` | simulate | PASS | observed didAgentWait |
 | `didRetro` | simulate | PASS | observed didRetro |
 | `didMergeRefused` | simulate | PASS | observed didMergeRefused |
+| `didDefect` | simulate | PASS | observed didDefect |
 | `didNextChange` | simulate | PASS | observed didNextChange |
 | `didStopNoReturn` | simulate | PASS | observed didStopNoReturn |
 | `didEarlyStart` | simulate | PASS | observed didEarlyStart |
@@ -200,6 +203,7 @@ A `violate` property passes when the checker breaks it, as the manifest expects 
 | `noLostWork` | exhaustive | PASS | no violation of noLostWork found |
 | `oneFixPerHead` | exhaustive | PASS | no violation of oneFixPerHead found |
 | `fixAlone` | exhaustive | PASS | no violation of fixAlone found |
+| `oneRetroPerMerge` | exhaustive | PASS | oneRetroPerMerge was violated |
 | `closeOnlyWhenDone` | exhaustive | PASS | no violation of closeOnlyWhenDone found |
 | `restartable` | exhaustive | PASS | no violation of restartable found |
 | `completionOnFixtures` | exhaustive | PASS | no violation of completionOnFixtures found |
@@ -207,7 +211,6 @@ A `violate` property passes when the checker breaks it, as the manifest expects 
 | `oneRetroPerMergeOnFixtures` | exhaustive | PASS | no violation of oneRetroPerMergeOnFixtures found |
 | `attestedMergeOnFixtures` | exhaustive | PASS | no violation of attestedMergeOnFixtures found |
 | `measureDecreases` | exhaustive | PASS | no violation of measureDecreases found |
-| `didDefect` | exhaustive | PASS | observed didDefect |
 
 | Planted fault | Property it breaks | Stage | Verdict | What the checker said |
 | --- | --- | --- | --- | --- |
@@ -257,7 +260,7 @@ A `violate` property passes when the checker breaks it, as the manifest expects 
 Notes the runner printed:
 
 - note: plan-workflow attestedMerge simulate: no trace in 2000 samples of 30 steps; TLC decides
-- note: plan-workflow didDefect simulate: no trace in 2000 samples of 30 steps; TLC decides
+- note: plan-workflow oneRetroPerMerge simulate: no trace in 2000 samples of 30 steps; TLC decides
 
 ## Each property and the witnesses that reach its case
 
@@ -283,6 +286,200 @@ From README.md's witness table, with the `ci` run of this file: each witness is 
 | `restartable` | `didStopAndRestart`, `didRestartedDone` | all |
 | `startOrder` | `didEarlyStart`, `didSubReport`, `didAddPart` | all |
 
+## The `deep` depth: `models.py run plan-workflow --depth deep`
+
+The run exited 0 after 5,077 s, with 1,007 PASS, 0 FAIL, 0 NORESULT and 0 NOTRUN lines.
+
+| Stage | Checks | Planted faults |
+| --- | --- | --- |
+| typecheck | 132 | 0 |
+| test | 704 | 0 |
+| simulate | 43 | 42 |
+| exhaustive | 44 | 42 |
+
+A `violate` property passes when the checker breaks it, as the manifest expects of a finding; a witness passes when the checker reaches it; a planted fault passes when it breaks the property it names.
+
+| Property or witness | Stage | Verdict | What the checker said |
+| --- | --- | --- | --- |
+| `attestedDone` | simulate | PASS | no violation of attestedDone found |
+| `noOwnPass` | simulate | PASS | no violation of noOwnPass found |
+| `oneStepPerAgent` | simulate | PASS | no violation of oneStepPerAgent found |
+| `onlyAllowedStarts` | simulate | PASS | onlyAllowedStarts was violated |
+| `startOrder` | simulate | PASS | no violation of startOrder found |
+| `mergeOrder` | simulate | PASS | no violation of mergeOrder found |
+| `doneStays` | simulate | PASS | no violation of doneStays found |
+| `noLostWork` | simulate | PASS | no violation of noLostWork found |
+| `oneFixPerHead` | simulate | PASS | no violation of oneFixPerHead found |
+| `fixAlone` | simulate | PASS | no violation of fixAlone found |
+| `oneRetroPerMerge` | simulate | PASS | oneRetroPerMerge was violated |
+| `closeOnlyWhenDone` | simulate | PASS | no violation of closeOnlyWhenDone found |
+| `completion` | simulate | PASS | completion was violated |
+| `noSilentStuck` | simulate | PASS | noSilentStuck was violated |
+| `restartable` | simulate | PASS | no violation of restartable found |
+| `completionOnFixtures` | simulate | PASS | no violation of completionOnFixtures found |
+| `onlyAllowedStartsOnFixtures` | simulate | PASS | no violation of onlyAllowedStartsOnFixtures found |
+| `oneRetroPerMergeOnFixtures` | simulate | PASS | no violation of oneRetroPerMergeOnFixtures found |
+| `attestedMergeOnFixtures` | simulate | PASS | no violation of attestedMergeOnFixtures found |
+| `measureDecreases` | simulate | PASS | no violation of measureDecreases found |
+| `didMerge` | simulate | PASS | observed didMerge |
+| `didReturnAfterAttestation` | simulate | PASS | observed didReturnAfterAttestation |
+| `didFix` | simulate | PASS | observed didFix |
+| `didFixNoCommit` | simulate | PASS | observed didFixNoCommit |
+| `didStalePass` | simulate | PASS | observed didStalePass |
+| `didSubReport` | simulate | PASS | observed didSubReport |
+| `didAddPart` | simulate | PASS | observed didAddPart |
+| `didStopAndRestart` | simulate | PASS | observed didStopAndRestart |
+| `didRestartedDone` | simulate | PASS | observed didRestartedDone |
+| `didClose` | simulate | PASS | observed didClose |
+| `didNoticeFailed` | simulate | PASS | observed didNoticeFailed |
+| `didTakeHead` | simulate | PASS | observed didTakeHead |
+| `didAgentWait` | simulate | PASS | observed didAgentWait |
+| `didRetro` | simulate | PASS | observed didRetro |
+| `didMergeRefused` | simulate | PASS | observed didMergeRefused |
+| `didDefect` | simulate | PASS | observed didDefect |
+| `didNextChange` | simulate | PASS | observed didNextChange |
+| `didStopNoReturn` | simulate | PASS | observed didStopNoReturn |
+| `didEarlyStart` | simulate | PASS | observed didEarlyStart |
+| `didJoinedReturn` | simulate | PASS | observed didJoinedReturn |
+| `didSubstitute` | simulate | PASS | observed didSubstitute |
+| `didConfirm` | simulate | PASS | observed didConfirm |
+| `didLateDefect` | simulate | PASS | observed didLateDefect |
+| `attestedDone` | exhaustive | PASS | no violation of attestedDone found |
+| `attestedMerge` | exhaustive | PASS | attestedMerge was violated |
+| `noOwnPass` | exhaustive | PASS | no violation of noOwnPass found |
+| `oneStepPerAgent` | exhaustive | PASS | no violation of oneStepPerAgent found |
+| `onlyAllowedStarts` | exhaustive | PASS | onlyAllowedStarts was violated |
+| `startOrder` | exhaustive | PASS | no violation of startOrder found |
+| `mergeOrder` | exhaustive | PASS | no violation of mergeOrder found |
+| `doneStays` | exhaustive | PASS | no violation of doneStays found |
+| `noLostWork` | exhaustive | PASS | no violation of noLostWork found |
+| `oneFixPerHead` | exhaustive | PASS | no violation of oneFixPerHead found |
+| `fixAlone` | exhaustive | PASS | no violation of fixAlone found |
+| `oneRetroPerMerge` | exhaustive | PASS | oneRetroPerMerge was violated |
+| `closeOnlyWhenDone` | exhaustive | PASS | no violation of closeOnlyWhenDone found |
+| `completion` | exhaustive | PASS | completion was violated |
+| `noSilentStuck` | exhaustive | PASS | noSilentStuck was violated |
+| `restartable` | exhaustive | PASS | no violation of restartable found |
+| `completionOnFixtures` | exhaustive | PASS | no violation of completionOnFixtures found |
+| `onlyAllowedStartsOnFixtures` | exhaustive | PASS | no violation of onlyAllowedStartsOnFixtures found |
+| `oneRetroPerMergeOnFixtures` | exhaustive | PASS | no violation of oneRetroPerMergeOnFixtures found |
+| `attestedMergeOnFixtures` | exhaustive | PASS | no violation of attestedMergeOnFixtures found |
+| `measureDecreases` | exhaustive | PASS | no violation of measureDecreases found |
+| `didMerge` | exhaustive | PASS | observed didMerge |
+| `didReturnAfterAttestation` | exhaustive | PASS | observed didReturnAfterAttestation |
+| `didFix` | exhaustive | PASS | observed didFix |
+| `didFixNoCommit` | exhaustive | PASS | observed didFixNoCommit |
+| `didStalePass` | exhaustive | PASS | observed didStalePass |
+| `didSubReport` | exhaustive | PASS | observed didSubReport |
+| `didAddPart` | exhaustive | PASS | observed didAddPart |
+| `didStopAndRestart` | exhaustive | PASS | observed didStopAndRestart |
+| `didRestartedDone` | exhaustive | PASS | observed didRestartedDone |
+| `didClose` | exhaustive | PASS | observed didClose |
+| `didNoticeFailed` | exhaustive | PASS | observed didNoticeFailed |
+| `didTakeHead` | exhaustive | PASS | observed didTakeHead |
+| `didAgentWait` | exhaustive | PASS | observed didAgentWait |
+| `didRetro` | exhaustive | PASS | observed didRetro |
+| `didMergeRefused` | exhaustive | PASS | observed didMergeRefused |
+| `didDefect` | exhaustive | PASS | observed didDefect |
+| `didNextChange` | exhaustive | PASS | observed didNextChange |
+| `didStopNoReturn` | exhaustive | PASS | observed didStopNoReturn |
+| `didEarlyStart` | exhaustive | PASS | observed didEarlyStart |
+| `didJoinedReturn` | exhaustive | PASS | observed didJoinedReturn |
+| `didSubstitute` | exhaustive | PASS | observed didSubstitute |
+| `didConfirm` | exhaustive | PASS | observed didConfirm |
+| `didLateDefect` | exhaustive | PASS | observed didLateDefect |
+
+| Planted fault | Property it breaks | Stage | Verdict | What the checker said |
+| --- | --- | --- | --- | --- |
+| `all-attesters` | `attestedDone` | simulate | PASS | caught: attestedDone was violated |
+| `refuse-unattested` | `attestedDone` | simulate | PASS | caught: attestedDone was violated |
+| `own-pass` | `noOwnPass` | simulate | PASS | caught: noOwnPass was violated |
+| `agent-free` | `oneStepPerAgent` | simulate | PASS | caught: oneStepPerAgent was violated |
+| `v-serialize-joined` | `oneStepPerAgent` | simulate | PASS | caught: oneStepPerAgent was violated |
+| `start-needs` | `startOrder` | simulate | PASS | caught: startOrder was violated |
+| `part-parent` | `startOrder` | simulate | PASS | caught: startOrder was violated |
+| `part-added` | `startOrder` | simulate | PASS | caught: startOrder was violated |
+| `separate-merge` | `mergeOrder` | simulate | PASS | caught: mergeOrder was violated |
+| `merge-needs` | `mergeOrder` | simulate | PASS | caught: mergeOrder was violated |
+| `preserve-done` | `doneStays` | simulate | PASS | caught: doneStays was violated |
+| `no-open-fix` | `doneStays` | simulate | PASS | caught: doneStays was violated |
+| `restart-stopped` | `doneStays` | simulate | PASS | caught: doneStays was violated |
+| `fix-once` | `oneFixPerHead` | simulate | PASS | caught: oneFixPerHead was violated |
+| `fix-only-push` | `fixAlone` | simulate | PASS | caught: fixAlone was violated |
+| `close-done` | `closeOnlyWhenDone` | simulate | PASS | caught: closeOnlyWhenDone was violated |
+| `close-no-defect` | `closeOnlyWhenDone` | simulate | PASS | caught: closeOnlyWhenDone was violated |
+| `rejoin-repaired` | `completionOnFixtures` | simulate | PASS | caught: completionOnFixtures was violated |
+| `current-ci` | `completionOnFixtures` | simulate | PASS | caught: completionOnFixtures was violated |
+| `parts-done` | `completionOnFixtures` | simulate | PASS | caught: completionOnFixtures was violated |
+| `v-confirm-stale` | `completionOnFixtures` | simulate | PASS | caught: completionOnFixtures was violated |
+| `v-substitute` | `completionOnFixtures` | simulate | PASS | caught: completionOnFixtures was violated |
+| `v-notify-head` | `completionOnFixtures` | simulate | PASS | caught: completionOnFixtures was violated |
+| `v-targets-done` | `completionOnFixtures` | simulate | PASS | caught: completionOnFixtures was violated |
+| `refuse-cycle` | `completionOnFixtures` | simulate | PASS | caught: completionOnFixtures was violated |
+| `refuse-needs-part` | `completionOnFixtures` | simulate | PASS | caught: completionOnFixtures was violated |
+| `refuse-steps-and-owner` | `completionOnFixtures` | simulate | PASS | caught: completionOnFixtures was violated |
+| `refuse-attester-keyed` | `completionOnFixtures` | simulate | PASS | caught: completionOnFixtures was violated |
+| `refuse-merge-wait` | `completionOnFixtures` | simulate | PASS | caught: completionOnFixtures was violated |
+| `refuse-wait-cycle` | `completionOnFixtures` | simulate | PASS | caught: completionOnFixtures was violated |
+| `action-subReport` | `completionOnFixtures` | simulate | PASS | caught: completionOnFixtures was violated |
+| `fix-step-order` | `onlyAllowedStartsOnFixtures` | simulate | PASS | caught: onlyAllowedStartsOnFixtures was violated |
+| `return-destination` | `onlyAllowedStartsOnFixtures` | simulate | PASS | caught: onlyAllowedStartsOnFixtures was violated |
+| `group-reported` | `onlyAllowedStartsOnFixtures` | simulate | PASS | caught: onlyAllowedStartsOnFixtures was violated |
+| `default-common-head` | `onlyAllowedStartsOnFixtures` | simulate | PASS | caught: onlyAllowedStartsOnFixtures was violated |
+| `fix-eligible` | `onlyAllowedStartsOnFixtures` | simulate | PASS | caught: onlyAllowedStartsOnFixtures was violated |
+| `fix-drained` | `onlyAllowedStartsOnFixtures` | simulate | PASS | caught: onlyAllowedStartsOnFixtures was violated |
+| `merge-retro` | `oneRetroPerMergeOnFixtures` | simulate | PASS | caught: oneRetroPerMergeOnFixtures was violated |
+| `early-inputs` | `attestedMergeOnFixtures` | simulate | PASS | caught: attestedMergeOnFixtures was violated |
+| `v-adopt-head` | `attestedMergeOnFixtures` | simulate | PASS | caught: attestedMergeOnFixtures was violated |
+| `repeat-attestation` | `measureDecreases` | simulate | PASS | caught: measureDecreases was violated |
+| `take-offer` | `measureDecreases` | simulate | PASS | caught: measureDecreases was violated |
+| `all-attesters` | `attestedDone` | exhaustive | PASS | caught: attestedDone was violated |
+| `refuse-unattested` | `attestedDone` | exhaustive | PASS | caught: attestedDone was violated |
+| `own-pass` | `noOwnPass` | exhaustive | PASS | caught: noOwnPass was violated |
+| `agent-free` | `oneStepPerAgent` | exhaustive | PASS | caught: oneStepPerAgent was violated |
+| `v-serialize-joined` | `oneStepPerAgent` | exhaustive | PASS | caught: oneStepPerAgent was violated |
+| `start-needs` | `startOrder` | exhaustive | PASS | caught: startOrder was violated |
+| `part-parent` | `startOrder` | exhaustive | PASS | caught: startOrder was violated |
+| `part-added` | `startOrder` | exhaustive | PASS | caught: startOrder was violated |
+| `separate-merge` | `mergeOrder` | exhaustive | PASS | caught: mergeOrder was violated |
+| `merge-needs` | `mergeOrder` | exhaustive | PASS | caught: mergeOrder was violated |
+| `preserve-done` | `doneStays` | exhaustive | PASS | caught: doneStays was violated |
+| `no-open-fix` | `doneStays` | exhaustive | PASS | caught: doneStays was violated |
+| `restart-stopped` | `doneStays` | exhaustive | PASS | caught: doneStays was violated |
+| `fix-once` | `oneFixPerHead` | exhaustive | PASS | caught: oneFixPerHead was violated |
+| `fix-only-push` | `fixAlone` | exhaustive | PASS | caught: fixAlone was violated |
+| `close-done` | `closeOnlyWhenDone` | exhaustive | PASS | caught: closeOnlyWhenDone was violated |
+| `close-no-defect` | `closeOnlyWhenDone` | exhaustive | PASS | caught: closeOnlyWhenDone was violated |
+| `rejoin-repaired` | `completionOnFixtures` | exhaustive | PASS | caught: completionOnFixtures was violated |
+| `current-ci` | `completionOnFixtures` | exhaustive | PASS | caught: completionOnFixtures was violated |
+| `parts-done` | `completionOnFixtures` | exhaustive | PASS | caught: completionOnFixtures was violated |
+| `v-confirm-stale` | `completionOnFixtures` | exhaustive | PASS | caught: completionOnFixtures was violated |
+| `v-substitute` | `completionOnFixtures` | exhaustive | PASS | caught: completionOnFixtures was violated |
+| `v-notify-head` | `completionOnFixtures` | exhaustive | PASS | caught: completionOnFixtures was violated |
+| `v-targets-done` | `completionOnFixtures` | exhaustive | PASS | caught: completionOnFixtures was violated |
+| `refuse-cycle` | `completionOnFixtures` | exhaustive | PASS | caught: completionOnFixtures was violated |
+| `refuse-needs-part` | `completionOnFixtures` | exhaustive | PASS | caught: completionOnFixtures was violated |
+| `refuse-steps-and-owner` | `completionOnFixtures` | exhaustive | PASS | caught: completionOnFixtures was violated |
+| `refuse-attester-keyed` | `completionOnFixtures` | exhaustive | PASS | caught: completionOnFixtures was violated |
+| `refuse-merge-wait` | `completionOnFixtures` | exhaustive | PASS | caught: completionOnFixtures was violated |
+| `refuse-wait-cycle` | `completionOnFixtures` | exhaustive | PASS | caught: completionOnFixtures was violated |
+| `action-subReport` | `completionOnFixtures` | exhaustive | PASS | caught: completionOnFixtures was violated |
+| `fix-step-order` | `onlyAllowedStartsOnFixtures` | exhaustive | PASS | caught: onlyAllowedStartsOnFixtures was violated |
+| `return-destination` | `onlyAllowedStartsOnFixtures` | exhaustive | PASS | caught: onlyAllowedStartsOnFixtures was violated |
+| `group-reported` | `onlyAllowedStartsOnFixtures` | exhaustive | PASS | caught: onlyAllowedStartsOnFixtures was violated |
+| `default-common-head` | `onlyAllowedStartsOnFixtures` | exhaustive | PASS | caught: onlyAllowedStartsOnFixtures was violated |
+| `fix-eligible` | `onlyAllowedStartsOnFixtures` | exhaustive | PASS | caught: onlyAllowedStartsOnFixtures was violated |
+| `fix-drained` | `onlyAllowedStartsOnFixtures` | exhaustive | PASS | caught: onlyAllowedStartsOnFixtures was violated |
+| `merge-retro` | `oneRetroPerMergeOnFixtures` | exhaustive | PASS | caught: oneRetroPerMergeOnFixtures was violated |
+| `early-inputs` | `attestedMergeOnFixtures` | exhaustive | PASS | caught: attestedMergeOnFixtures was violated |
+| `v-adopt-head` | `attestedMergeOnFixtures` | exhaustive | PASS | caught: attestedMergeOnFixtures was violated |
+| `repeat-attestation` | `measureDecreases` | exhaustive | PASS | caught: measureDecreases was violated |
+| `take-offer` | `measureDecreases` | exhaustive | PASS | caught: measureDecreases was violated |
+
+Notes the runner printed:
+
+- note: plan-workflow attestedMerge simulate: no trace in 2000 samples of 60 steps; TLC decides
+
 ## Each text and each corpus plan: `gen/report.py`
 
 
@@ -290,12 +487,12 @@ From README.md's witness table, with the `ci` run of this file: each witness is 
 
 | Property | Checker | Result | Distinct states | Time |
 | --- | --- | --- | --- | --- |
-| `the 16 hold invariants together` | TLC | holds | 32978 | 32 s |
-| `attestedMerge` | TLC | counterexample | 19656 | 28 s |
-| `onlyAllowedStarts` | TLC | counterexample | 362 | 23 s |
-| `oneRetroPerMerge` | TLC | counterexample | 8152 | 26 s |
-| `completion` | TLC | counterexample | 586 | 24 s |
-| `noSilentStuck` | TLC | counterexample | 603 | 25 s |
+| `the 16 hold invariants together` | TLC | holds | 33041 | 30 s |
+| `attestedMerge` | TLC | counterexample | 19695 | 26 s |
+| `onlyAllowedStarts` | TLC | counterexample | 330 | 21 s |
+| `oneRetroPerMerge` | TLC | counterexample | 8166 | 22 s |
+| `completion` | TLC | counterexample | 601 | 21 s |
+| `noSilentStuck` | TLC | counterexample | 550 | 22 s |
 
 Counterexample of `attestedMerge` (TLC):
 
@@ -573,9 +770,9 @@ State 5:
   state.sst.1: Idle -> Ready
   state.sst.2: Idle -> Ready
 State 6:
-  state.sst.2: Ready -> Active
-State 7:
   state.sst.1: Ready -> Active
+State 7:
+  state.sst.2: Ready -> Active
 State 8:
   state.sst.2: Active -> Reported
   state.rep.2.ok: False -> True
@@ -622,12 +819,12 @@ State 9:
 
 | Property | Checker | Result | Distinct states | Time |
 | --- | --- | --- | --- | --- |
-| `the 16 hold invariants together` | TLC | holds | 69776 | 62 s |
-| `attestedMerge` | TLC | holds | 69776 | 58 s |
-| `onlyAllowedStarts` | TLC | holds | 69776 | 61 s |
-| `oneRetroPerMerge` | TLC | counterexample | 25111 | 38 s |
-| `completion` | TLC | counterexample | 18638 | 34 s |
-| `noSilentStuck` | TLC | holds | 69776 | 58 s |
+| `the 16 hold invariants together` | TLC | holds | 69776 | 54 s |
+| `attestedMerge` | TLC | holds | 69776 | 48 s |
+| `onlyAllowedStarts` | TLC | holds | 69776 | 46 s |
+| `oneRetroPerMerge` | TLC | counterexample | 24552 | 29 s |
+| `completion` | TLC | counterexample | 18445 | 28 s |
+| `noSilentStuck` | TLC | holds | 69776 | 52 s |
 
 Counterexample of `oneRetroPerMerge` (TLC):
 
@@ -649,37 +846,32 @@ State 5:
   state.pos.0: 0 -> 1
   state.phase.0: Run -> Last
 State 6:
-  state.ci.0: 'none' -> 'pass'
-State 7:
   state.pos.1: -1 -> 0
   state.head.1: {} -> {1}
   state.phase.1: Wait -> Run
   state.base.1: {} -> {1}
   state.sst.1: Idle -> Ready
   state.early.1: {} -> {0}
-State 8:
+State 7:
   state.sst.1: Ready -> Active
-State 9:
+State 8:
   state.sst.1: Active -> Reported
   state.rep.1.ok: False -> True
   state.rep.1.rd: {} -> {1}
   state.passes: {} -> {{agent: 2, rd: {1}, step: 1, target: 0}}
   state.toTell.0.known: False -> True
   state.toTell.0.head: {} -> {1}
-State 10:
+State 9:
   state.pos.1: 0 -> 1
   state.sst.2: Idle -> Ready
-State 11:
-  state.phase.0: Last -> Merging
-  state.retros.0: 0 -> 1
-State 12:
+State 10:
   state.sst.2: Ready -> Active
-State 13:
+State 11:
   state.sst.2: Active -> Reported
   state.rep.2.ret: -1 -> 0
   state.rep.2.rd: {} -> {1}
   state.nfail.2: 0 -> 1
-State 14:
+State 12:
   state.pos.1: 1 -> 0
   state.sst.1: Reported -> Ready
   state.sst.2: Reported -> Idle
@@ -687,6 +879,11 @@ State 14:
   state.rep.1.rd: {1} -> {}
   state.rep.2.ret: 0 -> -1
   state.rep.2.rd: {1} -> {}
+State 13:
+  state.ci.0: 'none' -> 'pass'
+State 14:
+  state.phase.0: Last -> Merging
+  state.retros.0: 0 -> 1
 State 15:
   state.sst.1: Ready -> Active
 State 16:
@@ -722,6 +919,8 @@ State 20:
   state.base.0: {1} -> {}
   state.repairing: {0} -> {}
 State 21:
+  state.ci.0: 'none' -> 'pass'
+State 22:
   state.head.1: {1} -> {1, 2}
   state.base.1: {1} -> {1, 2}
   state.sst.1: Reported -> Ready
@@ -729,16 +928,14 @@ State 21:
   state.rep.1.rd: {1} -> {}
   state.waitOn.1: {0} -> {}
   state.paused: {1} -> {}
-State 22:
-  state.sst.1: Ready -> Active
 State 23:
+  state.sst.1: Ready -> Active
+State 24:
   state.sst.1: Active -> Reported
   state.rep.1.ok: False -> True
   state.rep.1.rd: {} -> {1, 2}
   state.passes: {} -> {{agent: 2, rd: {1, 2}, step: 1, target: 0}}
   state.toTell.0.head: {1} -> {1, 2}
-State 24:
-  state.ci.0: 'none' -> 'pass'
 State 25:
   state.phase.0: Last -> Merging
   state.retros.0: 1 -> 2
@@ -1546,25 +1743,25 @@ State 38:
 
 | Property | Checker | Result | Distinct states | Time |
 | --- | --- | --- | --- | --- |
-| `the 16 hold invariants together` | TLC | holds | 56201 | 41 s |
-| `attestedMerge` | TLC | counterexample | 25028 | 31 s |
-| `onlyAllowedStarts` | TLC | counterexample | 387 | 23 s |
-| `oneRetroPerMerge` | TLC | counterexample | 10615 | 27 s |
-| `completion` | TLC | counterexample | 716 | 22 s |
-| `noSilentStuck` | TLC | counterexample | 701 | 23 s |
+| `the 16 hold invariants together` | TLC | holds | 56301 | 70 s |
+| `attestedMerge` | TLC | counterexample | 25156 | 50 s |
+| `onlyAllowedStarts` | TLC | counterexample | 341 | 35 s |
+| `oneRetroPerMerge` | TLC | counterexample | 10882 | 38 s |
+| `completion` | TLC | counterexample | 748 | 32 s |
+| `noSilentStuck` | TLC | counterexample | 694 | 29 s |
 
 Counterexample of `attestedMerge` (TLC):
 
 ```
 State 1: the run of 'done-target-restart', text 'approved'
 State 2:
-  state.pos.0: -1 -> 0
-  state.phase.0: Wait -> Run
-  state.sst.0: Idle -> Ready
-State 3:
   state.pos.1: -1 -> 0
   state.phase.1: Wait -> Run
   state.sst.1: Idle -> Ready
+State 3:
+  state.pos.0: -1 -> 0
+  state.phase.0: Wait -> Run
+  state.sst.0: Idle -> Ready
 State 4:
   state.sst.0: Ready -> Active
 State 5:
@@ -1878,12 +2075,12 @@ State 9:
 
 | Property | Checker | Result | Distinct states | Time |
 | --- | --- | --- | --- | --- |
-| `the 16 hold invariants together` | TLC | holds | 104930 | 70 s |
-| `attestedMerge` | TLC | holds | 104930 | 65 s |
-| `onlyAllowedStarts` | TLC | holds | 104930 | 65 s |
-| `oneRetroPerMerge` | TLC | counterexample | 32114 | 39 s |
-| `completion` | TLC | counterexample | 21802 | 42 s |
-| `noSilentStuck` | TLC | holds | 104930 | 87 s |
+| `the 16 hold invariants together` | TLC | holds | 104930 | 82 s |
+| `attestedMerge` | TLC | holds | 104930 | 81 s |
+| `onlyAllowedStarts` | TLC | holds | 104930 | 91 s |
+| `oneRetroPerMerge` | TLC | counterexample | 32095 | 45 s |
+| `completion` | TLC | counterexample | 22019 | 42 s |
+| `noSilentStuck` | TLC | holds | 104930 | 80 s |
 
 Counterexample of `oneRetroPerMerge` (TLC):
 
@@ -1905,32 +2102,37 @@ State 5:
   state.pos.0: 0 -> 1
   state.phase.0: Run -> Last
 State 6:
+  state.ci.0: 'none' -> 'pass'
+State 7:
   state.pos.1: -1 -> 0
   state.head.1: {} -> {1}
   state.phase.1: Wait -> Run
   state.base.1: {} -> {1}
   state.sst.1: Idle -> Ready
   state.early.1: {} -> {0}
-State 7:
-  state.sst.1: Ready -> Active
 State 8:
+  state.sst.1: Ready -> Active
+State 9:
   state.sst.1: Active -> Reported
   state.rep.1.ok: False -> True
   state.rep.1.rd: {} -> {1}
   state.passes: {} -> {{agent: 2, rd: {1}, step: 1, target: 0}}
   state.toTell.0.known: False -> True
   state.toTell.0.head: {} -> {1}
-State 9:
+State 10:
+  state.phase.0: Last -> Merging
+  state.retros.0: 0 -> 1
+State 11:
   state.pos.1: 0 -> 1
   state.sst.2: Idle -> Ready
-State 10:
+State 12:
   state.sst.2: Ready -> Active
-State 11:
+State 13:
   state.sst.2: Active -> Reported
   state.rep.2.ret: -1 -> 0
   state.rep.2.rd: {} -> {1}
   state.nfail.2: 0 -> 1
-State 12:
+State 14:
   state.pos.1: 1 -> 0
   state.sst.1: Reported -> Ready
   state.sst.2: Reported -> Idle
@@ -1938,13 +2140,8 @@ State 12:
   state.rep.1.rd: {1} -> {}
   state.rep.2.ret: 0 -> -1
   state.rep.2.rd: {1} -> {}
-State 13:
-  state.ci.0: 'none' -> 'pass'
-State 14:
-  state.sst.1: Ready -> Active
 State 15:
-  state.phase.0: Last -> Merging
-  state.retros.0: 0 -> 1
+  state.sst.1: Ready -> Active
 State 16:
   state.sst.1: Active -> Reported
   state.rep.1.failed: {} -> {0}
@@ -2063,6 +2260,7 @@ State 13:
   state.pos.2: 0 -> 1
   state.phase.2: Run -> Last
   state.base.2: {1, 11} -> {}
+  state.ci.2: 'none' -> 'pass'
 State 14:
   state.offers.2: {} -> {1}
   state.sent.0.known: False -> True
@@ -2110,7 +2308,6 @@ State 22:
   state.pos.2: 0 -> 1
   state.phase.2: Run -> Last
   state.base.2: {1, 11} -> {}
-  state.ci.2: 'none' -> 'pass'
 ```
 
 
@@ -2119,200 +2316,48 @@ State 22:
 
 | Property | Checker | Result | Distinct states | Time |
 | --- | --- | --- | --- | --- |
-| `the 16 hold invariants together` | Quint simulator, --max-samples=2000 --max-steps=60 --seed=0x6542 | no violation found | | 119 s |
-| `attestedMerge` | Quint simulator, --max-samples=2000 --max-steps=60 --seed=0x6542 | no violation found | | 107 s |
-| `onlyAllowedStarts` | Quint simulator, --max-samples=2000 --max-steps=60 --seed=0x6542 | counterexample: onlyAllowedStarts | | 33 s |
-| `oneRetroPerMerge` | Quint simulator, --max-samples=2000 --max-steps=60 --seed=0x6542 | counterexample: oneRetroPerMerge | | 40 s |
-| `completion` | Quint simulator, --max-samples=2000 --max-steps=60 --seed=0x6542 | counterexample: completion | | 28 s |
-| `noSilentStuck` | Quint simulator, --max-samples=2000 --max-steps=60 --seed=0x6542 | counterexample: noSilentStuck | | 25 s |
+| `the 16 hold invariants together` | Quint simulator, --max-samples=2000 --max-steps=60 --seed=0x6542 | no violation found | | 67 s |
+| `attestedMerge` | Quint simulator, --max-samples=2000 --max-steps=60 --seed=0x6542 | no violation found | | 63 s |
+| `onlyAllowedStarts` | Quint simulator, --max-samples=2000 --max-steps=60 --seed=0x6542 | counterexample: onlyAllowedStarts | | 18 s |
+| `oneRetroPerMerge` | Quint simulator, --max-samples=2000 --max-steps=60 --seed=0x6542 | counterexample: oneRetroPerMerge | | 20 s |
+| `completion` | Quint simulator, --max-samples=2000 --max-steps=60 --seed=0x6542 | counterexample: completion | | 19 s |
+| `noSilentStuck` | Quint simulator, --max-samples=2000 --max-steps=60 --seed=0x6542 | counterexample: noSilentStuck | | 18 s |
 
 Counterexample of `onlyAllowedStarts` (the simulator):
 
 ```
-State 1: the run of 'p3', text 'approved'
+State 1: the run of 'stale', text 'approved'
 State 2:
-  state.left.stops: 1 -> 0
-  state.notices: {} -> {<<1, 'stopped'>>}
-  state.phase.1: 'Wait' -> 'Stopped'
-State 3:
   state.phase.0: 'Wait' -> 'Run'
   state.pos.0: -1 -> 0
   state.sst.0: 'Idle' -> 'Ready'
+State 3:
+  state.left.stops: 1 -> 0
+  state.notices: {} -> {<<0, 'stopped'>>}
+  state.phase.0: 'Run' -> 'Stopped'
+  state.sst.0: 'Ready' -> 'Idle'
 State 4:
-  state.phase.3: 'Wait' -> 'Run'
-State 5:
-  state.sst.0: 'Ready' -> 'Active'
-State 6:
-  state.ci.3: 'none' -> 'pass'
-State 7:
-  state.rep.0.ok: False -> True
-  state.sst.0: 'Active' -> 'Reported'
-State 8:
   state.left.versions: 1 -> 0
-  state.phase.1: 'Stopped' -> 'Wait'
-  state.restarted: {} -> {1}
-State 9:
-  state.pos.0: 0 -> 1
-  state.sst.1: 'Idle' -> 'Ready'
-State 10:
+  state.phase.0: 'Stopped' -> 'Wait'
+  state.pos.0: 0 -> -1
+  state.restarted: {} -> {0}
+State 5:
+  state.phase.0: 'Wait' -> 'Run'
+  state.pos.0: -1 -> 0
+  state.sst.0: 'Idle' -> 'Ready'
+State 6:
   state.ci.0: 'none' -> 'pass'
-State 11:
-  state.phase.4: 'Wait' -> 'Run'
-  state.pos.4: -1 -> 0
-  state.sst.7: 'Idle' -> 'Ready'
-State 12:
-  state.phase.6: 'Wait' -> 'Run'
-  state.pos.6: -1 -> 0
-  state.sst.11: 'Idle' -> 'Ready'
-State 13:
-  state.phase.7: 'Wait' -> 'Run'
-State 14:
-  state.ci.4: 'none' -> 'fail'
-  state.left.ciFails.4: 1 -> 0
-State 15:
-  state.sst.1: 'Ready' -> 'Active'
-State 16:
-  state.sst.7: 'Ready' -> 'Active'
-State 17:
-  state.phase.8: 'Wait' -> 'Run'
-  state.pos.8: -1 -> 0
-  state.sst.13: 'Idle' -> 'Ready'
-State 18:
-  state.sst.13: 'Ready' -> 'Active'
-State 19:
-  state.rep.7.ok: False -> True
-  state.sst.7: 'Active' -> 'Reported'
-State 20:
-  state.ci.7: 'none' -> 'fail'
-  state.left.ciFails.7: 1 -> 0
-State 21:
-  state.rep.1.ok: False -> True
-  state.sst.1: 'Active' -> 'Reported'
-State 22:
-  state.sst.11: 'Ready' -> 'Active'
-State 23:
-  state.rep.11.ok: False -> True
-  state.sst.11: 'Active' -> 'Reported'
-State 24:
-  state.phase.9: 'Wait' -> 'Run'
-State 25:
-  state.phase.4: 'Run' -> 'Last'
-  state.pos.4: 0 -> 1
-State 26:
-  state.ci.7: 'fail' -> 'fail-noticed'
-  state.notices: {<<1, 'stopped'>>} -> {<<1, 'stopped'>>, <<7, 'told'>>}
-State 27:
-  state.ci.6: 'none' -> 'fail'
-  state.left.ciFails.6: 1 -> 0
-State 28:
-  state.phase.13: 'Wait' -> 'Run'
-  state.pos.13: -1 -> 0
-  state.sst.20: 'Idle' -> 'Ready'
-State 29:
-  state.head.8: {} -> {131}
-  state.left.cleanups.13: 1 -> 0
-  state.rep.13.ok: False -> True
-  state.rep.13.rd: {} -> {131}
-  state.sst.13: 'Active' -> 'Reported'
-  state.writes.13: 0 -> 1
-State 30:
-  state.phase.11: 'Wait' -> 'Run'
-  state.pos.11: -1 -> 0
-  state.sst.16: 'Idle' -> 'Ready'
-  state.sst.17: 'Idle' -> 'Ready'
-State 31:
-  state.phase.12: 'Wait' -> 'Run'
-  state.pos.12: -1 -> 0
-  state.sst.19: 'Idle' -> 'Ready'
-State 32:
-  state.sst.19: 'Ready' -> 'Active'
-State 33:
-  state.ci.6: 'fail' -> 'fail-noticed'
-  state.notices: {<<1, 'stopped'>>, <<7, 'told'>>} -> {<<1, 'stopped'>>, <<6, 'told'>>, <<7, 'told'>>}
-State 34:
-  state.sst.17: 'Ready' -> 'Active'
-State 35:
-  state.ci.9: 'none' -> 'pass'
-State 36:
-  state.sst.16: 'Ready' -> 'Active'
-State 37:
-  state.ci.13: 'none' -> 'fail'
-  state.left.ciFails.13: 1 -> 0
-State 38:
-  state.phase.0: 'Run' -> 'Last'
-  state.pos.0: 1 -> 2
-State 39:
-  state.rep.19.ok: False -> True
-  state.sst.19: 'Active' -> 'Reported'
-State 40:
-  state.ci.12: 'none' -> 'fail'
-  state.left.ciFails.12: 1 -> 0
-State 41:
-  state.ci.13: 'fail' -> 'fail-noticed'
-  state.notices: {<<1, 'stopped'>>, <<6, 'told'>>, <<7, 'told'>>} -> {<<1, 'stopped'>>, <<13, 'told'>>, <<6, 'told'>>, <<7, 'told'>>}
-State 42:
-  state.phase.0: 'Last' -> 'Merging'
-  state.retros.0: 0 -> 1
-State 43:
-  state.phase.12: 'Run' -> 'Last'
-  state.pos.12: 0 -> 1
-State 44:
-  state.defects: 0 -> 1
-  state.left.defects: 1 -> 0
-  state.notices: {<<1, 'stopped'>>, <<13, 'told'>>, <<6, 'told'>>, <<7, 'told'>>} -> {<<0, 'told'>>, <<1, 'stopped'>>, <<13, 'told'>>, <<6, 'told'>>, <<7, 'told'>>}
-State 45:
-  state.phase.10: 'Wait' -> 'Run'
-  state.pos.10: -1 -> 0
-  state.sst.14: 'Idle' -> 'Ready'
-State 46:
-  state.left.mergeRefusals.0: 1 -> 0
-  state.notices: {<<0, 'told'>>, <<1, 'stopped'>>, <<13, 'told'>>, <<6, 'told'>>, <<7, 'told'>>} -> {<<0, 'no-return'>>, <<0, 'told'>>, <<1, 'stopped'>>, <<13, 'told'>>, <<6, 'told'>>, <<7, 'told'>>}
-  state.phase.0: 'Merging' -> 'Stopped'
-  state.rep.0.ok: True -> False
-  state.rep.1.ok: True -> False
+State 7:
+  state.sst.0: 'Ready' -> 'Active'
+State 8:
+  state.nfail.0: 0 -> 1
+  state.rep.0.failed: {} -> {0}
+  state.sst.0: 'Active' -> 'Reported'
+State 9:
+  state.announce: {} -> {0}
+  state.pos.0: 0 -> 1
   state.repairing: {} -> {0}
-  state.sst.0: 'Reported' -> 'Idle'
-  state.sst.1: 'Reported' -> 'Idle'
-State 47:
-  state.nfail.17: 0 -> 1
-  state.sst.17: 'Active' -> 'Reported'
-State 48:
-  state.ci.10: 'none' -> 'pass'
-State 49:
-  state.ci.8: 'none' -> 'pass'
-State 50:
-  state.ci.4: 'fail' -> 'fail-noticed'
-  state.notices: {<<0, 'no-return'>>, <<0, 'told'>>, <<1, 'stopped'>>, <<13, 'told'>>, <<6, 'told'>>, <<7, 'told'>>} -> {<<0, 'no-return'>>, <<0, 'told'>>, <<1, 'stopped'>>, <<13, 'told'>>, <<4, 'told'>>, <<6, 'told'>>, <<7, 'told'>>}
-State 51:
-  state.phase.8: 'Run' -> 'Last'
-  state.pos.8: 0 -> 1
-State 52:
-  state.nfail.16: 0 -> 1
-  state.rep.16.failed: {} -> {11}
-  state.sst.16: 'Active' -> 'Reported'
-State 53:
-  state.sst.20: 'Ready' -> 'Active'
-State 54:
-  state.ci.12: 'fail' -> 'fail-noticed'
-  state.notices: {<<0, 'no-return'>>, <<0, 'told'>>, <<1, 'stopped'>>, <<13, 'told'>>, <<4, 'told'>>, <<6, 'told'>>, <<7, 'told'>>} -> {<<0, 'no-return'>>, <<0, 'told'>>, <<1, 'stopped'>>, <<12, 'told'>>, <<13, 'told'>>, <<4, 'told'>>, <<6, 'told'>>, <<7, 'told'>>}
-State 55:
-  state.ci.13: 'fail-noticed' -> 'none'
-  state.head.13: {} -> {201}
-  state.left.cleanups.20: 1 -> 0
-  state.rep.20.ok: False -> True
-  state.rep.20.rd: {} -> {201}
-  state.sst.20: 'Active' -> 'Reported'
-  state.writes.20: 0 -> 1
-State 56:
-  state.sst.14: 'Ready' -> 'Active'
-State 57:
-  state.ci.13: 'none' -> 'pass'
-State 58:
-  state.announce: {} -> {11}
-  state.joinedReturn: False -> True
-  state.pos.11: 0 -> 1
-  state.repairing: {0} -> {0, 11}
-  state.sst.18: 'Idle' -> 'Ready'
+  state.sst.1: 'Idle' -> 'Ready'
   viol: {} -> {'onlyAllowedStarts'}
 ```
 
@@ -2329,9 +2374,9 @@ State 4:
   state.pos.1: -1 -> 0
   state.sst.0: 'Idle' -> 'Ready'
 State 5:
-  state.ci.1: 'none' -> 'pass'
-State 6:
   state.sst.0: 'Ready' -> 'Active'
+State 6:
+  state.ci.1: 'none' -> 'pass'
 State 7:
   state.ci.1: 'pass' -> 'none'
   state.head.1: {} -> {1}
@@ -2339,11 +2384,11 @@ State 7:
   state.sst.0: 'Active' -> 'Reported'
   state.writes.0: 0 -> 1
 State 8:
+  state.ci.1: 'none' -> 'pass'
+State 9:
   state.base.1: {} -> {1}
   state.pos.1: 0 -> 1
   state.sst.1: 'Idle' -> 'Ready'
-State 9:
-  state.ci.1: 'none' -> 'pass'
 State 10:
   state.sst.1: 'Ready' -> 'Active'
 State 11:
@@ -2356,73 +2401,73 @@ State 12:
   state.phase.1: 'Run' -> 'Last'
   state.pos.1: 1 -> 2
 State 13:
-  state.phase.1: 'Last' -> 'Done'
-State 14:
   state.base.2: {} -> {1}
   state.head.2: {} -> {1}
   state.phase.2: 'Wait' -> 'Run'
   state.pos.2: -1 -> 0
   state.sst.2: 'Idle' -> 'Ready'
+State 14:
+  state.ci.2: 'none' -> 'pass'
 State 15:
-  state.sst.2: 'Ready' -> 'Active'
+  state.phase.1: 'Last' -> 'Done'
 State 16:
+  state.sst.2: 'Ready' -> 'Active'
+State 17:
+  state.ci.2: 'pass' -> 'none'
   state.head.2: {1} -> {1, 21}
   state.rep.2.ok: False -> True
   state.sst.2: 'Active' -> 'Reported'
   state.writes.2: 0 -> 1
-State 17:
-  state.ci.2: 'none' -> 'pass'
 State 18:
   state.base.2: {1} -> {1, 21}
   state.pos.2: 0 -> 1
   state.sst.3: 'Idle' -> 'Ready'
 State 19:
-  state.sst.3: 'Ready' -> 'Active'
+  state.ci.2: 'none' -> 'pass'
 State 20:
+  state.sst.3: 'Ready' -> 'Active'
+State 21:
   state.passes: {{agent: 2, rd: {1}, step: 1, target: 1}} -> {{agent: 2, rd: {1}, step: 1, target: 1}, {agent: 7, rd: {1, 21}, step: 3, target: 2}}
   state.rep.3.ok: False -> True
   state.rep.3.rd: {} -> {1, 21}
   state.sst.3: 'Active' -> 'Reported'
-State 21:
+State 22:
   state.base.2: {1, 21} -> {}
   state.phase.2: 'Run' -> 'Last'
   state.pos.2: 1 -> 2
-State 22:
-  state.phase.2: 'Last' -> 'Done'
 State 23:
+  state.phase.2: 'Last' -> 'Done'
+State 24:
   state.ci.0: 'pass' -> 'none'
   state.head.0: {} -> {1, 21}
   state.phase.0: 'Run' -> 'Last'
-State 24:
-  state.ci.0: 'none' -> 'pass'
 State 25:
+  state.ci.0: 'none' -> 'pass'
+State 26:
   state.phase.0: 'Last' -> 'Merging'
   state.retros.0: 0 -> 1
-State 26:
+State 27:
   state.left.mergeRefusals.0: 1 -> 0
   state.phase.0: 'Merging' -> 'Run'
   state.present: {0, 1, 2} -> {0, 1, 2, 3}
   state.repairing: {} -> {0}
-State 27:
+State 28:
   state.phase.3: 'Wait' -> 'Run'
   state.pos.3: -1 -> 0
   state.sst.4: 'Idle' -> 'Ready'
-State 28:
-  state.ci.3: 'none' -> 'pass'
 State 29:
   state.sst.4: 'Ready' -> 'Active'
 State 30:
-  state.ci.3: 'pass' -> 'none'
   state.head.3: {} -> {41}
   state.rep.4.ok: False -> True
   state.sst.4: 'Active' -> 'Reported'
   state.writes.4: 0 -> 1
 State 31:
-  state.ci.3: 'none' -> 'pass'
-State 32:
   state.base.3: {} -> {41}
   state.pos.3: 0 -> 1
   state.sst.5: 'Idle' -> 'Ready'
+State 32:
+  state.ci.3: 'none' -> 'pass'
 State 33:
   state.sst.5: 'Ready' -> 'Active'
 State 34:
@@ -2456,7 +2501,7 @@ State 40:
 Counterexample of `completion` (the simulator):
 
 ```
-State 1: the run of 'review-by-implementer', text 'approved'
+State 1: the run of 'later-implementation', text 'approved'
 State 2:
   state.phase.0: 'Wait' -> 'Run'
   state.pos.0: -1 -> 0
@@ -2464,38 +2509,65 @@ State 2:
 State 3:
   state.sst.0: 'Ready' -> 'Active'
 State 4:
-  state.ci.0: 'none' -> 'pass'
+  state.ci.0: 'none' -> 'fail'
+  state.left.ciFails.0: 1 -> 0
 State 5:
-  state.ci.0: 'pass' -> 'none'
+  state.ci.0: 'fail' -> 'fail-noticed'
+  state.notices: {} -> {<<0, 'told'>>}
+State 6:
+  state.ci.0: 'fail-noticed' -> 'none'
   state.head.0: {} -> {1}
   state.rep.0.ok: False -> True
   state.sst.0: 'Active' -> 'Reported'
   state.writes.0: 0 -> 1
-State 6:
+State 7:
   state.base.0: {} -> {1}
   state.pos.0: 0 -> 1
   state.sst.1: 'Idle' -> 'Ready'
-State 7:
-  state.sst.1: 'Ready' -> 'Active'
 State 8:
+  state.sst.1: 'Ready' -> 'Active'
+State 9:
+  state.ci.0: 'none' -> 'pass'
+State 10:
   state.passes: {} -> {{agent: 2, rd: {1}, step: 1, target: 0}}
   state.rep.1.ok: False -> True
   state.rep.1.rd: {} -> {1}
   state.sst.1: 'Active' -> 'Reported'
-State 9:
+State 11:
   state.pos.0: 1 -> 2
   state.rep.1.rd: {1} -> {}
   state.sst.2: 'Idle' -> 'Ready'
-State 10:
+State 12:
   state.sst.2: 'Ready' -> 'Active'
-State 11:
+State 13:
+  state.ci.0: 'pass' -> 'none'
+  state.head.0: {1} -> {1, 21}
+  state.rep.2.ok: False -> True
+  state.sst.2: 'Active' -> 'Reported'
+  state.writes.2: 0 -> 1
+State 14:
+  state.base.0: {1} -> {1, 21}
+  state.pos.0: 2 -> 3
+  state.sst.3: 'Idle' -> 'Ready'
+State 15:
+  state.sst.3: 'Ready' -> 'Active'
+State 16:
   state.ci.0: 'none' -> 'pass'
+State 17:
+  state.passes: {{agent: 2, rd: {1}, step: 1, target: 0}} -> {{agent: 2, rd: {1}, step: 1, target: 0}, {agent: 4, rd: {1, 21}, step: 3, target: 0}}
+  state.rep.3.ok: False -> True
+  state.rep.3.rd: {} -> {1, 21}
+  state.sst.3: 'Active' -> 'Reported'
+State 18:
+  state.base.0: {1, 21} -> {}
+  state.phase.0: 'Run' -> 'Last'
+  state.pos.0: 3 -> 4
 ```
 
 Counterexample of `noSilentStuck` (the simulator):
 
 ```
-State 1: the run of 'review-by-implementer', text 'approved'
+State 1: the run of 'later-implementation', text 'approved'
 State 2:
   state.phase.0: 'Wait' -> 'Run'
   state.pos.0: -1 -> 0
@@ -2503,19 +2575,18 @@ State 2:
 State 3:
   state.sst.0: 'Ready' -> 'Active'
 State 4:
-  state.ci.0: 'none' -> 'pass'
-State 5:
-  state.ci.0: 'pass' -> 'none'
   state.head.0: {} -> {1}
   state.rep.0.ok: False -> True
   state.sst.0: 'Active' -> 'Reported'
   state.writes.0: 0 -> 1
-State 6:
+State 5:
   state.base.0: {} -> {1}
   state.pos.0: 0 -> 1
   state.sst.1: 'Idle' -> 'Ready'
-State 7:
+State 6:
   state.sst.1: 'Ready' -> 'Active'
+State 7:
+  state.ci.0: 'none' -> 'pass'
 State 8:
   state.passes: {} -> {{agent: 2, rd: {1}, step: 1, target: 0}}
   state.rep.1.ok: False -> True
@@ -2528,111 +2599,195 @@ State 9:
 State 10:
   state.sst.2: 'Ready' -> 'Active'
 State 11:
+  state.ci.0: 'pass' -> 'none'
+  state.head.0: {1} -> {1, 21}
+  state.rep.2.ok: False -> True
+  state.sst.2: 'Active' -> 'Reported'
+  state.writes.2: 0 -> 1
+State 12:
+  state.base.0: {1} -> {1, 21}
+  state.pos.0: 2 -> 3
+  state.sst.3: 'Idle' -> 'Ready'
+State 13:
+  state.sst.3: 'Ready' -> 'Active'
+State 14:
   state.ci.0: 'none' -> 'pass'
+State 15:
+  state.passes: {{agent: 2, rd: {1}, step: 1, target: 0}} -> {{agent: 2, rd: {1}, step: 1, target: 0}, {agent: 4, rd: {1, 21}, step: 3, target: 0}}
+  state.rep.3.ok: False -> True
+  state.rep.3.rd: {} -> {1, 21}
+  state.sst.3: 'Active' -> 'Reported'
+State 16:
+  state.base.0: {1, 21} -> {}
+  state.phase.0: 'Run' -> 'Last'
+  state.pos.0: 3 -> 4
 ```
 
 ### sim_deep, variant
 
 | Property | Checker | Result | Distinct states | Time |
 | --- | --- | --- | --- | --- |
-| `the 16 hold invariants together` | Quint simulator, --max-samples=2000 --max-steps=60 --seed=0x6542 | no violation found | | 111 s |
-| `attestedMerge` | Quint simulator, --max-samples=2000 --max-steps=60 --seed=0x6542 | no violation found | | 98 s |
-| `onlyAllowedStarts` | Quint simulator, --max-samples=2000 --max-steps=60 --seed=0x6542 | counterexample: onlyAllowedStarts | | 27 s |
-| `oneRetroPerMerge` | Quint simulator, --max-samples=2000 --max-steps=60 --seed=0x6542 | counterexample: oneRetroPerMerge | | 32 s |
-| `completion` | Quint simulator, --max-samples=2000 --max-steps=60 --seed=0x6542 | counterexample: completion | | 27 s |
-| `noSilentStuck` | Quint simulator, --max-samples=2000 --max-steps=60 --seed=0x6542 | no violation found | | 106 s |
+| `the 16 hold invariants together` | Quint simulator, --max-samples=2000 --max-steps=60 --seed=0x6542 | no violation found | | 84 s |
+| `attestedMerge` | Quint simulator, --max-samples=2000 --max-steps=60 --seed=0x6542 | no violation found | | 72 s |
+| `onlyAllowedStarts` | Quint simulator, --max-samples=2000 --max-steps=60 --seed=0x6542 | counterexample: onlyAllowedStarts | | 20 s |
+| `oneRetroPerMerge` | Quint simulator, --max-samples=2000 --max-steps=60 --seed=0x6542 | counterexample: oneRetroPerMerge | | 26 s |
+| `completion` | Quint simulator, --max-samples=2000 --max-steps=60 --seed=0x6542 | counterexample: completion | | 20 s |
+| `noSilentStuck` | Quint simulator, --max-samples=2000 --max-steps=60 --seed=0x6542 | no violation found | | 76 s |
 
 Counterexample of `onlyAllowedStarts` (the simulator):
 
 ```
-State 1: the run of 'p6', text 'variant'
+State 1: the run of 'later-implementation', text 'variant'
 State 2:
   state.left.stops: 1 -> 0
-  state.notices: {} -> {<<11, 'stopped'>>, <<12, 'stopped'>>, <<13, 'stopped'>>, <<14, 'stopped'>>}
-  state.phase.11: 'Wait' -> 'Stopped'
-  state.phase.12: 'Wait' -> 'Stopped'
-  state.phase.13: 'Wait' -> 'Stopped'
-  state.phase.14: 'Wait' -> 'Stopped'
+  state.notices: {} -> {<<0, 'stopped'>>}
+  state.phase.0: 'Wait' -> 'Stopped'
 State 3:
   state.left.versions: 1 -> 0
-  state.phase.14: 'Stopped' -> 'Wait'
-  state.restarted: {} -> {14}
+  state.phase.0: 'Stopped' -> 'Wait'
+  state.restarted: {} -> {0}
 State 4:
-  state.phase.1: 'Wait' -> 'Run'
-State 5:
   state.phase.0: 'Wait' -> 'Run'
   state.pos.0: -1 -> 0
   state.sst.0: 'Idle' -> 'Ready'
-State 6:
-  state.phase.2: 'Wait' -> 'Run'
-  state.pos.2: -1 -> 0
-  state.sst.2: 'Idle' -> 'Ready'
-State 7:
-  state.ci.1: 'none' -> 'pass'
-State 8:
-  state.phase.3: 'Wait' -> 'Run'
-  state.pos.3: -1 -> 0
-  state.sst.5: 'Idle' -> 'Ready'
-State 9:
+State 5:
   state.ci.0: 'none' -> 'pass'
+State 6:
+  state.sst.0: 'Ready' -> 'Active'
+State 7:
+  state.ci.0: 'pass' -> 'none'
+  state.head.0: {} -> {1}
+  state.rep.0.ok: False -> True
+  state.sst.0: 'Active' -> 'Reported'
+  state.writes.0: 0 -> 1
+State 8:
+  state.ci.0: 'none' -> 'fail'
+  state.left.ciFails.0: 1 -> 0
+State 9:
+  state.ci.0: 'fail' -> 'fail-noticed'
+  state.notices: {<<0, 'stopped'>>} -> {<<0, 'stopped'>>, <<0, 'told'>>}
 State 10:
-  state.ci.2: 'none' -> 'fail'
-  state.left.ciFails.2: 1 -> 0
+  state.base.0: {} -> {1}
+  state.pos.0: 0 -> 1
+  state.sst.1: 'Idle' -> 'Ready'
 State 11:
-  state.ci.2: 'fail' -> 'fail-noticed'
-  state.notices: {<<11, 'stopped'>>, <<12, 'stopped'>>, <<13, 'stopped'>>, <<14, 'stopped'>>} -> {<<11, 'stopped'>>, <<12, 'stopped'>>, <<13, 'stopped'>>, <<14, 'stopped'>>, <<2, 'told'>>}
+  state.fix.0.from: {} -> {1}
+  state.fix.0.st: 'none' -> 'wait'
+  state.fixedAt: {} -> {0}
 State 12:
-  state.sst.5: 'Ready' -> 'Active'
+  state.fix.0.st: 'wait' -> 'run'
 State 13:
-  state.rep.5.ok: False -> True
-  state.sst.5: 'Active' -> 'Reported'
+  state.ci.0: 'fail-noticed' -> 'none'
+  state.fix.0.pushed: False -> True
+  state.fix.0.st: 'run' -> 'ended'
+  state.fixedAt: {0} -> {}
+  state.head.0: {1} -> {1, 2}
+  state.writes.0: 1 -> 2
 State 14:
-  state.phase.4: 'Wait' -> 'Run'
-  state.pos.4: -1 -> 0
-  state.sst.6: 'Idle' -> 'Ready'
+  state.base.0: {1} -> {1, 2}
+  state.fix.0.from: {1} -> {}
+  state.fix.0.pushed: True -> False
+  state.fix.0.st: 'ended' -> 'none'
 State 15:
-  state.ci.3: 'none' -> 'fail'
-  state.left.ciFails.3: 1 -> 0
+  state.sst.1: 'Ready' -> 'Active'
 State 16:
-  state.sst.2: 'Ready' -> 'Active'
+  state.head.0: {1, 2} -> {1, 11, 2}
+  state.left.cleanups.1: 1 -> 0
+  state.passes: {} -> {{agent: 2, rd: {1, 11, 2}, step: 1, target: 0}}
+  state.rep.1.ok: False -> True
+  state.rep.1.rd: {} -> {1, 11, 2}
+  state.sst.1: 'Active' -> 'Reported'
+  state.writes.1: 0 -> 1
 State 17:
-  state.ci.4: 'none' -> 'fail'
-  state.left.ciFails.4: 1 -> 0
+  state.ci.0: 'none' -> 'pass'
 State 18:
+  state.base.0: {1, 2} -> {1, 11, 2}
+  state.pos.0: 1 -> 2
+  state.sst.2: 'Idle' -> 'Ready'
+State 19:
+  state.sst.2: 'Ready' -> 'Active'
+State 20:
+  state.ci.0: 'pass' -> 'none'
+  state.head.0: {1, 11, 2} -> {1, 11, 2, 21}
   state.rep.2.ok: False -> True
   state.sst.2: 'Active' -> 'Reported'
-State 19:
-  state.phase.3: 'Run' -> 'Last'
-  state.pos.3: 0 -> 1
-State 20:
-  state.sst.0: 'Ready' -> 'Active'
+  state.writes.2: 0 -> 1
 State 21:
-  state.sst.6: 'Ready' -> 'Active'
+  state.ci.0: 'none' -> 'pass'
 State 22:
-  state.nfail.0: 0 -> 1
-  state.rep.0.failed: {} -> {0}
-  state.sst.0: 'Active' -> 'Reported'
-State 23:
-  state.pos.2: 0 -> 1
+  state.base.0: {1, 11, 2} -> {1, 11, 2, 21}
+  state.pos.0: 2 -> 3
   state.sst.3: 'Idle' -> 'Ready'
-State 24:
+State 23:
   state.sst.3: 'Ready' -> 'Active'
-State 25:
+State 24:
   state.nfail.3: 0 -> 1
-  state.rep.3.ret: -1 -> 0
+  state.rep.3.failed: {} -> {0}
+  state.rep.3.rd: {} -> {1, 11, 2, 21}
   state.sst.3: 'Active' -> 'Reported'
-State 26:
-  state.nfail.6: 0 -> 1
-  state.sst.6: 'Active' -> 'Reported'
-State 27:
-  state.notices: {<<11, 'stopped'>>, <<12, 'stopped'>>, <<13, 'stopped'>>, <<14, 'stopped'>>, <<2, 'told'>>} -> {<<11, 'stopped'>>, <<12, 'stopped'>>, <<13, 'stopped'>>, <<14, 'stopped'>>, <<2, 'told'>>, <<4, 'no-return'>>}
-  state.phase.4: 'Run' -> 'Stopped'
-  state.sst.6: 'Reported' -> 'Idle'
-State 28:
+State 25:
   state.announce: {} -> {0}
-  state.pos.0: 0 -> 1
+  state.pos.0: 3 -> 2
+  state.rep.2.ok: True -> False
+  state.rep.3.failed: {0} -> {}
+  state.rep.3.rd: {1, 11, 2, 21} -> {}
   state.repairing: {} -> {0}
-  state.sst.1: 'Idle' -> 'Ready'
+  state.sst.2: 'Reported' -> 'Ready'
+  state.sst.3: 'Reported' -> 'Idle'
+State 26:
+  state.sst.2: 'Ready' -> 'Active'
+State 27:
+  state.ci.0: 'pass' -> 'none'
+  state.head.0: {1, 11, 2, 21} -> {1, 11, 2, 21, 22}
+  state.rep.2.ok: False -> True
+  state.sst.2: 'Active' -> 'Reported'
+  state.writes.2: 1 -> 2
+State 28:
+  state.base.0: {1, 11, 2, 21} -> {1, 11, 2, 21, 22}
+  state.pos.0: 2 -> 3
+  state.repairing: {0} -> {}
+  state.sst.3: 'Idle' -> 'Ready'
+State 29:
+  state.ci.0: 'none' -> 'pass'
+State 30:
+  state.sst.3: 'Ready' -> 'Active'
+State 31:
+  state.passes: {{agent: 2, rd: {1, 11, 2}, step: 1, target: 0}} -> {{agent: 2, rd: {1, 11, 2}, step: 1, target: 0}, {agent: 4, rd: {1, 11, 2, 21, 22}, step: 3, target: 0}}
+  state.rep.3.ok: False -> True
+  state.rep.3.rd: {} -> {1, 11, 2, 21, 22}
+  state.sst.3: 'Active' -> 'Reported'
+State 32:
+  state.base.0: {1, 11, 2, 21, 22} -> {}
+  state.phase.0: 'Run' -> 'Last'
+  state.pos.0: 3 -> 4
+State 33:
+  state.base.0: {} -> {1, 11, 2, 21, 22}
+  state.phase.0: 'Last' -> 'Run'
+  state.pos.0: 4 -> 1
+  state.probe.0: {} -> {1}
+  state.probeBack.0.phase: 'Wait' -> 'Last'
+  state.probeBack.0.pos: -1 -> 4
+  state.sst.1: 'Reported' -> 'Ready'
+State 34:
+  state.sst.1: 'Ready' -> 'Active'
+State 35:
+  state.nfail.1: 0 -> 1
+  state.passes: {{agent: 2, rd: {1, 11, 2}, step: 1, target: 0}, {agent: 4, rd: {1, 11, 2, 21, 22}, step: 3, target: 0}} -> {{agent: 4, rd: {1, 11, 2, 21, 22}, step: 3, target: 0}}
+  state.rep.1.failed: {} -> {0}
+  state.rep.1.ok: True -> False
+  state.rep.1.rd: {1, 11, 2} -> {1, 11, 2, 21, 22}
+  state.sst.1: 'Active' -> 'Reported'
+State 36:
+  state.pos.0: 1 -> 2
+  state.probe.0: {1} -> {}
+  state.probeBack.0.phase: 'Last' -> 'Wait'
+  state.probeBack.0.pos: 4 -> -1
+  state.rep.2.ok: True -> False
+  state.rep.3.ok: True -> False
+  state.rep.3.rd: {1, 11, 2, 21, 22} -> {}
+  state.repairing: {} -> {0}
+  state.sst.2: 'Reported' -> 'Ready'
+  state.sst.3: 'Reported' -> 'Idle'
   viol: {} -> {'onlyAllowedStarts'}
 ```
 
@@ -2642,130 +2797,130 @@ Counterexample of `oneRetroPerMerge` (the simulator):
 State 1: the run of 'five-tasks-B-merges', text 'variant'
 State 2:
   state.left.stops: 1 -> 0
-  state.notices: {} -> {<<0, 'stopped'>>}
-  state.phase.0: 'Wait' -> 'Stopped'
+  state.notices: {} -> {<<2, 'stopped'>>}
+  state.phase.2: 'Wait' -> 'Stopped'
 State 3:
-  state.phase.1: 'Wait' -> 'Run'
-  state.pos.1: -1 -> 0
-  state.sst.2: 'Idle' -> 'Ready'
-State 4:
-  state.ci.1: 'none' -> 'pass'
-State 5:
-  state.sst.2: 'Ready' -> 'Active'
-State 6:
-  state.nfail.2: 0 -> 1
-  state.sst.2: 'Active' -> 'Reported'
-State 7:
-  state.notices: {<<0, 'stopped'>>} -> {<<0, 'stopped'>>, <<1, 'no-return'>>}
-  state.phase.1: 'Run' -> 'Stopped'
-  state.sst.2: 'Reported' -> 'Idle'
-State 8:
   state.left.versions: 1 -> 0
-  state.phase.1: 'Stopped' -> 'Wait'
-  state.pos.1: 0 -> -1
-  state.restarted: {} -> {1}
-State 9:
+  state.phase.2: 'Stopped' -> 'Wait'
+  state.restarted: {} -> {2}
+State 4:
+  state.phase.0: 'Wait' -> 'Run'
+  state.pos.0: -1 -> 0
+  state.sst.0: 'Idle' -> 'Ready'
+State 5:
+  state.ci.0: 'none' -> 'fail'
+  state.left.ciFails.0: 1 -> 0
+State 6:
   state.phase.1: 'Wait' -> 'Run'
   state.pos.1: -1 -> 0
   state.sst.2: 'Idle' -> 'Ready'
-State 10:
+State 7:
   state.sst.2: 'Ready' -> 'Active'
-State 11:
-  state.ci.1: 'pass' -> 'none'
+State 8:
+  state.sst.0: 'Ready' -> 'Active'
+State 9:
   state.head.1: {} -> {21}
   state.rep.2.ok: False -> True
   state.sst.2: 'Active' -> 'Reported'
   state.writes.2: 0 -> 1
+State 10:
+  state.ci.0: 'fail' -> 'fail-noticed'
+  state.notices: {<<2, 'stopped'>>} -> {<<0, 'told'>>, <<2, 'stopped'>>}
+State 11:
+  state.nfail.0: 0 -> 1
+  state.sst.0: 'Active' -> 'Reported'
 State 12:
-  state.ci.1: 'none' -> 'pass'
-State 13:
   state.base.1: {} -> {21}
   state.pos.1: 0 -> 1
   state.sst.3: 'Idle' -> 'Ready'
+State 13:
+  state.ci.1: 'none' -> 'fail'
+  state.left.ciFails.1: 1 -> 0
 State 14:
-  state.sst.3: 'Ready' -> 'Active'
+  state.fix.1.from: {} -> {21}
+  state.fix.1.st: 'none' -> 'wait'
+  state.fixedAt: {} -> {1}
+  state.notices: {<<0, 'told'>>, <<2, 'stopped'>>} -> {<<0, 'told'>>, <<1, 'told'>>, <<2, 'stopped'>>}
 State 15:
-  state.ci.1: 'pass' -> 'none'
-  state.head.1: {21} -> {21, 31}
-  state.left.cleanups.3: 1 -> 0
-  state.passes: {} -> {{agent: 4, rd: {21, 31}, step: 3, target: 1}}
-  state.rep.3.ok: False -> True
-  state.rep.3.rd: {} -> {21, 31}
+  state.fix.1.st: 'wait' -> 'run'
+State 16:
+  state.sst.3: 'Ready' -> 'Active'
+State 17:
+  state.ci.1: 'fail' -> 'none'
+  state.fix.1.st: 'run' -> 'ended'
+State 18:
+  state.nfail.3: 0 -> 1
+  state.rep.3.failed: {} -> {1}
+  state.rep.3.rd: {} -> {21}
   state.sst.3: 'Active' -> 'Reported'
-  state.toTell.1.head: {} -> {21, 31}
+State 19:
+  state.ci.1: 'none' -> 'pass'
+State 20:
+  state.announce: {} -> {1}
+  state.fix.1.from: {21} -> {}
+  state.fix.1.st: 'ended' -> 'none'
+  state.pos.1: 1 -> 0
+  state.rep.2.ok: True -> False
+  state.rep.3.failed: {1} -> {}
+  state.rep.3.rd: {21} -> {}
+  state.repairing: {} -> {1}
+  state.sst.2: 'Reported' -> 'Ready'
+  state.sst.3: 'Reported' -> 'Idle'
+State 21:
+  state.sst.2: 'Ready' -> 'Active'
+State 22:
+  state.ci.1: 'pass' -> 'none'
+  state.fixedAt: {1} -> {}
+  state.head.1: {21} -> {21, 22}
+  state.rep.2.ok: False -> True
+  state.sst.2: 'Active' -> 'Reported'
+  state.writes.2: 1 -> 2
+State 23:
+  state.notices: {<<0, 'told'>>, <<1, 'told'>>, <<2, 'stopped'>>} -> {<<0, 'no-return'>>, <<0, 'told'>>, <<1, 'told'>>, <<2, 'stopped'>>}
+  state.phase.0: 'Run' -> 'Stopped'
+  state.sst.0: 'Reported' -> 'Idle'
+State 24:
+  state.base.1: {21} -> {21, 22}
+  state.pos.1: 0 -> 1
+  state.repairing: {1} -> {}
+  state.sst.3: 'Idle' -> 'Ready'
+State 25:
+  state.sst.3: 'Ready' -> 'Active'
+State 26:
+  state.head.1: {21, 22} -> {21, 22, 31}
+  state.left.cleanups.3: 1 -> 0
+  state.passes: {} -> {{agent: 4, rd: {21, 22, 31}, step: 3, target: 1}}
+  state.rep.3.ok: False -> True
+  state.rep.3.rd: {} -> {21, 22, 31}
+  state.sst.3: 'Active' -> 'Reported'
+  state.toTell.1.head: {} -> {21, 22, 31}
   state.toTell.1.known: False -> True
   state.writes.3: 0 -> 1
-State 16:
-  state.ci.1: 'none' -> 'pass'
-State 17:
-  state.sent.1.head: {} -> {21, 31}
+State 27:
+  state.announce: {1} -> {}
+  state.sent.1.head: {} -> {21, 22, 31}
   state.sent.1.known: False -> True
-  state.toTell.1.head: {21, 31} -> {}
+  state.toTell.1.head: {21, 22, 31} -> {}
   state.toTell.1.known: True -> False
-State 18:
-  state.base.1: {21} -> {}
+State 28:
+  state.ci.1: 'none' -> 'pass'
+State 29:
+  state.base.1: {21, 22} -> {}
   state.phase.1: 'Run' -> 'Last'
   state.pos.1: 1 -> 2
-State 19:
+State 30:
   state.phase.1: 'Last' -> 'Merging'
   state.retros.1: 0 -> 1
-State 20:
+State 31:
   state.defects: 0 -> 1
   state.left.defects: 1 -> 0
-  state.notices: {<<0, 'stopped'>>, <<1, 'no-return'>>} -> {<<0, 'stopped'>>, <<1, 'no-return'>>, <<1, 'told'>>}
-State 21:
-  state.base.1: {} -> {21, 31}
+State 32:
+  state.base.1: {} -> {21, 22, 31}
   state.left.mergeRefusals.1: 1 -> 0
   state.phase.1: 'Merging' -> 'Run'
   state.pos.1: 2 -> 0
   state.rep.2.ok: True -> False
   state.rep.3.ok: True -> False
-  state.rep.3.rd: {21, 31} -> {}
-  state.repairing: {} -> {1}
-  state.sst.2: 'Reported' -> 'Ready'
-  state.sst.3: 'Reported' -> 'Idle'
-State 22:
-  state.sst.2: 'Ready' -> 'Active'
-State 23:
-  state.ci.1: 'pass' -> 'none'
-  state.head.1: {21, 31} -> {21, 22, 31}
-  state.rep.2.ok: False -> True
-  state.sst.2: 'Active' -> 'Reported'
-  state.writes.2: 1 -> 2
-State 24:
-  state.base.1: {21, 31} -> {21, 22, 31}
-  state.pos.1: 0 -> 1
-  state.repairing: {1} -> {}
-  state.sst.3: 'Idle' -> 'Ready'
-State 25:
-  state.ci.1: 'none' -> 'fail'
-  state.left.ciFails.1: 1 -> 0
-State 26:
-  state.fix.1.from: {} -> {21, 22, 31}
-  state.fix.1.st: 'none' -> 'wait'
-  state.fixedAt: {} -> {1}
-State 27:
-  state.sst.3: 'Ready' -> 'Active'
-State 28:
-  state.nfail.3: 0 -> 1
-  state.passes: {{agent: 4, rd: {21, 31}, step: 3, target: 1}} -> {}
-  state.rep.3.failed: {} -> {1}
-  state.rep.3.rd: {} -> {21, 22, 31}
-  state.sst.3: 'Active' -> 'Reported'
-State 29:
-  state.fix.1.st: 'wait' -> 'run'
-State 30:
-  state.ci.1: 'fail' -> 'none'
-  state.fix.1.st: 'run' -> 'ended'
-State 31:
-  state.ci.1: 'none' -> 'pass'
-State 32:
-  state.announce: {} -> {1}
-  state.fix.1.from: {21, 22, 31} -> {}
-  state.fix.1.st: 'ended' -> 'none'
-  state.pos.1: 1 -> 0
-  state.rep.2.ok: True -> False
-  state.rep.3.failed: {1} -> {}
   state.rep.3.rd: {21, 22, 31} -> {}
   state.repairing: {} -> {1}
   state.sst.2: 'Reported' -> 'Ready'
@@ -2774,36 +2929,34 @@ State 33:
   state.sst.2: 'Ready' -> 'Active'
 State 34:
   state.ci.1: 'pass' -> 'none'
-  state.fixedAt: {1} -> {}
   state.head.1: {21, 22, 31} -> {21, 22, 23, 31}
   state.rep.2.ok: False -> True
   state.sst.2: 'Active' -> 'Reported'
   state.writes.2: 2 -> 3
 State 35:
-  state.ci.1: 'none' -> 'pass'
-State 36:
   state.base.1: {21, 22, 31} -> {21, 22, 23, 31}
   state.pos.1: 0 -> 1
   state.repairing: {1} -> {}
   state.sst.3: 'Idle' -> 'Ready'
+State 36:
+  state.ci.1: 'none' -> 'pass'
 State 37:
   state.sst.3: 'Ready' -> 'Active'
 State 38:
-  state.passes: {} -> {{agent: 4, rd: {21, 22, 23, 31}, step: 3, target: 1}}
+  state.passes: {{agent: 4, rd: {21, 22, 31}, step: 3, target: 1}} -> {{agent: 4, rd: {21, 22, 23, 31}, step: 3, target: 1}}
   state.rep.3.ok: False -> True
   state.rep.3.rd: {} -> {21, 22, 23, 31}
   state.sst.3: 'Active' -> 'Reported'
   state.toTell.1.head: {} -> {21, 22, 23, 31}
   state.toTell.1.known: False -> True
 State 39:
+  state.sent.1.head: {21, 22, 31} -> {21, 22, 23, 31}
+  state.toTell.1.head: {21, 22, 23, 31} -> {}
+  state.toTell.1.known: True -> False
+State 40:
   state.base.1: {21, 22, 23, 31} -> {}
   state.phase.1: 'Run' -> 'Last'
   state.pos.1: 1 -> 2
-State 40:
-  state.announce: {1} -> {}
-  state.sent.1.head: {21, 31} -> {21, 22, 23, 31}
-  state.toTell.1.head: {21, 22, 23, 31} -> {}
-  state.toTell.1.known: True -> False
 State 41:
   state.phase.1: 'Last' -> 'Merging'
   state.retros.1: 1 -> 2
@@ -2817,39 +2970,117 @@ State 42:
 Counterexample of `completion` (the simulator):
 
 ```
-State 1: the run of 'serial-clean', text 'variant'
+State 1: the run of 'multitarget', text 'variant'
 State 2:
-  state.left.stops: 1 -> 0
-  state.notices: {} -> {<<0, 'stopped'>>}
-  state.phase.0: 'Wait' -> 'Stopped'
-State 3:
-  state.left.versions: 1 -> 0
-  state.phase.0: 'Stopped' -> 'Wait'
-  state.restarted: {} -> {0}
-State 4:
   state.phase.0: 'Wait' -> 'Run'
   state.pos.0: -1 -> 0
   state.sst.0: 'Idle' -> 'Ready'
-  state.sst.1: 'Idle' -> 'Ready'
-State 5:
+State 3:
+  state.sst.0: 'Ready' -> 'Active'
+State 4:
   state.ci.0: 'none' -> 'fail'
   state.left.ciFails.0: 1 -> 0
-State 6:
-  state.sst.1: 'Ready' -> 'Active'
-State 7:
-  state.rep.1.ok: False -> True
-  state.sst.1: 'Active' -> 'Reported'
-State 8:
-  state.ci.0: 'fail' -> 'fail-noticed'
-  state.notices: {<<0, 'stopped'>>} -> {<<0, 'stopped'>>, <<0, 'told'>>}
-State 9:
-  state.sst.0: 'Ready' -> 'Active'
-State 10:
+State 5:
+  state.ci.0: 'fail' -> 'none'
+  state.head.0: {} -> {1}
   state.rep.0.ok: False -> True
+  state.rep.0.rd: {} -> {1}
   state.sst.0: 'Active' -> 'Reported'
-State 11:
+  state.writes.0: 0 -> 1
+State 6:
+  state.left.stops: 1 -> 0
+  state.notices: {} -> {<<1, 'stopped'>>}
+  state.phase.1: 'Wait' -> 'Stopped'
+State 7:
+  state.left.versions: 1 -> 0
+  state.phase.1: 'Stopped' -> 'Wait'
+  state.restarted: {} -> {1}
+State 8:
+  state.ci.0: 'none' -> 'pass'
+State 9:
   state.phase.0: 'Run' -> 'Last'
   state.pos.0: 0 -> 1
+State 10:
+  state.phase.1: 'Wait' -> 'Run'
+  state.pos.1: -1 -> 0
+  state.sst.1: 'Idle' -> 'Ready'
+State 11:
+  state.sst.1: 'Ready' -> 'Active'
+State 12:
+  state.ci.1: 'none' -> 'pass'
+State 13:
+  state.ci.1: 'pass' -> 'none'
+  state.head.1: {} -> {11}
+  state.rep.1.ok: False -> True
+  state.rep.1.rd: {} -> {11}
+  state.sst.1: 'Active' -> 'Reported'
+  state.writes.1: 0 -> 1
+State 14:
+  state.ci.1: 'none' -> 'pass'
+State 15:
+  state.phase.1: 'Run' -> 'Last'
+  state.pos.1: 0 -> 1
+State 16:
+  state.base.2: {} -> {1, 11}
+  state.early.2: {} -> {0, 1}
+  state.head.2: {} -> {1, 11}
+  state.phase.2: 'Wait' -> 'Run'
+  state.pos.2: -1 -> 0
+  state.sst.2: 'Idle' -> 'Ready'
+State 17:
+  state.ci.2: 'none' -> 'pass'
+State 18:
+  state.sst.2: 'Ready' -> 'Active'
+State 19:
+  state.ci.2: 'pass' -> 'none'
+  state.head.2: {1, 11} -> {1, 11, 21}
+  state.left.cleanups.2: 1 -> 0
+  state.passes: {} -> {{agent: 3, rd: {1, 11, 21}, step: 2, target: 0}, {agent: 3, rd: {1, 11, 21}, step: 2, target: 1}}
+  state.rep.2.ok: False -> True
+  state.rep.2.rd: {} -> {1, 11, 21}
+  state.sst.2: 'Active' -> 'Reported'
+  state.toTell.0.head: {} -> {1}
+  state.toTell.0.known: False -> True
+  state.toTell.1.head: {} -> {11}
+  state.toTell.1.known: False -> True
+  state.writes.2: 0 -> 1
+State 20:
+  state.offers.2: {} -> {11}
+  state.sent.1.head: {} -> {11}
+  state.sent.1.known: False -> True
+  state.toTell.1.head: {11} -> {}
+  state.toTell.1.known: True -> False
+State 21:
+  state.base.2: {1, 11} -> {}
+  state.phase.2: 'Run' -> 'Last'
+  state.pos.2: 0 -> 1
+State 22:
+  state.ci.2: 'none' -> 'fail'
+  state.left.ciFails.2: 1 -> 0
+State 23:
+  state.offers.2: {11} -> {}
+  state.tookHead: False -> True
+State 24:
+  state.phase.1: 'Last' -> 'Done'
+  state.tookHead: True -> False
+State 25:
+  state.phase.0: 'Last' -> 'Done'
+State 26:
+  state.ci.2: 'fail' -> 'fail-noticed'
+  state.notices: {<<1, 'stopped'>>} -> {<<1, 'stopped'>>, <<2, 'told'>>}
+State 27:
+  state.defects: 0 -> 1
+  state.left.defects: 1 -> 0
+  state.notices: {<<1, 'stopped'>>, <<2, 'told'>>} -> {<<1, 'stopped'>>, <<1, 'told'>>, <<2, 'told'>>}
+State 28:
+  state.offers.2: {} -> {1}
+  state.sent.0.head: {} -> {1}
+  state.sent.0.known: False -> True
+  state.toTell.0.head: {1} -> {}
+  state.toTell.0.known: True -> False
+State 29:
+  state.offers.2: {1} -> {}
+  state.tookHead: False -> True
 ```
 
 
@@ -3634,7 +3865,7 @@ State 4:
 ### `fix-step-order` breaks `onlyAllowedStartsOnFixtures`
 
 ```
-State 0: the run of 'review-by-implementer', text 'approved'
+State 0: the run of 'later-implementation', text 'approved'
 State 1:
   state.phase.0: "Wait" -> "Run"
   state.pos.0: -1 -> 0
@@ -3642,42 +3873,38 @@ State 1:
 State 2:
   state.sst.0: "Ready" -> "Active"
 State 3:
+  state.ci.0: "none" -> "pass"
+State 4:
+  state.ci.0: "pass" -> "none"
   state.head.0: [] -> [1]
   state.rep.0.ok: false -> true
   state.sst.0: "Active" -> "Reported"
   state.writes.0: 0 -> 1
-State 4:
+State 5:
   state.base.0: [] -> [1]
   state.pos.0: 0 -> 1
   state.sst.1: "Idle" -> "Ready"
-State 5:
-  state.sst.1: "Ready" -> "Active"
 State 6:
+  state.sst.1: "Ready" -> "Active"
+State 7:
   state.ci.0: "none" -> "fail"
   state.left.ciFails.0: 1 -> 0
-State 7:
+State 8:
   state.fix.0.from: [] -> [1]
   state.fix.0.st: "none" -> "wait"
   state.fixedAt: [] -> [0]
   state.notices: [] -> [[0, "told"]]
-State 8:
-  state.fix.0.st: "wait" -> "run"
 State 9:
+  state.fix.0.st: "wait" -> "run"
+State 10:
   state.passes: [] -> [{"agent": 2, "rd": [1], "step": 1, "target": 0}]
   state.rep.1.ok: false -> true
   state.rep.1.rd: [] -> [1]
   state.sst.1: "Active" -> "Reported"
-State 10:
+State 11:
   state.pos.0: 1 -> 2
   state.rep.1.rd: [1] -> []
   state.sst.2: "Idle" -> "Ready"
-State 11:
-  state.ci.0: "fail" -> "none"
-  state.fix.0.pushed: false -> true
-  state.fix.0.st: "run" -> "ended"
-  state.fixedAt: [0] -> []
-  state.head.0: [1] -> [1, 2]
-  state.writes.0: 1 -> 2
 State 12:
   state.sst.2: "Ready" -> "Active"
   viol: [] -> ["onlyAllowedStarts"]
@@ -4028,33 +4255,30 @@ State 19:
 ### `repeat-attestation` breaks `measureDecreases`
 
 ```
-State 0: the run of 'stopped', text 'approved'
+State 0: the run of 'shared', text 'approved'
 State 1:
+  state.phase.1: "Wait" -> "Run"
+  state.pos.1: -1 -> 0
+  state.sst.1: "Idle" -> "Ready"
+State 2:
   viol: [] -> ["measure"]
 ```
 
 ### `take-offer` breaks `measureDecreases`
 
 ```
-State 0: the run of 'stopped', text 'approved'
+State 0: the run of 'shared', text 'approved'
 State 1:
+  state.phase.1: "Wait" -> "Run"
+  state.pos.1: -1 -> 0
+  state.sst.1: "Idle" -> "Ready"
+State 2:
   state.phase.0: "Wait" -> "Run"
   state.pos.0: -1 -> 0
   state.sst.0: "Idle" -> "Ready"
-State 2:
-  state.sst.0: "Ready" -> "Active"
 State 3:
-  state.rep.0.ok: false -> true
-  state.sst.0: "Active" -> "Reported"
+  state.sst.1: "Ready" -> "Active"
 State 4:
-  state.phase.0: "Run" -> "Last"
-  state.pos.0: 0 -> 1
-State 5:
-  state.ci.0: "none" -> "pass"
-State 6:
-  state.phase.0: "Last" -> "Merging"
-  state.retros.0: 0 -> 1
-State 7:
   state.tookHead: false -> true
   viol: [] -> ["measure"]
 ```
@@ -5500,15 +5724,16 @@ State 19:
 
 ## The negative controls of the checks
 
-Each control of dispatch://INFRA-6542/artifact/verification-md that is not a planted fault above, as run at
-`7ef94cc0` (the model's files of this head are the same).
+Each control of dispatch://INFRA-6542/artifact/verification-md that is not a planted fault above. The controls of
+`c-witnesses` ran at `f1a663d5`; the others at `7ef94cc0`, whose files they read are the same at `f1a663d5` (the
+corpus, its scripts, the README's tables and the variant's faults).
 
 - **`c-properties`.** The planted faults are its controls. The weakened attestation is two of them: `own-pass` (an
   agent passes a task whose change holds its own implementation commit) breaks `noOwnPass`, and `all-attesters` (a
   task is done without a pass from each attester by an agent with no commit of it) breaks `attestedDone`; their traces
   are above.
 - **`c-witnesses`.** The witness `didSubReport` as a reachability check, TLC on `plan_workflow` with the invariant
-  `not(didSubReport)` (Job `infra6542-quint-5mbjm`): without a patch it is broken after 11,774 distinct states (the
+  `not(didSubReport)` (Job `infra6542-quint-dgc6b`): without a patch it is broken after 11,801 distinct states (the
   witness is reachable); with the patch of `action-subReport`, which takes the sub-owner's report out, it holds on the
   fault's fixture (35 distinct states): the witness is unreachable, and the check fails.
 - **`c-faults`.** The planted faults themselves. Each fault that breaks no property is in README.md, "Faults that
