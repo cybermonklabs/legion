@@ -4,11 +4,14 @@ import "github.com/sjawhar/envoy/internal/oidc"
 
 // Shared is what the broker's own settings know and no provider's variables say: the kinds of
 // account those settings name as callers, the Workspace domain a person signs in from, the
-// services the NATS auth service lists and the airlock's profiles file. config stores it once
-// (boot.Settings.WithShared), and every question the broker asks a provider that reads any of it
-// is asked of its configuration carrying it (SharingConfig.WithShared).
+// services the NATS auth service lists and the airlock's profiles file. config builds it once and
+// stores it once the sign-in domain is read (boot.Settings.WithShared); every question the broker
+// asks a provider that reads any of it is asked of its configuration carrying it
+// (SharingConfig.WithShared), and the providers' checks, which run before the sign-in domain is
+// read, are asked of one carrying the rest (CheckingConfig).
 type Shared struct {
-	// Callers is the kinds BROKER_API_ACCOUNTS and BROKER_NATS_SERVICES name.
+	// Callers is the kinds of the broker's API callers: the accounts BROKER_API_ACCOUNTS names and
+	// the edge-listener entries of BROKER_NATS_SERVICES.
 	Callers map[Kind]bool
 	// SignInDomain is BROKER_SIGNIN_DOMAIN.
 	SignInDomain string
@@ -89,7 +92,8 @@ type PodsServingConfig interface {
 }
 
 // CheckingConfig holds its own settings to what the broker's settings hold: Check answers its
-// refusal.
+// refusal. config runs Check before it reads the sign-in domain, so Check reads none
+// (Shared.SignInDomain is empty then).
 type CheckingConfig interface {
 	Check() error
 }

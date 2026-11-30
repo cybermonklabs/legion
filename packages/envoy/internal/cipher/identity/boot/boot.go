@@ -120,8 +120,9 @@ func Load(getenv func(string) string) (Settings, error) {
 }
 
 // WithShared is s carrying what config knows: the kinds its own settings name as callers, the
-// sign-in domain, the NATS services and the profiles file. config sets it once, after it has read
-// those settings, and every question asked afterwards reads a configuration carrying them.
+// sign-in domain, the NATS services and the profiles file. config stores it once, after it has
+// read the sign-in domain, and every question asked afterwards reads a configuration carrying it;
+// the providers' checks run earlier, on a copy carrying all of it but the domain (Check).
 func (s Settings) WithShared(shared identity.Shared) Settings {
 	s.shared = shared
 	return s
@@ -351,11 +352,11 @@ func ParsePodAccount(setting, text, account string) (string, error) {
 	return "", fmt.Errorf("%s names a pod's account, and this build of cipherd holds no identity provider that reads one", setting)
 }
 
-// Open builds every provider of this build from its own settings, reading each issuer's keys once
-// through keysFor, and the registry of them with the caller verifiers each use is authenticated
-// with, in the order given (listingRank). A provider refuses an entry it cannot serve as it is
-// built, so two entries of different providers that fix one session name are refused for the
-// one built first (TestTwoProvidersEntriesAreRefusedForTheWorkflowFirst).
+// Open builds every provider of this build from its own settings, in listingRank order, reading
+// each issuer's keys once through keysFor, and the registry of them with the caller verifiers
+// each use is authenticated with. A provider refuses an entry it cannot serve as it is built, so
+// two entries of different providers that fix one session name are refused for the one built
+// first (TestTwoProvidersEntriesAreRefusedForTheWorkflowFirst).
 func Open(ctx context.Context, s Settings, keysFor KeysFunc) (Boot, error) {
 	read := map[string]*oidc.Keys{}
 	keys := func(issuer string) (*oidc.Keys, error) {

@@ -2752,21 +2752,22 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	// Every listed service is a caller of the auth service too, whose own kind of NATS audience
 	// it needs. That is Open's to refuse, where the verifiers are built (boot.Open), so this
-	// function hands it the entries and holds nothing to an audience itself.
+	// function hands it the entries and holds nothing to an audience itself. A service that is
+	// no edge listener is no caller of the API, so its kind joins callerKinds only above.
 	var natsServices []identity.NATSService
 	if cfg.NATS.Enabled() {
 		for _, entry := range cfg.NATS.Services {
-			callerKinds[entry.Account.Kind] = true
 			natsServices = append(natsServices, identity.NATSService{Kind: entry.Account.Kind, Name: entry.Name()})
 		}
 	}
-	// The checks that span a provider's settings and the broker's own: the google provider's,
-	// that its audience needs a Google caller of some kind, and the github provider's, that its
-	// result entries need the profiles file whose profile makes their placeholder a write. They
-	// run here, before the settings read below, so that a configuration with one of these faults
-	// and a fault below is refused for this one. Neither reads the sign-in domain, which is read
-	// below, so they run on a configuration that carries the rest and is kept nowhere.
-	if err := cfg.Identity.WithShared(identity.Shared{Callers: callerKinds, NATSServices: natsServices, ProfilesFile: cfg.ProfilesFile}).Check(); err != nil {
+	// What the broker's own settings know, for the providers. The checks that span a provider's
+	// settings and the broker's own run here, before the settings read below, so that a
+	// configuration with one of their faults and a fault below is refused for this one: the
+	// google provider's, that its audience needs a Google caller, and the github provider's, that
+	// its result entries need the profiles file whose profile makes their placeholder a write.
+	// Neither reads the sign-in domain, which is read below (identity.CheckingConfig).
+	shared := identity.Shared{Callers: callerKinds, NATSServices: natsServices, ProfilesFile: cfg.ProfilesFile}
+	if err := cfg.Identity.WithShared(shared).Check(); err != nil {
 		return Config{}, err
 	}
 	// BROKER_POD_REGISTRARS needs a pod provider that trusts a cluster: its registrars log in
@@ -2825,12 +2826,10 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 	}
-	// What the broker's own settings know reaches a provider one way, stored once, here, where all
-	// of it is known: the kinds those settings name as callers, the NATS services, the profiles
-	// file and the sign-in domain.
-	cfg.Identity = cfg.Identity.WithShared(identity.Shared{
-		Callers: callerKinds, NATSServices: natsServices, ProfilesFile: cfg.ProfilesFile, SignInDomain: cfg.SignIn.Domain,
-	})
+	// What the broker's own settings know reaches a provider one way, stored once, here, where the
+	// sign-in domain is known too.
+	shared.SignInDomain = cfg.SignIn.Domain
+	cfg.Identity = cfg.Identity.WithShared(shared)
 	// A gap of up to leasetime.NotServingSweeps sweeps still reads as a broker serving, so none
 	// of it is given back and a lease that ran out inside it is simply over. Surviving one is
 	// not one wait but the whole retry schedule of whichever renewer holds the lease, each

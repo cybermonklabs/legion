@@ -229,8 +229,8 @@ func (c Config) Serves(use identity.Use, site identity.Site) error {
 
 // Check is this provider's rule against what the broker's own settings name: an audience with no
 // Google caller of any kind would read Google's keys at boot and then accept no token at all.
-// NamedAsCaller, which WithShared fills, is whether BROKER_API_ACCOUNTS or BROKER_NATS_SERVICES
-// names a Google account.
+// NamedAsCaller, which WithShared fills, is whether an API account (BROKER_API_ACCOUNTS) or an
+// edge-listener entry (BROKER_NATS_SERVICES) names a Google account.
 func (c Config) Check() error {
 	if c.Audience != "" && !c.NamedAsCaller && len(c.ServicesByAccount) == 0 {
 		return fmt.Errorf("BROKER_GOOGLE_OIDC_AUDIENCE needs a Google caller: a google: entry in BROKER_API_ACCOUNTS, a VM service in BROKER_VM_SERVICES or a google: edge-listener entry in BROKER_NATS_SERVICES; with none, no Google identity token for that audience could ever be accepted")
