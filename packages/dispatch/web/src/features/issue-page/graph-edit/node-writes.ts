@@ -376,7 +376,8 @@ function stateOf(client: QueryClient): NodeWriteState {
  * in brackets where there is one, and a press on it tries the act again. A
  * `409 CONTAINER_WOULD_EMPTY` names the container by its kind and its first line, with its read
  * id to link to, where `context`'s held read shows the node's parent as a list item or a callout,
- * and else quotes the server's message after the code's words.
+ * and else quotes the server's message after the code's words; either line then names the code in
+ * brackets, as the fallback line does (`codeNote`).
  */
 export function refusalLine(error: unknown, context?: RefusalContext): RefusalLine {
   const code = error instanceof ApiError && error.status < 500 ? error.code : undefined;
@@ -386,10 +387,11 @@ export function refusalLine(error: unknown, context?: RefusalContext): RefusalLi
   const reads = gone || error.status === PRECONDITION_FAILED_STATUS;
   if (code !== CONTAINER_WOULD_EMPTY) return { gone, reads, retry: false, text: words };
   const container = context === undefined ? undefined : containerOf(context);
+  const note = codeNote(code);
   if (container === undefined) {
-    return { gone, reads, retry: false, text: `${words} “${error.message}”` };
+    return { gone, reads, retry: false, text: `${words} “${error.message}” ${note}` };
   }
-  const text = `${ANSWER_LINES.container_empties} ${container.kind}, ${container.line}`;
+  const text = `${ANSWER_LINES.container_empties} ${container.kind}, ${container.line} ${note}`;
   return { container: container.id, gone, reads, retry: false, text };
 }
 
@@ -405,8 +407,14 @@ function notMade(error: unknown): RefusalLine {
   const text =
     code === undefined || code === ""
       ? ANSWER_LINES.not_made
-      : `${ANSWER_LINES.not_made} (${ANSWER_LINES.not_made_code} ${code})`;
+      : `${ANSWER_LINES.not_made} ${codeNote(code)}`;
   return { gone: false, reads: false, retry: true, text };
+}
+
+/** `code` in brackets after the page's word for a code: every line that names the code of a
+ *  refusal names it in this one form, so a reader finds it the same way on each. */
+function codeNote(code: string): string {
+  return `(${ANSWER_LINES.not_made_code} ${code})`;
 }
 
 /** The container the held read shows the node under, as a container refusal names it; undefined

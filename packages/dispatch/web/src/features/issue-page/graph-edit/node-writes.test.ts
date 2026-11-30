@@ -79,7 +79,8 @@ import { verdictsFor } from "./row-edits";
  *     tree shows the node's parent as a list item or a callout. `text` then reads
  *     `ANSWER_LINES.container_empties`, the kind (`CONTROL_LABELS.container_list_item` or
  *     `container_callout`) and the parent's first line; else it reads the code's own words and
- *     quotes the server's message;
+ *     quotes the server's message. Either line then names the code in brackets after
+ *     `ANSWER_LINES.not_made_code`, as the fallback line does;
  *   - `reads`: the page reads the tree again (412, `NODE_GONE`, 404); `gone`: the row leaves where
  *     the read lacks it (`NODE_GONE`, 404); `retry`: a press on the line tries the act again (the
  *     fallback line alone).
@@ -373,6 +374,32 @@ test("a container refusal names the container with a link to its row where the h
     const elsewhere = refusalLine(error, { held: converted, node: "<statement-1>" });
     expect(elsewhere.container).toBeUndefined();
     expect(elsewhere.text).toContain(exchange.body.error);
+  }
+});
+
+test("a refused move that would empty a container names its code, the container's kind and its first line", () => {
+  const listParagraph = "<list-paragraph>";
+  const firstLine =
+    converted.nodes?.find((node) => node.id === listParagraph)?.parent?.first_line ?? "";
+  expect(firstLine, "the fixture's list item has a first line").not.toBe("");
+  for (const exchange of [
+    refused.CONTAINER_WOULD_EMPTY,
+    fixture.deleted.refused.CONTAINER_WOULD_EMPTY,
+  ]) {
+    const error = new ApiError(exchange.status, exchange.body);
+    expect(exchange.body.code).toBe("CONTAINER_WOULD_EMPTY");
+    // A reader who reports the line names the refusal by its code, which the line gives as the
+    // fallback line gives any other: the page's word for it and the code, in brackets.
+    const code = `(${ANSWER_LINES.not_made_code} ${exchange.body.code})`;
+    // The held tree shows the container: the line names the code, the kind and the first line.
+    const named = refusalLine(error, { held: converted, node: listParagraph }).text;
+    expect(named, "the line that names the container names no code").toContain(code);
+    expect(named).toContain(CONTROL_LABELS.container_list_item);
+    expect(named).toContain(firstLine);
+    // The held tree does not show it: the line that quotes the server names the code too.
+    expect(refusalLine(error).text, "the line that quotes the server names no code").toContain(
+      code
+    );
   }
 });
 
