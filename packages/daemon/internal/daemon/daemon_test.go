@@ -1496,6 +1496,31 @@ func (d *daemon) request(method, path string, body any, operator bool) (int, []b
 	return response.StatusCode, answered
 }
 
+// reportActivity posts the activity a worker's plugin reports at the end of each turn. Post it
+// before agent_end so the daemon does not hold a task that adopts the shared working copy while
+// it waits for the finished turn's report.
+func (d *daemon) reportActivity(token claim.Token, session, secret string, background claim.BackgroundWork) error {
+	encoded, err := json.Marshal(claim.ActivityRequest{
+		ClaimToken: token,
+		SessionID:  session,
+		Secret:     secret,
+		Activity:   claim.SessionActivity{At: time.Now().UTC(), BackgroundWork: background},
+	})
+	if err != nil {
+		return fmt.Errorf("encode the turn's report of %s: %w", token, err)
+	}
+	response, err := d.client.Post(d.base+"/legion/v1/claims/activity", "application/json", bytes.NewReader(encoded))
+	if err != nil {
+		return fmt.Errorf("post the turn's report of %s: %w", token, err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		body, _ := io.ReadAll(response.Body)
+		return fmt.Errorf("the turn's report of %s = %d %s, want 204", token, response.StatusCode, body)
+	}
+	return nil
+}
+
 func (d *daemon) state() api.State {
 	d.t.Helper()
 	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, false)
@@ -1579,13 +1604,14 @@ func lastLaunch(t *testing.T, rt *fake.Runtime, token claim.Token) runtime.Spawn
 	return runtime.SpawnSpec{}
 }
 
-// shim is the test standing in for `legion worker-shim` on the daemon's worker stream: it dials
-// the socket, says hello with a pane's boot token, and speaks the frames the test tells it to.
+// shim stands in for `legion worker-shim` on the daemon's worker stream. It says hello with the
+// pane's boot token and tracks the agent's turn so prompt can answer state questions.
 type shim struct {
 	t      *testing.T
 	conn   net.Conn
 	lines  *bufio.Reader
 	writer *shimwire.Writer
+	inTurn atomic.Bool
 	// stopping closes when the test ends the connection (end): a goroutine serving it that is
 	// handing a frame on lets it go and returns.
 	stopping chan struct{}
@@ -1634,8 +1660,15 @@ func (s *shim) end() {
 	_ = s.conn.Close()
 }
 
+// send records a turn's start or end before writing its frame to the daemon.
 func (s *shim) send(frame shimwire.Frame) {
 	s.t.Helper()
+	switch frame.(type) {
+	case shimwire.AgentStart:
+		s.inTurn.Store(true)
+	case shimwire.AgentEnd:
+		s.inTurn.Store(false)
+	}
 	if err := s.writer.WriteFrame(frame); err != nil {
 		s.t.Fatalf("send %s: %v", frame.FrameType(), err)
 	}
@@ -1669,26 +1702,27 @@ func (s *shim) closed() {
 	}
 }
 
-// prompt answers each negotiation the daemon sends before the prompt, as the real shim answers
-// every one it reads, and returns the prompt frame that follows. A connection can be negotiated
-// more than once: a negotiation that ends unanswered or refused is tried again by the next call
-// (stream.Conn.Negotiate).
+// prompt answers every negotiation and state question before returning the daemon's prompt.
+// A state answer says whether the agent has started a turn it has not ended.
 func (s *shim) prompt() shimwire.Prompt {
 	s.t.Helper()
-	frame := s.next()
 	for {
-		negotiate, ok := frame.(shimwire.NegotiateProtocol)
-		if !ok {
-			break
+		switch f := s.next().(type) {
+		case shimwire.NegotiateProtocol:
+			s.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
+		case shimwire.GetState:
+			streaming := s.inTurn.Load()
+			data, err := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
+			if err != nil {
+				s.t.Fatalf("encode the agent's state: %v", err)
+			}
+			s.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
+		case shimwire.Prompt:
+			return f
+		default:
+			s.t.Fatalf("the daemon sent %#v, want a prompt", f)
 		}
-		s.send(shimwire.Response{ID: negotiate.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
-		frame = s.next()
 	}
-	prompt, ok := frame.(shimwire.Prompt)
-	if !ok {
-		s.t.Fatalf("the daemon sent %#v, want a prompt", frame)
-	}
-	return prompt
 }
 
 // repoProjectsBoard is the Dispatch of a daemon whose project names no repository: the calls every

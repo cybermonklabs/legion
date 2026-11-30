@@ -1324,23 +1324,8 @@ func (c *stepClaimant) reportActivity(d *daemon, sh *shim, background claim.Back
 	c.mu.Lock()
 	secret := c.secret
 	c.mu.Unlock()
-	encoded, err := json.Marshal(claim.ActivityRequest{ClaimToken: c.token, SessionID: c.session, Secret: secret,
-		Activity: claim.SessionActivity{At: time.Now().UTC(), BackgroundWork: background}})
-	if err != nil {
-		c.r.t.Errorf("encode the turn's report of %s: %v", c.token, err)
-		return
-	}
-	response, err := d.client.Post(d.base+"/legion/v1/claims/activity", "application/json", bytes.NewReader(encoded))
-	if err != nil {
-		if !c.cutShort(sh, d) {
-			c.r.t.Errorf("post the turn's report of %s: %v", c.token, err)
-		}
-		return
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusNoContent && !c.cutShort(sh, d) {
-		body, _ := io.ReadAll(response.Body)
-		c.r.t.Errorf("the turn's report of %s = %d %s, want 204", c.token, response.StatusCode, body)
+	if err := d.reportActivity(c.token, c.session, secret, background); err != nil && !c.cutShort(sh, d) {
+		c.r.t.Errorf("%v", err)
 	}
 }
 
