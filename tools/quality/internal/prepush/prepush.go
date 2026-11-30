@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/tools/quality/internal/fetch"
 	"github.com/sjawhar/legion/tools/quality/internal/gitx"
@@ -154,6 +155,9 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 	if err != nil {
 		return run.CIResult{}, err
 	}
+	// Under the tree's lock no other run of the checkout is live: an earlier run that was killed
+	// (OOM, SIGKILL) left its scratch, which goes, and only the newest keptRuns runs keep logs.
+	pruneRuns(runs, inv, stderr)
 	// A run that stops before its jobs start has no logs to keep: its directory goes.
 	started := false
 	defer func() {
@@ -319,6 +323,43 @@ func movedHead(checked, now string, err error) string {
 		return fmt.Sprintf("the caller's HEAD could not be read again after the checks of %s ran: %v", checked, err)
 	}
 	return fmt.Sprintf("the caller's HEAD moved from %s to %s while the checks ran, so they judged a head that is not the one to push", checked, now)
+}
+
+// keptRuns is how many runs of a checkout keep their step logs beside its tree.
+const keptRuns = 20
+
+// pruneRuns removes the scratch of every run under runs but the new one, current, and the whole
+// directory of each run older than the newest keptRuns, current among them. It is called under
+// the tree's lock, so none of them is live.
+func pruneRuns(runs, current string, stderr io.Writer) {
+	entries, err := os.ReadDir(runs)
+	if err != nil {
+		fmt.Fprintf(stderr, "quality prepush: read %s: %v\n", runs, err)
+		return
+	}
+	type earlier struct {
+		path string
+		at   time.Time
+	}
+	var all []earlier
+	for _, e := range entries {
+		path := filepath.Join(runs, e.Name())
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), "run-") || path == current {
+			continue
+		}
+		cleanScratch(path, stderr)
+		info, err := os.Stat(path)
+		if err != nil {
+			continue
+		}
+		all = append(all, earlier{path, info.ModTime()})
+	}
+	slices.SortFunc(all, func(a, b earlier) int { return b.at.Compare(a.at) })
+	for i, r := range all {
+		if i >= keptRuns-1 {
+			removeTree(r.path, stderr)
+		}
+	}
 }
 
 // cleanScratch removes what a run wrote beside its step logs (each job's runner temp, its

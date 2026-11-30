@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
@@ -389,4 +391,61 @@ func entries(t *testing.T, dir string) []string {
 		names = append(names, e.Name())
 	}
 	return names
+}
+
+// A run that was killed (OOM, SIGKILL) left its scratch; the next run of the checkout, holding the
+// tree's lock, removes every earlier run's scratch and keeps the logs of the newest 20 runs only.
+func TestARunRemovesEarlierRunsScratchAndKeepsTwentyRunsLogs(t *testing.T) {
+	co := runCheckout(t, "  lint:\n    needs: changes\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Lint\n        run: echo lint\n")
+	opts := runOptions(t, co, "")
+	var stdout, stderr bytes.Buffer
+	first, err := Run(context.Background(), opts, &stdout, &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := filepath.Dir(first.Logs)
+	// A killed run's directory: its scratch and its logs.
+	killed := filepath.Join(runs, "run-killed")
+	for path, data := range map[string]string{"select.git/HEAD": "x", "jobs/lint/temp/cache.bin": "scratch", "jobs/lint/logs/000-step.log": "log"} {
+		p := filepath.Join(killed, path)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-time.Hour)
+	for i := range 25 {
+		dir := filepath.Join(runs, fmt.Sprintf("run-old-%02d", i))
+		if err := os.MkdirAll(filepath.Join(dir, "jobs"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		at := old.Add(time.Duration(i) * time.Minute)
+		if err := os.Chtimes(dir, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := Run(context.Background(), opts, &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	for _, gone := range []string{"select.git", "jobs/lint/temp"} {
+		if _, err := os.Stat(filepath.Join(killed, gone)); err == nil {
+			t.Errorf("the killed run's %s is still there", gone)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(killed, "jobs/lint/logs/000-step.log")); err != nil {
+		t.Errorf("the killed run's log is gone: %v", err)
+	}
+	left := entries(t, runs)
+	if len(left) != 20 {
+		t.Fatalf("runs/ holds %d runs, want the newest 20: %v", len(left), left)
+	}
+	// The new run, the first, the killed one and the 17 newest of the 25 old ones.
+	for i := range 25 {
+		name := fmt.Sprintf("run-old-%02d", i)
+		if kept := slices.Contains(left, name); kept != (i >= 8) {
+			t.Errorf("%s kept is %v, want %v", name, kept, i >= 8)
+		}
+	}
 }

@@ -191,7 +191,8 @@ cache and `node_modules`, takes about 27 GB; remove it with
 `chmod -R u+w ~/.local/state/legion/quality-prepush && rm -rf ~/.local/state/legion/quality-prepush`,
 since the module cache is read-only. Each run's step logs stay beside the tree, in its `runs/`
 directory, and so do its steps' `$TMPDIR` and its own temporary files, never in the caller's
-`$TMPDIR`, which a pod can hold in memory.
+`$TMPDIR`, which a pod can hold in memory. A run removes its scratch when it ends; the next run of
+the checkout removes what a killed run left, and keeps the logs of the newest 20 runs.
 
 In a Legion issue pod, the issue's roles share one memory limit, and a whole run can fill it for
 every role. `skills/legion-worker/references/tools.md` keeps in the pod the tests and files a role
