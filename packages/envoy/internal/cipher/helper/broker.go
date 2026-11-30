@@ -912,12 +912,7 @@ func (b *Broker) loginWait(ctx context.Context, d time.Duration, da *oauth2.Devi
 		b.testLoginWait(d, da)
 		return
 	}
-	timer := b.clock().NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-timer.C():
-	case <-ctx.Done():
-	}
+	_ = b.clock().Sleep(ctx, d)
 }
 
 // devicePoll is one poll of da's device code (RFC 8628 section 3.4) through client, under ctx,

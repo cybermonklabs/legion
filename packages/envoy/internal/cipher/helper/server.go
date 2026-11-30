@@ -41,12 +41,6 @@ type Server struct {
 	// cmd/cipher-helper sets leasetime.HelperMinRenew, the wait the broker's lease bound
 	// counts this renewer by, and a test sets a shorter one to drive the loop in real time.
 	MinRenew time.Duration
-	// BrokerCallBound bounds each broker-call op (login, enroll-session-key,
-	// unenroll-session-key) as a whole: the op's context ends at the bound, and the helper
-	// answers at the bound plus DefaultBrokerCallSlack whatever the op is doing (brokerCall).
-	// Zero, which is what cmd/cipher-helper leaves it, means DefaultBrokerCallBound; a row that
-	// reads the bound sets one short enough to be quick.
-	BrokerCallBound time.Duration
 	// Clock is the time this server's own timers run on: a register's wait, the backoff of every
 	// retry (retryUntilStop) and the enroll retry's held ladder, the first confirming renew's
 	// bound, the renew cadence, a drain's bound, a broker-call op's bound and the timer that
@@ -142,7 +136,7 @@ func (s *Server) Serve(ctx context.Context, ln *net.UnixListener) error {
 // logs at WARN how many it waits for when there are any.
 func (s *Server) awaitCalls() {
 	if n := s.pending.Load(); n > 0 {
-		s.Log.Warn("the helper is stopping; it waits for the connections that may still owe a broker call's answer", "connections", n, "bound", s.brokerCallBound())
+		s.Log.Warn("the helper is stopping; it waits for the connections that may still owe a broker call's answer", "connections", n, "bound", DefaultBrokerCallBound)
 	}
 	s.calls.Wait()
 }
@@ -361,23 +355,14 @@ func (c *connDeadline) stop() {
 // revoke goes on after the answer (retire). No other op calls the broker before it answers.
 var brokerCallOps = map[string]func(cause string) Response{"login": loginUnknown, "enroll-session-key": enrollUnknown, "unenroll-session-key": unenrollUnknown}
 
-// brokerCallBound is this Server's bound on one broker-call op: BrokerCallBound when it is set,
-// DefaultBrokerCallBound otherwise.
-func (s *Server) brokerCallBound() time.Duration {
-	if s.BrokerCallBound > 0 {
-		return s.BrokerCallBound
-	}
-	return DefaultBrokerCallBound
-}
-
 // brokerCallConnSpare is how long past brokerCall's timer (the bound plus DefaultBrokerCallSlack)
 // the connection of a broker-call op stays open: with the slack, the 5 s every op has for its read
 // and its write past the bound, so a late answer is still written before the connection's deadline
 // (connDeadline) ends it.
 const brokerCallConnSpare = 4 * time.Second
 
-// brokerCall runs call, the broker-call op named op, under the bound B (brokerCallBound), and
-// answers by B + S, S the timer's slack (DefaultBrokerCallSlack), whatever the op is doing. It
+// brokerCall runs call, the broker-call op named op, under the bound B (DefaultBrokerCallBound),
+// and answers by B + S, S the timer's slack (DefaultBrokerCallSlack), whatever the op is doing. It
 // sets the connection's deadline at B + S + brokerCallConnSpare, which is B + 5 s, the 5 s every
 // op has for its read and its write, so the connection stays open past the latest answer. call
 // runs on a goroutine of its own, under ctx (Serve's) ended at B, and the answer is the first of
@@ -426,7 +411,7 @@ const brokerCallConnSpare = 4 * time.Second
 // The timer's answer is unknown and not failed because the timer cannot see which requests the
 // op has made.
 func (s *Server) brokerCall(ctx context.Context, deadline *connDeadline, op string, call func(context.Context) Response) Response {
-	bound, slack := s.brokerCallBound(), DefaultBrokerCallSlack
+	bound, slack := DefaultBrokerCallBound, DefaultBrokerCallSlack
 	deadline.set(bound + slack + brokerCallConnSpare)
 	callCtx, cancel := s.clock().WithTimeout(ctx, bound)
 	result := make(chan Response, 1)

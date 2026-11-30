@@ -33,13 +33,13 @@ import (
 
 // serveRealHelperWith serves a real helper.Server against the broker at brokerURL, sending its
 // broker calls through client, with an operator file naming operator (an email, as Dispatch
-// names the person who approves) so a test can log it in (Broker.Login). configure, when not nil,
-// sets what the test needs on the server (its clocks) before it serves. It waits for every
+// names the person who approves) so a test can log it in (Broker.Login). Each tune runs on the
+// server, in order, before it serves, to set what the test needs (its clocks). It waits for every
 // session to be retired and the server to stop, then closes the registry, which lets a save still
 // finishing a registration, a retire or an enrollment complete and makes any later one write
 // nothing, and the broker, which does the same for its machine file, before the test's temporary
 // directories go.
-func serveRealHelperWith(t *testing.T, brokerURL, operator string, client *http.Client, configure func(*helper.Server)) (*helper.Server, string) {
+func serveRealHelperWith(t *testing.T, brokerURL, operator string, client *http.Client, tune ...func(*helper.Server)) (*helper.Server, string) {
 	t.Helper()
 	dir := t.TempDir()
 	operatorFile := filepath.Join(dir, "operator")
@@ -54,8 +54,8 @@ func serveRealHelperWith(t *testing.T, brokerURL, operator string, client *http.
 		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 		MinRenew: 50 * time.Millisecond,
 	}
-	if configure != nil {
-		configure(srv)
+	for _, apply := range tune {
+		apply(srv)
 	}
 	sock := filepath.Join(shortTempDir(t), "helper.sock")
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
@@ -163,7 +163,7 @@ func TestEnrollThroughTheHelperAnswersTheBrokersOutcomeWhenTheBrokerIsSlow(t *te
 	rig := ciphertest.NewRig(t)
 	binary := buildAgentSecrets(t)
 	slow := &slowEnrollments{base: http.DefaultTransport, hold: 8 * time.Second}
-	_, sock := serveRealHelperWith(t, rig.URL, rig.Operator, &http.Client{Transport: slow}, nil)
+	_, sock := serveRealHelperWith(t, rig.URL, rig.Operator, &http.Client{Transport: slow})
 	if code, exit, stderr := machineLoginThen(t, rig, binary, sock, "approve", nil); exit != 0 {
 		t.Fatalf("approved machine login (code %s): exit %d, stderr %q; want 0", code, exit, stderr)
 	}

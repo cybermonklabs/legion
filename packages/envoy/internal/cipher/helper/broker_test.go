@@ -716,9 +716,7 @@ func loggedInBroker(t *testing.T, f *fakeBroker, operator string, tune ...func(*
 	if _, err := b.Login(context.Background(), "helper-host"); err != nil {
 		t.Fatalf("login: %v", err)
 	}
-	if fake, ok := b.Clock.(*clocktest.Fake); ok {
-		fireFirstPoll(t, fake)
-	}
+	fireFirstPoll(t, b)
 	waitFor(t, func() bool { return b.LoginStatus().State == "issued" })
 	return b
 }
@@ -749,12 +747,17 @@ func fireArmedAt(t *testing.T, fake *clocktest.Fake, at time.Time, what string) 
 // ("interval": 1): the wait before each token poll of a login (loginWait).
 const fakeBrokerPollInterval = time.Second
 
-// fireFirstPoll moves fake, b's own clock (Broker.Clock), to the first token poll of the login
-// b has just begun against the fake broker, which loginWait arms on that clock the interval after
-// the moment fake stands at, and so lets that poll run. A row whose Broker runs on a fake calls it
-// after Login, since nothing else moves that wait.
-func fireFirstPoll(t *testing.T, fake *clocktest.Fake) {
+// fireFirstPoll moves b's own clock (Broker.Clock), where it is a fake, to the first token poll of
+// the login b has just begun against the fake broker, which loginWait arms on that clock the
+// interval after the moment the fake stands at, and so lets that poll run. A row calls it after
+// Login, since nothing else moves that wait on a fake; where b's clock is not a fake, the wait
+// runs out by itself and this returns at once.
+func fireFirstPoll(t *testing.T, b *Broker) {
 	t.Helper()
+	fake, ok := b.Clock.(*clocktest.Fake)
+	if !ok {
+		return
+	}
 	fireArmedAt(t, fake, fake.Now().Add(fakeBrokerPollInterval), "the login's first token poll, the interval the fake broker names")
 }
 

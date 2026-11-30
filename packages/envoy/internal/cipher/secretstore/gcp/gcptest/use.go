@@ -255,6 +255,16 @@ var gcloudVariables = []string{
 // GcloudStub is a stand-in gcloud alone on PATH (UseGcloud, UseGcloudThatAnswers).
 type GcloudStub struct{ dir string }
 
+// gcloudCommandsFile is the file, in a stub gcloud's directory, that the stub appends each
+// command line it runs to (recordGcloudCommand) and GcloudStub.Commands reads.
+const gcloudCommandsFile = "commands"
+
+// recordGcloudCommand is the line of a stub gcloud's script, the stub in dir, that appends the
+// command line it runs to gcloudCommandsFile.
+func recordGcloudCommand(dir string) string {
+	return `printf '%s\n' "$*" >>` + shellword.Word(filepath.Join(dir, gcloudCommandsFile))
+}
+
 // UseGcloud puts a stub gcloud alone on PATH for the rest of t, holding a login for each of
 // accounts. It answers `auth list` with them as `gcloud auth list --format=json` lists them, the
 // one CLOUDSDK_CORE_ACCOUNT names marked active, as gcloud marks its core/account property, which
@@ -281,7 +291,7 @@ func UseGcloud(t *testing.T, o *gcp.Options, accounts ...string) GcloudStub {
 	environments := shellword.Word(filepath.Join(dir, "environments"))
 	script := strings.Join([]string{
 		"#!/bin/sh",
-		`printf '%s\n' "$*" >>` + shellword.Word(filepath.Join(dir, "commands")),
+		recordGcloudCommand(dir),
 		`for name in ` + strings.Join(gcloudVariables, " ") + `; do eval "value=\${$name-unset}"; printf '%s=%s\n' "$name" "$value"; done >>` + environments,
 		`printf '%s\n' -- >>` + environments,
 		`case "$1 $2" in`,
@@ -398,7 +408,7 @@ var errUnarmed = errors.New("the test armed no fake for this GCP collaborator")
 // Commands is every command line the stub ran, in order.
 func (g GcloudStub) Commands(t *testing.T) []string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(g.dir, "commands"))
+	data, err := os.ReadFile(filepath.Join(g.dir, gcloudCommandsFile))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -454,7 +464,7 @@ func UseGcloudThatAnswers(t *testing.T, o *gcp.Options, account, authList, confi
 	dir := t.TempDir()
 	script := strings.Join([]string{
 		"#!/bin/sh",
-		`printf '%s\n' "$*" >>` + shellword.Word(filepath.Join(dir, "commands")),
+		recordGcloudCommand(dir),
 		`case "$1 $2" in`,
 		`"auth list") ` + behave("auth.list", `[{"account":"`+account+`","status":"ACTIVE"}]`, authList) + ` ;;`,
 		`"config list") ` + behave("config.list", `{"auth":{}}`, configList) + ` ;;`,

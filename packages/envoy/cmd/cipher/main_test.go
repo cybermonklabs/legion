@@ -538,6 +538,16 @@ func (k *proofKey) verify(r *http.Request, publicURL string) error {
 	return err
 }
 
+// startAgentSecrets starts the built binary with args against broker and keyDir as a call
+// (startCall), in a world of its own (hostIsolation). env comes after the fixed AGENT_SECRETS_*
+// variables, so it can override any of them.
+func startAgentSecrets(t *testing.T, binary, broker, keyDir string, env []string, args ...string) *call {
+	t.Helper()
+	cmd := exec.Command(binary, args...)
+	cmd.Env = append(append(append(os.Environ(), hostIsolation(t)...), "AGENT_SECRETS_URL="+broker, "AGENT_SECRETS_KEY_DIR="+keyDir), env...)
+	return startCall(t, cmd)
+}
+
 // runAgentSecrets runs the built binary against broker and keyDir, returning its separate
 // stdout/stderr and exit code (0 for a clean exit). extraEnv, when non-nil, is appended after the
 // fixed AGENT_SECRETS_* variables, so a test can set an inherited variable the CLI must not let
@@ -547,15 +557,11 @@ func (k *proofKey) verify(r *http.Request, publicURL string) error {
 // naming the command, and startCall's cleanup kills one still running when the test ends.
 func runAgentSecrets(t *testing.T, binary, broker, keyDir string, extraEnv []string, args ...string) (stdout, stderr string, exitCode int) {
 	t.Helper()
-	cmd := exec.Command(binary, args...)
-	cmd.Env = append(append(append(os.Environ(), hostIsolation(t)...), "AGENT_SECRETS_URL="+broker, "AGENT_SECRETS_KEY_DIR="+keyDir), extraEnv...)
-	c := startCall(t, cmd)
-	exit := c.end(t)
-	var exitErr *exec.ExitError
-	if c.err != nil && !errors.As(c.err, &exitErr) {
-		t.Fatalf("run agent-secrets %v: %v\nstdout: %s\nstderr: %s", args, c.err, c.stdout.String(), c.stderr.String())
-	}
-	return c.stdout.String(), c.stderr.String(), exit
+	c := startAgentSecrets(t, binary, broker, keyDir, extraEnv, args...)
+	exitCode = c.end(t)
+	stdout, stderr = c.stdout.String(), c.stderr.String()
+	c.requireRan(t, "run agent-secrets %v: %v\nstdout: %s\nstderr: %s", args, c.err, stdout, stderr)
+	return stdout, stderr, exitCode
 }
 
 // hostIsolation is the environment a binary runAgentSecrets runs gets over the test process's own,
@@ -1277,6 +1283,17 @@ func (c *call) end(t *testing.T) int {
 	return c.cmd.ProcessState.ExitCode()
 }
 
+// requireRan fails t with format and args unless the call's Wait returned nil or an
+// *exec.ExitError: a run that ended in an exit status of its own. A row calls it after end, so
+// the arguments it builds from c.err and the call's output are read once the call has exited.
+func (c *call) requireRan(t *testing.T, format string, args ...any) {
+	t.Helper()
+	var exitErr *exec.ExitError
+	if c.err != nil && !errors.As(c.err, &exitErr) {
+		t.Fatalf(format, args...)
+	}
+}
+
 // startExecForm starts the exec form of GRANT_ME against broker from keyDir with no helper to
 // fall back to (hostIsolation: an empty runtime dir and no AGENT_SECRETS_HELPER_SOCK). extraEnv
 // comes last, so it can override any of that. Its home, config and state directories are the
@@ -1284,9 +1301,7 @@ func (c *call) end(t *testing.T) int {
 // dir a row leaves empty.
 func startExecForm(t *testing.T, binary, broker, keyDir string, extraEnv ...string) *call {
 	t.Helper()
-	cmd := exec.Command(binary, "GRANT_ME", "--", "sh", "-c", "exit 0")
-	cmd.Env = append(append(append(os.Environ(), hostIsolation(t)...), "AGENT_SECRETS_URL="+broker, "AGENT_SECRETS_KEY_DIR="+keyDir), extraEnv...)
-	return startCall(t, cmd)
+	return startAgentSecrets(t, binary, broker, keyDir, extraEnv, "GRANT_ME", "--", "sh", "-c", "exit 0")
 }
 
 // runExecForm runs startExecForm's call to its end, returning its exit code and stderr.
@@ -1746,7 +1761,7 @@ func fakeLoginHelperAt(t *testing.T, code, verificationURI string, states []stri
 // confirmation code and, since AGENT_SECRETS_APPROVE_URL is unset, the generic Dispatch-page
 // line, then polls login-status through two pending answers before exiting 0 on "issued".
 func TestMachineLoginPrintsTheCodeAndWaits(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at main_test.go:1750).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at main_test.go:1765).
 	t.Setenv("AGENT_SECRETS_APPROVE_URL", "")
 	binary := buildAgentSecrets(t)
 	sock := fakeLoginHelper(t, "KQ7M-X4PZ", []string{"pending", "pending", "issued"})
@@ -2033,7 +2048,7 @@ func TestRequestAndExecFormSendSessionIDWithFallbackOrder(t *testing.T) {
 // TestRequestSessionIDCodex pins where CODEX_THREAD_ID stands: in Claude Code's place,
 // and, when both are set, the nearer of the two harness processes decides.
 func TestRequestSessionIDCodex(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at main_test.go:2054); it sets a package variable the package's other tests read (nearestHarness set at main_test.go:2059).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at main_test.go:2069); it sets a package variable the package's other tests read (nearestHarness set at main_test.go:2074).
 	cases := []struct {
 		name          string
 		claude, codex string
@@ -2065,7 +2080,7 @@ func TestRequestSessionIDCodex(t *testing.T) {
 }
 
 func TestRequestSessionIDFallbackOrder(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at main_test.go:2083).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at main_test.go:2098).
 	cases := []struct {
 		name               string
 		omp, envoy, claude string

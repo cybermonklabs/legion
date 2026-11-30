@@ -358,9 +358,9 @@ func MigrateStateFile(from, to string) error {
 // waited in every release that has them.
 const BrokerCallWait = 30 * time.Second
 
-// DefaultBrokerCallBound is how long the helper lets one broker-call op run before it answers
-// (Server.BrokerCallBound): 20 s, set from BrokerCallWait so that the answer reaches every client
-// inside that wait. A client spends up to 2 s on the dial (Call). The op then runs for at most
+// DefaultBrokerCallBound is how long the helper lets one broker-call op run before it answers:
+// 20 s, set from BrokerCallWait so that the answer reaches every client inside that wait. A
+// client spends up to 2 s on the dial (Call). The op then runs for at most
 // the bound, and the helper writes its answer within 5 s of the bound, the allowance every op has
 // for its read and its write: the op's requests end with its context at the bound, and the helper
 // answers at the bound plus DefaultBrokerCallSlack (1 s) whatever the op is doing. 2 s + 20 s + 5 s

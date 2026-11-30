@@ -38,7 +38,7 @@ func CheckSettingsForTest(s secretstore.Settings) error {
 
 // GcloudLoginsForTest is gcloudLogins (`gcloud auth list`) of the gcloud at path, run through run.
 func GcloudLoginsForTest(ctx context.Context, path string, run secretstore.RunChild, deadline secretstore.CallDeadline) error {
-	_, _, err := gcloudLogins(ctx, gcloudCommand{path: path, run: run, deadline: deadline, clock: clock.Real()})
+	_, _, err := gcloudLogins(ctx, gcloudCommand{path: path, run: run, deadline: deadline})
 	return err
 }
 
@@ -51,14 +51,14 @@ func GcloudSettingsForTest(ctx context.Context, path string, run secretstore.Run
 
 // RunGcloudForTest is runGcloud of the gcloud at path with args, run through run.
 func RunGcloudForTest(ctx context.Context, path string, run secretstore.RunChild, args ...string) error {
-	_, err := runGcloud(ctx, gcloudCommand{path: path, run: run, clock: clock.Real()}, args...)
+	_, err := runGcloud(ctx, gcloudCommand{path: path, run: run}, args...)
 	return err
 }
 
 // GcloudTokenForTest is the token source a gcloud source signs account in with (gcloudToken),
 // the gcloud at path run through run.
 func GcloudTokenForTest(ctx context.Context, path string, run secretstore.RunChild, deadline secretstore.CallDeadline, account string) oauth2.TokenSource {
-	return gcloudToken{ctx: ctx, gcloud: gcloudCommand{path: path, run: run, deadline: deadline, clock: clock.Real()}, account: account}
+	return gcloudToken{ctx: ctx, gcloud: gcloudCommand{path: path, run: run, deadline: deadline}, account: account}
 }
 
 // InterceptForTest is the interceptor a writer's Secret Manager client calls through

@@ -15,7 +15,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -82,9 +81,7 @@ func TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown(t *testing.T)
 	args := []string{"enroll", "--helper", "--runtime-id", runtimeID, "--thumbprint", freshThumbprint(t)}
 
 	slow.holds.Store(1)
-	cmd := exec.Command(binary, args...)
-	cmd.Env = append(append(append(os.Environ(), hostIsolation(t)...), "AGENT_SECRETS_URL="+rig.URL, "AGENT_SECRETS_KEY_DIR="+keyDir), env...)
-	c := startCall(t, cmd)
+	c := startAgentSecrets(t, binary, rig.URL, keyDir, env, args...)
 	// brokerCall sets the connection's deadline and arms the op's bound before it starts the op,
 	// and its timer after, so the transport can hold the answer before the timer is armed. The
 	// machine login's op left none of them: brokerCall ends the bound and stops the timer as it
@@ -97,7 +94,7 @@ func TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown(t *testing.T)
 	// row moves the op's clock.
 	requireNoAnswer := func(state opState) {
 		if c.ended() {
-			t.Fatalf("enroll --helper exited before the row moved the helper's op to its bound (the op's clock holds %+v): exit %d, stdout %q, stderr %q", state, cmd.ProcessState.ExitCode(), c.stdout.String(), c.stderr.String())
+			t.Fatalf("enroll --helper exited before the row moved the helper's op to its bound (the op's clock holds %+v): exit %d, stdout %q, stderr %q", state, c.cmd.ProcessState.ExitCode(), c.stdout.String(), c.stderr.String())
 		}
 	}
 	held := testwait.Until(t, "the transport to hold the enrollment's answer while the helper's op arms its bound, its timer and its connection's deadline", func() (opState, bool) {
@@ -112,11 +109,8 @@ func TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown(t *testing.T)
 	}
 	opFake.Advance(opBound)
 	exit := c.end(t)
-	var exitErr *exec.ExitError
-	if c.err != nil && !errors.As(c.err, &exitErr) {
-		t.Fatalf("run enroll --helper: %v\nstdout: %s\nstderr: %s", c.err, c.stdout.String(), c.stderr.String())
-	}
 	stdout, stderr := c.stdout.String(), c.stderr.String()
+	c.requireRan(t, "run enroll --helper: %v\nstdout: %s\nstderr: %s", c.err, stdout, stderr)
 	rows := enrollmentsOf(t, rig, runtimeID)
 	outcome := fmt.Sprintf("exit %d, stdout %q, stderr %q; the broker's rows for %s: %+v", exit, stdout, stderr, runtimeID, rows)
 	if n := slow.held.Load(); n != 1 {

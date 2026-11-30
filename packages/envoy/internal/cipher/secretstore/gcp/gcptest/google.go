@@ -151,16 +151,12 @@ func (m *MetadataServer) count(r *http.Request) {
 
 // TokenRequests is how many times the default service account's access token was asked for.
 func (m *MetadataServer) TokenRequests() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.requests[MetadataTokenPath]
+	return m.RequestsTo(MetadataTokenPath)
 }
 
 // IdentityRequests is how many identity tokens the metadata server minted.
 func (m *MetadataServer) IdentityRequests() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.requests[metadataIdentityPath]
+	return m.RequestsTo(metadataIdentityPath)
 }
 
 // RequestsTo is how many times path was asked for.
