@@ -142,7 +142,7 @@ function stepRows(page: Page): Promise<StepRow[]> {
     {
       labels: [STEP_FACT_LABELS.issue, STEP_FACT_LABELS.size],
       needsLabel: BLOCK_ATTRIBUTE_LABELS.needs,
-      noSize: PLAN_WORDS.no_size,
+      noSize: PLAN_WORDS.no_estimate,
       selector: STEP_ROWS,
     }
   );
@@ -347,7 +347,7 @@ test("Plan draws each task's size, and a parent's plan holds the steps of the is
       ).toEqual([
         SIZE_WORDS.b,
         SIZE_WORDS.a,
-        PLAN_WORDS.no_size,
+        PLAN_WORDS.no_estimate,
         SIZE_WORDS.childFirst,
         SIZE_WORDS.childSecond,
       ]);
@@ -420,7 +420,7 @@ test("Plan draws each task's size, and a parent's plan holds the steps of the is
       ).toEqual([
         [[sizeLabel, SIZE_WORDS.b]],
         [[sizeLabel, SIZE_WORDS.a]],
-        [[sizeLabel, PLAN_WORDS.no_size]],
+        [[sizeLabel, PLAN_WORDS.no_estimate]],
         [
           [issueLabel, seeded.child],
           [sizeLabel, SIZE_WORDS.childFirst],

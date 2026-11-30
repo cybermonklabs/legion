@@ -464,28 +464,38 @@ export type StatementState = keyof typeof VERIFICATION_WORDS.states;
 
 /**
  * The words the Plan filter's body draws of its own (dispatch://INFRA-1196 R26, ruling 5 of
- * build-rulings-md, `plan-filter/`): the two ways it draws the plan, which its one control
- * switches between, the chart's two headings, the line for tasks that need each other, and the
- * mark of a bar whose task holds no size.
+ * build-rulings-md, `plan-filter/`), and the words of its Gantt chart (dispatch://INFRA-5519,
+ * `plan-filter/GanttChart.tsx`): the two ways it draws the plan, which its one control switches
+ * between, the chart's two headings, the line for tasks that need each other, the row of
+ * Legion's run, what a row with no estimate and a row that waits on another say, and the words
+ * of the now line and of the due mark.
  */
 export const PLAN_WORDS = joinWords("PLAN_WORDS", {
   /** The chart of time: one bar per task, after every task it needs (R26). */
   chart: "Chart",
   /** The line that lists tasks which need each other, so no order can put one after the rest. */
   cycle: "Steps that need each other",
+  /** Before the date of the due mark: the end of the issue's due day (INFRA-5519 R4). */
+  due: "Due",
   /** The chart's row of Legion's task `default`, the one task Legion runs on an issue with no
    *  owner's plan, which carries the plan's tasks Legion does not run on their own
    *  (`plan-filter/gantt-rows.ts`' `planTaskRows`). */
   legion_run: "Legion's run",
   /** Before the tasks a step needs. */
   needs: "needs",
-  /** A bar whose task holds no size, drawn one unit long (R26). */
-  no_size: "No size",
+  /** A row that holds no estimate: a task with no size, beside its bar's place and in its facts,
+   *  and under Steps (INFRA-5519 R2, R7). */
+  no_estimate: "No estimate",
+  /** The line that marks now on the chart's axis (INFRA-5519 R4). */
+  now: "Now",
   /** The heading over the statements each step serves. */
   serves: "Serves",
   /** The heading over each step's words, and the control that draws the plan as ordered
    *  steps. */
   steps: "Steps",
+  /** Before the row a row waits on, whose end is not known, so its own end is not known either
+   *  (INFRA-5519 R2). */
+  waits_on: "Waits on",
 } as const);
 
 /**
@@ -716,6 +726,10 @@ export const STATE_LINES = joinWords("STATE_LINES", {
   spec_unreadable: "Could not load the spec.",
   plan_unreadable: "Could not load the plan.",
   verification_unreadable: "Could not load the verification document.",
+  /** What the Plan view says over its chart of the issue's steps read refused before it first
+   *  answered, beside that read's Retry (`PlanFilterBody`, dispatch://INFRA-5519 R6): the runs
+   *  Legion recorded, which the chart's actual bars are drawn from. */
+  steps_unreadable: "Could not load Legion's runs.",
 } as const);
 
 /**
@@ -1297,8 +1311,8 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   serves: "serves",
   /** The spec blocks a decision, or the answer of an ask, shaped. */
   shaped: "shaped",
-  /** How long a plan task takes, in minutes, which the plan's chart draws as its bar's length;
-   *  the chart's own word for a task that holds none is `PLAN_WORDS.no_size`. */
+  /** How long a plan task takes, in minutes, which the plan's chart draws as its planned bar's
+   *  length; the chart's own word for a task that holds none is `PLAN_WORDS.no_estimate`. */
   size: "size",
   /** The skills a plan task's implementer should read. */
   skills: "skills to read",

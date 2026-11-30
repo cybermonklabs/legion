@@ -1014,6 +1014,27 @@ export const pageMenu = `absolute top-full z-30 mt-1 flex min-w-[260px] flex-col
  *  pointer. */
 export const pageMenuItem = `min-h-11 rounded-[7px] px-2 py-[7px] text-left text-sm font-medium md:min-h-0 ${pageInkText} ${pageRowHoverBg}`;
 
+/** The Plan view's Gantt chart (`plan-filter/GanttChart.tsx`, dispatch://INFRA-5519 R2 to R4):
+ *  a row's planned bar, the step's tint inside a solid rule of the step's colour; its actual bar,
+ *  solid in the step's colour; the wait line from its planned end to the end of the row it merges
+ *  after, in the neutral quiet grey; the overrun from its planned end to now, in the page's
+ *  orange, drawn over the wait line it covers; the now line in the ink, and the due mark a dashed
+ *  rule of the ink; the axis's faint lines. An arrow between two rows is a stroke: the quiet grey,
+ *  the step's colour while one of its rows holds the focus, and the page's orange where the
+ *  actual times break its order. Each shape stands beside words that say what it shows - the
+ *  row's facts and reason, the head row's ticks, "Now" and "Due" - so none is the only thing that
+ *  says it. */
+export const pageGanttPlanned = "border-page-step bg-page-step-tint";
+export const pageGanttActual = "bg-page-step";
+export const pageGanttWait = "bg-page-quiet";
+export const pageGanttOverrun = "bg-page-waiting";
+export const pageGanttNow = "bg-page-ink";
+export const pageGanttDue = "border-page-ink";
+export const pageGanttGrid = "bg-page-line";
+export const pageGanttLink = "stroke-page-quiet";
+export const pageGanttLinkFocused = "stroke-page-step";
+export const pageGanttLinkWarning = "stroke-page-waiting";
+
 for (const ground of ["page-paper", "page-pane"] as const) {
   for (const ink of ["page-ink", "page-words", "page-muted", "page-quiet"] as const) {
     registerText(`${ink} text on ${ground}`, pageColor(ink), pageColor(ground));

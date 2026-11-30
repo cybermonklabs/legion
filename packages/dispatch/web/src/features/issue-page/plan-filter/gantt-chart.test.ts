@@ -8,6 +8,7 @@ import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
 import type { TreeNode } from "../issue-tree";
 import { PLAN_WORDS } from "../page-words";
 import { blockNodeId } from "../tree-drafts";
+import { axisTicksFor } from "./GanttChart";
 import { type GanttIssue, issueRows, planTaskRows } from "./gantt-rows";
 import {
   type GanttLayout,
@@ -967,6 +968,13 @@ test("a span of ten days with 12 ticks allowed draws no more than 12", () => {
   expect(layout.axis.step).toBe(DAY);
   expect(layout.axis.ticks.length).toBe(11);
   expect(layout.axis.ticks.length).toBeLessThanOrEqual(12);
+});
+
+// The chart allows one tick for each 48 px of its axis column, and never more than 12 (R4): no
+// tick on a column too narrow for one label, four on the column a 1024 px window draws beside the
+// Contents pane, and 12 from 576 px up.
+test("`axisTicksFor` allows 0 ticks at 47 px, 4 at 228 px, 12 at 624 px and 12 at 700 px", () => {
+  expect([47, 228, 624, 700].map(axisTicksFor)).toEqual([0, 4, 12, 12]);
 });
 
 test("a span of two years has ticks 28 days apart", () => {

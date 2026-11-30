@@ -9501,10 +9501,14 @@ function renderAddressedBody(
   seedBodyReads(client, { comments, nodes });
   for (const queryKey of unread) client.removeQueries({ queryKey });
   // The view reads a load of the stage sends with it, Plan's among them (`ViewReadProvider`),
-  // answered with no node.
+  // answered with no node, and the issue's steps read the Plan view sends as it is drawn
+  // (`slots/view-plan.tsx`), answered with no Legion task.
   answerRequests(
     http.get("/api/v1/issues/:key/tree", ({ request }) =>
       new URL(request.url).searchParams.has("view") ? Response.json(treeAnswer([])) : undefined
+    ),
+    http.get("/api/v1/issues/:key/steps", ({ params }) =>
+      Response.json({ issue: params.key, tasks: [] })
     )
   );
   const held: { navigate?: NavigateFunction } = {};

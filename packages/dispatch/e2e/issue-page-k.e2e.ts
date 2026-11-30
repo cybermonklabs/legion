@@ -444,10 +444,10 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
     expect(
       bars.map((id) => bar(id)?.size),
       "a bar whose task holds no size does not say so"
-    ).toEqual(bars.map(() => PLAN_WORDS.no_size));
+    ).toEqual(bars.map(() => PLAN_WORDS.no_estimate));
     await expect(
       issuePage(page).getByRole("treeitem", {
-        name: new RegExp(`^Task ${T.third}.*${PLAN_WORDS.no_size}`),
+        name: new RegExp(`^Task ${T.third}.*${PLAN_WORDS.no_estimate}`),
       }),
       `the row of ${T.third} is not named by its first line, then "No size"`
     ).toHaveCount(1);
@@ -465,14 +465,14 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
           [...line.children].map((part) => (part.textContent ?? "").replace(/\s+/g, " ").trim())
         );
     expect(await facts(T.first), `${T.first} does not name ${T.second} after "needs"`).toEqual([
-      PLAN_WORDS.no_size,
+      PLAN_WORDS.no_estimate,
       `· ${PLAN_WORDS.needs}`,
       expect.stringMatching(new RegExp(`^Task ${T.second}\\b`)),
     ]);
     expect(bar(step(T.third))?.needs, `${T.third} names a step it does not need`).toEqual([]);
     expect(bar(step(T.loose))?.needs, `${T.loose} names a step the plan does not hold`).toEqual([]);
     expect(await facts(T.loose), `${T.loose} names a task after "needs"`).toEqual([
-      PLAN_WORDS.no_size,
+      PLAN_WORDS.no_estimate,
     ]);
     // A statement chip's name comes with the batched names read, as the words of the treeitem's
     // name read above do, and the chart draws no chip that has no name yet: so the statements
@@ -693,7 +693,7 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
     expect(
       (await planChartRows(page)).filter((row) => row.kind === "bar").map((row) => row.size),
       "a bar does not say it holds no size at 390 px"
-    ).toEqual(bars.map(() => PLAN_WORDS.no_size));
+    ).toEqual(bars.map(() => PLAN_WORDS.no_estimate));
     await assertPageFits(page);
 
     // The words filter chooses which places are drawn, and every place is the whole plan's:
