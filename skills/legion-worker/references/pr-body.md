@@ -6,6 +6,9 @@ A check's result and the evidence each phase owes: `skill://legion-worker/refere
 ## The pull request body template
 
 The implementer writes the body from this template when the pull request opens; later phases keep it current.
+Include `Dispatch: <KEY>` in the body. Later phases use the same branch and pull request.
+Fix behavior changes, hidden errors, broken gates and clear fixes in touched files in this pull request.
+Use `Fast-follow` only for cleanup in files it does not touch, or write `none`.
 Edit the live body: read it (`gh api repos/{owner}/{repo}/pulls/{number} --jq .body`), change your lines, write it back (`--method PATCH ... -F body=@body.md`).
 
 ```

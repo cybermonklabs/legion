@@ -1,44 +1,42 @@
 ---
 name: legion-oracle
-description: Use when you are about to ask a human a question about a pattern, convention, solved problem or technical approach that the repository or its docs/solutions/ might already answer.
+description: "Use when researching a Legion repository's patterns, conventions or technical approach before asking a person a question the code or docs/solutions/ may answer."
 ---
 
-# Legion Oracle
+# Legion oracle
 
-Which questions to research, which to put to a person, and what your answer says about what you
-searched: `skill://dispatch-first`, "Research before you ask". These are the research steps in a
-Legion repository.
+Answer technical questions from repository evidence before asking a person. Use `skill://dispatch-first` to distinguish research from human decisions.
 
-## Research steps
+**Done when:** each answer has a source, and each unresolved part names the searches that did not answer it.
 
-If your deployment instructions name a role that answers research questions, send it the question
-first with `envoy_publish(topic="notifications.role.<name>", expects_reply="required")` and end
-your turn: the reply starts your next one. When the publish says Envoy only kept the question
-because no session holds the role, put the publish's answer in your output and research at once.
+## 1. Use the deployment's research role
 
-Run steps 1 and 2, in parallel if you like. Run step 3 when the question names a library, and
-step 4 when it asks for general practice, each only where steps 1 and 2 give no `file:line` source
-for some part of the question. Use only `read`, `grep`, `web_search`, `envoy_publish`, and `task`
-with `scout` or `oracle`: the daemon's boot gate checks that the agents Legion's prompts name
-exist. Each `task` runs as a job of its own: `wait` for each result and answer from what came back.
+If deployment instructions name a research role, send it the question first:
+`envoy_publish(topic="notifications.role.<name>", expects_reply="required")`.
+End the turn. Its reply starts the next turn.
+If Envoy only kept the message because no session holds that role, report that answer and research immediately.
 
-| Step | Tool | Query |
-|------|------|-------|
-| 1. Institutional learnings | `grep`, then `read`, over `docs/solutions/` (front-matter `tags` first, then the body) | each name the question gives (module, file, function, error text), then two or three words for the problem |
-| 2. Codebase patterns | `task(agent="scout")` for a read-only search; `task(agent="oracle")` when scout's answer spans two or more modules or shows patterns that disagree | how [module] handles [topic] |
-| 3. Framework docs | `web_search`, then `read` the library's official docs page | [library] docs [topic] |
-| 4. External practices | `web_search`, then `read` what the tool's or standard's maintainer publishes; give its URL | current practice for [topic] |
+## 2. Search the repository
 
-Before you rely on a step 1 hit, `grep` `docs/solutions/` for its path. If another file lists that
-path under its front-matter `supersedes:` key, use that file instead; if one has a line
-`Extends docs/solutions/<hit path>`, read both.
+Use read-only tools: `read`, `grep`, `web_search`, `envoy_publish`, and `task` with `scout` or `oracle`.
+Use `wait` for every task result. Answer from the returned evidence.
 
-A `docs/solutions/` page that sends the controller a defect, a flake, a notice, a pull request to
-queue or a READY is older than the skills: `skill://legion-worker/references/findings.md` replaces
-its routing of a finding, and `skill://legion-architect/references/operations.md` its merge-queue
-steps. A finder fixes a defect, and the controller queues no pull
-request: the architect of its tree enqueues one that no merger merges.
+1. **Search learnings.** Search `docs/solutions/` tags, then bodies. Use the question's module, file, symbol or error, then two or three problem words.
+2. **Check replacements.** Before relying on a hit, search `docs/solutions/` for its path. Use the file whose `supersedes:` names it. Read both when another file says `Extends docs/solutions/<hit path>`.
+3. **Search code patterns.** Give `task(agent="scout")` a read-only question: how the named module handles the topic. Use `task(agent="oracle")` when the answer spans modules or reveals conflicting patterns.
 
-## Output
+## 3. Research what remains unanswered
 
-Report as `skill://dispatch-first` says, naming `docs/solutions/` and the codebase queries you ran.
+| Missing source | Action |
+| --- | --- |
+| A named library's behavior | Search for its official documentation. Read the relevant page. |
+| General practice | Search for the tool or standard maintainer's guidance. Read it and give its URL. |
+
+Run external research only for parts the repository searches did not answer with a `file:line` source.
+
+## 4. Report the answer
+
+Name the `docs/solutions/` searches and codebase queries, including unanswered parts, as `skill://dispatch-first` requires.
+For finding routes, use `skill://legion-worker/references/findings.md` over older solution pages.
+For a pull request no merger merges, use `skill://legion-architect/references/operations.md`.
+The tree fixes accessible defects. Its architect, not the controller, queues such pull requests.

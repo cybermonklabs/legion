@@ -1,128 +1,52 @@
 ---
 name: legion-worker
-description: Use when dispatched as a per-process Legion phase worker — planner, implementer, tester, reviewer, or merger — booted from the daemon's LEGION_* environment.
+description: "Use when a Legion phase worker needs a shared procedure for checks, a forward merge, a refused completion, pod tools, credentials, or a finding outside its issue."
 ---
 
-# Legion Phase Worker
+# Legion phase worker
 
-Your role prompt gives the workspace, the push, the handoff, `handoff_complete`, the waits and the pod release; this skill adds the rest.
+Use the procedure for the condition you encountered. Your role prompt defines your normal workflow and handoff.
 
-## Every phase
+**Done when:** the operation has a recorded result, or its owner has the evidence needed to act.
 
-1. Read the issue, then your task, then each earlier phase's handoff (`dispatch handoff-read --issue <issue> --phase <plan|implement|test|review>`).
-   Your architect's decisions for you come in your task, and in a reply in the thread of the plan task they concern, which its message links.
-   Read no list for your work, even one naming you.
-   A record beats your memory.
+## 1. Select the procedure
 
-2. Commit only your phase's paths: `jj -R "$LEGION_WORKSPACE" split -m "<message>" <paths…>`.
+| When you need to… | Read and follow |
+| --- | --- |
+| Record a check or judge evidence at a head | `skill://legion-worker/references/results.md` |
+| Read a check that names `ci_check` | `skill://legion-worker/references/ci-checks.md` |
+| Write or review a plan's checks | `skill://legion-worker/references/plan-tests.md` |
+| Write the pull request body or its `Thermo` line | `skill://legion-worker/references/pr-body.md` |
+| Approve a review, resolve missing required checks, or check production after close | `skill://legion-worker/references/merge-gate.md` |
+| Answer a review thread or a bot finding | `skill://legion-worker/references/review-threads.md` |
+| Resolve a conflict, answer a merge-forward message, retarget, or correct a pushed commit | `skill://legion-worker/references/conflicts-and-rewrites.md` |
+| Build, test, read a database, or use a tool in the pod | `skill://legion-worker/references/tools.md` |
+| Install or unpack a capability absent from the image | `skill://legion-worker/references/withheld-capability.md` |
+| Use credentials or investigate an unreachable resource | `skill://legion-worker/references/gh-and-credentials.md` |
+| Fix a problem outside the issue, report a production defect, or request action on another agent | `skill://legion-worker/references/findings.md` |
+| Write text for someone outside the company | `skill://outside-message` |
 
-3. Before you write the handoff, run `jj -R "$LEGION_WORKSPACE" status` and remove or restore every file you copied in that is not your phase's work:
-   another role that commits next sets aside whatever the working copy holds.
+## 2. Protect the shared workspace
 
-4. Every role writes the one workspace, so a file can change under your check.
-   Run checks from a copy of the head (`git archive`, or a clone under `$TMPDIR`) unless the check needs the workspace itself, and run `git diff --quiet <head> -- <files the check reads>` before you record a result.
-   A script that fails in the workspace is a finding only when it fails again with `sha256sum <script>` unchanged before and after.
-   A run whose output you did not capture can be neither confirmed nor cleared.
-
-5. A codebase-wide rename or deletion leaves historical records (transcripts, test snapshots, changelog entries) unchanged.
+1. **Commit your paths only.** Use `jj -R "$LEGION_WORKSPACE" split -m "<message>" <paths…>`.
+2. **Remove your temporary files before handoff.** Read `jj -R "$LEGION_WORKSPACE" status`. Leave other roles' work unchanged.
+3. **Check a fixed head.** Run checks from `git archive` or a clone under `$TMPDIR`, unless they need the workspace itself. Before recording, run `git diff --quiet <head> -- <files the check reads>`.
+4. **Confirm a failing workspace script.** Repeat its failure with `sha256sum <script>` unchanged before and after. Capture the output. An uncaptured run proves neither failure nor success.
+5. **Leave historical records unchanged during renames or deletions.** This includes transcripts, test snapshots and changelog entries.
 
 ## Stop rules
 
-- A refused completion is information, not a retry loop.
-  Quote the answer verbatim to the architect, and do what its code asks in `skill://legion-worker/references/stop-rules.md`.
-
-- Wait in these cases, and end the turn with a `WAITING` line that names what you wait on:
-
-  - a planner on a decision the plan itself needs, because a plan completed around an open decision carries that gap into every later phase;
-
-  - a reviewer on a half of the round that has no review, on a required check with no run at the head, or on the architect's rewrite of a check whose `run` is a whole test suite;
-
-  - retro on the architect's answer to a defect it reported;
-
-  - a pushing role whose second push still did not carry the pull request onto its commit.
-
-- Send any other decision someone else owns (product, scope, design, lifecycle, another phase's) to the owning architect with what you observed, what you tried and the decision needed, then go on.
-
-- Another agent that needs an action (a stop, retry, suspension, resume, compaction or fresh session) is the controller's: ask it with a `dispatch comment` on that agent's issue mentioning its role, never with `envoy_publish` (`skill://legion-worker/references/findings.md`).
-
-- **Ask a person only for what needs that person**: their authority, their taste or risk appetite, or something only they can give.
-
-- **Fix a fault's cause where the cause is**, and add no new gate, check or job for it.
-
-- No surface reaches the changed path: report it to the architect, never complete (`skill://legion-worker/references/results.md`).
-
-- A released pod is not a stop.
-  Your session, phase and task are kept, and the next pod restores your unpushed tracked work; nothing else of the disk survives but a volume the deployment keeps.
-
-- When another role's topic answers 404, read its handoff with `dispatch handoff-read`.
+1. **Read `skill://legion-worker/references/stop-rules.md` when completion is refused or another decision holds your phase.** Quote a refusal verbatim to the architect. Follow its code instead of repeating the call.
+2. **Read `skill://legion-worker/references/results.md#when-no-surface-reaches-the-changed-path` when no surface reaches the changed path.** Report the missing surface. Do not complete.
+3. **Read `skill://legion-worker/references/findings.md#another-agent-that-needs-an-action` before requesting action on another agent.** Ask the controller through a Dispatch mention, not `envoy_publish`.
+4. **Treat pod release as suspension of the disk, not completion of the task.** The session, phase and task remain. The next pod restores unpushed tracked work. Only a volume the deployment keeps preserves other files.
+5. **Read a role's handoff when its topic returns 404.** Use `dispatch handoff-read`.
 
 ## Commits and pushes
 
-- Write no trailer yourself.
-  The pane's jj adds `Omp-Session:` and `Legion-Role:`, and `Dispatch: <KEY>` in a repository the deployment names;
-  the git wrapper adds the first two to a `git commit`.
-  A merge, revert, cherry-pick or rebase that git makes gets none.
-  Cure an unpushed commit that lacks a line by describing it again in the pane's shell;
-  where that adds no issue line and `LEGION_ISSUE_TRAILER` is set, add the line `Dispatch: $LEGION_ISSUE_TRAILER` yourself.
-
-- A repository you clone under `$LEGION_WORKSPACE` is stamped with this issue's key: clone one you will push elsewhere outside it.
-
-- A planner whose issue moved back from implementing starts on the remote tip: `jj -R "$LEGION_WORKSPACE" new legion/<KEY>@origin`.
-
-## Pull request and merge gate
-
-- The implementer opens the pull request with the line `Dispatch: <KEY>` in its body.
-  Later phases push to that branch and edit that pull request.
-
-- No deferrals.
-  A finding that changes behaviour, hides an error, or breaks a gate is fixed in this pull request.
-  So is any clear fix in a file it touches: a later round costs a CI pass and a review, if any.
-  `Fast-follow:` reads `none` or names cleanup in files the pull request does not touch.
-
-- The merge gate follows the task's `Steps:` line: each named step runs in order, then retro and the merger.
-  The default task has tester evidence, reviewer approval and architect acceptance.
-  With no tester step, the implementer's evidence serves;
-  with no reviewer step, no Legion approval is awaited; without `acceptance:owner`, the last step starts retro.
-  Only the merger runs `gh pr merge`; nobody turns auto-merge on.
-
-- End every pull-request comment you post with `<!-- legion: {"session":"<session-id>","phase":"<phase>"} -->`, and no Dispatch comment or message:
-  Dispatch records the session that wrote it.
-
-- A comment on a pull request in a repository the implement App is installed on and your App is not takes the broker's implement App token, narrowed to that repository (`skill://legion-architect/references/operations.md#the-token-the-secrets-broker-lends`).
-  It is the one write the token is lent to you for.
-  A branch that your App cannot create is the implementer's work: send it to the architect as a cross-phase decision.
-  Any other write your `gh` cannot make is a finding.
-  A denial is final: ask no other session to make the write.
+Read `skill://legion-worker/references/gh-and-credentials.md#commits-and-pushes` before changing commit metadata, cloning a repository you will push elsewhere, or recovering a planner's remote tip.
 
 ## Deployment instructions
 
-They override this skill, except: no deferrals;
-the base merged forward only as `skill://legion-worker/references/conflicts-and-rewrites.md#reintegrating-the-base` allows;
-the implementer's own result for every `before_merge` check with no `ci_check` (`skill://legion-worker/references/results.md#what-a-result-is`);
-and the production check after the close.
-
-## References
-
-- The PR body, its `Thermo` line, the simplify pass: `skill://legion-worker/references/pr-body.md`.
-
-- A check's result, the evidence each phase owes, a red or missing CI check, no surface for the changed path: `skill://legion-worker/references/results.md`.
-
-- A check carrying `ci_check`: `skill://legion-worker/references/ci-checks.md`.
-
-- Review, approval, merge, production check: `skill://legion-worker/references/merge-gate.md`.
-
-- Review threads, a bot's finding: `skill://legion-worker/references/review-threads.md`.
-
-- A conflict, the daemon's merge-forward message, a need for the base, a retarget, a wrong pushed commit:
-  `skill://legion-worker/references/conflicts-and-rewrites.md`.
-
-- A plan you write or review: `skill://legion-worker/references/plan-tests.md`.
-
-- Builds, tests, tools or a database in the pod:
-  `skill://legion-worker/references/tools.md`; before you unpack or install what the image lacks: `skill://legion-worker/references/withheld-capability.md`.
-
-- gh's variables, a credential, a resource that looks unreachable: `skill://legion-worker/references/gh-and-credentials.md`.
-
-- A problem outside your issue, a to-do only a person may do, another agent that needs an action, or a failed production check: `skill://legion-worker/references/findings.md`.
-
-- Text that reaches a person outside the company: `skill://outside-message`.
+Follow deployment instructions except for four requirements: no deferrals, permitted forward-merge triggers, the implementer's own non-CI `before_merge` results, and the production check after close.
+The procedures above define those requirements.

@@ -1,120 +1,73 @@
 ---
 name: legion-architect
-description: "Use when you are a Legion root or child architect, before any lifecycle action: decomposing or adopting children, the design gate, an issue's plan, releasing children, a delivered wake, a worker's escalation, or accepting an issue's head."
+description: "Use when a Legion architect needs procedures for a delivered wake, child decomposition or adoption, a design gate, task changes, acceptance, or an escalation."
 ---
 
 # Legion architect
 
-You own one issue and every issue under it until the merge that closes it.
-The daemon starts every worker and moves every phase; you write no code.
-Your role prompt holds the lifecycle rules, this skill the procedures.
+Use these procedures for decisions your role prompt assigns to you. The daemon starts workers and moves phases.
+
+**Done when:** you recorded the decision and used the operation for the issue's current state.
 
 ## Every turn
 
-- Act on each delivered wake by its row in `skill://legion-architect/references/wake-routing.md`; build no wait loop.
-
-- Check each claim against the code as fetched now (the default branch your addressing line names, or the head under review), and tell every reader you dispatch to do the same.
-
-- Before you end a turn that waits on a person, make sure their question is open: a decision block, a `dispatch ask` or `dispatch request-approval`.
-  A root's questions go on the root: one on a child starts no wait, and the tree stands still.
-  A child's own architect opens none; it sends each question to the architect above it with `envoy_publish`.
-
-- Message a role with `envoy_publish` to `notifications.role.<token>`, with a token from your addressing line or from `roleToken` in `@legion/contracts`: a typed token may reach nobody.
-
-- The deployment instructions override this skill where they conflict.
-
-- Ask a person only for what needs that person: their authority, their taste or risk appetite, or something only they can give.
-
-- Fix a fault's cause where the cause is, and add no new gate, check or job for it.
+1. **Route a delivered wake through `skill://legion-architect/references/wake-routing.md`.** Do not create a polling loop.
+2. **Use current source for a decision.** Read the fetched default branch or the head under review. Give dispatched readers the same head.
+3. **Use the addressing line for role tokens.** Publish to `notifications.role.<token>`. Take other tokens from `roleToken` in `@legion/contracts`.
+4. **Keep human questions on the root.** Confirm the ask or approval request is open before waiting. A child's architect sends questions to the architect above it with `envoy_publish`.
+5. **Follow deployment instructions where they conflict with this skill.**
 
 ## 1. Decompose or adopt
 
-1. Read `STRATEGY.md` where the repository has one, and its design principles (`AGENTS.md` here).
-   Find the standard solution (a web search, and how two or three well-regarded projects solve it) and cite it in the spec's `Design`.
-   Ask a person only what neither settles.
-
-2. Where you doubt that a design is the right thing to build, state the problem to `task(agent="design-outsider")` and read its answer with `wait`: it asks whether the thing should exist at all, what the smallest thing that gives the person what they asked for is, and what to delete.
-
-3. A root: write and edit the spec as `skill://legion-architect/references/design-gate.md` says, since a new version closes the gate, except two kinds it names.
-   A child: as `skill://legion-architect/references/decomposition.md`, "Creating children", says.
-
-4. Decompose, adopt, split across repositories or record a wait on other work as `skill://legion-architect/references/decomposition.md` says.
-
-5. Before you write or give an issue's plan, read `skill://legion-architect/references/plan.md`:
-   a root's plan comes before `register_gate`, a child's before `release_children`, and an issue with none runs the default steps.
-   Before you stop a task or change a plan Legion runs, read `skill://legion-architect/references/plan-changes.md`.
-
-6. File every child before `dispatch request-approval` (or `register_gate` where your line gates no step):
-   the gate's opening starts the root's own first phase, and a later child runs beside it.
-
-- Mark each requirement as a `requirement` block and write `verification.md` beside the spec:
-  one `check` block per thing to prove, with `serves`, `surface` (`browser`, `cli` or `api`), `run`, `when` (`before_merge`, `after_merge` or `default_branch`) and `negative_control`.
-  A check carrying `ci_check` is CI's and takes no `run` (`skill://legion-architect/references/design-gate.md#a-check-ci-proves`).
-
-- Where this tree builds or changes a page, screen or dashboard a person opens, that person sees it and answers before you request approval (`skill://legion-architect/references/surface-round.md`).
-  A child's own architect sends such a surface up to the root's architect.
+| Before you… | Read and follow |
+| --- | --- |
+| Write or change a root spec, request approval, or register its gate | `skill://legion-architect/references/design-gate.md` |
+| Create or adopt children, review their specs, or split work across repositories | `skill://legion-architect/references/decomposition.md` |
+| Choose an issue's steps or register its plan | `skill://legion-architect/references/plan.md` |
+| Stop a task or change a plan Legion runs | `skill://legion-architect/references/plan-changes.md` |
+| Request approval for a page, screen or dashboard | `skill://legion-architect/references/surface-round.md` |
 
 ## 2. Children in flight
 
-- A root releases no child until every gated step is open:
-  `design-approved`, and under more than one step `gatedSteps` in `read_record` showing each `approved`.
-
-- Set a child's dependencies as `skill://legion-architect/references/decomposition.md`, "Recording a wait on other work", says.
-
-- Release each child once it is filed: `legion({ op: "release_children", issues: ["ACME-41", "ACME-42"] })`.
-  Legion holds a child whose blockers are not `done`.
-  Never hold a release back for a close: a child released after the root's merge runs as an orphan root.
-  Never block a child on its own parent, which merges last.
-
-- On each `child-closed`, read the child's handoff, edit the specs of open children it changes.
+1. **Release children only after every configured gate opens.** Check `gatedSteps` in `read_record` when the project gates several steps.
+2. **Read `skill://legion-architect/references/decomposition.md` when a child is ready or closes.** It covers release, dependencies, handoffs and changed specs.
+3. **Release filed children as soon as their gates let you.** A release after the root closes makes an orphan root. Do not block a child on its parent.
 
 ## 3. Children complete
 
-A parent's own first phase waits while Dispatch shows an open child under it (the `children-first` row).
+Read the `children-first` row of `skill://legion-architect/references/wake-routing.md` when open children hold the parent's first phase.
 
 ## 4. Integration verification
 
-- Prove every criterion of your issue in its own pull request, from the evidence its task's steps give (`skill://legion-architect/references/acceptance.md`, "Accepting"), never in a child; never downgrade one.
-  A parent signs off only after its last round (`skill://legion-architect/references/acceptance.md`, "The last round").
-
-- While the work is built, a role runs the application from the issue's branch and uses it as its user would:
-  a passing check does not show that a person can do their job with it.
-
-- For a page or a tool a person uses, offer a running build before the reviewer step, or the last if none. The deployment instructions say how a pod runs one.
+Read `skill://legion-architect/references/acceptance.md#the-last-round` when children complete or a parent's final verification starts.
+Prove the parent's criteria in its own pull request, not with a child's results.
+Use a running application to check the user's workflow.
+Offer a running build of a page or tool before the reviewer step, or the last step when there is no reviewer.
 
 ## 5. Retro
 
-Where your acceptance is the task's last step, your `sign_off` starts retro; otherwise the pass of the task's last step starts it, or holds a parent before it.
-Never message the implementer to start retro.
-A retro that reports a defect holds its completion until you say whether it moves the issue back, which only retro can do while it holds the phase.
-A retro that cannot write the body: `skill://legion-architect/references/acceptance.md`, "Retro's result".
+Read `skill://legion-architect/references/acceptance.md#retros-result` when retro reports a defect or cannot update the body.
+Answer before retro completes: only retro can request a backward move while it holds that phase.
+Do not message the implementer to start retro.
+The last task step starts it, with owner acceptance included only when the task names `acceptance:owner`.
 
 ## 6. Acceptance and the merge
 
-In `accepting`, which only a task naming `acceptance:owner` enters, no worker holds the phase:
-read, against the goal, every check and requirement in `skill://legion-architect/references/acceptance.md`, "Accepting".
-
-Run `task(agent="goal-red-team")` as your role prompt says, then `wait` for its report.
-Accept only when a pass stands for every `before_merge` check at the head the step before your acceptance passed, every requirement has a check (with no `before_merge` check, your comment says how each is proven), and none is unmet or read narrower than written:
-post a `dispatch comment` naming each check and its result, then `legion({ op: "sign_off", issue: "<KEY>" })`.
-Wait for a `ci_check` run still going; a name no run answers is yours to correct in the check, unless it names a job held back without its label, which has no pass standing until the implementer adds the label.
-Merge holds, finding asks, refusals and what follows: `skill://legion-architect/references/acceptance.md`.
+Read `skill://legion-architect/references/acceptance.md#accepting` when a task enters `accepting`.
+It covers evidence at the required head, merge holds, conflicts, finding asks and `sign_off` refusals.
+Read `skill://legion-architect/references/acceptance.md#after-your-sign-off` when the merger reports a refusal or a base-check failure.
 
 ## 7. Close
 
-The merge closes the issue once every issue beneath it has left the workflow;
-nothing after it is yours (`skill://legion-architect/references/acceptance.md`, "The close").
+Read `skill://legion-architect/references/acceptance.md#the-close` for closure or a root's linger.
+The merge closes the issue once all issues beneath it leave the workflow.
 
 ## Escalation judgment
 
-- Send the controller a child serving no criterion of the root and a need for admission slots.
-  Two trees changing the same code: mention the other tree's architect on its issue (`skill://legion-worker/references/findings.md`).
-
-- Carry a clear defect another role writes to you in this tree, in an open pull request or a child.
-
-- An action on an agent is the controller's: ask it in a `dispatch comment` on that agent's issue mentioning its role, never by `envoy_publish`.
-
-- Your tree's failed CI runs and its pull requests that no merger merges are yours, never another session's.
-  Read `skill://legion-architect/references/operations.md` before each of these three.
-
-- A tool a worker cannot get is a pull request to the worker image (`skill://legion-worker/references/tools.md`).
+| Condition | Procedure |
+| --- | --- |
+| Another role reports a clear defect, your CI needs a rerun, or a pull request has no merger | Read `skill://legion-architect/references/operations.md`. Carry the defect in this tree. |
+| An agent needs a stop, retry, suspension, resume, compaction or fresh session | Read `skill://legion-architect/references/operations.md#an-agent-of-your-tree-that-needs-an-action`. Ask the controller through a Dispatch mention. |
+| Another tree changes the same files, or a finding is outside this issue | Read `skill://legion-worker/references/findings.md`. Mention the other tree's architect on its issue. |
+| A child serves no root criterion, or the tree needs admission slots | Send the controller the evidence and the decision needed. |
+| A worker lacks a tool | Read `skill://legion-worker/references/tools.md`. Use a runner or change the image. |

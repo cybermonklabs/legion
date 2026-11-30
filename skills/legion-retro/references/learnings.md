@@ -1,46 +1,67 @@
 # Writing a retro learning
 
-Read this at step 3 of `skill://legion-retro`. The learnings are one `dispatch comment` on the
-issue. Its reader is the skill librarian, who turns a point into a rule in a skill, a role prompt
-or a repository guide.
+Use this at steps 3 and 5 of `skill://legion-retro`.
+The skill librarian reads the learning comment and decides which instruction to change.
 
 ## What a point must carry
 
-- **The rule**, in a few imperative lines, in the present tense, about the work and never about
-  this pull request.
-- **The evidence** below the rule: the file and symbol, or text quoted from the file, read at the
-  head you commit, and what went wrong before the rule. Never a line number: the next edit above
-  it moves it. Where the head no longer shows what your sentence says, quote the text and name the
-  commit you read it at.
-- **Where it belongs**: the file a reader would look in, for example
-  `skills/legion-worker/references/tools.md`; the librarian decides.
-- **What it replaces**, when an instruction the repository carries is wrong: quote it and its path.
+| Part | Content |
+| --- | --- |
+| Rule | A few present-tense imperatives about reusable work, not this pull request |
+| Evidence | File and symbol, or quoted text, plus what failed before the rule |
+| Where it belongs | The skill, prompt or guide a reader would consult |
+| What it replaces | The incorrect instruction and its path, when one exists |
 
-Drop a point that cites no file, symbol, quoted text or commit of this pull request, and a point
-that only restates what a skill already says.
+Cite the committed head. If it no longer supports the statement, quote the text and identify the commit read.
+Use symbols or quotes, not line numbers that later edits move.
+Drop points without evidence from this pull request or that repeat existing guidance.
 
 ## Find what already covers the topic
 
-1. `dispatch search --query '<two or three words naming the topic>'`.
-2. The `grep` tool, case-insensitive, over `docs/solutions/`: an older rule may say it already, or
-   say the opposite, which is itself the point to report.
-3. The skills and role prompts the point would change (`skills/`,
-   `packages/daemon/internal/prompts/`). A rule one of them states is no learning.
+1. Search Dispatch with two or three topic words.
+2. Search `docs/solutions/` case-insensitively for an existing or conflicting rule.
+3. Read relevant skills and prompts under `skills/` and `packages/daemon/internal/prompts/`.
 
 ## The comment
 
-One comment holds every kept point, each under its own `###` heading:
+Post one `dispatch comment` on the issue. Give each retained point this form:
 
-```bash
-dispatch comment --issue '<KEY>' --body-file - <<'EOF'
+```markdown
 ## Retro learnings
 
-### <the rule, in one line>
+### <rule>
 
-<the rule, a few imperative lines>
+<a few imperative lines>
 
-Evidence: <file and symbol, or text quoted from it, of this pull request, and what went wrong>.
-Belongs in: <the skill, prompt or guide>.
-Replaces: <the instruction and its path>, or nothing.
-EOF
+Evidence: <file and symbol, or quote, and what went wrong>.
+Belongs in: <skill, prompt or guide>.
+Replaces: <instruction and path>, or nothing.
 ```
+
+Post no learning comment when no point qualifies.
+
+## The message
+
+Post one `dispatch message` on the issue after updating the pull request body.
+Use this form:
+
+```markdown
+## Retro Complete
+
+**Learnings:** dispatch://<KEY>/comment/<id>, or none: <why no point qualified>.
+
+**Key takeaways:**
+- <one to three reusable lessons>
+
+**Results read:** implementer <check and result>, tester <check and result, when the task has a tester>.
+
+**Declined threads:** <without a reviewer, each declined bot thread's node id and reason, or none>
+
+**Runs still going:** <each unfinished run, its name, the time read, and that it may open more bot threads, or none>
+
+**Production check:** <command or user action that proves the change in production>
+**Carried by:** <deploy or restart that carries the merge there>
+**Run by:** <agent or role named by deployment instructions, otherwise the person to ask>
+```
+
+Read the clock for each reported time. Add no Legion footer to either Dispatch record.
