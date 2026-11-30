@@ -1,6 +1,5 @@
 #!/usr/bin/env bun
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 // The count of returns from the retro and the merge, in two phases:
 //
 //   bun forward-count.ts collect --dispatch-url <url> --token-file <file> [--github-api-url <url>] \
@@ -1067,12 +1066,13 @@ class Dispatch {
  * a reader's own `gh auth token` is refused there ("A call that acts as that login is the
  * owner's own signature on GitHub; no agent process may use it"), and `gh` routes the call to the
  * role App of the repository the path names. Either way this program reads GitHub's own answer.
+ * Answers are memoized only within one collect, which reads them after the returns it classifies.
+ * A later collect reads GitHub again even when it uses the same output directory.
  */
 class GitHub {
   /** How many calls this run has made, which collect prints at its end. */
   private calls = 0;
-  /** Where an answer is kept and read again, null while the run keeps none. */
-  private cacheDir: string | null = null;
+  private readonly answers = new Map<string, unknown>();
 
   constructor(
     private readonly api: string,
@@ -1087,17 +1087,6 @@ class GitHub {
   /** How many calls this run made. */
   madeCalls(): number {
     return this.calls;
-  }
-
-  /**
-   * Keeps each answer in dir and reads it again before any call. A merged pull request's
-   * timeline and the commits of a head do not change, and the App's budget is one budget for
-   * every session of the fleet, so a second run of one window pays for no read twice. A run that
-   * must read GitHub afresh names an `--out` of its own, since the store lives under it.
-   */
-  keepAnswersIn(dir: string): void {
-    mkdirSync(dir, { recursive: true });
-    this.cacheDir = dir;
   }
 
   /**
@@ -1133,33 +1122,9 @@ class GitHub {
     return [...new Set(hosts)];
   }
 
-  private cacheFile(key: string): string | null {
-    return this.cacheDir === null
-      ? null
-      : path.join(this.cacheDir, `${createHash("sha256").update(key).digest("hex")}.json`);
-  }
-
-  /** The answer this run already holds for key, or undefined. */
-  private held(key: string): unknown | undefined {
-    const file = this.cacheFile(key);
-    if (file === null) return undefined;
-    try {
-      return JSON.parse(readFileSync(file, "utf8"));
-    } catch {
-      return undefined;
-    }
-  }
-
-  /** Keeps answer for key, so a later read of the same thing makes no call. */
-  private keep(key: string, answer: unknown): void {
-    const file = this.cacheFile(key);
-    if (file === null) return;
-    writeFileSync(file, JSON.stringify(answer), { mode: 0o644 });
-  }
-
   async graphql(query: string, variables: Record<string, unknown>): Promise<unknown> {
     const key = `graphql ${query} ${JSON.stringify(variables)}`;
-    const already = this.held(key);
+    const already = this.answers.get(key);
     if (already !== undefined) return already;
     let data: unknown;
     if (this.viaGh()) {
@@ -1188,13 +1153,13 @@ class GitHub {
         throw new ReadFailed(`POST /graphql: ${JSON.stringify(body.errors).slice(0, 200)}`);
       data = body.data;
     }
-    this.keep(key, data);
+    this.answers.set(key, data);
     return data;
   }
 
   async rest<T>(route: string): Promise<T> {
     const key = `rest ${route}`;
-    const already = this.held(key);
+    const already = this.answers.get(key);
     if (already !== undefined) return already as T;
     let answer: unknown;
     if (this.viaGh()) {
@@ -1209,7 +1174,7 @@ class GitHub {
         throw new ReadFailed(`GET ${route}: ${read.status} ${(await read.text()).slice(0, 200)}`);
       answer = await read.json();
     }
-    this.keep(key, answer);
+    this.answers.set(key, answer);
     return answer as T;
   }
 }
@@ -1496,7 +1461,6 @@ export async function collect(args: CollectArgs): Promise<void> {
   };
   const github = new GitHub(args.githubApiUrl, args.githubToken);
   mkdirSync(args.out, { recursive: true });
-  github.keepAnswersIn(path.join(args.out, "github-answers"));
   const unknown: Unknown[] = [];
   const lastStepsPassed: { project: string; count: number }[] = [];
   const lines: ReturnLine[] = [];

@@ -1879,9 +1879,13 @@ describe("collect and resolve with local readers", () => {
       timeline?: (before: string | undefined) => unknown;
       tq?: string;
       runAt?: string;
+      nextRun?: (firstCursors: readonly (string | undefined)[]) => {
+        record: StepRecord;
+        runAt: string;
+      };
     } = {}
   ) {
-    const record = options.record ?? step();
+    let record = options.record ?? step();
     const cursors: (string | undefined)[] = [];
     const unexpected: string[] = [];
     const server = Bun.serve({
@@ -1945,19 +1949,28 @@ describe("collect and resolve with local readers", () => {
         writeFileSync(path.join(out, "tq"), `#!/bin/sh\n${options.tq}\n`, { mode: 0o700 });
         process.env.PATH = out;
       }
-      setSystemTime(new Date(options.runAt ?? "2026-11-24T00:00:00Z"));
-      await collect({
-        dispatchUrl: server.url.origin,
-        token: "fake-dispatch",
-        githubApiUrl: server.url.origin,
-        githubToken: "fake-github",
-        projects: ["ACME"],
-        from: "2026-11-09",
-        to: "2026-11-22",
-        transcripts: { kind: options.tq === undefined ? "none" : "tq" },
-        reasons: "all",
-        out,
-      });
+      async function run(runAt: string) {
+        setSystemTime(new Date(runAt));
+        await collect({
+          dispatchUrl: server.url.origin,
+          token: "fake-dispatch",
+          githubApiUrl: server.url.origin,
+          githubToken: "fake-github",
+          projects: ["ACME"],
+          from: "2026-11-09",
+          to: "2026-11-22",
+          transcripts: { kind: options.tq === undefined ? "none" : "tq" },
+          reasons: "all",
+          out,
+        });
+      }
+      await run(options.runAt ?? "2026-11-24T00:00:00Z");
+      if (options.nextRun !== undefined) {
+        const next = options.nextRun(cursors);
+        record = next.record;
+        cursors.length = 0;
+        await run(next.runAt);
+      }
     } finally {
       setSystemTime();
       restore();
@@ -2090,6 +2103,58 @@ describe("collect and resolve with local readers", () => {
   *) exit 2 ;;
 esac`;
   }
+
+  test("a second collect into the same output reads a new same-head queue removal", async () => {
+    const out = scratch();
+    const second = step({
+      ...merge,
+      id: "step-2",
+      attempt: 2,
+      session: "ses-merge-2",
+      started_at: "2026-11-20T11:11:00Z",
+      ended_at: "2026-11-20T11:30:00Z",
+    });
+    const removedAt = "2026-11-20T11:15:00Z";
+    const clear = JSON.stringify({
+      head: { sha: HEAD },
+      mergeable: true,
+      mergeable_state: "clean",
+    });
+    const nodes: unknown[] = [];
+    const cursors = await collectFromStandIns(out, {
+      record: merge,
+      runAt: "2026-11-20T11:10:00Z",
+      tq: storeResults([
+        resultRow("clear-1", "00", clear),
+        {
+          ...resultRow("clear-2", "12", clear),
+          session_id: second.session,
+          started_at: "2026-11-20 11:12:00",
+          ended_at: "2026-11-20 11:12:01",
+        },
+      ]),
+      timeline: () => ({ ...emptyPage, nodes }),
+      nextRun(firstCursors) {
+        expect(firstCursors).toEqual([undefined]);
+        expect(collectedReturn(out).causes).toEqual([
+          { cause: "merge-blocked", state: "absent", step: 7 },
+        ]);
+        nodes.push({
+          __typename: "RemovedFromMergeQueueEvent",
+          createdAt: removedAt,
+          beforeCommit: { oid: HEAD },
+        });
+        return { record: second, runAt: "2026-11-24T00:00:00Z" };
+      },
+    });
+    const ret = collectedReturn(out);
+    expect(ret.at).toBe(second.ended_at);
+    expect({ cursors, causes: ret.causes }).toEqual({
+      cursors: [undefined],
+      causes: [{ cause: "merge-blocked", state: "established", step: 6 }],
+    });
+    expect(ret.answers).toContainEqual(removal(removedAt));
+  });
 
   test("a changes-requested review created before the return but submitted after it gives no answer", async () => {
     const out = scratch();
