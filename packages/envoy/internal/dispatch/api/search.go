@@ -1738,7 +1738,7 @@ func (s *server) searchAnswer(r *http.Request, parameters searchParameters) (mod
 // plain word that holds its key's number gives a lexeme, so its words alone choose rightly. It
 // tries meaning search first when an embedder is configured. It falls back to keywords if the
 // embedding fails, or if PostgreSQL times out the meaning statement and a bounded keyword read
-// finds results. An empty or failed timeout fallback still answers 503 SEARCH_TIMEOUT.
+// finds results. An empty or failed timeout fallback answers 503 SEARCH_TIMEOUT.
 // Each normal keyword or meaning statement, including a broadened statement, has its own
 // server bound. Other errors keep their original classification (searchFailed).
 // The key lookup, the numnode check, searchRarestWords and stampSearchPostMarks read by key or
@@ -1842,17 +1842,16 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 	defer cancel()
 	deadline, _ := fallbackCtx.Deadline()
 	bound := time.Until(deadline)
-	fallback := ""
-	if bound >= time.Millisecond {
-		fallback = searchShapeKeyword
-	}
 	shape := ""
 	if parameters.logKey != "" {
-		shape = accesslog.NoteSearchFallback(ctx, fallback)
+		shape = accesslog.SearchShape(ctx)
 	}
 	slog.WarnContext(ctx, "dispatch search: meaning statement ended", "error", err, "search_key", parameters.logKey, "search_shape", shape)
 	if bound < time.Millisecond {
 		return model.SearchResponse{}, err
+	}
+	if parameters.logKey != "" {
+		accesslog.NoteSearchFallback(ctx, "keyword")
 	}
 	response, fallbackErr := s.runKeywordSearch(fallbackCtx, parameters, bound)
 	if fallbackErr != nil && fallbackCtx.Err() == nil && !searchStatementEnded(fallbackErr) {
@@ -1957,7 +1956,7 @@ func (s *server) runKeywordsOnly(ctx context.Context, parameters searchParameter
 // its issue key. The text is trimmed and nonempty.
 //
 // The read transaction enforces bound and checks that its client is still connected.
-// A statement cancellation comes back as PostgreSQL's error, which runSearch classifies.
+// The caller receives the PostgreSQL error. A failed fallback keeps the original timeout.
 // Rollback releases the connection even when the caller has left.
 func (s *server) runKeywordSearch(ctx context.Context, parameters searchParameters, bound time.Duration) (model.SearchResponse, error) {
 	started := time.Now()

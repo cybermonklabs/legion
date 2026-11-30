@@ -98,8 +98,7 @@ type recorder struct {
 	// names a session (which is text the caller wrote), so the line still says whose credential
 	// acted. Empty when the caller is that credential itself, a person, or the shared token.
 	credential string
-	// searchKey and searchShape are a search's keyed hash and the shape of the statement it chose
-	// (NoteSearch), empty on every other request.
+	// Search fields record the request hash, the primary statement and any fallback.
 	searchKey      string
 	searchShape    string
 	searchFallback string
@@ -330,17 +329,26 @@ func NoteSearch(ctx context.Context, key, shape string) {
 	rec.mu.Unlock()
 }
 
-// NoteSearchFallback records a second statement without replacing the primary shape.
-// It returns the primary shape so the error log can name it too.
-func NoteSearchFallback(ctx context.Context, fallback string) string {
+// SearchShape returns the primary statement's shape for a diagnostic log.
+func SearchShape(ctx context.Context) string {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
 		return ""
 	}
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
-	rec.searchFallback = fallback
 	return rec.searchShape
+}
+
+// NoteSearchFallback records a second statement without replacing the primary shape.
+func NoteSearchFallback(ctx context.Context, fallback string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.searchFallback = fallback
+	rec.mu.Unlock()
 }
 
 // MarkClosedByClient reports whether the client of the request that w answers closed it before

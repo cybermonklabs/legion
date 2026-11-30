@@ -11,6 +11,7 @@ import {
   type QueryFunction,
   type QueryKey,
   type QueryObserverOptions,
+  type QueryState,
   type RefetchOptions,
   type RefetchQueryFilters,
   type Updater,
@@ -86,8 +87,8 @@ function answersAFetch(event: QueryCacheNotifyEvent): boolean {
 }
 
 /**
- * Whether the last search answer reported a statement timeout, as `503 SEARCH_TIMEOUT` or
- * as marked keyword fallback results. Neither answer is sent again automatically. An error gets no
+ * Holds a search after a statement timeout, whether it failed or returned marked keyword hits.
+ * Cached hits alone are not the latest outcome: TanStack retains them through a fetch or failure. A timeout error gets no
  * retry (`queryRetry`). Its `refetchOnWindowFocus`, `refetchOnReconnect` and `refetchInterval`
  * answer `false` (`defaultQueryOptions`), so no focus, reconnect or interval fetches it.
  * `DispatchQueryClient.refetchQueries`, and through it every invalidation, passes it by whether
@@ -101,12 +102,16 @@ function answersAFetch(event: QueryCacheNotifyEvent): boolean {
  * The correction keeps a held query stale so that a later deliberate search can fetch again.
  */
 export function heldAfterSearchTimeout(query: {
-  readonly state: Pick<Query["state"], "fetchFailureReason" | "data" | "status" | "fetchStatus">;
+  readonly state: Pick<
+    QueryState<unknown, unknown>,
+    "fetchFailureReason" | "data" | "status" | "fetchStatus"
+  >;
 }): boolean {
   return (
     isSearchTimeout(query.state.fetchFailureReason) ||
     (query.state.status === "success" &&
       query.state.fetchStatus === "idle" &&
+      query.state.fetchFailureReason === null &&
       isMeaningTimeoutResult(query.state.data))
   );
 }

@@ -1118,7 +1118,8 @@ test("a post correction restarts a manual search that followed marked keyword hi
     pending[1]?.({ text: "old hit" });
     pending[2]?.({ text: "new hit" });
     await settle();
-    expect(client.getQueryData(queryKey)).toEqual({ text: "new hit" });
+    expect(client.getQueryData<Result>(queryKey)).toEqual({ text: "new hit" });
+    expect(pending).toHaveLength(3);
   } finally {
     unsubscribe();
     client.clear();
