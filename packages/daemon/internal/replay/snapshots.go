@@ -308,6 +308,12 @@ func (s *snapshots) idleHolders(claims map[claim.Token]supervise.Claim, endedBef
 	return len(s.holders), idle
 }
 
+// holdsSlot says whether key holds a slot as the newest pass left it, none before the first pass's
+// view.
+func (s *snapshots) holdsSlot(key string) bool {
+	return s.view != nil && slices.ContainsFunc(s.view.Slots, func(slot record.Slot) bool { return slot.Issue == key })
+}
+
 // heldSlot is a slot of the newest pass's view and the record of the issue of the project that
 // holds it.
 type heldSlot struct {

@@ -2247,14 +2247,21 @@ A signal with no record at a moment holds no start there (assumption 47).
 Under `signals-backoff` the pass also folds the setbacks: each kill, in time order, where the memory model limits its signal in the run.
 No refusal is a setback, and no signal reads one.
 
+A slot holder's turn start or end runs an admission pass where it moves a signal, as the daemon's does ([Admission by signals](/legion/legion/admission-signals/#what-the-rule-does)), and the pass is an event's.
+The daemon compares each series with its record of changes.
+The replay keeps no such record, so it compares each signal that has a limit with the hold and the value that its own last pass to move that signal took, by the same rule (`signals.SeriesMoved`).
+It reads no signal that has no limit in the run, as its passes read none, so where only such a series moves, the daemon runs a pass and the replay runs none.
+A turn of an issue that holds no slot runs no pass, and neither does a turn while the project is paused, as in the daemon.
+Under a rule that admits by no signal, a turn runs no pass, where the daemon with admission by signals off runs one where the idle share moves by its step, which decides what the pass before it decided.
+
 After every pass, the run computes the project's deadline: the earliest crossing of each signal that has a limit, with no event, and under `signals-backoff` the allowance's next rise (`signals.Earliest`).
 It does so again at each moment that a modelled input changes with no pass: a kill, and a pull request entering or leaving the merge queue.
-It also does so at each turn that starts or ends with no pass, where the idle share has a limit.
+It also does so at each start or end of a slot holder's turn that runs no pass.
 A kill runs no pass: the replay leaves the kill's fact out (assumption 31), and only computes the deadline again.
 While the project is paused, none of these computes the deadline, and the resume's own pass computes it again, as the daemon's does ([Admission by signals](/legion/legion/admission-signals/#what-the-rule-does)).
 The run keeps one deadline, as the daemon keeps one timer.
 A new moment replaces the deadline that stands (`moved`), and a deadline no longer due is `dropped`.
-A deadline whose moment has come is kept or replaced by the daemon's rule ([Admission by signals](/legion/legion/admission-signals/#what-the-rule-does), `signals.KeepsDue`), with each kill, change of the merge queue and turn of the stub as a writer that runs no pass.
+A deadline whose moment has come is kept or replaced by the daemon's rule ([Admission by signals](/legion/legion/admission-signals/#what-the-rule-does), `signals.KeepsDue`), with each kill, each change of the merge queue and each turn that runs no pass as a writer that runs no pass.
 At its moment the deadline applies `intake.SignalDeadline`, whose pass is a deadline's (`fired`).
 The timer is the daemon's memory, so a deadline that falls while the daemon is down does not fire.
 A boot drops the deadline that stands, and the boot's first pass computes it again.

@@ -1244,7 +1244,7 @@ func (d *driver) writeTurnStart(key string, role claim.Role) error {
 	if err := d.settled(key, role); err != nil {
 		return err
 	}
-	return d.idleMoved()
+	return d.holderTurnEdge(key)
 }
 
 // writeTurnEnd is the turn of key's role's worker under way ending: its claim idle from now, and
@@ -1266,7 +1266,7 @@ func (d *driver) writeTurnEnd(key string, role claim.Role) error {
 	if err := d.settled(key, role); err != nil {
 		return err
 	}
-	return d.idleMoved()
+	return d.holderTurnEdge(key)
 }
 
 // turnLineArgs is the attributes of the line a turn of c writes as it starts or ends: the claim, its

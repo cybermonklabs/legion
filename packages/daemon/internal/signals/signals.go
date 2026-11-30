@@ -16,6 +16,8 @@ package signals
 
 import (
 	"cmp"
+	"maps"
+	"math"
 	"slices"
 	"sort"
 	"time"
@@ -91,6 +93,45 @@ func FirstChange(at time.Time, moments []time.Time, binds func(time.Time) bool) 
 // issue below P0 (StartsBelowP0). admit's commitDeadline states the rule.
 func KeepsDue(due time.Time, set bool, at time.Time, startsBelowP0 bool) bool {
 	return set && !at.Before(due) && !startsBelowP0
+}
+
+// steps is the step of each series' value, by its name of Names() (S6 of the tool's spec).
+var steps = map[string]float64{Idle: 0.05, Queue: 0.25, Provider: 0.10, Kills: 5, Approvals: 5}
+
+// Steps is the step of each series' value, by its name of Names() (S6 of the tool's spec): 0.05 of
+// the idle share, 0.25 hours of the merge queue's wait, 0.10 of the provider's headroom, and 5 of
+// the kills and of the approvals. A value moves where it moves by at least its step (ValueMoved).
+func Steps() map[string]float64 { return maps.Clone(steps) }
+
+// ValueMoved says whether value, the value of the series name now, moved against last, the value
+// it is compared with (nil for none): where there is none, where one of the two is recorded and
+// the other not, or where it moved by at least the series' step (Steps), a difference equal to the
+// step included. A float's difference of a step is read with a margin of a billionth of the step,
+// so a share of 0.35 against 0.30, whose difference a float holds as just under 0.05, moves by the
+// step it reads as. admit writes a series' value in the record of changes where it moved so.
+func ValueMoved(name string, value Value, last *Value) bool {
+	switch {
+	case last == nil, value.Recorded != last.Recorded:
+		return true
+	case !value.Recorded:
+		return false
+	}
+	return math.Abs(value.Value-last.Value) >= steps[name]*(1-1e-9)
+}
+
+// SeriesMoved is the series-moved pass rule of one series, name, which decides whether a report
+// of model requests or the start or end of a turn of a slot holder runs an admission pass: holds
+// and value are what the series reads now, and lastHolds and last the hold and the value it is
+// compared with, those of the last pass that moved it (last nil where no pass took a value of it,
+// and lastHolds false where none took a hold). The series moved where its hold differs from
+// lastHolds, or, for each series but the provider's headroom, where its value moved against last
+// (ValueMoved). It compares with a pass and never with the state before the fact at the same
+// moment, so a crossing that came with no event since that pass moves it. admit's signalsMoved
+// compares with the record's newest entries of each series, which a pass writes where it moved
+// the series so, and the replay of a recorded window, which keeps no record of changes, with the
+// hold and the value its own passes took where they moved the series so.
+func SeriesMoved(name string, holds bool, value Value, lastHolds bool, last *Value) bool {
+	return holds != lastHolds || name != Provider && ValueMoved(name, value, last)
 }
 
 // DeadlineAt is the moment a project's deadline is kept at for a crossing at at: at rounded up to

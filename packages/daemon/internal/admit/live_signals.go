@@ -51,16 +51,6 @@ func (StoreSignalSettings) SignalSwitch(ctx context.Context, tx pgx.Tx, project 
 	return sw, nil
 }
 
-// signalSteps is the step of each series' value entries (S6): a pass records a value of a series
-// where it differs from the last one recorded by at least the step.
-var signalSteps = map[string]float64{
-	signals.Idle:      0.05,
-	signals.Queue:     0.25,
-	signals.Provider:  0.10,
-	signals.Kills:     5,
-	signals.Approvals: 5,
-}
-
 // SeriesReading is one series as the live signals read it at a moment: its value, or why the daemon
 // cannot compute it (Absent, with Value unrecorded), its limit (nil for none), whether it holds
 // admission (only while admission by signals is on), and the next moment after it at which it

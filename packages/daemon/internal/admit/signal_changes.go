@@ -2,7 +2,6 @@ package admit
 
 import (
 	"context"
-	"math"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -73,33 +72,28 @@ func holdsWritten(newest store.SeriesEntries) bool {
 	return newest.Holds != nil && newest.Holds.Value != nil && *newest.Holds.Value == 1
 }
 
-// valueEntryDue says whether series' value qualifies for a value entry against newest, the last one
-// written (S6): the first value of the series, a change between a value and one the daemon cannot
-// compute, or a move of at least the series' step, a difference equal to the step included. A
-// float's difference of a step is read with a margin of a billionth of the step, so a share of 0.35
-// against 0.30, whose difference a float holds as just under 0.05, moves by the step it reads as.
-func valueEntryDue(series SeriesReading, newest store.SeriesEntries) bool {
-	last := newest.Value
-	switch {
-	case last == nil, series.Value.Recorded != (last.Value != nil):
-		return true
-	case !series.Value.Recorded:
-		return false
+// lastValue is the value of newest's value entry, the last one written of a series, as the
+// series-moved rule compares with it (signals.ValueMoved): nil where the record holds none, and
+// unrecorded for an entry of a value the daemon could not compute.
+func lastValue(newest store.SeriesEntries) *signals.Value {
+	switch entry := newest.Value; {
+	case entry == nil:
+		return nil
+	case entry.Value == nil:
+		return &signals.Value{}
+	default:
+		return &signals.Value{Recorded: true, Value: *entry.Value}
 	}
-	return math.Abs(series.Value.Value-*last.Value) >= signalSteps[series.Name]*(1-1e-9)
 }
 
-// signalsMoved is the series-moved pass rule, which decides whether a report of model requests or
-// the edge of a slot holder's turn runs an admission pass: whether reading moved what the last
-// committed pass recorded (newest, the record's newest entries of each series): a series whose
-// hold differs from the hold that pass recorded, or one of the four series beside the provider's
-// headroom whose value qualifies for a value entry against its last written value
-// (valueEntryDue). It compares with the last committed pass and never with the state before the
-// fact at the same moment, so a crossing that came with no event since that pass moves it.
+// signalsMoved is the series-moved pass rule (signals.SeriesMoved), which decides whether a report
+// of model requests or the edge of a slot holder's turn runs an admission pass, applied to each
+// series of reading against newest, the record's newest entries of each series: the hold and the
+// value of the last committed pass that moved it. It says whether any series moved.
 func signalsMoved(reading LiveReading, newest map[string]store.SeriesEntries) bool {
 	for _, series := range reading.Series {
 		last := newest[series.Name]
-		if series.Holds != holdsWritten(last) || series.Name != signals.Provider && valueEntryDue(series, last) {
+		if signals.SeriesMoved(series.Name, series.Holds, series.Value, holdsWritten(last), lastValue(last)) {
 			return true
 		}
 	}
@@ -109,7 +103,7 @@ func signalsMoved(reading LiveReading, newest map[string]store.SeriesEntries) bo
 // passChanges is the entries a pass whose gate read reading writes against newest, the record's
 // newest entries of each series, where moved says the pass gave out or took back a slot (S6): for
 // each series in the order of signals.Names(), its value where its hold changed (once, whatever
-// its step) or where it qualifies by its step (valueEntryDue), the provider's headroom only at a
+// its step) or where it moved by its step (signals.ValueMoved), the provider's headroom only at a
 // pass that moved a slot or changed its hold, and then its hold where it changed. A hold is 0
 // while admission by signals is off and for a value the daemon cannot compute (SeriesReading.Holds).
 // The switch and the limits are written with their change (keepSignalSetting), so a pass writes
@@ -119,7 +113,7 @@ func passChanges(reading LiveReading, moved bool, newest map[string]store.Series
 	for _, series := range reading.Series {
 		last := newest[series.Name]
 		held := series.Holds != holdsWritten(last)
-		if held || valueEntryDue(series, last) && (series.Name != signals.Provider || moved) {
+		if held || signals.ValueMoved(series.Name, series.Value, lastValue(last)) && (series.Name != signals.Provider || moved) {
 			var value *float64
 			if series.Value.Recorded {
 				value = &series.Value.Value

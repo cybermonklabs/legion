@@ -37,6 +37,7 @@ This page uses the words of [Admission and the `legion` label](/legion/legion/co
   Without such a change, a pass would decide what the pass before it decided.
   While the rule is off every hold is 0, so a report runs no pass, and a turn's start or end runs one only where it moves the idle share by its step.
   A turn of an issue that holds no slot runs no pass, since the idle share counts the slot holders alone.
+  `legion replay` runs a turn's pass by the same rule (`signals.SeriesMoved`); [Replaying a recorded window](/legion/legion/replay/#signals-and-signals-backoff) says what it compares with.
 
 - While the rule is on, the daemon keeps one timer for the project, set to the next moment at which a signal with a limit would cross it with no event, as when a kill leaves its hour.
   At that moment the timer fires and runs an admission pass, which can start the issues below P0 that the crossing lets start.

@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
-// changeSeries is one series of the writer's table (signalSteps) as these tests drive it: S6's
+// changeSeries is one series of the writer's table (signals.Steps) as these tests drive it: S6's
 // step of it, and four values a float reads exactly as the test writes them: base, the value last
 // written; atStep, base moved by exactly the step, whose difference from base a float holds just
 // under the step; below, a move of less than the step; and downBelow, atStep moved back by less
@@ -45,18 +45,19 @@ var changeRows = map[string]changeSeries{
 // changeRows, which every row of TestSignalChanges runs over: a series with no row fails here, and
 // so does a row of the writer's of a series the live daemon does not compute.
 func TestSignalChangeInventory(t *testing.T) {
+	steps := signals.Steps()
 	for _, name := range signals.Names() {
 		row, held := changeRows[name]
 		if !held {
 			t.Errorf("the series %s has no row of changeRows", name)
 			continue
 		}
-		if got, set := signalSteps[name]; !set || got != row.step {
+		if got, set := steps[name]; !set || got != row.step {
 			t.Errorf("the writer's step of %s is %v (set %t), want S6's %v", name, got, set, row.step)
 		}
 	}
-	if len(signalSteps) != len(signals.Names()) || len(changeRows) != len(signals.Names()) {
-		t.Errorf("the writer's table holds %d series and changeRows %d, want the %d of signals.Names()", len(signalSteps), len(changeRows), len(signals.Names()))
+	if len(steps) != len(signals.Names()) || len(changeRows) != len(signals.Names()) {
+		t.Errorf("the writer's table holds %d series and changeRows %d, want the %d of signals.Names()", len(steps), len(changeRows), len(signals.Names()))
 	}
 }
 

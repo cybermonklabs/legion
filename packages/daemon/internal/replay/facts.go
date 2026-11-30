@@ -70,6 +70,18 @@ type Settled struct {
 	Issue string
 }
 
+// HolderTurnEdge is the replay's own fact at the start or end of a turn of a slot holder's worker
+// that moves a signal against what the replay's passes took of it (driver.holderTurnEdge): the
+// daemon applies intake.TurnEdge at each such edge, and runs its pass where the series-moved pass
+// rule (signals.SeriesMoved) says a series moved (admit's signalFactMoved). A replay's admission
+// keeps no live signals for that rule to read, so the replay applies the rule itself and this
+// fact where it holds. It carries the holder, and no handler of the chain reads it but admission,
+// whose pass runs as an event's.
+type HolderTurnEdge struct {
+	replayFact
+	Issue string
+}
+
 // HeldSignOff is the replay's own fact when the workflow refuses a sign-off because an issue beneath
 // the parent is still in the workflow (SIGNOFF_CHILD_IN_WORKFLOW; Divergence.HeldSignOffs): the
 // daemon keeps no record of the refusal, so the replay's handler writes it into a table of its own
@@ -255,7 +267,8 @@ var FactSources = map[string]FactSource{
 		"(cybermonklabs/legion#4611), which arrived after every window this tool has recorded, so no record holds a line of it"},
 	"TurnEdge": {Way: FactUnrecorded, From: "the start or end of a turn of a claim on an issue (intake.TurnEdge, which supervision applies " +
 		"from this release on for the idle signal): the replay reads each turn's start and end from the record's supervise lines into its " +
-		"own idle signal (SignalRecord's holders), and injects none until it supplies the signals to the pass"},
+		"own idle signal (SignalRecord's holders), and injects none: at a slot holder's turn edge it applies the series-moved pass rule " +
+		"itself (driver.holderTurnEdge), and runs the pass with its own fact HolderTurnEdge where that rule says a signal moved"},
 	"DispatchDefaultAssignee": {Way: FactUnrecorded, From: "each move of the project's default assignee (Dispatch's settings.project_default_assignee.updated, " +
 		"which the Dispatch durable hears from this release on): the replay reads a window's settings events into its own approvals signal " +
 		"(SignalRecord's readAsks), and injects none until it supplies the signals to the pass"},

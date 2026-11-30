@@ -384,15 +384,18 @@ func TestTheReplaysTicksAreTickPasses(t *testing.T) {
 }
 
 // A tick, a turn's end of the stub and a fact that runs no pass, at a deadline's very instant,
-// leave the deadline as it stands (spec R11, S4), as the daemon's commitDeadline does, by the one
-// rule signals.KeepsDue: each runs before the deadline's own item at one instant (itemQueue), and
-// none of them starts an issue below P0, a tick's pass holding each such start under signals, and
-// a turn's end and a fact that runs no pass starting nothing. On signal-crosses-with-no-event
-// under signals with a limit of 2 kills, the 10:31 tick sets the deadline for 10:40, when 09:40's
-// kill leaves the hour, and it still fires at 10:40 and gives ACME-3 its slot at the deadline's
-// pass: with a tick added at 10:40; with a turn's end of ACME-1's implementer recorded at 10:40
-// under a limit on the idle share too, which computes the deadline again at each turn's start and
-// end (idleMoved) and binds nothing, the window holding no record of it; and with a comment on
+// leave the deadline as it stands (spec R11, S4), as the daemon's do: the tick and the fact by the
+// one rule signals.KeepsDue, as commitDeadline keeps it, and the turn's end, of an issue that holds
+// no slot, by computing nothing. Each runs before the deadline's own item at one instant
+// (itemQueue), and none of them starts an issue below P0, a tick's pass holding each such start
+// under signals, and a turn's end and a fact that runs no pass starting nothing. On
+// signal-crosses-with-no-event under signals with a limit of 2 kills, the 10:31 tick sets the
+// deadline for 10:40, when 09:40's kill leaves the hour, and it still fires at 10:40 and gives
+// ACME-3 its slot at the deadline's pass: with a tick added at 10:40; with a turn's end of ACME-1's
+// implementer recorded at 10:40 under a limit on the idle share too, which binds nothing, the
+// window holding no record of it, ACME-1 holding no slot since the 10:31 tick took it back, so that
+// the edge moves no series and computes nothing (holderTurnEdge; a slot holder's edge there would
+// run an event's pass, the kills' hold having moved since the tick's pass); and with a comment on
 // ACME-4 in Dispatch at 10:40 that replies on an ask the record does not hold, whose fact
 // (intake.DispatchAskReply) writes nothing admission reads and so runs no pass (the pass rule's
 // promoteWritten), which the run must take for a writer that runs none, not for an event's pass,
