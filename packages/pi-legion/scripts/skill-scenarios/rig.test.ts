@@ -2875,8 +2875,7 @@ describe("install_provider_route's two new forms", () => {
 
 describe("rig_omp", () => {
   // Catches: a run on another build of the pin's release than the pin's own, which a pod's own
-  // install can be. Every build of a release prints the same `omp --version`, so a check of it took
-  // the worker image's /opt/omp/bin/omp, an older 18.18.6 build, for 18.18.6-sami.20261128-225428.
+  // install can be. Every build of a release prints the same `omp --version`.
   test("SKILL_SCENARIOS_OMP is refused unless it is bin/omp of the archive the pin names at its digest", () => {
     const release = fakeRelease("#!/bin/sh\necho omp/1.2.3\n", "1.2.3-7");
     const other = freshDir("omp-older-build");
