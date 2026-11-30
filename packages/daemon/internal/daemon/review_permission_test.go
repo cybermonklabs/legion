@@ -35,8 +35,11 @@ import (
 // is not a rate limit), which is logged at error naming the installation, since it holds for every
 // author. A rate limit is returned with the wait GitHub names, so intake waits it out before the
 // review is read again; any other failure is returned too, so intake retries the review rather than
-// applying it with a permission nobody read. The review App's own login, and a review on a pull
-// request the daemon does not record, are answered without a GitHub call.
+// applying it with a permission nobody read. Only an account GitHub names of type User is a person:
+// a bot or an organization with write access decides nothing, since a person's request for changes
+// is the one review that decides a Legion round and an App's token cannot stand in for one. The
+// review App's own login, and a review on a pull request the daemon does not record, are answered
+// without a GitHub call.
 func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
 	t.Parallel()
 	pool := reviewPermissionPool(t)
@@ -48,6 +51,8 @@ func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
 		permission string
 		// answered is the login GitHub's answer names; empty is the review's author.
 		answered string
+		// accountType is the type GitHub's answer gives the account; empty is User.
+		accountType string
 		status   int
 		header   map[string]string
 		// body is GitHub's refusal; empty is "refused".
@@ -61,6 +66,10 @@ func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
 		{name: "an admin", login: "an-admin", permission: "admin", want: true, wantCalls: 1},
 		{name: "a writer", login: "a-writer", permission: "write", want: true, wantCalls: 1},
 		{name: "a writer GitHub names in another case", login: "a-writer", answered: "A-Writer", permission: "write", want: true, wantCalls: 1},
+		{name: "a bot with write access", login: "another-app[bot]", accountType: "Bot", permission: "write",
+			wantLog: "level=INFO msg=\"workflow: the review's author is no account of type User", wantCalls: 1},
+		{name: "an organization with write access", login: "an-org", accountType: "Organization", permission: "admin",
+			wantLog: "level=INFO msg=\"workflow: the review's author is no account of type User", wantCalls: 1},
 		{name: "a reader", login: "a-reader", permission: "read", wantCalls: 1},
 		{name: "an account with no permission", login: "a-stranger", permission: "none", wantCalls: 1},
 		{name: "an answer for another account", login: "copilot-pull-request-reviewer[bot]", answered: "Copilot", permission: "write",
@@ -104,7 +113,11 @@ func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
 				if answered == "" {
 					answered = tc.login
 				}
-				fmt.Fprintf(w, `{"permission":%q,"user":{"login":%q}}`, tc.permission, answered)
+				accountType := tc.accountType
+				if accountType == "" {
+					accountType = "User"
+				}
+				fmt.Fprintf(w, `{"permission":%q,"user":{"login":%q,"type":%q}}`, tc.permission, answered, accountType)
 			}))
 			defer server.Close()
 			var logs bytes.Buffer

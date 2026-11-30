@@ -20,8 +20,8 @@ import (
 )
 
 // workBackEngine is the engine the work-back proofs drive: the review round cap and the hooks
-// each proof configures, and the review App's login, since a review that requests changes is one
-// of the moves back they make.
+// each proof configures, and the review App's login, which every engine of this package is told
+// (testReviewApp).
 func workBackEngine(reviewRoundCap int, hooks ...Hook) *Engine {
 	return New(record.NewStore(), Config{
 		Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: reviewRoundCap,
@@ -69,28 +69,25 @@ func testerFails(t *testing.T, pool *pgxpool.Pool, engine *Engine, round string)
 		HandoffRecord: "test-" + round, HandoffVersion: 1})
 }
 
-// reviewerRequestsChanges is the review App's request for changes at head on a review round the
-// reviewer has completed, which sends the work back from reviewing: the issue stands in reviewing,
-// the reviewer's row holds its completed round, and the review App decides it
-// (reviewAppRequestsChanges).
+// reviewerRequestsChanges is the reviewer's request for changes at head, its verdict sent with its
+// completion of reviewing (workflow's handoff), which ends the round and sends the work back from
+// reviewing.
 func reviewerRequestsChanges(t *testing.T, pool *pgxpool.Pool, engine *Engine, round, head string) {
 	t.Helper()
 	standsIn(t, pool, phase.Reviewing, "needs_review")
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim",
-		HandoffCommit: "review-" + round})
-	reviewAppRequestsChanges(t, pool, engine, round, head)
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim"})
+	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
+		Summary: "the round " + round + " findings", Verdict: "changes", Commit: head, HandoffRecord: "review-" + round, HandoffVersion: 1})
 }
 
-// reviewAppRequestsChanges is the review App's request for changes at head, the half that ends a
-// review round the reviewer has completed, on the reviewer's row as it stands. Its body carries the
-// Legion footer naming the head it read, which is what lets a review-App review decide a round at
-// all (refusesRound).
+// reviewAppRequestsChanges is the reviewer's request for changes at head on a round whose
+// technical review it has completed with no verdict (asksMergeAfterTechnicalReview): its verdict,
+// sent with a completion of reviewing naming a handoff record written since, on the reviewer's row
+// as it stands, ends the round and sends the work back from reviewing.
 func reviewAppRequestsChanges(t *testing.T, pool *pgxpool.Pool, engine *Engine, round, head string) {
 	t.Helper()
-	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-	applyRefusingNothing(t, pool, engine, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42,
-		State: "changes_requested", CommitID: head, HeadSHA: head, Author: testReviewApp,
-		Body: reviewBody("the round "+round+" findings", head)})
+	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
+		Summary: "the round " + round + " findings", Verdict: "changes", Commit: head, HandoffRecord: "review-" + round + "-verdict", HandoffVersion: 1})
 }
 
 // architectMovesBack is the architect's own move of the issue out of accepting, the one phase it
@@ -169,7 +166,7 @@ func asksMergeAfterTechnicalReview(t *testing.T, pool *pgxpool.Pool, engine *Eng
 // kept rises with all of them.
 //
 // Four moves are driven here, each of a different pair: a tester's fail (testing-implementing),
-// the review App's request for changes (reviewing-implementing), the architect's own move back to
+// the reviewer's request for changes (reviewing-implementing), the architect's own move back to
 // the implementer (accepting-implementing) and the architect's move back to the plan
 // (accepting-planning). Each pair's count is read on its own, so a build that kept one number for
 // every move back reads 4 under the first pair and nothing under the others, and a build that
@@ -210,7 +207,7 @@ func TestEveryBackwardMoveIsCountedByItsPair(t *testing.T) {
 		by    string
 	}{
 		{pair: "testing-implementing", count: 1, by: "the tester's fail"},
-		{pair: "reviewing-implementing", count: 1, by: "the review App's request for changes"},
+		{pair: "reviewing-implementing", count: 1, by: "the reviewer's request for changes"},
 		{pair: "accepting-implementing", count: 1, by: "the architect's move back to the implementer"},
 		{pair: "accepting-planning", count: 1, by: "the architect's move back to the plan"},
 	} {
