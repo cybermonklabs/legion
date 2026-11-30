@@ -450,6 +450,12 @@ type routeRow struct {
 	// IDs is what the path's {id} and {block_id} name, which the prefix layer resolves
 	// (resolveIDPrefixes); every route whose pattern carries one names it, and nil means none.
 	IDs *idRoute
+	// Read is the read class of a GET row (readEntry), at every version the row is served in:
+	// every GET row states one in its own row file and no other row states any (readClassRefusals),
+	// so two changes that add rows edit no table in common (dispatch://INFRA-6759). A row that
+	// answers what a route file answers takes that file's class (declaredRead); readNoHistory and
+	// readNoHistoryNoted are the classes the other rows take.
+	Read readEntry
 
 	// BodyLimit is the largest body the route reads, where its Body is a JSON body larger than a
 	// JSON body's own bound; zero takes the bound of its Body (routeRow.bodyLimit). On an
@@ -505,7 +511,8 @@ type apiRoute struct {
 	// header names (linkSuccessor): a route file's Successor, the /api/v2 mount of a routeRow served
 	// in both versions, a test hook's /api/v2/_test path. Zero on every /api/v2 route.
 	Successor successor
-	// Read is the read class of a mounted GET row, or the zero entry on other methods.
+	// Read is the read class of a mounted GET route: its route file's routeDecl.Read, or its row's
+	// own Read (mountRow); the zero entry on other methods. It shadows routeRow.Read.
 	Read readEntry
 	// ResultsScope is true on the routes a results token may call, the route files whose
 	// declaration states it (routeDecl.ResultsScope), and on no other: no routeRow states it, so
@@ -609,7 +616,7 @@ func mountRow(row routeRow) []apiRoute {
 	}
 	routes := make([]apiRoute, 0, len(versions))
 	for _, version := range versions {
-		mounted := apiRoute{routeRow: row, Version: version, columns: true}
+		mounted := apiRoute{routeRow: row, Version: version, columns: true, Read: row.Read}
 		mounted.Pattern = versionPrefix(version) + row.Pattern
 		mounted.BodyLimit = row.bodyLimit()
 		if version == apiV1 {

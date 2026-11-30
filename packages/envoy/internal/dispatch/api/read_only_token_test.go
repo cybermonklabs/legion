@@ -253,10 +253,10 @@ func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 
 // declaredClass is the read class the declarations state for a mounted route: a route file's Read,
 // at its /api/v1 pattern and, for a test hook, at its /api/v2/_test one too, and a routeRow
-// mount's entry of v2ReadClasses. The zero entry, which classes nothing, is a route none states.
+// mount's own row's Read. The zero entry, which classes nothing, is a route none states.
 func declaredClass(route apiRoute) readEntry {
 	if route.columns {
-		return v2ReadClasses()[v2ReadClassKey(route)]
+		return route.routeRow.Read
 	}
 	name := route.Method + " " + route.Pattern
 	for _, declaration := range routeRegistry {
