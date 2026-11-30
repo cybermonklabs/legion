@@ -41,8 +41,9 @@ import (
 // answers or closes something of its own, made just before it through the rig's own server; the
 // answer is a person's no write has recorded, whose node is held as a row another transaction
 // inserted and has not committed. Every other write of a step is the path's first of its table,
-// held as that table. The Keep of an agent's decision, the other half of the name, is driven here
-// once the Decisions read and its Keep land.
+// held as that table. No Keep of an agent's decision, the other half of the name, is driven here:
+// the one keep this tree has, writeDecisionKeep, writes a decision_keeps row and no ask's answer
+// state.
 func TestEveryAskTransitionAndKeepTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

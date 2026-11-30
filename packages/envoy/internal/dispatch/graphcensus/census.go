@@ -452,8 +452,8 @@ func provedSessionOwner(actor string) string {
 // session that once followed an ask still owes its node (recordedSessions), so a person whose
 // answer a reopen took off the row is still the person that answer named: every person an ask's
 // answered_by or decided_by ever named, asserted or retracted since, is read here off the store's
-// own log (answeredHistory). The census's whole reading of the writers the store names, the
-// authors of decisions and readings beside the asks', comes with the decision and reading nodes.
+// own log (answeredHistory). The store holds no decision or reading node, so no author of a
+// decision or a reading is read here.
 var commentPeople = `
 	select distinct user_threads_login(author.login) as login
 	from (

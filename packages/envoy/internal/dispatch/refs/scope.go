@@ -615,9 +615,9 @@ func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (
 // aliased by alias (document_blocks), the newest copied_from tuple from its block node to each ask
 // node, as c.to_id, with that tuple's asserted column, c.asserted: whether it asserts or retracts
 // (graphstore.CurrentTupleRead). So it answers retracted copies too, and each of its two callers,
-// questionMap and DocumentCopiedFrom, keeps only the rows where c.asserted. The cut is not inside
-// the lateral because the newest tuple must be chosen before the asserted test, or a retraction
-// would bring back an older assertion.
+// questionMap and DocumentCopiedFrom, keeps only the rows where c.asserted. The cut is not in
+// CurrentTupleRead's narrow predicate, which filters before distinct on picks the newest tuple:
+// there a retraction would bring back an older assertion.
 func copiedFromTupleJoin(alias string) string {
 	return `cross join lateral (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_id, t.asserted`,
 		`t.from_kind = `+alias+`.node_kind and t.from_id = `+alias+`.node_address and t.kind = '`+graphstore.TupleCopiedFrom+`'
