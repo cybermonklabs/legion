@@ -33,7 +33,7 @@ type ExecOptions struct {
 	Actions map[string]LocalAction
 	// Secret wraps a command that must receive the named secret, so the secret reaches that
 	// child alone; nil when no secret can be handed.
-	Secret func(name string, argv []string) ([]string, error)
+	Secret func(names []string) (wrap, env []string, err error)
 	// Changed is the change's file list, base M to head H, which a workflow's `paths:` reads.
 	Changed []string
 	// Log receives one line as each step starts and ends.

@@ -509,14 +509,12 @@ func (e *executor) script(js *jobState, s *Step, c Contexts, extraEnv map[string
 			res.Status, res.Reason = StepIncomplete, "it needs the secret "+strings.Join(secrets, ", ")+", and this command has no broker to hand it"
 			return stepEffect{outcome: ResultCancelled, reason: res.Reason}
 		}
-		wrap := []string{}
-		for _, name := range secrets {
-			if wrap, err = e.opts.Secret(name, wrap); err != nil {
-				res.Status, res.Reason = StepIncomplete, err.Error()
-				return stepEffect{outcome: ResultCancelled, reason: res.Reason}
-			}
+		wrap, brokerEnv, err := e.opts.Secret(secrets)
+		if err != nil {
+			res.Status, res.Reason = StepIncomplete, err.Error()
+			return stepEffect{outcome: ResultCancelled, reason: res.Reason}
 		}
-		cmd.Wrap = wrap
+		cmd.Wrap, cmd.Env = wrap, append(cmd.Env, brokerEnv...)
 	}
 	e.slots <- struct{}{}
 	e.logf("▶ %s: %s", js.n.display, s.Display())

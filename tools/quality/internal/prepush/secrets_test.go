@@ -1,0 +1,96 @@
+package prepush
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/tools/quality/internal/run"
+)
+
+// fakeBroker is a broker client that hands each secret it is asked for a sentinel and execs the
+// command after --, as agent-secrets does: `<broker> NAME... -- <command>`.
+func fakeBroker(t *testing.T, sentinel string) string {
+	t.Helper()
+	dir := t.TempDir()
+	script := "#!/bin/sh\nwhile [ \"$1\" != -- ]; do export \"$1=" + sentinel + "\"; shift; done\nshift\n" +
+		"[ -n \"$AGENT_SECRETS_URL\" ] || { echo 'the broker client got no AGENT_SECRETS_URL' >&2; exit 9; }\nexec \"$@\"\n"
+	path := filepath.Join(dir, "agent-secrets")
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestPrivateTermsReachOnlyPrivateStep(t *testing.T) {
+	const sentinel = "sentinel-term-4e1f"
+	// An accidental value in this process's own environment reaches no step.
+	t.Setenv("PRIVATE_NAME_TERMS", "leaked-parent-value")
+	workflow := routerWorkflow + `  lint:
+    needs: changes
+    uses: ./.github/workflows/lint.yaml
+    secrets:
+      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+`
+	lint := `on:
+  workflow_call:
+    secrets:
+      PRIVATE_NAME_TERMS:
+        required: false
+jobs:
+  lint:
+    runs-on: x
+    steps:
+      # prepush: prepare
+      - name: Install
+        run: test -z "${PRIVATE_NAME_TERMS:-}" && test -z "${AGENT_SECRETS_URL:-}"
+      # prepush: check
+      - name: Dependency code
+        run: test -z "${PRIVATE_NAME_TERMS:-}"
+  private-names:
+    runs-on: x
+    steps:
+      # prepush: check
+      - name: Private names
+        env:
+          PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+        run: |
+          test "$(printf %s "$PRIVATE_NAME_TERMS" | sha256sum | cut -d' ' -f1)" = "` + digestOf(sentinel) + `"
+          test -z "${AGENT_SECRETS_URL:-}"
+      # prepush: check
+      - name: Sibling
+        run: test -z "${PRIVATE_NAME_TERMS:-}"
+`
+	root, plan := fixture(t, map[string]string{".github/workflows/ci.yaml": workflow, ".github/workflows/lint.yaml": lint})
+	secrets := BrokerSecrets(fakeBroker(t, sentinel), []string{"AGENT_SECRETS_URL=https://broker.example.invalid"})
+	res := executeWith(t, root, plan, map[string]string{"fast": "true", "slow": "false"}, func(o *run.ExecOptions, c *run.Contexts) {
+		o.Secret = secrets
+		c.Secrets = map[string]string{"PRIVATE_NAME_TERMS": ""}
+	})
+	for _, name := range []string{"Install", "Dependency code", "Private names", "Sibling"} {
+		if r := result(t, res, name); r.Status != run.StepPassed {
+			t.Errorf("%s is %+v", name, r)
+		}
+	}
+	for _, r := range res.Steps {
+		if strings.Contains(r.Command, sentinel) {
+			t.Fatalf("%s's recorded command holds the secret", r.Name)
+		}
+	}
+	if res.Verdict != run.StepPassed {
+		t.Fatalf("verdict %s: %v", res.Verdict, res.Reasons)
+	}
+	// Without a broker the private step is incomplete, never run with an empty list.
+	res = executeWith(t, root, plan, map[string]string{"fast": "true", "slow": "false"}, nil)
+	if r := result(t, res, "Private names"); r.Status != run.StepIncomplete || !strings.Contains(r.Reason, "PRIVATE_NAME_TERMS") {
+		t.Fatalf("with no broker the private step is %+v", r)
+	}
+}
+
+func digestOf(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}

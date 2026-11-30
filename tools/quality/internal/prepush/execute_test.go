@@ -49,6 +49,17 @@ func fixture(t *testing.T, files map[string]string) (string, run.CIPlan) {
 // execute runs plan over a pull request with labels, the stand-in filter answering verdicts.
 func execute(t *testing.T, root string, plan run.CIPlan, verdicts map[string]string, labels []string, jobs int) run.CIResult {
 	t.Helper()
+	return executeAs(t, root, plan, verdicts, labels, jobs, nil)
+}
+
+// executeWith is execute with no label and two slots, its options and contexts changed by mod.
+func executeWith(t *testing.T, root string, plan run.CIPlan, verdicts map[string]string, mod func(*run.ExecOptions, *run.Contexts)) run.CIResult {
+	t.Helper()
+	return executeAs(t, root, plan, verdicts, nil, 2, mod)
+}
+
+func executeAs(t *testing.T, root string, plan run.CIPlan, verdicts map[string]string, labels []string, jobs int, mod func(*run.ExecOptions, *run.Contexts)) run.CIResult {
+	t.Helper()
 	var labelList []any
 	for _, l := range labels {
 		labelList = append(labelList, map[string]any{"name": l})
@@ -88,6 +99,9 @@ func execute(t *testing.T, root string, plan run.CIPlan, verdicts map[string]str
 				return run.ActionEffect{Outputs: outs}, nil
 			},
 		},
+	}
+	if mod != nil {
+		mod(&opts, &sel.Contexts)
 	}
 	res, err := run.ExecuteCI(context.Background(), plan, sel, opts)
 	if err != nil {
