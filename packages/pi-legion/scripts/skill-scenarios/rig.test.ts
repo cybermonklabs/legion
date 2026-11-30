@@ -1451,15 +1451,13 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
 
   // The judges' image, pulled once for the file, by rig.sh's own pull and its three tries
   // (`rig.sh judge-image`), so that a failed pull names itself here and no row waits for it. The
-  // first row paid for it alone: 119,329.07 ms in job 134109871047 of #4267's pull-request run
-  // 44097039395 (2026-11-17T15:00:12Z), the slowest; over the 1,341 green pi-legion jobs of main's
-  // merge-group and push runs, 2026-10-29T12:58Z to 2026-11-17T16:22Z, it took at most 15,772.79
-  // ms (job 126587011431, push run 41833651040), and no other judge-omp row took more than
-  // 3,342.44 ms (job 126217454413, push run 41722033995). So this hook has a guard of its own: each
-  // Docker call of the pull has JUDGE_IMAGE_CALL's bound, at least twice the slowest pull CI read,
-  // which a row's own Docker bound (JUDGE_DOCKER_CALL) would refuse, and the hook waits for the
-  // pull's whole bound (JUDGE_IMAGE). Its one line of output is the pull's time, so each CI log
-  // records one more reading. A host that skips the rows skips the pull.
+  // first row paid for it alone: 119,329.07 ms in the slowest pull-request run CI read; over the
+  // 1,341 green pi-legion jobs of main's merge-group and push runs over three weeks it took at
+  // most 15,772.79 ms, and no other judge-omp row took more than 3,342.44 ms. So this hook has a
+  // guard of its own: each Docker call of the pull has JUDGE_IMAGE_CALL's bound, at least twice the
+  // slowest pull CI read, which a row's own Docker bound (JUDGE_DOCKER_CALL) would refuse, and the
+  // hook waits for the pull's whole bound (JUDGE_IMAGE). Its one line of output is the pull's time,
+  // so each CI log records one more reading. A host that skips the rows skips the pull.
   beforeAll(() => {
     if (skip) return;
     const start = performance.now();

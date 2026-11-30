@@ -17,6 +17,7 @@ import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
+import { hits, processChannel, type Term, unknowns } from "./visible-world";
 
 // Each row runs visible-world.ts as a process of its own, and the view rows walk a real bubblewrap
 // view: each test and hook gets the limit test-limit.ts computes from the bounds of what they wait
@@ -36,6 +37,8 @@ const works = {
   live: temporaryDirectory("visible-world-live", { real: true }),
   unread: temporaryDirectory("visible-world-unread", { real: true }),
   bound: temporaryDirectory("visible-world-bound", { real: true }),
+  liveBound: temporaryDirectory("visible-world-live-bound", { real: true }),
+  procs: temporaryDirectory("visible-world-procs", { real: true }),
 };
 
 // The view rows walk a real bubblewrap view, which needs bwrap and a user namespace it may make
@@ -340,11 +343,11 @@ test.skipIf(withoutBwrap)(
   }
 );
 
-// Catches: a walk that counts a file it cannot read and one too large to read and answers clean
-// all the same, and a static run that says nothing of the run's Dispatch database, whose bytes it
-// never reads.
+// Catches: a walk that counts a file it cannot read, one too large to read, a directory it cannot
+// list and a repository whose log it cannot read, and answers clean all the same, and a static run
+// that says nothing of the run's Dispatch database, whose bytes it never reads.
 test.skipIf(asRoot)(
-  "a file the walk cannot read, one over 64 MiB and the Dispatch database are UNKNOWN",
+  "a file the walk cannot read, one over 64 MiB, a directory it cannot list, a log it cannot read and the Dispatch database are UNKNOWN",
   () => {
     const run = runIn(works.unread, { "cwd/locked.txt": "x\n" });
     const locked = path.join(run, "cwd", "locked.txt");
@@ -352,9 +355,19 @@ test.skipIf(asRoot)(
     const big = path.join(run, "cwd", "big.bin");
     writeFileSync(big, "");
     truncateSync(big, 65 * 1024 * 1024);
+    const sealed = path.join(run, "cwd", "sealed");
+    mkdirSync(sealed);
+    chmodSync(sealed, 0o000);
+    // A repository whose HEAD names an object it does not hold: `git log --all` fails on it.
+    const broken = path.join(run, "cwd", "broken");
+    mkdirSync(path.join(broken, "objects"), { recursive: true });
+    mkdirSync(path.join(broken, "refs", "heads"), { recursive: true });
+    writeFileSync(path.join(broken, "HEAD"), `${"1234567890".repeat(4)}\n`);
     const { code, out } = search(run);
     expect(out).toContain(`UNKNOWN tree: cannot read ${locked}`);
     expect(out).toContain(`UNKNOWN tree: ${big} is over 64 MiB`);
+    expect(out).toContain(`UNKNOWN tree: cannot list ${sealed}`);
+    expect(out).toContain(`UNKNOWN git: cannot read the log or the refs of ${broken}`);
     expect(out).toContain(
       "UNKNOWN dispatch: the run's Dispatch database is read only with --live: run --live while its agent runs"
     );
@@ -386,3 +399,98 @@ test.skipIf(withoutBwrap)(
     expect(code).toBe(3);
   }
 );
+
+// Catches: a --live run that answers clean on the binds of the label's profile and of the batch's
+// services, whose bytes no channel reads in either mode: a bound key file can hold a label, and
+// only a static run named it.
+test.skipIf(withoutBwrap)(
+  "a --live run names the places the view binds under the label's profile as UNKNOWN too",
+  async () => {
+    const run = runIn(works.liveBound, { "tmp/keep": "x\n" });
+    const key = path.join(
+      realpathSync(path.join(works.liveBound, "maps", "profiles", "ablate-head")),
+      "key"
+    );
+    mkdirSync(key, { recursive: true });
+    writeFileSync(path.join(key, "hawk-token.calls"), "ablate-head\n");
+    viewFile(works.liveBound, run, [key]);
+    const statics = search(run);
+    expect(statics.out).toContain(`UNKNOWN view: the view binds ${key}`);
+    const sandbox = Bun.spawn(
+      [
+        "setsid",
+        "env",
+        "-i",
+        `PATH=${process.env.PATH ?? ""}`,
+        "bwrap",
+        ...viewArgs(run, [key]),
+        "--bind",
+        path.join(run, "tmp"),
+        "/tmp",
+        "--tmpfs",
+        "/var/tmp",
+        "--tmpfs",
+        "/dev/shm",
+        "--",
+        "env",
+        "-i",
+        `SKILL_SCENARIO_RUN=${run}`,
+        "bash",
+        "-c",
+        "exec -a omp sleep 120",
+      ],
+      { stdin: "ignore", stdout: "ignore", stderr: "pipe" }
+    );
+    try {
+      const marker = `SKILL_SCENARIO_RUN=${run}\0`;
+      await until(`a process of the sandbox to carry SKILL_SCENARIO_RUN=${run}`, () => {
+        if (sandbox.exitCode !== null)
+          throw new Error(`the sandbox exited ${sandbox.exitCode} before it ran its command`);
+        return readdirSync("/proc").some((pid) => {
+          if (!/^\d+$/.test(pid)) return false;
+          try {
+            return (
+              readFileSync(`/proc/${pid}/environ`).toString("latin1").includes(marker) &&
+              readFileSync(`/proc/${pid}/cmdline`, "latin1").includes("omp")
+            );
+          } catch {
+            return false;
+          }
+        });
+      });
+      const live = search(run, "--live");
+      expect(live.out).toContain(`UNKNOWN view: the view binds ${key}`);
+      expect(live.code).toBe(3);
+    } finally {
+      killGroup(sandbox);
+    }
+  }
+);
+
+// Catches: a process whose environment carried the run's marker when the channel listed it, but
+// whose command line (or a second read of its environment) then cannot be read, only counted, so
+// the run answers clean on a process it never read whole. The /proc here is a directory of the
+// row's own: process 4242 carries the marker and has no cmdline, and 4343 carries none.
+test("a process of the run whose command line cannot be read is UNKNOWN, and its environment is still searched", () => {
+  const procs = works.procs;
+  const marker = "SKILL_SCENARIO_RUN=/w/runs/0123456789abcdef\0";
+  mkdirSync(path.join(procs, "4242"), { recursive: true });
+  writeFileSync(path.join(procs, "4242", "environ"), `${marker}SKILL_SCENARIO_LABEL=ablate-head\0`);
+  mkdirSync(path.join(procs, "4343"), { recursive: true });
+  writeFileSync(path.join(procs, "4343", "environ"), "HOME=/x\0");
+  writeFileSync(path.join(procs, "4343", "cmdline"), "sleep\0");
+  const label: Term = {
+    kind: "label",
+    own: true,
+    pattern: /ablate-head/g,
+    text: "ablate-head",
+    literals: ["ablate-head"],
+  };
+  expect(processChannel(procs, marker, [label])).toEqual(["4242"]);
+  expect(hits.map((hit) => `${hit.channel}\t${hit.where}\t${hit.text}`)).toContain(
+    "process\tpid 4242 environ\tablate-head"
+  );
+  expect(unknowns.filter((why) => why.startsWith("process:"))).toEqual([
+    expect.stringContaining(`process: cannot read ${procs}/4242/cmdline`),
+  ]);
+});

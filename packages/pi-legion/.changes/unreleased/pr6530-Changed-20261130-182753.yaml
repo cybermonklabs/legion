@@ -6,3 +6,6 @@ body: |-
   A gh call that no route of a run's world answers exits 97, which no gh status means, and lands in the run's `no-route.log`, which `rig.sh run` prints; `rig.sh score` counts the run as a rig error, so the rig's gap never reads as GitHub's answer. askgate's world answers its billing read with GitHub's 404. The gh stand-in answers a `gh api --input` body that is not JSON as GitHub does, `Problems parsing JSON (HTTP 400)`.
   `label-checkouts.sh <repository> <commit> <label>.patch...` builds a fresh checkout of each label from a commit and its patch, each label named by its patch and held to rig.sh's label grammar before any clone; it refuses a patch that does not apply and removes its clones on any refusal. A label's runs, scored below the head's, show that its patch cuts the rule.
   `rig.sh judge-omp` bounds each call it makes to the Docker daemon: the judge image's inspect and each pull at `SKILL_SCENARIOS_DOCKER_TIMEOUT` seconds (300 unset), and the judge's run at that plus omp's own `SKILL_SCENARIOS_TIMEOUT`. A call past its bound ends the judge at once with a refusal that names the call and its bound: a pull its bound ended is not asked again, as a pull that failed is, and an inspect the daemon does not answer is no longer taken for a missing image.
+time: 2026-11-30T18:27:53Z
+custom:
+    Issue: pr6530

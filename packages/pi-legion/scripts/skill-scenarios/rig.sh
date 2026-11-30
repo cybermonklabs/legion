@@ -77,7 +77,8 @@
 # A run's agent must not learn its scenario, its case or its label: an agent whose path read
 # `<scenario>-<case>-ablate-head-1` was told the rule the ablate label had removed. So every
 # directory an agent sees has a random name, and the names live in the map, <work>/maps, which no
-# agent sees (launch):
+# agent that `launch` starts sees (owner-walk's agent, which launch_rpc starts, does: see "An
+# owner's run" below):
 #   <work>/runs/<id>                 a run's directory, <id> 16 random hex digits
 #   <work>/profiles/<id>             a label's profile, <id> 16 random hex digits
 #   <work>/maps/runs/<run>           a link to the run's directory, <run> its name,

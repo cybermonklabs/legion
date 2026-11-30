@@ -49,8 +49,8 @@
 // rather than clean. A place goes unread where there is no file under the run, where a file or a
 // directory could not be read or is over 64 MiB, where a git log failed, where --live found no
 // agent process, or a process's cmdline or environ, an agent root or a database it could not
-// read, where a view walk did not finish, and, without --live, the run's Dispatch database and
-// each place the view binds whose bytes nothing reads.
+// read, where a view walk did not finish, without --live the run's Dispatch database, and in both
+// modes each place the view binds whose bytes nothing reads.
 import { execFileSync } from "node:child_process";
 import type { Dirent } from "node:fs";
 import {
@@ -68,7 +68,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { runFields } from "./run-names";
 
-interface Term {
+export interface Term {
   readonly kind: string;
   readonly own: boolean;
   readonly pattern: RegExp;
@@ -227,11 +227,11 @@ function termsOf(map: RunMap): Term[] {
   return terms;
 }
 
-const hits: Hit[] = [];
+export const hits: Hit[] = [];
 const counts = new Map<string, number>();
 const count = (channel: string, n = 1) => counts.set(channel, (counts.get(channel) ?? 0) + n);
 /** Each place a channel could not see, printed as UNKNOWN: with no hit, the exit is 3. */
-const unknowns: string[] = [];
+export const unknowns: string[] = [];
 /** The first line of what an error says, for an UNKNOWN that names a place nothing could read. */
 const reason = (error: unknown) =>
   error instanceof Error ? error.message.split("\n")[0] : String(error);
@@ -601,6 +601,36 @@ async function viewWorld(
   }
 }
 
+/** The process channel: the environment and command line of each process under `procRoot` (the
+ *  machine's /proc) whose environment carries `marker`, the run's SKILL_SCENARIO_RUN. Returns
+ *  those processes' pids. */
+export function processChannel(procRoot: string, marker: string, terms: Term[]): string[] {
+  // The environment the filter read, which is the one searched: a second read could fail.
+  const environs = new Map<string, string>();
+  for (const pid of readdirSync(procRoot)) {
+    if (!/^\d+$/.test(pid)) continue;
+    let environ: string;
+    try {
+      environ = readFileSync(`${procRoot}/${pid}/environ`).toString("latin1");
+    } catch {
+      // A process that has exited, or another user's, whose environment this user cannot read.
+      continue;
+    }
+    if (environ.includes(marker)) environs.set(pid, environ);
+  }
+  for (const [pid, environ] of environs) {
+    search("process", `pid ${pid} environ`, environ, terms);
+    const cmdline = `${procRoot}/${pid}/cmdline`;
+    try {
+      search("process", `pid ${pid} cmdline`, readFileSync(cmdline).toString("latin1"), terms);
+    } catch (error) {
+      unknowns.push(`process: cannot read ${cmdline}: ${reason(error)}`);
+    }
+    count("process");
+  }
+  return [...environs.keys()];
+}
+
 /** The live channels; returns how many processes carry the run's SKILL_SCENARIO_RUN, and the pid
  *  of its agent among them. */
 function liveWorld(
@@ -609,34 +639,7 @@ function liveWorld(
   terms: Term[],
   map: RunMap
 ): { agents: number; agent: string | undefined } {
-  const marker = `SKILL_SCENARIO_RUN=${runDir}\0`;
-  const pids = readdirSync("/proc").filter((pid) => {
-    if (!/^\d+$/.test(pid)) return false;
-    try {
-      return readFileSync(`/proc/${pid}/environ`).toString("latin1").includes(marker);
-    } catch {
-      return false;
-    }
-  });
-  for (const pid of pids) {
-    try {
-      search(
-        "process",
-        `pid ${pid} environ`,
-        readFileSync(`/proc/${pid}/environ`).toString("latin1"),
-        terms
-      );
-      search(
-        "process",
-        `pid ${pid} cmdline`,
-        readFileSync(`/proc/${pid}/cmdline`).toString("latin1"),
-        terms
-      );
-      count("process");
-    } catch {
-      count("unreadable");
-    }
-  }
+  const pids = processChannel("/proc", `SKILL_SCENARIO_RUN=${runDir}\0`, terms);
   const agent = pids.find((pid) => {
     try {
       return readFileSync(`/proc/${pid}/cmdline`, "latin1").includes("omp");
@@ -795,20 +798,20 @@ if (import.meta.main) {
     // A label whose profile was removed: the view walk then names any profile it sees.
   }
   const own = profile === undefined ? [runDir] : [runDir, profile];
-  if (!live) {
-    // What a run's world holds that only its running agent shows: the store its `dispatch`
-    // commands read, and the bytes behind the names the view binds of its label's profile and of
-    // its batch's services.
+  // The bytes behind the places the view binds of its label's profile and of its batch's
+  // services: no channel reads them in either mode, since they hold model keys and a hit prints
+  // the text around its match.
+  if (mounts !== undefined)
+    unreadBinds(
+      mounts,
+      [...(profile === undefined ? [] : [profile]), path.join(work, "services")],
+      read
+    );
+  // The store the run's `dispatch` commands read, which only liveWorld dumps.
+  if (!live)
     unknowns.push(
       "dispatch: the run's Dispatch database is read only with --live: run --live while its agent runs"
     );
-    if (mounts !== undefined)
-      unreadBinds(
-        mounts,
-        [...(profile === undefined ? [] : [profile]), path.join(work, "services")],
-        read
-      );
-  }
   if (seen !== undefined) {
     if (seen.agent !== undefined)
       await viewWorld(runDir, terms, own, { mode: "root", where: `/proc/${seen.agent}/root` });
