@@ -1414,12 +1414,15 @@ case, and holds the instrument to reporting the one and not the other.
 360 and 1280 px, and each issue tab whole inside its list and the viewport.
 `e2e/inbox-approval-layout.stub.e2e.ts` reads every frame of an approval the Inbox opens, at 360
 and 1440 px, from its loading skeleton to its document's text, and fails on a frame whose content
-is shorter than one before it: a reader's place in it never moves (point 6). A row fails on every
-breach a reading finds, each named by the locator the row prints (for a page that scrolls
-sideways, that of the deepest element past the viewport), on a group the route must mark and the
-page does not, and on a page whose own region drew fewer than 100 elements (or the route's own
-`minElements`). Nothing lets a breach through: a page that breaks the rule is fixed in the change
-that finds it. `e2e/__tests__/layout-routes.test.ts` holds the routes to every reviewed page.
+is shorter than one before it: a reader's place in it never moves (point 6). It then resizes the
+window and the reading column, fails where either step changed no height of the box, and fails on
+any `error` event the window takes, as a `ResizeObserver` that resizes what it watches can raise.
+A row fails on every breach a reading finds, each named by the locator the row prints (for a page
+that scrolls sideways, that of the deepest element past the viewport), on a group the route must
+mark and the page does not, and on a page whose own region drew fewer than 100 elements (or the
+route's own `minElements`). Nothing lets a breach through: a page that breaks the rule is fixed in
+the change that finds it. `e2e/__tests__/layout-routes.test.ts` holds the routes to every reviewed
+page.
 
 Point 5 of the layout rule in `web/src/AGENTS.md` sends a header's other properties into Details,
 removes one the page already shows at every width outside a closed disclosure, and leaves a

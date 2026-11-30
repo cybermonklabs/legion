@@ -628,10 +628,16 @@ export async function seedLayoutStress({
   // Verification document, whose state names both ("Awaiting approval of spec.md v1 and
   // verification.md v1"). On an issue of its own with no priority, so its row lists under the
   // Inbox's last band and the review corpus's blocking ask stays the row the wide layout opens on.
+  // The spec runs to paragraphs, as an approved spec does, so the document under the question
+  // takes more lines in a narrower column: a resize of the open request changes its height.
   const approvalIssue = await createIssue({
     force: true,
     project: review.project,
-    spec: "The layout rule holds on every page a reader opens at a phone's width.",
+    spec: [
+      prose("The layout rule holds on every page a reader opens at a phone's width", 600),
+      prose("Every row either wraps its groups whole or shortens the one title it holds", 600),
+      prose("Nothing moves for a state the reader cannot see or set", 600),
+    ].join("\n\n"),
     title: prose("The layout rule's spec and its checks, for the reader's approval", 110),
   });
   await createIssueArtifact(approvalIssue.key, {

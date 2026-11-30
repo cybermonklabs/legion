@@ -158,51 +158,78 @@ function useMarkedBlocks(content: RefObject<HTMLDivElement | null>): boolean {
 }
 
 /**
- * Holds `box` to the tallest it has been, so nothing above a reader's place in the column moves
- * while a read of what the box draws is out (point 6 of "Layout", `web/src/AGENTS.md`). An
- * approval's box draws its loading skeleton, then the document's own loading line, then the
- * document, and each of those is shorter than the one before it on some document: a reader at
- * the foot of a long question was pulled up at every step.
+ * The box under an approval's question, held to the tallest it has drawn, so nothing above a
+ * reader's place in the column moves while a read of what it draws is out (point 6 of "Layout",
+ * `web/src/AGENTS.md`). The box draws its loading skeleton, then the document's own loading line,
+ * then the document, and each is shorter than another on some document: a reader at the foot of
+ * a long question was pulled up at every step.
  *
- * The floor is measured rather than named, so no height is written down twice. It holds only at
- * one width: a box the reader makes wider or narrower reflows freely, since the width is the
- * reader's to set, and the floor starts again from what it then draws. It is let go too at
- * `settles`: for an approval that is the request itself, so the box holds its tallest for as
- * long as the reader is on one request, and the next one starts afresh. A later version of the
- * same document that draws shorter than the one before it therefore leaves blank space under it
- * until the reader opens another request: that is the cost of never pulling a reader up while a
- * read they cannot see is out. The write is the observer's own, so a box that grows costs no
- * render.
+ * The box holds one block, what it draws. The observer watches that block, whose height is what
+ * the box draws without its floor, so no floor is cleared to be measured. A floor raised to what
+ * the block draws changes no size, since the box already stands that tall, so it is written at
+ * once, inside the notification: nothing can lay out a shorter box, nor clamp the column's scroll
+ * to one, before it lands. A floor lowered - only after a width the reader set - shrinks the box,
+ * which can take the column's scrollbar away and widen the watched block; written inside the
+ * notification, that change can end the browser's observer loop with an error on the window, so
+ * it is written on the next frame, and a newer reading of the block replaces it. The floor is
+ * measured rather than named, so no height is written down twice. It holds at one width: a width
+ * the reader sets reflows the block freely, and the floor starts again from what the block draws
+ * there. It holds for one request (`per`), and the next request starts afresh: a later version of
+ * the same document that draws shorter than the one before it leaves blank space under it until
+ * the reader opens another request, which is the cost of never pulling a reader up while a read
+ * they cannot see is out.
+ *
+ * The observer starts when the box mounts and stops when it unmounts or `per` changes, through
+ * the box's own ref, so a box that mounts late - after a document read that failed is read again
+ * - is held as one that mounted first is.
  */
-function useFloorHeld(box: RefObject<HTMLElement | null>, settles: unknown): void {
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `settles` is what lets the floor go, and the effect reads nothing of it.
-  useEffect(() => {
-    const held = box.current;
-    if (held === null) {
-      return;
-    }
-    held.style.minHeight = "";
-    let tallest = 0;
-    let width = held.getBoundingClientRect().width;
-    const watching = new ResizeObserver(() => {
-      const now = held.getBoundingClientRect().width;
-      if (now !== width) {
-        width = now;
-        tallest = 0;
-        held.style.minHeight = "";
+function FloorHeld({ children, per }: { children: ReactNode; per: string }): ReactNode {
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `per` is what starts the floor afresh, and the ref reads nothing of it.
+  const hold = useCallback(
+    (box: HTMLDivElement | null) => {
+      const drawn = box?.firstElementChild;
+      if (box === null || drawn === null || drawn === undefined) {
+        return;
       }
-      const height = held.getBoundingClientRect().height;
-      if (height > tallest) {
-        tallest = height;
-        held.style.minHeight = `${tallest}px`;
-      }
-    });
-    watching.observe(held);
-    return () => {
-      watching.disconnect();
-      held.style.minHeight = "";
-    };
-  }, [box, settles]);
+      /** The tallest the block has drawn at its present width. */
+      let held = 0;
+      /** The floor written on the box. */
+      let written = 0;
+      let width = 0;
+      let lowering = 0;
+      const write = (floor: number) => {
+        written = floor;
+        box.style.minHeight = `${floor}px`;
+      };
+      const watching = new ResizeObserver(() => {
+        const size = drawn.getBoundingClientRect();
+        if (size.width !== width) {
+          width = size.width;
+          held = 0;
+        }
+        held = Math.max(held, size.height);
+        cancelAnimationFrame(lowering);
+        if (held >= written) {
+          write(held);
+        } else {
+          const floor = held;
+          lowering = requestAnimationFrame(() => write(floor));
+        }
+      });
+      watching.observe(drawn);
+      return () => {
+        cancelAnimationFrame(lowering);
+        watching.disconnect();
+        box.style.minHeight = "";
+      };
+    },
+    [per]
+  );
+  return (
+    <div className="min-w-0" ref={hold}>
+      <div>{children}</div>
+    </div>
+  );
 }
 
 /** An approval request: the document's latest version - the version Approve approves - with
@@ -218,8 +245,6 @@ function ApprovalBody({
 }: PaneFlowProps & { approval: AskApproval; artifactId: string }): ReactNode {
   const scroller = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  /** The box under the request's question, which holds the skeleton and then the document. */
-  const below = useRef<HTMLDivElement>(null);
   /** Where "Next change" stands in the marked blocks, and the question it stands in: another
    *  question is read from its first marked block, not from where the last one was left. */
   const nextChangeAt = useRef({ askId: ask.id, at: 0 });
@@ -319,10 +344,6 @@ function ApprovalBody({
    *  the question all the same. A version the column could not read, and a document it could
    *  not read, each hold no text and write nothing, which leaves the reader where they were. */
   const opened = isText(versionQuery.data) ? ask.id : undefined;
-  // What the box under the question draws changes with each read that lands - the skeleton, the
-  // version view before its editor paints, the document - and each is shorter than another on
-  // some document, so the floor is held for as long as the reader is on this request.
-  useFloorHeld(below, ask.id);
   // One hold for each request, which is what `[ask.id]` is here for: the reader who moved this
   // column has moved it for the request they moved it in, and the next request is placed.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the request is what this effect is of; the hold it arms reads only the scroller's ref.
@@ -411,12 +432,12 @@ function ApprovalBody({
       (approvedVersion !== undefined && baselineQuery.isPending);
     // The question stands while the skeleton does: it is the pane's alone to draw, and waits
     // on none of the document's reads. On a phone the request's state comes with the document,
-    // under the question. Below the question stands one box whose floor `useFloorHeld` keeps:
-    // what the box draws changes as the reads land, and the box never grows shorter for it.
+    // under the question. Below the question stands one box, `FloorHeld`: what it draws changes
+    // as the reads land, and it never grows shorter for that while the reader is on the request.
     return (
       <>
         {question}
-        <div className="min-w-0" ref={below}>
+        <FloorHeld per={ask.id}>
           {opening ? (
             <LoadingSkeleton label={`Opening ${approval.name}`} />
           ) : (
@@ -448,7 +469,7 @@ function ApprovalBody({
               />
             </>
           )}
-        </div>
+        </FloorHeld>
       </>
     );
   };
