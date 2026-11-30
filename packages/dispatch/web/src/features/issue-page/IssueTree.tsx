@@ -24,6 +24,7 @@ import { ChangeDraftsProvider } from "./DecisionActions";
 import type { RowSlices } from "./drawn-in-slices";
 import { EditAtPressContext, EditedRowContext } from "./edited-row";
 import { type FocusedNode, useSetFocusedNode } from "./focused-node";
+import { useFoldHeightHold } from "./fold-height-hold";
 import { createHeld, type Held } from "./held-value";
 import { bringOnScreen, FOOT_HEIGHT_PROPERTY, IDENTITY_HEIGHT_PROPERTY } from "./identity-block";
 import { pathToTarget } from "./issue-address";
@@ -317,6 +318,10 @@ export function IssueTree({
   // The reader, whose own new words a write from the line takes them to.
   const reader = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
   const body = useRef<HTMLDivElement | null>(null);
+  // The outline, rows and all, which a fold made while rows below are still to come holds as tall
+  // as it stood (`fold-height-hold.ts`).
+  const outlineBox = useRef<HTMLDivElement | null>(null);
+  const holdHeight = useFoldHeightHold(outlineBox, body);
   const crumbLine = useRef<HTMLParagraphElement | null>(null);
   // The failed reads' lines over the tree, and the one whose Retry the page opens on where no
   // question that waits on the reader is drawn (`opening`): the asks', which bring the questions
@@ -554,19 +559,25 @@ export function IssueTree({
   // What the twisty, the arrow keys and `o` do to one row, by its key: the reader's fold, which
   // lasts for the load and leaves every other row of the node as it was (`tree-fold.ts`'s
   // `withFold`).
-  const unfold = useCallback((row: string, open: boolean) => {
-    setOpened((held) => withFold(held, row, open));
-    // A fold of a row the address's path holds open lets that row, and the path below it, go of
-    // the hold for this following, so the fold is drawn.
-    const { landing, places } = pathHold.current;
-    const at = open ? -1 : places.indexOf(row);
-    if (at !== -1) {
-      setReleased((held) => ({
-        landing,
-        places: new Set([...(held.landing === landing ? held.places : []), ...places.slice(at)]),
-      }));
-    }
-  }, []);
+  const unfold = useCallback(
+    (row: string, open: boolean) => {
+      // Before the fold's commit: while rows below are still to come, the outline keeps its
+      // height through the fold, so the window is not pulled up and the next slice moves nothing.
+      if (!open) holdHeight();
+      setOpened((held) => withFold(held, row, open));
+      // A fold of a row the address's path holds open lets that row, and the path below it, go
+      // of the hold for this following, so the fold is drawn.
+      const { landing, places } = pathHold.current;
+      const at = open ? -1 : places.indexOf(row);
+      if (at !== -1) {
+        setReleased((held) => ({
+          landing,
+          places: new Set([...(held.landing === landing ? held.places : []), ...places.slice(at)]),
+        }));
+      }
+    },
+    [holdHeight]
+  );
   // What every row calls as the focus comes into it, and as its fold control is pressed, each
   // with the row's key: one function of each for every row, so a render of the tree hands no
   // row a new one (`NodeRow`'s `memo`).
@@ -1347,7 +1358,7 @@ export function IssueTree({
   ].filter((key): key is string => key !== undefined);
 
   const outline = (
-    <div className="mb-3 flex min-w-0 flex-col">
+    <div className="mb-3 flex min-w-0 flex-col" ref={outlineBox}>
       {/* Over the tree and never in it: an alert inside the tree would break its structure of
           rows (`FailedReadLine`). */}
       {failedReads.length === 0 ? null : (
