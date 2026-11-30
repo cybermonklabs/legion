@@ -2,6 +2,7 @@
 
 import base64
 import gzip
+import hashlib
 import io
 import json
 import os
@@ -16,7 +17,9 @@ from unittest.mock import Mock, patch
 import copy_frames
 import copy_run
 import quality_set_test
-from quality_run import run_set
+from quality_dispatch import read_seeded_items
+from quality_run import MODES, read_saved_run, run_set, write_saved_run
+from quality_set import REFERENCE_SET_ISSUE
 from quality_score import ScoreRefused
 
 FIXTURES = Path(__file__).with_name("testdata")
@@ -45,6 +48,30 @@ def spec(kind="seeded", builds=None, **settings):
             "builds": builds if builds is not None else [build()] if kind == "seeded" else [], **settings}
 
 
+def restore_records():
+    reports = [{"kind": "night", "night": "2026-01-01", "status": "selected"},
+               {"kind": "restore_seconds", "seconds": 600}]
+    reports.extend({"kind": "timing", "part": part, "seconds": seconds, "status": 0}
+                   for seconds, part in enumerate(("download", "load", "keys", "rewrite", "indexes", "analyze")))
+    return [{"kind": "restore", "report": row} for row in reports]
+
+
+def hit(kind, identifier, rank=1, block=None):
+    return {"id": identifier, "kind": kind, "rank": rank, "owner": "ACME-1", "score": 1, "block_id": block}
+
+
+def saved_record(build, mode, version, ids, *, results=()):
+    header = {"mode": mode, "set_version": version, "commit": build["commit"]}
+    return {"kind": "saved_run", "build": build["name"], "mode": mode, "lines": [
+        {"saved_run": header}, *({"id": qid, "requests": [{"status": 200}], "results": list(results)} for qid in ids)]}
+
+
+def reference_set():
+    return Dispatch(quality_set_test.data(
+        *(quality_set_test.agent(f"A{i:03d}", context=quality_set_test.context()) for i in range(300)),
+        meta=quality_set_test.header(2)))
+
+
 class Runner:
     """Stand in for git, the seed binary, and the cluster's stdin and log reads."""
 
@@ -54,10 +81,28 @@ class Runner:
         self.missing = set()
         self.dirty = ""
         self.heads = f"{MAIN}\trefs/heads/main\n{HEAD}\trefs/heads/example\n"
-        self.frames = self.frame_log({"kind": "start"})
+        self.frames = None
+        self.scores = []
+        self.score_status = []
+        self.items = None
+        self.extra_records = []
         self.manifests = []
         self.dry_run_status = 0
         self.seed_plan = {"total": 1000}
+
+    def completed_job(self):
+        manifest = self.manifests[-1]
+        plan = copy_run.decode_run_plan(container(manifest)["args"][0])
+        records = [{"kind": "start"}]
+        if plan["source"]["kind"] == "export" and not plan["source"].get("list_only"):
+            records.extend(restore_records())
+        if plan["set"]:
+            header, *queries = map(json.loads, gzip.decompress(manifest_set(manifest)).splitlines())
+            records.extend(saved_record(build, mode, header["meta"]["version"], [query["id"] for query in queries])
+                           for build in plan["builds"] for mode in MODES)
+        if self.items is not None:
+            records.append({"kind": "items", "items": self.items})
+        return self.frame_log(*records, *self.extra_records)
 
     def frame_log(self, *records):
         output = io.StringIO()
@@ -103,6 +148,15 @@ class Runner:
                 assert operation[2] == "example-copy-run-abcde", argv
             else:
                 raise AssertionError(argv)
+        elif Path(argv[1]).name == "score_set.py":
+            self.scores.append(argv[2:])
+            if "--items" in argv:
+                self.scoring_items = read_seeded_items(Path(argv[argv.index("--items") + 1]))
+            assert self.kube[-1][:2] == ["delete", "job"], argv
+            if self.score_status:
+                status, output = self.score_status.pop(0)
+            else:
+                output = "nDCG@10 0.800"
         else:
             raise AssertionError(argv)
         if status and options.get("check"):
@@ -112,7 +166,8 @@ class Runner:
     def popen(self, argv, **_options):
         self.kube.append(argv[3:])
         assert argv[-1] == "pod/example-pod", argv
-        proc = Mock(stdout=iter(self.frames), poll=lambda: None)
+        frames = self.frames if self.frames is not None else self.completed_job()
+        proc = Mock(stdout=iter(frames), poll=lambda: None)
         process = Mock()
         process.__enter__ = lambda *_: proc
         process.__exit__ = lambda *_: None
@@ -132,7 +187,8 @@ class Dispatch:
         self.calls.append(path)
         if path == "/api/v1/search/coverage":
             return {"total": {"items": 40}}
-        assert path in ("/api/v1/issues/ACME-1/artifacts", "/api/v1/issues/ACME-2/artifacts"), path
+        assert path in tuple(f"/api/v1/issues/{issue}/artifacts"
+                             for issue in ("ACME-1", "ACME-2", REFERENCE_SET_ISSUE)), path
         return [{"name": name, "slug": slug, "kind": "file", "versions": [{"number": 3}]}
                 for name, (slug, _) in self.files.items()]
 
@@ -166,6 +222,11 @@ class CommandTest(unittest.TestCase):
         self.spec_path = self.directory / "spec.json"
         self.entry_path = self.directory / "entry.sh"
         self.entry_path.write_text(ENTRY, encoding="utf-8")
+        self.uploads = []
+
+    def publish(self, issue, name, path, **options):
+        self.assertTrue(Path(path).is_relative_to(self.directory))
+        self.uploads.append((issue, name, Path(path).read_bytes()))
 
     def invoke(self, request, *flags, client=None, env=None):
         self.profile_path.write_text(json.dumps(self.profile), encoding="utf-8")
@@ -176,7 +237,7 @@ class CommandTest(unittest.TestCase):
             self.status = copy_run.main(["run", "--profile", str(self.profile_path), "--spec", str(self.spec_path),
                                          *flags], runner=self.runner, client=client or Dispatch(),
                                         out=self.out.append, env={"PI_SESSION_ID": "example-session"} | (env or {}),
-                                        entry_path=self.entry_path)
+                                        entry_path=self.entry_path, publish=self.publish)
         self.error = errors.getvalue()
         return self.status
 
@@ -282,7 +343,8 @@ class ManifestTest(CommandTest):
         expected = {key: query[key] for key in ("id", "text", "filters")}
         for kind in ("seeded", "export"):
             with self.subTest(kind=kind):
-                manifest = self.manifest(spec(kind, set={"issue": "ACME-2", "version": None}),
+                builds = [build(rows=AZURE if kind == "export" else DEV)]
+                manifest = self.manifest(spec(kind, builds, set={"issue": "ACME-2", "version": None}),
                                          client=Dispatch(queries))
                 packed = manifest_set(manifest)
                 result = [json.loads(line) for line in gzip.decompress(packed).splitlines()]
@@ -360,7 +422,7 @@ class ManifestTest(CommandTest):
         self.assertEqual([cmd[0] for cmd in self.runner.kube], ["create", "create", "get", "logs", "delete"])
 
     def test_job_and_raw_log_survive_in_output_but_job_is_deleted_on_frame_failure(self):
-        self.runner.frames[0] = "2026-01-01T00:00:00Z not a valid frame\n"
+        self.runner.frames = ["2026-01-01T00:00:00Z not a valid frame\n"]
         self.assertEqual(self.invoke(spec()), 1)
         self.assertIn("Job: example-copy-run-abcde", self.out)
         raw_log = next(line.removeprefix("Raw log: ") for line in self.out if line.startswith("Raw log:"))
@@ -497,8 +559,22 @@ class RefusalTest(CommandTest):
 
     def test_a_gate_run_the_start_check_refuses_creates_no_job(self):
         with patch("copy_run.start_check", side_effect=ScoreRefused("gate refused")) as check:
-            self.refused(spec(gate={"issue": "ACME-9", "aim": ["short"]}), "gate refused")
+            self.refused(spec(builds=[build("main", "main"), build("change")],
+                              gate={"issue": "ACME-9", "aim": ["short"]},
+                              set={"issue": REFERENCE_SET_ISSUE}), "gate refused")
         check.assert_called_once_with("ACME-9", ["short"])
+
+    def test_a_gate_run_on_any_set_but_the_newest_frozen_is_refused(self):
+        client = reference_set()
+        client.files["set-v3.jsonl.gz"] = ("set-v3-jsonl-gz", quality_set_test.data(
+            quality_set_test.agent(context=quality_set_test.context()), meta=quality_set_test.header(3, frozen=False)))
+        with patch("copy_run.start_check"):
+            for issue, refusal in ((REFERENCE_SET_ISSUE, "version 2"), ("ACME-2", REFERENCE_SET_ISSUE)):
+                with self.subTest(issue=issue):
+                    self.refused(spec(builds=[build("main", "main"), build("change")],
+                                      gate={"issue": "ACME-9", "aim": ["short"]}, set={"issue": issue, "version": 1}),
+                                 refusal, client=client)
+        self.assertFalse(self.uploads)
 
     def test_an_unknown_row_and_DISPATCH_TEST_HOOKS_reach_the_build_unchanged(self):
         rows = AZURE | {"FUTURE_SETTING": " keep this $literal ", "DISPATCH_TEST_HOOKS": "1"}
@@ -531,6 +607,210 @@ class OrderTest(CommandTest):
         self.assertEqual([row["sentinel_identity"] for row in plan["builds"]],
                          [None, "copy-run:forced:2", "copy-run:forced:3"])
         self.assertEqual({row["identity"] for row in plan["builds"]}, {"dev:hashed-words-v1"})
+
+
+class ScoringJoinTest(CommandTest):
+    def query_set(self):
+        query = quality_set_test.agent(context=quality_set_test.context())
+        return Dispatch(quality_set_test.data(query, meta=quality_set_test.header(2))), query
+
+    def test_saved_runs_rebuilt_from_frames_equal_the_runners_files(self):
+        client, query = self.query_set()
+        source = self.directory / "set.gz"
+        source.write_bytes(client.files["set-v2.jsonl.gz"][1])
+        bearer = self.directory / "bearer"
+        bearer.write_text("example-token")
+        files, frames = {}, []
+        for mode in MODES:
+            path = self.directory / f"original-{mode}.gz"
+            with patch("quality_run._SearchDispatch") as search:
+                search.return_value.search.return_value = (0, {"status": 200, "wall_ms": 0}, [hit("issue", "ACME-1")])
+                saved = run_set(source, "http://example.invalid", bearer, mode, 0, "local", path, commit=HEAD)
+            files[mode] = path
+            frames.append({"kind": "saved_run", "build": "local", "mode": mode,
+                           "lines": [{"saved_run": saved.header}, *saved.lines]})
+        self.runner.frames = self.runner.frame_log(*frames)
+        self.assertEqual(self.invoke(spec(set={"issue": "ACME-2"}), client=client), 0, self.error)
+        answers = [(name, content) for _, name, content in self.uploads if name.startswith("answers-")]
+        self.assertEqual(len(answers), len(MODES))
+        for mode, original in files.items():
+            data, = [data for name, data in answers if name.endswith(f"-{mode}.jsonl.gz")]
+            self.assertEqual(gzip.decompress(data), gzip.decompress(original.read_bytes()))
+            self.assertNotIn(query["text"].encode(), gzip.decompress(data))
+
+    def test_a_saved_run_missing_a_query_is_refused(self):
+        client, query = self.query_set()
+        for ids in ([], ["A999"]):
+            with self.subTest(ids=ids):
+                local = build(commit=HEAD)
+                self.runner.frames = self.runner.frame_log(saved_record(local, "full", 2, [query["id"]]),
+                                                            saved_record(local, "keywords_only", 2, ids))
+                self.assertEqual(self.invoke(spec(set={"issue": "ACME-2"}), client=client), 1)
+                self.assertIn("saved run must answer all 1 set queries", self.error)
+                self.assertFalse(self.uploads)
+                self.assertFalse(self.runner.scores)
+
+    def test_the_seeded_item_file_holds_each_top10_text_and_each_unreturned_pooled_items_owner_key_and_text(self):
+        client, query = self.query_set()
+        doc = quality_set_test.DOC.split(":")[1]
+        self.runner.items = [
+            {"item": "issue:ACME-1", "id": "ACME-1", "kind": "issue", "owner": "ACME-1", "text": "seed top"},
+            {"item": f"doc:{doc}", "id": doc, "kind": "document", "owner": "ACME-2", "text": "seed pool only"},
+        ]
+        frames = [saved_record(build(commit=HEAD), mode, 2, [query["id"]], results=[hit("issue", "ACME-1")])
+                  for mode in MODES]
+        self.runner.frames = self.runner.frame_log(*frames, {"kind": "items", "items": self.runner.items})
+        self.assertEqual(self.invoke(spec(set={"issue": "ACME-2"}), client=client), 0, self.error)
+        self.assertEqual(self.runner.scoring_items, {row["item"]: row for row in self.runner.items})
+        self.assertIn("nDCG@10 0.800", self.out)
+        self.assertEqual(len(self.runner.scores), 1)
+        self.assertFalse(any(b"seed pool only" in data for _, _, data in self.uploads))
+
+    def test_a_copy_run_writes_no_item_text(self):
+        client, query = self.query_set()
+        request = spec("export", [build("main", "main", AZURE)], set={"issue": "ACME-2"})
+        self.assertEqual(self.invoke(request, client=client), 0, self.error)
+        self.assertNotIn("--items", self.runner.scores[0])
+        record = json.loads(next(data for _, name, data in self.uploads if name.startswith("copy-run-") and
+                                 name != "copy-run-times.json"))
+        packed = container(self.runner.manifests[-1])["env"][0]["value"]
+        self.assertEqual(container(record["manifest"])["env"][0]["value"],
+                         "sha256:" + hashlib.sha256(packed.encode()).hexdigest())
+        self.assertNotIn(query["text"], json.dumps(record))
+        self.assertNotIn(packed, json.dumps(record))
+        self.assertFalse(list(self.directory.rglob("seeded-items.jsonl")))
+        self.uploads.clear()
+        self.runner.items = [{"text": "not allowed"}]
+        self.assertEqual(self.invoke(request, client=client), 1)
+        self.assertIn("item text is not allowed", self.error)
+        self.assertFalse(self.uploads)
+
+    def test_a_dry_run_in_a_gate_runs_job_is_read_after_the_gate_run_is_recorded(self):
+        client = reference_set()
+        gate = {"issue": "ACME-9", "aim": ["short"], "main": "base", "steps": {"first": "step-one"}}
+        dry_run = {"aim": ["question"], "main": "base", "change": "control"}
+        builds = [build("base", "main"), build("change"), build("step-one"), build("control", "main")]
+        self.runner.score_status = [(1, "Recorded\nGate verdict: fail\n"), (0, "Recorded\nDry run verdict: pass\n")]
+        with patch("copy_run.start_check") as check:
+            self.assertEqual(self.invoke(spec(builds=builds, set={"issue": REFERENCE_SET_ISSUE},
+                                              gate=gate, dry_run=dry_run), client=client), 1, self.error)
+        check.assert_called_once_with("ACME-9", ["short"])
+        primary, control = self.runner.scores
+        self.assertEqual(primary[0], "gate")
+        self.assertNotIn("--dry-run", primary)
+        self.assertIn("short", primary)
+        self.assertEqual(primary[primary.index("--commit") + 1], HEAD)
+        self.assertIn("--step", primary)
+        self.assertTrue(primary[primary.index("--step") + 1].startswith("first="))
+        self.assertEqual(control[-3:], ["--dry-run", "--record-issue", "ACME-2"])
+        self.assertIn("question", control)
+        self.assertEqual(control[control.index("--issue") + 1], "ACME-9")
+        self.assertEqual(control[control.index("--commit") + 1], MAIN)
+        self.assertLess(self.out.index("Recorded\nGate verdict: fail"), self.out.index("Recorded\nDry run verdict: pass"))
+        self.assertEqual(sum(cmd[0] == "create" and "--dry-run=server" not in cmd for cmd in self.runner.kube), 1)
+        self.assertEqual(self.error, "")
+
+    def test_a_scorer_error_does_not_start_the_dry_run(self):
+        client = reference_set()
+        self.runner.score_status = [(1, "no grades found")]
+        with patch("copy_run.start_check"):
+            status = self.invoke(spec(builds=[build("main", "main"), build("change")],
+                                      set={"issue": REFERENCE_SET_ISSUE}, gate={"issue": "ACME-9", "aim": ["short"]},
+                                      dry_run={"aim": ["short"]}), client=client)
+        self.assertEqual(status, 1)
+        self.assertIn("score_set.py gate failed", self.error)
+        self.assertEqual(len(self.runner.scores), 1)
+
+    def test_a_copy_run_writes_a_new_restore_time_version_and_a_seeded_run_none(self):
+        self.assertEqual(self.invoke(spec("export")), 0, self.error)
+        self.assertEqual(self.invoke(spec("export")), 0, self.error)
+        self.assertEqual(self.invoke(spec()), 0, self.error)
+        rates = [(issue, json.loads(data)) for issue, name, data in self.uploads if name == "copy-run-times.json"]
+        self.assertEqual(len(rates), 2)
+        for issue, value in rates:
+            self.assertEqual(issue, "ACME-1")
+            self.assertTrue(value.pop("measured_at").endswith("Z"))
+            self.assertEqual(value, {"version": 1, "restore_seconds": 600,
+                                     "parts": {"download": 0, "load": 1, "keys": 2, "rewrite": 3, "indexes": 4,
+                                               "analyze": 5},
+                                     "export_night": "2026-01-01", "job": "example-copy-run-abcde", "tool_commit": HEAD})
+
+    def test_bucket_report_counts_new_generations_except_nightly_export_files(self):
+        prefix = self.profile["export_prefix"]
+
+        def obj(name, created, generation="1"):
+            return {"name": prefix + name, "generation": generation, "timeCreated": created}
+
+        old = obj("old", "2025-12-31T02:00:00Z")
+        normal = obj("2026-01-01/schema_migrations.sql.gz", "2026-01-01T02:00:00Z")
+        unexpected = [obj("2026-01-01/issues.sql.gz", "2026-01-01T01:59:59Z"),
+                      obj("2026-01-01/other.sql.gz", "2026-01-01T02:08:00Z"),
+                      obj("2025-12-30/issues.sql.gz", "2026-01-01T03:01:00Z"),
+                      obj("old", "2026-01-01T04:30:00Z", generation="2")]
+        self.runner.extra_records = [
+            {"kind": "bucket_objects", "phase": "start", "objects": [old]},
+            {"kind": "bucket_objects", "phase": "end", "objects": [normal, *unexpected]},
+            {"kind": "coverage", "build": "main", "phase": "after", "at": 4, "status": 200},
+            {"kind": "coverage_ready", "build": "main", "seconds": 3, "newest_embedded_at": "example"},
+            {"kind": "script", "build": "main", "commit": MAIN, "exit_status": 0, "output": "example"},
+            {"kind": "resources", "step": "bootstrap", "memory_peak_bytes": 10},
+        ]
+        self.assertEqual(self.invoke(spec("export", [build("main", "main", AZURE)])), 0, self.error)
+        record = json.loads(self.uploads[0][2])
+        self.assertEqual(record["bucket"]["unexpected"], unexpected)
+        self.assertEqual(record["job"], record["manifest"]["metadata"]["name"])
+        self.assertEqual(record["profile"], {"path": str(self.profile_path),
+                                            "sha256": hashlib.sha256(self.profile_path.read_bytes()).hexdigest()})
+        self.assertEqual(record["builds"]["main"]["coverage"][0]["phase"], "after")
+        self.assertEqual(record["builds"]["main"]["coverage_ready"][0]["seconds"], 3)
+        self.assertEqual(record["builds"]["main"]["script"][0]["output"], "example")
+        self.assertEqual(record["resources"][0]["memory_peak_bytes"], 10)
+
+
+class KeywordAgreementTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.record = self.directory / "record.json"
+        self.saved = self.directory / "production.jsonl.gz"
+        self.reads = json.loads((FIXTURES / "read-api-times/items.json").read_text(encoding="utf-8"))
+        self.client = Mock(get=Mock(side_effect=self.reads.__getitem__))
+
+    def compare(self, copies, production, *, started_at, deleted=()):
+        self.record.write_text(json.dumps({"source": "export", "export_night": "2026-11-30", "restore": deleted,
+                                           "keyword_control": {"set_version": 2, "queries": copies}}))
+        write_saved_run(self.saved, {"mode": "keywords_only", "set_version": 2, "started_at": started_at}, production)
+        out = []
+        status = copy_run.main(["keyword-agreement", "--record", str(self.record), "--production-run", str(self.saved)],
+                               client=self.client, out=out.append)
+        self.assertEqual(status, 0)
+        return out
+
+    def test_compares_sets_after_the_earlier_export_and_ignores_deleted_rows(self):
+        ask = "00000000-0000-4000-8000-000000000003"
+        doc = "00000000-0000-4000-8000-000000000001"
+        comment = "00000000-0000-4000-8000-000000000002"
+        self.reads["/api/v1/issues/ACME-4"] = {"created_at": "2026-11-30T02:00:00Z"}
+        stable = [hit("ask", ask), hit("issue", "ACME-4", 2)]
+        copies = [{"id": "A001", "answered": True, "results": stable},
+                  {"id": "A002", "answered": False, "results": []}]
+        production = [{"id": "A001", "requests": [{"status": 200}], "results": [
+            stable[1] | {"rank": 1}, stable[0] | {"rank": 2}, hit("issue", "ACME-1", 3),
+            hit("document", doc, 4), hit("comment", comment, 5), hit("issue", "ACME-8", 6)]},
+            {"id": "A002", "requests": [{"status": 503}], "results": []}]
+        result = self.compare(copies, production, started_at="2026-12-01T00:00:00Z",
+                              deleted=[{"kind": "deleted", "table": "issues", "row_key": {"key": "ACME-8"}}])
+        self.assertEqual(result, ["Keyword agreement: 1/2 (50.0%)",
+                                  "Left out: 1 deleted and 3 created or changed hits (cutoff 2026-11-30T02:00:00+00:00)",
+                                  "Queries without both answers: 1; items without readable times: 0"])
+        self.assertEqual(self.client.get.call_count, 5)
+
+    def test_excludes_an_ask_answered_after_production_started(self):
+        ask = "00000000-0000-4000-8000-000000000003"
+        copies = [{"id": "A001", "answered": True, "results": []}]
+        production = [{"id": "A001", "requests": [{"status": 200}], "results": [hit("ask", ask)]}]
+        result = self.compare(copies, production, started_at="2026-11-20T23:40:00Z")
+        self.assertIn("Keyword agreement: 1/1 (100.0%)", result)
+        self.assertIn("1 created or changed hits (cutoff 2026-11-20T23:40:00+00:00)", result[1])
 
 
 if __name__ == "__main__":

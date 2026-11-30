@@ -155,6 +155,8 @@ It deletes the Job after following the log, including on failure or interrupt.
 Keep the deployment's JSON profile outside this repository.
 `copy_run_profile.schema.json` defines all required keys.
 `testdata/copy_run_profile.example.json` shows their shape with neutral values.
+Use `--profile FILE` for a local copy or `--profile-artifact ISSUE/SLUG@vNUMBER` for a specific Dispatch version.
+The run record includes the local file's path and SHA-256, or the artifact reference and version.
 
 - `namespace`, `service_account`, `job_name_prefix`, and the digest-pinned `image` identify the Job and its image.
 - `class_selector_key`, `classes.long`, `classes.long_ondemand`, `runtime_class`, and `storage_class` select the nodes, runtime, and scratch disk.
@@ -196,7 +198,8 @@ The command leaves these placeholders for the Job:
 | `test` | Test-only settings such as `no_textsearch`, `omit_table`, `token_source`, `rate_items_per_minute`, and `unmatched_embedder`. Defaults to `{}`. Export runs cannot set test settings. |
 | `deadline_seconds` | Optional probe-only integer from 1 to 43,200. Sets the Job and pod deadlines. |
 | `probe` | Optional object for probe actions. `memory_limit` sets the probe's memory request and limit, for example `\"512Mi\"`. |
-| `gate` | Optional `{\"issue\":\"ACME-2\",\"aim\":[\"short\"]}`. The command checks the gate before creating a Job. |
+| `gate` | Optional `{"issue":"ACME-3","aim":["short"],"main":"main","change":"change","steps":{"ranking":"step-1"}}`. The command checks the change's gate before it contacts Kubernetes. |
+| `dry_run` | Optional comparison with the same fields as `gate`. It writes its aims and verdict to `record_issue` without counting a gate run. |
 
 Use `main`, `head`, or a 40-hex SHA for each build's `commit`.
 `main` means the current head of `origin`'s `main` branch.
@@ -259,6 +262,44 @@ The estimate refuses next-embedder rows, missing or invalid tokens-per-minute se
 It also refuses a sum above 39,600 seconds.
 A whole embedding with nonzero estimated time selects the on-demand class.
 All other runs use the regular long class.
+
+### Scoring and records
+
+For either comparison, `main` and `change` name builds. They default to the build names `main` and `change`.
+The main build must serve the run's `main` commit.
+Each optional `steps` entry maps a comparison label to another build name.
+A gate uses the reference set issue's newest frozen set.
+A dry run also accepts the newest frozen set on a scratch issue.
+Its `issue` defaults to `record_issue` if it runs alone, or the change's issue if it shares a gate run's Job.
+When both comparisons share a Job, the gate records its verdict before the dry run starts scoring.
+
+After the Job, the command rebuilds both saved runs for each build under `TMPDIR`.
+It refuses a run that is missing a query or a mode.
+On a seeded run it passes the framed item text to `score_set.py` in a temporary file.
+Without either comparison, it prints the scores, including nDCG@10, for both modes of each build.
+Saved answers go to the set's issue. They carry identifiers and ranks, not item or query text.
+
+The command prints the name of the JSON run record on `record_issue`.
+The record includes the Job manifest, estimate, builds, coverage, step times, script results, restore report, and resources.
+The manifest in the record replaces each encoded query chunk with its SHA-256.
+The bucket report lists new object generations other than scheduled export files.
+Without both inventories, the list of unexpected objects is `null`, not empty.
+Only an export restore writes a version of `copy-run-times.json` on `rates_issue`.
+
+### Keyword agreement
+
+Download the run record and the newest `answers-production-keywords_only.jsonl.gz` version from the set's issue.
+Run:
+
+```bash
+python3 scripts/search-measure/copy_run.py keyword-agreement \
+  --record "$RUN_RECORD" --production-run "$PRODUCTION_KEYWORDS"
+```
+
+The command compares the two top-10 item sets for each query, without regard to rank.
+It excludes hits for rows the restore deleted or items Dispatch says were created or changed after the cutoff.
+The cutoff is the earlier of the export night at 02:00 UTC and the production run's start.
+It reports removed hits, queries without two successful answers, and items for which it could not read a time.
 
 ## A run, end to end
 

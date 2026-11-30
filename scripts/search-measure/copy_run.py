@@ -4,6 +4,7 @@
 import argparse
 import base64
 import gzip
+import hashlib
 import json
 import math
 import os
@@ -14,18 +15,22 @@ import sys
 import tempfile
 import uuid
 from collections.abc import Mapping
-from datetime import date
+from copy import deepcopy
+from dataclasses import asdict
+from datetime import date, datetime, time, timezone
 from pathlib import Path, PurePosixPath
 from urllib.error import URLError
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import copy_frames
 import copy_rates
+import quality_run
 from copy_token import DEFAULT_PERIOD
 from dispatch_read import DispatchRefused, ReadOnlyDispatch
-from quality_dispatch import SetArtifacts
-from quality_gate import start_check
-from quality_score import ScoreRefused
+from quality_dispatch import ItemReads, SetArtifacts, read_seeded_items, write_artifact
+from quality_gate import aimed_classes, start_check
+from quality_score import TOP, ScoreRefused
+from quality_set import REFERENCE_SET_ISSUE, item_key
 
 HERE = Path(__file__).resolve().parent
 TREE = HERE.parents[1]
@@ -103,7 +108,10 @@ def _check_profile(value, rule, field):
 
 
 def load_profile(path):
-    profile = _json(path)
+    return _validate_profile(_json(path))
+
+
+def _validate_profile(profile):
     _check_profile(profile, _json(HERE / "copy_run_profile.schema.json"), "profile")
     token_path = PurePosixPath(profile["azure"]["token_path"])
     if not token_path.name or ".." in token_path.parts or token_path.parent == PurePosixPath("/"):
@@ -216,12 +224,31 @@ def _validate_round_trip(options):
         _string(row["id"], "source.round_trip.delete_parents.id")
 
 
+def _comparison(options, field, record_issue):
+    required = ("issue", "aim") if field == "gate" else ("aim",)
+    _object(options, field, required=required, optional=("issue", "main", "change", "steps"))
+    options = {"issue": record_issue, "main": "main", "change": "change", "steps": {}, **options}
+    for key in ("issue", "main", "change"):
+        _string(options[key], f"{field}.{key}")
+    _strings(options["aim"], f"{field}.aim")
+    if field == "dry_run":
+        aimed_classes(options["aim"])
+    if not isinstance(options["steps"], dict):
+        raise Refused(f"{field}.steps: expected a map of step names to build names")
+    for step, build in options["steps"].items():
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", step):
+            raise Refused(f"{field}.steps: expected filename-safe step names")
+        _string(build, f"{field}.steps.{step}")
+    return options
+
+
 def load_spec(path, profile, *, env=None):
     raw = expand(_json(path), profile, os.environ if env is None else env)
     _object(raw, "spec", required=("source", "record_issue"), optional=(
-        "rates_issue", "set", "builds", "cache", "gateway_token", "test", "deadline_seconds", "probe", "gate"))
+        "rates_issue", "set", "builds", "cache", "gateway_token", "test", "deadline_seconds", "probe",
+        "gate", "dry_run"))
     spec = {"rates_issue": None, "set": None, "builds": [], "cache": None, "gateway_token": None,
-            "test": {}, "probe": None, "gate": None, **raw}
+            "test": {}, "probe": None, "gate": None, "dry_run": None, **raw}
     source = spec["source"]
     _object(source, "source", required=("kind",),
             optional=("night", "list_only", "scale", "seed_commit", "round_trip", "plan_check"))
@@ -230,7 +257,8 @@ def load_spec(path, profile, *, env=None):
         _object(source, "source", required=("kind",), optional=("night", "list_only"))
         if "list_only" in source and type(source["list_only"]) is not bool:
             raise Refused("source.list_only: expected a boolean")
-        if source.get("list_only") and (spec["builds"] or spec["set"] is not None or spec["gate"] is not None):
+        if source.get("list_only") and (spec["builds"] or spec["set"] is not None
+                                       or spec["gate"] is not None or spec["dry_run"] is not None):
             raise Refused("a bucket listing cannot name builds, a set or a gate")
         night = source.get("night")
         if night is not None:
@@ -293,9 +321,10 @@ def load_spec(path, profile, *, env=None):
         if spec["set"].get("version") is not None:
             _int(spec["set"]["version"], "set.version")
     if spec["gate"] is not None:
-        _object(spec["gate"], "gate", required=("issue", "aim"))
-        _string(spec["gate"]["issue"], "gate.issue")
-        _strings(spec["gate"]["aim"], "gate.aim")
+        spec["gate"] = _comparison(spec["gate"], "gate", spec["record_issue"])
+    if spec["dry_run"] is not None:
+        gate_issue = spec["gate"]["issue"] if spec["gate"] else spec["record_issue"]
+        spec["dry_run"] = _comparison(spec["dry_run"], "dry_run", gate_issue)
     if spec["gateway_token"] is not None:
         _object(spec["gateway_token"], "gateway_token", optional=("period_seconds",))
     if _uses_gateway(spec):
@@ -430,8 +459,11 @@ def decode_run_plan(argument):
 
 
 def strip_set(artifacts, version, *, seeded):
+    return _strip_query_set(artifacts.read(version), seeded=seeded)
+
+
+def _strip_query_set(query_set, *, seeded):
     """Keep only the runner's inputs and, on seeded runs, the pooled item keys."""
-    query_set = artifacts.read(version)
     lines = [json.dumps({"meta": {"version": query_set.version}})]
     for query in query_set.queries:
         if query.filters.keys() - {"project"}:
@@ -528,7 +560,7 @@ def estimate_run(spec, builds, tree, runner, client):
                                rates=lambda: copy_rates.read_rate_record(issue, client()) if issue else None)
 
 
-def run_job(profile, manifest, runner, *, out=print):
+def run_job(profile, manifest, runner, *, out=print, started=lambda job: None):
     namespace = profile["namespace"]
     cmd = ["kubectl", "-n", namespace]
     payload = json.dumps(manifest)
@@ -565,6 +597,7 @@ def run_job(profile, manifest, runner, *, out=print):
 
     try:
         out(f"Job: {job}")
+        started(job)
         records = copy_frames.follow(namespace, f"batch.kubernetes.io/job-name={job}", CONTAINER,
                                      raw_log, profile["cloud_logging_project"], run=runner.run,
                                      popen=runner.popen, job_finished=job_finished, job_failure=job_failure)
@@ -582,20 +615,382 @@ def run_job(profile, manifest, runner, *, out=print):
             print(message, file=sys.stderr)
 
 
-def run_command(args, *, tree=TREE, runner=None, client=None, env=None, out=print, entry_path=None):
+def select_set(spec, builds, main_commit, read_dispatch):
+    comparisons = [spec[field] for field in ("gate", "dry_run") if spec[field] is not None]
+    selection = spec["set"]
+    if selection is None:
+        if comparisons:
+            raise Refused("gate and dry_run require a set")
+        return None
+    if not builds:
+        raise Refused("a set requires at least one build")
+    if spec["gate"] is not None and selection["issue"] != REFERENCE_SET_ISSUE:
+        raise Refused(f"a gate run requires the newest frozen set on {REFERENCE_SET_ISSUE}")
+    by_name = {build["name"]: build for build in builds}
+    for comparison in comparisons:
+        names = [comparison["main"], comparison["change"], *comparison["steps"].values()]
+        for name in names:
+            if name not in by_name:
+                raise Refused(f"comparison names an unknown build: {name}")
+        if len(set(names)) != len(names):
+            raise Refused("main, change and steps must name distinct builds")
+        if by_name[comparison["main"]]["commit"] != main_commit:
+            raise Refused(f"comparison build {comparison['main']} must serve the main commit")
+    artifacts = SetArtifacts(selection["issue"], client=read_dispatch())
+    version = selection.get("version")
+    if not comparisons:
+        return artifacts.read(version)
+    # The scorer's gate command always reads the newest frozen set.
+    newest = artifacts.read()
+    if version is not None and version != newest.version:
+        raise Refused(f"gate or dry run requires the newest frozen set (version {newest.version})")
+    return newest
+
+
+def rebuild_saved_runs(records, builds, query_set, scratch):
+    """Recover S4 files, refusing a missing mode or missing, duplicate or foreign query IDs."""
+    expected = {(build["name"], mode): (index, build) for index, build in enumerate(builds, 1)
+                for mode in quality_run.MODES} if query_set is not None else {}
+    query_ids = {query.id for query in query_set.queries} if query_set is not None else set()
+    paths = {}
+    for record in records:
+        if record["kind"] != "saved_run":
+            continue
+        key = record["build"], record["mode"]
+        if key not in expected or key in paths:
+            raise Refused(f"unexpected or duplicate saved run: {key[0]} {key[1]}")
+        index, build = expected[key]
+        rows = record["lines"]
+        if not rows or not isinstance(rows[0].get("saved_run"), dict):
+            raise Refused(f"{key[0]} {key[1]}: missing saved run header")
+        header, *answers = rows
+        if len(answers) != len(query_ids) or {row.get("id") for row in answers} != query_ids:
+            raise Refused(f"{key[0]} {key[1]}: saved run must answer all {len(query_ids)} set queries")
+        meta = header["saved_run"]
+        if (meta.get("mode") != key[1] or meta.get("set_version") != query_set.version
+                or meta.get("commit") != build["commit"]):
+            raise Refused(f"{key[0]} {key[1]}: saved run mode, set version or commit does not match the plan")
+        path = scratch / f"build-{index}-{key[1]}.jsonl.gz"
+        quality_run.write_saved_run(path, meta, answers)
+        paths[key] = path
+    for name, mode in expected.keys() - paths.keys():
+        raise Refused(f"missing saved run: {name} {mode}")
+    return paths
+
+
+def write_seeded_items(records, path, *, seeded):
+    rows = [record["items"] for record in records if record["kind"] == "items"]
+    if not seeded:
+        if rows:
+            raise Refused("item text is not allowed on a copy run")
+        return None
+    with path.open("w", encoding="utf-8") as stream:
+        for batch in rows:
+            for row in batch:
+                stream.write(json.dumps(row) + "\n")
+    read_seeded_items(path)
+    return path
+
+
+def _score(argv, runner, out):
+    result = runner.run([sys.executable, str(HERE / "score_set.py"), *argv],
+                        stdout=subprocess.PIPE, text=True)
+    stdout = (result.stdout or "").rstrip()
+    if stdout:
+        out(stdout)
+    if result.returncode == 0:
+        return 0
+    # A recorded negative verdict is not a scorer error. A dry run in the same Job
+    # must still run after that verdict has been recorded.
+    verdict = "Dry run" if "--dry-run" in argv else "Gate"
+    if (argv[0] == "gate" and result.returncode == 1
+            and stdout.splitlines()[-1:] == [f"{verdict} verdict: fail"]):
+        return 1
+    raise Refused(f"score_set.py {argv[0]} failed (exit {result.returncode})")
+
+
+def _score_runs(spec, builds, query_set, paths, items, runner, out):
+    if not paths:
+        return 0
+    by_name = {build["name"]: build for build in builds}
+    shared = ["--set-issue", spec["set"]["issue"]]
+    if items is not None:
+        shared += ["--items", str(items)]
+    status = 0
+    for field in ("gate", "dry_run"):
+        comparison = spec[field]
+        if comparison is None:
+            continue
+        argv = ["gate", *shared, "--issue", comparison["issue"],
+                "--commit", by_name[comparison["change"]]["commit"]]
+        for aim in comparison["aim"]:
+            argv += ["--aim", aim]
+        for side in ("main", "change"):
+            name = comparison[side]
+            argv += [f"--{side}-full", str(paths[name, "full"]),
+                     f"--{side}-keywords", str(paths[name, "keywords_only"])]
+        for step, name in comparison["steps"].items():
+            argv += ["--step", f"{step}={paths[name, 'full']},{paths[name, 'keywords_only']}"]
+        if field == "dry_run":
+            argv += ["--dry-run", "--record-issue", spec["record_issue"]]
+        status = max(status, _score(argv, runner, out))
+    if spec["gate"] is None and spec["dry_run"] is None:
+        for index, build in enumerate(builds, 1):
+            name = build["name"]
+            out(f"Scores for {name}:")
+            argv = ["score", *shared, "--no-save", "--set-version", str(query_set.version)]
+            for mode in quality_run.MODES:
+                argv += ["--run", f"build-{index}-{mode}={paths[name, mode]}"]
+            _score(argv, runner, out)
+    return status
+
+
+def _timestamp(value):
+    stamp = datetime.fromisoformat(value)
+    if stamp.tzinfo is None:
+        raise Refused(f"timestamp requires a UTC offset: {value}")
+    return stamp.astimezone(timezone.utc)
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _export_hour(night):
+    return datetime.combine(date.fromisoformat(night), time(2), timezone.utc)
+
+
+def bucket_report(records, prefix):
+    from copy_run_job import TABLES
+
+    inventories = {row["phase"]: row["objects"] for row in records if row["kind"] == "bucket_objects"}
+    report = {"inventories": inventories, "unexpected": None}
+    if "start" not in inventories or "end" not in inventories:
+        return report
+    prefix = prefix.rstrip("/") + "/"
+    export = re.compile(re.escape(prefix) + r"(\d{4}-\d{2}-\d{2})/([a-z_]+)\.sql\.gz")
+
+    def scheduled(row):
+        match = export.fullmatch(row["name"])
+        if not match or match[2] not in TABLES:
+            return False
+        created = _timestamp(row["timeCreated"])
+        # An older folder is not the export of the day this object was created.
+        return match[1] == created.date().isoformat() and created >= _export_hour(match[1])
+
+    start = {(row["name"], row["generation"]) for row in inventories["start"]}
+    report["unexpected"] = [row for row in inventories["end"]
+                            if (row["name"], row["generation"]) not in start and not scheduled(row)]
+    return report
+
+
+def _record_manifest(manifest, job):
+    kept = deepcopy(manifest)
+    kept["metadata"]["name"] = job
+    for container in kept["spec"]["template"]["spec"]["containers"]:
+        for variable in container["env"]:
+            if variable["name"].startswith("DISPATCH_EVAL_SET_PART_"):
+                variable["value"] = "sha256:" + hashlib.sha256(variable["value"].encode()).hexdigest()
+    return kept
+
+
+def _write_json(publish, issue, name, row, scratch):
+    path = scratch / name
+    path.write_text(json.dumps(row, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    publish(issue, name, path)
+
+
+def record_restore_time(spec, record, scratch, publish):
+    if spec["source"]["kind"] != "export" or spec["source"].get("list_only"):
+        return
+    restore = record["restore"]
+    totals = [row["seconds"] for row in restore if row["kind"] == "restore_seconds"]
+    parts = {row["part"]: row["seconds"] for row in restore
+             if row["kind"] == "timing" and row["status"] == 0}
+    required = ("download", "load", "keys", "rewrite", "indexes", "analyze")
+    if len(totals) != 1 or not record["export_night"] or not all(part in parts for part in required):
+        raise Refused("copy restore report lacks its selected night or restore timings")
+    value = {"version": 1, "restore_seconds": totals[0], "parts": {part: parts[part] for part in required},
+             "export_night": record["export_night"], "job": record["job"], "tool_commit": record["tool_commit"],
+             "measured_at": record["finished_at"]}
+    _write_json(publish, spec["rates_issue"], "copy-run-times.json", value, scratch)
+
+
+def _run_record(spec, plan, estimate, profile_source, manifest, job, records, paths):
+    builds = {build["name"]: {key: build[key] for key in (
+        "commit", "rows", "mark", "production_model", "identity", "sentinel_identity", "vector_set")}
+        for build in plan["builds"]}
+    restore = [row["report"] for row in records if row["kind"] == "restore"]
+    night = next((row["night"] for row in restore if row["kind"] == "night" and row["status"] == "selected"), None)
+    record = {"version": 1, "job": job, "manifest": _record_manifest(manifest, job),
+              "profile": profile_source, "source": spec["source"]["kind"], "estimate": asdict(estimate),
+              "tool_commit": plan["tool_commit"], "main_commit": plan["main_commit"], "finished_at": _now(),
+              "set": plan["set"], "gate": spec["gate"], "dry_run": spec["dry_run"], "builds": builds,
+              "restore": restore, "export_night": night,
+              "bucket": bucket_report(records, plan["profile"]["export_prefix"])}
+    kinds = {"coverage", "coverage_ready", "timing", "resources", "script", "cache", "token",
+             "seed_plan", "restored_coverage", "schema_migrations", "planted_orphan", "server_failure"}
+    for row in records:
+        kind = row["kind"]
+        if kind in kinds:
+            target = builds[row["build"]] if row.get("build") in builds else record
+            target.setdefault(kind, []).append(row)
+    if spec["source"]["kind"] == "export" and paths:
+        comparison = spec["gate"] or spec["dry_run"]
+        candidates = [build["name"] for build in plan["builds"] if build["commit"] == plan["main_commit"]]
+        main = comparison["main"] if comparison else ("main" if "main" in candidates else next(iter(candidates), None))
+        if main is not None:
+            saved = quality_run.read_saved_run(paths[main, "keywords_only"])
+            record["keyword_control"] = {"build": main, "set_version": saved.header["set_version"], "queries": [
+                {"id": line["id"], "answered": quality_run.standing_request(line) is not None,
+                 "results": [{field: row.get(field) for field in ("kind", "id", "block_id")}
+                             for row in line["results"][:TOP]]}
+                for line in saved.lines]}
+    return record
+
+
+def _answer_artifact(plan, path):
+    return f"answers-{plan['run_id']}-{path.name}"
+
+
+def _finish_run(spec, plan, estimate, profile_source, manifest, job, records, query_set, runner, publish, out):
+    with tempfile.TemporaryDirectory(prefix="copy-run-scoring-", dir=os.environ["TMPDIR"]) as directory:
+        scratch = Path(directory)
+        paths = rebuild_saved_runs(records, plan["builds"], query_set, scratch)
+        items = write_seeded_items(records, scratch / "seeded-items.jsonl",
+                                   seeded=query_set is not None and spec["source"]["kind"] == "seeded")
+        record = _run_record(spec, plan, estimate, profile_source, manifest, job, records, paths)
+        for (build, mode), path in paths.items():
+            record["builds"][build].setdefault("answers", {})[mode] = _answer_artifact(plan, path)
+        name = f"copy-run-{plan['run_id']}.json"
+        _write_json(publish, spec["record_issue"], name, record, scratch)
+        out(f"Run record: {spec['record_issue']} / {name}")
+        record_restore_time(spec, record, scratch, publish)
+        for path in paths.values():
+            publish(spec["set"]["issue"], _answer_artifact(plan, path), path)
+        return _score_runs(spec, plan["builds"], query_set, paths, items, runner, out)
+
+
+_SEARCH_ROWS = {"issue": ("issues", "key"), "document": ("artifacts", "id"),
+                "comment": ("comments", "id"), "message": ("messages", "id"), "ask": ("asks", "id")}
+_SEARCH_BLOCKS = {"document_blocks": ("document", "artifact_id"),
+                  "document_block_texts": ("document", "artifact_id"),
+                  "comment_blocks": ("comment", "comment_id"),
+                  "comment_block_texts": ("comment", "comment_id"),
+                  "message_blocks": ("message", "message_id"),
+                  "ask_blocks": ("ask", "ask_id"), "ask_block_texts": ("ask", "ask_id")}
+
+
+def _deleted_hits(restore):
+    whole_tables = {table: (kind, column) for kind, (table, column) in _SEARCH_ROWS.items()}
+    whole_tables["document_search"] = "document", "artifact_id"
+    items, blocks = set(), set()
+    for row in restore:
+        if row["kind"] != "deleted" or "row_key" not in row:
+            continue
+        table = row["table"].removeprefix("public.")
+        key = row["row_key"]
+        if table in whole_tables:
+            kind, column = whole_tables[table]
+            items.add(item_key(kind, key[column]))
+        elif table in _SEARCH_BLOCKS:
+            kind, column = _SEARCH_BLOCKS[table]
+            blocks.add((item_key(kind, key[column]), key["block_id"]))
+    return items, blocks
+
+
+def _changed_at(client, kind, identifier):
+    table, _ = _SEARCH_ROWS[kind]
+    try:
+        row = client.get(f"/api/v1/{table}/{quote(identifier, safe='')}")
+    except DispatchRefused as exc:
+        if exc.status in (403, 404, 410):
+            return None
+        raise
+    if kind in ("comment", "ask", "message"):
+        row = ItemReads._record(row, kind, identifier)
+    stamps = [row["created_at"], row.get("updated_at"), row.get("edited_at"), row.get("deleted_at")]
+    if kind == "document":
+        stamps.extend(version["created_at"] for version in row["versions"] or ())
+    elif kind == "ask":
+        stamps.extend((row.get(field) or {}).get("at") for field in ("answer", "resolution"))
+    return max(_timestamp(stamp) for stamp in stamps if stamp is not None)
+
+
+def keyword_agreement(record, production, client):
+    if record["source"] != "export" or not record.get("keyword_control") or not record.get("export_night"):
+        raise Refused("keyword agreement requires an export record with main's keywords-only answers")
+    control = record["keyword_control"]
+    if production.mode != "keywords_only" or production.header["set_version"] != control["set_version"]:
+        raise Refused("production run must be keywords_only on the same set version")
+    actual = {line["id"]: line for line in production.lines}
+    expected = {line["id"]: line for line in control["queries"]}
+    if actual.keys() != expected.keys() or not expected or len(expected) != len(control["queries"]):
+        raise Refused("copy and production must answer the same nonempty set of query IDs")
+    cutoff = min(_export_hour(record["export_night"]), _timestamp(production.header["started_at"]))
+    deleted_items, deleted_blocks = _deleted_hits(record["restore"])
+    counts = {"matched": 0, "queries": len(expected), "failed_queries": 0, "deleted": 0, "changed": 0}
+    times = {}
+
+    def kept(results):
+        keys = set()
+        for hit in results[:TOP]:
+            kind, identifier = hit["kind"], hit["id"]
+            key = item_key(kind, identifier)
+            if key in deleted_items or (key, hit.get("block_id")) in deleted_blocks:
+                counts["deleted"] += 1
+                continue
+            if key not in times:
+                times[key] = _changed_at(client, kind, identifier)
+            if times[key] is not None and times[key] > cutoff:
+                counts["changed"] += 1
+                continue
+            keys.add(key)
+        return keys
+
+    for qid, copy in expected.items():
+        live = actual[qid]
+        answered = copy["answered"] and quality_run.standing_request(live) is not None
+        if not answered:
+            counts["failed_queries"] += 1
+        if kept(copy["results"]) == kept(live["results"]) and answered:
+            counts["matched"] += 1
+    return counts | {"share": counts["matched"] / counts["queries"],
+                     "unread_items": sum(at is None for at in times.values()), "cutoff": cutoff.isoformat()}
+
+
+def _profile_input(args, read_dispatch):
+    if args.profile is not None:
+        path = Path(args.profile)
+        data = path.read_bytes()
+        source = {"path": str(path.resolve()), "sha256": hashlib.sha256(data).hexdigest()}
+    else:
+        match = re.fullmatch(r"([A-Za-z0-9-]+)/([a-z0-9-]+)@v([1-9][0-9]*)", args.profile_artifact)
+        if match is None:
+            raise Refused("--profile-artifact requires ISSUE/SLUG@vNUMBER")
+        issue, slug, version = match.groups()
+        data = read_dispatch().get_bytes(f"/api/v1/issues/{issue}/artifacts/{slug}/versions/{version}")
+        source = {"issue": issue, "artifact": slug, "version": int(version)}
+    return _validate_profile(json.loads(data)), source
+
+
+def run_command(args, *, tree=TREE, runner=None, client=None, env=None, out=print, entry_path=None,
+                publish=write_artifact):
+    """Run one Job, then score and publish its verified records from this process."""
     runner = Subprocesses() if runner is None else runner
     env = os.environ if env is None else env
-    profile = load_profile(args.profile)
-    spec = load_spec(args.spec, profile, env=env)
-    service_account(profile, spec)
-    tool, main, builds = resolve_commits(spec, tree, runner)
-    builds = order_builds(builds, main)
 
     def read_dispatch():
         nonlocal client
         if client is None:
             client = ReadOnlyDispatch()
         return client
+
+    profile, profile_source = _profile_input(args, read_dispatch)
+    spec = load_spec(args.spec, profile, env=env)
+    service_account(profile, spec)
+    tool, main, builds = resolve_commits(spec, tree, runner)
+    builds = order_builds(builds, main)
 
     estimate = estimate_run(spec, builds, tree, runner, read_dispatch)
     out(copy_rates.format_estimate(estimate))
@@ -608,36 +1003,53 @@ def run_command(args, *, tree=TREE, runner=None, client=None, env=None, out=prin
     session = args.session or env.get("PI_SESSION_ID") or env.get("DISPATCH_SESSION_ID")
     if not session:
         raise Refused("set --session, PI_SESSION_ID or DISPATCH_SESSION_ID before starting a Job")
+    query_set = select_set(spec, builds, main, read_dispatch)
     set_data = None
-    if spec["set"] is not None:
-        selection = spec["set"]
-        set_data = strip_set(SetArtifacts(selection["issue"], client=read_dispatch()), selection.get("version"),
-                             seeded=spec["source"]["kind"] == "seeded")
+    if query_set is not None:
+        spec["set"]["version"] = query_set.version
+        set_data = _strip_query_set(query_set, seeded=spec["source"]["kind"] == "seeded")
     plan = build_run_plan(profile, spec, builds, estimate, tool_commit=tool, main_commit=main,
                           session_id=session, run_id=uuid.uuid4().hex)
     entry = Path(entry_path or HERE / "copy_run_entry.sh").read_text(encoding="utf-8")
     manifest = build_manifest(profile, spec, plan, estimate, set_data=set_data, entry_script=entry,
                               title=args.title or "Dispatch search copy run")
-    run_job(profile, manifest, runner, out=out)
-    return 0
+    jobs = []
+    records = run_job(profile, manifest, runner, out=out, started=jobs.append)
+    return _finish_run(spec, plan, estimate, profile_source, manifest, jobs[0], records,
+                       query_set, runner, publish, out)
 
 
 def main(argv=None, **options):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="estimate or start a copy run")
-    run.add_argument("--profile", required=True)
+    profile = run.add_mutually_exclusive_group(required=True)
+    profile.add_argument("--profile")
+    profile.add_argument("--profile-artifact", metavar="ISSUE/SLUG@vNUMBER")
     run.add_argument("--spec", required=True)
     run.add_argument("--estimate", action="store_true")
     run.add_argument("--session")
     run.add_argument("--title")
     check = commands.add_parser("check-log", help="verify a raw log's frames")
     check.add_argument("--log", required=True)
+    keywords = commands.add_parser("keyword-agreement", help="compare copy and production keyword-only top 10")
+    keywords.add_argument("--record", type=Path, required=True)
+    keywords.add_argument("--production-run", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "check-log":
             records = copy_frames.check_log(args.log)
             options.get("out", print)(f"Verified {len(records)} records")
+            return 0
+        if args.command == "keyword-agreement":
+            result = keyword_agreement(_json(args.record), quality_run.read_saved_run(args.production_run),
+                                       options.get("client") or ReadOnlyDispatch())
+            out = options.get("out", print)
+            out(f"Keyword agreement: {result['matched']}/{result['queries']} ({result['share']:.1%})")
+            out(f"Left out: {result['deleted']} deleted and {result['changed']} created or changed hits "
+                f"(cutoff {result['cutoff']})")
+            out(f"Queries without both answers: {result['failed_queries']}; "
+                f"items without readable times: {result['unread_items']}")
             return 0
         return run_command(args, **options)
     except KeyboardInterrupt:
@@ -648,7 +1060,7 @@ def main(argv=None, **options):
         tool = " ".join(exc.cmd[:2]) if exc.cmd[0] != "kubectl" else "kubectl"
         print(f"copy_run: {tool} failed (exit {exc.returncode})", file=sys.stderr)
         return 1
-    except (ValueError, OSError, KeyError, URLError, DispatchRefused, ScoreRefused, copy_frames.FollowError,
+    except (ValueError, OSError, KeyError, RuntimeError, URLError, DispatchRefused, copy_frames.FollowError,
             subprocess.TimeoutExpired) as exc:
         print(f"copy_run: {exc}", file=sys.stderr)
         return 1
