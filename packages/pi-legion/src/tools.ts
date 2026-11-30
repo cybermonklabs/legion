@@ -1013,9 +1013,10 @@ export function createLegionTool(deps: {
         "after that reading is refused at that child (ISSUE_CHANGED, naming it and the children written before it): the " +
         "children written before it stand; read the child again and call the same wave again. " +
         "A rerun_child of a child of another Dispatch project is refused and writes nothing (ISSUE_OF_ANOTHER_PROJECT): that " +
-        "child is another project's. A rerun_child is refused and writes nothing when the child moved in Dispatch after the " +
-        "daemon read it, or when Dispatch shows a status the daemon has not taken yet (ISSUE_CHANGED): read the child again and " +
-        "call rerun_child again. " +
+        "child is another project's. A rerun_child is refused with ISSUE_CHANGED, writing nothing, in two cases. When the child " +
+        "moved in Dispatch after the daemon read it: read the child again and call rerun_child again. When Dispatch shows a " +
+        "status the daemon has not taken yet (the refusal names both statuses): call rerun_child again once the daemon has " +
+        "taken that move; the same call is refused this way while Dispatch's status and the daemon's record differ. " +
         "The controller's read_state with no field returns a summary of the daemon's whole state — the project, the pause " +
         "that stands or the last one ended, admission, how many wakes the daemon's pacing holds and when the next is due, how " +
         "many give-ups each intake consumer has open and the newest stream sequence among them, each " +
@@ -1027,16 +1028,14 @@ export function createLegionTool(deps: {
         "sequence is the last_seq of your newest reading of the issue: .last_seq of dispatch api --path /api/v1/issues/<KEY>, read " +
         "right before the call and after your own last write on the issue (its legion label, a comment or a message), or, where " +
         "that read fails, the issue's last_seq in dispatch api --path '/api/v1/issues?project=<PROJECT>'. The daemon writes the " +
-        "status at that sequence, and refuses it, writing nothing, when the issue changed in Dispatch after that reading " +
-        "(ISSUE_CHANGED): read the issue again, decide again, and call with the new last_seq. After three ISSUE_CHANGED answers " +
-        "for one issue in one turn, leave the issue to the next wake and say so in your reply, except during a root's restart as below. The daemon refuses an issue of " +
+        "status at that sequence, and refuses it, writing nothing, when that sequence is not the issue's last_seq: the issue " +
+        "changed after your reading, or the number is not one of the issue's (ISSUE_CHANGED). Read the issue again, decide " +
+        "again, and call with the new last_seq. After three ISSUE_CHANGED answers " +
+        "for one issue in one turn, leave the issue to the next wake and say so in your reply. The daemon refuses an issue of " +
         "another Dispatch project before any write (ISSUE_OF_ANOTHER_PROJECT). " +
         "With set_status, the controller moves an issue to backlog or icebox only when a person asked for that move, or when the work is done, folded into another issue or no longer needed, and cites that reason in a comment on the issue. " +
-        "Two writes are not that move: the controller's report issue's icebox, because that issue holds no work, and a root's restart. " +
-        "For a root's restart, set backlog first. Read the todo's sequence only once read_state shows the root's claims stopped " +
-        "(suspended, failed or retired), then set todo. If read_state shows them not stopped, or if Dispatch refuses todo with " +
-        "ISSUE_CHANGED three times, stop trying and post the own-hold mark on the root at once, within 10 minutes after the backlog write. " +
-        "Read skill://legion-controller/references/session.md#restarting-a-root for the mark's exact text. " +
+        "Two writes are not that move: the controller's report issue's icebox, because that issue holds no work, and a root's " +
+        "restart, which follows skill://legion-controller/references/session.md#restarting-a-root. " +
         "The controller's replace_pod (issue) asks the daemon to replace the pod that runs the roles of an issue of its " +
         "own project. The daemon opens its update round over that pod, also where an earlier round kept the pod. It " +
         "asks each role in the pod to push its work and answer ready_for_update. The round ends once each role has " +

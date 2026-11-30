@@ -31,7 +31,7 @@ The start procedure (`skill://legion-controller/SKILL.md`, *What happened before
 
 1. Read the issue right before each `set_status` call: `dispatch api --path /api/v1/issues/<KEY>`. Read it after your own last write on the issue: its `legion` label, a comment, a message or an earlier `set_status`.
 2. Give its `.last_seq` as `sequence`. When that read fails, give the issue's `last_seq` from the project's listing: `dispatch api --path '/api/v1/issues?project=<PROJECT>'`. When that read fails too, make no call, as [Reading Dispatch's API](#reading-dispatchs-api) says.
-3. A 409 `ISSUE_CHANGED` says that the issue changed after your reading, and the daemon wrote nothing. Read the issue again, decide again, and call with the new `last_seq`.
+3. A 409 `ISSUE_CHANGED` says that the sequence you gave is not the issue's `last_seq`: the issue changed after your reading, or the number is not one of the issue's. The daemon wrote nothing. Read the issue again, decide again, and call with the new `last_seq`.
 4. After three `ISSUE_CHANGED` answers for one issue in one turn, leave it to its next wake and note this in your summary. For a root's restart, follow [Restarting a root](#restarting-a-root). While a root's roles stop, role-holder events move `last_seq`, and this limit stops a loop.
 
 ## Restarting a root

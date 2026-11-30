@@ -970,11 +970,13 @@ stands:
   it kept, or on a new one once supervise's `forgetSession` has dropped that, with fresh budgets,
   and the tree carries on at the generation and phase it stands at.
 - **Its root is parked or lingers, or the controller restarted the tree** (`backlog`, then `todo`
-  in the same turn): leave the claim as it is. The tree's re-admission retries it at a new
-  generation; a retry by hand would run it outside the admission cap, and it would be sent no
-  catch-up. To restart the tree by hand, write the same pair, each at the `last_seq` of a reading
-  made right before it: the `backlog` write moves the root's `last_seq`, so read it again before the
-  `todo`.
+  once the root's claims have stopped, in that turn or at a later walk of the parked roots, as
+  `skills/legion-controller/references/session.md`, "Restarting a root", says): leave the claim as
+  it is. The tree's re-admission retries it at a new generation; a retry by hand would run it
+  outside the admission cap, and it would be sent no catch-up. To restart the tree by hand, write
+  the same pair, each at the `last_seq` of a reading made right before it: the `backlog` write
+  moves the root's `last_seq`, and so do the tree's roles as they stop, so read it again before the
+  `todo`, once `legion state` shows the root's claims stopped.
 
   ```sh
   dispatch api --path /api/v1/issues/<KEY> | jq .last_seq

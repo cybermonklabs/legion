@@ -24,11 +24,7 @@ you with a Dispatch comment that mentions your role, and that request is your ow
 of yours runs `legion` from bash.
 Move an issue to `backlog` or `icebox` only when a person asked for that move, or when the work is done, folded into another issue or no longer needed, and cite that reason in a comment on the issue.
 Two writes are not that move: the report issue's `icebox`, because that issue holds no work, and
-a root's restart (`skill://legion-controller/references/session.md#restarting-a-root`). For a
-root's restart, set `backlog` first. Read the `todo` sequence only once `read_state` shows the
-root's claims stopped, then set `todo`. If `read_state` shows them not stopped, or Dispatch refuses
-`todo` with `ISSUE_CHANGED` three times, stop trying and post the own-hold mark at once, within 10
-minutes after the `backlog` write.
+a root's restart, which follows `skill://legion-controller/references/session.md#restarting-a-root`.
 
 Then read and follow `skill://legion-controller`. The controller is wake-driven: handle
 one delivered wake per turn, verify daemon and Dispatch state before side effects, and do

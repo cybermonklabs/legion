@@ -1846,14 +1846,14 @@ func (s *server) rerunChild(w http.ResponseWriter, r *http.Request) {
 
 // rerunUntaken is rerun_child's 409 ISSUE_CHANGED for a child whose reading in the request shows
 // another status than the Dispatch status its record took: a move the daemon has not taken yet,
-// which a rerun would write over. It clears once the record takes the move from its Dispatch
-// event, or once Dispatch shows the record's status again. read_record withholds the record's
-// Dispatch status, so the text names what the architect can read, the child in Dispatch, and when
-// to call again: once the daemon has taken the move.
+// which a rerun would write over. It stands while Dispatch's status and the record's differ: it
+// clears once the record takes the move from its Dispatch event, or once Dispatch shows the
+// record's status again. read_record withholds the record's Dispatch status, so the text names
+// what the architect can read, the child in Dispatch, and when the same call is refused.
 func rerunUntaken(child record.Issue, reading dispatch.Issue) string {
 	return fmt.Sprintf("Dispatch shows %[1]s %[2]s, but the daemon's record took %[3]s: a move that the daemon has not taken yet. Nothing was written. "+
 		"The daemon takes that move from its Dispatch event. Read %[1]s in Dispatch (dispatch read --issue %[1]s), decide on what it shows, "+
-		"and call rerun_child again once the daemon has taken that move; until then, the same call is refused the same way.",
+		"and call rerun_child again once the daemon has taken that move; the same call is refused this way while Dispatch's status and the daemon's record differ.",
 		child.Key, reading.Status, child.DispatchStatus)
 }
 
