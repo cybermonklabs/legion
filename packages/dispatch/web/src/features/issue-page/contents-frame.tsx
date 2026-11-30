@@ -1,4 +1,4 @@
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 
@@ -85,11 +85,23 @@ export function OutlineSheet({
 }): ReactNode {
   const [open, setOpen] = useState(false);
   const closeButton = useRef<HTMLButtonElement>(null);
+  const afterClose = useRef<(() => void) | undefined>(undefined);
+  const close = useCallback((after?: () => void) => {
+    afterClose.current = after;
+    setOpen(false);
+  }, []);
   const dialog = useDialog<HTMLDivElement>({
     initialFocusRef: closeButton,
-    onClose: () => setOpen(false),
+    onClose: () => close(),
     open,
   });
+  useEffect(() => {
+    if (open) return;
+    const run = afterClose.current;
+    if (run === undefined) return;
+    afterClose.current = undefined;
+    run();
+  }, [open]);
   return (
     <>
       {/* The prototype's `#viewbar .ob`: 34 px, beside the view control, inside the view row,
@@ -119,23 +131,23 @@ export function OutlineSheet({
               role="dialog"
               {...{ [NO_HOVER_PREVIEW_ATTRIBUTE]: "" }}
             >
-              <div className="flex shrink-0 items-start gap-2 px-3.5 pt-2.5">
-                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">{tools}</div>
-                <button
-                  className={`rounded-[7px] border px-3 py-[3px] text-sm font-medium ${pageHairBorder} ${pagePaperBg} ${pageMutedText} ${focusVisibleRing}`}
-                  onClick={() => setOpen(false)}
-                  ref={closeButton}
-                  type="button"
-                  {...pageChrome}
-                >
-                  {CONTROL_LABELS.close}
-                </button>
-              </div>
-              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-                <ContentsChosen.Provider value={() => setOpen(false)}>
+              <ContentsChosen.Provider value={close}>
+                <div className="flex shrink-0 items-start gap-2 px-3.5 pt-2.5">
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">{tools}</div>
+                  <button
+                    className={`rounded-[7px] border px-3 py-[3px] text-sm font-medium ${pageHairBorder} ${pagePaperBg} ${pageMutedText} ${focusVisibleRing}`}
+                    onClick={() => close()}
+                    ref={closeButton}
+                    type="button"
+                    {...pageChrome}
+                  >
+                    {CONTROL_LABELS.close}
+                  </button>
+                </div>
+                <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
                   <ContentsSlot {...slot} />
-                </ContentsChosen.Provider>
-              </div>
+                </div>
+              </ContentsChosen.Provider>
             </div>,
             document.body
           )

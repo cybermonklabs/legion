@@ -20,6 +20,7 @@ import { CopyRefButton } from "../refs/CopyRefButton";
 import { documentRoute } from "../refs/routes";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { useContentsChosen } from "./contents-chosen";
 import { shortDay } from "./node-time";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
@@ -81,6 +82,7 @@ export function VersionControl({
   /** The version the address pins (`?v=`), or undefined for the document as it stands. */
   version: number | undefined;
 }): ReactNode {
+  const closeSheet = useContentsChosen();
   const [copyFeedback, setCopyFeedback] = useState<"copied" | "failed" | undefined>(undefined);
   const [versionsOpen, setVersionsOpen] = useState(false);
   const versions = toolbar?.versions ?? versionsNewestFirst(artifact.versions);
@@ -127,7 +129,7 @@ export function VersionControl({
         <NameVersionButton
           isClosed={isClosed}
           naming={toolbar.isNamingVersion}
-          onPress={toolbar.requestNamedVersion}
+          onPress={() => closeSheet(toolbar.requestNamedVersion)}
         />
       )}
       {toolbar === undefined ? null : (
