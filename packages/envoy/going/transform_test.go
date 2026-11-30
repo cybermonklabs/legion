@@ -3,6 +3,7 @@ package going_test
 import (
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -23,11 +24,19 @@ var transformIssues = []map[string]any{
 }
 
 // issuePage is the saved result of step, call 1: the issues of DEMO from offset, at most limit of
-// them, as the issue list answers a paged read, {issues, total, limit, offset}.
+// them, as the issue list answers a paged read, {issues, total, limit, offset} (listPage).
 func issuePage(t *testing.T, step, offset, limit int) going.Result {
 	t.Helper()
-	end := min(offset+limit, len(transformIssues))
-	body, err := json.Marshal(map[string]any{"issues": transformIssues[offset:end], "total": len(transformIssues), "limit": limit, "offset": offset})
+	return listPage(t, transformIssues, step, offset, limit)
+}
+
+// listPage is the saved result of step, call 1: the rows of issues, the issues of DEMO, from
+// offset, at most limit of them, as the issue list answers a paged read, {issues, total, limit,
+// offset}, read with that offset and that limit.
+func listPage(t *testing.T, issues []map[string]any, step, offset, limit int) going.Result {
+	t.Helper()
+	end := min(offset+limit, len(issues))
+	body, err := json.Marshal(map[string]any{"issues": issues[offset:end], "total": len(issues), "limit": limit, "offset": offset})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -414,5 +423,87 @@ func TestASecondGroupSplitsEachGroup(t *testing.T) {
 				t.Errorf("the chain was answered %v, want it refused saying %q", err, row.says)
 			}
 		})
+	}
+}
+
+// TestAnySplitOfAListIntoPagesReadsAsWholeAndWithAPageLeftOutIsRefused: the pages of one list read
+// are one read whatever they were read with beside its filter - offset and limit, which page the
+// list, all, which reads it unpaged, and json, which prints it, none of which picks a row
+// (argumentsBesidePaging) - so any split of a list into pages, each read with or without each of
+// those, named in any order, draws the list's length as its count, and the same split with any one
+// of its pages left out is refused as not whole (wholeRows). The 200 splits, of lists of 1 to 60
+// rows into 1 to 60 pages, are drawn from a fixed seed, so every run checks the same ones.
+func TestAnySplitOfAListIntoPagesReadsAsWholeAndWithAPageLeftOutIsRefused(t *testing.T) {
+	t.Parallel()
+	const count = `{"kind":"metric","title":"Issues","steps":[%s],"chain":[{"op":"count"}],"field":"count"}`
+	statuses := []string{"backlog", "todo", "in_progress", "done"}
+	random := rand.New(rand.NewPCG(1588, 3924))
+	coin := func() bool { return random.IntN(2) == 0 }
+	for split := range 200 {
+		issues := make([]map[string]any, 1+random.IntN(60))
+		for index := range issues {
+			issues[index] = map[string]any{"key": fmt.Sprintf("DEMO-%d", index+1), "status": statuses[random.IntN(len(statuses))]}
+		}
+		// Each row past the first starts a page at a share of the split's own, so the splits run
+		// from one page to a page a row.
+		share := random.Float64()
+		starts := []int{0}
+		for at := 1; at < len(issues); at++ {
+			if random.Float64() < share {
+				starts = append(starts, at)
+			}
+		}
+		pages := make([]going.Result, len(starts))
+		read := make([]string, len(starts))
+		for index, start := range starts {
+			end, limit := len(issues), len(issues)-start+random.IntN(5)
+			if index+1 < len(starts) {
+				end = starts[index+1]
+				limit = end - start
+			}
+			pages[index] = listPage(t, issues, index+1, start, limit)
+			arguments := map[string]any{"project": "DEMO"}
+			if coin() {
+				arguments["offset"] = start
+			}
+			if coin() {
+				arguments["limit"] = limit
+			}
+			if coin() {
+				arguments["all"] = coin()
+			}
+			if coin() {
+				arguments["json"] = coin()
+			}
+			encoded, err := json.Marshal(arguments)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pages[index].Arguments = encoded
+			read[index] = fmt.Sprintf("step %d rows %d to %d with %s", index+1, start+1, end, encoded)
+		}
+		order := random.Perm(len(pages))
+		steps := func(leftOut int) string {
+			var named []string
+			for _, index := range order {
+				if index != leftOut {
+					named = append(named, fmt.Sprintf(`{"step":%d,"call":1}`, pages[index].Step))
+				}
+			}
+			return strings.Join(named, ",")
+		}
+		described := fmt.Sprintf("split %d, of %d rows: %s", split, len(issues), strings.Join(read, "; "))
+		got, err := draw(t, fmt.Sprintf(count, steps(-1)), pages...)
+		if want := fmt.Sprintf(`[{"count":%d}]`, len(issues)); err != nil || got != want {
+			t.Fatalf("%s: every page drew %s, %v; want %s, the count of the whole list", described, got, err, want)
+		}
+		if len(pages) == 1 {
+			continue
+		}
+		for leftOut := range pages {
+			if _, err := draw(t, fmt.Sprintf(count, steps(leftOut)), pages...); err == nil || !strings.Contains(err.Error(), "the data was not whole") {
+				t.Fatalf("%s: the pages but step %d were answered %v, want them refused as not whole", described, pages[leftOut].Step, err)
+			}
+		}
 	}
 }

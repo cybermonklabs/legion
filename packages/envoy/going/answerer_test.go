@@ -2,6 +2,7 @@ package going_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -718,6 +719,224 @@ func TestTheShortAnswerOfNoAnswerBesideNoBlockIsAccepted(t *testing.T) {
 	}
 	if outcome.Final.Answer != words || outcome.Final.Block.Kind != going.BlockNone {
 		t.Errorf("final = %+v, want the answer %q beside no block", outcome.Final, words)
+	}
+}
+
+// TestTheShortAnswerToAChartQuestionEndsWithCountsFromAReadOrItsChart is every way the short
+// answer to a chart question can end, as one table: the card gives counts a read the run made
+// holds, or the chart beside it that such a read fills, and never says that a read goes on, that
+// Dispatch holds no answer, or that a chart is drawn where the server draws none. A reply that does
+// is asked for once more, in the same conversation: where the run can make a read that fills the
+// chart, with a sentence that names that read and asks for the answer with the counts it holds,
+// and otherwise with one that asks for the answer without counts no read returned and without
+// naming a chart. The answer to words that name a chart waits whole until its reply is checked, so
+// the reader is shown the reply the run accepts and no word of a refused one. An answer of no
+// answer beside a chart whose read holds the answer is the first row of
+// TestTheShortAnswerIsCheckedAgainstTheReadThatFillsItsBlock, so it is no row here.
+func TestTheShortAnswerToAChartQuestionEndsWithCountsFromAReadOrItsChart(t *testing.T) {
+	t.Parallel()
+	const (
+		words = "Show a chart of the DEMO project's issues by status."
+		// counts gives two of the counts the progress read below holds, and noCounts none.
+		counts   = "DEMO has 8 issues in progress and 10 done."
+		noCounts = "The items given hold no counts of DEMO issues by status."
+		// card is what a real model wrote for words beside no chart, with counts that match no
+		// read: DEMO held 42 issues.
+		card = "backlog 4, todo 6, in progress 5, done 3, and cancelled 2. The bar chart draws those five status counts."
+		// The sentences each refusal asks again with.
+		countsToRead      = "Your answer gives counts that no read you made in this run returned: call read_progress for them, then write the answer with the counts it holds, or, where it holds none, say so."
+		countsWithoutRead = "Your answer gives counts that no read you made in this run returned, and this run can make no read that returns them: write the answer without those counts, and without naming a chart, a graph, a plot or a table."
+		chartToRead       = "Your answer names a chart, a graph, a plot or a table, and no block is drawn beside it: call read_progress, then write the answer with the counts it holds, and draw a block that read fills or write the answer without naming one."
+		chartWithoutRead  = "Your answer names a chart, a graph, a plot or a table, and no block is drawn beside it: write the answer without naming one, and without a count that no read you made in this run returned."
+	)
+	// progress is DEMO's issues by status, 42 of them, none of whose counts the card gives.
+	progress := func() going.Read {
+		return going.Read{Tables: map[string][]map[string]any{"statuses": {
+			{"status": "backlog", "count": 14},
+			{"status": "todo", "count": 9},
+			{"status": "in_progress", "count": 8},
+			{"status": "done", "count": 10},
+			{"status": "cancelled", "count": 1},
+		}}}
+	}
+	none := goingtest.Block{}
+	chart := goingtest.Block{Kind: going.BlockChart, Title: "DEMO by status",
+		Spec: `{"source":"read_progress","params":{"project":"DEMO"},"table":"statuses","x":"status","y":"count"}`}
+	// A chart's spec takes no series and names no source, so the server draws no block from it.
+	unparsed := goingtest.Block{Kind: going.BlockChart, Title: "DEMO by status", Spec: `{"series":[{"name":"issues","points":[8,10]}]}`}
+	// A chart of a table the progress read does not hold, which the server drops (Block.Fill).
+	unfilled := goingtest.Block{Kind: going.BlockChart, Title: "DEMO by status",
+		Spec: `{"source":"read_progress","params":{"project":"DEMO"},"table":"by_status","x":"status","y":"count"}`}
+	// A table, which the words do not name, so the server drops it.
+	unnamed := goingtest.Block{Kind: going.BlockTable, Title: "DEMO by status",
+		Spec: `{"source":"read_progress","params":{"project":"DEMO"},"table":"statuses","columns":["status","count"]}`}
+	read := goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_read", Name: going.ReadProgress, Arguments: `{"project":"DEMO"}`}}}
+	reply := func(answer string, block goingtest.Block) goingtest.Reply {
+		return goingtest.Reply{Final: &goingtest.Final{Answer: answer, Block: block}, Chunk: 5}
+	}
+	for _, c := range []struct {
+		name string
+		// question is the words asked, words where it is empty.
+		question string
+		replies  []goingtest.Reply
+		// askedAt is the call that asks again, ending with the user message again, or -1 for none.
+		askedAt int
+		again   string
+		answer  string
+		// noRead leaves the request no read, so the run can make none.
+		noRead bool
+		reads  int
+	}{
+		{
+			name:    "counts from a read beside the chart it fills, which the answer names, pass",
+			replies: []goingtest.Reply{read, reply(counts+" The chart draws them by status.", chart)},
+			askedAt: -1,
+			answer:  counts + " The chart draws them by status.",
+			reads:   1,
+		},
+		{
+			name:    "counts from a read beside no block pass",
+			replies: []goingtest.Reply{read, reply(counts, none)},
+			askedAt: -1,
+			answer:  counts,
+			reads:   1,
+		},
+		{
+			name:    "counts no read returned beside the chart, before its read, are asked to read",
+			replies: []goingtest.Reply{reply(card, chart), read, reply(counts, chart)},
+			askedAt: 1,
+			again:   countsToRead,
+			answer:  counts,
+			reads:   1,
+		},
+		{
+			name:    "counts no read returned beside the chart whose read the run made are asked for that read's (noCountBesideRead)",
+			replies: []goingtest.Reply{read, reply("DEMO has 42 issues.", chart), reply(counts, chart)},
+			askedAt: 2,
+			again:   `Your answer gives none of the counts the question asks for, and the read you made in this run that fills the block you drew, read_progress with {"project":"DEMO"}, holds them: write the answer with the counts that read holds.`,
+			answer:  counts,
+			reads:   1,
+		},
+		{
+			name:    "the card a real model wrote, counts no read returned beside no block, is asked to read",
+			replies: []goingtest.Reply{reply(card, none), read, reply(counts, chart)},
+			askedAt: 1,
+			again:   countsToRead,
+			answer:  counts,
+			reads:   1,
+		},
+		{
+			name:    "counts no read returned beside no block, after the read, are asked to read",
+			replies: []goingtest.Reply{read, reply("DEMO has 42 issues.", none), reply(counts, none)},
+			askedAt: 2,
+			again:   countsToRead,
+			answer:  counts,
+			reads:   1,
+		},
+		{
+			name:    "the chart said to be beside the answer, with no block, is asked to read",
+			replies: []goingtest.Reply{read, reply(counts+" The chart is beside this answer.", none), reply(counts, chart)},
+			askedAt: 2,
+			again:   chartToRead,
+			answer:  counts,
+			reads:   1,
+		},
+		{
+			name:    "the bar chart said to draw the counts, beside a spec that does not parse, is asked to read",
+			replies: []goingtest.Reply{read, reply(counts+" The bar chart draws those two status counts.", unparsed), reply(counts, chart)},
+			askedAt: 2,
+			again:   chartToRead,
+			answer:  counts,
+			reads:   1,
+		},
+		{
+			name:    "a chart said to be drawn beside a chart its read cannot fill is asked to read",
+			replies: []goingtest.Reply{read, reply(counts+" The chart draws them by status.", unfilled), reply(counts, chart)},
+			askedAt: 2,
+			again:   chartToRead,
+			answer:  counts,
+			reads:   1,
+		},
+		{
+			name:    "a table said to list the counts, beside a block of a kind the words do not name, is asked to read",
+			replies: []goingtest.Reply{read, reply(counts+" The table lists them by status.", unnamed), reply(counts, chart)},
+			askedAt: 2,
+			again:   chartToRead,
+			answer:  counts,
+			reads:   1,
+		},
+		{
+			name:    "words that say a read goes on, beside the chart before its read, give no count and are asked to read (noCountBesideUnread)",
+			replies: []goingtest.Reply{reply("The counts are still being read and come once the read ends.", chart), read, reply(counts, chart)},
+			askedAt: 1,
+			again:   `Your answer gives no count, and the block you drew is filled by read_progress with {"project":"DEMO"}, a read you have not made in this run: call read_progress with those arguments, then write the answer with the counts it holds, or, where it holds none, say so and write block kind none.`,
+			answer:  counts,
+			reads:   1,
+		},
+		{
+			name:    "counts no read returned, where the run can make no read, are asked for the answer without them",
+			replies: []goingtest.Reply{reply("DEMO has 42 issues.", none), reply(noCounts, none)},
+			askedAt: 1,
+			again:   countsWithoutRead,
+			answer:  noCounts,
+			noRead:  true,
+		},
+		{
+			name:    "a chart said to be drawn, where the run can make no read, is asked for the answer without it",
+			replies: []goingtest.Reply{reply("The chart is beside this answer.", none), reply(noCounts, none)},
+			askedAt: 1,
+			again:   chartWithoutRead,
+			answer:  noCounts,
+			noRead:  true,
+		},
+		{
+			name:     "an answer in words alone, with a count no read returned, to words that ask for no chart passes",
+			question: "who owns the broadcast order",
+			replies:  []goingtest.Reply{reply("DEMO holds 2 open asks on the broadcast order.", none)},
+			askedAt:  -1,
+			answer:   "DEMO holds 2 open asks on the broadcast order.",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			model := goingtest.NewModel(t, c.replies...)
+			answerer := testAnswerer(t, model, going.AnswererConfig{})
+			stream := &answerStream{}
+			request := testReads().request(cmp.Or(c.question, words), stream)
+			reads := 0
+			if !c.noRead {
+				request.Reads = map[string]going.ReadFunc{going.ReadProgress: func(context.Context, json.RawMessage) (going.Read, error) {
+					reads++
+					return progress(), nil
+				}}
+			}
+			if err := answerer.Run(t.Context(), request, stream.emit); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+
+			stream.ended(t)
+			requests := model.Requests()
+			if len(requests) != len(c.replies) {
+				t.Fatalf("model served %d calls, want %d", len(requests), len(c.replies))
+			}
+			if c.askedAt >= 0 {
+				messages := requests[c.askedAt].Messages
+				if last := messages[len(messages)-1]; last.Role != "user" || last.Content != c.again {
+					t.Errorf("the call asked again ends with the %s message %q, want the user message %q", last.Role, last.Content, c.again)
+				}
+			}
+			if reads != c.reads {
+				t.Errorf("the run read the progress %d times, want %d", reads, c.reads)
+			}
+			// The text frames escape every punctuation byte, the full stop among them.
+			if got, want := stream.text(), strings.ReplaceAll(c.answer, ".", `\.`); got != want {
+				t.Errorf("the reader was shown %q, want the reply the run accepted alone, %q", got, want)
+			}
+			outcome := stream.reported(t)
+			if outcome.StructuredOutput != going.StructuredOutputAccepted || outcome.Final == nil || outcome.Final.Answer != c.answer {
+				t.Errorf("outcome = %+v, want the reply %q accepted", outcome, c.answer)
+			}
+		})
 	}
 }
 
