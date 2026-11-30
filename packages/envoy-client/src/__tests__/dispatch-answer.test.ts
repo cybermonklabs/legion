@@ -1,5 +1,6 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { keyedLayer } from "../../test/keyed-layer";
@@ -294,6 +295,20 @@ describe("dispatch answer", () => {
     expect(stdout).toContain("An answer gives at least one option or a text");
     expect(requests).toEqual([]);
   });
+
+  for (const flags of [["--token-file", "-"], ["--token-file=-"]]) {
+    test(`${flags.join(" ")} is a usage error even when a file named dash exists`, async () => {
+      writeFileSync(join(stateDir, "-"), TOKEN, { mode: 0o600 });
+      const { code, stdout } = await run(["answer", "--ask", ASK_ID, "--option", "Ship", ...flags]);
+
+      expect(code, stdout).toBe(2);
+      expect(stdout).toStartWith("dispatch answer was not called:");
+      expect(stdout).toContain("--token-file needs the path of a file");
+      expect(requests).toEqual([]);
+      expect(stored.state).toBe("open");
+      expect(stored.answer).toBeNull();
+    });
+  }
 
   for (const editedAt of ["", "yesterday", "2026-11-28T10:00Z", "2026-11-31T10:00:00Z"]) {
     for (const operand of ["--edited-at", "--edited-at-file"]) {

@@ -129,6 +129,23 @@ describe("the dispatch command surface", () => {
     });
   });
 
+  test("--token-file refuses stdin but accepts an explicit path to a file named dash", () => {
+    const call = ["message", "--issue", "DSP-1", "--body", "hi"];
+    for (const flag of [["--token-file", "-"], ["--token-file=-"]]) {
+      expect(parseCommand([...call, ...flag], noFiles)).toEqual({
+        kind: "refused",
+        tool: "dispatch_message",
+        problems: ["--token-file needs the path of a file"],
+      });
+    }
+    for (const flag of [["--token-file", "./-"], ["--token-file=./-"]]) {
+      expect(parseCommand([...call, ...flag], noFiles)).toMatchObject({
+        kind: "call",
+        tokenFile: "./-",
+      });
+    }
+  });
+
   // A flag that takes JSON lists the keys of its object, or of each item of its list, from the
   // schema the call is checked against, each key on its own line with the description its schema
   // gives it, so a caller learns the field names and what each holds from --help rather than from

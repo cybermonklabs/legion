@@ -634,7 +634,7 @@ export function parseCommand(
       const value = readValue();
       if (value === undefined) problems.push(`${flag} needs a value`);
       else if (tokenFile !== undefined) problems.push(`${flag} is given twice`);
-      else if (value === "") problems.push(`${flag} needs the path of a file`);
+      else if (value === "" || value === STDIN) problems.push(`${flag} needs the path of a file`);
       else tokenFile = value;
       continue;
     }

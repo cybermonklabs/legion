@@ -8,6 +8,8 @@ body: |-
   that cannot be read or is blank refuses the call with exit 2 and nothing falls back; a dry run
   names the file and the server on stderr, never the token, and `dispatch login` and
   `dispatch proxy` refuse the flag.
+  `--token-file -` is a usage error with exit 2. The credential must come from a file, not stdin.
+  Use an explicit path such as `./-` for a file named `-`.
 time: 2026-11-29T07:39:00Z
 custom:
     Issue: pr6242
