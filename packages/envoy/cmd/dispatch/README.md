@@ -5076,8 +5076,10 @@ The delete of a comment or an issue message whose text a run gave its model ends
 ## Keyed writes
 
 Every `POST` and `PATCH` route, and on `/api/v2` `PUT` and `DELETE` routes too, takes an optional `Idempotency-Key` request header naming the intent behind the write, the same on every retry of it and new for every new one (the IETF `Idempotency-Key` draft; Google AIP-155).
-The dashboard mints one per press and the `dispatch` CLI one per command's write, and both retry under it by one rule (`retriesUnderKey` in `@legion/contracts`):
+The dashboard mints one per press and the `dispatch` CLI one per command's write.
+The CLI retries under it by `retriesUnderKey` in `@legion/contracts`:
 a failed fetch, an attempt silent too long, a 5xx, a 408, a 429 and a `409 KEY_IN_FLIGHT`.
+The dashboard retries by `pageRetriesUnderKey` beside it, the same rule except that it also ends a write refused `503 BODY_TOO_SLOW`, since the page has no deadline of its own and would send without end a body the same link sends no faster.
 No route requires the header: a write without one runs as it always did, unkeyed, so a script or the Legion daemon's outbox keeps working.
 On `/api/v1` a `PUT` and a `DELETE` take no key, being idempotent already;
 on `/api/v2` they are keyed, so a repeated `PUT` or `DELETE` is answered as its first was, and the routes of the INFRA-979 tree (`/api/v2/delivery/…`, `/api/v2/settings/delivery`, `/api/v2/projects/{key}/legion/…`), which keep their `/api/v1` shape, and the test hooks keep `/api/v1`'s rule.
@@ -5113,7 +5115,8 @@ An early answer's drain waits at most a minute for the rest of a body, counted f
 The key layer's read of a repeat's body, its spool of a first request's body, the body decoder's read and a handler's read wait, for a caller Dispatch resolves, at most 20 seconds for the body's next bytes and at most a minute from their first read.
 A body that stops arriving, or is still arriving at the minute, is given its answer with `Connection: close`:
 a repeat's answer is `409 KEY_IN_FLIGHT`, what the key said;
-and where a spool, a decoder's or a handler's read was cut, the `400` answered for a body it never had whole becomes `503 BODY_STALLED` for a body that stopped arriving for 20 seconds and `503 BODY_TOO_SLOW` for one still arriving at the minute, which the caller retries.
+and where a spool, a decoder's or a handler's read was cut, the `400` answered for a body it never had whole becomes `503 BODY_STALLED` for a body that stopped arriving for 20 seconds and `503 BODY_TOO_SLOW` for one still arriving at the minute.
+A caller retries a `BODY_STALLED`, and a `BODY_TOO_SLOW` only over a faster link or in smaller writes.
 An `Expect: 100-continue` request answered early is never asked for its body: Dispatch sends no `100 Continue`, sends the answer and closes the connection.
 
 Each item below names a status and code, then its meaning.
@@ -8179,7 +8182,7 @@ Each item below names a status and code, then its meaning.
 - `503 SERVICE_BUSY`
 
   The request found none of the API's write slots free: at most 48 of the transactions the serving API opens through its one door for them (`server.begin`) are open at once, of the shared pool's 64 connections, so the other 16 stay free for the work that takes a connection without such a transaction, the document rooms' appends among it.
-  The slots do not count every transaction: a search's scan, the related-item check's record, the read-only reads of a handoff's bodies, an issue's Legion state, a person's nodes and a person's replies open theirs on the pool itself, and the ask repair and the boot's parent-status fix each run on a server of their own, whose 48 slots are their own.
+  Only a transaction opened through that door on the serving API holds a slot: one opened on the connection pool directly holds none, and neither does any transaction of a pass that runs on a server of its own, such as the ask repair or the boot's parent-status fix, whose 48 slots are its own.
   A write (a request on any route but a `GET`) whose caller Dispatch resolves is refused at its entry, before its body is read or anything is opened, when no slot is free;
   a request whose caller does not resolve takes nothing and is answered its own refusal.
   A transaction a request opens while every slot is held, a write's or a `GET`'s whose handler opens one there, waits for one at most 15 seconds from the request's arrival (`docs.WriteWaitBound`), and is answered this code past that, unless a deadline of the handler's own ends the wait first, which the handler answers as its own (the reference closure's `503 REFERENCES_TIMEOUT`); a free slot is taken without a wait however long the request has run.

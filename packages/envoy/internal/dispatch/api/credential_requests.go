@@ -22,7 +22,6 @@ package api
 import (
 	"encoding/json"
 	"errors"
-	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -126,19 +125,17 @@ func resolveApproverMe(w http.ResponseWriter, r *http.Request, actor model.Actor
 // Dispatch is these routes' only caller.
 //
 // A body past the cap is 413 REQUEST_TOO_LARGE, and any other read that fails is 400
-// REQUEST_BODY_UNREADABLE, as decodeJSON answers it: a read the write limit's deadline cut
-// (deadlinedBody) is then answered by the drain with the cut's own 503 BODY_STALLED or
-// BODY_TOO_SLOW in place of that 400 (drainingWriter), which tells the caller to send it again,
-// where a 413 would tell it the body was too large.
+// REQUEST_BODY_UNREADABLE, as readBounded answers it for the /api/v2 decoder: a read the write
+// limit's deadline cut (deadlinedBody) is then answered by the drain with the cut's own 503
+// BODY_STALLED or BODY_TOO_SLOW in place of that 400 (drainingWriter), which tells the caller to
+// send it again, where a 413 would tell it the body was too large.
 func (s *server) readRelayBody(w http.ResponseWriter, r *http.Request) (json.RawMessage, bool) {
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxJSONRequestBytes))
-	var tooLarge *http.MaxBytesError
-	switch {
-	case errors.As(err, &tooLarge):
-		writeError(w, r, apicode.RequestTooLarge, "request body exceeds the size limit")
-		return nil, false
-	case err != nil:
-		writeError(w, r, apicode.RequestBodyUnreadable, "could not read the request body")
+	body, err := readBounded(r, routeBodyLimit{
+		Bytes:    maxJSONRequestBytes,
+		TooLarge: errorf(apicode.RequestTooLarge, "request body exceeds the size limit"),
+	})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
 	if refusal := unstorableJSON("", body); refusal != nil {

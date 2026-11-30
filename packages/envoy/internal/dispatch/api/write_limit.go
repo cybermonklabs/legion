@@ -26,15 +26,17 @@ import (
 // durable appends (docs' PgVersioned.withRoomLock), the pooled reads a document's text and version
 // are answered from (getArtifactText, latestVersionNumber), and every other request.
 //
-// It holds those transactions and no others. A transaction opened on the pool itself takes no
-// slot: the search's scan (beginSearchScan), the related-item check's rows
-// (insertRelatedChecks), and the read-only transactions of a handoff's bodies (readHandoffBodies),
-// an issue's Legion state (readLegionIssue), a person's nodes (readPersonNodes) and a person's
-// replies (readMyReplies). And the limit is one server's: a pass that builds a server of its own
-// (RepairIssueAsks, RunIssueAskRepair, RunParentStatusFixAtBoot) holds a limiter of its own, of
-// as many slots, apart from the serving server's. So the 48 bound the serving server's
-// transactions that server.begin opens - a write's, and a read's that opens one there,
-// boundedClosure's among them - and not every connection a request or a pass takes.
+// Only a transaction server.begin opens on the serving server holds a slot. One opened on the
+// pool directly holds none, whether through s.deps.Store.Pool's Begin or BeginTx or through a
+// package handed the pool, such as delivery and architecture: among them the search's scan
+// (beginSearchScan), a deploy's record (delivery.RecordDeploy), an architecture source's sync
+// (Architecture.Sync) and the read-only reads of an issue's Legion state (readLegionIssue) and of
+// the Legion board (readRecorded). Nor does any transaction of a server built apart from the
+// serving one (&server{deps: deps}, as RepairIssueAsks, RunIssueAskRepair and
+// RunParentStatusFixAtBoot build), whose limiter is its own, of as many slots. So the 48 bound the
+// transactions server.begin opens on the serving server - a write's, and a read's that opens one
+// there, boundedClosure's among them - and not every transaction a write opens, nor every
+// connection a request or a pass takes.
 //
 // It is 48 of the pool's 64, leaving 16. The figure is measured rather than apportioned.
 // Instrumented over a burst of 320 concurrent API writes to documents of a mebibyte on the
@@ -163,10 +165,10 @@ var errWriteLimitFull = errorf(apicode.ServiceBusy,
 //     its event stream is long-lived (cmd/dispatch's newHTTPServer).
 func (s *server) holdWriteLimit(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		// The caller is resolved once a request: every layer below and the handler read this, and
-		// optionalActor answers this layer's own question from it.
-		r = s.withResolvedCaller(r)
-		if _, _, err := s.optionalActor(r); err != nil {
+		// The caller is resolved once a request, or read as an earlier layer decided it: every
+		// layer below and the handler read what this carries.
+		r, err := s.withResolvedCaller(r)
+		if err != nil {
 			handler(w, r)
 			return
 		}

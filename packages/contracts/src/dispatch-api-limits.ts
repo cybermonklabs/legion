@@ -445,11 +445,28 @@ export type IdempotencyLandedCode =
  * 5xx, a 408 or a 429, none of which Dispatch stores, `IDEMPOTENCY_KEY_HEADER`), or
  * `409 IDEMPOTENCY_KEY_IN_FLIGHT` (the first request under the key is still running), which is
  * Dispatch's keyed-write layer rather than an outage. Any other answer is Dispatch's verdict, and
- * the same key would be answered with it again. The page and the `dispatch` command both retry by
- * this one rule.
+ * the same key would be answered with it again. The `dispatch` command retries by this rule; the
+ * page retries by `pageRetriesUnderKey`, which also takes a `503 BODY_TOO_SLOW` as a verdict.
  */
 export function retriesUnderKey(status: number, code: string | undefined): boolean {
   return outage(status) || (status === 409 && code === IDEMPOTENCY_KEY_IN_FLIGHT);
+}
+
+/** The code of the `503` for a write whose body was still arriving a minute after Dispatch began
+ *  reading it: Dispatch cut the read, and nothing of the request ran. The caller sends the write
+ *  again only over a faster link, or in smaller writes. */
+export const DISPATCH_BODY_TOO_SLOW = "BODY_TOO_SLOW";
+
+/**
+ * Whether the page asks again under the same key after an attempt Dispatch answered with `status`
+ * and `code`: `retriesUnderKey`, but for a `503 BODY_TOO_SLOW` (`DISPATCH_BODY_TOO_SLOW`), which
+ * ends the page's write as Dispatch's refusal. Dispatch read that body for its whole minute and
+ * nothing of the request ran, and the page has no deadline of its own, so it would send without
+ * end a body that the same link sends no faster. The `dispatch` command retries that answer by
+ * `retriesUnderKey`, since its call's own minute ends its retries.
+ */
+export function pageRetriesUnderKey(status: number, code: string | undefined): boolean {
+  return retriesUnderKey(status, code) && !(status === 503 && code === DISPATCH_BODY_TOO_SLOW);
 }
 
 /**

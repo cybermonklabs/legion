@@ -88,8 +88,8 @@ jobs:
         name: Read the service's own address
         run: .github/scripts/postgres-service-address.sh "${{ job.services.postgres.id }}" >>"$GITHUB_OUTPUT"
       - name: Memory tests of the Dispatch server
-        # -timeout 90m holds the package's run as it was measured, 3,578 s and about 3,750 s, with
-        # about 27 minutes to spare.
+        # -timeout 90m holds the package's run, measured at up to about 3,750 s, with about 27
+        # minutes to spare.
         env:
           DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@${{ steps.service-address.outputs.address }}:5432/postgres?sslmode=disable
         run: |

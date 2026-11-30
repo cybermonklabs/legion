@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
 import {
+  DISPATCH_BODY_TOO_SLOW,
   IDEMPOTENCY_KEY_COMMITTED,
   IDEMPOTENCY_KEY_IN_FLIGHT,
   IDEMPOTENCY_KEY_REUSED,
+  pageRetriesUnderKey,
   retriesUnderKey,
 } from "./dispatch-api-limits";
 import { mayHaveReachedServer, outage, retryAfterMs } from "./http-status";
@@ -46,6 +48,27 @@ test("retriesUnderKey reads every status from 100 to 599 as outage does, but a 4
       .map((code) => `${status} ${code}`)
   );
   expect(parts).toEqual([`409 ${IDEMPOTENCY_KEY_IN_FLIGHT}`]);
+});
+
+// The page asks again after exactly what the `dispatch` command asks again after, but for a
+// `503 BODY_TOO_SLOW`, which ends the page's write: so that answer under that code is the one
+// place, at any status and any code, where the two rules part, and there the page's reads false.
+test("pageRetriesUnderKey reads every status from 100 to 599 as retriesUnderKey does, but a 503 BODY_TOO_SLOW", () => {
+  const codes = [
+    undefined,
+    DISPATCH_BODY_TOO_SLOW,
+    "BODY_STALLED",
+    IDEMPOTENCY_KEY_IN_FLIGHT,
+    IDEMPOTENCY_KEY_COMMITTED,
+    "UNAVAILABLE",
+  ];
+  const parts = STATUSES.flatMap((status) =>
+    codes
+      .filter((code) => pageRetriesUnderKey(status, code) !== retriesUnderKey(status, code))
+      .map((code) => `${status} ${code}`)
+  );
+  expect(parts).toEqual([`503 ${DISPATCH_BODY_TOO_SLOW}`]);
+  expect(pageRetriesUnderKey(503, DISPATCH_BODY_TOO_SLOW)).toBe(false);
 });
 
 // `Retry-After` is delay-seconds or an HTTP-date (RFC 9110 section 10.2.3); anything else, or no

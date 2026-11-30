@@ -224,10 +224,7 @@ async function endAfterFirst(first: ApiError): Promise<{ attempts: number; ended
 // which the next attempt can get past, so the write is sent again under its key.
 test("a 503 BODY_TOO_SLOW ends the write after one send, and a 503 BODY_STALLED is sent again", async () => {
   const tooSlow = new ApiError(503, { code: "BODY_TOO_SLOW", error: "send it over a faster link" });
-  const slow = await endAfterFirst(tooSlow);
-  expect(slow.attempts).toBe(1);
-  expect(slow.ended).toBe(tooSlow);
-  expect(refusedByDispatch(slow.ended)).toBe(true);
+  expect(await verdictAfter([tooSlow])).toBe(true);
 
   const stalled = await endAfterFirst(
     new ApiError(503, { code: "BODY_STALLED", error: "the body stopped arriving" })

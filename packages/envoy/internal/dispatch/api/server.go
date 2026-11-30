@@ -2079,15 +2079,20 @@ func (s *server) resolvePersonalToken(r *http.Request) *http.Request {
 	if presented, _ := s.credentialOf(r); presented != credentialPersonalToken {
 		return r
 	}
-	return s.withResolvedCaller(r)
+	r, _ = s.withResolvedCaller(r)
+	return r
 }
 
 // withResolvedCaller is r carrying its caller as optionalActor resolves it, its refusal included
-// (resolvedCallerKey): optionalActor answers a later call with what this carried, and every layer
-// behind and the handler read that result.
-func (s *server) withResolvedCaller(r *http.Request) *http.Request {
+// (resolvedCallerKey), and that refusal: optionalActor answers a later call with what this
+// carried, and every layer behind and the handler read that result. An r whose caller is already
+// decided is returned as it is, with the refusal it carries.
+func (s *server) withResolvedCaller(r *http.Request) (*http.Request, error) {
+	if caller, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); decided {
+		return r, caller.err
+	}
 	actor, human, err := s.optionalActor(r)
-	return r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human, err: err}))
+	return r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human, err: err})), err
 }
 
 // asOfGate is the one place a request's as_of query parameter is read: register wraps every row
@@ -2203,9 +2208,7 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 				cut, cutText(now)))
 			return
 		}
-		if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
-			r = s.withResolvedCaller(r)
-		}
+		r, _ = s.withResolvedCaller(r)
 		serveAtCut(w, r, name, cut, next)
 	}
 }

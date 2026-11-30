@@ -1,4 +1,4 @@
-import { retriesUnderKey } from "@legion/contracts";
+import { pageRetriesUnderKey } from "@legion/contracts";
 import type { Locator, Page, Request } from "@playwright/test";
 
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
@@ -72,9 +72,10 @@ export interface Refusal {
   readonly status: number;
 }
 
-/** Dispatch's verdict refusing a write. Every write the page makes tries an outage (a 5xx, a 408 or
- *  a 429), a `409 KEY_IN_FLIGHT` or a lost answer again under its key until Dispatch answers
- *  (`retriesUnderKey`), so only a verdict - a 4xx of Dispatch's own - ends one refused. */
+/** Dispatch's verdict refusing a write. Every write the page makes tries a 5xx but a
+ *  `503 BODY_TOO_SLOW`, a 408, a 429, a `409 KEY_IN_FLIGHT` or a lost answer again under its key
+ *  until Dispatch answers (`pageRetriesUnderKey`), so only a verdict - a 4xx of Dispatch's own, or
+ *  a `503 BODY_TOO_SLOW` - ends one refused. */
 export const WRITE_REFUSED: Refusal = {
   code: "INPUT_REFUSED",
   error: "Dispatch refused the write",
@@ -93,15 +94,15 @@ export const MESSAGE_REFUSED: Refusal = {
 
 /** Holds every `POST` to `pattern` until the returned call, then refuses it with `refusal`,
  *  `WRITE_REFUSED` by default. An answer the page tries again under the write's key
- *  (`retriesUnderKey`: a 5xx, a 408, a 429 or a `409 KEY_IN_FLIGHT`) is no refusal, so a row that
- *  would refuse with one is refused here, naming `WRITE_REFUSED`, rather than left waiting on a
- *  write that never gives up. */
+ *  (`pageRetriesUnderKey`: a 5xx but a `503 BODY_TOO_SLOW`, a 408, a 429 or a
+ *  `409 KEY_IN_FLIGHT`) is no refusal, so a row that would refuse with one is refused here, naming
+ *  `WRITE_REFUSED`, rather than left waiting on a write that never gives up. */
 export async function refusePosts(
   page: Page,
   pattern: string,
   refusal: Refusal = WRITE_REFUSED
 ): Promise<() => void> {
-  if (retriesUnderKey(refusal.status, refusal.code)) {
+  if (pageRetriesUnderKey(refusal.status, refusal.code)) {
     throw new Error(
       `refusePosts: a ${refusal.status} ${refusal.code} to ${pattern} is no refusal - the page tries it again under the write's key; refuse it with WRITE_REFUSED`
     );

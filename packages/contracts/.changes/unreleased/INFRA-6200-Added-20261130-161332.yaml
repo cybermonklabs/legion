@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `pageRetriesUnderKey`, the rule by which the web page asks again under a write's key:
+  `retriesUnderKey`, but for a `503 BODY_TOO_SLOW`, which ends the page's write as Dispatch's
+  refusal, since the page has no deadline of its own and the same link sends that body no faster.
+  `DISPATCH_BODY_TOO_SLOW` names that code. The `dispatch` command still retries by
+  `retriesUnderKey`.
+time: 2026-11-30T16:13:32Z
+custom:
+    Issue: INFRA-6200
