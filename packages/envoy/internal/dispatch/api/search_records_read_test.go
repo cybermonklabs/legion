@@ -710,6 +710,61 @@ func TestASearchRecordOfAPersonsAgentTokenIsHeldToThePersonRule(t *testing.T) {
 	}
 }
 
+// A broker-issued token's search names as its caller the person the token acts for, and that
+// person's rule holds it; a broker token that names no person, a fleet's service token, adds no
+// rule. Dave, a restricted member on no project, searches ROSTER through a broker token acting for
+// him, and a fleet searches ROSTER through its service token. Carol, a restricted member whom
+// ROSTER's access list names, may not see dave, so she reads the fleet's search alone and a total
+// of 1; alice, an open member, reads both.
+func TestASearchRecordOfABrokerTokenIsHeldToThePersonRuleOfWhomItActsFor(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	ctx := context.Background()
+	const carol, dave = "carol@example.com", "dave@example.com"
+	createInteractionIssue(t, rig.handler, "ROSTER", "Fennelgate roster", "Notes on the roster.")
+	seedExec(t, rig.database, "carol and dave, restricted members",
+		`insert into people (email, member_kind) values ($1, 'restricted'), ($2, 'restricted')`, carol, dave)
+	tx, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the access writes: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if _, _, err := access.AddPrincipal(ctx, tx, rig.deps.Events, "ROSTER", access.PrincipalPerson, carol, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+		t.Fatalf("name carol on ROSTER's access list: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the access writes: %v", err)
+	}
+	davesMachine, fleet := newBrokerCaller(t), newBrokerCaller(t)
+	actsForDave := personScopedTokenAnswer(davesMachine.jkt)
+	actsForDave.Person = dave
+	const davesToken, fleetsToken = "a-token-the-broker-issued-acting-for-dave", "a-token-the-broker-issued-for-a-fleet"
+	rig.broker.Says(davesToken, actsForDave)
+	rig.broker.Says(fleetsToken, serviceOnlyToken(fleet.jkt))
+
+	const target = "/api/v1/search?q=fennelgate&project=ROSTER"
+	ofDave := searchIDOf(t, "dave's search through a broker token", serveSearch(rig.handler, davesMachine.presenting(t, http.MethodGet, target, davesToken, nil)))
+	ofFleet := searchIDOf(t, "the fleet's search through its service token", serveSearch(rig.handler, fleet.presenting(t, http.MethodGet, target, fleetsToken, nil)))
+	rig.served.detached.wait()
+	for id, want := range map[string]string{ofDave: dave, ofFleet: serviceLoginPrefix + brokerTestService} {
+		if record := oneSearchRecord(t, rig.database, "id = $1::uuid", id); record.CallerKind != accesslog.KindBrokerToken || record.CallerID != want {
+			t.Fatalf("search %s is recorded as caller %s %q, want %s %q", id, record.CallerKind, record.CallerID, accesslog.KindBrokerToken, want)
+		}
+	}
+	now := time.Now().UTC()
+	window := "/api/v2/search-records?" + url.Values{
+		"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
+
+	if answer := readSearchRecords(t, rig.handler, window, carol); !slices.Equal(searchRecordIDs(answer), []string{ofFleet}) ||
+		answer.Total == nil || *answer.Total != 1 {
+		t.Errorf("carol reads %v and a total of %s, want the fleet's search (%s) alone and a total of 1, not dave's (%s)",
+			searchRecordIDs(answer), searchRecordsTotal(answer), ofFleet, ofDave)
+	}
+	if read := searchRecordIDs(readSearchRecords(t, rig.handler, window, "alice")); !slices.Contains(read, ofDave) || !slices.Contains(read, ofFleet) {
+		t.Errorf("alice reads %v, want dave's search (%s) and the fleet's (%s)", read, ofDave, ofFleet)
+	}
+}
+
 // requireSearchRecordItem fails t unless item, listed at rank, names hit ("<kind> <id>") with
 // exactly the members shown, its address under dispatch:// and its owner a project and an issue,
 // where the reader may see it (visible), and its rank alone where not. The issue named seenIssue

@@ -661,6 +661,11 @@ func requestKeyHeader(r *http.Request) (key string, present bool, err error) {
 	return key, true, nil
 }
 
+// serviceLoginPrefix starts the login of a caller that is a service and names no person: a service
+// token's keys (requestKeyLogin) and a broker token's writer on the access-log line
+// (brokerTokenActor), so one field never reads a fleet's name or an account as a person's login.
+const serviceLoginPrefix = "service:"
+
 // requestKeyLogin is whom a caller's keys belong to: a person's canonical login, whether they write
 // from the dashboard or through an agent's personal token, a CI job's run for its results token,
 // a service token's subject, or the shared agent token, which names nobody. A results token names
@@ -676,7 +681,7 @@ func requestKeyLogin(actor model.Actor, human bool) string {
 	case actor.Owner != nil:
 		return model.CanonicalLogin(*actor.Owner)
 	case actor.Service != nil:
-		return "service:" + *actor.Service
+		return serviceLoginPrefix + *actor.Service
 	default:
 		return requestKeyAgentToken
 	}
