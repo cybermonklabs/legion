@@ -833,7 +833,9 @@ function DrawnText({
     if (box.current !== null) markTextLine(box.current, elementTiming, trailFollows);
   }, [elementTiming, trailFollows]);
   useRedrawn(drawn, onRedrawn);
-  useOutOfTabOrder(box, !tabStops, { keepScrollers: focused });
+  // Out of the tab order once the box is drawn: a text that waits for the engine draws no box, so
+  // the pass runs again when its words are drawn, and finds them.
+  useOutOfTabOrder(box, !tabStops && painted !== undefined, { keepScrollers: focused });
   // The view's one follower, where the text stands in a view (`ViewFollower`), and where it
   // stands in none, its own, read by a child that draws nothing (`FollowReader`), so a new route
   // context draws the child alone again.
