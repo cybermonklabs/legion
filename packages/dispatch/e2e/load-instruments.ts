@@ -155,6 +155,9 @@ export interface BoxEntry {
 
 /** One step of an act the page was armed for (`armStep`), by the index it was armed under. */
 export interface ActRecord {
+  /** The row the press aimed at, as the frame recorder names it (`BoxEntry.label`): the row whose
+   *  fold control it pressed, or the row it pressed. Absent for a key and a press on a control. */
+  readonly aimed?: string;
   /** The first trusted `pointerdown` or `keydown` after the arming, with what it landed on in
    *  words (`target`: the control, link, menu item or row the element it reached is in), which a
    *  record taken before the init script named it lacks; null while none came. */
@@ -613,6 +616,82 @@ export function moveLine(move: BoxMove): string {
   );
 }
 
+/** Whether `box` stands in the viewport of `frame` below its header's foot: some of it is on
+ *  screen there. */
+function inViewOf(box: Box, frame: Pick<FrameEntry, "foot" | "height">): boolean {
+  return box.height > 0 && box.y + box.height > frame.foot && box.y < frame.height;
+}
+
+/**
+ * Each row in the viewport that changed its place - its `x` or its `y` - after frame `from` and up
+ * to `until`, at the frame it changed in, as the frame recorder kept the rows (`ROWS_GROUP`): a
+ * row that stood in the viewport in the frame before or stands there in that frame, but in a frame
+ * of the typeface's swap (`swapFrame`), as `boxesMoved` reads it. A row first drawn after `from`
+ * came from nowhere, and a row whose size alone changed kept its place. Each move names the reads
+ * that answered since the frame before, as `boxesMoved` does.
+ */
+export function rowsMovedSince(
+  record: Pick<LoadRecord, "boxes" | "fontsDone" | "frames" | "resource">,
+  from: number,
+  until: number
+): BoxMove[] {
+  const last = new Map<number, Box>();
+  const moves: BoxMove[] = [];
+  for (const entry of record.boxes) {
+    if (entry.group !== ROWS_GROUP) continue;
+    const before = last.get(entry.id);
+    last.set(entry.id, entry.box);
+    const frame = record.frames[entry.frame];
+    const was = record.frames[entry.frame - 1];
+    if (before === undefined || entry.frame <= from || frame === undefined || was === undefined) {
+      continue;
+    }
+    if (frame.at > until || (before.x === entry.box.x && before.y === entry.box.y)) continue;
+    if (!inViewOf(before, was) && !inViewOf(entry.box, frame)) continue;
+    if (swapFrame(record.frames, record.fontsDone, entry.frame)) continue;
+    moves.push({
+      after: entry.box,
+      at: frame.at,
+      before,
+      frame: entry.frame,
+      group: entry.group,
+      label: entry.label,
+      reads: record.resource
+        .filter((read) => read.responseEnd > was.at && read.responseEnd <= frame.at)
+        .map((read) => pathOf(read.name)),
+    });
+  }
+  return moves;
+}
+
+/**
+ * Where the row the frame recorder names `label` (`ROWS_GROUP`) stood in frame `from`, null where
+ * it was not drawn by then, whether it stood in that frame's viewport, and each box it stood at
+ * after that frame and up to `until` whose place - its `x` or its `y` - differs from it. A row the
+ * page drew again under the same name is the same row.
+ */
+export function rowPlaceSince(
+  record: Pick<LoadRecord, "boxes" | "frames">,
+  label: string,
+  from: number,
+  until: number
+): { readonly at: Box | null; readonly inView: boolean; readonly moved: readonly Box[] } {
+  let at: Box | null = null;
+  const moved: Box[] = [];
+  for (const entry of record.boxes) {
+    if (entry.group !== ROWS_GROUP || entry.label !== label) continue;
+    if (entry.frame <= from) {
+      at = entry.box;
+      continue;
+    }
+    const frame = record.frames[entry.frame];
+    if (at === null || frame === undefined || frame.at > until) continue;
+    if (entry.box.x !== at.x || entry.box.y !== at.y) moved.push(entry.box);
+  }
+  const shown = record.frames[from];
+  return { at, inView: at !== null && shown !== undefined && inViewOf(at, shown), moved };
+}
+
 /** Each group of `BOX_GROUPS` the load drew no element of. */
 export function groupsUndrawn(boxes: readonly Pick<BoxEntry, "group">[]): string[] {
   const drawn = new Set(boxes.map((entry) => entry.group));
@@ -837,9 +916,11 @@ export interface ControlTarget {
 
 /** What a press presses: a control; the fold control of the first row that `row` finds (an open
  *  row holding children), among the rows in the viewport under the header (`within: "viewport"`)
- *  or in the whole document (`within: "document"`, which `reveal` scrolls into view first); the
- *  fold control of the row the step before folded; or a row itself (`kind: "row"`): the first row
- *  `row` finds, or with `drawn: "since"` the first of them the document did not hold at the
+ *  or in the whole document (`within: "document"`, which `reveal` scrolls into view first), or of
+ *  the last of them in the viewport under the header whose children are drawn under it, once the
+ *  window stands at the end of the document (`within: "end"`, which `reveal` scrolls to first);
+ *  the fold control of the row the step before folded; or a row itself (`kind: "row"`): the first
+ *  row `row` finds, or with `drawn: "since"` the first of them the document did not hold at the
  *  event of the step before (a row that step drew), and with `sibling` the first of them that has
  *  a sibling above it among the rows `sibling` finds (the nearest row before it at its
  *  `aria-level`, with no row of a lower level, its parent, between), pressed on the words of its
@@ -851,7 +932,7 @@ export type ActTarget =
       readonly control: string;
       readonly kind: "fold";
       readonly row: string;
-      readonly within: "document" | "viewport";
+      readonly within: "document" | "end" | "viewport";
     }
   | { readonly control: string; readonly kind: "folded" }
   | {
@@ -964,6 +1045,10 @@ export interface PageConfig extends InstrumentConfig {
 interface LoadInstruments {
   /** Arms step `index` once `when` has come and its target is drawn. */
   arm(index: number, step: ActStep, when: ArmWhen): boolean;
+  /** How many rows of a view the page put in the document below the row the step armed under
+   *  `index` pressed, since that step's event, and holds now: the rows drawn after a fold, under
+   *  the folded row. Null where that step is not the one armed, heard no event or pressed no row. */
+  drawnBelow(index: number): number | null;
   /** The rows in the viewport under the header now, with their paints. */
   firstScreen(): FirstScreenRow[];
   /** The armed press's point in the current layout, or null if its target is no longer drawn. */
@@ -977,7 +1062,10 @@ interface LoadInstruments {
    *  in the document that holds children, or a row, reaches it: the target is drawn, and the
    *  topmost element where the press lands is it or inside it. Where it is not, the target is
    *  scrolled to the middle of the viewport, and the answer is false until the next frame reads
-   *  it again. True for a key and for the other fold targets, which are where they are. */
+   *  it again. For the fold control of the last such row at the end of the document
+   *  (`within: "end"`), the window is scrolled to the end until it stands there with that row's
+   *  control in reach, as the slices move the end. True for a key and for the other fold
+   *  targets, which are where they are. */
   reveal(step: ActStep): boolean;
   /** Whether the step armed under `index` has shown its result. */
   shown(index: number): boolean;
@@ -1018,6 +1106,7 @@ export function instrumentPage(config: PageConfig): void {
     readonly name: string;
     result: number | null;
     rows: number[] | null;
+    aimed?: string;
   }
   // The rows of a view the page put in the document since an event (`watchRowsSince`).
   interface RowsSince {
@@ -1428,6 +1517,27 @@ export function instrumentPage(config: PageConfig): void {
     }
     return null;
   };
+  type FoldAim = Extract<ActTarget, { readonly kind: "fold" }>;
+  // The last row `aim.row` finds in the viewport under the header whose children are drawn under
+  // it - the row after it is one level deeper - with its fold control, whose middle stands there
+  // too: the row a fold at the end of the drawn outline folds (`within: "end"`).
+  const lastFoldable = (aim: FoldAim, top: number): { control: Element; row: Element } | null => {
+    const rows = [...document.querySelectorAll(aim.row)];
+    for (let at = rows.length - 1; at >= 0; at -= 1) {
+      const row = rows[at];
+      if (row === undefined || !inViewport(row.getBoundingClientRect(), top)) continue;
+      const child = row.nextElementSibling;
+      if (child === null || !child.matches(config.viewRows) || !(levelOf(child) > levelOf(row))) {
+        continue;
+      }
+      const found = foldControl(row, aim.control);
+      if (found === null) continue;
+      const box = found.getBoundingClientRect();
+      const middle = box.y + box.height / 2;
+      if (middle >= top && middle < window.innerHeight) return { control: found, row };
+    }
+    return null;
+  };
   const target = (
     aim: ActTarget,
     top: number,
@@ -1451,6 +1561,7 @@ export function instrumentPage(config: PageConfig): void {
       const point = row === null ? null : wordsPoint(row, aim, top);
       return row === null || point === null ? null : { control: row, point, row };
     }
+    if (aim.within === "end") return lastFoldable(aim, top);
     for (const row of document.querySelectorAll(aim.row)) {
       if (aim.within === "viewport" && !inViewport(row.getBoundingClientRect(), top)) continue;
       const found = foldControl(row, aim.control);
@@ -1719,6 +1830,19 @@ export function instrumentPage(config: PageConfig): void {
       };
       return true;
     },
+    drawnBelow: (index) => {
+      const on = armed;
+      if (on === null || on.index !== index || on.since === null || on.row === null) return null;
+      const pressed = resolve(on.row);
+      if (pressed === null) return null;
+      let drawn = 0;
+      for (const row of on.since.rows()) {
+        const below =
+          pressed.compareDocumentPosition(row) & window.Node.DOCUMENT_POSITION_FOLLOWING;
+        if (row.isConnected && below !== 0) drawn += 1;
+      }
+      return drawn;
+    },
     firstScreen: () => {
       for (const flush of flushes) flush();
       const top = foot();
@@ -1734,6 +1858,7 @@ export function instrumentPage(config: PageConfig): void {
       const found = pressTarget(on.step.input.target, on.pressSince);
       if (found === null) return null;
       on.row = found.row === null ? null : { label: rowLabel(found.row), row: found.row };
+      if (on.row !== null) on.act.aimed = on.row.label;
       if (
         on.row !== null &&
         on.step.result.kind === "expanded" &&
@@ -1777,6 +1902,17 @@ export function instrumentPage(config: PageConfig): void {
         return false;
       }
       const top = foot();
+      // At the end of the drawn outline (`within: "end"`), which the slices move on as they draw:
+      // the window is scrolled to the end of the document again until it stands there with a
+      // press in reach of the last row there whose children are drawn under it.
+      const atTheEnd = aim.kind === "fold" && aim.within === "end";
+      if (atTheEnd) {
+        const end = document.documentElement.scrollHeight;
+        if (Math.ceil(window.scrollY + window.innerHeight) < end - 1) {
+          window.scrollTo({ behavior: "instant", top: end });
+          return false;
+        }
+      }
       // During a desktop load we arm the first fold in the viewport without scrolling.
       // After the load, `makeSteps` asks to reveal it: if the first screen holds no branch,
       // scroll to the first foldable row before arming the very same viewport press.
@@ -1784,13 +1920,14 @@ export function instrumentPage(config: PageConfig): void {
         aim.kind === "control"
           ? control(aim)
           : (target(aim, top)?.control ??
-            target({ ...aim, within: "document" }, top)?.control ??
+            (atTheEnd ? null : target({ ...aim, within: "document" }, top)?.control) ??
             null);
       if (found === null) return false;
       const box = found.getBoundingClientRect();
       const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
       if (hit !== null && found.contains(hit)) return true;
-      found.scrollIntoView({ behavior: "instant", block: "center", inline: "nearest" });
+      if (!atTheEnd)
+        found.scrollIntoView({ behavior: "instant", block: "center", inline: "nearest" });
       return false;
     },
     shown: (index) => acts[index]?.result != null,
@@ -1961,6 +2098,17 @@ export async function recordOf(page: Page): Promise<LoadRecord> {
 export async function firstScreenOf(page: Page): Promise<FirstScreenRow[]> {
   await instrumented(page);
   return await page.evaluate(() => window.__loadInstruments?.firstScreen() ?? []);
+}
+
+/** How many rows of a view the page drew below the row that the step armed under `index` pressed,
+ *  since that step's event, and holds now (`LoadInstruments.drawnBelow`): null where that step is
+ *  no longer the one armed, heard no event or pressed no row. */
+export async function drawnBelow(page: Page, index: number): Promise<number | null> {
+  await instrumented(page);
+  return await page.evaluate(
+    (armedAt) => window.__loadInstruments?.drawnBelow(armedAt) ?? null,
+    index
+  );
 }
 
 /** The shape of what the page drew: the rows (`[data-node-row]`), every element of the document,

@@ -513,6 +513,20 @@ function outlineActs(within: "document" | "viewport"): readonly LoadAct[] {
   ];
 }
 
+/**
+ * Row 7's fold (Verification v51, `c-load-1440` Row 7): during the load, with the window at the end
+ * of the drawn outline, a press on the fold control of the last drawn row in the viewport whose
+ * children are drawn under it (`within: "end"`, which `revealStep` scrolls to first), made at the
+ * first moment after the first drawing of the rows that the window stands there with that row in
+ * reach.
+ */
+export const FOLD_AT_THE_END: ActStep = press(
+  "a fold at the end of the drawn outline",
+  { control: FOLD_CONTROL, kind: "fold", row: OPEN_ROW, within: "end" },
+  { kind: "expanded", value: "false" },
+  true
+);
+
 /** A press on Keys, which opens the list of keys, closed after with Escape. */
 const KEYS_ACT: LoadAct = {
   after: [stroke("Escape", "Escape", { kind: "absent", selector: KEYS_LIST }, false)],
@@ -1029,12 +1043,12 @@ export async function fiveLoads<T>(
  * Makes `steps` on the load's page, the first under the index `first` and each after it under the
  * next: each armed once it can be made (the first at `when`, every other at once), made, and
  * waited on until its result shows. A step armed at once is first brought where a press reaches
- * its control (`revealStep`), which an earlier act may have scrolled away. The 390 px fold and
- * the unmeasured press that puts `j` on a row also reveal their targets first. All presses
- * read the target's current point just before sending the input. `settle` runs before each
- * measured step: a row of acts after the load waits for the load to end again there. If the
- * result does not show, the next step has nothing to act on. Returns the measured step's index
- * and the index where the next act starts.
+ * its control (`revealStep`), which an earlier act may have scrolled away. The 390 px fold, Row 7's
+ * fold at the end of the drawn outline and the unmeasured press that puts `j` on a row also reveal
+ * their targets first. All presses read the target's current point just before sending the
+ * input. `settle` runs before each measured step: a row of acts after the load waits for the load
+ * to end again there. If the result does not show, the next step has nothing to act on. Returns
+ * the measured step's index and the index where the next act starts.
  */
 export async function makeSteps(
   page: Page,
@@ -1047,7 +1061,7 @@ export async function makeSteps(
     const armedAt = at === 0 ? when : "now";
     const scrolledTo =
       step.input.kind === "press" &&
-      ((step.input.target.kind === "fold" && step.input.target.within === "document") ||
+      ((step.input.target.kind === "fold" && step.input.target.within !== "viewport") ||
         (step.input.target.kind === "row" && !step.measured));
     if (armedAt === "now" || scrolledTo) await revealStep(page, step);
     if (step.measured) await settle?.();

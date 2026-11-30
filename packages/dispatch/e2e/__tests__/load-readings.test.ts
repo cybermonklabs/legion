@@ -63,6 +63,8 @@ import {
   type ResourceEntry,
   ROWS_GROUP,
   readingLine,
+  rowPlaceSince,
+  rowsMovedSince,
   watchLoadRequests,
 } from "../load-instruments";
 
@@ -364,6 +366,60 @@ test("a change of a box in the frame whose callback first counts a face of the t
   expect(movedFrames({ fontsDone: [110], frames: unloaded })).toEqual([2, 3, 4, 4]);
   // With neither, every change up to the end is a move.
   expect(movedFrames({ fontsDone: [], frames: unloaded })).toEqual([2, 3, 4, 4, 6]);
+});
+
+test("Row 7 reads each row in the viewport that changed its place after the fold's first frame, up to the load's end, and the folded row's place, and no row first drawn after it, one whose size alone changed, one out of view or the typeface's swap", () => {
+  const frames = [16, 33, 50, 66, 83, 100, 116].map((time) => frame(time));
+  const row = (id: number, label: string, y: number, frameAt: number, height = 100): BoxEntry => ({
+    box: { height, width: 376, x: 4, y },
+    frame: frameAt,
+    group: ROWS_GROUP,
+    id,
+    label,
+  });
+  const boxes: BoxEntry[] = [
+    // Frame 1 is the fold's first frame: the folded ask, a comment above it, and one out of view.
+    row(1, "comment c-1", 200, 0),
+    row(2, "ask a-1", 400, 0),
+    row(3, "comment c-9", 1_400, 0),
+    // Frame 2: the next slice draws an ask under the folded one, the folded ask's size alone
+    // changes, and the row out of view moves there.
+    row(4, "ask a-2", 536, 2, 341),
+    row(2, "ask a-1", 400, 2, 140),
+    row(3, "comment c-9", 1_741, 2),
+    // Frame 3: every row in view moves up by the fold's shrink, the comment out of view.
+    row(1, "comment c-1", 39, 3),
+    row(2, "ask a-1", 239, 3, 140),
+    // Frame 4 is the typeface's swap.
+    row(1, "comment c-1", 41, 4),
+    // Frame 6 is after the load's end, at 110.
+    row(4, "ask a-2", 300, 6, 341),
+  ];
+  const record = {
+    boxes,
+    fontsDone: [],
+    frames: frames.map((each, at) => ({ ...each, typeface: at >= 4 ? 1 : 0 })),
+    resource: [],
+  };
+  expect(
+    rowsMovedSince(record, 1, 110).map((move) => [move.label, move.before.y, move.after.y])
+  ).toEqual([
+    ["comment c-1", 200, 39],
+    ["ask a-1", 400, 239],
+  ]);
+  expect(rowPlaceSince(record, "ask a-1", 1, 110)).toEqual({
+    at: { height: 100, width: 376, x: 4, y: 400 },
+    inView: true,
+    moved: [{ height: 140, width: 376, x: 4, y: 239 }],
+  });
+  expect(rowPlaceSince(record, "comment c-9", 1, 110).inView, "a row out of view").toBe(false);
+  expect(rowPlaceSince(record, "ask a-2", 1, 110), "a row first drawn after the fold").toEqual({
+    at: null,
+    inView: false,
+    moved: [],
+  });
+  // From the frame that moved them on, nothing moved.
+  expect(rowsMovedSince(record, 3, 110)).toEqual([]);
 });
 
 // Builds Job `e2e-rows-44zms` traced ten loads of the press on Spec at 390 px with the frame's

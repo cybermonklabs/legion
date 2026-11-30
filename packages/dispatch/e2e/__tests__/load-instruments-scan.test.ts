@@ -15,6 +15,7 @@ import { type Element as PageElement, Window as PageWindow } from "happy-dom";
 
 import {
   AFTER_LOAD_ENTERS,
+  FOLD_AT_THE_END,
   HEADER_SELECTORS,
   LOAD_ACTS,
   LOAD_ROW_SELECTOR,
@@ -367,6 +368,77 @@ test("a fold finds its result in the first frame whose pressed row reads folded,
       element("r1").setAttribute("aria-expanded", "false");
       const shows = frame();
       expect(instruments.record().acts[0]?.result).toBe(shows);
+      expect(scans() - before, "the instruments read every row of the view").toBe(0);
+    }
+  );
+});
+
+test("a fold at the end of the drawn outline scrolls the window to the document's end, folds the last row in the viewport whose children are drawn under it, and counts the rows drawn below it since its event", async () => {
+  await onPage(
+    `<header data-identity-block>LAY-1</header>${PRESETS}
+     <main data-issue-page><div data-issue-body id="stage">${[
+       ["a", 1, true],
+       ["a1", 2, false],
+       ["b", 1, true],
+       ["b1", 2, false],
+       ["c", 1, true],
+     ]
+       .map(
+         ([key, level, open], at) =>
+           `<div data-node-row data-row-key="${key}" aria-level="${level}" id="r${at + 1}"` +
+           `${open ? ` aria-expanded="true"><button data-node-bullet id="bullet${at + 1}"></button>` : ">"}` +
+           `Row ${key}</div>`
+       )
+       .join("")}</div></main>`,
+    async ({ document, frame, instruments, press, scans, window }) => {
+      const element = (id: string) => {
+        const found = document.getElementById(id);
+        if (found === null) throw new Error(`the outline drew no ${id}`);
+        return found;
+      };
+      // A document 3,000 px tall, the window at its top.
+      let scrollY = 0;
+      Object.defineProperty(document.documentElement, "scrollHeight", { value: 3_000 });
+      Object.defineProperty(window, "scrollY", { get: () => scrollY });
+      Object.defineProperty(window, "scrollTo", {
+        value: (to: ScrollToOptions) => {
+          scrollY = Math.min(to.top ?? 0, 3_000 - window.innerHeight);
+        },
+      });
+      frame();
+      expect(
+        instruments.reveal(FOLD_AT_THE_END),
+        "a press before the window stood at the end"
+      ).toBe(false);
+      expect(scrollY, "the window was not scrolled to the end").toBe(3_000 - window.innerHeight);
+      // At the end, each row stands in the viewport: `c`'s children are still to come.
+      for (let at = 1; at <= 5; at += 1) {
+        drawAt(element(`r${at}`), boxAt(4, 100 * at, 1000, 100));
+        if (at % 2 === 1) drawAt(element(`bullet${at}`), boxAt(8, 100 * at + 8, 16, 16));
+      }
+      expect(instruments.arm(0, FOLD_AT_THE_END, "now")).toBe(true);
+      expect(
+        instruments.pressPoint(),
+        "the press is not on the last row with drawn children"
+      ).toEqual({ x: 16, y: 316 });
+      expect(instruments.record().acts[0]?.aimed).toBe("row b");
+      expect(instruments.drawnBelow(0), "rows counted before the press's event").toBeNull();
+      const before = scans();
+      press(element("bullet3"));
+      element("r4").remove();
+      element("r3").setAttribute("aria-expanded", "false");
+      // A slice draws a row under the folded row, and one above it.
+      const drawn = (key: string) => {
+        const made = document.createElement("div");
+        made.setAttribute("data-node-row", "");
+        made.setAttribute("data-row-key", key);
+        return made;
+      };
+      element("stage").append(drawn("d"));
+      element("stage").prepend(drawn("z"));
+      const shows = frame();
+      expect(instruments.record().acts[0]?.result).toBe(shows);
+      expect(instruments.drawnBelow(0), "the rows drawn under the folded row").toBe(1);
       expect(scans() - before, "the instruments read every row of the view").toBe(0);
     }
   );
