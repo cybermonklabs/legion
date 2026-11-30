@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"os"
+	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
@@ -32,7 +33,7 @@ import (
 // it took under ghCachedBelow.
 var (
 	ghDebugAt   = regexp.MustCompile(`\* Request at \d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)? [+-]\d{4} \S+ m=[+-]\d+\.\d+\n$`)
-	ghDebugTo   = regexp.MustCompile(`^\* Request to (?:\x1b\[[0-9;]*m)*(https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+)(?:\x1b\[[0-9;]*m)*\n$`)
+	ghDebugTo   = regexp.MustCompile(`^\* Request to (?:\x1b\[[0-9;]*m)*(https?://[^\x00-\x1f\x7f]+)(?:\x1b\[[0-9;]*m)*\n$`)
 	ghDebugTook = regexp.MustCompile(`^\* Request took (\S+)\n$`)
 	ghDebugGit  = regexp.MustCompile(`^\[git(?: [^\n]*)?\]\n$`)
 	ghDNSError  = regexp.MustCompile(`^error connecting to (\S+)\n$`)
@@ -130,8 +131,9 @@ const (
 // ghRequestState is what the request lines read so far on one of gh's streams say of the requests
 // in flight, by the one set of rules both readers of gh's output keep (ghDebugFilter,
 // ghRequestCounter). A `to` line is one only at a line's start, after an `at` line whose `to` has
-// not come, and with a URL of the characters url.URL.String writes; a `took` line only at a line's
-// start while a request is open; an `at` line only with its time's monotonic reading. httpretty
+// not come, and with a URL of no control character: url.URL.String writes a query as it was
+// given, a space, a quote and non-ASCII text among it. A `took` line is one only at a line's start
+// while a request is open, and an `at` line only with its time's monotonic reading. httpretty
 // writes the lines of concurrent requests one by one, so another request's lines may come between
 // a request's own.
 type ghRequestState struct {
@@ -213,9 +215,12 @@ type ghDebugFilter struct {
 	state ghRequestState
 	// held is what was read and neither passed on nor dropped.
 	held []byte
-	// midLine says the line being read started with bytes already passed on, and begun holds the
-	// first of them, up to ghBegunMax, so the one line read whole, `error connecting to`, is read
-	// whole where gh wrote it in pieces.
+	// inLine says bytes of the stream's line being read were passed on already, so the held bytes
+	// do not start a line: the fact a request line's line start is read from.
+	inLine bool
+	// midLine says gh's own line is open, its start passed on, and begun holds that start, up to
+	// ghBegunMax, so the one line read whole, `error connecting to`, is read whole where gh wrote it
+	// in pieces, debug lines between them. A debug line leaves both as they are.
 	midLine bool
 	begun   []byte
 	// errorLine is a held error line (ghErrorLine).
@@ -241,8 +246,8 @@ func (f *ghDebugFilter) feed(p []byte) {
 			keep := f.partialHold(buf)
 			if passed := buf[:len(buf)-keep]; len(passed) > 0 {
 				f.pass(passed)
-				f.midLine = true
-				f.begun = append(f.begun, passed[:min(len(passed), max(0, ghBegunMax-len(f.begun)))]...)
+				f.ownStart(passed)
+				f.inLine = true
 			}
 			buf = buf[len(buf)-keep:]
 			break
@@ -251,6 +256,12 @@ func (f *ghDebugFilter) feed(p []byte) {
 		buf = buf[end+1:]
 	}
 	f.held = f.held[:copy(f.held, buf)]
+}
+
+// ownStart notes b, passed on, as more of gh's own open line.
+func (f *ghDebugFilter) ownStart(b []byte) {
+	f.midLine = true
+	f.begun = append(f.begun, b[:min(len(b), max(0, ghBegunMax-len(f.begun)))]...)
 }
 
 // finish passes on what is left at the end of the stream.
@@ -263,7 +274,7 @@ func (f *ghDebugFilter) finish() {
 // partialHold is how many bytes at the end of a partial line could start a debug line, which the
 // filter holds until the line ends. A start longer than ghHoldMax is no debug line's.
 func (f *ghDebugFilter) partialHold(buf []byte) int {
-	if !f.midLine && len(buf) <= ghHoldMax {
+	if !f.inLine && len(buf) <= ghHoldMax {
 		if (f.state.open > 0 && startsOrPrefixes(buf, "* ")) || startsOrPrefixes(buf, "[git") ||
 			(f.dnsHost != "" && startsOrPrefixes(buf, "lookup ")) {
 			return len(buf)
@@ -289,16 +300,17 @@ func startsOrPrefixes(buf []byte, word string) bool {
 	return strings.HasPrefix(word, string(buf))
 }
 
-// line reads one line, which ends in its newline.
+// line reads one line of the stream, which ends in its newline.
 func (f *ghDebugFilter) line(seg []byte) {
-	kind, at := f.state.read(seg, !f.midLine, true)
+	kind, at := f.state.read(seg, !f.inLine, true)
+	f.inLine = false
 	switch kind {
 	case ghAtLine, ghToLine:
 		// Another request's line leaves a held error line held.
 		if at > 0 {
 			f.pass(seg[:at])
+			f.ownStart(seg[:at])
 		}
-		f.midLine, f.begun = false, f.begun[:0]
 		return
 	case ghTookLine:
 		f.errorLine = nil
@@ -306,7 +318,6 @@ func (f *ghDebugFilter) line(seg []byte) {
 	case ghErrorLine:
 		f.flushErrorLine()
 		f.errorLine = slices.Clone(seg)
-		f.state.failing = true
 		return
 	}
 	f.flushErrorLine()
@@ -334,16 +345,19 @@ func (f *ghDebugFilter) flushErrorLine() {
 	if f.errorLine != nil {
 		line := f.errorLine
 		f.errorLine = nil
-		f.state.failing = false
 		f.write(line)
 	}
 }
 
+// pass passes on bytes of gh's own that read never sees as a line: a partial line's, and those an
+// `at` line follows on its line. They end an error line's run of request lines as an own line
+// does.
 func (f *ghDebugFilter) pass(b []byte) {
 	if len(b) == 0 {
 		return
 	}
 	f.flushErrorLine()
+	f.state.failing = false
 	f.write(b)
 }
 
@@ -447,10 +461,13 @@ type ghStreamCopy struct {
 	done   chan struct{}
 }
 
-func newGhStreamCopy(record *ghCallRecord, streams ghStreams) (*ghStreamCopy, error) {
-	target := 2
+// newGhStreamCopy makes the pipe for the stream streams names and sets it on child, with all that
+// stream asks: the descriptor of this process's it copies, the reader, and, for gh's standard
+// error, GH_DEBUG in child's environment. Where it makes none it leaves child as it was.
+func newGhStreamCopy(record *ghCallRecord, streams ghStreams, child *exec.Cmd) (*ghStreamCopy, error) {
+	target, stream := 2, &child.Stderr
 	if streams == ghStreamsVerbose {
-		target = 1
+		target, stream = 1, &child.Stdout
 	}
 	fd, err := syscall.Dup(target)
 	if err != nil {
@@ -465,11 +482,15 @@ func newGhStreamCopy(record *ghCallRecord, streams ghStreams) (*ghStreamCopy, er
 	}
 	s := &ghStreamCopy{read: read, write: write, out: out, done: make(chan struct{})}
 	passer := ghPasser{out: out, onFail: func() { _ = read.Close() }}
-	if streams == ghStreamsVerbose {
-		s.reader = &ghRequestCounter{ghPasser: passer, state: ghRequestState{record: record}}
-	} else {
-		s.reader = &ghDebugFilter{ghPasser: passer, state: ghRequestState{record: record}}
+	state := ghRequestState{record: record}
+	switch streams {
+	case ghStreamsVerbose:
+		s.reader = &ghRequestCounter{ghPasser: passer, state: state}
+	default:
+		s.reader = &ghDebugFilter{ghPasser: passer, state: state}
+		child.Env = append(slices.Clone(child.Env), "GH_DEBUG="+ghDebugValue)
 	}
+	*stream = write
 	return s, nil
 }
 

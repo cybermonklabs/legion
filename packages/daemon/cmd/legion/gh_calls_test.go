@@ -479,15 +479,12 @@ func TestLegionGhCountsGhAPIVerboseFromItsOwnOutput(t *testing.T) {
 			}
 			_, wait := ghShim(t, t.TempDir(), "", env, "", "api", "--verbose", "repos/acme/widgets/pulls/1")
 			run := wait()
-			stdout, stderr := run.stdout, run.stderr
+			wrong := diff(run.stdout, ghVerboseExchange) + diff(run.stderr, ownErr)
 			if merge {
-				stdout, stderr = strings.Replace(run.stdout, ownErr, "", 1), ownErr
-				if !strings.Contains(run.stdout, ownErr) {
-					stderr = ""
-				}
+				wrong = ghOneFileDiff(run.stdout, ghVerboseExchange, ownErr)
 			}
-			if run.code != 0 || stdout != ghVerboseExchange || stderr != ownErr {
-				t.Fatalf("legion gh api --verbose = exit %d, stdout %q, stderr %q; want gh's: exit 0, %q, %q", run.code, run.stdout, run.stderr, ghVerboseExchange, ownErr)
+			if run.code != 0 || wrong != "" {
+				t.Fatalf("legion gh api --verbose = exit %d, stdout %q, stderr %q; want gh's: exit 0, %q, %q: %s", run.code, run.stdout, run.stderr, ghVerboseExchange, ownErr, wrong)
 			}
 			if got := strings.TrimSpace(readRecord(t, seen)); got != "unset" {
 				t.Errorf("gh was handed GH_DEBUG=%q under --verbose, want none", got)
@@ -753,7 +750,11 @@ func TestTheCredentialHelpersForkReadIsCountedOnItsLine(t *testing.T) {
 // where they are one, its standard output whole, with its standard error line in it; under `gh
 // api --verbose`, a standard output that holds the request's lines. gh's own debug and verbose
 // output is what `legion gh` reads, not a stand-in's copy of it. gh's on-disk cache answers a
-// second `gh api --cache` of one path with no request, which gh logs as a request all the same.
+// second `gh api --cache` of one path with no request, which gh logs as a request all the same. A
+// read whose query holds a quote and non-ASCII text is counted, and none of its request lines
+// reaches the caller, with and without --verbose. (A space, which gh's request line holds too, is no
+// byte of a valid HTTP request line, so the proxy, an HTTP server, answers 400 and records
+// nothing; the filter's and the counter's own tests hold it.)
 func TestRealGhsRequestsAreCountedAsTheProxyReceivedThem(t *testing.T) {
 	t.Parallel()
 	candidates, named := realGHCandidates()
@@ -820,6 +821,9 @@ func TestRealGhsRequestsAreCountedAsTheProxyReceivedThem(t *testing.T) {
 	t.Logf("the real gh under test is %s", gh)
 	refused := []string{"api", "repos/acme/widgets/pulls/9"}
 	wantStdout, wantStderr, _ := direct(gh, refused...)
+	// A query of a quote and non-ASCII text, which gh's request line holds as given.
+	odd := "repos/acme/widgets/issues?labels=\"bug\",café"
+	oddStdout, oddStderr, _ := direct(gh, "api", odd)
 	proxy.take()
 
 	// network is how many of gh's logged requests reached the proxy: the second cacheable read is
@@ -838,15 +842,19 @@ func TestRealGhsRequestsAreCountedAsTheProxyReceivedThem(t *testing.T) {
 		{name: "a read GitHub refuses", args: refused, want: want{rest: 1, network: 1, guardREST: 1},
 			output: func(stdout, stderr string) string { return diff(stdout, wantStdout) + diff(stderr, wantStderr) }},
 		{name: "the read under 2>&1", args: refused, merge: true, want: want{rest: 1, network: 1, guardREST: 1},
-			output: func(file, _ string) string {
-				if !strings.Contains(file, wantStderr) {
-					return diff(file, wantStdout+wantStderr)
-				}
-				return diff(strings.Replace(file, wantStderr, "", 1), wantStdout)
-			}},
+			output: func(file, _ string) string { return ghOneFileDiff(file, wantStdout, wantStderr) }},
 		{name: "the read under --verbose", args: []string{"api", "--verbose", "repos/acme/widgets/pulls/9"}, want: want{rest: 1, network: 1, guardREST: 1},
 			output: func(stdout, _ string) string {
 				if !strings.Contains(stdout, "* Request to https://api.github.com/repos/acme/widgets/pulls/9\n> GET /repos/acme/widgets/pulls/9 ") {
+					return "standard output " + stdout + " holds no request line of the read"
+				}
+				return ""
+			}},
+		{name: "a read whose query holds a quote and non-ASCII text", args: []string{"api", odd}, want: want{rest: 1, network: 1, guardREST: 1},
+			output: func(stdout, stderr string) string { return diff(stdout, oddStdout) + diff(stderr, oddStderr) }},
+		{name: "that read under --verbose", args: []string{"api", "--verbose", odd}, want: want{rest: 1, network: 1, guardREST: 1},
+			output: func(stdout, _ string) string {
+				if !strings.Contains(stdout, "* Request to https://api.github.com/repos/acme/widgets/issues?labels=") {
 					return "standard output " + stdout + " holds no request line of the read"
 				}
 				return ""
@@ -890,4 +898,14 @@ func diff(got, want string) string {
 	}
 	b, _ := json.Marshal(map[string]string{"got": got, "want": want})
 	return string(b)
+}
+
+// ghOneFileDiff is "" where file, the one file a caller's two streams reach, is gh's standard
+// output byte for byte with gh's standard error in it once, at whichever place among the standard
+// output it reached the file, and says how they differ otherwise.
+func ghOneFileDiff(file, stdout, stderr string) string {
+	if stderr == "" || !strings.Contains(file, stderr) {
+		return diff(file, stdout+stderr)
+	}
+	return diff(strings.Replace(file, stderr, "", 1), stdout)
 }

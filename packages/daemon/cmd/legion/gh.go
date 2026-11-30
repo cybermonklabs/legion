@@ -660,14 +660,8 @@ func runGhChild(ctx context.Context, gh string, args, env []string, buffered []b
 	var copied *ghStreamCopy
 	if streams != ghStreamsDirect {
 		var err error
-		switch copied, err = newGhStreamCopy(call, streams); {
-		case err != nil:
+		if copied, err = newGhStreamCopy(call, streams, child); err != nil {
 			call.uncounted = ghUncountedNoPipe
-		case streams == ghStreamsVerbose:
-			child.Stdout = copied.write
-		default:
-			child.Stderr = copied.write
-			child.Env = append(slices.Clone(env), "GH_DEBUG="+ghDebugValue)
 		}
 	}
 	call.startReporting()
