@@ -74,11 +74,10 @@ const (
 // $check, legion-verdict, of every attempt (checkType ALL, as the REST listing's filter=all), in
 // the check suites of the App $app; and the newest status of that name, as the commit's combined
 // status holds one for each name, with its node id, its state and the id of its creator where that
-// is a bot. So a head needs a REST call only where that shows a write is owed (sweptHeadOwed): one
-// query of a page stands for the two REST listings each head on it took before. GitHub charges it
-// by its documented rule: one request for the pull requests, one for each pull request's commits
-// and reviews, one for each commit's suites, and one for each suite's runs, 251 at most, so 3
-// points. rateLimit's cost reads what GitHub charged each page.
+// is a bot. So a head needs a REST call only where that shows a write is owed (sweptHeadOwed).
+// GitHub charges the query by its documented rule: one request for the pull requests, one for each
+// pull request's commits and reviews, one for each commit's suites, and one for each suite's runs,
+// 251 at most, so 3 points. rateLimit's cost reads what GitHub charged each page.
 var openPullRequestsQuery = fmt.Sprintf(`query($owner:String!,$name:String!,$after:String,$reviews:Boolean!,$app:Int!,$check:String!){
 rateLimit{cost}
 repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:%d,after:$after){

@@ -330,7 +330,7 @@ func (v *verdictWriter) done(target verdictTarget) {
 // the required check exists, so a read made before the write that a verdict asked for on the same
 // commit would hold the round on a check about to be written. The one writer makes every
 // head's writes in turn, so a slow GitHub or a long queue before the issue's write would hold its
-// reads with no end: after the bound the read goes on, as it did before there was a writer. An
+// reads with no end: after the bound the read goes on. An
 // issue whose every pending write is queued on an owner GitHub's limit holds (heldAlone, ownerOf
 // naming a target's owner) has no write that can end within the bound, so the read waits on none
 // of them. A read of no issue waits on nothing.

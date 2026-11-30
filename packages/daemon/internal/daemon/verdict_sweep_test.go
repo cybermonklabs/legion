@@ -1316,9 +1316,9 @@ const sweptPageRefusedLine = "verdict: GitHub answered a page of the open pull r
 // A page of the open pull requests that GitHub answers with errors beside its data - here each
 // head's check suites, or its status, refused, as GitHub answers a field the token may not read -
 // still lists the pull requests and their heads, so the pass goes on: it says so once, and each head
-// on that page is read and written over REST, as every head was before the listing read the App's
-// runs. A refused status reads as null, as a commit with no status does, so only the errors tell the
-// two apart. Pull request 90's head, whose CI reviewer's approval the record holds, gets its run;
+// on that page is read and written over REST. A refused status reads as null, as a commit with no
+// status does, so only the errors tell the two apart. Pull request 90's head, whose CI reviewer's
+// approval the record holds, gets its run;
 // pull request 92, with no verdict and nothing of the App's, costs those two reads and no write.
 func TestTheSweepReadsOverRESTEachHeadOfAPageGitHubAnsweredWithErrors(t *testing.T) {
 	t.Parallel()
@@ -1706,7 +1706,8 @@ func TestAHeldOwnerDelaysNoOtherOwnersSweep(t *testing.T) {
 // A merge-state read waits on no write that a rate limit holds: a write of CAPTURE-1's head on acme,
 // queued while GitHub's core limit stands on acme for an hour, cannot be made within the read's
 // bound, so the read goes on at once rather than wait the bound out. A write of CAPTURE-2's head on
-// beta, which no limit holds, is waited on as before, and the read past the bound says so.
+// beta, which no limit holds, is waited on, as any write no limit holds is, and the read past the
+// bound says so.
 func TestAMergeStateReadWaitsOnNoWriteARateLimitHolds(t *testing.T) {
 	t.Parallel()
 	writer := newVerdictWriter([]config.VerdictRepository{widgetsEntry, gadgetsEntry}, verdictAppID, nil, slog.New(slog.DiscardHandler))

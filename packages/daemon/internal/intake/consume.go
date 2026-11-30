@@ -207,7 +207,7 @@ type ConsumerSpec struct {
 	// it (OutsideReview), which recordedPullRequest would otherwise acknowledge unread
 	// (outsideFact); and so are a merge queue's group (MergeGroup) and a review's dismissal
 	// (ReviewDismissed), whoever's pull request it is. Every other repository's are acknowledged
-	// with no transaction, as before. Each is matched without case, as GitHub matches names.
+	// with no transaction. Each is matched without case, as GitHub matches names.
 	VerdictRepositories []ghrepo.Repository
 	// ReviewBody restores a review-App review's full body from GitHub when Envoy's normalizer
 	// capped it (PullRequestReview.BodyTruncated), since the capped body can cut the trailing
