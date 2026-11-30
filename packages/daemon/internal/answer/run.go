@@ -29,6 +29,11 @@ const commandWait = 30 * time.Second
 // answered (omprpc.Client.Close).
 const abortWait = 5 * time.Second
 
+// exitWait bounds the wait for an answer's process to exit once its output has ended or a command
+// could not be written to it (exited): a process that stops exits at once then, and stop ends one
+// that has not exited by the end of the wait.
+const exitWait = 5 * time.Second
+
 // run is one answer: the request, the process that answers it, and what the process's events said
 // so far. Only the goroutine running answer touches it, but for the tool calls it starts, which
 // hand their outputs back on done.
@@ -38,6 +43,8 @@ type run struct {
 	log *slog.Logger
 
 	client *omprpc.Client
+	// work is the answer's working directory, which the answer removes once its process has ended.
+	work string
 	// ready is whether the process wrote its ready frame, and reads commands.
 	ready    bool
 	promptID string
@@ -119,6 +126,9 @@ func (r *run) answer(parent context.Context) Reply {
 	defer toolCancel()
 	end := r.converse(ctx, parent)
 	r.stop()
+	if r.work != "" {
+		_ = os.RemoveAll(r.work)
+	}
 	reply := Reply{
 		Model: r.model, Calls: r.calls, Usage: r.usage, WebSearches: r.searches, WebSearchUSD: r.searchUSD,
 		CostUSD: costOf(r.usage, r.price) + r.searchUSD,
@@ -149,7 +159,7 @@ func (r *run) converse(ctx, parent context.Context) ending {
 	if err != nil {
 		return faulted(OmpFailed, "make the answer's working directory: %v", err)
 	}
-	defer os.RemoveAll(work)
+	r.work = work
 	p := r.e.process(r.req, work)
 	path, args := r.e.launch(p)
 	r.client, err = omprpc.Start(omprpc.Spec{Path: path, Args: args, Env: p.env, Dir: p.dir, Start: r.e.start, Log: r.log})
@@ -227,25 +237,38 @@ func (r *run) restartRead(ctx, parent context.Context) (earlier, ending) {
 }
 
 // broke is the ending of an answer whose command what failed with err: the daemon ending the
-// answer is Ended, the time bound AnswerSeconds, a process that exited is how it exited (exited),
-// and anything else the process's (OmpFailed).
+// answer is Ended, the time bound AnswerSeconds, a process whose output ended or that the command
+// could not be written to is how it exited (exited), and anything else the process's (OmpFailed).
 func (r *run) broke(ctx, parent context.Context, what string, err error) ending {
 	switch {
 	case parent.Err() != nil:
 		return ended(parent)
 	case errors.Is(context.Cause(ctx), errAnswerSeconds):
 		return faulted(AnswerSeconds, "the answer ran to its %s bound before Oh My Pi answered %s", r.e.answers.Bounds.Answer, what)
-	case errors.Is(err, omprpc.ErrExited):
-		return r.exited(what)
+	case errors.Is(err, omprpc.ErrExited), errors.Is(err, omprpc.ErrWrite):
+		return r.exited(ctx, parent, what, err)
 	}
 	return faulted(OmpFailed, "%s: %v", what, err)
 }
 
-// exited is the ending of an answer whose process exited before the answer ended, at what: Lease
-// where it stopped because another process writes the session (omprpc.Client.SessionHeld), else
-// OmpFailed, with how it exited and its stderr.
-func (r *run) exited(what string) ending {
-	<-r.client.Exited()
+// exited is the ending of an answer whose process's output ended, or that took no more commands
+// (err), at what, once the process has exited: Lease where it stopped because another process
+// writes the session (omprpc.Client.SessionHeld), else OmpFailed, with how it exited and its
+// stderr. The wait for that exit ends at the answer's time bound (AnswerSeconds), as the daemon
+// ends the answer (Ended), and after exitWait (OmpFailed, with err); stop then ends the process.
+func (r *run) exited(ctx, parent context.Context, what string, err error) ending {
+	wait := time.NewTimer(exitWait)
+	defer wait.Stop()
+	select {
+	case <-r.client.Exited():
+	case <-ctx.Done():
+		if parent.Err() != nil {
+			return ended(parent)
+		}
+		return faulted(AnswerSeconds, "the answer ran to its %s bound before Oh My Pi exited at %s", r.e.answers.Bounds.Answer, what)
+	case <-wait.C:
+		return faulted(OmpFailed, "%s: %v; Oh My Pi had not exited %s later", what, err, exitWait)
+	}
 	if r.client.SessionHeld() {
 		return faulted(Lease, "Oh My Pi stopped at %s, since another process writes session %s: %s", what, r.req.Agent.Session, strings.TrimSpace(r.client.Stderr()))
 	}
@@ -302,7 +325,7 @@ func (r *run) read(ctx, parent context.Context) ending {
 		select {
 		case frame, ok := <-events:
 			if !ok {
-				return r.exited("the answer")
+				return r.exited(ctx, parent, "the answer", omprpc.ErrExited)
 			}
 			if end, over := r.handle(frame); over {
 				return end

@@ -28,6 +28,10 @@ func TestMain(m *testing.M) {
 		serveMCP()
 		return
 	}
+	if mode := os.Getenv(peerVariable); mode != "" {
+		peer(mode)
+		return
+	}
 	os.Exit(m.Run())
 }
 

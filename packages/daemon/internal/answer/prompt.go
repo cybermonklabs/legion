@@ -47,7 +47,9 @@ func promptText(req Request, bounds config.AnswerBounds) string {
 // the start again, which the conversation above holds with the rules the first prompt gave; while
 // the project is paused, that its tools refuse every write; and, for each gh and dispatch call of
 // the earlier runs whose result the session lacks, the result the daemon recorded for it, or, where
-// it recorded none, that its outcome is unknown.
+// it recorded none, that its outcome is unknown. A call recorded with no exit did not run only
+// where its tool refused it before it started (store.AnswerToolCall.RefusedBeforeRun); any other
+// may have run, such as one the daemon stopped during, whose result says what is known of it.
 func continuationText(req Request, lacking []lackingCall) string {
 	var b strings.Builder
 	b.WriteString(questionMark(req.Question.ID))
@@ -69,8 +71,10 @@ func continuationText(req Request, lacking []lackingCall) string {
 		case record == nil || record.Result == nil:
 			b.WriteString("its outcome is unknown. Legion stopped while it ran and recorded no result, so it may or may not have run. " +
 				"If it writes, find out whether it took effect before you make it again.\n")
-		case record.Exit == nil:
+		case record.RefusedBeforeRun():
 			fmt.Fprintf(&b, "it did not run:\n<result>\n%s\n</result>\n", *record.Result)
+		case record.Exit == nil:
+			fmt.Fprintf(&b, "it may have run. Legion recorded this of it:\n<result>\n%s\n</result>\n", *record.Result)
 		case *record.Exit != 0:
 			fmt.Fprintf(&b, "it ran and exited %d, with this output:\n<result>\n%s\n</result>\n", *record.Exit, *record.Result)
 		default:
@@ -95,10 +99,8 @@ func continuationText(req Request, lacking []lackingCall) string {
 // It has the model reply as soon as it can answer, on whichever call that is, having made first
 // each write the message asks for, and make a tool call only to do what the message asks for or
 // for what the reply needs and the conversation does not hold: never one to try a tool, to wait or
-// to pass a turn, and `--help` only before a command the message asks for. The bounds are limits:
-// on proof run 45683361567 (#2230's engine), of the Claude answers with no fault 6 ran to the
-// 8-call bound and 2 to 7 under a prompt that made the last call the reply's place, each replying
-// on or near its last call after calls that did nothing.
+// to pass a turn, and `--help` only before a command the message asks for. The bounds are limits,
+// not targets: the model replies as soon as it can.
 func systemPrompt(req Request, bounds config.AnswerBounds) string {
 	names := []string{"`" + replyTool + "`"}
 	for _, t := range req.offeredTools() {

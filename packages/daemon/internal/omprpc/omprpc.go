@@ -50,6 +50,10 @@ const stderrKept = 16 << 10
 // process exited, or was ended.
 var ErrExited = errors.New("omprpc: Oh My Pi's output ended")
 
+// ErrWrite is the error of a command or frame that could not be written to Oh My Pi's stdin: once
+// the process has closed its stdin, as it does when it exits, a write fails.
+var ErrWrite = errors.New("omprpc: write to Oh My Pi")
+
 // Spec is the Oh My Pi process to start: the program and its arguments, its whole environment and
 // its working directory, the start the caller runs under (procgroup.Starter: procgroup.NoReaper
 // for a process that reaps no child it did not start), how long Close waits for it to exit on its
@@ -119,14 +123,18 @@ func Start(spec Spec) (*Client, error) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stderr = c.stderr
 	cmd.WaitDelay = procgroup.WaitDelayNow()
-	stdin, err := cmd.StdinPipe()
+	// stdout is a pipe of the client's own rather than exec's, so Wait never waits on a reader: the
+	// client reads it to its end, which comes once every process holding it has gone. It is made
+	// first and closed again where stdin's pipe cannot be made, so a Start that fails leaves no pipe
+	// of its own open.
+	stdout, writeEnd, err := os.Pipe()
 	if err != nil {
 		return nil, fmt.Errorf("omprpc: %w", err)
 	}
-	// stdout is a pipe of the client's own rather than exec's, so Wait never waits on a reader: the
-	// client reads it to its end, which comes once every process holding it has gone.
-	stdout, writeEnd, err := os.Pipe()
+	stdin, err := cmd.StdinPipe()
 	if err != nil {
+		_ = stdout.Close()
+		_ = writeEnd.Close()
 		return nil, fmt.Errorf("omprpc: %w", err)
 	}
 	cmd.Stdout = writeEnd
@@ -247,7 +255,7 @@ func (c *Client) write(frame []byte) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	if _, err := c.stdin.Write(append(frame, '\n')); err != nil {
-		return fmt.Errorf("omprpc: write to Oh My Pi: %w", err)
+		return fmt.Errorf("%w: %w", ErrWrite, err)
 	}
 	return nil
 }

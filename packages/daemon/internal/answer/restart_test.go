@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatchtool"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghtool"
 	"github.com/sjawhar/legion/daemon/internal/omprpc"
@@ -356,15 +357,22 @@ func TestEarlierReaderTakesTheQuestionsFirstReplyInForm(t *testing.T) {
 
 // TestContinuationTextGivesEachRecordAsItEnded reads the prompt a run that finishes a turn sends:
 // the question's mark first, and each lacking call with what the daemon recorded: a call that ran,
-// one that failed with its exit, one its tool refused before it ran, and one with no record.
+// one that failed with its exit, one its tool refused before it ran, one with no record, and two
+// the daemon stopped during, recorded with no exit and what is known of them: a dispatch call of
+// unknown outcome, and a gh comment GitHub shows posted. Each of the last two may have run, and
+// only the refused call is said not to have run.
 func TestContinuationTextGivesEachRecordAsItEnded(t *testing.T) {
 	ok, failed, refused := "open", "not found", store.RefusedPrefix+"the gh tool runs no auth"
+	unknown := dispatchtool.UnknownOutcome
+	posted := "The daemon stopped while this call ran. GitHub shows what it posted, at https://github.com/acme/widgets/pull/7#issuecomment-5; do not post it again."
 	zero, one := 0, 1
 	text := continuationText(Request{Question: Question{ID: "q-1", Text: "Is it open?"}}, []lackingCall{
 		{seq: 1, tool: store.ToolGH, args: `["pr","view"]`, record: &store.AnswerToolCall{Result: &ok, Exit: &zero}},
 		{seq: 2, tool: store.ToolGH, args: `["pr","view","9"]`, record: &store.AnswerToolCall{Result: &failed, Exit: &one}},
 		{seq: 3, tool: store.ToolGH, args: `["auth","token"]`, record: &store.AnswerToolCall{Result: &refused}},
 		{seq: 4, tool: store.ToolDispatch, args: `["comment","INFRA-9"]`},
+		{seq: 5, tool: store.ToolDispatch, args: `["comment","INFRA-8"]`, record: &store.AnswerToolCall{Result: &unknown}},
+		{seq: 6, tool: store.ToolGH, args: `["pr","comment","7"]`, record: &store.AnswerToolCall{Result: &posted}},
 	})
 	if !strings.HasPrefix(text, questionMark("q-1")+"\n") || strings.Contains(text, "Is it open?") {
 		t.Errorf("the prompt does not open with the question's mark, or asks the question again:\n%s", text)
@@ -374,10 +382,15 @@ func TestContinuationTextGivesEachRecordAsItEnded(t *testing.T) {
 		"Call 2, `gh` with the arguments [\"pr\",\"view\",\"9\"]: it ran and exited 1, with this output:\n<result>\nnot found\n</result>",
 		"Call 3, `gh` with the arguments [\"auth\",\"token\"]: it did not run:\n<result>\n" + refused + "\n</result>",
 		"Call 4, `dispatch` with the arguments [\"comment\",\"INFRA-9\"]: its outcome is unknown.",
+		"Call 5, `dispatch` with the arguments [\"comment\",\"INFRA-8\"]: it may have run. Legion recorded this of it:\n<result>\n" + unknown + "\n</result>",
+		"Call 6, `gh` with the arguments [\"pr\",\"comment\",\"7\"]: it may have run. Legion recorded this of it:\n<result>\n" + posted + "\n</result>",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the prompt does not hold %q:\n%s", want, text)
 		}
+	}
+	if n := strings.Count(text, "did not run"); n != 1 {
+		t.Errorf("the prompt says %d times that a call did not run; want once, of the refused call:\n%s", n, text)
 	}
 }
 

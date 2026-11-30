@@ -21,6 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 )
@@ -29,12 +31,59 @@ import (
 // value names: "frames", "exits" or "stubborn".
 const peerVariable = "LEGION_OMPRPC_TEST_PEER"
 
+// descriptorsVariable makes the test binary start a client with descriptors left for one pipe
+// alone (TestMain, startShortOfDescriptors).
+const descriptorsVariable = "LEGION_OMPRPC_TEST_DESCRIPTORS"
+
 func TestMain(m *testing.M) {
+	if os.Getenv(descriptorsVariable) != "" {
+		os.Exit(startShortOfDescriptors())
+	}
 	if mode := os.Getenv(peerVariable); mode != "" {
 		peer(mode)
 		return
 	}
 	os.Exit(m.Run())
+}
+
+// startShortOfDescriptors lowers the process's descriptor limit so that one pipe can be made and
+// not two, and starts a client, which fails for want of its second pipe; then it makes a pipe,
+// which only a descriptor Start left open can keep it from. It writes what went wrong on stderr
+// and answers 1, or answers 0.
+func startShortOfDescriptors() int {
+	// The first pipe opens the poller's descriptors too, which every later pipe shares.
+	r, w, err := os.Pipe()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	_, _ = r.Close(), w.Close()
+	var free []int
+	for fd := 0; len(free) < 2; fd++ {
+		if _, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); errors.Is(err, unix.EBADF) {
+			free = append(free, fd)
+		}
+	}
+	var limit syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	limit.Cur = uint64(free[1] + 1)
+	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if c, err := Start(Spec{Path: "/bin/true", Start: procgroup.NoReaper}); err == nil {
+		c.Close()
+		fmt.Fprintf(os.Stderr, "Start made both its pipes with descriptors %v alone free\n", free)
+		return 1
+	}
+	if _, _, err := os.Pipe(); err != nil {
+		fmt.Fprintf(os.Stderr, "no pipe can be made once Start has failed, with descriptors %v free before it: %v\n", free, err)
+		return 1
+	}
+	return 0
 }
 
 // peer is a stand-in for Oh My Pi's RPC mode. Every mode but unready writes the ready frame first.
@@ -358,6 +407,21 @@ func TestCloseAbortsOnlyWhereNoAbortSucceeded(t *testing.T) {
 	aborted.Close()
 	if n := aborts(aborted); n != 1 {
 		t.Errorf("Abort and then Close sent %d aborts; want Abort's one alone (stderr %q)", n, aborted.Stderr())
+	}
+}
+
+// TestStartLeavesNoPipeOpenWhereItFails runs startShortOfDescriptors in a process of its own, since
+// it lowers that process's descriptor limit: Start fails for want of a pipe and leaves none of its
+// own open.
+func TestStartLeavesNoPipeOpenWhereItFails(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(self, "-test.run=^$")
+	cmd.Env = []string{descriptorsVariable + "=1", "PATH=/usr/bin:/bin"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
 	}
 }
 
