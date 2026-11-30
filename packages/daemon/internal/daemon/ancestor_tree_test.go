@@ -625,12 +625,12 @@ func TestAStaleEventOfAMovedAncestorBringsBackNoAncestryHold(t *testing.T) {
 	}
 }
 
-// A labelled todo issue whose Dispatch parent is an issue of another project is a root of its own
-// project: its chain ends before that parent, the first ancestor of another project, whose own
-// project's daemon runs its tree. So its preparation reads no ancestry, and it waits in its own
-// project's line or takes a slot as any labelled todo root does, also where that parent stands
-// under a live tree of the issue's own project, which a chain read on through the parent would
-// reach and hold the issue under.
+// A labelled todo issue whose Dispatch parent is an issue of another project is at the top of a
+// tree of its own: its chain ends before that parent, the first ancestor of another project,
+// whose own project's daemon runs its tree. So its preparation reads no ancestry, and it waits in
+// its own project's line or takes a slot as any labelled todo root does, also where that parent
+// stands under a live tree of the issue's own project, which a chain read on through the parent
+// would reach and hold the issue under.
 func TestAChainEndsBeforeItsFirstAncestorOfAnotherProject(t *testing.T) {
 	t.Parallel()
 	const tree = "LEGION-1"
@@ -651,7 +651,7 @@ func TestAChainEndsBeforeItsFirstAncestorOfAnotherProject(t *testing.T) {
 				t.Fatalf("%s recorded as %#v, want a record with no ancestry", tc.key, issue)
 			}
 			if waiting := line.waiting(tc.key); !slotted && !waiting {
-				t.Fatalf("%s neither holds a slot nor waits in the line, recorded %#v; want it a root of its own project, held under no tree", tc.key, issue)
+				t.Fatalf("%s neither holds a slot nor waits in the line, recorded %#v; want it at the top of a tree of its own, held under no other tree", tc.key, issue)
 			}
 		})
 	}

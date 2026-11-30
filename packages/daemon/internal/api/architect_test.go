@@ -1043,8 +1043,8 @@ func TestWaveReleaseReleasesUnreleasedChildrenOfTheTreeOverTheDispatchGraph(t *t
 
 // release_children's walk of a child's Dispatch chain ends before the first ancestor of another
 // project, as the daemon's own read of a queued root's chain does (daemon's chainOf): that
-// ancestor's own project's daemon runs its tree, so an issue under it is a root of its own
-// project, and the architect of a live tree of the issue's project above that ancestor does not
+// ancestor's own project's daemon runs its tree, so an issue under it is at the top of a tree of
+// its own, and the architect of a live tree of the issue's project above that ancestor does not
 // reach it. A child that reaches the tree through its own project's issues alone is released, the
 // control.
 func TestWaveReleaseEndsTheChainBeforeAnAncestorOfAnotherProject(t *testing.T) {

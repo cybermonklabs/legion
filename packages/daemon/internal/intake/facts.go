@@ -195,11 +195,21 @@ const (
 	RefusedName
 )
 
-// LabelledTriageRoot says whether the fact shows a root (no Dispatch parent) in triage that
-// carries the label: the one kind of issue whose label's setter the prepare stage and the boot
-// listing read (LabelSetter), and admission then judges, so the two sides test one predicate.
+// LabelledTriageRoot says whether the fact shows, in triage and carrying the label, a root (no
+// Dispatch parent) or an issue at the top of a tree of its own (a parent of another project:
+// topOfATree): the one kind of issue whose label's setter the prepare stage and the boot listing
+// read (LabelSetter), and admission then judges, so the two sides test one predicate.
 func (i DispatchIssue) LabelledTriageRoot() bool {
-	return i.Status == "triage" && i.Parent == "" && i.HandedOver
+	return i.Status == "triage" && topOfATree(i.Key, i.Parent) && i.HandedOver
+}
+
+// topOfATree says whether the issue keyed key, under the Dispatch parent parent ("" for none),
+// stands at the top of a tree for a person's handover: it is a root, with no parent, or it is at
+// the top of a tree of its own, its parent of another project than the issue's own
+// (claim.KeyOfProject), whose own daemon runs that parent's tree. An issue under a parent of its
+// own project is a child, which runs in its tree.
+func topOfATree(key, parent string) bool {
+	return parent == "" || !claim.KeyOfProject(claim.ProjectOfKey(key), parent)
 }
 
 // LabelSetByPerson says whether a person set the label (LabelSetter), by the one rule the daemon
@@ -530,18 +540,23 @@ func (a DispatchArtifact) PersonApproval() bool {
 }
 
 // MayQueueHandover says whether the review is a person's approval (PersonApproval) of the primary
-// document of a root that Dispatch's view (Issue) shows parked: no parent, the legion label, a
-// status of dispatch.ParkedStatuses. Such an approval queues the root as the person's handover
-// unless the root's tree is live or its status changed after the approval (StatusChangedSeq), which
-// the workflow decides. The daemon reads the issue's event log for it when it prepares the fact
-// (NeedsEventLog), and the workflow decides from it, so the read side and the deciding side test
-// one predicate.
+// document of an issue that Dispatch's view (Issue) shows parked at the top of a tree
+// (topOfATree: a root, with no parent, or an issue at the top of a tree of its own, under a parent
+// of another project), with the legion label and a status of dispatch.ParkedStatuses. Such an
+// approval queues the issue as the person's handover unless its tree is live or its status changed
+// after the approval (StatusChangedSeq), which the workflow decides. The daemon reads the issue's
+// event log for it when it prepares the fact (NeedsEventLog), and the workflow decides from it, so
+// the read side and the deciding side test one predicate.
 func (a DispatchArtifact) MayQueueHandover() bool {
 	if a.Issue == nil || !a.PersonApproval() {
 		return false
 	}
 	view := a.Issue
-	return view.Parent == nil && view.HandedOver && dispatch.Parked(view.Status) && view.PrimaryArtifactID == a.ArtifactID
+	parent := ""
+	if view.Parent != nil {
+		parent = *view.Parent
+	}
+	return topOfATree(a.Key, parent) && view.HandedOver && dispatch.Parked(view.Status) && view.PrimaryArtifactID == a.ArtifactID
 }
 
 // GateAboveDispatch is the gate seed of a generation (Generation) finding the document at a version

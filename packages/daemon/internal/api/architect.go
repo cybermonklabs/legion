@@ -712,14 +712,15 @@ func (s *server) releasableChild(w http.ResponseWriter, r *http.Request, grant c
 // ancestor through read, which answers its own failures. A chain that ends, or comes round on
 // itself, before tree is answered 403 ISSUE_OUTSIDE_TREE.
 //
-// The walk ends before the first ancestor of another project than key's, as the daemon's own read
-// of a queued root's chain does (daemon's chainOf): that ancestor's own project's daemon runs its
-// tree, so an issue under it is a root of its own project, outside every tree above it, and an
-// issue of another project is in no tree of this one.
+// The walk ends before the first ancestor of another project than key's, by the one rule for the
+// project of a key (claim.KeyOfProject), as the daemon's own read of a queued root's chain does
+// (daemon's chainOf): that ancestor's own project's daemon runs its tree, so an issue under it is at
+// the top of a tree of its own, outside every tree above it, and an issue of another project is in
+// no tree of this one.
 func (s *server) treeChain(w http.ResponseWriter, r *http.Request, key string, issue dispatch.Issue, tree string, read issueReader) (below []string, ok bool) {
-	project, _, _ := strings.Cut(key, "-")
+	project := claim.ProjectOfKey(key)
 	for parent := issue.Parent; parent != nil && *parent != key && !slices.Contains(below, *parent); {
-		if of, _, _ := strings.Cut(*parent, "-"); of != project {
+		if !claim.KeyOfProject(project, *parent) {
 			break
 		}
 		if *parent == tree {

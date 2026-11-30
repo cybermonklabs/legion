@@ -3404,15 +3404,16 @@ type ancestry map[string]string
 //
 // The chain ends before an ancestor of another project because that ancestor's own project's
 // daemon runs its tree, and this daemon runs none of it: a key's project is the text before its
-// first '-' (`<PROJECT>-<number>`, as ownDispatchKey reads it). So an issue under a parent of
-// another project is a root of its own project, held under no tree, also where a live tree of its
-// own project stands above that parent; the other project's ancestor counts it as an open child
-// (record.ChildOpen), and no read of that ancestor is made here.
+// first '-' (`<PROJECT>-<number>`), by the one rule for the project of a key (claim.KeyOfProject).
+// So an issue under a parent of another project is at the top of a tree of its own, held under no
+// other tree, also where a live tree of its own project stands above that parent; the other
+// project's ancestor counts it as an open child (record.ChildOpen), and no read of that ancestor is
+// made here.
 func (w *workflowRuntime) chainOf(ctx context.Context, walk ancestry, key, parent string) ([]string, error) {
-	project, _, _ := strings.Cut(key, "-")
+	project := claim.ProjectOfKey(key)
 	var chain []string
 	for ancestor := parent; ancestor != "" && ancestor != key && !slices.Contains(chain, ancestor); {
-		if of, _, _ := strings.Cut(ancestor, "-"); of != project {
+		if !claim.KeyOfProject(project, ancestor) {
 			break
 		}
 		chain = append(chain, ancestor)

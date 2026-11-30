@@ -438,10 +438,9 @@ func (e *Engine) ancestorInLiveTree(ctx context.Context, tx pgx.Tx, key string) 
 }
 
 // ofAnotherProject says whether key is an issue of another project than the daemon's own, where
-// the daemon names one.
+// the daemon names one, by the one rule for the project of a key (claim.KeyOfProject).
 func (e *Engine) ofAnotherProject(key string) bool {
-	project, _, _ := strings.Cut(key, "-")
-	return e.cfg.Project != "" && project != e.cfg.Project
+	return e.cfg.Project != "" && !claim.KeyOfProject(e.cfg.Project, key)
 }
 
 // leaveBases is what root's leave of the workflow for status (leave) does to its steps that rest
