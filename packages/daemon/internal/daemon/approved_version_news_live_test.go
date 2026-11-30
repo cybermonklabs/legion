@@ -144,7 +144,7 @@ type versionNewsLive struct {
 	natsURL  string
 	dispatch *scratchDispatch
 	client   *http.Client
-	// repo is the default repository of the project of the run in hand, and rt and built the
+	// repo is the repository each tree's root names as its own, and rt and built are the
 	// stand-ins its daemon was booted with.
 	repo  string
 	rt    *fake.Runtime
@@ -267,10 +267,10 @@ func newVersionNewsLive(t *testing.T) *versionNewsLive {
 }
 
 // boot readies a fresh configuration gating steps, on a database of its own, with a Dispatch
-// project of its own whose default repository is repo, set through the route the Dispatch serves
-// (setDefaultRepository); makes fixture's trees on Dispatch and seeds them into the store through
-// the daemon's start path; boots the whole daemon; brings every claim its starts launch to ready as
-// its pane would, and waits for each to take the task its start queued; and checks in SETUP that
+// project of its own; makes fixture's trees on Dispatch, each root naming repo as its own
+// repository; seeds them into the store through the daemon's start path; boots the whole daemon;
+// brings every claim its starts launch to ready as its pane would, and waits for each to take the
+// task its start queued; and checks in SETUP that
 // each stands at its entry (standAtTheirEntries).
 func (r *versionNewsLive) boot(gates string, steps []record.DesignStep, repo string, fixture func()) {
 	t := r.t
@@ -314,13 +314,12 @@ func (r *versionNewsLive) boot(gates string, steps []record.DesignStep, repo str
 	r.rt, r.built = fake.NewRuntime(), &built{}
 	r.rt.InPod = true
 	r.dispatchAs(versionNewsPerson, http.MethodPost, "/api/v1/projects", map[string]string{"key": cfg.Project, "name": "Approved version news, " + gates}, nil)
-	route := r.setDefaultRepository(cfg.Project, repo)
 	fixture()
 	r.seed()
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	r.d = startDaemonLogging(t, cfg, o, r.log())
-	r.note("daemon booted under gates.design: %s, project %s with default repository %s, set through %s, dispatch_url %s", gates, cfg.Project, repo, route, r.dispatch.base)
+	r.note("daemon booted under gates.design: %s, project %s, each tree's root on repository %s, dispatch_url %s", gates, cfg.Project, repo, r.dispatch.base)
 	// The boot's run of each seeded start is its claim's first launch, so none before it counts.
 	for _, tree := range r.trees {
 		for _, member := range tree.members {
@@ -375,10 +374,10 @@ func (r *versionNewsLive) offFixture() {
 	r.tree("off-control", false, false, versionNewsMember{phase.Testing, []claim.Role{architect, claim.RoleTester}})
 }
 
-// tree makes one tree on Dispatch, its root first and each child under it, each in progress with
-// the legion label as a running daemon leaves them, the root's spec carrying a `## Summary` and a
-// `## Design` (and the open decision block, for decision), and, for verification, the root's
-// Verification document holding one check.
+// tree makes one tree on Dispatch. The root names its own repository, and each child inherits it
+// through its parent. Each member is in progress with the legion label as a running daemon leaves
+// it. The root's spec carries a `## Summary` and a `## Design` (and the open decision block, for
+// decision), and, for verification, the root's Verification document holds one check.
 func (r *versionNewsLive) tree(name string, verification, decision bool, members ...versionNewsMember) {
 	tree := &versionNewsTree{name: name}
 	for i, shape := range members {
@@ -386,6 +385,7 @@ func (r *versionNewsLive) tree(name string, verification, decision bool, members
 		body := map[string]any{"project": r.cfg.Project, "title": title, "force": true}
 		member := &versionNewsIssue{phase: shape.phase, roles: shape.roles}
 		if i == 0 {
+			body["repo"] = r.repo
 			body["spec"] = versionNewsSpec(name, versionNewsDesign, decision)
 		} else {
 			member.parent = tree.root().key

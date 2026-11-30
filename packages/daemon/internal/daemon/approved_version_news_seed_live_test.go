@@ -10,7 +10,7 @@ package daemon
 // roles (startRoles), the rule a claim's entries are held to (claimEntries, entryRefusal), the read
 // of a told row, in the seed's transaction or in a savepoint of it (heldTold, toldInSavepoint), and
 // the write of a told row by hand, checked against the row the start path writes (seedToldRow).
-// Part one's requests to Dispatch are here too (dispatchAs, dispatchAgent, setDefaultRepository),
+// Part one's requests to Dispatch are here too (dispatchAs, dispatchAgent),
 // which the boot's setup makes before the seed, and the seed and the steps after it, with the one
 // exchange with Dispatch both parts' requests make (dispatchExchange).
 
@@ -449,34 +449,6 @@ func (r *versionNewsLive) dispatchAs(login, method, path string, body, into any)
 func (r *versionNewsLive) dispatchAgent(method, path string, body any, want int, into any) {
 	r.t.Helper()
 	r.dispatchCall(method, path, body, want, into, bearing(r.dispatch.token))
-}
-
-// setDefaultRepository makes repo, an owner/name, the default repository of the Dispatch project
-// project, as the person, and answers the route that set it. It asks PUT
-// /api/v1/projects/{key}/default-repository first. A Dispatch from before #4457, such as the one
-// of the base commit that part one's negative control runs against, serves no such route and
-// answers 404, so it then asks PUT /api/v1/settings/repo-projects/{owner}/{name} to make project
-// the repository's default one, the route that Dispatch serves. Any other answer that is not 2xx
-// fails the run, as dispatchCall fails it, and so does a second route's answer that is not 2xx,
-// whose FAIL line names the first route's 404 and its body after its own.
-func (r *versionNewsLive) setDefaultRepository(project, repo string) string {
-	r.t.Helper()
-	person := dispatchUser(versionNewsPerson)
-	path := "/api/v1/projects/" + project + "/default-repository"
-	status, answer := r.dispatchSend(http.MethodPut, path, map[string]any{"repo": repo}, person)
-	refused := dispatchRefused(http.MethodPut, path, 0, status, answer)
-	if status != http.StatusNotFound {
-		if refused != "" {
-			r.fail("%s", refused)
-		}
-		return http.MethodPut + " " + path
-	}
-	fallback := "/api/v1/settings/repo-projects/" + repo
-	status, answer = r.dispatchSend(http.MethodPut, fallback, map[string]any{"project": project, "default": true}, person)
-	if again := dispatchRefused(http.MethodPut, fallback, 0, status, answer); again != "" {
-		r.fail("%s, after %s", again, refused)
-	}
-	return http.MethodPut + " " + fallback
 }
 
 // dispatchCall is one request to Dispatch: want 0 takes any 2xx answer (dispatchRefused).
