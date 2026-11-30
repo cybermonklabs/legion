@@ -1,0 +1,275 @@
+package api
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// mainMeaningStatementsDir holds the goldens of the meaning statements of search and of the
+// related-item check (mainMeaningStatements): the manifest of every statement's sha256
+// (mainMeaningStatementsManifest), and the whole text of each statement kept as text, in the file
+// its form names. It holds nothing else: TestMainMeaningStatementsGolden fails for any other file,
+// and -update removes it.
+const mainMeaningStatementsDir = "testdata/main_meaning_statements"
+
+// mainMeaningStatementsManifest is the file of mainMeaningStatementsDir that holds the sha256 of
+// every statement of mainMeaningStatements: one line `<sha256 hex>  <form>` for each, sorted by
+// form, as sha256sum writes it, so `sha256sum --ignore-missing -c SHA256SUMS` in the directory
+// checks the full-text goldens beside it (a form kept as a hash alone has no file).
+const mainMeaningStatementsManifest = "SHA256SUMS"
+
+// mainMeaningStatementsCut is the cut the as-of meaning statements are captured at. A search at
+// a cut writes its cut into the text as a literal (store.TextVersions.SQL, searchAsOfLiteral), so
+// a running server builds each as-of form once for every cut; this fixed time is the one the
+// goldens name, and every other byte of a form is the same at any cut.
+var mainMeaningStatementsCut = time.Date(2026, time.November, 24, 13, 41, 25, 812227000, time.UTC)
+
+// mainMeaningStatement is one statement of mainMeaningStatements: the set it is a statement of
+// (`set 07`, or `the related-item check`), its form within that set (`meaningScoped`,
+// `asOf ranksFirst`, `relatedMeaningQuery`), its text, and whether its golden keeps that text
+// whole (asText), beside its line of the manifest.
+type mainMeaningStatement struct {
+	set, form, text string
+	asText          bool
+}
+
+// mainMeaningStatements is every statement that reads embeddings for search or for the
+// related-item check, by its form, the name of its full-text golden:
+//
+//   - kinds-NN-<field>.sql: each meaning field of searchKinds(NN).statements(), for each of the 32
+//     indexes of searchStatementsByKinds (NN is the searchKinds value: bit i set leaves out
+//     searchIndexedKinds[i]). runMeaningSearch picks one of the seven through meaningStatementFor,
+//     meaningStatementForSeveral and the Until branch.
+//   - asof-kinds-NN-ranksFirst.sql and asof-kinds-NN-readsWhole.sql: searchAsOfMeaningQuery for
+//     the same 32 sets, with ranksFirst true and false, the two answers of
+//     searchParameters.ranksFirstAtACut that runMeaningSearch passes it, at
+//     mainMeaningStatementsCut.
+//   - relatedMeaning*Query.sql: the six meaning statements of the related-item check
+//     (related_statements.go), the plain and the excluding text of each of relatedMeaningStatement,
+//     relatedMeaningScopedStatement and relatedMeaningJoinedStatement.
+//   - relatedOtherProjectsSQL.sql: the check's cross-project leg (related_other_projects.go).
+//
+// Set 00's forms and the related-item check's are kept as text (TestMainMeaningStatementsGolden
+// says why). The keyword statements (searchStatements' keyword fields, relatedKeywordQuery and
+// relatedKeywordExcludingQuery, searchAsOfQuery) read no embeddings and are not here.
+func mainMeaningStatements() map[string]mainMeaningStatement {
+	statements := map[string]mainMeaningStatement{}
+	versions := store.TextVersions{Cut: mainMeaningStatementsCut}
+	for set := range searchKinds(len(searchStatementsByKinds)) {
+		own, asText, named := set.statements(), set == 0, fmt.Sprintf("set %02d", set)
+		for _, form := range []struct{ field, text string }{
+			{"meaningEvery", own.meaningEvery},
+			{"meaningScoped", own.meaningScoped},
+			{"meaningJoined", own.meaningJoined},
+			{"meaningSeveral", own.meaningSeveral},
+			{"meaningSeveralJoined", own.meaningSeveralJoined},
+			{"meaningJoinedUntil", own.meaningJoinedUntil},
+			{"meaningSeveralJoinedUntil", own.meaningSeveralJoinedUntil},
+		} {
+			statements[fmt.Sprintf("kinds-%02d-%s.sql", set, form.field)] = mainMeaningStatement{named, form.field, form.text, asText}
+		}
+		statements[fmt.Sprintf("asof-kinds-%02d-ranksFirst.sql", set)] =
+			mainMeaningStatement{named, "asOf ranksFirst", searchAsOfMeaningQuery(versions, true, set.exclusion()), asText}
+		statements[fmt.Sprintf("asof-kinds-%02d-readsWhole.sql", set)] =
+			mainMeaningStatement{named, "asOf readsWhole", searchAsOfMeaningQuery(versions, false, set.exclusion()), asText}
+	}
+	for name, text := range map[string]string{
+		"relatedMeaningQuery":                relatedMeaningQuery,
+		"relatedMeaningScopedQuery":          relatedMeaningScopedQuery,
+		"relatedMeaningJoinedQuery":          relatedMeaningJoinedQuery,
+		"relatedMeaningExcludingQuery":       relatedMeaningExcludingQuery,
+		"relatedMeaningScopedExcludingQuery": relatedMeaningScopedExcludingQuery,
+		"relatedMeaningJoinedExcludingQuery": relatedMeaningJoinedExcludingQuery,
+		"relatedOtherProjectsSQL":            relatedOtherProjectsSQL,
+	} {
+		statements[name+".sql"] = mainMeaningStatement{"the related-item check", name, text, true}
+	}
+	return statements
+}
+
+// meaningStatementSum is the sha256 of a statement's text, in hex.
+func meaningStatementSum(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
+}
+
+// mainMeaningStatementsManifestOf is the manifest of statements as -update writes it: one line
+// `<sha256 hex>  <form>` for each, sorted by form.
+func mainMeaningStatementsManifestOf(statements map[string]mainMeaningStatement) []byte {
+	var manifest bytes.Buffer
+	for _, name := range slices.Sorted(maps.Keys(statements)) {
+		fmt.Fprintf(&manifest, "%s  %s\n", meaningStatementSum(statements[name].text), name)
+	}
+	return manifest.Bytes()
+}
+
+// requireMainMeaningStatementsManifest fails t for each fault of the committed manifest against
+// statements: a line not of the form `<sha256 hex>  <form>`, a form named twice, a form with no
+// line, a form whose sha256 is not its line's (naming its set and its form, with the text this
+// tree builds), and a line naming no form; and, when it holds no such fault, for a manifest that
+// is not want, the bytes -update writes (an order or a spacing of its own).
+func requireMainMeaningStatementsManifest(t *testing.T, statements map[string]mainMeaningStatement, want []byte, rewrite string) {
+	t.Helper()
+	path := filepath.Join(mainMeaningStatementsDir, mainMeaningStatementsManifest)
+	committed, err := os.ReadFile(path)
+	if err != nil {
+		t.Errorf("read %s (%s writes it): %v", path, rewrite, err)
+		return
+	}
+	faulted := false
+	fault := func(format string, args ...any) {
+		t.Helper()
+		faulted = true
+		t.Errorf(format, args...)
+	}
+	listed := map[string]string{}
+	for index, line := range strings.Split(strings.TrimSuffix(string(committed), "\n"), "\n") {
+		sum, name, ok := strings.Cut(line, "  ")
+		if _, err := hex.DecodeString(sum); !ok || err != nil || len(sum) != 2*sha256.Size || name == "" {
+			fault("%s:%d is %q, not `<sha256 hex>  <form>`; write the manifest again with %s", path, index+1, line, rewrite)
+			continue
+		}
+		if _, twice := listed[name]; twice {
+			fault("%s:%d names the form %s a second time; write the manifest again with %s", path, index+1, name, rewrite)
+			continue
+		}
+		listed[name] = sum
+	}
+	for _, name := range slices.Sorted(maps.Keys(statements)) {
+		statement := statements[name]
+		got := meaningStatementSum(statement.text)
+		sum, ok := listed[name]
+		switch {
+		case !ok:
+			fault("%s has no line for the form %s, whose sha256 is %s; capture the goldens again with %s", path, name, got, rewrite)
+		case sum != got:
+			fault("%s, form %s (%s): the statement this tree builds has sha256 %s, and %s gives %s; "+
+				"when main's statement changed, capture it again with %s. The statement this tree builds is:\n%s",
+				statement.set, statement.form, name, got, path, sum, rewrite, statement.text)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(listed)) {
+		if _, ok := statements[name]; !ok {
+			fault("%s has a line for %s, which is the form of no meaning statement; capture the goldens again with %s", path, name, rewrite)
+		}
+	}
+	if !faulted && !bytes.Equal(committed, want) {
+		t.Errorf("%s holds every form's sha256 but not as -update writes it (one `<sha256 hex>  <form>` line each, sorted by form); write it again with %s",
+			path, rewrite)
+	}
+}
+
+// meaningGoldenDifference names where a statement first differs from its golden: the line,
+// counted from 1, and that line of each, or which of the two ends first.
+func meaningGoldenDifference(got, want []byte) string {
+	gotLines, wantLines := strings.Split(string(got), "\n"), strings.Split(string(want), "\n")
+	for index := range max(len(gotLines), len(wantLines)) {
+		switch {
+		case index >= len(gotLines):
+			return fmt.Sprintf("the statement ends at line %d, the golden goes on with %q", index, wantLines[index])
+		case index >= len(wantLines):
+			return fmt.Sprintf("the golden ends at line %d, the statement goes on with %q", index, gotLines[index])
+		case gotLines[index] != wantLines[index]:
+			return fmt.Sprintf("line %d is %q, the golden's is %q", index+1, gotLines[index], wantLines[index])
+		}
+	}
+	return "the texts differ"
+}
+
+// TestMainMeaningStatementsGolden holds every meaning statement of search and of the related-item
+// check (mainMeaningStatements) to its goldens in testdata/main_meaning_statements, byte for
+// byte: each statement's sha256 to its line of the manifest (mainMeaningStatementsManifest), and
+// each statement kept as text to its full-text golden. It fails for a form with no line, a line
+// with no form, and any other file in the directory.
+//
+// Set 00, which leaves no kind out, and the related-item check's seven statements are kept as
+// text; the other 31 sets are kept as hashes alone. Set 00's forms are the statements a search
+// naming no kind runs, and a change to main's statement shows in a review as a diff of them.
+// Each other set's form differs from set 00's form only by the exclusion predicate
+// searchKindsCTE writes where the arms meet (`not (kind in (...)) and`, searchKinds.exclusion),
+// so 31 more copies of each text would add some 9 MB to every review and show a reader nothing
+// that the one copy does not; its sha256 still holds it to main's text byte for byte, and a
+// sha256 that differs fails naming the set and the form and printing the text this tree builds.
+// The related-item check's statements have no copies by set, so they stay text.
+//
+// The goldens are main's texts: they were captured at the branch's first commit of
+// dispatch://INFRA-5538, whose tree is main with this test alone, so the tests that change how a
+// statement names its vector set compare the embeddings store's texts with what main sends.
+// After each merge of main that changes a meaning statement, they are captured again from main's
+// tip in a separate checkout (under $TMPDIR) holding this test alone, and committed with the
+// merge's follow-up; they are never written from a tree that holds this branch's other changes.
+// This command, run in that checkout, writes the full-text goldens and SHA256SUMS again
+// (-update, updateFixtures) and removes every other file of the directory:
+//
+//	cd packages/envoy && go test -count=1 -run '^TestMainMeaningStatementsGolden$' ./internal/dispatch/api/ -update
+func TestMainMeaningStatementsGolden(t *testing.T) {
+	t.Parallel()
+	const rewrite = "`cd packages/envoy && go test -count=1 -run '^TestMainMeaningStatementsGolden$' ./internal/dispatch/api/ -update` in a checkout of main holding this test alone"
+	statements := mainMeaningStatements()
+	manifest := mainMeaningStatementsManifestOf(statements)
+	goldens := map[string][]byte{mainMeaningStatementsManifest: manifest}
+	for name, statement := range statements {
+		if statement.asText {
+			goldens[name] = []byte(statement.text)
+		}
+	}
+	if *updateFixtures {
+		if err := os.MkdirAll(mainMeaningStatementsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for name, content := range goldens {
+			if err := os.WriteFile(filepath.Join(mainMeaningStatementsDir, name), content, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	entries, err := os.ReadDir(mainMeaningStatementsDir)
+	if err != nil {
+		t.Fatalf("read %s (%s writes it): %v", mainMeaningStatementsDir, rewrite, err)
+	}
+	for _, entry := range entries {
+		if _, golden := goldens[entry.Name()]; golden {
+			continue
+		}
+		path := filepath.Join(mainMeaningStatementsDir, entry.Name())
+		if *updateFixtures {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		t.Errorf("%s is neither the manifest nor the full-text golden of a statement kept as text; remove it, or write the directory again with %s",
+			path, rewrite)
+	}
+	if *updateFixtures {
+		t.Logf("wrote the sha256 of the %d statements and %d of their texts to %s", len(statements), len(goldens)-1, mainMeaningStatementsDir)
+		return
+	}
+	requireMainMeaningStatementsManifest(t, statements, manifest, rewrite)
+	for _, name := range slices.Sorted(maps.Keys(goldens)) {
+		if name == mainMeaningStatementsManifest {
+			continue
+		}
+		path := filepath.Join(mainMeaningStatementsDir, name)
+		want, err := os.ReadFile(path)
+		if err != nil {
+			t.Errorf("read %s (%s writes it): %v", path, rewrite, err)
+			continue
+		}
+		if got := goldens[name]; !bytes.Equal(got, want) {
+			t.Errorf("%s is not the statement this tree builds: %s; when main's statement changed, capture it again with %s",
+				path, meaningGoldenDifference(got, want), rewrite)
+		}
+	}
+}
