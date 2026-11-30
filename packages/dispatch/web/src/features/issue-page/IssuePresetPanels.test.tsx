@@ -55,7 +55,7 @@ function drawEditing(
 // record is kept wherever the editing stands, whether or not the editor of the document is
 // drawn: the issue the body is drawn for here holds no document of its own, as an issue whose
 // documents a page has not read holds none, so the panels draw no editor and open no room.
-test("the document a row edits is recorded as open in the room while the row edits it", () => {
+test("the document a row edits is recorded as open in the room while its editor is drawn", () => {
   const client = signedIn();
   const read = renamed(fixture.tree.converted.person.body) as unknown as TreeAnswer;
   client.setQueryData(outlineQuery(KEY, "graph").queryKey, read);
