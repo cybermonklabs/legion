@@ -1605,14 +1605,13 @@ type openAPIAnswer struct {
 // responses are every answer the row gives: its success with the shapes that ride it, each of the
 // row's other answers, each refusal richer than errorBody, and the default answer every other
 // refusal writes. The operation of a route the decoder reads, at /api/v2 or at a both-version
-// row's /api/v1 path, also answers its refusal of an undeclared query key at 400, beside
-// errorBody, since its handler writes plain refusals at 400 too (a body it cannot decode, a value
-// outside its form). A status a row gives a richer refusal at (routeShape.Refusals) answers
-// errorBody beside it in both documents, since its handler writes plain refusals at that status
-// too. Each refusal status of a /api/v2 row's operation answers errorBody beside the richer bodies
-// it declares, since other refusals share that status: the v2 document's schemas are closed
-// (closeObject), so a status that named the richer body alone would refuse every errorBody
-// answered at it.
+// row's /api/v1 path, also answers its refusal of an undeclared query key at 400, one more refusal
+// richer than errorBody. A status a row gives a richer refusal at (routeShape.Refusals, and that
+// 400) answers errorBody beside it in both documents, since its handler writes plain refusals at
+// that status too (at 400, a body it cannot decode, a value outside its form). Each refusal status
+// of a /api/v2 row's operation answers errorBody beside the richer bodies it declares, since other
+// refusals share that status: the v2 document's schemas are closed (closeObject), so a status that
+// named the richer body alone would refuse every errorBody answered at it.
 func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31.Responses, error) {
 	answers := map[int]*openAPIAnswer{}
 	var order []int
@@ -1683,21 +1682,17 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 	if err != nil {
 		return nil, err
 	}
-	for _, refusal := range shape.Refusals {
+	// The decoder's refusal of an undeclared query key is one more refusal of a route it reads,
+	// appended to a clipped copy so that the shape's own slice is never written.
+	refusals := shape.Refusals
+	if route.decoded() {
+		refusals = append(slices.Clip(refusals), routeAnswer{Status: http.StatusBadRequest, Body: queryKeyUnknownBody{}})
+	}
+	for _, refusal := range refusals {
 		if err := add(refusal.Status, refusal.Body); err != nil {
 			return nil, err
 		}
 		at := answer(refusal.Status)
-		at.anyOf = true
-		if err := at.hold(plain); err != nil {
-			return nil, err
-		}
-	}
-	if route.decoded() {
-		if err := add(http.StatusBadRequest, queryKeyUnknownBody{}); err != nil {
-			return nil, err
-		}
-		at := answer(http.StatusBadRequest)
 		at.anyOf = true
 		if err := at.hold(plain); err != nil {
 			return nil, err
