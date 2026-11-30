@@ -9,6 +9,7 @@ import {
   resolveAsk,
 } from "./api";
 import { documentEditor } from "./editor";
+import { commentField, openRefPicker } from "./ref-picker";
 import { openSearchFromRail, searchSession, searchTerm, seedSearchFixture } from "./search";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -322,6 +323,38 @@ test("a search hit of a comment that ends in Legion's footer shows the comment's
     await expect(hit).toHaveCount(1);
     await expect(hit.locator("strong")).toHaveText("Sextant");
     await expect(hit).toContainText("calibration notes");
+    await expect.soft(hit).not.toContainText("<!--");
+    await expect.soft(hit).not.toContainText("legion:");
+  } finally {
+    await context.close();
+  }
+});
+
+// Second half of c-r1-search (INFRA-6233 R1): the reference picker of a writing box lists the same
+// comment hit of the search route, and its row draws the comment's plain words from snippet_tree
+// with no text of Legion's footer.
+test("a reference picker row of a comment that ends in Legion's footer shows the comment's words and no footer text", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Bench work" });
+  await createComment(
+    issue.key,
+    {
+      body: '**Sextant** calibration notes pickerfooter\n\n<!-- legion: {"session":"s-search","phase":"implement"} -->',
+    },
+    searchSession
+  );
+  const context = await asUser(browser, "alice");
+
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const list = await openRefPicker(commentField(page), "#pickerfooter");
+    const hit = list.getByRole("option", { name: /pickerfooter/ });
+    await expect(hit).toHaveCount(1);
+    // Wait for PlainText to project snippet_tree (the bold `**` gone), not just the fallback label.
+    await expect(hit).toContainText("Sextant calibration notes pickerfooter");
     await expect.soft(hit).not.toContainText("<!--");
     await expect.soft(hit).not.toContainText("legion:");
   } finally {

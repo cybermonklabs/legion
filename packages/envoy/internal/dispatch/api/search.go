@@ -2279,9 +2279,16 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (mod
 		// A snippet's tree is no stored tree and is never primed from the table or stored in it:
 		// it is one query's own headline, cut and marked for this search alone
 		// (pmdoc.DisplaySnippetJSON), so there is nothing two readers would share. A null
-		// headline is the empty snippet here too, for the reason above: the tree of no text.
+		// headline is the empty snippet here too, for the reason above: the tree of no text. A
+		// comment (which includes ask replies) or message hit is read in DisplayBody so HTML
+		// comments such as Legion's footer draw as nothing; every other kind - documents, issues
+		// and asks (whose text is question/options/answer, never a reply body) - keeps DisplayLatest.
 		if trees {
-			result.SnippetTree = model.DisplayTree(pmdoc.DisplaySnippetJSON(snippet, markStart, markEnd))
+			mode := pmdoc.DisplayLatest
+			if result.Kind == "comment" || result.Kind == "message" {
+				mode = pmdoc.DisplayBody
+			}
+			result.SnippetTree = model.DisplayTree(pmdoc.DisplaySnippetJSON(snippet, markStart, markEnd, mode))
 		}
 		result.Href = searchHref(result.Kind, result.Owner, result.Artifact, primary, result.ID, blockID, matchBlockID, q)
 		response.Results = append(response.Results, result)

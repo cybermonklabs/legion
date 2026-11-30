@@ -1098,3 +1098,53 @@ test("a hit's row drawn as written is cut where no reference crosses the cut", a
     ])
   );
 });
+
+// R1 of INFRA-6233: a comment or message hit's fallback label (drawn before the reader's engine
+// answers and wherever the server sent no tree, and read by `matchesQuery`) drops HTML comments
+// such as Legion's footer through proof-editor's own rule, while a document hit keeps its name.
+test("a comment or message hit's label drops Legion's footer, and a document hit keeps its name", async () => {
+  const user = userEvent.setup();
+  const footer =
+    "&lt;!-- legion: {&#34;session&#34;:&#34;s1&#34;,&#34;phase&#34;:&#34;retro&#34;} --&gt;";
+  const documentHit: SearchResult = {
+    artifact: { name: "notes.md", slug: "notes-md" },
+    href: "/issues/CORE-2/artifacts/notes-md",
+    id: "document-1",
+    kind: "document",
+    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    rank: 0.08,
+    snippet: `Notes on the <mark>relay</mark>\n\n${footer}`,
+  };
+  const messageHit: SearchResult = {
+    href: "/issues/CORE-2/messages/message-1",
+    id: "message-1",
+    kind: "message",
+    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    rank: 0.07,
+    snippet: `The <mark>relay</mark> is back\n\n${footer}`,
+  };
+  renderHost({
+    searchAnswer: async () =>
+      searchResponse([
+        commentHit(1, `I saw the <mark>relay</mark> drop one\n\n${footer}`),
+        messageHit,
+        documentHit,
+      ]),
+  });
+
+  const comment = await field();
+  await user.click(comment);
+  await user.keyboard("#relay");
+  await waitFor(() =>
+    expect(
+      drawnRows().filter(
+        (row) =>
+          row.startsWith("Comments:") || row.startsWith("Messages:") || row.startsWith("Documents:")
+      )
+    ).toEqual([
+      "Documents: notes.md",
+      "Comments: I saw the relay drop one",
+      "Messages: The relay is back",
+    ])
+  );
+});

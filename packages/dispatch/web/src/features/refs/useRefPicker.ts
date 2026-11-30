@@ -1,5 +1,6 @@
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
+import { withoutComments } from "@legion/proof-editor/raw-html";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
@@ -134,7 +135,9 @@ function hitLabel(hit: SearchResult): Pick<RefPickerRow, "label" | "prose"> {
   const markdown = snippetSegments(hit.snippet)
     .map((segment) => segment.text)
     .join("");
-  const label = oneLine(markdown);
+  const label = oneLine(
+    hit.kind === "comment" || hit.kind === "message" ? withoutComments(markdown) : markdown
+  );
   const issue = hit.owner.kind === "issue" ? hit.owner.key : undefined;
   const source = textSourceOf(textSourceKind(hit.kind), hit.id, issue);
   return hit.snippet_tree === undefined

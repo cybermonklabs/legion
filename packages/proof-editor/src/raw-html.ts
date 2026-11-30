@@ -103,7 +103,7 @@ function afterTheCloser(value: string, at: number): number {
  * three cost 4 ms, 7 ms and 6 ms with the empty piece left out and the one closer scan below
  * (dispatch://INFRA-341, R11). The scan is linear in the value's length.
  */
-function withoutComments(value: string): string {
+export function withoutComments(value: string): string {
   if (!value.includes(OPENER)) return value;
   const kept: string[] = [];
   /** The piece of `value` not yet kept: it begins at `from`, and the reading stands at `at`. */
