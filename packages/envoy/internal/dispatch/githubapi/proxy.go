@@ -108,8 +108,11 @@ type checkRuns struct {
 // proxy does with it.
 type kind struct {
 	group int
-	// query reports whether the read may carry rawQuery. A query the web app never sends is
-	// refused, so it cannot make an entry of the cache of its own.
+	// query reports whether the read may carry rawQuery. It holds a read to the parameters the
+	// web app sends, so the proxy forwards, with a credential every person shares, only the reads
+	// the web app makes, and a parameter it never sends (a pull request's ?per_page, a check-runs
+	// filter) is refused rather than forwarded. It bounds the names, not the values: each
+	// per_page and page a reader sends is its own key and entry of the cache.
 	query func(rawQuery string) bool
 	// trim, when set, is what the proxy forwards and keeps of GitHub's 200: the members the web
 	// app reads, read under trimmedResponseLimit. Without it GitHub's answer passes through whole,

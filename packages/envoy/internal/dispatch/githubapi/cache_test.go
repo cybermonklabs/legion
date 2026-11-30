@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestProxyCacheSharesIdenticalReads(t *testing.T) {
@@ -471,6 +472,77 @@ func TestProxyCacheStalesTheWorkflowRunsOfChangedCheckRuns(t *testing.T) {
 				t.Fatalf("workflow-runs reads asked GitHub with validators %q, want %q", runsValidators, want)
 			}
 		})
+	}
+}
+
+// A workflow-runs read already out when the check runs change may bring runs from before the
+// change. Its answer still reaches its readers, but is kept due for validation, not fresh for 15 s:
+// the next read asks GitHub with its ETag.
+func TestProxyCacheStalesAWorkflowRunsReadInFlight(t *testing.T) {
+	client, fake := newProxyRig(t)
+	now := time.Now()
+	cache := clockedCache(&now)
+	checks := "repos/acme/web/commits/" + headSHA + "/check-runs?per_page=100&page=1"
+	runs := "repos/acme/web/actions/runs?head_sha=" + headSHA + "&per_page=100&page=1"
+	var mu sync.Mutex
+	version, holdRuns := 1, true
+	var runsValidators []string
+	runsAsked, releaseRuns := make(chan struct{}, 1), make(chan struct{})
+	var release sync.Once
+	// Registered after the rig's server, so a failed wait frees the held read before the server's
+	// close waits for it.
+	t.Cleanup(func() { release.Do(func() { close(releaseRuns) }) })
+	fake.read = func(w http.ResponseWriter, r *http.Request) {
+		checkRuns := strings.HasSuffix(r.URL.Path, "/check-runs")
+		mu.Lock()
+		answered, hold := version, false
+		if !checkRuns {
+			runsValidators = append(runsValidators, r.Header.Get("If-None-Match"))
+			hold, holdRuns = holdRuns, false
+		}
+		mu.Unlock()
+		if hold {
+			runsAsked <- struct{}{}
+			<-releaseRuns
+		}
+		etag := `"runs"`
+		if checkRuns {
+			etag = fmt.Sprintf(`"checks-%d"`, answered)
+		}
+		w.Header().Set("ETag", etag)
+		switch {
+		case r.Header.Get("If-None-Match") == etag:
+			w.WriteHeader(http.StatusNotModified)
+		case checkRuns:
+			fmt.Fprintf(w, `{"check_runs":[{"id":%d,"name":"build","status":"completed","conclusion":"success","app":{"id":1},"check_suite":{"id":%d}}]}`, answered, answered)
+		default:
+			fmt.Fprint(w, `{"total_count":1,"workflow_runs":[{"check_suite_id":1,"event":"push","name":"CI"}]}`)
+		}
+	}
+	read := func(path string) {
+		t.Helper()
+		if got := cacheRequest(client, cache, path); got.Code != http.StatusOK {
+			t.Fatalf("GET %s: status %d body %s", path, got.Code, got.Body.String())
+		}
+	}
+	read(checks)
+	now = now.Add(proxyFreshWindow)
+	inFlight := make(chan *httptest.ResponseRecorder, 1)
+	go func() { inFlight <- cacheRequest(client, cache, runs) }()
+	testwait.Receive(t, "the workflow-runs read to reach GitHub", runsAsked)
+	mu.Lock()
+	version = 2
+	mu.Unlock()
+	read(checks)
+	release.Do(func() { close(releaseRuns) })
+	if got := testwait.Receive(t, "the workflow-runs read in flight to answer", inFlight); got.Code != http.StatusOK {
+		t.Fatalf("workflow-runs read in flight: status %d body %s", got.Code, got.Body.String())
+	}
+	read(runs)
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"", `"runs"`}; strings.Join(runsValidators, ",") != strings.Join(want, ",") {
+		t.Fatalf("workflow-runs reads asked GitHub with validators %q, want %q", runsValidators, want)
 	}
 }
 

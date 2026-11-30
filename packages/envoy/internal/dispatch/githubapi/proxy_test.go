@@ -295,8 +295,8 @@ func TestProxyRefusesAPathTheWebAppDoesNotRead(t *testing.T) {
 		"repos/acme/web/pulls/7/../../contents/.env",
 		"repos/acme/../other/pulls/7",
 		"graphql",
-		// A pull request or an issue is read with no query, and a commit's check runs only by page,
-		// so a query the web app never sends makes no entry of the cache.
+		// A pull request or an issue is read with no query, and a commit's check runs with no
+		// parameter but per_page and page.
 		"repos/acme/web/pulls/7?per_page=100",
 		"repos/acme/web/issues/8?state=all",
 		"repos/acme/web/commits/0123abcd/check-runs?filter=all",
@@ -382,8 +382,9 @@ func TestProxyAnswersARateLimitWithRetryAfter(t *testing.T) {
 	}
 }
 
-// readerLeftLine is the one line a reader that closed its request leaves (accesslog.ClosedByClient).
-const readerLeftLine = `level=DEBUG msg="dispatch: request closed by its client"`
+// closedByClientLine is the one line accesslog.ClosedByClient writes for a request its client
+// closed.
+const closedByClientLine = `level=DEBUG msg="dispatch: request closed by its client"`
 
 // captureProxyLog sends the default logger's lines, debug ones included, to a buffer until the
 // test ends, through a text handler, the one cmd/dispatch installs.
@@ -417,7 +418,7 @@ func accessLine(t *testing.T, logged *logtest.Buffer) string {
 // and nobody reads its answer: its access-log line says 499, and one debug line stands for it, with
 // no WARN, whether it left during the token mint or during the read. It is still answered as a
 // failure, which a client that only half-closed its side and still reads takes for what it is,
-// as api's closedByClient answers such a request.
+// as the API's routes answer such a request (accesslog.ClosedByClient).
 func TestProxyLogsAReaderThatLeftAs499WithNoWarning(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureProxyLog, logtest.SetDefault).
 	for _, stage := range []string{"token mint", "read"} {
@@ -457,8 +458,8 @@ func TestProxyLogsAReaderThatLeftAs499WithNoWarning(t *testing.T) {
 			if warned := logged.Lines("level=WARN"); warned != "" {
 				t.Errorf("a reader that left was logged at WARN:\n%s", warned)
 			}
-			if left := logged.Lines(readerLeftLine); strings.Count(left, "\n") != 1 {
-				t.Errorf("debug lines for the reader that left: %q, want one %s", left, readerLeftLine)
+			if left := logged.Lines(closedByClientLine); strings.Count(left, "\n") != 1 {
+				t.Errorf("debug lines for the reader that left: %q, want one %s", left, closedByClientLine)
 			}
 			if response.Code != http.StatusBadGateway || errorCode(t, response) != codeUpstream {
 				t.Errorf("answer to the reader that left: status %d body %s, want 502 %s", response.Code, response.Body.String(), codeUpstream)
@@ -513,7 +514,7 @@ func TestProxyWarnsOfAGitHubFailureForAConnectedReader(t *testing.T) {
 			if _, message := errorBody(t, response); tc.answered != "" && message != tc.answered {
 				t.Errorf("answered %q, want %q", message, tc.answered)
 			}
-			if left := logged.Lines(readerLeftLine); left != "" {
+			if left := logged.Lines(closedByClientLine); left != "" {
 				t.Errorf("a connected reader was logged as one that left: %q", left)
 			}
 		})
@@ -527,8 +528,7 @@ func TestProxyWarnsOfAGitHubFailureForAConnectedReader(t *testing.T) {
 func TestProxyRemembersARepositoryWithNoInstallation(t *testing.T) {
 	client, fake := newProxyRig(t)
 	now := time.Now()
-	cache := newResponseCache()
-	cache.clock = func() time.Time { return now }
+	cache := clockedCache(&now)
 	absent := func(read string) {
 		t.Helper()
 		if got := cacheRequest(client, cache, "repos/acme/elsewhere/pulls/1"); got.Code != http.StatusServiceUnavailable || errorCode(t, got) != codeTokenUnavailable {

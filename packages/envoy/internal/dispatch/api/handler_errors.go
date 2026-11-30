@@ -329,8 +329,9 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 // its status, its headers and its body, for a caller that answers it in a form of its own. A test
 // hook sends it as a process's acknowledgement (runTestHook), and the status-change route answers
 // it with the entries of the steps that committed (writeStatusChangeRefusal). outer is the writer
-// of the request it answers for, where there is one: Unwrap hands it to closedByClient's walk, so
-// a request its client closed is logged 499 with no ERROR line through this writer too.
+// of the request it answers for, where there is one: Unwrap hands it to the walk of
+// accesslog.MarkClosedByClient, so a request its client closed is logged 499 with no ERROR line
+// through this writer too.
 type errorAnswer struct {
 	outer  http.ResponseWriter
 	header http.Header

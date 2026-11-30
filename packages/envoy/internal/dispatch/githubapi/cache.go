@@ -41,6 +41,11 @@ const (
 	// repository and process however many people read it, and is short beside the time a person
 	// takes to install the App and look again.
 	proxyAbsentWindow = time.Minute
+	// The absent set keeps at most this many repositories. An entry is a repository's name and a
+	// time, about a hundred bytes, so the set stays under 30 KB. A link names a repository without
+	// the App far less often than 256 times a minute; past the bound, the entry whose window ends
+	// soonest leaves, which costs that repository one more lookup.
+	proxyAbsentRepositories = 256
 )
 
 // Every signed-in person reads the same App data, so all of them share this process's cache.
@@ -66,17 +71,22 @@ type cachedResponse struct {
 	validated time.Time
 }
 
+// A pendingResponse is one shared fetch in flight. stale is set when a changed answer of another
+// read makes what this fetch brings stale before it lands (fetchResponse's stales), so the answer
+// is kept already due for validation rather than fresh for proxyFreshWindow.
 type pendingResponse struct {
 	done   chan struct{}
 	answer proxyResponse
 	err    error
+	stale  bool
 }
 
-// Entries, in-flight reads and absent repositories share a lock, so a miss cannot race a
-// just-completed fetch. Bodies and headers are immutable once published; neither serving nor
-// coalescing copies a body. bytes is the length of every kept body together, which
-// proxyCacheBytes bounds. absent holds, by client and owner/repo, when each repository whose
-// installation lookup found none may be looked up again (proxyAbsentWindow).
+// Entries and in-flight reads share the lock, so a miss cannot race a just-completed fetch.
+// Bodies and headers are immutable once published; neither serving nor coalescing copies a body.
+// bytes is the length of every kept body together, which proxyCacheBytes bounds. absent holds, by
+// client and owner/repo, when each repository whose installation lookup found none may be looked
+// up again (proxyAbsentWindow), at most proxyAbsentRepositories of them; it takes the same lock
+// only to keep the cache one lock.
 type responseCache struct {
 	mu          sync.Mutex
 	entries     map[responseKey]*list.Element
@@ -139,8 +149,8 @@ func (c *responseCache) read(ctx context.Context, key responseKey, stales func(p
 // fetchResponse runs key's shared fetch under the cache's bound and publishes the answer to
 // pending's readers and, when it may be kept, the cache. It validates the entry the cache holds
 // for key when it starts: its ETag goes as If-None-Match, and a 304 renews its answer. A 200 whose
-// body is not that entry's marks every entry stales names stale, so its next read asks GitHub
-// with its ETag rather than answering from before the change.
+// body is not that entry's makes stale every entry, and every fetch in flight, that stales names,
+// so the next read of each asks GitHub with its ETag rather than answering from before the change.
 func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, pending *pendingResponse, stales func(path string) bool, fetch func(context.Context, string) (proxyResponse, error)) {
 	ctx, cancel := context.WithTimeout(ctx, c.readTimeout)
 	defer cancel()
@@ -174,16 +184,25 @@ func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, pend
 				entry.validated = time.Time{}
 			}
 		}
+		for other, fetching := range c.pending {
+			if other.client == key.client && stales(other.path) {
+				fetching.stale = true
+			}
+		}
+	}
+	validated := c.clock()
+	if pending.stale {
+		validated = time.Time{}
 	}
 	element := c.entries[key]
 	if err == nil && answer.status == http.StatusOK && len(answer.body) <= proxyCacheBodyLimit {
 		if element != nil {
 			entry := element.Value.(*cachedResponse)
 			c.bytes += len(answer.body) - len(entry.answer.body)
-			entry.answer, entry.validated = answer, c.clock()
+			entry.answer, entry.validated = answer, validated
 			c.lru.MoveToFront(element)
 		} else {
-			c.entries[key] = c.lru.PushFront(&cachedResponse{key: key, answer: answer, validated: c.clock()})
+			c.entries[key] = c.lru.PushFront(&cachedResponse{key: key, answer: answer, validated: validated})
 			c.bytes += len(answer.body)
 		}
 		// The answer just kept, at the front, never leaves here: alone it is at most
@@ -218,13 +237,13 @@ func (c *responseCache) knownAbsent(repository responseKey) bool {
 }
 
 // rememberAbsent records that repository's installation lookup found none. It keeps at most
-// proxyCacheEntries such repositories: a new one first drops those whose window has passed, then,
-// at the bound, the one whose window ends soonest.
+// proxyAbsentRepositories such repositories: a new one first drops those whose window has passed,
+// then, at the bound, the one whose window ends soonest.
 func (c *responseCache) rememberAbsent(repository responseKey) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.clock()
-	if _, held := c.absent[repository]; !held && len(c.absent) >= proxyCacheEntries {
+	if _, held := c.absent[repository]; !held && len(c.absent) >= proxyAbsentRepositories {
 		var soonest responseKey
 		var soonestUntil time.Time
 		for key, until := range c.absent {
@@ -234,7 +253,7 @@ func (c *responseCache) rememberAbsent(repository responseKey) {
 				soonest, soonestUntil = key, until
 			}
 		}
-		if len(c.absent) >= proxyCacheEntries {
+		if len(c.absent) >= proxyAbsentRepositories {
 			delete(c.absent, soonest)
 		}
 	}
