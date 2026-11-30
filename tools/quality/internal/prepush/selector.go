@@ -211,7 +211,7 @@ func PathsFilter(node fetch.Tool, actionDir, selectRepo, base string) run.LocalA
 		for k, v := range inputs {
 			env = append(env, "INPUT_"+strings.ToUpper(strings.ReplaceAll(k, " ", "_"))+"="+v)
 		}
-		env = append(env, "GITHUB_OUTPUT="+output, "PATH="+node.Bin+string(os.PathListSeparator)+pathOf(call.Env))
+		env = append(env, "GITHUB_OUTPUT="+output, "PATH="+node.Bin+string(os.PathListSeparator)+func() string { v, _ := proc.EnvValue(call.Env, "PATH"); return v }())
 		res, err := proc.RunCommand(ctx, proc.Command{
 			ID: "dorny/paths-filter", Dir: selectRepo, Env: env, Timeout: 3 * time.Minute,
 			Args: []string{filepath.Join(node.Bin, "node"), filepath.Join(actionDir, meta.main)},
@@ -225,7 +225,7 @@ func PathsFilter(node fetch.Tool, actionDir, selectRepo, base string) run.LocalA
 			return run.ActionEffect{Incomplete: res.Incomplete, Tools: tools}, nil
 		}
 		if res.ExitCode != 0 {
-			return run.ActionEffect{Failed: fmt.Sprintf("the paths filter exited %d: %s", res.ExitCode, lastLines(res.Stdout+res.Stderr, 20)), Tools: tools}, nil
+			return run.ActionEffect{Failed: fmt.Sprintf("the paths filter exited %d: %s", res.ExitCode, proc.LastLines(res.Stdout+res.Stderr, 20)), Tools: tools}, nil
 		}
 		outputs, err := run.ReadKeyValues(output)
 		if err != nil {
@@ -233,24 +233,6 @@ func PathsFilter(node fetch.Tool, actionDir, selectRepo, base string) run.LocalA
 		}
 		return run.ActionEffect{Outputs: outputs, Tools: tools}, nil
 	}
-}
-
-// pathOf is the PATH entry of env.
-func pathOf(env []string) string {
-	for _, kv := range slices.Backward(env) {
-		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
-			return v
-		}
-	}
-	return ""
-}
-
-func lastLines(s string, n int) string {
-	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
-	if len(lines) > n {
-		lines = lines[len(lines)-n:]
-	}
-	return strings.Join(lines, "\n")
 }
 
 // actionMeta is what a JavaScript action's action.yml says: what runs it, its entry point and its

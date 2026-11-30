@@ -184,8 +184,9 @@ private-name check its term list. On macOS or Windows, run it in the Linux check
 over SSH. The built program exits 0 when every selected check passed, 1 when one failed or the run
 is incomplete (a tool it could not get, a context it could not read, a HEAD that moved while it
 ran), and 2 for a usage error; `go run` reports any of them but 0 as 1. `--out` writes the result,
-which no run reads back. Tools it fetched are kept in
-`${XDG_CACHE_HOME:-~/.cache}/legion-quality/tools`. A checkout's tree, with its own Go module
+which no run reads back. The tools it fetched are kept in
+`${XDG_CACHE_HOME:-~/.cache}/legion-quality/tools`, but for the Go toolchain, which the go command
+fetches into the Go module cache (`go env GOMODCACHE`). A checkout's tree, with its own Go module
 cache and `node_modules`, takes about 27 GB; remove it with
 `chmod -R u+w ~/.local/state/legion/quality-prepush && rm -rf ~/.local/state/legion/quality-prepush`,
 since the module cache is read-only. Each run's step logs stay beside the tree, in its `runs/`

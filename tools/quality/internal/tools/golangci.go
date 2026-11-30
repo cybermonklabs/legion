@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
 	"github.com/sjawhar/legion/tools/quality/internal/gitx"
+	"github.com/sjawhar/legion/tools/quality/internal/proc"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
@@ -191,7 +192,7 @@ func golangciWorkUses(ctx context.Context, work string) ([]string, error) {
 		return nil, err
 	}
 	if out.Exit != 0 {
-		return nil, &run.Unreadable{Reason: fmt.Sprintf("go work edit -json %s exited %d: %s", work, out.Exit, lastLines(out.Stderr, 20))}
+		return nil, &run.Unreadable{Reason: fmt.Sprintf("go work edit -json %s exited %d: %s", work, out.Exit, proc.LastLines(string(out.Stderr), 20))}
 	}
 	var parsed struct{ Use []struct{ DiskPath string } }
 	if err := json.Unmarshal(out.Stdout, &parsed); err != nil {
@@ -397,7 +398,7 @@ func golangciUnread(ctx context.Context, root string, files []string, calls []go
 			return nil, err
 		}
 		if out.Exit != 0 {
-			return nil, &run.Unreadable{Reason: fmt.Sprintf("go list in %s exited %d: %s", call.Module, out.Exit, lastLines(out.Stderr, 20))}
+			return nil, &run.Unreadable{Reason: fmt.Sprintf("go list in %s exited %d: %s", call.Module, out.Exit, proc.LastLines(string(out.Stderr), 20))}
 		}
 		for file := range golangciIgnored(out.Stdout) {
 			ignored[file] = true
@@ -451,7 +452,7 @@ func golangciRunCall(ctx context.Context, env run.Env, bin, config, root string,
 // that could not read its input.
 func golangciParse(module string, exit int, report, stderr []byte) ([]diag.Finding, error) {
 	if exit != 0 && exit != 1 {
-		return nil, &run.Unreadable{Reason: fmt.Sprintf("golangci-lint exited %d in %s: %s", exit, module, lastLines(stderr, 20))}
+		return nil, &run.Unreadable{Reason: fmt.Sprintf("golangci-lint exited %d in %s: %s", exit, module, proc.LastLines(string(stderr), 20))}
 	}
 	var parsed struct {
 		Issues *[]struct {
@@ -520,7 +521,7 @@ func golangciInstall(ctx context.Context, env run.Env) (string, error) {
 		return "", err
 	}
 	if out.Exit != 0 {
-		return "", &run.Unreadable{Reason: fmt.Sprintf("go install %s@%s exited %d: %s", golangciPackage, GolangciVersion, out.Exit, lastLines(out.Stderr, 20))}
+		return "", &run.Unreadable{Reason: fmt.Sprintf("go install %s@%s exited %d: %s", golangciPackage, GolangciVersion, out.Exit, proc.LastLines(string(out.Stderr), 20))}
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		return "", err
@@ -548,7 +549,7 @@ func golangciVersionOf(ctx context.Context, bin string) (string, error) {
 		return "", err
 	}
 	if out.Exit != 0 {
-		return "", &run.Unreadable{Reason: fmt.Sprintf("golangci-lint version --short exited %d: %s", out.Exit, lastLines(out.Stderr, 20))}
+		return "", &run.Unreadable{Reason: fmt.Sprintf("golangci-lint version --short exited %d: %s", out.Exit, proc.LastLines(string(out.Stderr), 20))}
 	}
 	return strings.TrimPrefix(strings.TrimSpace(string(out.Stdout)), "v"), nil
 }

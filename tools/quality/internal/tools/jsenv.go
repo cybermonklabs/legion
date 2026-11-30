@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/sjawhar/legion/tools/quality/internal/proc"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
@@ -67,7 +68,7 @@ func NpmTools(ctx context.Context, env run.Env) (string, error) {
 		return "", err
 	}
 	if out.Exit != 0 {
-		return "", &run.Unreadable{Reason: fmt.Sprintf("bun install --frozen-lockfile of the npm tools exited %d: %s", out.Exit, lastLines(out.Stderr, 20))}
+		return "", &run.Unreadable{Reason: fmt.Sprintf("bun install --frozen-lockfile of the npm tools exited %d: %s", out.Exit, proc.LastLines(string(out.Stderr), 20))}
 	}
 	if err := os.WriteFile(filepath.Join(staging, npmInstalledMarker), nil, 0o644); err != nil {
 		return "", err
@@ -138,7 +139,7 @@ func prepareJSRun(ctx context.Context, root string) error {
 		return err
 	}
 	if out.Exit != 0 {
-		return &run.Unreadable{Reason: fmt.Sprintf("bun install --frozen-lockfile exited %d in %s: %s", out.Exit, root, lastLines(out.Stderr, 20))}
+		return &run.Unreadable{Reason: fmt.Sprintf("bun install --frozen-lockfile exited %d in %s: %s", out.Exit, root, proc.LastLines(string(out.Stderr), 20))}
 	}
 	if _, err := os.Stat(filepath.Join(root, "packages", "contracts", "package.json")); err != nil {
 		if os.IsNotExist(err) {
@@ -154,7 +155,7 @@ func prepareJSRun(ctx context.Context, root string) error {
 		return err
 	}
 	if out.Exit != 0 {
-		return &run.Unreadable{Reason: fmt.Sprintf("bun run --cwd packages/contracts build exited %d in %s: %s", out.Exit, root, lastLines(out.Stderr, 20))}
+		return &run.Unreadable{Reason: fmt.Sprintf("bun run --cwd packages/contracts build exited %d in %s: %s", out.Exit, root, proc.LastLines(string(out.Stderr), 20))}
 	}
 	return nil
 }
@@ -167,7 +168,7 @@ func prepareJSToolVersion(ctx context.Context, dir, script string) (string, erro
 		return "", err
 	}
 	if out.Exit != 0 {
-		return "", &run.Unreadable{Reason: fmt.Sprintf("bun %s --version exited %d: %s", script, out.Exit, lastLines(out.Stderr, 20))}
+		return "", &run.Unreadable{Reason: fmt.Sprintf("bun %s --version exited %d: %s", script, out.Exit, proc.LastLines(string(out.Stderr), 20))}
 	}
 	return strings.TrimSpace(string(out.Stdout)), nil
 }

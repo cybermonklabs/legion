@@ -320,9 +320,9 @@ func (t *Tree) prepare(ctx context.Context) error {
 // partial clone: git marks one with remote.<name>.promisor (and, before git 2.24 or so, with
 // extensions.partialClone naming the remote).
 func promisorRemote(ctx context.Context, caller string) (remote, filter string) {
-	remote = strings.TrimSpace(gitOutput(ctx, caller, "config", "--get", "extensions.partialClone"))
+	remote = strings.TrimSpace(Value(ctx, caller, "config", "--get", "extensions.partialClone"))
 	if remote == "" {
-		for _, line := range strings.Split(gitOutput(ctx, caller, "config", "--get-regexp", `^remote\..*\.promisor$`), "\n") {
+		for _, line := range strings.Split(Value(ctx, caller, "config", "--get-regexp", `^remote\..*\.promisor$`), "\n") {
 			key, value, ok := strings.Cut(strings.TrimSpace(line), " ")
 			if ok && value == "true" {
 				remote = strings.TrimSuffix(strings.TrimPrefix(key, "remote."), ".promisor")
@@ -333,12 +333,13 @@ func promisorRemote(ctx context.Context, caller string) (remote, filter string) 
 	if remote == "" {
 		return "", ""
 	}
-	return remote, strings.TrimSpace(gitOutput(ctx, caller, "config", "--get", "remote."+remote+".partialclonefilter"))
+	return remote, strings.TrimSpace(Value(ctx, caller, "config", "--get", "remote."+remote+".partialclonefilter"))
 }
 
-// gitOutput is a tree git command's output, or "" when it fails (an unset configuration key).
-func gitOutput(ctx context.Context, dir string, args ...string) string {
-	out, err := treeGit(ctx, dir, nil, args...)
+// Value is the standard output of git with args in repo, as Run runs it, or "" when git fails (a
+// configuration key that is not set, a detached HEAD).
+func Value(ctx context.Context, repo string, args ...string) string {
+	out, err := Run(ctx, repo, nil, args...)
 	if err != nil {
 		return ""
 	}

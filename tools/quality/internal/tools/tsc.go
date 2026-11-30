@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
 	"github.com/sjawhar/legion/tools/quality/internal/gitx"
+	"github.com/sjawhar/legion/tools/quality/internal/proc"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
@@ -231,7 +232,7 @@ func tscListFiles(ctx context.Context, compiler, root string, programs []string)
 			return err
 		}
 		if out.Exit != 0 {
-			return &run.Unreadable{Reason: fmt.Sprintf("tsc -p %s --listFilesOnly exited %d: %s", program, out.Exit, lastLines(append(out.Stdout, out.Stderr...), 20))}
+			return &run.Unreadable{Reason: fmt.Sprintf("tsc -p %s --listFilesOnly exited %d: %s", program, out.Exit, proc.LastLines(string(append(out.Stdout, out.Stderr...)), 20))}
 		}
 		files, err := tscListParse(out.Stdout)
 		if err != nil {
@@ -353,7 +354,7 @@ func tscEach(programs []string, fn func(i int, program string) error) error {
 // read, as is any other exit, a line of no known form, or a failing exit with no diagnostic.
 func tscParse(out output) ([]tscDiagnostic, error) {
 	if out.Exit < 0 || out.Exit > 2 {
-		return nil, &run.Unreadable{Reason: fmt.Sprintf("tsc exited %d: %s", out.Exit, lastLines(append(out.Stdout, out.Stderr...), 20))}
+		return nil, &run.Unreadable{Reason: fmt.Sprintf("tsc exited %d: %s", out.Exit, proc.LastLines(string(append(out.Stdout, out.Stderr...)), 20))}
 	}
 	var findings []tscDiagnostic
 	for _, line := range strings.Split(string(out.Stdout), "\n") {
@@ -388,7 +389,7 @@ func tscParse(out output) ([]tscDiagnostic, error) {
 		}
 	}
 	if out.Exit != 0 && len(findings) == 0 {
-		return nil, &run.Unreadable{Reason: fmt.Sprintf("tsc exited %d and printed no diagnostic: %s", out.Exit, lastLines(out.Stderr, 20))}
+		return nil, &run.Unreadable{Reason: fmt.Sprintf("tsc exited %d and printed no diagnostic: %s", out.Exit, proc.LastLines(string(out.Stderr), 20))}
 	}
 	return findings, nil
 }

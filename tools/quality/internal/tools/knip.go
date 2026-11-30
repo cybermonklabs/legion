@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
 	"github.com/sjawhar/legion/tools/quality/internal/gitx"
+	"github.com/sjawhar/legion/tools/quality/internal/proc"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
@@ -76,7 +77,7 @@ type knipItem struct {
 // with its parent, `Enum.Member`; a group of duplicates' names joined) its message and anchor.
 func knipParse(out output) ([]diag.Finding, error) {
 	if out.Exit != 0 && out.Exit != 1 {
-		return nil, &run.Unreadable{Reason: fmt.Sprintf("knip exited %d: %s", out.Exit, lastLines(out.Stderr, 20))}
+		return nil, &run.Unreadable{Reason: fmt.Sprintf("knip exited %d: %s", out.Exit, proc.LastLines(string(out.Stderr), 20))}
 	}
 	var doc struct {
 		Issues []map[string]json.RawMessage `json:"issues"`

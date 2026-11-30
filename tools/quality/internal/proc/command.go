@@ -126,7 +126,7 @@ func RunCommand(ctx context.Context, command Command) (CommandResult, error) {
 	cmd.Env = command.Env
 	if cmd.Env == nil {
 		cmd.Env = os.Environ()
-	} else if path, ok := envValue(command.Env, "PATH"); ok && !strings.Contains(argv[0], "/") {
+	} else if path, ok := EnvValue(command.Env, "PATH"); ok && !strings.Contains(argv[0], "/") {
 		// exec.Command looked argv[0] up on this process's PATH; the command runs with its own.
 		cmd.Path, cmd.Err = lookPathIn(argv[0], path)
 	}
@@ -291,8 +291,8 @@ func removeCapture(f *os.File) {
 	}
 }
 
-// envValue is the last value env gives name.
-func envValue(env []string, name string) (string, bool) {
+// EnvValue is the last value env gives name.
+func EnvValue(env []string, name string) (string, bool) {
 	for _, kv := range slices.Backward(env) {
 		if v, ok := strings.CutPrefix(kv, name+"="); ok {
 			return v, true
@@ -349,4 +349,14 @@ func GroupHoldsEnv(pgid int, kv string) bool {
 		}
 	}
 	return false
+}
+
+// LastLines is the last n lines of text, without the final newline: the part of a command's
+// standard error a failure names.
+func LastLines(text string, n int) string {
+	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
 }

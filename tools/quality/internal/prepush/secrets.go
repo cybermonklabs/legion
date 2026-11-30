@@ -38,7 +38,7 @@ func BrokerSecrets(bin string, brokerEnv []string) func(names []string) ([]strin
 		case res.Incomplete != "":
 			err = fmt.Errorf("the secrets broker did not answer for %s: %s", name, res.Incomplete)
 		case res.ExitCode != 0:
-			err = fmt.Errorf("the secrets broker did not hand %s: %s", name, lastLines(res.Stderr, 3))
+			err = fmt.Errorf("the secrets broker did not hand %s: %s", name, proc.LastLines(res.Stderr, 3))
 		}
 		probed[name] = err
 		return err

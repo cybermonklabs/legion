@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
+	"github.com/sjawhar/legion/tools/quality/internal/proc"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
@@ -104,7 +105,7 @@ func shellcheckVersionAt(ctx context.Context, root string, docker bool) (string,
 		return "", err
 	}
 	if out.Exit != 0 {
-		return "", &run.Unreadable{Reason: fmt.Sprintf("shellcheck --version exited %d: %s", out.Exit, lastLines(out.Stderr, 20))}
+		return "", &run.Unreadable{Reason: fmt.Sprintf("shellcheck --version exited %d: %s", out.Exit, proc.LastLines(string(out.Stderr), 20))}
 	}
 	return shellcheckVersionOf(out.Stdout)
 }
@@ -127,7 +128,7 @@ func shellcheckRun(ctx context.Context, root string, docker bool, files []string
 // *run.Unreadable.
 func shellcheckEachParse(out output, files []string) ([]diag.Finding, error) {
 	if out.Exit != 0 {
-		return nil, &run.Unreadable{Reason: fmt.Sprintf("shellcheck's loop exited %d: %s", out.Exit, lastLines(out.Stderr, 20))}
+		return nil, &run.Unreadable{Reason: fmt.Sprintf("shellcheck's loop exited %d: %s", out.Exit, proc.LastLines(string(out.Stderr), 20))}
 	}
 	dec := json.NewDecoder(bytes.NewReader(out.Stdout))
 	var findings []diag.Finding
@@ -160,7 +161,7 @@ func shellcheckEachParse(out output, files []string) ([]diag.Finding, error) {
 		done++
 	}
 	if done != len(files) {
-		return nil, &run.Unreadable{Reason: fmt.Sprintf("shellcheck's loop answered for %d of %d files: %s", done, len(files), lastLines(out.Stderr, 20))}
+		return nil, &run.Unreadable{Reason: fmt.Sprintf("shellcheck's loop answered for %d of %d files: %s", done, len(files), proc.LastLines(string(out.Stderr), 20))}
 	}
 	if len(unread) > 0 {
 		return nil, &run.Unreadable{Reason: strings.Join(unread, "; ")}
@@ -188,9 +189,9 @@ func shellcheckParse(out output) ([]diag.Finding, error) {
 	switch out.Exit {
 	case 0, 1:
 	case 137:
-		return nil, &run.Unreadable{Reason: fmt.Sprintf("shellcheck exited 137, killed, as at its container's memory limit of %s: %s", shellcheckMemory, lastLines(out.Stderr, 20))}
+		return nil, &run.Unreadable{Reason: fmt.Sprintf("shellcheck exited 137, killed, as at its container's memory limit of %s: %s", shellcheckMemory, proc.LastLines(string(out.Stderr), 20))}
 	default:
-		return nil, &run.Unreadable{Reason: fmt.Sprintf("shellcheck exited %d: %s", out.Exit, lastLines(out.Stderr, 20))}
+		return nil, &run.Unreadable{Reason: fmt.Sprintf("shellcheck exited %d: %s", out.Exit, proc.LastLines(string(out.Stderr), 20))}
 	}
 	var parsed struct {
 		Comments *[]struct {
@@ -226,5 +227,5 @@ func shellcheckVersionOf(stdout []byte) (string, error) {
 			return strings.TrimSpace(version), nil
 		}
 	}
-	return "", &run.Unreadable{Reason: fmt.Sprintf("shellcheck --version printed no version line: %s", lastLines(stdout, 20))}
+	return "", &run.Unreadable{Reason: fmt.Sprintf("shellcheck --version printed no version line: %s", proc.LastLines(string(stdout), 20))}
 }

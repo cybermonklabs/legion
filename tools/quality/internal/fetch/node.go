@@ -28,9 +28,8 @@ var nodeDistBase = "https://nodejs.org/dist/"
 
 // The repository of the Node.js releasers' signing keys, and the commit of it whose keys/
 // directory signs a release's manifest here. Git's object hashes tie every byte of those keys to
-// the commit, so the commit is the trust root of the signature. It was that repository's newest
-// commit when read on 2026-11-30 ("keyring: update expiry for RafaelGSS key", 2026-09-01); a
-// release signed by a key added after it needs a newer commit here.
+// the commit, so the commit is the trust root of the signature. A release signed by a key added
+// after it needs a newer commit here.
 const (
 	nodeReleaseKeysRepo   = "nodejs/release-keys"
 	nodeReleaseKeysCommit = "481637f813e912c4aa3622d7964ab426c97b8e8d"

@@ -115,7 +115,7 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 			return run.CIResult{}, err
 		}
 	}
-	branch := strings.TrimSpace(gitOut(ctx, repo, "symbolic-ref", "--short", "-q", "HEAD"))
+	branch := strings.TrimSpace(gitx.Value(ctx, repo, "symbolic-ref", "--short", "-q", "HEAD"))
 	var pr *PullRequest
 	switch {
 	case o.GH == "":
@@ -187,7 +187,7 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 			varsRead = true
 		}
 	}
-	defaultBranch := strings.TrimPrefix(strings.TrimSpace(gitOut(ctx, repo, "symbolic-ref", "-q", "refs/remotes/origin/HEAD")), "refs/remotes/origin/")
+	defaultBranch := strings.TrimPrefix(strings.TrimSpace(gitx.Value(ctx, repo, "symbolic-ref", "-q", "refs/remotes/origin/HEAD")), "refs/remotes/origin/")
 	sel, err := Event(EventInputs{
 		Checked: checked, Repository: repository, Branch: branch, DefaultBranch: defaultBranch, PullRequest: pr,
 		Vars: vars, VarsRead: varsRead, Workspace: tree.Dir, EventPath: filepath.Join(inv, "event.json"), Changed: len(changed),
@@ -204,8 +204,8 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 		return run.CIResult{}, err
 	}
 	// A GitHub runner's image holds programs that steps run with no setup step of their own. The
-	// ones the worker image pins (Node, yq, gh) come from those pins; the plan's host
-	// prerequisites come from this machine, each version recorded; any other the census names
+	// ones the worker image pins (Node, yq, gh) come from those pins; the host prerequisites
+	// README.md lists come from this machine, each version recorded; any other the census names
 	// and this machine lacks is a shim that leaves its step incomplete (missing.go).
 	runnerBin := o.runnerBin
 	if runnerBin == nil {
@@ -372,15 +372,6 @@ func callerRoot(ctx context.Context, dir string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// gitOut is git's standard output, or "" when git fails.
-func gitOut(ctx context.Context, repo string, args ...string) string {
-	out, err := gitx.Run(ctx, repo, nil, args...)
-	if err != nil {
-		return ""
-	}
-	return string(out)
-}
-
 // pinnedPathsFilter is the paths filter of the step's pinned commit, on the Node the worker
 // image pins, both fetched when the router's step runs.
 func pinnedPathsFilter(cache fetch.Cache, selectRepo, base string) run.LocalAction {
@@ -389,11 +380,7 @@ func pinnedPathsFilter(cache fetch.Cache, selectRepo, base string) run.LocalActi
 		if !ok {
 			return run.ActionEffect{Incomplete: call.Uses + " names no commit"}, nil
 		}
-		dockerfile, err := os.ReadFile(filepath.Join(call.Workspace, "packages", "daemon", "docker", "worker.Dockerfile"))
-		if err != nil {
-			return run.ActionEffect{Incomplete: "the paths filter's Node pin cannot be read: " + err.Error()}, nil
-		}
-		version, digest, err := fetch.NodePin(dockerfile)
+		version, digest, err := workerNode(call.Workspace)
 		if err != nil {
 			return run.ActionEffect{Incomplete: err.Error()}, nil
 		}
@@ -518,9 +505,9 @@ func ciOnly(plan run.CIPlan) []run.StepResult {
 // runnerTools installs the runner-image programs the worker image pins (Node, yq, gh) and
 // returns their directories.
 func runnerTools(ctx context.Context, cache fetch.Cache, tree string) ([]string, error) {
-	dockerfile, err := os.ReadFile(filepath.Join(tree, "packages", "daemon", "docker", "worker.Dockerfile"))
+	dockerfile, err := workerDockerfile(tree)
 	if err != nil {
-		return nil, fmt.Errorf("the worker image's tool pins cannot be read: %w", err)
+		return nil, err
 	}
 	type pinned struct {
 		name    string

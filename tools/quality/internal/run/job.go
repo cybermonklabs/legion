@@ -233,7 +233,7 @@ func stepText(s *Step) string {
 	for _, v := range s.With {
 		text += "\n" + v
 	}
-	if name, ok := remoteName(s.Uses); ok && name == "actions/download-artifact" {
+	if name, ok := RemoteName(s.Uses); ok && name == "actions/download-artifact" {
 		text += "\nneeds.*"
 	}
 	if s.Action != nil {
@@ -394,7 +394,6 @@ func (js *jobState) unread(s *Step, why string) {
 	js.local.Unread[s.ID], js.ci.Unread[s.ID] = why, why
 }
 
-// syncEnv writes the job's environment into both views' env contexts.
 func (js *jobState) syncEnv() {
 	js.local.Env = maps.Clone(js.env)
 	js.ci.Env = maps.Clone(js.env)
@@ -769,7 +768,7 @@ func (e *executor) script(js *jobState, s *Step, c Contexts, extraEnv map[string
 	effect.reason = res.Reason
 	e.logf("%s %s: %s (%s, %.1fs)", mark(res.Status), js.n.display, s.Display(), res.Status, res.Seconds)
 	if res.Status != StepPassed {
-		e.logf("    %s", tail(out.Stdout+out.Stderr, 20))
+		e.logf("    %s", proc.LastLines(out.Stdout+out.Stderr, 20))
 	}
 	return effect
 }
@@ -782,14 +781,6 @@ func mark(status string) string {
 		return "✗"
 	}
 	return "?"
-}
-
-func tail(s string, n int) string {
-	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
-	if len(lines) > n {
-		lines = lines[len(lines)-n:]
-	}
-	return strings.Join(lines, "\n    ")
 }
 
 func writeLog(path string, cmd proc.Command, out proc.CommandResult) {
@@ -963,7 +954,7 @@ func (e *executor) composite(js *jobState, call *Step, caller Contexts, res *Ste
 		c.Inputs[name] = v
 	}
 	for name := range call.With {
-		if _, ok := lookupFoldInput(a.Inputs, name); !ok {
+		if _, ok := lookupFold(a.Inputs, name); !ok {
 			res.Status, res.Reason = StepIncomplete, fmt.Sprintf("the call passes %s, which %s does not declare", name, a.File)
 			return stepEffect{outcome: ResultCancelled, reason: res.Reason}
 		}
@@ -1061,7 +1052,7 @@ func (e *executor) remote(js *jobState, s *Step, c Contexts, res *StepResult) st
 }
 
 func (e *executor) remoteIn(js *jobState, s *Step, c Contexts, res *StepResult, extraPath []string) stepEffect {
-	name, _ := remoteName(s.Uses)
+	name, _ := RemoteName(s.Uses)
 	impl, ok := e.opts.Actions[name]
 	if !ok {
 		res.Status, res.Reason = StepIncomplete, "UNKNOWN: this command has no implementation of "+name

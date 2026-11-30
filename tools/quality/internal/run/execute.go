@@ -243,7 +243,7 @@ func (e *executor) graph() ([]*node, error) {
 	for _, n := range nodes {
 		for _, s := range n.job.Steps {
 			if s.Uses != "" {
-				if name, ok := remoteName(s.Uses); ok && name == "dorny/paths-filter" {
+				if name, ok := RemoteName(s.Uses); ok && name == "dorny/paths-filter" {
 					if e.router != nil {
 						return nil, fmt.Errorf("both %s and %s run the paths filter", e.router.key, n.key)
 					}
@@ -275,7 +275,8 @@ func (e *executor) graph() ([]*node, error) {
 	return nodes, nil
 }
 
-func remoteName(uses string) (string, bool) {
+// RemoteName is the path of a remote `uses:` without its ref, and whether uses names one.
+func RemoteName(uses string) (string, bool) {
 	if uses == "" || strings.HasPrefix(uses, "./") || strings.HasPrefix(uses, "docker://") {
 		return "", false
 	}
@@ -411,7 +412,6 @@ func (e *executor) runNode(ctx context.Context, n *node) {
 	e.runJob(ctx, n, c, ci)
 }
 
-// markDecided closes n.decided once.
 func (n *node) markDecided() {
 	n.decide.Do(func() { close(n.decided) })
 }
@@ -579,7 +579,7 @@ func (e *executor) callInputs(n *node, c, ci Contexts) error {
 	}
 	n.inputs, n.ciInputs = local, ciView
 	for name := range n.job.With {
-		if _, ok := lookupFoldInput(called.Inputs, name); !ok {
+		if _, ok := lookupFold(called.Inputs, name); !ok {
 			return fmt.Errorf("the call passes %s, which %s does not declare", name, called.Path)
 		}
 	}
@@ -614,15 +614,6 @@ func (e *executor) callInputs(n *node, c, ci Contexts) error {
 		n.inputsErr = err
 	}()
 	return nil
-}
-
-func lookupFoldInput(m map[string]Input, key string) (Input, bool) {
-	for k, v := range m {
-		if strings.EqualFold(k, key) {
-			return v, true
-		}
-	}
-	return Input{}, false
 }
 
 // typedInput is a reusable workflow's input value as its type reads it.

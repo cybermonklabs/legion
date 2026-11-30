@@ -54,16 +54,6 @@ func command(ctx context.Context, dir string, env []string, name string, args ..
 	return output{Stdout: []byte(r.Stdout), Stderr: []byte(r.Stderr), Exit: r.ExitCode}, nil
 }
 
-// lastLines returns the last n lines of text, without the final newline: the part of a tool's
-// standard error a failure names.
-func lastLines(text []byte, n int) string {
-	lines := strings.Split(strings.TrimRight(string(text), "\n"), "\n")
-	if len(lines) > n {
-		lines = lines[len(lines)-n:]
-	}
-	return strings.Join(lines, "\n")
-}
-
 // onPath reports whether a program named name is on PATH.
 func onPath(name string) bool {
 	_, err := exec.LookPath(name)

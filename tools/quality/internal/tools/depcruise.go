@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
+	"github.com/sjawhar/legion/tools/quality/internal/proc"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
@@ -61,7 +62,7 @@ func (depcruise) Run(ctx context.Context, env run.Env, side run.Side, plan run.P
 // It returns the findings and the count of modules cruised.
 func depcruiseParse(out output) ([]diag.Finding, int, error) {
 	if out.Exit != 0 {
-		return nil, 0, &run.Unreadable{Reason: fmt.Sprintf("dependency-cruiser exited %d: %s", out.Exit, lastLines(out.Stderr, 20))}
+		return nil, 0, &run.Unreadable{Reason: fmt.Sprintf("dependency-cruiser exited %d: %s", out.Exit, proc.LastLines(string(out.Stderr), 20))}
 	}
 	var doc struct {
 		Summary struct {

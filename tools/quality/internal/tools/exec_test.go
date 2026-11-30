@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/tools/quality/internal/proc"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
@@ -227,10 +228,10 @@ func integrationCache(t *testing.T) string {
 }
 
 func TestLastLinesKeepsTheTail(t *testing.T) {
-	if got := lastLines([]byte("a\nb\nc\nd\n"), 2); got != "c\nd" {
+	if got := proc.LastLines("a\nb\nc\nd\n", 2); got != "c\nd" {
 		t.Fatalf("lastLines = %q, want c\\nd", got)
 	}
-	if got := lastLines([]byte("a\n"), 20); got != "a" {
+	if got := proc.LastLines("a\n", 20); got != "a" {
 		t.Fatalf("lastLines = %q, want a", got)
 	}
 }

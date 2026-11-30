@@ -19,16 +19,15 @@ import (
 const MissingEnv = "QUALITY_PREPUSH_MISSING_BIN"
 
 // runnerImageTools are the programs CI's scripts and workflows run by name that a GitHub runner's
-// image holds and no step sets up (census of .github/scripts, workflows and actions, 2026-11-30).
-// The worker image pins node, yq and gh, which the run installs; the plan's host prerequisites
-// (hostTools) come from this machine; any other of these this machine lacks is a shim that makes
+// image holds and no step sets up. The worker image pins node, yq and gh, which the run
+// installs; the host prerequisites README.md lists (hostTools) come from this machine; any other of these this machine lacks is a shim that makes
 // its step, or its job's failed steps, incomplete with its name.
 var runnerImageTools = []string{
 	"actionlint", "cosign", "crane", "gcloud", "jj", "kubectl", "nats-server", "npx", "psql",
 	"shellcheck", "skopeo", "sqlite3", "tmux", "tree", "unshare", "uv", "uvx", "wget", "zip", "zsh",
 }
 
-// hostTools are the plan's host prerequisites, used as this machine has them, with the version
+// hostTools are the host prerequisites README.md lists, used as this machine has them, with the version
 // GitHub's ubuntu-24.04 runner image holds where a check's verdict could depend on it.
 var hostTools = []struct {
 	name, runner string

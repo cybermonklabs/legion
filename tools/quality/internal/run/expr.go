@@ -380,7 +380,7 @@ func (c Contexts) resolve(expr, root string, path []segment) error {
 		if !named {
 			return nil
 		}
-		if _, ok := lookupFoldAny(c.Inputs, name); !ok && !c.NoInputs {
+		if _, ok := lookupFold(c.Inputs, name); !ok && !c.NoInputs {
 			return unknown(1, "is no input this workflow or action declares")
 		}
 		return nil
@@ -388,7 +388,7 @@ func (c Contexts) resolve(expr, root string, path []segment) error {
 		if !named {
 			return nil
 		}
-		if _, ok := lookupFoldNeed(c.Needs, name); !ok {
+		if _, ok := lookupFold(c.Needs, name); !ok {
 			return unknown(1, "names a job this one does not need, or one this command did not run")
 		}
 		if why, ok := c.UnreadNeeds[strings.ToLower(name)]; ok && len(path) > 1 && path[1].name == "outputs" {
@@ -414,7 +414,7 @@ func (c Contexts) resolve(expr, root string, path []segment) error {
 		if !named {
 			return nil
 		}
-		if _, ok := lookupFoldAny(c.Runner, name); !ok {
+		if _, ok := lookupFold(c.Runner, name); !ok {
 			return unknown(1, "is no runner value this command sets")
 		}
 		return nil
@@ -448,7 +448,7 @@ func (c Contexts) resolveGithub(expr string, path []segment) error {
 				}
 				return nil
 			}
-			next, ok := lookupFoldAny(t, s.name)
+			next, ok := lookupFold(t, s.name)
 			if !ok {
 				return &UnknownContextError{Expr: expr, Path: at, Reason: "is no field of the github context or the event payload this command builds"}
 			}
@@ -475,31 +475,15 @@ func (c Contexts) resolveGithub(expr string, path []segment) error {
 	return walk(c.Github, 0)
 }
 
-func lookupFold(m map[string]string, key string) (string, bool) {
+// lookupFold is m's value under key, matched as GitHub matches context keys, without case.
+func lookupFold[V any](m map[string]V, key string) (V, bool) {
 	for k, v := range m {
 		if strings.EqualFold(k, key) {
 			return v, true
 		}
 	}
-	return "", false
-}
-
-func lookupFoldAny(m map[string]any, key string) (any, bool) {
-	for k, v := range m {
-		if strings.EqualFold(k, key) {
-			return v, true
-		}
-	}
-	return nil, false
-}
-
-func lookupFoldNeed(m map[string]Need, key string) (Need, bool) {
-	for k, v := range m {
-		if strings.EqualFold(k, key) {
-			return v, true
-		}
-	}
-	return Need{}, false
+	var zero V
+	return zero, false
 }
 
 // Clone is c with its maps copied, so a job or a step can add to its own view.

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
+	"github.com/sjawhar/legion/tools/quality/internal/proc"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
@@ -43,7 +44,7 @@ func (rylTool) Run(ctx context.Context, env run.Env, side run.Side, _ run.Plan) 
 	}
 	text := strings.TrimSpace(string(version.Stdout))
 	if version.Exit != 0 || !strings.HasPrefix(text, "ryl ") || len(strings.Fields(text)) != 2 {
-		return run.Result{}, &run.Unreadable{Reason: fmt.Sprintf("ryl version: exit %d, %q: %s", version.Exit, text, lastLines(version.Stderr, 20))}
+		return run.Result{}, &run.Unreadable{Reason: fmt.Sprintf("ryl version: exit %d, %q: %s", version.Exit, text, proc.LastLines(string(version.Stderr), 20))}
 	}
 	config, err := env.Config(rylConfig)
 	if err != nil {
@@ -66,7 +67,7 @@ var rylLine = regexp.MustCompile(`^(.+):([0-9]+):([0-9]+): \[(warning|error)\] (
 
 func rylParse(out output, root string) ([]diag.Finding, error) {
 	if out.Exit != 0 && out.Exit != 1 {
-		return nil, &run.Unreadable{Reason: fmt.Sprintf("ryl exited %d: %s", out.Exit, lastLines(out.Stderr, 20))}
+		return nil, &run.Unreadable{Reason: fmt.Sprintf("ryl exited %d: %s", out.Exit, proc.LastLines(string(out.Stderr), 20))}
 	}
 	for _, line := range strings.Split(string(out.Stderr), "\n") {
 		if strings.HasPrefix(line, "error:") {

@@ -69,7 +69,7 @@ under each plan (the statements, the round trips and the event probes) and print
 which c-both-forms' step, outside CI, holds to the bound, and the other three hold answers, walks
 and buffer ratios on clones of the corpus the first of them builds once per test binary
 (storetest.OpenFrom), so they run in its go test, on the same server. On a four-CPU build pod
-(c4d-highmem-8, INFRA-5791), the bound's test (TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan)
+(c4d-highmem-8), the bound's test (TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan)
 took 47.1 s for the corpus's build and its 840 reads,
 TestThePrioritiesReadKeepsItsPlansWithAProjectNamed 1.4 s,
 TestThePrioritiesReadWalksIssuesOnceOnTheCorpus 1.3 s and

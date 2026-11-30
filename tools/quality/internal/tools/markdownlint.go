@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
+	"github.com/sjawhar/legion/tools/quality/internal/proc"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
@@ -51,7 +52,7 @@ func (markdownlintTool) Run(ctx context.Context, env run.Env, side run.Side, _ r
 		return run.Result{}, err
 	}
 	if out.Exit != 0 && out.Exit != 1 {
-		return run.Result{}, &run.Unreadable{Reason: fmt.Sprintf("markdownlint exited %d: %s", out.Exit, lastLines(out.Stderr, 20))}
+		return run.Result{}, &run.Unreadable{Reason: fmt.Sprintf("markdownlint exited %d: %s", out.Exit, proc.LastLines(string(out.Stderr), 20))}
 	}
 	data, err := os.ReadFile(report)
 	if err != nil {
@@ -113,7 +114,7 @@ var markdownlintBanner = regexp.MustCompile(`(?m)^markdownlint-cli2 v([^\s]+)`)
 
 func markdownlintParse(out output, data []byte, root string) (run.Result, error) {
 	if out.Exit != 0 && out.Exit != 1 {
-		return run.Result{}, &run.Unreadable{Reason: fmt.Sprintf("markdownlint exited %d: %s", out.Exit, lastLines(out.Stderr, 20))}
+		return run.Result{}, &run.Unreadable{Reason: fmt.Sprintf("markdownlint exited %d: %s", out.Exit, proc.LastLines(string(out.Stderr), 20))}
 	}
 	version := markdownlintBanner.FindSubmatch(out.Stdout)
 	if len(version) != 2 {

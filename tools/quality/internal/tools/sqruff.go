@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
+	"github.com/sjawhar/legion/tools/quality/internal/proc"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
@@ -112,7 +113,7 @@ func sqruffVersionCommand(docker bool, image string) (string, []string) {
 // sqruffVersion reads the version that `sqruff --version` printed: "sqruff 0.44.0".
 func sqruffVersion(out output) (string, error) {
 	if out.Exit != 0 {
-		return "", &run.Unreadable{Reason: fmt.Sprintf("sqruff --version exited %d: %s", out.Exit, lastLines(out.Stderr, 20))}
+		return "", &run.Unreadable{Reason: fmt.Sprintf("sqruff --version exited %d: %s", out.Exit, proc.LastLines(string(out.Stderr), 20))}
 	}
 	return strings.TrimPrefix(strings.TrimSpace(string(out.Stdout)), "sqruff "), nil
 }
@@ -140,11 +141,11 @@ var sqruffUnreadCodes = map[string]bool{"LXR": true, "TMP": true}
 // a key of the output, and a diagnostic that no rule made are each *run.Unreadable.
 func sqruffParse(out output, files []string) ([]diag.Finding, error) {
 	if out.Exit != 0 && out.Exit != 1 {
-		return nil, &run.Unreadable{Reason: fmt.Sprintf("sqruff exited %d: %s", out.Exit, lastLines(out.Stderr, 20))}
+		return nil, &run.Unreadable{Reason: fmt.Sprintf("sqruff exited %d: %s", out.Exit, proc.LastLines(string(out.Stderr), 20))}
 	}
 	var byPath map[string][]sqruffDiagnostic
 	if err := json.Unmarshal(out.Stdout, &byPath); err != nil {
-		return nil, &run.Unreadable{Reason: fmt.Sprintf("sqruff's output does not parse as JSON (%v): %s", err, lastLines(out.Stderr, 20))}
+		return nil, &run.Unreadable{Reason: fmt.Sprintf("sqruff's output does not parse as JSON (%v): %s", err, proc.LastLines(string(out.Stderr), 20))}
 	}
 	var missing []string
 	for _, f := range files {

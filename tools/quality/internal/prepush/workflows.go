@@ -69,15 +69,6 @@ var remoteActions = map[string]remoteKind{
 	"github/codeql-action/upload-sarif": remoteBehavior,
 }
 
-// RemoteAction is the path of a remote `uses:` without its ref, and whether uses names one.
-func RemoteAction(uses string) (string, bool) {
-	if uses == "" || strings.HasPrefix(uses, "./") || strings.HasPrefix(uses, "docker://") {
-		return "", false
-	}
-	name, _, _ := strings.Cut(uses, "@")
-	return name, true
-}
-
 // Load reads the CI definitions under root: every workflow a pull request or a merge group
 // starts, each reusable workflow and local composite action those reach, and the class of each
 // of their steps. Every refusal of the inventory is one line of an *InventoryError: a step with
@@ -376,7 +367,7 @@ func (l *loader) uses(s *run.Step) {
 		s.Action = l.action(path.Clean(local))
 		return
 	}
-	name, _ := RemoteAction(s.Uses)
+	name, _ := run.RemoteName(s.Uses)
 	kind, ok := remoteActions[name]
 	switch {
 	case !ok:

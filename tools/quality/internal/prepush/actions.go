@@ -143,11 +143,7 @@ func setupBun(tools Tools) run.LocalAction {
 // to the newest release of it, which the result records beside the pinned one.
 func setupNode(tools Tools) run.LocalAction {
 	return func(ctx context.Context, call run.ActionCall) (run.ActionEffect, error) {
-		dockerfile, err := os.ReadFile(filepath.Join(call.Workspace, "packages", "daemon", "docker", "worker.Dockerfile"))
-		if err != nil {
-			return run.ActionEffect{Incomplete: "setup-node cannot read the worker image's Node pin: " + err.Error()}, nil
-		}
-		version, digest, err := fetch.NodePin(dockerfile)
+		version, digest, err := workerNode(call.Workspace)
 		if err != nil {
 			return run.ActionEffect{Incomplete: "setup-node: " + err.Error()}, nil
 		}
@@ -282,4 +278,23 @@ func copyFile(src, dst string) error {
 		return err
 	}
 	return os.WriteFile(dst, data, info.Mode().Perm())
+}
+
+// workerDockerfile is the worker image's Dockerfile under tree, which pins the runner image's
+// Node, yq and gh.
+func workerDockerfile(tree string) ([]byte, error) {
+	dockerfile, err := os.ReadFile(filepath.Join(tree, "packages", "daemon", "docker", "worker.Dockerfile"))
+	if err != nil {
+		return nil, fmt.Errorf("the worker image's tool pins cannot be read: %w", err)
+	}
+	return dockerfile, nil
+}
+
+// workerNode is the Node release and tarball digest the worker image pins under tree.
+func workerNode(tree string) (version, digest string, err error) {
+	dockerfile, err := workerDockerfile(tree)
+	if err != nil {
+		return "", "", err
+	}
+	return fetch.NodePin(dockerfile)
 }
