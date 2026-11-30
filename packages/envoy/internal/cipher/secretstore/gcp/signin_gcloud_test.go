@@ -207,6 +207,8 @@ func TestRerunPrefixKeepsTheGcloudAccountChoice(t *testing.T) {
 // the clock to only once the stub's `gcloud config list` runs, the bound is armed and the sign-in
 // has not returned. In `hang` mode the row, which runs gcloud through a runner that keeps how each
 // run ended, requires that the bound killed `config list` and that the run did not end by itself.
+// The `hang` stub's `exec sleep 30` ends by itself when the read's bound does not reach the gcloud
+// run, so an armed deadline alone cannot tell that read from a correct one.
 // Nothing is left armed once the sign-in has returned.
 func TestGcloudSettingsReadIsBestEffort(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudThatAnswers' t.Setenv).
@@ -279,8 +281,6 @@ func TestGcloudSettingsReadIsBestEffort(t *testing.T) {
 			}
 			testwait.Receive(t, "the sign-in whose gcloud settings read "+mode+"s to return", done)
 			if mode == "hang" {
-				// The bound killed `gcloud config list`: a run that ended by itself outlived the
-				// bound, and one with no process state never started.
 				const configList = "config list --format=json"
 				mu.Lock()
 				recorded := slices.Clone(runs)
