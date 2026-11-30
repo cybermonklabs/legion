@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/nettimeout"
 )
 
 // api is a Dispatch HTTP client: agent requests use the stack's shared bearer and name a session
@@ -174,11 +175,7 @@ func connFailureOf(err, connectErr error, gotConn bool) string {
 }
 
 func isTimeout(err error) bool {
-	if err == nil {
-		return false
-	}
-	var ne net.Error
-	return errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout())
+	return nettimeout.InChain(err)
 }
 
 // errorCode is the code a Dispatch error body names (writeError writes {"error": ..., "code": ...});

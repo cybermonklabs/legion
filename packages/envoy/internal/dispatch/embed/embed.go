@@ -10,12 +10,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/nettimeout"
 )
 
 const (
@@ -206,19 +206,18 @@ func (e *outageError) Error() string { return e.err.Error() }
 func (e *outageError) Unwrap() error { return e.err }
 func (e *outageError) Outage() bool  { return true }
 
-// timedOut reports whether err ended a call that ran out of time - a deadline that ended it
-// (context.DeadlineExceeded, such as AzureClient's azureRequestTimeout) or a network timeout (a
-// net.Error whose Timeout is true, such as an HTTP client's own Timeout) - while ctx, the
-// caller's own context, is still live. A call whose caller's context ended says nothing about the
-// service, so it is no outage. Each client marks such a failure for IsOutage, so a call that ran
-// out of time does not speed RateLimitedEmbedder up as an untroubled call does, and a canary that
-// ran out of time backs it off.
+// timedOut reports whether err ended a call that ran out of time - any error in err's chain whose
+// Timeout method answers true (nettimeout.InChain: a deadline such as AzureClient's
+// azureRequestTimeout, or a network timeout in either shape net/http gives a read that timed out) -
+// while ctx, the caller's own context, is still live. A call whose caller's context ended says
+// nothing about the service, so it is no outage. Each client marks such a failure for IsOutage, so
+// a call that ran out of time does not speed RateLimitedEmbedder up as an untroubled call does, and
+// a canary that ran out of time backs it off.
 func timedOut(ctx context.Context, err error) bool {
 	if err == nil || ctx.Err() != nil {
 		return false
 	}
-	var timeout net.Error
-	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout()
+	return nettimeout.InChain(err)
 }
 
 // Literal renders a vector as pgvector's text input form ("[0.1,0.2,...]"), the form a query
