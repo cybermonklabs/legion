@@ -1008,6 +1008,23 @@ export function NodeOptions({
 }
 
 /**
+ * What keeps the focused row's line of acts above the box at the foot while the row runs under
+ * it. A focused row taller than the room between the band at the top and the box is placed with
+ * its start at the band (`bringOnScreen`), so its end, where the acts are drawn, stands under the
+ * box, and a tap on Reply there lands in the box's own field, which writes on the issue. The line
+ * sticks 8 px above the box instead, inside its row, and the row's start stays at the band.
+ * `--issue-composer-height` is `FOOT_HEIGHT_PROPERTY` and the 8 px is `CLEARANCE`, both of
+ * `identity-block.ts`; under a view the box is hidden and the page removes the property, so it
+ * falls back to 0 px. The line takes the focused row's own background (`pageFocusedRow`) and
+ * stands over the row's words, so the words it passes over do not show through it; it stays
+ * under the box (`z-[15]`, `slots/foot.tsx`) and the band (`z-[19]` and `z-20`,
+ * `slots/view-row.tsx` and `IssueHeader.tsx`). Tailwind reads only literal class names, so the
+ * class is written whole here.
+ */
+const STICKY_ROW_ACTS =
+  "sticky bottom-[calc(var(--issue-composer-height,0px)+8px)] z-10 bg-page-pane";
+
+/**
  * What the reader can do with the focused row, on one quiet line under it (the prototype's
  * `.acts`, drawn on the focused row alone): Reply on every row that takes a reply - a comment, a
  * message, an ask whatever its state, a statement of the spec, and the issue itself, whose reply
@@ -1064,7 +1081,7 @@ export function RowActs({
   const reference = node.reference;
   if (acts.length === 0 && reference === undefined) return null;
   return (
-    <p className={pageRowActs} data-row-acts="">
+    <p className={`${pageRowActs} ${STICKY_ROW_ACTS}`} data-row-acts="">
       {acts.map(({ act, label, run }) => (
         <button
           className={`dispatch-inline-link ${pageRowAct}`}
