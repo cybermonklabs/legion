@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { build, defineConfig, type Plugin } from "vite";
+import { build, defineConfig, type HtmlTagDescriptor, type Plugin } from "vite";
 import {
   type GeneratedCode,
   packageRoot,
@@ -11,7 +11,7 @@ import {
   viteBundleInputs,
   viteRuntimeGeneratedCode,
 } from "../../../scripts/third-party-notices";
-import { codeMetaName, ENTRY_META, type FirstByteCode } from "./src/features/shell/first-byte-code";
+import { codeMetaName, type FirstByteCode } from "./src/features/shell/first-byte-code";
 import { precompressAssets } from "./src/precompressed-assets";
 
 /**
@@ -168,12 +168,10 @@ export function headScript(entry = fileURLToPath(new URL("src/head.ts", import.m
  * each of `pages`, the module the page's chunk holds (a chunk Rollup shares with other code gives
  * it no facade, so the chunk is found by its modules), a meta element (`codeMetaName`) whose
  * content is the path of that chunk and of every chunk it imports but the page's entry, its whole
- * import closure; and a meta element (`ENTRY_META`) whose content is the path of the entry's own
- * chunk. The head script preloads the entry and then the page's code the address draws at the
- * first byte (`preloadAtFirstByte`; dispatch://INFRA-2918, the architect's Option A). A build
- * whose bundle holds no entry, or no chunk of its own for one of the pages, fails: that page's
- * code would be in the entry, and every address would evaluate it there. The dev server serves no
- * bundle, and writes none.
+ * import closure. The head script preloads the one the address draws at the first byte
+ * (`preloadAtFirstByte`; dispatch://INFRA-2918, the architect's Option A). A build whose bundle
+ * holds no chunk of its own for one of them fails: that page's code would be in the entry, and
+ * every address would evaluate it there. The dev server serves no bundle, and writes none.
  */
 export function firstByteCode(
   pages: Readonly<Record<FirstByteCode, string>> = {
@@ -189,8 +187,8 @@ export function firstByteCode(
     },
     transformIndexHtml: {
       order: "post",
-      handler(html, { bundle }) {
-        if (bundle === undefined) return html;
+      handler(_html, { bundle }) {
+        if (bundle === undefined) return [];
         const chunks = Object.values(bundle).flatMap((one) => (one.type === "chunk" ? [one] : []));
         const entries = new Set(chunks.filter((one) => one.isEntry).map((one) => one.fileName));
         /** The path of `fileName` and of every chunk it imports but an entry, each once. */
@@ -201,11 +199,7 @@ export function firstByteCode(
           if (chunk?.type === "chunk") for (const next of chunk.imports) closure(next, paths);
           return paths;
         };
-        const entry = chunks.find((one) => one.isEntry);
-        if (entry === undefined) throw new Error("the build holds no entry chunk to preload");
-        const metas: { content: string; name: string }[] = [
-          { content: `${base}${entry.fileName}`, name: ENTRY_META },
-        ];
+        const tags: HtmlTagDescriptor[] = [];
         for (const [code, module] of Object.entries(pages) as [FirstByteCode, string][]) {
           const own = chunks.find((one) => one.moduleIds.includes(module));
           if (own === undefined || own.isEntry) {
@@ -214,17 +208,13 @@ export function firstByteCode(
           const content = closure(own.fileName)
             .map((path) => `${base}${path}`)
             .join(" ");
-          metas.push({ content, name: codeMetaName(code) });
+          tags.push({
+            attrs: { content, name: codeMetaName(code) },
+            injectTo: "head-prepend",
+            tag: "meta",
+          });
         }
-        // Right after the page's `<meta charset>`, which the HTML standard wants within the
-        // document's first 1024 bytes, and so still ahead of the head script that reads them.
-        const charset = /<meta\s+charset=[^>]*>/i.exec(html);
-        if (charset === null) throw new Error("index.html holds no <meta charset> to write after");
-        const at = charset.index + charset[0].length;
-        const written = metas
-          .map(({ content, name }) => `\n    <meta name="${name}" content="${content}" />`)
-          .join("");
-        return `${html.slice(0, at)}${written}${html.slice(at)}`;
+        return tags;
       },
     },
   };
