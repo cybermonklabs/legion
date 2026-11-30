@@ -677,10 +677,11 @@ func heldMentionsArm(target backlinkTarget, exclude string) string {
 // once for each tuple, and its generic plan read every tuple pointing at the node again for each
 // block citing it (a BitmapAnd of graph_tuples_as_of_in under a loop over the blocks): on
 // production on 2026-11-30 the arm was 59 to 83 % of the count of three issues of 2,115 to 5,083
-// backlinks, and the count 91 to 95 % of their issue read. With the address hidden from the
-// planner, as a generic plan holds it, the count of those three took 2,181, 1,453 and 341 ms in
-// that form and 293, 199 and 85 ms in this one, with the same counts on 86 issues and 35 asks for
-// two readers.
+// backlinks, and the count 91 to 95 % of their issue read. Timed as the statement this build
+// prints, under the generic plan the server keeps with the issue key, the node kinds and the
+// reader bound as parameters, the count of those three took a median of 2,133, 1,579 and 451 ms
+// in that form against 289, 215 and 108 ms in this one, with the same counts, and the same
+// counts again on 86 more issues and 35 asks for a person and for no reader.
 func blockTupleArm(target backlinkTarget, excludeKinds []string) string {
 	exclude := ""
 	if len(excludeKinds) > 0 {
