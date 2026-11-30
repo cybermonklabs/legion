@@ -14,6 +14,7 @@ import {
   artifactRecordHandler,
   decisionsAndReadMarkHandlers,
 } from "../../__tests__/proof-document";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import { issueQuery, myRepliesKey } from "../../api/queries";
@@ -668,6 +669,79 @@ test("Dashboard drawn, at its own address or the bare one: a press moves the foc
     } finally {
       view.unmount();
     }
+  }
+});
+
+// The item a press lands on is put back on screen each time it grows, as a thread item grows once
+// its own read answers, until the walk's next press, the reader's next act, or the item leaving
+// the list. happy-dom lays nothing out and observes no size, so each item's box is given, 40 px
+// tall and whole on screen until it grows to the window's height, and each size observer still
+// watching an item is called by hand once it grows.
+test("the item a press lands on is put back on screen as it grows, until the next press, the reader's next act or the item leaving the list", async () => {
+  const user = userEvent.setup();
+  const store = six();
+  const keys = keysOf(store);
+  const items = itemsOf(store);
+  const sizes = installResizeObserver();
+  const grown = new Set<Element>();
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return this.matches('[data-testid^="dashboard-item-"]')
+      ? new DOMRect(0, 200, 600, grown.has(this) ? window.innerHeight : 40)
+      : new DOMRect();
+  });
+  const scrolled = spyOn(window, "scrollBy").mockImplementation(() => {});
+  const view = drawPage(DASHBOARD, store);
+  /** Grows `element` and tells the observers watching it, and answers whether the page scrolled. */
+  const grow = (element: HTMLElement): boolean => {
+    scrolled.mockClear();
+    grown.add(element);
+    sizes.resize(element);
+    return scrolled.mock.calls.length > 0;
+  };
+  try {
+    await expectCounts(keys.length);
+    await walk(user, keys, 1);
+    const first = screen.getByTestId(itemId(keys[0] ?? ""));
+    expect(sizes.observed(), "the walk watches no size of the item it landed on").toContain(first);
+    expect(grow(first), "the item the press landed on was not put back on screen as it grew").toBe(
+      true
+    );
+
+    // The next press watches the item it lands on, and no more the one before.
+    await walk(user, keys.slice(1), 1);
+    const second = screen.getByTestId(itemId(keys[1] ?? ""));
+    expect(sizes.observed(), "the walk watches no size of the item it landed on").toContain(second);
+    expect(sizes.observed(), "the walk still watches the item before the press").not.toContain(
+      first
+    );
+    expect(grow(first), "the item before the press was put back on screen").toBe(false);
+
+    // The reader's next act ends the watch.
+    await user.keyboard("{Shift}");
+    expect(
+      sizes.observed(),
+      "the walk still watches the item after the reader's act"
+    ).not.toContain(second);
+    expect(grow(second), "the item was put back on screen after the reader's act").toBe(false);
+
+    // The item leaving the list ends the watch, at the change of size its going is.
+    await walk(user, keys.slice(2), 1);
+    const third = screen.getByTestId(itemId(keys[2] ?? ""));
+    expect(sizes.observed(), "the walk watches no size of the item it landed on").toContain(third);
+    await answered(view.client, store, items[2] as WaitingItem);
+    await expectCounts(keys.length - 1);
+    expect(third.isConnected, "the answered item is still in the list").toBe(false);
+    expect(grow(third), "the walk placed an item that has left the list").toBe(false);
+    expect(sizes.observed(), "the walk still watches an item that has left the list").not.toContain(
+      third
+    );
+  } finally {
+    view.unmount();
+    sizes.restore();
+    boxes.mockRestore();
+    scrolled.mockRestore();
   }
 });
 
