@@ -81,6 +81,18 @@ const heapServerEnv = "CISTORE_HEAP_SERVER"
 // heapServerLine begins each line the child writes for the parent to read.
 const heapServerLine = "cistore-heap-server "
 
+// heapFillWindow is how many records the child publishes before it waits for every one of them to
+// be acknowledged, and the most async publishes its JetStream context lets be in flight
+// (PublishAsyncMaxPending). nats.go makes a publish past that limit wait 200 ms for an
+// acknowledgement and then fails it ("stalled with too many outstanding async published messages",
+// nats.go v1.55.0 js.go:1095-1100), which a server busy storing gigabytes can take that long to
+// send. Draining each window keeps the pending count at the limit or under it, so no publish of the
+// fill ever reaches that wait. heapFillWait bounds the whole fill, every window's drain included.
+const (
+	heapFillWindow = 256
+	heapFillWait   = 20 * time.Minute
+)
+
 // The listener's CI store holds its live heap and its resident memory under their lines at a
 // bucket of today's 53,232 records of today's shape and at twice that, and neither grows with the
 // records by more than its growth line. At each count the store is opened as the listener opens
@@ -423,7 +435,7 @@ func serveHeapBucket(in io.Reader, out io.Writer, storeDir string) error {
 		return fmt.Errorf("connect to the NATS server: %w", err)
 	}
 	defer conn.Close()
-	js, err := conn.JetStream(natsgo.PublishAsyncMaxPending(256), natsgo.PublishAsyncErrHandler(func(natsgo.JetStream, *natsgo.Msg, error) {
+	js, err := conn.JetStream(natsgo.PublishAsyncMaxPending(heapFillWindow), natsgo.PublishAsyncErrHandler(func(natsgo.JetStream, *natsgo.Msg, error) {
 		failed.Add(1)
 	}))
 	if err != nil {
@@ -448,17 +460,24 @@ func serveHeapBucket(in io.Reader, out io.Writer, storeDir string) error {
 			continue
 		}
 		var shape heapShape
+		fill, cancelFill := context.WithTimeout(context.Background(), heapFillWait)
 		for i := filled; i < target; i++ {
 			key, value := heapRecord(i, i == filled, &shape)
 			if _, err := js.PublishAsync("$KV."+bus.CIStateBucket+"."+key, value); err != nil {
+				cancelFill()
 				return fmt.Errorf("publish record %d: %w", i, err)
 			}
+			if (i-filled+1)%heapFillWindow != 0 && i != target-1 {
+				continue
+			}
+			select {
+			case <-js.PublishAsyncComplete():
+			case <-fill.Done():
+				cancelFill()
+				return fmt.Errorf("the fill to %d records was not acknowledged in %s: %d of its publishes were still pending at record %d", target, heapFillWait, js.PublishAsyncPending(), i)
+			}
 		}
-		select {
-		case <-js.PublishAsyncComplete():
-		case <-time.After(20 * time.Minute):
-			return fmt.Errorf("the fill to %d records was not acknowledged in 20 minutes", target)
-		}
+		cancelFill()
 		if n := failed.Load(); n > 0 {
 			fmt.Fprintf(out, "%serror %d records of the fill were refused\n", heapServerLine, n)
 			continue
