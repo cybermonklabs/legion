@@ -173,23 +173,35 @@ else
   [ -z "${SKILL_SCENARIOS_MODEL:-}" ] || refuse "SKILL_SCENARIOS_MODEL is '$SKILL_SCENARIOS_MODEL': it is standin, or unset for the gateway"
   [ -n "${SKILL_SCENARIOS_GATEWAY_URL:-}" ] || refuse "SKILL_SCENARIOS_GATEWAY_URL is unset: name the model gateway's root, or set SKILL_SCENARIOS_MODEL=standin"
   [ -n "${SKILL_SCENARIOS_MODEL_ID:-}" ] || refuse "SKILL_SCENARIOS_MODEL_ID is unset: name the model of the $family family's runs"
-  provider=anthropic api=anthropic-messages base=${SKILL_SCENARIOS_GATEWAY_URL%/} pair=(claude-sonnet-5-5 claude-opus-5-5)
-  [ "$family" = claude ] || provider=openai api=openai-responses base=$base/v1 pair=(gpt-6.2-sol gpt-6.1-sol)
+  provider=anthropic base=${SKILL_SCENARIOS_GATEWAY_URL%/} pair=(claude-sonnet-5-5 claude-opus-5-5)
+  level='{"api": "anthropic-messages"}' own='{}'
+  if [ "$family" != claude ]; then
+    provider=openai base=$base/v1 pair=(gpt-6.2-sol gpt-6.1-sol)
+    level='{}' own=$(jq -cn --arg base "$base" '{api: "openai-responses", baseUrl: $base}')
+  fi
   [[ $SKILL_SCENARIOS_MODEL_ID != */* ]] ||
     refuse "SKILL_SCENARIOS_MODEL_ID is '$SKILL_SCENARIOS_MODEL_ID': name the bare gateway id, with no provider before it, as Oh My Pi's built-in $provider provider sends it (${pair[1]}, say)"
   compaction=${pair[0]}
   [ "$compaction" != "$SKILL_SCENARIOS_MODEL_ID" ] || compaction=${pair[1]}
+  # The block replaces a built-in provider, and its key reaches every model of that provider's
+  # catalog. Its baseUrl reaches every model only while nothing narrows it: a listed model that
+  # takes the block's baseUrl narrows it to that model's api, its own or the provider's (Oh My
+  # Pi's model-registry.ts, `baseUrlApis`), and every model of another api keeps the vendor's host
+  # with the gateway key. So each openai model it lists names its api and a baseUrl of its own,
+  # and the provider names no api, since OpenAI's catalog speaks more than one; the anthropic models
+  # take the block's baseUrl and its anthropic-messages, the api of every model of that catalog.
   # $gateway: the gateway's own limits of the three models Oh My Pi's catalog gets wrong or lacks
-  # (the header says where they come from). Every other id is written alone, and the catalog fills
-  # what it holds.
-  jq -n --arg provider "$provider" --arg api "$api" --arg base "$base" --arg model "$SKILL_SCENARIOS_MODEL_ID" \
-    --arg compaction "$compaction" --arg key "!${SKILL_SCENARIOS_MODEL_KEY_COMMAND:-/work/bin/model-token}" '
+  # (the header says where they come from). Every other id is written with no limits of its own,
+  # and the catalog fills what it holds.
+  jq -n --arg provider "$provider" --argjson level "$level" --argjson own "$own" --arg base "$base" \
+    --arg model "$SKILL_SCENARIOS_MODEL_ID" --arg compaction "$compaction" \
+    --arg key "!${SKILL_SCENARIOS_MODEL_KEY_COMMAND:-/work/bin/model-token}" '
     {"gpt-6.1-sol": {contextWindow: 922000},
      "gpt-6.2-sol": {reasoning: true, input: ["text", "image"], contextWindow: 922000, maxTokens: 128000},
      "gpt-6.2-astra": {reasoning: true, input: ["text", "image"], contextWindow: 922000, maxTokens: 128000}} as $gateway
-    | def entry($id): {id: $id} + ($gateway[$id] // {});
-    {providers: {($provider): {baseUrl: $base, api: $api, apiKey: $key, authHeader: true,
-      models: [entry($model), entry($compaction)]}}}' >"$SKILL_SCENARIOS_WORK/providers.yml"
+    | def entry($id): {id: $id} + ($gateway[$id] // {}) + $own;
+    {providers: {($provider): ({baseUrl: $base} + $level + {apiKey: $key, authHeader: true,
+      models: [entry($model), entry($compaction)]})}}' >"$SKILL_SCENARIOS_WORK/providers.yml"
   export LEGION_E2E_MODEL_ROUTE=provider LEGION_E2E_MODEL_PROVIDER=$provider LEGION_E2E_MODEL_PROVIDER_MODEL=$SKILL_SCENARIOS_MODEL_ID
   export LEGION_E2E_MODEL_PROVIDER_COMPACTION_MODEL=$compaction LEGION_E2E_MODEL_PROVIDER_FILE=$SKILL_SCENARIOS_WORK/providers.yml
   say "the model: $provider/$SKILL_SCENARIOS_MODEL_ID, and a compaction refused on it retries on $provider/$compaction"

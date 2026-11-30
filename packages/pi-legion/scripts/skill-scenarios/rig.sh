@@ -574,9 +574,15 @@ install_model_route() {
 # them, so the key stays where the operator keeps it and no copy of it is written), and with one
 # model, MODEL: the block's own entry for that id when it has one (its thinking levels, say), else
 # just the id, whose metadata Oh My Pi fills from its bundled catalog. Each transcript then names
-# that provider as the one that served every turn. The block speaks anthropic-messages (a Claude
-# model at the gateway's root) or openai-responses (a GPT model under its /v1), and reads its key
-# with `!cat <absolute file>`, which a judge's container mounts read-only, or with
+# that provider as the one that served every turn. Each model it copies speaks anthropic-messages
+# (a Claude model at the gateway's root) or openai-responses (a GPT model under its /v1), named on
+# the entry or on the block. A block named after a built-in provider holds that provider's whole
+# catalog under its key, and a copied model that takes the block's baseUrl narrows that baseUrl to
+# the model's api: every model of another api keeps its vendor's host, with the key (Oh My Pi's
+# model-registry.ts, `baseUrlApis`; scored-job.sh says more). So a model takes the block's baseUrl
+# only when it speaks anthropic-messages, which every model of Anthropic's catalog speaks, and an
+# openai-responses model names a baseUrl of its own. It reads its key with
+# `!cat <absolute file>`, which a judge's container mounts read-only, or with
 # `!<absolute executable>`, a command that prints a fresh key on each call. models.yml is written
 # as JSON, which YAML reads as it stands.
 # With LEGION_E2E_MODEL_PROVIDER_COMPACTION_MODEL, the block's second model is that id, taken the
@@ -607,7 +613,8 @@ install_provider_route() {
     try { doc = Bun.YAML.parse(await Bun.file(file).text()); } catch (e) { fail(`cannot read ${file}: ${e.message}`); }
     const block = doc?.providers?.[name];
     if (!block || typeof block !== "object") fail(`${file} has no provider block ${name}`);
-    if (block.api !== "anthropic-messages" && block.api !== "openai-responses")
+    const apis = ["anthropic-messages", "openai-responses"];
+    if (block.api !== undefined && !apis.includes(block.api))
       fail(`provider ${name} speaks ${block.api}, not anthropic-messages or openai-responses`);
     if (typeof block.baseUrl !== "string" || block.baseUrl === "") fail(`provider ${name} has no baseUrl`);
     const key = typeof block.apiKey === "string" ? block.apiKey : "";
@@ -622,7 +629,14 @@ install_provider_route() {
     const { models: listed, modelOverrides: _o, discovery: _d, ...connection } = block;
     const entry = (id) => (Array.isArray(listed) ? listed : []).find((m) => m?.id === id) ?? { id };
     const ids = compaction ? [model, compaction] : [model];
-    const models = { providers: { [name]: { ...connection, models: ids.map(entry) } } };
+    const entries = ids.map(entry);
+    for (const { id, api = block.api, baseUrl } of entries) {
+      if (api === undefined) fail(`provider ${name} names no api for ${id}, on the model or on the provider`);
+      if (!apis.includes(api)) fail(`provider ${name} speaks ${api} for ${id}, not anthropic-messages or openai-responses`);
+      if (api !== "anthropic-messages" && !baseUrl)
+        fail(`provider ${name} gives ${id}, which speaks ${api}, no baseUrl of its own: on the baseUrl of the provider it narrows that baseUrl to ${api}, and each model of the provider of another api keeps its vendor host with this key`);
+    }
+    const models = { providers: { [name]: { ...connection, models: entries } } };
     await Bun.write(out, `${JSON.stringify(models, null, 2)}\n`);
   ' "$LEGION_E2E_MODEL_PROVIDER_FILE" "$LEGION_E2E_MODEL_PROVIDER" "$model_id" "$agent/models.yml" "$compaction" || return 1
   route_config "$agent/config.yml" "$LEGION_E2E_MODEL_PROVIDER/$model_id" install_provider_route \

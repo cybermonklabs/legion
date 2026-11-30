@@ -7,7 +7,12 @@ body: |-
   compaction model, which `rig.sh` puts on the profile's widget role
   (`LEGION_E2E_MODEL_PROVIDER_COMPACTION_MODEL`): with a built-in provider a compaction refused on
   the runs' model would otherwise retry on the largest-window model of that provider's whole
-  catalog, which the gateway key can refuse.
+  catalog, which the gateway key can refuse. The `openai` entry names its api and base URL on
+  each model it lists, and no api on the provider, so every model of OpenAI's catalog, the
+  transcription, embedding and decision models among them, goes to the gateway and none to
+  OpenAI's own host with the gateway key. `rig.sh`'s provider route takes a block whose api is on
+  each model it copies, and refuses a copied model with no api on either, and an openai-responses
+  model with no base URL of its own, which would narrow the block's base URL to that api.
 time: 2026-11-30T15:05:14Z
 custom:
     Issue: INFRA-5923

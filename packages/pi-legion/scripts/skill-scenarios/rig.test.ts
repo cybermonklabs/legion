@@ -2786,23 +2786,28 @@ describe.skipIf(withoutPython || withoutLibpq)("a batch given its Postgres and N
 
 describe("install_provider_route's two new forms", () => {
   // Catches: a gateway route a build pod cannot use (its key is a command, and a GPT model speaks
-  // the Responses API), or one that takes a key it cannot run.
-  test("install_provider_route takes an executable key command and an openai-responses block, and refuses another form", () => {
+  // the Responses API, named on the model with the model's own baseUrl, as scored-job.sh writes
+  // it), one that takes a key it cannot run, a model it copies with no api at either level, and a
+  // GPT model on the block's baseUrl, which narrows that baseUrl to the Responses API and leaves
+  // every other model of OpenAI's catalog on OpenAI's host with the key (the route row measures
+  // it), whether the api is on the model or, as scored-job.sh wrote it before, on the provider.
+  test("install_provider_route takes an executable key command and an openai block whose models name openai-responses, and refuses another form", () => {
     const dir = freshDir("provider-forms");
     const key = path.join(dir, "model-token");
     writeFileSync(key, "#!/bin/sh\necho token\n", { mode: 0o755 });
     const plain = path.join(dir, "model-token-plain");
     writeFileSync(plain, "token\n", { mode: 0o644 });
+    const v1 = "http://gateway.example.invalid:4000/v1";
+    const responses = { api: "openai-responses", baseUrl: v1 };
     let files = 0;
-    const file = (api: string, apiKey: string) => {
+    /** A provider file whose openai block has LEVEL on the provider and MODELS. */
+    const file = (
+      level: object,
+      apiKey: string,
+      models: object[] = [{ id: "gpt-6.1-sol", ...responses }]
+    ) => {
       const out = path.join(dir, `gpt-${++files}.yml`);
-      const block = {
-        baseUrl: "http://gateway.example.invalid:4000/v1",
-        api,
-        apiKey,
-        authHeader: true,
-        models: [{ id: "gpt-6.1-sol" }],
-      };
+      const block = { baseUrl: v1, ...level, apiKey, authHeader: true, models };
       writeFileSync(out, JSON.stringify({ providers: { openai: block } }));
       return out;
     };
@@ -2812,20 +2817,20 @@ describe("install_provider_route's two new forms", () => {
       LEGION_E2E_MODEL_PROVIDER: "openai",
     });
     const taken = profileDir();
-    const ok = route(taken, env(file("openai-responses", `!${key}`)), "gpt-6.1-sol");
+    const ok = route(taken, env(file({}, `!${key}`)), "gpt-6.1-sol");
     expect({ code: ok.code, stderr: ok.code === 0 ? "" : ok.stderr }).toEqual({
       code: 0,
       stderr: "",
     });
     const agent = path.join(taken, "home/.omp/profiles/skills-test/agent");
+    // The entry is copied whole, its api and baseUrl with it, and the provider names no api.
     expect(JSON.parse(readFileSync(path.join(agent, "models.yml"), "utf8"))).toEqual({
       providers: {
         openai: {
-          baseUrl: "http://gateway.example.invalid:4000/v1",
-          api: "openai-responses",
+          baseUrl: v1,
           apiKey: `!${key}`,
           authHeader: true,
-          models: [{ id: "gpt-6.1-sol" }],
+          models: [{ id: "gpt-6.1-sol", ...responses }],
         },
       },
     });
@@ -2835,24 +2840,52 @@ describe("install_provider_route's two new forms", () => {
     // is disabled, so no session falls back to it without a word.
     expect(config).not.toContain("\n  - openai\n");
     expect(config).toContain("disabledProviders:\n  - anthropic\n");
-    for (const [api, apiKey, refusal] of [
+    for (const [level, apiKey, models, refusal] of [
+      [{}, `!${plain}`, undefined, `reads its key with ${plain}, which is not an executable file`],
       [
-        "openai-responses",
-        `!${plain}`,
-        `reads its key with ${plain}, which is not an executable file`,
-      ],
-      [
-        "openai-responses",
+        {},
         "!model-token",
+        undefined,
         'does not read its key as "!cat <absolute file>" or "!<absolute executable>"',
       ],
       [
-        "google-generative-ai",
+        { api: "google-generative-ai" },
         `!${key}`,
+        [{ id: "gpt-6.1-sol" }],
         "speaks google-generative-ai, not anthropic-messages or openai-responses",
       ],
+      [
+        {},
+        `!${key}`,
+        [{ id: "gpt-6.1-sol", api: "google-generative-ai", baseUrl: v1 }],
+        "speaks google-generative-ai for gpt-6.1-sol, not anthropic-messages or openai-responses",
+      ],
+      [
+        {},
+        `!${key}`,
+        [{ id: "gpt-6.1-sol", baseUrl: v1 }],
+        "names no api for gpt-6.1-sol, on the model or on the provider",
+      ],
+      // A model the block does not list is copied as its id alone, so it too has no api.
+      [{}, `!${key}`, [], "names no api for gpt-6.1-sol, on the model or on the provider"],
+      [
+        {},
+        `!${key}`,
+        [{ id: "gpt-6.1-sol", api: "openai-responses" }],
+        "gives gpt-6.1-sol, which speaks openai-responses, no baseUrl of its own",
+      ],
+      [
+        { api: "openai-responses" },
+        `!${key}`,
+        [{ id: "gpt-6.1-sol" }],
+        "gives gpt-6.1-sol, which speaks openai-responses, no baseUrl of its own",
+      ],
     ] as const) {
-      const refused = route(profileDir(), env(file(api, apiKey)), "gpt-6.1-sol");
+      const refused = route(
+        profileDir(),
+        env(file(level, apiKey, models && [...models])),
+        "gpt-6.1-sol"
+      );
       expect({
         code: refused.code,
         refusal: refused.stderr.includes(refusal) ? refusal : refused.stderr,
@@ -5509,9 +5542,11 @@ esac
 
   // Catches: a Job with no stand-in that runs on whatever route the pod gives, or with no gateway
   // it was told of; a provider that exists only to point at the gateway; a Job with no compaction
-  // model, or with the runs' own model as its compaction model, which guards nothing; and a GPT
-  // run on the gateway's group name, which no model of the built-in catalog has. Its control: the
-  // same Job without the gateway's root, which starts nothing.
+  // model, or with the runs' own model as its compaction model, which guards nothing; a GPT block
+  // that names its api on the provider, which leaves models of OpenAI's catalog on OpenAI's host
+  // with the gateway key (the route row below measures it); and a GPT run on the gateway's group
+  // name, which no model of the built-in catalog has. Its control: the same Job without the
+  // gateway's root, which starts nothing.
   test("scored-job.sh without the model stand-in takes Oh My Pi's built-in provider of its family with a compaction model, and refuses to start without the gateway's root or on a prefixed id", () => {
     const refused = plantedJob().run(pod);
     expect({ code: refused.code, calls: refused.calls }).toEqual({ code: 2, calls: "" });
@@ -5519,8 +5554,10 @@ esac
     // The key command the runner's --model-gateway writes, scored-job.sh's default.
     const modelToken = "!/work/bin/model-token";
     const gateway = { ...pod, SKILL_SCENARIOS_GATEWAY_URL: "http://gateway.example.invalid:4000/" };
-    const block = (provider: string, baseUrl: string, api: string, models: object[]) => ({
-      providers: { [provider]: { baseUrl, api, apiKey: modelToken, authHeader: true, models } },
+    const block = (provider: string, baseUrl: string, level: object, models: object[]) => ({
+      providers: {
+        [provider]: { baseUrl, ...level, apiKey: modelToken, authHeader: true, models },
+      },
     });
     const jobOf = (model: string, kase: string) => {
       const { work, run } = plantedJob();
@@ -5535,7 +5572,7 @@ esac
       `provider_model=claude-opus-5-5 compaction_model=claude-sonnet-5-5 provider_file=${claude.work}/providers.yml\n`
     );
     expect(claude.file).toEqual(
-      block("anthropic", "http://gateway.example.invalid:4000", "anthropic-messages", [
+      block("anthropic", "http://gateway.example.invalid:4000", { api: "anthropic-messages" }, [
         { id: "claude-opus-5-5" },
         { id: "claude-sonnet-5-5" },
       ])
@@ -5550,15 +5587,20 @@ esac
     const gpt = jobOf("gpt-6.1-sol", "root-B-gpt");
     expect(gpt.job.env).toContain("model= route=provider provider=openai ");
     expect(gpt.job.env).toContain("provider_model=gpt-6.1-sol compaction_model=gpt-6.2-sol ");
+    // Each GPT model names its api and its baseUrl, and the provider names neither api nor scope,
+    // so its baseUrl covers every model of OpenAI's catalog.
+    const v1 = "http://gateway.example.invalid:4000/v1";
+    const responses = { api: "openai-responses", baseUrl: v1 };
     expect(gpt.file).toEqual(
-      block("openai", "http://gateway.example.invalid:4000/v1", "openai-responses", [
-        { id: "gpt-6.1-sol", contextWindow: 922000 },
+      block("openai", v1, {}, [
+        { id: "gpt-6.1-sol", contextWindow: 922000, ...responses },
         {
           id: "gpt-6.2-sol",
           reasoning: true,
           input: ["text", "image"],
           contextWindow: 922000,
           maxTokens: 128000,
+          ...responses,
         },
       ])
     );
@@ -5825,6 +5867,60 @@ esac
     }
   });
 
+  /** The profile that scored-job.sh's own provider file makes for a FAMILY run on MODEL, with the
+   * gateway's root at GATEWAY: the planted rig records what the Job exported, and rig.sh's own
+   * install_provider_route builds the profile from it. Its key command, under DIR, prints
+   * `stand-in-key`. */
+  function jobProfile(dir: string, family: "claude" | "gpt", model: string, gateway: string) {
+    const key = path.join(dir, "model-key");
+    writeFileSync(key, "#!/bin/sh\necho stand-in-key\n", { mode: 0o755 });
+    const { work, run } = plantedJob();
+    const job = run(
+      {
+        ...pod,
+        SKILL_SCENARIOS_GATEWAY_URL: gateway,
+        SKILL_SCENARIOS_MODEL_ID: model,
+        SKILL_SCENARIOS_MODEL_KEY_COMMAND: key,
+      },
+      headCase(`root-B-${family}`)
+    );
+    expect({ code: job.code, stderr: job.stderr }).toEqual({ code: 0, stderr: "" });
+    // What the Job exported to the rig, as the planted rig recorded it: `<name>=<value>` words.
+    const exported = Object.fromEntries(
+      job.env
+        .trim()
+        .split(/\s+/)
+        .map((word): [string, string] => {
+          const [name, value] = word.split(/=(.*)/s);
+          return [name, value];
+        })
+    );
+    const { route: routeName, provider, provider_file: file } = exported;
+    const { provider_model: runs, compaction_model: compaction } = exported;
+    expect({ routeName, runs, file }).toEqual({
+      routeName: "provider",
+      runs: model,
+      file: path.join(work, "providers.yml"),
+    });
+    const profile = profileDir();
+    const built = route(
+      profile,
+      {
+        LEGION_E2E_MODEL_ROUTE: routeName,
+        LEGION_E2E_MODEL_PROVIDER_FILE: file,
+        LEGION_E2E_MODEL_PROVIDER: provider,
+        LEGION_E2E_MODEL_PROVIDER_COMPACTION_MODEL: compaction,
+      },
+      runs
+    );
+    expect({ code: built.code, stderr: built.code === 0 ? "" : built.stderr }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    const agent = path.join(profile, "home/.omp/profiles/skills-test/agent");
+    return { profile, agent, provider, runs, compaction };
+  }
+
   // The compaction walk of the profile that scored-job.sh's own provider file makes (the planted
   // rig records what the Job exported, and rig.sh's install_provider_route builds the profile from
   // it), measured on the pinned Oh My Pi against gatewayStandIn. Oh My Pi tries the session's model,
@@ -5855,52 +5951,12 @@ esac
         writeFileSync(read, "a note\n");
         const gateway = gatewayStandIn(read);
         try {
-          const key = path.join(dir, "model-key");
-          writeFileSync(key, "#!/bin/sh\necho stand-in-key\n", { mode: 0o755 });
-          const { work, run } = plantedJob();
-          const job = run(
-            {
-              ...pod,
-              SKILL_SCENARIOS_GATEWAY_URL: gateway.url,
-              SKILL_SCENARIOS_MODEL_ID: model,
-              SKILL_SCENARIOS_MODEL_KEY_COMMAND: key,
-            },
-            headCase(`root-B-${family}`)
+          const { profile, agent, provider, runs, compaction } = jobProfile(
+            dir,
+            family,
+            model,
+            gateway.url
           );
-          expect({ code: job.code, stderr: job.stderr }).toEqual({ code: 0, stderr: "" });
-          // What the Job exported to the rig, as the planted rig recorded it: `<name>=<value>` words.
-          const exported = Object.fromEntries(
-            job.env
-              .trim()
-              .split(/\s+/)
-              .map((word): [string, string] => {
-                const [name, value] = word.split(/=(.*)/s);
-                return [name, value];
-              })
-          );
-          const { route: routeName, provider, provider_file: file } = exported;
-          const { provider_model: runs, compaction_model: compaction } = exported;
-          expect({ routeName, runs, file }).toEqual({
-            routeName: "provider",
-            runs: model,
-            file: path.join(work, "providers.yml"),
-          });
-          const profile = profileDir();
-          const built = route(
-            profile,
-            {
-              LEGION_E2E_MODEL_ROUTE: routeName,
-              LEGION_E2E_MODEL_PROVIDER_FILE: file,
-              LEGION_E2E_MODEL_PROVIDER: provider,
-              LEGION_E2E_MODEL_PROVIDER_COMPACTION_MODEL: compaction,
-            },
-            runs
-          );
-          expect({ code: built.code, stderr: built.code === 0 ? "" : built.stderr }).toEqual({
-            code: 0,
-            stderr: "",
-          });
-          const agent = path.join(profile, "home/.omp/profiles/skills-test/agent");
           const config = readFileSync(path.join(agent, "config.yml"), "utf8");
           const widget = `  widget: ${provider}/${compaction}\n`;
           expect(config).toContain(widget);
@@ -5995,5 +6051,172 @@ esac
       }
     },
     600_000
+  );
+
+  /** An Oh My Pi extension that, as the process ends, writes each model of the registry of the
+   * provider ROUTE_PROBE_PROVIDER names to ROUTE_PROBE_OUT: its id, kind, api and baseUrl, which
+   * `omp models --json` does not print, and whether its key is the profile's (`stand-in-key`).
+   * It writes the rows before it reads the keys, so a key read that the 2-second budget of
+   * `session_shutdown` cuts short leaves each row's key `unread`, never a row missing. */
+  const routeProbe = String.raw`import { writeFileSync } from "node:fs";
+const out = process.env.ROUTE_PROBE_OUT;
+const provider = process.env.ROUTE_PROBE_PROVIDER;
+export default function routeProbe(pi) {
+  pi.on("session_shutdown", async (_event, ctx) => {
+    const models = ctx.modelRegistry.getAll("all").filter((model) => model.provider === provider);
+    const row = (model, key) => ({ id: model.id, kind: model.kind ?? "chat", api: model.api, baseUrl: model.baseUrl ?? "", key });
+    writeFileSync(out, JSON.stringify(models.map((model) => row(model, "unread"))));
+    const keys = await Promise.all(
+      models.map((model) =>
+        ctx.modelRegistry.getApiKey(model).then(
+          (key) => (key === "stand-in-key" ? "gateway" : key === undefined ? "none" : "other"),
+          (error) => "error: " + error
+        )
+      )
+    );
+    writeFileSync(out, JSON.stringify(models.map((model, i) => row(model, keys[i]))));
+  });
+}
+`;
+  interface RouteRow {
+    id: string;
+    kind: string;
+    api: string;
+    baseUrl: string;
+    key: string;
+  }
+  /** What the pinned omp (BIN) holds of PROVIDER under PROFILE: the selectors that
+   * `omp models PROVIDER --json --kind all` lists, and the registry's rows of that provider from
+   * routeProbe, loaded in the same process. DIR holds the probe and its rows. */
+  async function registryRows(bin: string, dir: string, profile: string, provider: string) {
+    const probe = path.join(dir, "route-probe.js");
+    const out = path.join(dir, "route-rows.json");
+    writeFileSync(probe, routeProbe);
+    rmSync(out, { force: true });
+    const listing = Bun.spawn(
+      [bin, "models", provider, "--json", "--kind", "all", "--no-extensions", "-e", probe],
+      {
+        cwd: dir,
+        env: {
+          HOME: path.join(profile, "home"),
+          OMP_PROFILE: "skills-test",
+          PATH: "/usr/local/bin:/usr/bin:/bin",
+          PI_NOTIFICATIONS: "off",
+          PI_NO_TITLE: "1",
+          ROUTE_PROBE_OUT: out,
+          ROUTE_PROBE_PROVIDER: provider,
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 120_000,
+      }
+    );
+    const [code, stdout, stderr] = await Promise.all([
+      listing.exited,
+      new Response(listing.stdout).text(),
+      new Response(listing.stderr).text(),
+    ]);
+    let listed: string[] = [];
+    try {
+      const parsed = JSON.parse(stdout) as { models: { selector: string }[] };
+      listed = parsed.models.map((model) => model.selector);
+    } catch {
+      // A listing that printed no JSON lists nothing, which the row's floors refuse.
+    }
+    const rows: RouteRow[] = existsSync(out) ? JSON.parse(readFileSync(out, "utf8")) : [];
+    return { code, stderr, listed, rows };
+  }
+
+  // R7 of the provider entry: no model of the provider the Job's block replaces goes to the
+  // vendor's host, since the block's key reaches every one of them. Oh My Pi scopes a provider
+  // block's baseUrl to the apis its listed models inherit it with, or to its provider-level api,
+  // and a model of any other api keeps the catalog's host (model-registry.ts, `baseUrlApis`). The
+  // row builds each family's profile from the `providers.yml` scored-job.sh itself writes
+  // (jobProfile), lists every model kind of the provider with the pinned omp, and reads each row's
+  // baseUrl from the same registry (routeProbe). Its control runs first: the GPT profile with the
+  // api moved back onto the provider and off each model, the shape scored-job.sh wrote before,
+  // which must leave rows off the gateway's root, with the same row count as the profile itself.
+  //
+  // Catches: a provider block that leaves a model of its provider's catalog on the vendor's host
+  // with the gateway key, and a listing that read nothing.
+  test.skipIf(skipOmp)(
+    "every model of the built-in provider the Job's file replaces has its baseUrl under the gateway's root, where a provider-level api leaves catalog models on the vendor's host",
+    async () => {
+      if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
+      const reading = async (
+        family: "claude" | "gpt",
+        model: string,
+        shape: "file" | "provider-level api"
+      ) => {
+        const dir = freshDir(`route-${family}-${shape === "file" ? "file" : "control"}`);
+        const gateway = gatewayStandIn(path.join(dir, "note.txt"));
+        try {
+          const { profile, agent, provider, runs, compaction } = jobProfile(
+            dir,
+            family,
+            model,
+            gateway.url
+          );
+          const root = family === "claude" ? gateway.url : `${gateway.url}/v1`;
+          const file = path.join(agent, "models.yml");
+          const models = JSON.parse(readFileSync(file, "utf8"));
+          const block: { api?: string; models: { id: string; api?: string; baseUrl?: string }[] } =
+            models.providers[provider];
+          if (shape === "provider-level api") {
+            block.api = "openai-responses";
+            block.models = block.models.map(({ api: _a, baseUrl: _b, ...entry }) => entry);
+            writeFileSync(file, `${JSON.stringify(models, null, 2)}\n`);
+          }
+          const read = await registryRows(omp, dir, profile, provider);
+          const off = read.rows.filter(
+            (row) => row.baseUrl !== root && !row.baseUrl.startsWith(`${root}/`)
+          );
+          const apis = [...new Set(read.rows.map((row) => row.api))].sort();
+          console.error(
+            `route reading, ${family} file, ${shape === "file" ? "as scored-job.sh writes it" : "control: api on the provider"}: omp models ${provider} --json --kind all listed ${read.listed.length}, the registry holds ${read.rows.length} (apis ${apis.join(", ")}); off the gateway's root ${off.length}${off.map((row) => `\n  ${provider}/${row.id} (${row.kind}, ${row.api}) at ${row.baseUrl || "no baseUrl"}, key ${row.key}`).join("")} (listing exit ${read.code}; gateway calls: ${gateway.calls.map((call) => `${call.path} ${call.status}`).join(", ") || "none"})`
+          );
+          expect({ code: read.code, stderr: read.code === 0 ? "" : read.stderr }).toEqual({
+            code: 0,
+            stderr: "",
+          });
+          // The probe read the registry the listing printed: each listed model is one of its rows.
+          const ids = new Set(read.rows.map((row) => `${provider}/${row.id}`));
+          expect(read.listed.filter((selector) => !ids.has(selector))).toEqual([]);
+          return { read, off, root, runs, compaction };
+        } finally {
+          gateway.stop();
+        }
+      };
+      // Every reading is taken before any is judged, so a file that fails one still shows the rest.
+      const control = await reading("gpt", "gpt-6.1-sol", "provider-level api");
+      const gpt = await reading("gpt", "gpt-6.1-sol", "file");
+      const claude = await reading("claude", "claude-opus-5-5", "file");
+      expect(control.off.length).toBeGreaterThan(0);
+      // A listing that read nothing passes no reading: OpenAI's catalog at the pin is 79 models, and
+      // the control lists and holds as many as the file does.
+      expect(gpt.read.listed.length).toBeGreaterThanOrEqual(70);
+      expect({
+        listed: gpt.read.listed.length,
+        rows: gpt.read.rows.length,
+        off: gpt.off,
+      }).toEqual({
+        listed: control.read.listed.length,
+        rows: control.read.rows.length,
+        off: [],
+      });
+      // The runs' model and the compaction model keep the Responses API at the gateway's /v1.
+      for (const id of [gpt.runs, gpt.compaction]) {
+        const row = gpt.read.rows.find((entry) => entry.id === id);
+        expect({ id, api: row?.api, baseUrl: row?.baseUrl }).toEqual({
+          id,
+          api: "openai-responses",
+          baseUrl: gpt.root,
+        });
+      }
+      // Anthropic's catalog at the pin is 21 models, each of anthropic-messages, the block's own api.
+      expect(claude.read.listed.length).toBeGreaterThanOrEqual(18);
+      expect(claude.off).toEqual([]);
+    },
+    300_000
   );
 });
