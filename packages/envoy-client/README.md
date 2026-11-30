@@ -351,8 +351,9 @@ answers its URL and the agent bearer token it minted for the run. Among the test
 `src/__tests__/design-gate-advice.live.test.ts` proves the design-gate clause end to end,
 `src/__tests__/moved-approval-advice.live.test.ts` proves the moved-approval line of a document
 write's advice the same way, `src/__tests__/comment-mention.live.test.ts` proves a comment's
-`--mention`, and `src/__tests__/result-role.live.test.ts` proves that a recorded result stores the
-role its session holds on the issue, not the role the call names, and what the CLI prints of it;
+`--mention`, and `src/__tests__/result-role.live.test.ts` proves that the CLI sends no role, that a
+recorded result stores the role its session holds on the issue and not a role the request names,
+and what the CLI prints of it;
 each is the real CLI writing to that server, the server's record and the client's sentence
 together. They share `@legion/envoy-client/test/dispatch-cli-live` (Bun only, not built, in
 `test/`), which holds the real CLI's `docEdit` and `read`, `runAs` (one run of the CLI as the

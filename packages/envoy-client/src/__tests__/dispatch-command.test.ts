@@ -757,8 +757,6 @@ describe("a bare - given to a text flag", () => {
     "DSP-1",
     "--check",
     "k1",
-    "--role",
-    "implementer",
     "--verdict",
     "pass",
     "--commit",
@@ -768,7 +766,6 @@ describe("a bare - given to a text flag", () => {
   const resultArgs = {
     issue: "DSP-1",
     check: "k1",
-    role: "implementer",
     verdict: "pass",
     commit,
   };
@@ -808,8 +805,6 @@ describe("a bare - given to a text flag", () => {
           "DSP-1",
           "--check",
           "k1",
-          "--role",
-          "implementer",
           "--verdict",
           "-",
           "--commit",

@@ -745,6 +745,7 @@ export async function runDispatchCli(
         args: parsed.args,
         dryRun: true,
       });
+      for (const warning of result.warnings ?? []) io.stderr(`${warning}\n`);
       print(`${JSON.stringify(parsed.args, null, 2)}\n\n${result.text}`);
       return OK;
     } catch (error) {
