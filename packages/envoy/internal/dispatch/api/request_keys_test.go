@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -990,13 +991,24 @@ func TestBoundaryMaskFindsABoundaryAcrossWrites(t *testing.T) {
 // read without its test hooks. A route whose body is a union is sent a body its decoder reads
 // (unionProbe): the decoder refuses one naming no arm before the keyed layer judges the key, the
 // order in which a refused body claims no key, so `{}` would never reach the layer this holds.
+// A /api/v2 row the results list names refuses every credential but a results token of its path's
+// project before the keyed layer (gateResultsScope), in the same order, so a person's key there is
+// answered the gate's 403 RESULTS_SCOPE_REQUIRED and the row is held to the rule with the caller
+// it serves: a results token of TEST, the project its {key} names, which the rig creates.
 func TestEveryKeyedRouteTakesAKeyAndNoOtherJudgesOne(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
+	rig := newBrokerTokenRig(t)
+	results := resultsLimitedToken()
+	results.seed(t, rig)
+	caller := newBrokerCaller(t)
+	const presented = "a-results-token-sending-a-key-that-is-not-one"
+	rig.broker.Says(presented, results.answer(caller.jkt))
+	resultsRows := 0
 	for _, route := range (&server{}).routes() {
 		if route.Method == http.MethodGet {
 			continue
 		}
+		resultsGated := route.ResultsScope && route.Version == apiV2
 		body := "{}"
 		probe, member, arm, union := unionProbe(route, nil)
 		if union {
@@ -1005,9 +1017,14 @@ func TestEveryKeyedRouteTakesAKeyAndNoOtherJudgesOne(t *testing.T) {
 		target := route.Pattern
 		for _, name := range patternWildcards(route.Pattern) {
 			value := "x"
-			if union && name == member {
+			switch {
+			case union && name == member:
 				// A union keyed by a mark's kind reads the kind from the path where it holds one.
 				value = arm
+			case resultsGated && name == "key":
+				// A project the results gate finds, so the person is told it may write no
+				// result rather than that the project does not exist.
+				value = resultsTokenProject
 			}
 			target = strings.Replace(target, "{"+name+"}", value, 1)
 			target = strings.Replace(target, "{"+name+"...}", value, 1)
@@ -1016,13 +1033,25 @@ func TestEveryKeyedRouteTakesAKeyAndNoOtherJudgesOne(t *testing.T) {
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("X-Dispatch-User", "alice")
 		request.Header.Set(contracts.IdempotencyKeyHeader, "not a key")
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
+		response := rig.serve(request)
+		if resultsGated {
+			resultsRows++
+			if code := gateRefusalOf(response).Code; response.Code != http.StatusForbidden || code != apicode.ResultsScopeRequired.Name() {
+				t.Errorf("%s %s: a person's key answered status=%d body=%.200s, want the results gate's 403 %s before the keyed layer",
+					route.Method, route.Pattern, response.Code, response.Body.String(), apicode.ResultsScopeRequired.Name())
+			}
+			token := caller.presenting(t, route.Method, target, presented, json.RawMessage(body))
+			token.Header.Set(contracts.IdempotencyKeyHeader, "not a key")
+			response = rig.serve(token)
+		}
 		refused := strings.Contains(response.Body.String(), `"code":"`+contracts.IdempotencyKeyInvalid+`"`)
 		if keyedMethod(route) != refused {
 			t.Errorf("%s %s: status=%d body=%.200s, want the key judged only where keyedMethod keys the route",
 				route.Method, route.Pattern, response.Code, response.Body.String())
 		}
+	}
+	if resultsRows == 0 {
+		t.Fatal("no /api/v2 row the results list names was sent a results token's key")
 	}
 }
 
