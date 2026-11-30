@@ -86,6 +86,13 @@ SELECT json_build_object('items', count(*), 'current', count(*) FILTER (WHERE cu
                          'not_current', count(*) FILTER (WHERE current IS NOT TRUE))
 FROM items;
 """
+TABLE_COUNTS_SQL = """
+SELECT table_name, (xpath('/row/n/text()', query_to_xml(
+         format('SELECT count(*) AS n FROM public.%I', table_name), false, true, '')))[1]::text
+FROM information_schema.tables
+WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
+ORDER BY table_name;
+"""
 PACKAGES = ("postgresql-18", "postgresql-18-pgvector", "postgresql-server-dev-18",
             "python3", "openssl", "jq", "curl", "git", "util-linux", "build-essential", "ca-certificates")
 
@@ -515,7 +522,12 @@ class CopyJob:
         return self.command([PG_BIN / "psql", "-XqAt", "--no-password", "--set=ON_ERROR_STOP=1",
                              self.database, *flags], sql=sql, capture=True)[1].strip()
 
-    def seed(self, binary):
+    def table_counts(self):
+        # Every table of the public schema, the rows migrations write included.
+        rows = self.psql(TABLE_COUNTS_SQL)
+        return {name: int(count) for name, count in (line.split("|") for line in rows.splitlines())}
+
+    def seed(self, binary, migrate):
         data = self.work / "seed-pg"
         self.pg_data.append(data)
         self.database = local_database(PG_PORT, "dispatch_seed")
@@ -527,8 +539,16 @@ class CopyJob:
             self.command([PG_BIN / "initdb", "-D", data, "-U", "postgres", "--auth=trust", "--encoding=UTF8", "--no-locale"])
             self.command([PG_BIN / "pg_ctl", "-D", data, "-l", data / "postgres.log", "-o", options, "-w", "start"])
             self.command([PG_BIN / "createdb", f"--maintenance-db={local_database(PG_PORT, 'postgres')}", "dispatch_seed"])
+        scale = str(self.source["scale"])
+        if self.source.get("plan_check"):
+            # cp-seed-plan: --plan beside an empty migrated database writes nothing to it.
+            with self.stage("seed-plan"):
+                self.command([migrate, "--database-url", self.database])
+                before = self.table_counts()
+                plan = json.loads(self.command([binary, "--plan", "--scale", scale], capture=True)[1])
+                self.emit("seed_plan", plan=plan, counts_before=before, counts_after=self.table_counts())
         with self.stage("seed"):
-            self.command([binary, "--database-url", self.database, "--scale", str(self.source["scale"])])
+            self.command([binary, "--database-url", self.database, "--scale", scale])
 
     def restore(self, source, migrate, rewrite, *, port=PG_PORT):
         profile = self.plan["profile"]
@@ -803,7 +823,7 @@ class CopyJob:
                                  if build["production_model"] and not build["mark"]), None)
         if self.seeded:
             seed = self.build(self.source.get("seed_commit", tool), "dispatch-seed")
-            self.seed(seed)
+            self.seed(seed, migrate)
         else:
             profile = self.plan["profile"]
             self.restore(f"gs://{profile['bucket']}/{profile['export_prefix']}", migrate, restore_identity)

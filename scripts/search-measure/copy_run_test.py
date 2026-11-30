@@ -246,6 +246,16 @@ class ManifestTest(CommandTest):
                     self.assertEqual(str(Path(mount["mountPath"]) / projected["path"]), profile["token_path"])
                     self.assertTrue(mount["readOnly"])
 
+    def test_a_gateway_build_on_the_fake_token_source_keeps_no_identity(self):
+        # cp-gateway-token's runs: the file is written from the fake source, so the run asks the
+        # metadata server for nothing and reaches no gateway.
+        rows = DEV | {"DISPATCH_RERANK_CHAT_TOKEN_FILE": "{gateway_token_file}"}
+        manifest = self.manifest(spec(builds=[build(rows=rows)], test={"token_source": "A"}))
+        template = pod(manifest)
+        self.assertEqual(template["serviceAccountName"], "build-no-identity")
+        self.assertIn("gateway-token", {entry["name"] for entry in template["volumes"]})
+        self.assertNotIn("example.invalid/use-gateway", manifest["spec"]["template"]["metadata"]["labels"])
+
     def test_the_class_and_both_deadlines(self):
         billed = build(rows=AZURE, mark=True)
         production = build(rows=AZURE, production_model=True)

@@ -224,7 +224,7 @@ def load_spec(path, profile, *, env=None):
             "test": {}, "probe": None, "gate": None, **raw}
     source = spec["source"]
     _object(source, "source", required=("kind",),
-            optional=("night", "list_only", "scale", "seed_commit", "round_trip"))
+            optional=("night", "list_only", "scale", "seed_commit", "round_trip", "plan_check"))
     kind = source["kind"]
     if kind == "export":
         _object(source, "source", required=("kind",), optional=("night", "list_only"))
@@ -244,7 +244,9 @@ def load_spec(path, profile, *, env=None):
         if not source.get("list_only"):
             _string(spec["rates_issue"], "rates_issue")
     elif kind == "seeded":
-        _object(source, "source", required=("kind", "scale"), optional=("seed_commit", "round_trip"))
+        _object(source, "source", required=("kind", "scale"), optional=("seed_commit", "round_trip", "plan_check"))
+        if "plan_check" in source and type(source["plan_check"]) is not bool:
+            raise Refused("source.plan_check: expected a boolean")
         scale = source["scale"]
         if type(scale) not in (float, int) or not math.isfinite(scale) or scale <= 0:
             raise Refused("source.scale: expected a positive finite number")
@@ -331,8 +333,14 @@ def _uses_azure(spec):
                for rows in (build["rows"] for build in spec["builds"]))
 
 
+def _uses_metadata_token(spec):
+    # The test setting token_source swaps the metadata server for a fake source, so such a run
+    # asks the evaluation account for no token and reaches no gateway.
+    return _uses_gateway(spec) and not spec["test"].get("token_source")
+
+
 def service_account(profile, spec):
-    models = _uses_azure(spec) or _uses_gateway(spec) or spec["cache"] is not None or any(
+    models = _uses_azure(spec) or _uses_metadata_token(spec) or spec["cache"] is not None or any(
         build["rows"].get("DISPATCH_EMBEDDER", "").strip() in ("vertex", "vertex-endpoint")
         for build in spec["builds"])
     if spec["source"]["kind"] == "export" or models:
@@ -461,7 +469,8 @@ def build_manifest(profile, spec, plan, estimate, *, set_data=None, entry_script
     mounts = [{"name": "scratch", "mountPath": "/scratch"}]
     pod_labels = labels(profile["pod_labels"])
     if gateway:
-        pod_labels.update(labels(profile["gateway"]["pod_labels"]))
+        if _uses_metadata_token(spec):
+            pod_labels.update(labels(profile["gateway"]["pod_labels"]))
         volumes.append({"name": "gateway-token", "emptyDir": {"medium": "Memory", "sizeLimit": "1Mi"}})
         mounts.append({"name": "gateway-token", "mountPath": "/run/copy-run-gateway"})
     if _uses_azure(spec):

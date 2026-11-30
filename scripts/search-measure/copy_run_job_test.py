@@ -300,7 +300,7 @@ class ScoringJoinTest(JobFixture):
                                               b'{"id":"q1","text":"seeded","filters":{},'
                                               b'"pool":["comment:pooled"]}\n')).decode()
 
-        def seed(_):
+        def seed(_binary, _migrate):
             run.database = job.local_database(job.PG_PORT, "dispatch_seed")
 
         def psql(sql):
