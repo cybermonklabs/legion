@@ -82,16 +82,12 @@ import {
  * corpus draws the same slices. `draw.json` records the key the groups were taken under and how
  * many groups there were, since a later reading of the slices turns on which key was used.
  *
- * Four kinds of case never reach the draw. A question offering fewer than two options cannot be
- * judged as a choice, and a question whose answer names no option cannot be scored against what
- * the person chose, since set equality with an empty answer is nothing an arm could agree with.
  * A case the never-decide rule holds is one the shipped skill would refuse, and a coverage
  * number counting it would be larger than anything the skill can deliver; the counts and the
  * kinds held are printed and written. And a case whose answer from the rule could not be read
  * is left out as well, because a rule about what must not be decided may not decide by
  * accident; those are counted and named too. A draw under a registered read of the reserve
- * applies no never-decide rule, so the last two kinds do not arise in it, and leaves no case of
- * an eligible tree out as either of the first two (below).
+ * applies no never-decide rule.
  *
  * An approval case whose answer names no option stops the whole draw instead: every approval
  * case of this corpus carries the option the person chose, so one that does not is the corpus
