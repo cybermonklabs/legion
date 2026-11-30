@@ -9,7 +9,7 @@ tags:
   - postgres
   - go-test
 date: 2026-10-25
-status: superseded in part by INFRA-6592 — a pod's own PostgreSQL 18 (legion-testpg) replaces the zonky and pgserver 16 servers, on which a plan test of internal/record fails; the rest stands
+status: superseded in part — a pod's own PostgreSQL 18 (legion-testpg) replaces the zonky and pgserver 16 servers; the rest stands
 module: packages/daemon
 related_issues:
   - "INFRA-388"

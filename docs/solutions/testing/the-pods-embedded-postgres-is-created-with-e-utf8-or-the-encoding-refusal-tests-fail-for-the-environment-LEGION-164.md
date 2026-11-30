@@ -9,7 +9,7 @@ tags:
   - SQL_ASCII
   - LEGION_TEST_PG_DSN
 date: 2026-10-13
-status: superseded in part by INFRA-6592 — a pod's own PostgreSQL 18 (legion-testpg) replaces the zonky 16 server, on which a plan test of internal/record fails; the rest stands
+status: superseded in part — a pod's own PostgreSQL 18 (legion-testpg) replaces the zonky 16 server; the rest stands
 module: packages/daemon
 related_issues:
   - "LEGION-164"

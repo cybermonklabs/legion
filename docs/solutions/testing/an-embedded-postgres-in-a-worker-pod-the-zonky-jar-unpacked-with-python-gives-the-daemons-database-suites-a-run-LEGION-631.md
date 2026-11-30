@@ -8,7 +8,7 @@ tags:
   - gvisor
   - go-test
 date: 2026-10-10
-status: superseded in part by INFRA-257 — cgo is no longer among what a pod lacks, since the image carries gcc and libc6-dev with cgo off by default, so the supervise table tests run; and by INFRA-6592 — a pod's own PostgreSQL 18 (legion-testpg) replaces the zonky 16 server, on which a plan test of internal/record fails; the rest stands
+status: superseded in part — the image carries gcc and libc6-dev for the supervise table tests and PostgreSQL 18 (legion-testpg) for the daemon tests; the rest stands
 module: packages/daemon
 related_issues:
   - "LEGION-631"

@@ -9,7 +9,7 @@ tags:
   - gvisor
   - probe-image
 date: 2026-10-16
-status: superseded in part by INFRA-6592 — a pod's own PostgreSQL 18 (legion-testpg) replaces the zonky 16 server for LEGION_TEST_PG_DSN, on which a plan test of internal/record fails; the rest stands
+status: superseded in part — a pod's own PostgreSQL 18 (legion-testpg) replaces the zonky 16 server for LEGION_TEST_PG_DSN, on which a plan test of internal/record fails; the rest stands
 module: skills/legion-worker
 related_issues:
   - "LEGION-578"
