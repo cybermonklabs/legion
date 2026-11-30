@@ -136,7 +136,7 @@ func HeldDisplayTree(sum [32]byte, mode DisplayMode) (json.RawMessage, bool) {
 // nothing.
 //
 // The tree is kept as it is handed over and charged its array's capacity (displayCacheEntrySize),
-// so the caller hands over an array of its own grown by append, as texttrees.Read does.
+// so the caller hands over an array of its own grown by append, as texttrees.Table.ReadKeys does.
 func PutStoredDisplayTree(sum [32]byte, mode DisplayMode, tree json.RawMessage) {
 	if len(tree) == 0 {
 		return
@@ -169,20 +169,19 @@ const DisplayHighlightMark = "searchHighlight"
 
 // DisplaySnippetJSON is the display tree of a search hit's snippet: markdown, the snippet already
 // read out of its source and balanced where it is a cut (SearchSnippet), read for display as it
-// stands in mode, with DisplayHighlightMark over every range the sentinels start and stop named.
-// A comment or message hit is read in DisplayBody so HTML comments (such as Legion's footer) draw
-// as nothing; every other kind keeps DisplayLatest. It does not balance the markdown again:
-// SearchSnippet decided where the snippet is a cut and where it is code, which no balancing of the
-// snippet alone can see. The sentinels ride through the read rather than being taken out before
-// it, because they are private-use characters, which the parser reads as ordinary word characters
-// and leaves in the text nodes they fall in: a tree walk then has their exact places, where an
-// offset into the markdown would have had to survive both the snippet's reading and the parse.
-// The same reading leaves the ones the query matched in an address or a caption in the attribute
-// they fall in, and the walk takes those out (highlightSnippet). Under DisplayBody, any sentinels
-// inside an HTML comment are dropped with that comment before the highlight walk runs; because
-// ts_headline marks one word at a time, a start and its stop stand together inside the comment and
-// never leave the walk's highlight state unbalanced (the same invariant withoutSentinels relies on
-// in highlightSnippet).
+// stands in mode, the mode of the text it was cut from (texttrees.ModeOfKind), with
+// DisplayHighlightMark over every range the sentinels start and stop named. It does not balance
+// the markdown again: SearchSnippet decided where the snippet is a cut and where it is code, which
+// no balancing of the snippet alone can see. The sentinels ride through the read rather than being
+// taken out before it, because they are private-use characters, which the parser reads as
+// ordinary word characters and leaves in the text nodes they fall in: a tree walk then has their
+// exact places, where an offset into the markdown would have had to survive both the snippet's
+// reading and the parse. The same reading leaves the ones the query matched in an address or a
+// caption in the attribute they fall in, and the walk takes those out (highlightSnippet). Under
+// DisplayBody, any sentinels inside an HTML comment are dropped with that comment before the
+// highlight walk runs; because ts_headline marks one word at a time, a start and its stop stand
+// together inside the comment and never leave the walk's highlight state unbalanced (the same
+// invariant withoutSentinels relies on in highlightSnippet).
 //
 // The snippet is read fresh rather than from the cache: every query cuts its own headline, so a
 // cached snippet would be a tree nothing asks for again, taking the room of a body many readers
@@ -404,8 +403,8 @@ func keepDisplayTree(key displayCacheKey, tree json.RawMessage) {
 // (displayCacheEntryBytes). Both ways in hand over an array grown by append, whose capacity is
 // the whole allocation the runtime rounded it up to and which shares no larger buffer: a tree
 // this process read is json.Marshal's, and a tree read back from the table is the copy
-// texttrees.Read appends from the row's bytes. An array made exactly a tree's length would hide
-// that rounding, 46 bytes a tree on average for trees of comment length.
+// texttrees.Table.ReadKeys appends from the row's bytes. An array made exactly a tree's length
+// would hide that rounding, 46 bytes a tree on average for trees of comment length.
 func displayCacheEntrySize(tree json.RawMessage) int64 {
 	return int64(cap(tree)) + int64(unsafe.Sizeof(displayCacheKey{})) + displayCacheEntryBytes
 }

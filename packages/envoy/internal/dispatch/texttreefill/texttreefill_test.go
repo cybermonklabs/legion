@@ -46,11 +46,12 @@ func seed(t *testing.T, database *store.Store, statements ...string) {
 // storedTreeOf is the tree the table holds for text in mode, and whether it holds one at all.
 func storedTreeOf(t *testing.T, fill *store.Pool, mode pmdoc.DisplayMode, text string) ([]byte, bool) {
 	t.Helper()
-	stored, err := texttrees.New(fill).Read(context.Background(), mode, [][32]byte{pmdoc.TextSum(text)})
+	key := texttrees.Key{Sum: pmdoc.TextSum(text), Mode: mode}
+	stored, err := texttrees.New(fill).ReadKeys(context.Background(), []texttrees.Key{key})
 	if err != nil {
 		t.Fatalf("read the stored tree of %.40q: %v", text, err)
 	}
-	tree, held := stored[pmdoc.TextSum(text)]
+	tree, held := stored[key]
 	return tree, held
 }
 
@@ -82,8 +83,8 @@ const (
 )
 
 // seededBodies are the texts of seedOneOfEveryKind a reader is shown as a body - a comment's, a
-// message's and a broadcast's - which the pass stores in the body mode (modeOfKind); it stores
-// every other kind's in the latest mode.
+// message's and a broadcast's - which the pass stores in the body mode (texttrees.ModeOfKind); it
+// stores every other kind's in the latest mode.
 var seededBodies = []string{commentBody, messageBody, broadcastBody}
 
 // seedOneOfEveryKind writes one row of every kind of row that holds a stored text, by direct SQL

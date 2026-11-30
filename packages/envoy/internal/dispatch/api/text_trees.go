@@ -58,10 +58,10 @@ func (s *server) storeDisplayTreesIn(ctx context.Context, mode pmdoc.DisplayMode
 // own account.
 //
 // A request's shaping registers each tree field it is about to fill beside the text that fills
-// it (text, textOf, textInto, and body and bodyInto for a body), hashing that text once; resolve
-// then runs one query for all of the (mode, sum) pairs the process does not already hold, fills
-// every registered field - from the stored bytes where the table had them and from a reading of
-// the markdown where it did not - and starts the store of what was read:
+// it (text, textOf, textInto, and body or textIn for a text read in a mode of its own), hashing
+// that text once; resolve then runs one query for all of the (mode, sum) pairs the process does
+// not already hold, fills every registered field - from the stored bytes where the table had them
+// and from a reading of the markdown where it did not - and starts the store of what was read:
 //
 //	reader := s.readDisplayTrees(r.Context(), trees)
 //	rows := shapedComments(comments, reader)
@@ -97,8 +97,8 @@ type displayTreeReader struct {
 	server *server
 	ctx    context.Context
 	// mode is the reading a text registered with text, textOf, textExact or textInto is read in:
-	// the latest one, or a past version's (readVersionDisplayTrees). A body registered with body or
-	// bodyInto is read in the body mode whatever this is.
+	// the latest one, or a past version's (readVersionDisplayTrees). A text registered with body,
+	// textIn or into is read in the mode that names instead, whatever this is.
 	mode pmdoc.DisplayMode
 	// texts and at are the request's registrations. A request registers its texts on one
 	// goroutine - the one that shapes its answer, which is also the one that resolves them -
@@ -132,9 +132,9 @@ type readDisplayText struct {
 
 // readDisplayTrees is the reader of a request that answers stored texts in the latest mode - an
 // ask's texts, a document's head, a review's reason and every other stored text but a body - and
-// each body it registers (body, bodyInto) in the body mode, which is the mode every write stores
-// each of those in. trees is what the caller asked for (wantsDisplayTrees), a false answering no
-// reader at all.
+// each body it registers (body) in the body mode, which is the mode every write stores each of
+// those in. trees is what the caller asked for (wantsDisplayTrees), a false answering no reader
+// at all.
 func (s *server) readDisplayTrees(ctx context.Context, trees bool) *displayTreeReader {
 	return s.readDisplayTreesIn(ctx, pmdoc.DisplayLatest, trees)
 }
@@ -179,10 +179,10 @@ func builtDisplayTrees(trees bool) *displayTreeReader {
 // longer appends to, or a value on the heap - because what is filled is the field this points
 // at and not a copy of it.
 func (r *displayTreeReader) text(field *model.DisplayTree, markdown string) {
-	if r == nil || markdown == "" {
+	if r == nil {
 		return
 	}
-	r.field(r.mode, field, markdown)
+	r.textIn(r.mode, field, markdown)
 }
 
 // body is text for a comment's, a message's, a broadcast's or a reply's body, which is read in
@@ -191,14 +191,16 @@ func (r *displayTreeReader) text(field *model.DisplayTree, markdown string) {
 // it parses one itself. Every writer of a body stores that mode's tree (storeBodyDisplayTrees),
 // so this is the row a read of it finds.
 func (r *displayTreeReader) body(field *model.DisplayTree, markdown string) {
+	r.textIn(pmdoc.DisplayBody, field, markdown)
+}
+
+// textIn is text in mode rather than the reader's own, for a text read in the mode of the row it
+// was cut from (texttrees.ModeOfKind): one list can hold the head of a comment's body beside the
+// head of an ask's question.
+func (r *displayTreeReader) textIn(mode pmdoc.DisplayMode, field *model.DisplayTree, markdown string) {
 	if r == nil || markdown == "" {
 		return
 	}
-	r.field(pmdoc.DisplayBody, field, markdown)
-}
-
-// field registers field as the tree of markdown in mode: text's and body's one registration.
-func (r *displayTreeReader) field(mode pmdoc.DisplayMode, field *model.DisplayTree, markdown string) {
 	slot := r.slotOf(markdown, mode)
 	slot.fields = append(slot.fields, field)
 }
@@ -238,17 +240,9 @@ func (r *displayTreeReader) textInto(assign func(json.RawMessage), markdown stri
 	r.into(r.mode, assign, markdown)
 }
 
-// bodyInto is textInto for a body, read in the body mode as body reads one: the body a comment, a
-// suggestion or a message event carries (attachEventTrees).
-func (r *displayTreeReader) bodyInto(assign func(json.RawMessage), markdown string) {
-	if r == nil || markdown == "" {
-		return
-	}
-	r.into(pmdoc.DisplayBody, assign, markdown)
-}
-
-// into registers assign to be given the tree of markdown in mode: textInto's and bodyInto's one
-// registration.
+// into registers assign to be given the tree of markdown in mode, for a caller that has checked
+// the reader and the text already: textInto, and an event's texts (attachEventTrees), none of
+// them empty.
 func (r *displayTreeReader) into(mode pmdoc.DisplayMode, assign func(json.RawMessage), markdown string) {
 	slot := r.slotOf(markdown, mode)
 	slot.into = append(slot.into, assign)
@@ -392,11 +386,12 @@ func (r *displayTreeReader) storedTrees(keys []texttrees.Key) map[texttrees.Key]
 	return stored
 }
 
-// storeOf is the store of the trees the request read for itself, each in the mode it was read in,
-// and nothing at all for a reader that reads no table, that missed on nothing, or that holds a
-// pooled connection of its own. The trees are stored as they were read: the texts are neither
-// hashed nor read a second time. All modes' trees share one backing slice, each mode's run a
-// sub-slice of it.
+// storeOf is the store of the trees the request read for itself, each in the mode it was read in
+// and all of them in one statement (texttrees.Table.StoreModeTrees), and nothing at all for a
+// reader that reads no table, that missed on nothing, or that holds a pooled connection of its
+// own. The trees are stored as they were read: the texts are neither hashed nor read a second
+// time.
+//
 // The store is never the request's own work: it is a goroutine of the server's background work
 // (backgroundWork.goDetached), which runs beside the rest of the request and which shutdown
 // waits for as it waits for a broadcast's delivery. Run on the request's own goroutine it would
@@ -424,76 +419,27 @@ func (r *displayTreeReader) storeOf(missing []int) {
 	if _, atCut := asof.CutFrom(r.ctx); atCut {
 		return
 	}
-	// storedRun is one mode's trees, a sub-slice of the one trees slice shared by every mode.
-	type storedRun struct {
-		mode  pmdoc.DisplayMode
-		trees []texttrees.Tree
-	}
-	// Count each mode present in missing so all modes share one []texttrees.Tree backing slice,
-	// each mode's run placed contiguously in it.
-	type modeCount struct {
-		mode  pmdoc.DisplayMode
-		count int
-	}
-	var counts []modeCount
-	total := 0
+	built := make([]texttrees.ModeTree, 0, len(missing))
 	for _, index := range missing {
 		slot := &r.texts[index]
 		if slot.tree == nil {
 			continue
 		}
-		total++
-		found := false
-		for i := range counts {
-			if counts[i].mode == slot.mode {
-				counts[i].count++
-				found = true
-				break
-			}
-		}
-		if !found {
-			counts = append(counts, modeCount{mode: slot.mode, count: 1})
-		}
+		built = append(built, texttrees.ModeTree{Key: texttrees.Key{Sum: slot.sum, Mode: slot.mode}, Tree: slot.tree})
 	}
-	if total == 0 {
+	if len(built) == 0 {
 		return
-	}
-	all := make([]texttrees.Tree, total)
-	runs := make([]storedRun, len(counts))
-	offsets := make([]int, len(counts))
-	offset := 0
-	for i, mc := range counts {
-		runs[i] = storedRun{mode: mc.mode, trees: all[offset : offset+mc.count]}
-		offsets[i] = offset
-		offset += mc.count
-	}
-	for _, index := range missing {
-		slot := &r.texts[index]
-		if slot.tree == nil {
-			continue
-		}
-		for i := range counts {
-			if counts[i].mode == slot.mode {
-				all[offsets[i]] = texttrees.Tree{Sum: slot.sum, Tree: slot.tree}
-				offsets[i]++
-				break
-			}
-		}
 	}
 	storing := store.ForConcurrentWorker(detachedFrom(r.ctx))
 	r.server.detached.goDetached(func() {
 		ctx, cancel := context.WithTimeout(storing, storeTreesTimeout)
 		defer cancel()
-		table := texttrees.For(r.server.deps.Store)
-		for _, run := range runs {
-			if err := table.StoreTrees(ctx, run.mode, run.trees); err != nil {
-				// Nothing the request carried is named here. The subject a route had at hand was
-				// the caller's own address on one of them (listMyAnswers), and a person's address
-				// is not something a server log should hold; the mode, the count of texts and the
-				// error say which store failed and why.
-				slog.Warn("dispatch: store display trees failed",
-					"mode", int(run.mode), "texts", len(run.trees), "error", err)
-			}
+		if err := texttrees.For(r.server.deps.Store).StoreModeTrees(ctx, built); err != nil {
+			// Nothing the request carried is named here. The subject a route had at hand was
+			// the caller's own address on one of them (listMyAnswers), and a person's address
+			// is not something a server log should hold; the count of texts and the error say
+			// which store failed and why.
+			slog.Warn("dispatch: store display trees failed", "texts", len(built), "error", err)
 		}
 	})
 }
@@ -533,14 +479,10 @@ func (s *server) storeEventDisplayTrees(ctx context.Context, events []model.Even
 
 // eventDisplayTexts appends every stored text the events carry a tree for, found by the reader
 // the shaping uses (eventPayloadTexts), so what the publish path stores is exactly what a read
-// of those events answers: each body in the body mode, and every other text in the latest one.
+// of those events answers, each text in the mode that reader names for it.
 func eventDisplayTexts(texts []texttrees.ModeText, events ...model.Event) []texttrees.ModeText {
 	for _, event := range events {
-		eventPayloadTexts(event, func(_, text string, body bool) {
-			mode := pmdoc.DisplayLatest
-			if body {
-				mode = pmdoc.DisplayBody
-			}
+		eventPayloadTexts(event, func(_, text string, mode pmdoc.DisplayMode) {
 			texts = append(texts, texttrees.ModeText{Mode: mode, Text: text})
 		})
 	}

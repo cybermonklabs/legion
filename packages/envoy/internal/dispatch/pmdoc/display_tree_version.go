@@ -23,10 +23,10 @@ import "sync/atomic"
 // TestDisplayTreeVersionGoldenHoldsTheCorpus refuses a change to that hash that leaves the number
 // alone.
 //
-// Version 6 is the body reading's first (DisplayBody). Raising it is also what gives the comments,
-// messages and broadcasts stored before it their body-mode trees: the background fill
-// (texttreefill) runs one pass per version, the pass of version 5 was done, and a pass keyed on a
-// version that stood still would never have read a body again.
+// A new display mode raises it too, even where no reading in the modes before it changed: the
+// background fill (texttreefill) runs one pass per version, and only a version's first pass reads
+// every stored text, so the raise is what gives the texts stored before the mode their trees in
+// it.
 const DisplayTreeVersion = 6
 
 // displayTreeVersionNow is the version this process keys a stored tree by. It is a variable

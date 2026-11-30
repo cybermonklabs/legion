@@ -36,13 +36,12 @@ func requireStoredTreeIn(t *testing.T, database *store.Store, mode pmdoc.Display
 	if text == "" {
 		t.Fatalf("%s: the test's text is empty, which has no tree and stores no row", what)
 	}
-	stored, err := texttrees.New(database.Pool).Read(
-		context.Background(), mode, [][32]byte{pmdoc.TextSum(text)},
-	)
+	key := texttrees.Key{Sum: pmdoc.TextSum(text), Mode: mode}
+	stored, err := texttrees.New(database.Pool).ReadKeys(context.Background(), []texttrees.Key{key})
 	if err != nil {
 		t.Fatalf("%s: read the stored tree: %v", what, err)
 	}
-	tree, held := stored[pmdoc.TextSum(text)]
+	tree, held := stored[key]
 	if !held {
 		t.Fatalf("%s: the table holds no display tree of %q in mode %d", what, text, mode)
 	}

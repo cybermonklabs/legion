@@ -59,13 +59,12 @@ func storedBodyTreeOf(t *testing.T, database *store.Store, text string) (json.Ra
 // of their own.
 func storedTreeIn(t *testing.T, database *store.Store, mode pmdoc.DisplayMode, text string) (json.RawMessage, bool) {
 	t.Helper()
-	stored, err := texttrees.New(database.Pool).Read(
-		context.Background(), mode, [][32]byte{pmdoc.TextSum(text)},
-	)
+	key := texttrees.Key{Sum: pmdoc.TextSum(text), Mode: mode}
+	stored, err := texttrees.New(database.Pool).ReadKeys(context.Background(), []texttrees.Key{key})
 	if err != nil {
 		t.Fatalf("read the stored tree of %q: %v", text, err)
 	}
-	tree, held := stored[pmdoc.TextSum(text)]
+	tree, held := stored[key]
 	return tree, held
 }
 
@@ -166,7 +165,7 @@ func TestAReadOfAnUnstoredTextBuildsItsTreeAndStoresIt(t *testing.T) {
 
 // A tree stored at another display parser version is never served: the reading the stored bytes
 // hold is not the reading this build makes, so the read builds its own and stores it beside the
-// row it would not take (texttrees.Read keys by pmdoc.DisplayTreeVersionNow).
+// row it would not take (texttrees.Table.ReadKeys keys by pmdoc.DisplayTreeVersionNow).
 func TestAReadOfATreeStoredAtAnotherVersionBuildsItsOwn(t *testing.T) {
 	// Not parallel: it moves the process's display parser version (pmdoc.SetDisplayTreeVersionForTest)
 	// and counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built.

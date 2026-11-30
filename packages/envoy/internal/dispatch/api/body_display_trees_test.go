@@ -80,13 +80,25 @@ func requireTreeWithoutTheFooter(t *testing.T, what string, tree json.RawMessage
 	}
 }
 
-// R1 for stored bodies (c-r1-stored). A comment, a message and a reply a person reads on the
-// Answers page, each ending in Legion's footer as a block of its own, are answered with a body
-// tree that holds no HTML comment - the body reading, which draws the footer as nothing, as the
-// browser draws a body it parses itself - by the read of each one, by the write's own answer, and
-// by the event log's tree of the post's payload. The comment's tree is read back from text_trees
-// too: the write stored the body reading (mode 2) and no latest-mode row, so a read after a restart
-// serves those bytes.
+// requireTreeKeepsTheFooter fails unless tree holds the footer whole as one of its strings: the
+// latest-mode reading kept the HTML comment as its author wrote it. what names the tree, and
+// want says why that tree must keep it.
+func requireTreeKeepsTheFooter(t *testing.T, what, want string, tree json.RawMessage) {
+	t.Helper()
+	for _, text := range treeStrings(t, tree) {
+		if text == bodyTreeFooter {
+			return
+		}
+	}
+	t.Errorf("%s holds no %q, want %s:\n\t%s", what, bodyTreeFooter, want, tree)
+}
+
+// A comment, a message and a reply a person reads on the Answers page, each ending in Legion's
+// footer as a block of its own, are answered with a body tree that holds no HTML comment - the
+// body reading, which draws the footer as nothing, as the browser draws a body it parses itself -
+// by the read of each one, by the write's own answer, and by the event log's tree of the post's
+// payload. The comment's tree is read back from text_trees too: the write stored the body reading
+// (mode 2) and no latest-mode row, so a read after a restart serves those bytes.
 //
 // A document is the control. It keeps an HTML comment byte for byte and writes it back as written,
 // so its tree - the latest reading, which documents are read in - keeps the comment's node. A
@@ -197,13 +209,7 @@ func TestBodyTreeOfAStoredCommentMessageAndReplyDrawsTheFooterAsNothing(t *testi
 		if !held {
 			t.Fatalf("the document's text carries no markdown_tree:\n\t%s", answer.Body.String())
 		}
-		kept := false
-		for _, text := range treeStrings(t, tree) {
-			kept = kept || text == bodyTreeFooter
-		}
-		if !kept {
-			t.Errorf("the document's tree holds no %q, want the comment kept as its author wrote it:\n\t%s", bodyTreeFooter, tree)
-		}
+		requireTreeKeepsTheFooter(t, "the document's tree", "the comment kept as its author wrote it", tree)
 	})
 }
 
@@ -268,13 +274,7 @@ func TestBodyModeReachesReplySubjectsAndAmbiguousFirstLines(t *testing.T) {
 			case "comment", "message":
 				requireTreeWithoutTheFooter(t, "Inbox "+row.Kind+" row", json.RawMessage(row.SubjectTree), row.Kind)
 			case "ask":
-				kept := false
-				for _, text := range treeStrings(t, json.RawMessage(row.SubjectTree)) {
-					kept = kept || text == bodyTreeFooter
-				}
-				if !kept {
-					t.Errorf("Inbox ask row's subject_tree holds no %q, want ask subjects read in latest mode:\n\t%s", bodyTreeFooter, row.SubjectTree)
-				}
+				requireTreeKeepsTheFooter(t, "Inbox ask row's subject_tree", "ask subjects read in latest mode", json.RawMessage(row.SubjectTree))
 			}
 		}
 		for _, kind := range []string{"comment", "message", "ask"} {
@@ -307,23 +307,17 @@ func TestBodyModeReachesReplySubjectsAndAmbiguousFirstLines(t *testing.T) {
 					requireTreeWithoutTheFooter(t, route.kind+" candidate "+candidate.ID, json.RawMessage(candidate.FirstLineTree), route.word)
 					continue
 				}
-				kept := false
-				for _, text := range treeStrings(t, json.RawMessage(candidate.FirstLineTree)) {
-					kept = kept || text == bodyTreeFooter
-				}
-				if !kept {
-					t.Errorf("%s candidate %s's first_line_tree holds no %q, want latest mode:\n\t%s", route.kind, candidate.ID, bodyTreeFooter, candidate.FirstLineTree)
-				}
+				requireTreeKeepsTheFooter(t, route.kind+" candidate "+candidate.ID+"'s first_line_tree", "latest mode", json.RawMessage(candidate.FirstLineTree))
 			}
 		}
 	})
 }
 
-// R1 for search hits (c-r1-stored): a comment hit and a message hit whose bodies end in Legion's
-// footer answer a snippet_tree in DisplayBody - no string holding `<!--` or `legion:`, formatted
-// words and search highlight intact - while the raw snippet field of the comment hit still holds
-// the footer's text. A document hit whose paragraph holds the same comment inline keeps it in its
-// snippet_tree (DisplayLatest).
+// A comment hit and a message hit whose bodies end in Legion's footer answer a snippet_tree in
+// DisplayBody - no string holding `<!--` or `legion:`, formatted words and search highlight
+// intact - while the raw snippet field of the comment hit still holds the footer's text. A
+// document hit whose paragraph holds the same comment inline keeps it in its snippet_tree
+// (DisplayLatest).
 func TestBodyModeSearchHitSnippetsDrawTheFooterAsNothing(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -381,12 +375,6 @@ func TestBodyModeSearchHitSnippetsDrawTheFooterAsNothing(t *testing.T) {
 		if hit.SnippetTree == nil {
 			t.Fatalf("document hit carries no snippet_tree")
 		}
-		kept := false
-		for _, text := range treeStrings(t, json.RawMessage(hit.SnippetTree)) {
-			kept = kept || text == bodyTreeFooter
-		}
-		if !kept {
-			t.Errorf("document hit's snippet_tree holds no %q, want latest mode:\n\t%s", bodyTreeFooter, hit.SnippetTree)
-		}
+		requireTreeKeepsTheFooter(t, "document hit's snippet_tree", "latest mode", json.RawMessage(hit.SnippetTree))
 	})
 }

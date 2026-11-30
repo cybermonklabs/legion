@@ -48,14 +48,13 @@ func bodyRawHTML(value string) string {
 // starting. For the same reason an opener the value never closes takes the rest of the value
 // rather than drawing as the characters its author typed, which is how both read it too.
 //
-// The scan is linear in the value's length, as the browser's is. What is kept is one buffer of
-// bytes, appended to and cut from its end: the seam a dropped comment leaves is three characters
-// wide, and the end of that buffer is where those three are read back (htmlCommentOpenerKept), at
-// a constant cost however many comments were dropped before them. The browser's version keeps
-// pieces of the string and leaves an empty one out for the same reason - a string rebuilt per
-// character, or a walk back over a kept empty piece per comment, made `"<!---->".repeat(m)` cost
-// its length squared (dispatch://INFRA-341, R11). Every closer is searched for in the value from
-// where its opener ends (htmlCommentEnd), so each comment's characters are read once.
+// The scan is linear in the value's length, as the browser's is: any body's author can write
+// comments against each other, `"<!---->".repeat(m)`, and such a body must cost its length. What
+// is kept is one buffer of bytes, appended to and cut from its end: the seam a dropped comment
+// leaves is three characters wide, and the end of that buffer is where those three are read back
+// (htmlCommentOpenerKept), at a constant cost however many comments were dropped before them.
+// Every closer is searched for in the value from where its opener ends (htmlCommentEnd), so each
+// comment's characters are read once.
 //
 // Indexes are bytes where the browser's are UTF-16 code units. Every character the scan compares
 // is ASCII, and no byte of a multi-byte UTF-8 sequence is, so the two find the same characters.

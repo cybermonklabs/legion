@@ -8,8 +8,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cputest"
 )
 
-// legionFooterBody is the body this whole change is for: formatted Markdown ending in the
-// `<!-- legion: … -->` footer an agent's session appends to what it writes, as a block of its own.
+// legionFooterBody is formatted Markdown ending in the `<!-- legion: … -->` footer an agent's
+// session appends to what it writes, as a block of its own.
 const legionFooterBody = "**Bold** text\n\n<!-- legion: {\"session\":\"s1\",\"phase\":\"retro\"} -->"
 
 // bodyHTMLValues is every `html` node's value in doc, in document order: the literal characters a
@@ -36,9 +36,9 @@ func bodyBlocks(doc *Node) []string {
 	return blocks
 }
 
-// askReplies are five bodies of the kind the dashboard showed raw before the body reading: an
-// agent's reply to an ask, formatted Markdown ending in the footer its session appends. They are
-// raw-html-import.test.ts's own ASK_REPLIES, written there rather than copied from production.
+// askReplies are five agent replies to an ask, each formatted Markdown ending in the footer its
+// session appends. They are raw-html-import.test.ts's own ASK_REPLIES, written there rather than
+// copied from production.
 var askReplies = []string{
 	"Taking **option B**: the migration runs in one transaction, so a failed step leaves no half-written table.\n\n<!-- legion: {\"session\":\"01HQ8F3K2M4N5P6Q7R8S9T0V\",\"phase\":\"implementer\"} -->",
 	"The deploy is held: `migrate --check` reports two pending revisions on staging.\n\n- `0042_add_session_index`\n- `0043_backfill_actor`\n\nI run them after the review.\n\n<!-- legion: {\"session\":\"01HQ8F3K2M4N5P6Q7R8S9T0W\",\"phase\":\"tester\"} -->",
@@ -134,8 +134,8 @@ func TestDisplayBodyKeepsTheMarksAndTheDocumentReadingKeepsTheComment(t *testing
 	}
 }
 
-// Each ask reply that showed its footer raw reads, as a body, as formatted text with no comment and
-// no footer word in it, and keeps its words (raw-html-import.test.ts's last row).
+// Each ask reply reads, as a body, as formatted text with no comment and no footer word in it, and
+// keeps its words (raw-html-import.test.ts's last row).
 func TestDisplayBodyReadsEachAskReplyWithoutItsFooter(t *testing.T) {
 	t.Parallel()
 	for _, reply := range askReplies {
@@ -243,25 +243,23 @@ func TestDisplayBodyTrimsAsJavaScriptTrims(t *testing.T) {
 	}
 }
 
-// commentsAgainstEachOther is the body any commenter can write that cost the browser's own scan
-// its length squared: HTML comments written against each other, `<!---->` repeated, at about size
-// characters.
+// commentsAgainstEachOther is a body any commenter can write: HTML comments written against each
+// other, `<!---->` repeated, at about size characters.
 func commentsAgainstEachOther(size int) string {
 	return strings.Repeat("<!---->", size/len("<!---->"))
 }
 
 // commentsAgainstEachOtherFull is the full size of the body TestDisplayBodyIsLinearInItsComments
-// grows to: the 280,000 characters that cost the browser's scan 7,712 ms (raw-html-import.test.ts).
+// grows to: 280,000 characters, the body raw-html-import.test.ts holds the browser's scan to.
 const commentsAgainstEachOtherFull = 280_000
 
 // A body of comments written against each other costs its length, not its length squared: any
-// commenter can write one, and the browser's own scan once cost 280,000 characters of it 7,712 ms
-// before its seam was read back in constant time (dispatch://INFRA-341, R11). The scan here reads
-// the seam off the end of one buffer, so its work grows less than growthBound times from a
-// growthScale-th of those 280,000 characters to all of them (growsLinearly), on the thread's CPU
-// time rather than the wall clock, which a busy runner moves for a correct scan; a scan that walked
-// back over what it kept at every seam grows about growthScale² times and fails at the first step.
-// It is serial, as every measured test of this package is.
+// commenter can write one. The scan here reads the seam off the end of one buffer, so its work
+// grows less than growthBound times from a growthScale-th of those 280,000 characters to all of
+// them (growsLinearly), on the thread's CPU time rather than the wall clock, which a busy runner
+// moves for a correct scan; a scan that walked back over what it kept at every seam grows about
+// growthScale² times and fails at the first step. It is serial, as every measured test of this
+// package is.
 func TestDisplayBodyIsLinearInItsComments(t *testing.T) {
 	growsLinearly(t, "dropping comments written against each other", commentsAgainstEachOtherFull, func(size int) func() func() {
 		body := commentsAgainstEachOther(size)

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 // writeAmbiguousID refuses an id written as a prefix two items or more carry, listing them for
@@ -23,23 +24,16 @@ import (
 // own to read them from.
 //
 // A caller that asked for the trees (wantsDisplayTrees) is given each candidate's first line with
-// its tree beside it, as every other stored text is given: the head of an ask's question or a
-// block's text in the latest mode, and the head of a comment's or a message's body in the body
-// mode so an HTML comment on that line draws as nothing. A document's first line is its file's
-// name, which the dashboard draws as the characters it is, so it has none. A first line is a cut,
-// which the table holds no row of, so the ten candidates at most are read where they stand
-// (shapeBuilt).
+// its tree beside it, as every other stored text is given, read in the mode of the text it was cut
+// from (texttrees.ModeOfKind). A document's first line is its file's name, which the dashboard
+// draws as the characters it is, so it has none. A first line is a cut, which the table holds no
+// row of, so the ten candidates at most are read where they stand (shapeBuilt).
 func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.ErrPrefixAmbiguous) {
 	candidates := ambiguous.Candidates
 	shapeBuilt(wantsDisplayTrees(r), func(reader *displayTreeReader) {
 		for index := range candidates {
-			candidate := &candidates[index]
-			switch candidate.Kind {
-			case "artifact":
-			case "comment", "message":
-				reader.body(&candidate.FirstLineTree, candidate.FirstLine)
-			default:
-				reader.text(&candidate.FirstLineTree, candidate.FirstLine)
+			if candidate := &candidates[index]; candidate.Kind != "artifact" {
+				reader.textIn(texttrees.ModeOfKind(candidate.Kind), &candidate.FirstLineTree, candidate.FirstLine)
 			}
 		}
 	})
