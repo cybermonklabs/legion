@@ -854,6 +854,8 @@ test("the decision card on Dashboard draws the author from the read it makes", a
 // no number until its reads answer. The new page holds the same two rows
 // (`e2e/issue-page-dashboard.e2e.ts`).
 
+// SLOW(>=2s): two questions seeded, one answer by keyboard read back from the server, then two
+// keys and a wait until the page is quiet, to read that neither key wrote the issue.
 test("an answer by keyboard puts the focus on the next item of what waits @dashboard-waits @phone", async ({
   page,
 }) => {
