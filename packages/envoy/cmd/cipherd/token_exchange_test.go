@@ -308,18 +308,25 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 			return body, body["active"] == false
 		})
 
-		status, body = renewal.exchange(t, exchangeForm(podToken, renewalSession))
-		second, _ := body["access_token"].(string)
-		if status != http.StatusOK || second == "" {
-			t.Fatalf("the second exchange of the same standing pod token = %d %v, want 200: a pod's projected token is a standing credential its kubelet refreshes, so a role renewing under its own session name presents it again and is not refused as a replay", status, body)
-		}
-		if second == first {
-			t.Fatal("the renewal answered the very token that lapsed, want a token of its own")
-		}
-		status, body = renewal.introspect(t, second, apiToken)
-		if status != http.StatusOK || body["active"] != true || body["session"] != renewalSession {
-			t.Fatalf("introspection of the renewed token = %d %v, want 200, live, under the session %s", status, body, renewalSession)
-		}
+		// The renewed token also lives one second. If it lapses before introspection, exchange
+		// again until an introspection reads a live token. The same principal can claim its own
+		// session name again even while its previous token is live (oauthstore.BindSession).
+		testwait.Until(t, "a renewed access token to introspect live under "+renewalSession, func() (map[string]any, bool) {
+			status, body := renewal.exchange(t, exchangeForm(podToken, renewalSession))
+			second, _ := body["access_token"].(string)
+			if status != http.StatusOK || second == "" {
+				t.Fatalf("the second exchange of the same standing pod token = %d %v, want 200: a pod's projected token is a standing credential its kubelet refreshes, so a role renewing under its own session name presents it again and is not refused as a replay", status, body)
+			}
+			if second == first {
+				t.Fatal("the renewal answered the very token that lapsed, want a token of its own")
+			}
+			status, body = renewal.introspect(t, second, apiToken)
+			live := body["active"] == true && body["session"] == renewalSession
+			if status != http.StatusOK || (!live && body["active"] != false) {
+				t.Fatalf("introspection of the renewed token = %d %v, want 200 and either inactive or live under the session %s", status, body, renewalSession)
+			}
+			return body, live
+		})
 	})
 
 	// The pod of the other listed account below is registered for the name it asks for, so what

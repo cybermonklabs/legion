@@ -24,6 +24,7 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
 	"github.com/sjawhar/envoy/internal/cipher/config"
@@ -523,19 +524,35 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 		short := f.start(t, databaseURL, public.URL, append(f.signInEnv(), "BROKER_SIGNIN_SESSION_SECONDS=1")...)
 		public.route(t, short)
 		defer public.route(t, broker)
-		b := newBrowser(t)
-		b.SignIn(t, recordB, ciphertest.Person(ada))
-		// The cookie is read at once: its MaxAge is the session's one second, so a second after
-		// the sign-in the browser's jar holds it no more and Cookie answers "", and a replay of
-		// that would pass with no session at all.
-		old := &http.Cookie{Name: sessionCookieName, Value: b.Cookie(t, sessionCookieName)}
-		if old.Value == "" {
-			t.Fatalf("the sign-in's session cookie for %s was gone before the test read it", recordB)
-		}
-		form := ciphertest.DecisionForm(t, b.Page(t, recordB).Body, recordB)
-		if form == nil {
-			t.Fatalf("ada's page for %s on the short-session broker offers no decision", recordB)
-		}
+		// The decision form is read inside a live session, which on this broker lasts one
+		// second, and the session cookie leaves the browser's jar with it. So the row waits for
+		// an attempt whose sign-in set its cookie and whose page, read with it, offered the form,
+		// rather than holding the sign-in and the read to that second: an attempt a loaded
+		// machine slows past it signs in again on a browser of its own. A broker whose sign-in
+		// sets no cookie fails this wait with that reading.
+		var cookie, reading string
+		var form url.Values
+		var nextSignIn time.Time
+		testwait.Until(t, "ada's decision form in a live short session", func() (string, bool) {
+			// Each attempt spends three requests of the address's bucket (DefaultAccountLimit),
+			// so the next one waits until the bucket has refilled them: attempts that fail at
+			// once fail the wait with their own reading, not with the bucket's refusal.
+			if time.Now().Before(nextSignIn) {
+				return reading, false
+			}
+			b := newBrowser(t)
+			b.SignIn(t, recordB, ciphertest.Person(ada))
+			cookie = b.Cookie(t, sessionCookieName)
+			page := b.Get(t, "/approve/"+recordB)
+			nextSignIn = time.Now().Add(3 * api.DefaultAccountLimit.Every)
+			form = nil
+			if page.Status == http.StatusOK {
+				form = ciphertest.DecisionForm(t, page.Body, recordB)
+			}
+			reading = fmt.Sprintf("session cookie present=%t, page status=%d, decision form present=%t", cookie != "", page.Status, form != nil)
+			return reading, cookie != "" && page.Status == http.StatusOK && form != nil
+		})
+		old := &http.Cookie{Name: sessionCookieName, Value: cookie}
 		// The session's one-second absolute expiry is this broker's own setting, in a process of
 		// its own, so what the row waits for is the first read that shows the session gone — a
 		// GET answered with the sign-in redirect — rather than a span of its own. Each read is a

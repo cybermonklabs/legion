@@ -28,11 +28,13 @@ const (
 // TestStopWaitsForARereadRunAfterItsAnswer: a reread the API answered 202 for runs after its
 // answer, which srv.Shutdown does not wait for. With the store holding that reread, the stop
 // sequence shuts the server down and then waits: it does not end the serving context or close the
-// store while the reread is still held. Once the store answers, the reread tells the other pods,
-// and only then does the serving context end and the store close. Before, Shutdown returned with
-// the reread in flight, the store closed under it, and the pods were never told.
+// store while the reread is still held, and its wait spends the shutdown's own budget. Once the
+// store answers, the reread tells the other pods, and only then does the serving context end and
+// the store close. Before, Shutdown returned with the reread in flight, the store closed under it,
+// and the pods were never told.
 //
-// The named revert: drop the WaitDetached call from stop.
+// The named reverts: drop the WaitDetached call from stop; or hand it a budget of its own, a
+// shorter timeout or none, in place of the shutdown's.
 func TestStopWaitsForARereadRunAfterItsAnswer(t *testing.T) {
 	t.Parallel()
 	local := memory.New(policytest.Secret("WORKER_TOKEN", policy.OwnerShared, policy.TierAgent, "v1"))
@@ -62,18 +64,22 @@ func TestStopWaitsForARereadRunAfterItsAnswer(t *testing.T) {
 	testwait.Receive(t, "the reread run after the 202 to reach the store", entered)
 
 	shutdownReturned, stopped := make(chan struct{}), make(chan struct{})
+	var shutdownDeadline, waitDeadline time.Time
+	var shutdownHasDeadline, waitHasDeadline bool
 	go func() {
 		defer close(stopped)
 		stop(t.Context(), brokerStop{
 			DrainNow: make(chan struct{}),
 			Draining: func(bool) {},
 			Shutdown: func(ctx context.Context) error {
+				shutdownDeadline, shutdownHasDeadline = ctx.Deadline()
 				err := srv.Config.Shutdown(ctx)
 				ran.record(theShutdownReturned)
 				close(shutdownReturned)
 				return err
 			},
 			WaitDetached: func(ctx context.Context) error {
+				waitDeadline, waitHasDeadline = ctx.Deadline()
 				ran.record(theDetachedWaitBegan)
 				return detached.Wait(ctx)
 			},
@@ -97,6 +103,14 @@ func TestStopWaitsForARereadRunAfterItsAnswer(t *testing.T) {
 	})
 	close(release)
 	testwait.Receive(t, "the stop to return once the store answered the held reread", stopped)
+	// The wait for the held reread spends the shutdown's own budget: the two receive one
+	// deadline. The row releases the reread as soon as the wait begins, so a wait on a shorter
+	// budget of its own, or on none, would still see it finish in order; the deadlines alone
+	// tell those stops apart from this one.
+	if !shutdownHasDeadline || !waitHasDeadline || !waitDeadline.Equal(shutdownDeadline) {
+		t.Fatalf("Shutdown deadline = %v (set=%t), WaitDetached deadline = %v (set=%t); want the same deadline for both",
+			shutdownDeadline, shutdownHasDeadline, waitDeadline, waitHasDeadline)
+	}
 	want := []string{theShutdownReturned, theDetachedWaitBegan, thePeersTold, theServingEnded, theStoreClosed}
 	if !ran.is(want...) {
 		t.Fatalf("the stop ran %s; want %s: the reread run after its answer finishes, and tells the other pods, before the serving context ends and the store closes", &ran, strings.Join(want, " -> "))

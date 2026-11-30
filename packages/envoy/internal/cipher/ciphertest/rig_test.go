@@ -44,8 +44,7 @@ func TestNewRigConnectsAndServesHealthz(t *testing.T) {
 // approved is refused authorization_pending at once, where a helper that polled would not answer
 // until the binary's deadline; an approved code is a token pair with a refresh token and the
 // credential the approval minted as its credential_id; the same code redeemed again is refused
-// invalid_grant. It is the one test that reads these answers through RedeemDeviceCode outside the
-// multiprocess tag.
+// invalid_grant.
 //
 // The refusal of a pending code is asked of a code of its own. The broker answers slow_down to a
 // pending code asked again within its five-second interval, so a pending poll followed at once by
@@ -81,9 +80,9 @@ func TestADeviceCodeIsRedeemedInOneRequestAndItsRefusalIsTheBrokersWords(t *test
 	t.Run("not yet approved", func(t *testing.T) {
 		expectRefusal(t, client.DeviceLogin(t, key, rig.Operator, "pending-box"), "authorization_pending")
 	})
-	da := client.DeviceLogin(t, key, rig.Operator, "device-code-box")
-	credential := client.ApproveMachineLogin(t, rig.Operator, da.UserCode)
-	t.Run("approved", func(t *testing.T) {
+	t.Run("approved, then redeemed again", func(t *testing.T) {
+		da := client.DeviceLogin(t, key, rig.Operator, "device-code-box")
+		credential := client.ApproveMachineLogin(t, rig.Operator, da.UserCode)
 		token, reply, err := redeem(t, da)
 		if err != nil || token == nil {
 			t.Fatalf("broker answered %s; got %v, want a token pair", reply, err)
@@ -92,8 +91,6 @@ func TestADeviceCodeIsRedeemedInOneRequestAndItsRefusalIsTheBrokersWords(t *test
 			t.Errorf("broker answered %s; got access_token present=%t, refresh_token present=%t, credential_id=%v; want both tokens and credential_id=%s",
 				reply, token.AccessToken != "", token.RefreshToken != "", token.Extra("credential_id"), credential)
 		}
-	})
-	t.Run("already redeemed", func(t *testing.T) {
 		expectRefusal(t, da, "invalid_grant")
 	})
 }

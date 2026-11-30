@@ -29,10 +29,6 @@ import (
 // such a span says only how fast the machine was: the broker's own request deadline
 // (cmd/cipherd's requestDeadline, 45 s) is what bounds a handler, and a dial that cannot connect
 // fails at once whatever the deadline.
-//
-// A device-code exchange is one token request, bounded by the binary's deadline less testwait's
-// margin like every other request. The broker answers authorization_pending at once if the code
-// has not been approved.
 
 // Client drives one broker over genuine HTTP: every URL it builds, signs and sends names
 // PublicURL, while every connection it opens goes to one process's real bound address. It is what
@@ -235,21 +231,20 @@ func (c *Client) DeviceToken(t *testing.T, key *ecdsa.PrivateKey, da *oauth2.Dev
 
 // RedeemDeviceCode sends one device-code token request, the form x/oauth2's DeviceAccessToken
 // sends, on the *http.Client ctx carries under oauth2.HTTPClient, and answers what the broker
-// said. DeviceToken sends with it, and a test that holds an oauth2.Config and a context but no
-// Client may call it. Every caller approves the code first unless the test checks a refusal: a
-// code not yet approved is answered authorization_pending at once, as an *oauth2.RetrieveError,
-// where x/oauth2 would poll on, and that code asked again within the broker's five-second
-// polling interval is answered slow_down.
+// said. A test that holds an oauth2.Config and a context but no Client may call it.
+// Every caller approves the code first unless the test checks a refusal: a code not yet
+// approved is answered authorization_pending at once, as an *oauth2.RetrieveError, where
+// x/oauth2 would poll on, and that code asked again within the broker's five-second polling
+// interval is answered slow_down.
 //
 // x/oauth2 has no one-request device-code exchange, so the request is clientcredentials' Token,
 // whose grant_type x/oauth2 lets EndpointParams name ("Allow grant_type to be overridden"):
 // one request, with client_id in the form as AuthStyleInParams sends it and no secret, read by
 // the code DeviceAccessToken reads its answer with. A refusal is the *oauth2.RetrieveError the
 // callers read, with the status, the body and the error fields, and a token keeps the whole
-// answer as its Extra, where credential_id is. clientcredentials leaves ExpiresIn unset, so it is
-// taken from the answer, as DeviceAccessToken's token carries it.
+// answer as its Extra, where credential_id is.
 func RedeemDeviceCode(ctx context.Context, config *oauth2.Config, da *oauth2.DeviceAuthResponse) (*oauth2.Token, error) {
-	token, err := (&clientcredentials.Config{
+	return (&clientcredentials.Config{
 		ClientID: config.ClientID, TokenURL: config.Endpoint.TokenURL, Scopes: config.Scopes,
 		AuthStyle: oauth2.AuthStyleInParams,
 		EndpointParams: url.Values{
@@ -257,13 +252,6 @@ func RedeemDeviceCode(ctx context.Context, config *oauth2.Config, da *oauth2.Dev
 			"device_code": {da.DeviceCode},
 		},
 	}).Token(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if expiresIn, ok := token.Extra("expires_in").(float64); ok {
-		token.ExpiresIn = int64(expiresIn)
-	}
-	return token, nil
 }
 
 // Refresh redeems token's refresh token for a fresh pair, over the same DPoP transport, as the
